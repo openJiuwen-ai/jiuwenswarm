@@ -21,9 +21,12 @@ class WebUIEvent(StrEnum):
     SELECT = "ui.select"
     CLICK = "ui.click"
     CHANGE = "ui.change"
+    VALUES_CHANGE = "ui.values_change"
     PRESS_ENTER = "ui.press_enter"
     SEARCH = "ui.search"
     CLEAR = "ui.clear"
+    OK = "ui.ok"
+    CANCEL = "ui.cancel"
 
 
 # Downstream frames consumed by the browser.
@@ -41,9 +44,12 @@ UPSTREAM_EVENTS: Final[frozenset[str]] = frozenset(
         WebUIEvent.SELECT.value,
         WebUIEvent.CLICK.value,
         WebUIEvent.CHANGE.value,
+        WebUIEvent.VALUES_CHANGE.value,
         WebUIEvent.PRESS_ENTER.value,
         WebUIEvent.SEARCH.value,
         WebUIEvent.CLEAR.value,
+        WebUIEvent.OK.value,
+        WebUIEvent.CANCEL.value,
     }
 )
 
@@ -78,11 +84,14 @@ class SlotSpec:
         return scope in (self.scope, *self.additional_scopes)
 
 
+WEBUI_RESOURCES: Final = files("jiuwenswarm").joinpath("resources", "extensions_v2", "webui")
+
+
 # The publisher and AgentServer read the same packaged catalog as the browser.
 # AgentServer participation is explicitly declared. Drafts exist only in the browser.
 SLOT_CATALOG: Final = MappingProxyType({
     row["id"]: row
-    for row in json.loads(files("jiuwenswarm").joinpath("resources", "webui", "slots.json").read_text("utf-8"))
+    for row in json.loads(WEBUI_RESOURCES.joinpath("slots.json").read_text("utf-8"))
 })
 
 

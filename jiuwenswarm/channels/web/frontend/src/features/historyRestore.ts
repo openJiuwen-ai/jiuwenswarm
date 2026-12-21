@@ -3,7 +3,7 @@ import type { OutputOrder } from '../types/message';
 import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot } from '../types';
 import { webClient } from '../services/webClient';
 import { normalizeFinalContent } from '../utils/finalContent';
-import { describeChatError } from './free-models/chatError';
+import { describeChatError, modelErrorText } from './free-models/chatError';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
 import { canMessageHostFileItems } from './chatFileAttachment';
 import { parseTimestampToMs, timestampMsToIso } from '../utils/timestamp';
@@ -1273,10 +1273,11 @@ function parseSessionHistoryTimelineEntry(
   if (eventType === 'chat.error') {
     // Use the same stable-code guidance as live delivery. Older records without
     // a known code keep their original diagnostic text.
-    const errContent =
+    const original =
       (typeof record.content === 'string' && record.content) ||
       (typeof payload.content === 'string' && payload.content) ||
       '';
+    const errContent = modelErrorText(payload, original);
     if (!errContent.trim()) {
       return null;
     }

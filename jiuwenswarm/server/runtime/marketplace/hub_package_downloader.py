@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import os
@@ -67,10 +68,12 @@ class HubPackageDownloader:
         max_file_count: int | None = None,
         verify_archive_crc: bool = True,
         verify: bool = True,
+        retry_transient_errors: bool = False,
     ) -> None:
         self._fetch_bytes = fetch_bytes or self._http_fetch_bytes
         self.timeout = max(1.0, float(timeout))
         self.verify = verify
+        self.retry_transient_errors = retry_transient_errors
         self.max_download_bytes = max_download_bytes or _MAX_DOWNLOAD_BYTES
         self.max_total_uncompressed_bytes = (
             max_total_uncompressed_bytes or _MAX_TOTAL_UNCOMPRESSED_BYTES
@@ -89,18 +92,42 @@ class HubPackageDownloader:
 
     async def _http_fetch_bytes(self, url: str) -> bytes:
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, follow_redirects=False, verify=self.verify
-            ) as client:
-                async with client.stream("GET", url) as response:
-                    response.raise_for_status()
-                    return await self._read_bounded_response(
-                        response, max_bytes=self.max_download_bytes
-                    )
+            # Preview retries share one deadline; installations retain their IO timeout.
+            attempts = 3 if self.retry_transient_errors else 1
+            deadline = self.timeout if self.retry_transient_errors else None
+            async with asyncio.timeout(deadline):
+                async with httpx.AsyncClient(
+                    timeout=self.timeout, follow_redirects=False, verify=self.verify
+                ) as client:
+                    for attempt in range(attempts):
+                        try:
+                            async with client.stream("GET", url) as response:
+                                response.raise_for_status()
+                                return await self._read_bounded_response(
+                                    response, max_bytes=self.max_download_bytes
+                                )
+                        except httpx.HTTPStatusError as exc:
+                            if (
+                                attempt == attempts - 1
+                                or exc.response.status_code not in {408, 429, 500, 502, 503, 504}
+                            ):
+                                raise
+                        except (
+                            httpx.TimeoutException,
+                            httpx.NetworkError,
+                            httpx.RemoteProtocolError,
+                        ):
+                            if attempt == attempts - 1:
+                                raise
+                        await asyncio.sleep(0.2 * (attempt + 1))
         except Exception as exc:
             if isinstance(exc, HubDownloadError):
                 raise
-            raise HubDownloadError(f"下载 Hub 包失败: {exc}", code="hub_unavailable") from exc
+            # Exception messages may be empty or contain signed download URLs.
+            raise HubDownloadError(
+                f"下载 Hub 包失败（{type(exc).__name__}），请稍后重试",
+                code="hub_unavailable",
+            ) from exc
 
     @staticmethod
     async def _read_bounded_response(

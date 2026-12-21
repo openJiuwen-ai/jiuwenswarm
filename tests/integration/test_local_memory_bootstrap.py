@@ -5,6 +5,8 @@ from threading import Thread
 import pytest
 import yaml
 
+pytest.importorskip("jiuwen_memory_entry.local", reason="Local is retained but inactive with HTTP 0.2.2")
+
 from jiuwen_memory_entry.local import discovery, install
 from jiuwen_memory_entry.local.home import resolve_home
 from jiuwen_memory_entry.local.service import LocalService

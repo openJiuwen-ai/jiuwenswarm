@@ -26,7 +26,7 @@ class SessionTagInput(TypedDict):
 
 
 class SessionTagResult(TypedDict):
-    """The collection observed at commit and whether that operation changed it."""
+    """A handler's label result; CORE reports the persisted collection and change."""
 
     tags: list[str]
     changed: bool
@@ -41,7 +41,7 @@ class SessionTagError(RuntimeError):
 
 
 class SessionTagDenied(SessionTagError):
-    """A deliberate pre-commit policy denial, distinct from empty labels."""
+    """A deliberate policy denial returned by the event chain."""
 
     def __init__(self, reason: str) -> None:
         self.reason = reason
@@ -86,17 +86,10 @@ def valid_tags_input(value: object) -> bool:
 
 
 def valid_tag_input(value: object) -> bool:
-    from jiuwenswarm.extensions_v2.session_tags.dispatch import current_tag_frame
-
-    frame = current_tag_frame()
-    if frame is None or not isinstance(value, Mapping):
+    if not isinstance(value, Mapping):
         return False
-    expected = {"tag", "action", "new_tag"} if frame.action == "rename" else {"tag", "action"}
+    expected = {"tag", "action", "new_tag"} if value.get("action") == "rename" else {"tag", "action"}
     if set(value) != expected:
-        return False
-    if value["action"] != frame.action:
-        return False
-    if frame.action == "rename" and value["tag"] != frame.source_tag:
         return False
     try:
         normalize_tag_input(value["tag"], value["action"], new_tag=value.get("new_tag"))

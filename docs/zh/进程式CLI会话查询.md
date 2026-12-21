@@ -18,7 +18,7 @@ jiuwenswarm-process --list-sessions
 
 列表按本页内容的终端显示宽度对齐，列间至少保留两个空格，首列表头为“会话ID”。完整 ID、标题和项目目录不截断；内容超过终端宽度时可能自然折行。
 
-查询范围是当前数据目录中的全部 Process CLI 会话，不按 CMD 的当前目录自动筛选。Web、TUI 等其他 channel 的会话不在列表中。已归档或标记为临时的会话沿用本地目录查询的过滤规则。
+查询范围是当前数据目录中的全部 Process CLI 会话，不按 CMD 的当前目录自动筛选。Web、TUI 等其他 channel 的会话不在列表中。已归档（lifecycle 标记或位于 `sessions_archived`）、已删除、`ephemeral: true` 的临时会话，以及 heartbeat/health_check 等内部会话（前缀 `.`、`health_check_`、`heartbeat_`）不会出现在列表中；绑定客户端应用的会话也仅在对应客户端显示。
 
 默认数据目录是 `%USERPROFILE%\.jiuwenswarm`；已经设置 `JIUWENSWARM_DATA_DIR` 时使用该目录。查询与续接必须使用同一个数据目录。
 
@@ -38,7 +38,7 @@ jiuwenswarm-process --list-sessions --search "项目名" --limit 10 --offset 10
 jiuwenswarm-process --latest-session --search "项目名"
 ```
 
-查询命令独立运行，不填写任务文本，也不混用 `--session`、`--cwd`、`--mode`、`--output`、`--timeout` 等任务参数。模型、工作目录等运行配置在续接任务时填写。无查询入口的 `--search`、`--limit`、`--offset` 以及非法或冲突参数返回退出码 2。
+查询命令独立运行，不填写任务文本，也不混用 `--session`、`--cwd`、`--mode`、`--output`、`--timeout` 等任务参数。模型、工作目录等运行配置在续接任务时填写，详见 [Process_CLI_Model.md](Process_CLI_Model.md)。无查询入口的 `--search`、`--limit`、`--offset` 以及非法或冲突参数返回退出码 2。
 
 ## 3. 使用查询到的 ID 续接
 
@@ -61,7 +61,7 @@ jiuwenswarm-process --latest-session
 jiuwenswarm-process "只回复上一轮让你记住的口令。" --session "替换为查询到的完整会话ID" --mode agent.work.normal --timeout 120
 ```
 
-预期新进程恢复会话，回复 `BLUE_2026`。不要填写终端中带省略号的缩略 ID；Team 会话续接时填写原会话的对应 `--mode`。
+预期新进程恢复会话，回复 `BLUE_2026`。不要填写终端中带省略号的缩略 ID。注意：带任务文本的非交互命令只支持单 Agent 普通模式，传入 Plan 或 Team 模式的 `--mode`（含历史别名）会在启动 Runtime 前以退出码 2 被拒绝；Team 会话只会出现在查询列表中，续接请改用交互式 CLI（不带任务文本，并填写对应 `--mode`）。
 
 CMD 也可以自动捕获一个搜索范围内的最近 ID。以下写法适用于直接在 CMD 输入；写入 `.cmd` 文件时把 `%S` 改为 `%%S`：
 

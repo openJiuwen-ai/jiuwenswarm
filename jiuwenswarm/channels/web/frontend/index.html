@@ -35,7 +35,12 @@
       <div class="workswarm-neutral__spinner"></div>
     </div>
     <script>
+      window.__JIUWENSWARM_EDITION__ = '__JIUWENSWARM_EDITION_VALUE__';
       (function () {
+        // Keep the default loading screen until startup, without restoring a cached plugin identity.
+        if (window.__JIUWENSWARM_EDITION__.trim().toLowerCase() === 'enterprise') {
+          return;
+        }
         try {
           // The completion record shares the launch identifier's storage (splash/launch.ts).
           var desktop = window.jiuwenDesktop && window.jiuwenDesktop.launchId;
@@ -58,6 +63,10 @@
           if (typeof identity.name === 'string' && identity.name) {
             document.title = identity.name;
             if (name) name.textContent = identity.name;
+          } else if (identity.name === '') {
+            // A package that left the name out shows none at the next start either.
+            document.title = '';
+            if (name) name.remove();
           }
           var logo = asset(identity.logo);
           if (logo && image) {
@@ -124,7 +133,6 @@
       })();
     </script>
     <script>
-      window.__JIUWENSWARM_EDITION__ = '__JIUWENSWARM_EDITION_VALUE__';
       window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = '__JIUWEN_LOGIN_AUTH_SIMULATE_VALUE__';
       window.__JIUWEN_WEB_TRANSPORT__ = '__JIUWEN_WEB_TRANSPORT_VALUE__';
       window.__WORKSPACE_QUOTA_ENABLED__ = '__WORKSPACE_QUOTA_ENABLED_VALUE__';

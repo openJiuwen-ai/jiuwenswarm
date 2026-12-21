@@ -141,6 +141,17 @@ test('an HTTP document without an embedded publication discovers the current rel
   } finally { await view.close(); }
 });
 
+test('startup includes blocking built-in conflicts even without a WebUI release', () => {
+  const read = (issue) => http.readWebUIStartup({
+    getElementById: () => ({
+      textContent: JSON.stringify({ schemaVersion: 1, indexUrl: null, builtin_conflicts: [issue] }),
+    }),
+  });
+  const reason = { zh: '内置系统插件 ID 重复', en: 'Duplicate built-in package ID' };
+  assert.deepEqual(read(reason).builtin_conflicts, [reason]);
+  assert.throws(() => read({ zh: reason.zh }), /Invalid WebUI startup descriptor/);
+});
+
 test('a local file or an explicitly empty publication starts without a discovery request', async (t) => {
   const empty = { schemaVersion: 1, indexUrl: null };
   const reads = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request'); });
@@ -811,19 +822,61 @@ test('persistent JiuwenMate is not disabled by a stale recovery URL', async () =
   assert.equal(window.localStorage.getItem('jiuwenswarm:jiuwenmate-mode'), 'true');
 });
 
-test('login and standalone export entry points clear the neutral layer without opening the WebUI gate', async () => {
+test('only personal edition restores the cached WebUI identity before React mounts', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const edition of ['enterprise', 'personal']) {
+    const page = new JSDOM(html.replace('__JIUWENSWARM_EDITION_VALUE__', edition), {
+      url: 'http://localhost/', runScripts: 'dangerously',
+      beforeParse(window) {
+        window.localStorage.setItem('workswarm.appearance.identity', JSON.stringify({
+          name: 'Cached brand', logo: '/extension-assets/logo.svg',
+        }));
+      },
+    });
+    try {
+      const { document } = page.window;
+      const personal = edition === 'personal';
+      assert.equal(document.title, personal ? 'Cached brand' : 'WorkSwarm');
+      assert.equal(document.querySelector('#workswarm-neutral img')?.getAttribute('src'),
+        personal ? '/extension-assets/logo.svg' : '/logo.svg');
+      assert.equal(document.querySelector('.workswarm-neutral__name')?.textContent, document.title);
+    } finally {
+      page.window.close();
+    }
+  }
+});
+
+test('both editions read embedded conflicts and clear the loading screen before blocking startup', async () => {
   const main = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
   const bootstrap = main.slice(main.indexOf('const runnerQuery ='), main.indexOf('ReactDOM.createRoot('));
-  const { code } = await transform(bootstrap, { loader: 'ts' });
-  const run = Function('window', 'document', 'isEnterprise', 'isUserLoginRoute', 'userWebPaths', 'readWebUIStartup', code);
-  for (const [pathname, search, route, cleared] of [
-    ['/portal/auth', '', '/auth', true],
-    ['/share-export-runner', '?client=1', '/share-export-runner', true],
-    ['/portal/chat/new', '', '/chat/new', false],
+  // Execute the entry point up to the render call, without mounting the application.
+  const source = bootstrap + 'return builtinConflicts; }\nreturn mountApplication(extensionStartup);';
+  const { code } = await transform(source, { loader: 'ts' });
+  const run = Function(
+    'window', 'document', 'isEnterprise', 'isUserLoginRoute', 'userWebPaths', 'readWebUIStartup', 'webUIEnabled', code,
+  );
+  const issues = [{ zh: '内置插件冲突', en: 'Built-in conflict' }];
+  for (const [enterprise, pathname, search, route, cleared, conflicts = []] of [
+    [true, '/portal/auth', '', '/auth', true],
+    [true, '/portal/chat/new', '', '/chat/new', true],
+    [true, '/portal/auth', '', '/auth', true, issues],
+    [true, '/portal/chat/new', '', '/chat/new', true, issues],
+    [false, '/share-export-runner', '?client=1', '/share-export-runner', true],
+    [false, '/portal/chat/new', '', '/chat/new', false],
+    [false, '/portal/chat/new', '', '/chat/new', true, issues],
   ]) {
     let removals = 0;
-    run({ location: { pathname, search } }, { getElementById: () => ({ remove: () => { removals++; } }) },
-      () => true, (value) => value === '/auth', () => ({ route }), () => ({ schemaVersion: 1, indexUrl: null }));
+    let reads = 0;
+    const descriptor = conflicts.length ? { schemaVersion: 1, indexUrl: null, builtin_conflicts: conflicts } : null;
+    const result = run(
+      { location: { pathname, search } },
+      { getElementById: () => ({ remove: () => { removals++; } }) },
+      () => enterprise, (value) => value === '/auth', () => ({ route }),
+      () => { reads++; return descriptor; },
+      !enterprise,
+    );
+    assert.equal(reads, 1, pathname);
+    assert.deepEqual(result, conflicts, pathname);
     assert.equal(removals > 0, cleared, pathname);
   }
 });

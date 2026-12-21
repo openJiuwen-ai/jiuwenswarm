@@ -9,7 +9,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from openjiuwen.core.foundation.tool import is_client_tool
-from openjiuwen.harness.security.tiered_policy import evaluate_tiered_policy
+from openjiuwen.harness.security import PermissionLevel
+from openjiuwen.harness.security.permission_checks import check_tool_permission
 from openjiuwen.harness.tools.subagent.subagent_tools import (
     SubagentCloseTool,
     SubagentListTool,
@@ -232,8 +233,15 @@ class AutoPermissionBeforeToolMixin:
         """
         written = self._written_permissions() if self._written_permissions is not None else self.permission_config
         tool_args = normalize_invocation_tool_args(invocation.tool_name, invocation.tool_args)
-        level, _ = evaluate_tiered_policy(overlay_run_permissions(written), invocation.tool_name, tool_args)
-        if level == ALLOW_LEVEL and await self.policy_evaluator.permits_written_client_allow(invocation):
+        # Q2 裁决：确定性放行路由的"允许"结论必须过 manager（check_tool_permission
+        # 即 manager 判定 + fetch URL 列表适配），不再直接调 tiered 内部函数。
+        result = await check_tool_permission(
+            invocation.tool_name, tool_args, config=overlay_run_permissions(written),
+        )
+        if (
+            result.permission == PermissionLevel.ALLOW
+            and (await self.policy_evaluator.evaluate(invocation)).level != DENY_LEVEL
+        ):
             return None
         return await self._call_base_rail(args, kwargs, invocation)
 

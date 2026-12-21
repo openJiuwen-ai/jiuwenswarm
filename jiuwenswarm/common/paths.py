@@ -105,6 +105,7 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   ├── system_plugin_install_state.json    插件安装状态机（marketplace 扩展安装记录）
     │   └── system_plugin_recovery.json         系统插件恢复台账（附 .lock，独立恢复进程读；
     │                                           报告与台账为带锁的进程间协调文件，须落机器本地）
+    ├── builtin_extension_pkgs/         Application-managed system plugins
     ├── extension_pkgs/                 【通用】 已安装插件包本体（extensions.install_dir 配置；
     │                                           随数据根按 Pod 生命周期留存）
     ├── tokenizers/                     【通用】 tokenizer 下载缓存
@@ -216,27 +217,6 @@ _ENTERPRISE_TENANT_DIR_PREFIX = "profile_"
 _PERSONAL_CONTEXT_DIR_NAME = ".personal_context"
 
 
-def _legacy_data_layout_enabled() -> bool:
-    """``JIUWENSWARM_DATA_LAYOUT=legacy`` → 旧布局开关，设置后业务路径回到老平铺布局。
-
-    仅供 develop 代码回合时的问题排查：须在**首次启动前**设置——一旦按
-    新布局迁移过（数据在 profile/、兼容链接已建），再设置本变量不会把数据搬回
-    旧位置。与 agent-gateway 仓同名开关语义一致，两进程必须同布局。
-    """
-    return os.getenv("JIUWENSWARM_DATA_LAYOUT", "").strip().lower() == "legacy"
-
-
-def _enterprise_tenant_dir_prefix() -> str:
-    """企业版租户目录前缀：legacy 布局沿用旧名 ``workspace_``，新布局 ``profile_``。
-
-    读取侧（租户路径解析）按布局开关取前缀；迁移侧目标命名固定
-    ``profile_``（迁移仅在非 legacy 布局下执行）。
-    """
-    if _legacy_data_layout_enabled():
-        return "workspace_"
-    return _ENTERPRISE_TENANT_DIR_PREFIX
-
-
 # --- 用户主目录与数据根 ---
 _user_home: Path | None = None
 
@@ -344,7 +324,7 @@ def _find_source_root() -> Path:
     return current
 
 
-def _find_package_root() -> Path | None:
+def find_package_root() -> Path | None:
     """
     尽力探测 jiuwenswarm 包根。
 
@@ -361,11 +341,11 @@ def _find_package_root() -> Path | None:
     return current
 
 
-def _find_config_template_path() -> Path:
+def find_config_template_path() -> Path:
     """
     定位包内自带的 ``config.yaml`` 模板。
     """
-    package_root = _find_package_root()
+    package_root = find_package_root()
     if not package_root:
         raise RuntimeError("package root not found")
 
@@ -415,7 +395,7 @@ def _resolve_paths() -> None:
         _workspace_dir = user_workspace_dir
     else:
         # 尚未初始化 ~/.jiuwenswarm：从包内 resources 直读配置，工作区指向包内 agent/workspace
-        package_root = _find_package_root()
+        package_root = find_package_root()
         if package_root and (package_root / "resources" / "config.yaml").exists():
             res = package_root / "resources"
             _root_dir = package_root.parent
@@ -525,16 +505,26 @@ def get_profile_data_dir() -> Path:
     server 共享的数据一律经此派生；
     - 企业版挂共享卷（PVC/NFS，跨 Pod 存活）
     - 个人版为普通子目录。
-
-    ``JIUWENSWARM_DATA_LAYOUT=legacy``（旧布局回退开关）时返回数据根本身，
-    业务数据保持老平铺布局，不收敛进 profile/。
     """
 
-    root = get_user_workspace_dir()
-    if _legacy_data_layout_enabled():
-        # 旧布局：用户数据平铺在数据根
-        return root
-    return root / _PROFILE_DIR_NAME
+    return get_user_workspace_dir() / _PROFILE_DIR_NAME
+
+
+def iter_enterprise_tenant_profile_dirs() -> list[tuple[str, Path]]:
+    """
+    枚举已存在的企业版租户 profile 目录，返回 ``(tenant_key, 目录 Path)``。
+
+    仅统计真实目录：跳过仅前缀同名的目录项、符号链接与非目录项，
+    供启动期按租户遍历派生数据使用。
+    """
+    prefix = _ENTERPRISE_TENANT_DIR_PREFIX
+    tenants: list[tuple[str, Path]] = []
+    for directory in get_profile_data_dir().glob(f"{prefix}*"):
+        key = directory.name[len(prefix):]
+        if not key or directory.is_symlink() or not directory.is_dir():
+            continue
+        tenants.append((key, directory))
+    return tenants
 
 
 def get_application_plugins_dir() -> Path:
@@ -612,6 +602,11 @@ def get_extension_data_dir() -> Path:
     可覆盖默认落位，解析逻辑见 ``common/extension_config.py``。
     """
     return get_user_workspace_dir() / "extension"
+
+
+def get_builtin_extension_pkgs_dir() -> Path:
+    """Return the local, application-managed plugin directory."""
+    return get_user_workspace_dir() / "builtin_extension_pkgs"
 
 
 def get_extension_pkgs_dir() -> Path:
@@ -801,6 +796,11 @@ def get_agent_sessions_dir() -> Path:
     return get_agent_root_dir() / "sessions"
 
 
+def get_agent_sessions_index_dir() -> Path:
+    """Return the tenant-local derived project query index."""
+    return get_agent_root_dir() / "sessions_index"
+
+
 def get_default_project_workspace_dir() -> Path:
     """
     获取未绑定项目时的默认任务工作区。
@@ -889,7 +889,7 @@ def get_builtin_skills_dir() -> Path:
     """
     获取包资源内置技能目录。
     """
-    package_root = _find_package_root()
+    package_root = find_package_root()
     # 优先检查 workspace/skills 目录（标准布局）
     primary_path = package_root / "resources" / "agent" / "workspace" / "skills"
     if primary_path.exists() and primary_path.is_dir():
@@ -1300,7 +1300,7 @@ def _has_unmigrated_legacy_layout(root: Path) -> bool:
     for name in _LEGACY_LAYOUT_MARKERS:
         candidate = root / name
         try:
-            if not candidate.exists() or _is_migration_link(candidate):
+            if not candidate.exists() or is_migration_link(candidate):
                 continue
             if candidate.is_file() or _dir_has_real_entries(candidate, depth=8):
                 return True
@@ -1322,7 +1322,7 @@ def _dir_has_real_entries(directory: Path, depth: int) -> bool:
         return False
     for entry in entries:
         try:
-            if _is_migration_link(entry):
+            if is_migration_link(entry):
                 continue
             if entry.is_file():
                 return True
@@ -1348,13 +1348,13 @@ def _win32_release_workspace_locks(root: Path) -> None:
     for name in _LEGACY_LAYOUT_MARKERS:
         legacy_dir = root / name
         try:
-            if not legacy_dir.is_dir() or _is_migration_link(legacy_dir):
+            if not legacy_dir.is_dir() or is_migration_link(legacy_dir):
                 continue
         except OSError:
             continue
         for entry in legacy_dir.rglob("*"):
             try:
-                if entry.is_file() and not _is_migration_link(entry):
+                if entry.is_file() and not is_migration_link(entry):
                     files.append(entry)
             except OSError:
                 continue
@@ -1447,7 +1447,7 @@ def _rmdir_locked(path: Path) -> None:
     _with_windows_lock_release([path], path.rmdir)
 
 
-def _is_migration_link(path: Path) -> bool:
+def is_migration_link(path: Path) -> bool:
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -1468,7 +1468,7 @@ def _migrate_absorb_file(old: Path, new: Path) -> None:
     """迁移归并的文件级处理：目标不存在剪切；同名同内容剪源；同名异内容源
     改名 ``.migrated`` 备份（正本不覆盖，不静默丢数据）。
     """
-    if _is_migration_link(old) or _is_migration_link(new) or _same_migration_path(old, new):
+    if is_migration_link(old) or is_migration_link(new) or _same_migration_path(old, new):
         return
     if not new.exists():
         new.parent.mkdir(parents=True, exist_ok=True)
@@ -1504,7 +1504,7 @@ def _migrate_absorb(old: Path, new: Path) -> None:
     迁移中断）时，``_move_if_absent`` 不能整体剪切——递归归并保证老数据
     合入新位置，避免幂等跳过导致数据永久滞留老布局。
     """
-    if _is_migration_link(old) or _is_migration_link(new):
+    if is_migration_link(old) or is_migration_link(new):
         return
     if old.is_dir() and new.is_dir():
         if _same_migration_path(old, new):
@@ -1521,7 +1521,7 @@ def _migrate_absorb(old: Path, new: Path) -> None:
             except OSError:
                 pass
         elif all(
-            _is_migration_link(entry) and _link_within_profile(entry, get_profile_data_dir())
+            is_migration_link(entry) and _link_within_profile(entry, get_profile_data_dir())
             for entry in remaining
         ):
             # 剩余全部为迁移期创建、指向 profile 的兼容链接（目标已就位）：
@@ -1547,7 +1547,7 @@ def _move_if_absent(old: Path, new: Path) -> None:
       正本不覆盖，同名异内容源改名 ``.migrated`` 备份，源侧空树剪除——
       骨架先建时老数据不滞留老布局。并发进程抢先搬迁视为对方获胜。
     """
-    if _is_migration_link(old) or _is_migration_link(new):
+    if is_migration_link(old) or is_migration_link(new):
         return
     if not old.exists():
         return
@@ -1581,13 +1581,6 @@ def migrate_profile_data_root_layout() -> None:
     由入口中止启动——绝不带病启动导致用户页面配置整体缺失。迁移幂等，
     修复外部条件后重启自动续跑。
     """
-
-    if _legacy_data_layout_enabled():
-        # 旧布局开关：不迁移、不建兼容链接，数据保持数据根平铺原位
-        logger.info(
-            "JIUWENSWARM_DATA_LAYOUT=legacy: skip profile layout migration"
-        )
-        return
 
     from jiuwenswarm.enterprise.edition import is_enterprise
 
@@ -1673,13 +1666,13 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 跳过）。
 
     def _prune_empty_tree(top: Path) -> None:
-        if _is_migration_link(top) or not top.is_dir():
+        if is_migration_link(top) or not top.is_dir():
             return
         # 尽力而为：任一目录剪除失败（如并发写入）即放弃本轮，
         # 迁移幂等，下次启动重试
         try:
             for child in top.iterdir():
-                if _is_migration_link(child) and _link_within_profile(child, profile):
+                if is_migration_link(child) and _link_within_profile(child, profile):
                     # 迁移期创建的兼容链接（目标已收敛 profile 侧）：随空壳树
                     # 一并清场，老位置才能被 compat 链接整体替换
                     _unlink_locked(child)
@@ -1691,7 +1684,7 @@ def _do_migrate_profile_data_root_layout() -> None:
             pass
 
     def _absorb_tree(old: Path, new: Path) -> None:
-        if _is_migration_link(old) or _is_migration_link(new):
+        if is_migration_link(old) or is_migration_link(new):
             return
         if not old.is_dir() or _same_migration_path(old, new):
             return
@@ -1729,7 +1722,7 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 既有版本的 process_cli 诊断在 agent/process_cli_logs（agent 树内）：
     # 随 agent 整树迁入后，吸收进 logs/process_cli 桶并在老位置留链接。
     legacy_process_cli_logs = profile / "agent" / "process_cli_logs"
-    if legacy_process_cli_logs.is_dir() and not _is_migration_link(legacy_process_cli_logs):
+    if legacy_process_cli_logs.is_dir() and not is_migration_link(legacy_process_cli_logs):
         _absorb_tree(legacy_process_cli_logs, get_process_cli_logs_dir())
         _prune_empty_tree(legacy_process_cli_logs)
     _move(root / _PERSONAL_CONTEXT_DIR_NAME, get_personal_context_dir())
@@ -1744,20 +1737,20 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 2.1) 企业版旧租户根：<root>/workspace_{tk} → profile/profile_{tk}
     #      （旧目录名 workspace_{tk} 在新方案下更名 profile_{tk}）
     for entry in sorted(root.glob("workspace_*")):
-        if entry.is_dir() and not _is_migration_link(entry):
+        if entry.is_dir() and not is_migration_link(entry):
             tenant_part = entry.name[len("workspace_"):]
             tenant_root = profile / (_ENTERPRISE_TENANT_DIR_PREFIX + tenant_part)
             _move(entry, tenant_root)
             # 租户内遗留运行态（workspace_{tk}/config/runtime_state）→ 租户根 runtime_state
             legacy_rs = tenant_root / "config" / "runtime_state"
-            if legacy_rs.is_dir() and not _is_migration_link(legacy_rs):
+            if legacy_rs.is_dir() and not is_migration_link(legacy_rs):
                 _absorb_tree(legacy_rs, tenant_root / "runtime_state")
                 _prune_empty_tree(legacy_rs)
 
     # 3) 更早期商用布局：workspace/ 内 agent、sessions 等平铺项
     #    吸收进 profile/（同名目录递归归并；agent/ 即新方案的 agent 根）。
     stray_workspace = root / "workspace"
-    if stray_workspace.is_dir() and not _is_migration_link(stray_workspace):
+    if stray_workspace.is_dir() and not is_migration_link(stray_workspace):
         for entry in sorted(stray_workspace.iterdir()):
             _absorb_tree(entry, profile / entry.name)
         _prune_empty_tree(stray_workspace)
@@ -1765,11 +1758,11 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 4) 散落日志归位 logs/ 桶：agent/.logs → logs/agent，logs/logs → logs/core
     moved_agent_root = profile / "agent"
     legacy_agent_logs = moved_agent_root / ".logs"
-    if legacy_agent_logs.is_dir() and not _is_migration_link(legacy_agent_logs):
+    if legacy_agent_logs.is_dir() and not is_migration_link(legacy_agent_logs):
         _absorb_tree(legacy_agent_logs, get_agent_logs_dir())
         _prune_empty_tree(legacy_agent_logs)
     stray_logs = root / "logs"
-    if stray_logs.is_dir() and not _is_migration_link(stray_logs):
+    if stray_logs.is_dir() and not is_migration_link(stray_logs):
         for entry in sorted(stray_logs.iterdir()):
             if entry.name == "logs":
                 # openjiwen core 家族日志（run/、interface/、performance/）
@@ -1841,7 +1834,7 @@ def _migrate_legacy_symphony_layout() -> None:
         if child.name in ("runtime", "runtime_jobs"):
             continue
         try:
-            if _is_migration_link(child):
+            if is_migration_link(child):
                 continue
             if not (child.is_dir() or child.is_file()):
                 continue
@@ -1966,7 +1959,7 @@ def _is_win32_junction(path: Path) -> bool:
     """Return whether path is an NTFS junction（目录挂载点 reparse point）。
 
     ``Path.is_symlink()`` 对 junction 恒为 False，须按 reparse tag 区分；
-    判定方式与 ``_is_migration_link`` 一致。
+    判定方式与 ``is_migration_link`` 一致。
     """
     if os.name != "nt":
         return False
@@ -1983,6 +1976,63 @@ def _remove_dir_link(path: Path) -> None:
         os.rmdir(path)  # junction 是目录 reparse point：rmdir 仅删链接本身
     else:
         path.unlink()
+
+
+def _record_link_creation(link: Path, target_abs: Path, link_type: str) -> None:
+    """把链接创建信息追加到 ``logs/link_inventory.txt``（路径从数据根起记，含数据根锚段）.
+
+    背景：
+    - 客户/测试把 ``.jiuwenswarm`` 打成 Zip 包送开发重现问题时，Zip 归档会把
+      junction/symlink 展平成普通目录，链接拓扑随之丢失。
+    - 这份清单位于 ``logs/`` 下，会随包一起带回来，开发侧据此还原打包时的链接布局。
+
+    记录约定：
+    - 路径从数据根自身开始，保留数据根名字本身作为锚段（通常是 ``.jiuwenswarm``）；
+      锚段之前的客户目录一律不落盘，避免暴露客户目录信息。
+    - 链接目标约定始终在数据根内；解析到数据根之外（含 Windows 跨盘符）即属异常：
+      记作 ``(external)`` 并打 warning 日志。
+
+    失败处理：
+    - 记录失败一律吞掉，诊断绝不能破坏链接创建或迁移。
+    """
+    try:
+        from datetime import datetime, timezone
+
+        root = get_user_workspace_dir()
+        real_root = root.resolve()
+
+        def _rel(path: Path) -> str:
+            canonical = Path(os.path.realpath(path.parent)) / path.name
+            try:
+                rel = os.path.relpath(str(canonical), str(real_root))
+            except ValueError:
+                # Windows 上目标与数据根不同盘符时 relpath 会抛 ValueError，视为数据根之外
+                rel = None
+            if rel is None or rel == ".." or rel.startswith(".." + os.sep):
+                # 约定链接目标总在数据根内；外部即异常，warning 留痕并标记 (external)
+                logger.warning(
+                    "[Compat] link path resolves outside the data root: %s", path
+                )
+                return "(external)"
+            return f"{root.name}/{rel.replace(os.sep, '/')}"
+
+        line_format = "{0:<20} | {1:<8} | {2} -> {3}\n"
+        line = line_format.format(
+            datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
+            link_type,
+            _rel(link),
+            _rel(target_abs),
+        )
+        inventory = get_logs_dir() / "link_inventory.txt"
+        inventory.parent.mkdir(parents=True, exist_ok=True)
+        first = not inventory.exists()
+        with portalocker.Lock(str(inventory), mode="a", timeout=2) as stream:
+            if first:
+                # 列名行与数据行共用同一格式串：前两列固定 20/8 列宽，天然左对齐
+                stream.write(line_format.format("timestamp", "type", "link", "target"))
+            stream.write(line)
+    except Exception:  # noqa: BLE001 - diagnostics must never break migration
+        logger.debug("link inventory record failed", exc_info=True)
 
 
 def _ensure_compat_dir_link(link: Path, target: Path) -> None:
@@ -2035,6 +2085,7 @@ def _ensure_compat_dir_link(link: Path, target: Path) -> None:
         try:
             _winapi.CreateJunction(str(target_abs), str(link))
             logger.info("[Compat] linked legacy path: %s -> %s", link, target)
+            _record_link_creation(link, target_abs, "junction")
         except (OSError, ValueError) as exc:
             raise WorkspaceMigrationError(
                 f"failed to create compat junction {link} -> {target}: {exc}"
@@ -2076,6 +2127,7 @@ def _ensure_compat_dir_link(link: Path, target: Path) -> None:
             raise WorkspaceMigrationError(
                 f"failed to swap in staged compat link {link}: {exc}"
             ) from exc
+        _record_link_creation(link, target_abs, "symlink")
     elif link.exists():
         # 老位置仍是真实路径：迁移未完成，链接会遮蔽数据
         return
@@ -2083,6 +2135,7 @@ def _ensure_compat_dir_link(link: Path, target: Path) -> None:
         try:
             link.symlink_to(target, target_is_directory=True)
             logger.info("[Compat] linked legacy path: %s -> %s", link, target)
+            _record_link_creation(link, target_abs, "symlink")
         except (OSError, NotImplementedError) as exc:
             raise WorkspaceMigrationError(
                 f"failed to create compat link {link} -> {target}: {exc}"
@@ -2104,7 +2157,7 @@ def ensure_config_runtime_state_compat_link(workspace_dir: Path, *, require_targ
     profile_state = workspace_dir / _PROFILE_DIR_NAME / "runtime_state"
     profile_state.mkdir(parents=True, exist_ok=True)
     config_dir = workspace_dir / "config"
-    if config_dir.is_dir() and not _is_migration_link(config_dir):
+    if config_dir.is_dir() and not is_migration_link(config_dir):
         config_dir.mkdir(parents=True, exist_ok=True)
         _ensure_compat_dir_link(
             config_dir / "runtime_state",
@@ -2156,6 +2209,7 @@ __all__ = [
     "get_jiuwenmate_dir",
     "get_designer_dir",
     "get_extension_data_dir",
+    "get_builtin_extension_pkgs_dir",
     "get_extension_pkgs_dir",
     "get_extensions_dir",
     "get_jiuwenmate_dir",
@@ -2180,6 +2234,9 @@ __all__ = [
     "get_workspace_dir",
     "get_workspace_root_dir",
     "get_xy_tmp_dir",
+    "find_config_template_path",
+    "find_package_root",
+    "is_migration_link",
     "migrate_profile_data_root_layout",
     "reset_path_caches",
     "set_user_home",

@@ -178,8 +178,8 @@ memory:
   # Work 使用 JiuwenMemoryRail，Code 使用 JiuwenMemoryCodingRail。
   # 会话插件开关控制装配；关闭后不会回退旧入口。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
-  # 默认通过 Local 接入同级目录的 agent-memory，可用 connect 登记安装 ID 和项目。
-  # 选择 local 后，未配置安装 ID 或依赖不支持 Local 时，对话照常运行，此轮不挂载记忆插件。
+  # 默认使用 JiuwenMemory 0.2.2，通过 Swarm 托管的 HTTP 服务接入，不启动 Local 服务。
+  # 遗留 local 配置按接入 Local 前的配置处理；插件始终连接托管 HTTP 服务。
   # 存量连接方式（memory.builtin.jiuwen.mode）：
   #   http — 连远程 agent-memory 服务；Runtime、模型、文档与看门狗由服务端配置和持有。
   #   sdk  — 进程内装配 Runtime/看门狗，以下 sdk 段覆盖 Provider 场景默认配置；
@@ -195,8 +195,7 @@ memory:
   builtin:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
-      mode: ${JIUWEN_MEMORY_MODE:-local}   # local = 本机服务；sdk / http = 兼容接入
-      allow_capture_all: true     # Auto-connect and save user prompts and final answers; set false to opt out.
+      mode: ${JIUWEN_MEMORY_MODE:-sdk}     # 兼容旧宿主配置；主 Agent 插件仍使用 HTTP 接入
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer
@@ -742,6 +741,10 @@ experimental:
   comfyui_workflow_enabled: false
   task_full_duplex_enabled: false    # 在任务对话空输入框中显示全双工入口
   task_asr_enabled: false            # 默认关闭普通任务对话中的语音转写入口
+  team_session_control_enabled: false        # 集群模式会话控制：关闭时输入框“+”菜单不显示下列会话级选项
+  team_session_git_identity_enabled: false   # 会话控制子开关：显示「独立 Git 身份」
+  team_session_leader_harness_enabled: false # 会话控制子开关：显示「Leader 引擎」选择
+  team_session_hitt_enabled: true            # 会话控制子开关：显示「人类成员」
 
 # ============================================================
 # Agent / Code 调试链路追踪（Debug Trace）配置
@@ -948,6 +951,7 @@ react:
   ttse:
     enabled: false           # 仅控制 agent/work 内置 TTSE，不在 code 注入 Rail
     evolve_enabled: true    # 是否从轨迹归纳 FACT/TIP
+    review_interval: 5      # 每多少次普通任务插入一次自检；小于 1 时按 5
     inject_enabled: true    # 是否注入系统 prompt
     # Auto-dream（经验库卫生：TTL 剪枝 / 近重合并 / TIP 清洗）
     dream_enabled: true     # 是否启用静默 Auto-dream
@@ -1209,15 +1213,14 @@ execution_guard:
 
 # AgentSSAS 安全态势感知系统配置
 ssas:
-  # 总开关. 关闭后不注册 AgentSSASSecurityRail. 基础模板面向单机默认部署
-  # (单进程常驻), 默认开启安全感知; 若同机多进程并发运行(如 web 与 CLI
-  # 同时常驻)且未隔离 ssas_home, 多进程将解析到同一 ssas_core.db 并发写入
-  # (留空时按 SSAS_HOME -> JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME ->
-  # ~/.jiuwenswarm 顺序自动解析), 可能触发 SQLite 文件锁冲突、安全事件
-  # 混库——该场景请为各进程显式配置不同 ssas_home(或按进程设置 SSAS_HOME
-  # 环境变量)隔离数据目录, 或切换 mode=http 指向同一 AgentSSAS HTTP 服务
-  # 集中统一感知(分布式 leader/teammate 模板因该冲突默认关闭, 详见模板注释)
-  enabled: true
+  # 总开关. 关闭后不注册 AgentSSASSecurityRail. 默认关闭; 如需开启安全感知,
+  # 若同机多进程并发运行(如 web 与 CLI 同时常驻), 须先隔离 ssas_home,
+  # 否则多进程将解析到同一 ssas_core.db 并发写入 (留空时按 SSAS_HOME ->
+  # JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME -> ~/.jiuwenswarm 顺序自动解析),
+  # 可能触发 SQLite 文件锁冲突、安全事件混库——请为各进程显式配置不同
+  # ssas_home(或按进程设置 SSAS_HOME 环境变量)隔离数据目录, 或切换
+  # mode=http 指向同一 AgentSSAS HTTP 服务集中统一感知
+  enabled: false
   # 运行模式: inprocess (进程内) / http (独立 HTTP 服务)
   mode: inprocess
   # HTTP 模式配置 (默认 mode=inprocess 不启用; 切换 mode=http 时需显式取消注释并配置,
@@ -1447,6 +1450,30 @@ channels:
     # 会话 Cookie 的 Max-Age（秒）；端口空闲回收已取消。
     idle_timeout_sec: 900
 
+# ========== 本机 JiuwenBox（按需启用）==========
+# 在实例的 config/config.yaml 中将 enabled 改为 true，然后重启 Swarm。
+sandbox:
+  enabled: false
+  # Windows x64 本地 DLL Guard 使用 dll。JiuwenBox 使用 internal 或 external。
+  startup_mode: internal
+  type: jiuwenbox
+  url: http://127.0.0.1:8321
+  # Windows 需要 Bearer token。自管模式可在启动时生成随机 token。
+  use_random_token: true
+  token: ""
+  # 留空时使用平台模板（Windows 为 windows-policy.yaml，Linux 为 code-agent-policy.yaml）。
+  # 自定义策略填写绝对路径。
+  policy_file: ""
+  idle_ttl_seconds: null
+  idle_check_interval: null
+  excluded_commands: []
+  preserve_file_sharing_mode: mount
+  # 文件规则填写宿主机上已存在的绝对路径。
+  files:
+    allow: []
+    deny: []
+  fallback_on_failure: false
+
 # ========== 细粒度权限管控（tiered_policy）==========
 #
 # schema: tiered_policy（或兼容 v_cc / v4.2）时由 tiered_policy.evaluate_tiered_policy 求值；
@@ -1461,6 +1488,9 @@ permissions:
   enabled: false
   schema: tiered_policy
   permission_mode: normal
+  # 权限总开关关闭时仍执行的组件。默认仅保留 host_guard，支持
+  # host_guard、file_guard、deletion_guard、high_risk_command。
+  always_on_components: [host_guard]
   # Host-only. Inject agent-core package builtin_rules.yaml (command rules +
   # sensitive_paths + net_urls). Default true; User/Session cannot override.
   package_builtin_rules: true
@@ -1468,6 +1498,16 @@ permissions:
   shell_guard:
     unknown_structure: false
     interpreter_sink: false
+  # 宿主进程保护。省略 protected_patterns 时使用内置规则。
+  host_guard:
+    enabled: true
+  # 出站网络权限。urls 的键可使用域名、域名通配或 URL 规则。
+  net_guard:
+    enabled: true
+    defaults: allow
+    # 开放映射保持裸键：模板写 urls: {} 会让合并认为该键下没有任何子键，
+    # 运营者的 urls 规则会在升级合并时被丢弃。
+    urls:
   # manual keeps the existing approval flow; auto enables Smart Approval.
   mode: manual
 
@@ -1692,14 +1732,22 @@ permissions:
   owner_scopes:
   deny_guidance_message: ""
 
+  # Windows DLL 模式。删除获准后先尝试回收站，再尝试同卷归档。
+  # archive_dir 留空使用当前会话工作区下的 .trash。
+  # batch_delete_threshold 为 0 时关闭按数量触发的批量删除审批。
+  soft_delete:
+    enabled: false
+    archive_dir: ""
+    batch_delete_threshold: 100
+
   # Native 路径层（agent-core FileGuard）。P1 起包内 sensitive_paths 在 file_guard.enabled
   # 时注入（.ssh / .env / 私钥为 deny，家目录凭证为 ask）；下面 glob 可与目录重复，更严者胜。
   file_guard:
     enabled: true
     defaults:
-      read: ask
+      read: allow
       write: ask
-      exec: ask
+      exec: allow
     workspace:
       read: allow
       write: allow
@@ -1764,6 +1812,10 @@ extensions:
   extension_dirs: "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
   # V2 扩展包安装目录；相对路径相对于用户工作目录（可由 JIUWENSWARM_DATA_DIR 改变）。
   install_dir: ${EXTENSION_INSTALL_DIR:-extension_pkgs}
+  # resources/builtin_extension_pks accepts plugin directories and existing ZIPs.
+  # The optional directory supplied by an embedding application accepts only ZIPs.
+  builtin_dir: "${EXTENSION_BUILTIN_DIR:-}"
+  builtin_exclude: "${EXTENSION_BUILTIN_EXCLUDE:-}"  # Comma-separated outer package IDs, or *
   # V2 extension runtime data; report filename is fixed by the host.
   data_dir: ${EXTENSION_DATA_DIR:-extension}
   install_report:

@@ -270,12 +270,15 @@ function shellPreview(callSummary, resultSummary = 'Stdout: a\n\nStderr: (empty)
   return getSubagentActivityPreview({ activity: call, activities: [call, result], summary: callSummary, count: 1 });
 }
 
-test('reads the shell command from dict-style call arguments', () => {
-  assert.equal(shellPreview('bash(command=ls -la, description=list)'), 'ls -la');
-  assert.equal(shellPreview('bash(description=list, command=ls -la)'), 'ls -la');
-  assert.equal(shellPreview('bash(command=pwd)'), 'pwd');
-  assert.equal(shellPreview('bash(command=python train.py\n--epochs 3, description=train)'), 'python train.py\n--epochs 3');
-  assert.equal(shellPreview(`bash(command=${'x'.repeat(40)}...`), 'x'.repeat(40));
+test('ambiguous dict summaries preserve the result or original summary', () => {
+  for (const summary of [
+    'bash(command=echo ...)',
+    'bash(command=echo a, name=report)',
+    'bash(command=echo {"command":"example"}, description=demo)',
+  ]) {
+    assert.equal(shellPreview(summary, 'Content: actual output'), 'actual output');
+    assert.equal(shellPreview(summary, ''), summary);
+  }
 });
 
 test('reads the shell command from a JSON call summary cut off before its closing quote', () => {
@@ -298,4 +301,10 @@ test('keeps reading complete JSON call summaries and falls back to the result wi
     }),
   ]);
   assert.equal(getSubagentActivityPreview(resultOnly[0]), 'Stdout: total 0');
+});
+
+test('complete commands preserve literal ellipses and nested JSON text', () => {
+  for (const command of ['echo ...', 'echo a, name=report', 'echo {"command":"example"}']) {
+    assert.equal(shellPreview('bash(' + JSON.stringify({ command }) + ')'), command);
+  }
 });

@@ -31,11 +31,11 @@ from jiuwenswarm.common.system_plugin_recovery import (
     begin_system_plugin_recovery_session,
 )
 from jiuwenswarm.common.paths import get_gateway_config_dir
+from jiuwenswarm.common.paths import get_env_file
 from jiuwenswarm.common.utils import (
     apply_free_search_runtime_defaults,
     cleanup_stale_openjiuwen_descs,
     ensure_gateway_config,
-    get_env_file,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
 )
@@ -110,6 +110,10 @@ def main() -> None:
     if args.name and dotenv_path is None:
         # Early parsing failed - error was already printed
         raise SystemExit(1)
+
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
 
     # gateway 专属配置：config/config-gateway.yaml（get_gateway_config_file），
     # env 注入 config 目录（gateway 子进程读取 <env>/config-gateway.yaml）。

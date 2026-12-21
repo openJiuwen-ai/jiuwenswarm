@@ -571,19 +571,21 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     """从 Gateway 透传的 ``X-*`` 头重建 ``user_id`` 和 ``metadata``。
 
     Gateway 的 REST 正文只有业务参数。身份在头里：``X-User-Id``、路由三维、
-    企业租户三字段，以及内部扩展头。定时任务字段与 WebSocket 对齐重建：
+    企业租户三字段，以及内部扩展头。Web 逻辑路由经 ``X-App-Id`` /
+    ``X-Agent-Ref-Mode`` / ``X-Agent-Ref-Id``（及可选 ``X-Ws-Id``）重建到
+    ``metadata``，供 A4P 授权路由匹配；头存在且值为空表示「跳过该匹配维」，
+    与缺失后填 ``default`` 不同。定时任务字段与 WebSocket 对齐重建：
     ``X-Cron-Targets`` → ``metadata["targets"]``，``X-Cron-Meta`` →
     ``metadata["cron"]``（个人版 WS 路径由整份 ``channel_context`` 直接作为
     metadata，HTTP 用头补齐同一字段）。企业版的专家包名单在
     ``X-Jiuwenswarm-Expert-Packages``。没有 ``X-User-Id`` 时 ``user_id`` 为空，
     表示这次请求按匿名处理，和 WebSocket 入口缺省身份时一样。
 
-    平台展示身份（``agent_id`` / 模板 id）由 Gateway 经
-    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` /
-    ``X-Agent-Template-Id`` 透传，这里重建为 ``metadata.agent_identity``，
-    供租户作用域写入工作区留痕。展示名 ``agent_name`` 不进入身份链路，由
-    Manager 的 ``agent-contexts`` 接口直接提供给用户面；它与路由层
-    ``X-Agent-Id`` 是两个概念。
+    模板引用（``runtime_template_id`` / ``agent_template_id``）由 Gateway 经
+    ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id`` 透传，这里重建为
+    ``metadata.agent_identity``，供 scope 路由 / 装备包解析 / 技能上传消费。
+    展示名 ``agent_name`` 不进入身份链路，由 Manager 的 ``agent-contexts``
+    接口直接提供给用户面；模板引用与路由层 ``X-Agent-Id`` 是两个概念。
     """
     from agent_gateway.common.request_identity import apply_agent_identity_metadata
     from jiuwenswarm.common.request_identity import (
@@ -608,6 +610,20 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         value = _header(request, header_name, "")
         if value:
             metadata[field] = value
+    # Web logical route (A4P authorizer). Header presence matters: empty means
+    # "skip this match dimension"; missing means fall back to defaults later.
+    if "x-app-id" in request.headers:
+        metadata["app_id"] = _header(request, "x-app-id", "")
+    has_ref_mode = "x-agent-ref-mode" in request.headers
+    has_ref_id = "x-agent-ref-id" in request.headers
+    if has_ref_mode or has_ref_id:
+        metadata["agent_ref"] = {
+            "mode": _header(request, "x-agent-ref-mode", "") if has_ref_mode else "",
+            "id": _header(request, "x-agent-ref-id", "") if has_ref_id else "",
+        }
+    ws_id = _header(request, "x-ws-id", "")
+    if ws_id:
+        metadata["ws_id"] = ws_id
     cron_targets = _header(request, "x-cron-targets", "")
     if cron_targets:
         metadata["targets"] = cron_targets
@@ -625,7 +641,6 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     metadata = apply_agent_identity_metadata(
         metadata,
         {
-            "agent_id": _header(request, "x-agent-identity-id", ""),
             "runtime_template_id": _header(request, "x-runtime-template-id", ""),
             "agent_template_id": _header(request, "x-agent-template-id", ""),
         },

@@ -30,7 +30,7 @@ def _write_active_upgrade_config(monkeypatch, tmp_path, raw, *, current_version=
     config_path.parent.mkdir()
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     monkeypatch.setattr("jiuwenswarm.common.config.get_config_file", lambda: config_path)
-    monkeypatch.setattr("jiuwenswarm.common.utils._find_config_template_path", lambda: template)
+    monkeypatch.setattr("jiuwenswarm.common.paths.find_config_template_path", lambda: template)
     monkeypatch.setattr("jiuwenswarm.common.version.get_runtime_version_label", lambda: current_version)
     monkeypatch.setattr(
         "jiuwenswarm.runtime.symphony.service.load_symphony_config",
@@ -85,7 +85,6 @@ async def moved_skill_graph(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "_workspace_base_dir", root)
     monkeypatch.setattr(paths, "_partition_migration_done", False)
     monkeypatch.setattr(paths, "_legacy_migration_done", False)
-    monkeypatch.delenv("JIUWENSWARM_DATA_LAYOUT", raising=False)
     monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
     paths.migrate_profile_data_root_layout()
     return root / "profile" / "agent" / "workspace"
@@ -152,14 +151,6 @@ def test_same_version_binding_probe_tolerates_workspace_resolution_failure(monke
     assert migrate_config_from_template(template, config_path) is True
     assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["new_option"] is True
     assert marker.read_bytes() == original
-
-
-def test_same_version_legacy_layout_skips_binding_probe(monkeypatch, tmp_path):
-    monkeypatch.setenv("JIUWENSWARM_DATA_LAYOUT", "legacy")
-    monkeypatch.setattr(paths, "get_symphony_dir", lambda: pytest.fail("Unexpected graph storage probe"))
-    raw = {"config_version": "0.2.11", "symphony": {"orchestration": {"enabled": True}}}
-    template, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, raw, current_version="0.2.11")
-    assert migrate_config_from_template(template, config_path) is False
 
 
 @pytest.mark.parametrize("damaged", [b'{"schema_version":', b"\xff"], ids=["truncated-json", "invalid-utf8"])

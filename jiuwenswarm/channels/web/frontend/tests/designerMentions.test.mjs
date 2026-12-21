@@ -52,6 +52,25 @@ test('mentionOptions lists labelled nodes newest first, without placeholder outp
   assert.equal(filterMentionOptions(options, '').length, 5);
 });
 
+test('filterMentionOptions offers every labelled node, not just the first eight', () => {
+  // GitCode #8125 / GitHub #15141: a canvas with 9 assets only offered 8 "@"
+  // candidates. The menu already scrolls (CSS max-height + overflow-y: auto,
+  // plus revealMentionOption keeping the highlighted row in view), so there
+  // is no reason to drop matches past an arbitrary count.
+  const manyNodesGraph = {
+    ...graph,
+    nodes: Array.from({ length: 9 }, (_, i) => ({
+      id: `n_asset_${i}`,
+      type: 'image',
+      label: `Asset ${i}`,
+      output_ref: { kind: 'image', uri: `file:///C:/w/asset_${i}.png` },
+    })),
+  };
+  const options = mentionOptions(manyNodesGraph);
+  assert.equal(options.length, 9);
+  assert.equal(filterMentionOptions(options, '').length, 9);
+});
+
 test('insertMention replaces the typed token and places the caret after it', () => {
   const value = '把 @cha 表情改开心';
   const token = detectAtToken(value, 6);
@@ -67,8 +86,9 @@ test('collectMentionedNodes prefers the longest label and keeps canvas order', (
   assert.deepEqual(collectMentionedNodes(graph, 'no mentions'), []);
   assert.deepEqual(
     collectMentionedNodes(graph, '@Brief: 肚皮滑行 @Character 1: 小企鹅').filter(isPreviewableMention).map((n) => n.nodeId),
-    ['n_character'],
-    'only image/video outputs get a thumbnail chip',
+    ['n_brief', 'n_character'],
+    // #8056: every node with a real output gets a reference chip, not just image/video --
+    // text/table/audio get a kind icon instead of a thumbnail, but still get a chip.
   );
 });
 
@@ -157,7 +177,7 @@ test('a music node referenced with @ keeps its canvas name and maps to its node 
   const text = '@BGM: 档案钥匙 换成钢琴版';
   const mentioned = collectMentionedNodes(musicGraph, text);
   assert.deepEqual(mentioned.map((n) => n.nodeId), ['n_music']);
-  assert.equal(isPreviewableMention(mentioned[0]), false, 'audio references have no thumbnail chip');
+  assert.equal(isPreviewableMention(mentioned[0]), true, '#8056: audio references still get a chip (icon, not a thumbnail)');
   const sent = withMentionAppendix(text, musicGraph);
   assert.ok(sent.includes('- @BGM: 档案钥匙 → node_id=n_music, type=audio, output=C:/w/designer_music_run_1_n_music.wav'));
   assert.equal(stripMentionAppendix(sent), text);

@@ -246,25 +246,28 @@ async def render_bgm(
     )
 
 
+def reusable_music_path(graph: dict, node: DesignerGraphNode) -> Path | None:
+    """Only reuse an uploaded soundtrack when the node has no new generation prompt."""
+    from jiuwenswarm.server.runtime.designer.user_references import user_reference_audio_path
+
+    cfg = node.get("config") or {}
+    if str(cfg.get("prompt") or "").strip():
+        return None
+    path = user_reference_audio_path(graph)
+    return path if path is not None and path.is_file() else None
+
+
 class MusicNodeHandler:
     """BGM module: user ref → music API → silent placeholder."""
 
     async def execute(self, node: DesignerGraphNode, ctx: NodeExecutionContext) -> NodeResult:
-        from jiuwenswarm.server.runtime.designer.user_references import (
-            user_reference_audio_path,
-        )
-
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        # An explicit node prompt asks for newly generated music; the film's uploaded
-        # audio reference is only the default bed while the node has no prompt.
-        if not str(cfg.get("prompt") or "").strip():
-            user_audio = user_reference_audio_path(ctx.graph)
-            if user_audio is not None and user_audio.is_file():
-                suffix = user_audio.suffix.lower() or ".mp3"
-                dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{USER_MUSIC_TOKEN}{suffix}"
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(user_audio, dest)
-                return _audio_result(dest, "music from user audio reference", node_label=_node_label(node))
+        user_audio = reusable_music_path(ctx.graph, node)
+        if user_audio is not None:
+            suffix = user_audio.suffix.lower() or ".mp3"
+            dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{USER_MUSIC_TOKEN}{suffix}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(user_audio, dest)
+            return _audio_result(dest, "music from user audio reference", node_label=_node_label(node))
         return await render_bgm(node, ctx)
 
 

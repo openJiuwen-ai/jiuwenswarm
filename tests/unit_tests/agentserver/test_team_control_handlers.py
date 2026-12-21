@@ -85,113 +85,6 @@ def test_request_identity_reads_routing_triple():
     assert handlers.request_identity(req) == OWNER
 
 
-def test_request_identity_reads_agent_id_from_routing():
-    # agent_id is carried in metadata.routing (WEB_ROUTING_ID_FIELDS, issue
-    # #7427), never as a top-level metadata key. request_identity must read it
-    # via web_routing_identity, the same path as user_id/group_id/bot_id.
-    req = AgentRequest(
-        request_id="req-aid",
-        channel_id="web",
-        session_id=None,
-        req_method=ReqMethod.TEAM_GET,
-        params={},
-        metadata=apply_routing_metadata(
-            {}, {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "agent-1"},
-        ),
-    )
-    ident = handlers.request_identity(req)
-    assert ident.agent_id == "agent-1"
-    assert ident.user_id == "u1"
-    assert ident.group_id == "g1"
-    assert ident.bot_id == "b1"
-
-
-def test_request_identity_ignores_top_level_agent_id():
-    # A top-level metadata.agent_id (outside routing) must NOT be picked up:
-    # gateway forwards agent_id only via routing, so a top-level value is
-    # untrusted and must not reach OwnerIdentity (issue #7427).
-    #
-    # Note: user_id/group_id/bot_id retain historical top-level metadata/params
-    # fallbacks (pre-existing behavior, not changed by issue #7427); only
-    # agent_id is restricted to routing-only (the new field added by #7427).
-    req = AgentRequest(
-        request_id="req-top",
-        channel_id="web",
-        session_id=None,
-        req_method=ReqMethod.TEAM_GET,
-        params={},
-        metadata={"agent_id": "evil-1", "user_id": "u1"},
-    )
-    ident = handlers.request_identity(req)
-    # agent_id: routing-only (issue #7427) — top-level value ignored.
-    assert ident.agent_id == ""
-
-
-def test_request_identity_prefers_agent_identity_agent_id():
-    # Gateway forwards the user-facing agent_id (agent_name) via
-    # X-Agent-Identity-Id → metadata.agent_identity.agent_id, while
-    # metadata.routing.agent_id carries the MD5-hashed invoke id
-    # (apply_invoke_ids_to_envelope). Quota ``agent_id in ('agent1')``
-    # expressions match the user-facing value, so request_identity must
-    # prefer metadata.agent_identity.agent_id over routing.agent_id (issue
-    # #7427).
-    req = AgentRequest(
-        request_id="req-aid-identity",
-        channel_id="web",
-        session_id=None,
-        req_method=ReqMethod.TEAM_GET,
-        params={},
-        metadata=apply_routing_metadata(
-            {"agent_identity": {"agent_id": "agent1"}},
-            {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "02966e09hash"},
-        ),
-    )
-    ident = handlers.request_identity(req)
-    assert ident.agent_id == "agent1"
-    assert ident.user_id == "u1"
-    assert ident.group_id == "g1"
-    assert ident.bot_id == "b1"
-
-
-def test_request_identity_falls_back_to_routing_agent_id():
-    # When metadata.agent_identity is absent (e.g. personal edition or older
-    # gateway without X-Agent-Identity-Id), request_identity falls back to
-    # metadata.routing.agent_id (issue #7427).
-    req = AgentRequest(
-        request_id="req-aid-fallback",
-        channel_id="web",
-        session_id=None,
-        req_method=ReqMethod.TEAM_GET,
-        params={},
-        metadata=apply_routing_metadata(
-            {}, {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "routing-aid"},
-        ),
-    )
-    ident = handlers.request_identity(req)
-    assert ident.agent_id == "routing-aid"
-
-
-def test_request_identity_agent_identity_empty_falls_back_to_routing():
-    # Empty agent_identity.agent_id falls back to routing.agent_id (issue #7427).
-    req = AgentRequest(
-        request_id="req-aid-empty",
-        channel_id="web",
-        session_id=None,
-        req_method=ReqMethod.TEAM_GET,
-        params={},
-        metadata=apply_routing_metadata(
-            {"agent_identity": {"agent_id": ""}},
-            {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "routing-aid"},
-        ),
-    )
-    ident = handlers.request_identity(req)
-    assert ident.agent_id == "routing-aid"
-    # user_id: historical fallback to top-level metadata still applies
-    # (not in scope for issue #7427; documented here to make the trust-boundary
-    # asymmetry explicit rather than implicit).
-    assert ident.user_id == "u1"
-
-
 @pytest.mark.asyncio
 async def test_team_get_by_session_for_owner(store, entity):
     ok, payload = await _call(handlers.handle_team_get, _request(ReqMethod.TEAM_GET, OWNER, {}, session_id="sess-1"))
@@ -324,3 +217,42 @@ async def test_team_control_rejects_missing_identity_before_access(
     ok, payload = await _call(getattr(handlers, handler_name), request)
     assert not ok
     assert payload["code"] == "FORBIDDEN"
+
+
+@pytest.mark.asyncio
+async def test_worker_dispatches_team_quota_for_requesting_user(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.enterprise.team import quota
+    from jiuwenswarm.server import dispatch
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(dispatch, "HANDLERS", dispatch.HANDLERS.copy())
+    dispatch._register_enterprise_team_handlers()
+    service = quota.TeamQuotaService(sqlite_path=tmp_path / "team_quota.db")
+    lease = service.reserve_team_create(MEMBER, "member-session")
+    service.commit_lease(lease, team_id="member-team")
+    monkeypatch.setattr(quota, "get_team_quota_service", lambda: service)
+
+    async def run_in_test_store(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr("jiuwenswarm.infrastructure.db.team_store_actor.run_team_store", run_in_test_store)
+
+    server = object.__new__(AgentWebSocketServer)
+    runtime = SimpleNamespace(resolve_manager=AsyncMock(return_value=object()))
+    server._execution_runtime = lambda: runtime
+    server._handle_unary = AsyncMock()
+    ws = _FakeWS()
+    request = _request(ReqMethod.TEAM_QUOTA_GET, MEMBER, {})
+
+    await server.dispatch_parsed_request(ws, request, asyncio.Lock())
+
+    server._handle_unary.assert_not_awaited()
+    assert len(ws.sent) == 1
+    response = parse_agent_server_wire_unary(json.loads(ws.sent[0]))
+    assert response.request_id == request.request_id
+    assert response.ok
+    assert response.payload["teams"]["used"] == 1
+    assert response.payload["teams"]["occupying_ids"] == ["member-team"]

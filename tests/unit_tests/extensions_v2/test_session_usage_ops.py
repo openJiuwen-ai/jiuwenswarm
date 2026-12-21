@@ -13,7 +13,6 @@ from types import SimpleNamespace
 import pytest
 from openjiuwen.core.events import Event, SessionContext
 
-from jiuwenswarm.common import utils
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types import context_usage
@@ -22,6 +21,7 @@ from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session import session_statistics as stats
 from .management.support import write_package
+from jiuwenswarm.common import paths
 
 
 USER_CODE = '''
@@ -53,7 +53,7 @@ def create_extension():
 def sessions(tmp_path, monkeypatch):
     root = tmp_path / "sessions"
     root.mkdir()
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(history, "get_agent_sessions_dir", lambda: root)
     monkeypatch.delenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", raising=False)
     yield root
@@ -400,7 +400,8 @@ async def test_notify_binds_current_facts_before_summary_is_durable(host, sessio
 
     async def record(event, context):
         result = await original(event, context)
-        seen.append(result)
+        if event.event_type == context_usage.CONTEXT_USAGE_EVENT:
+            seen.append(result)
         return result
 
     monkeypatch.setattr(host.bus, "trigger", record)
@@ -425,7 +426,8 @@ async def _notify_query(host, monkeypatch, update, window):
 
     async def record(event, context):
         result = await original(event, context)
-        seen.append(result)
+        if event.event_type == context_usage.CONTEXT_USAGE_EVENT:
+            seen.append(result)
         return result
 
     monkeypatch.setattr(host.bus, "trigger", record)

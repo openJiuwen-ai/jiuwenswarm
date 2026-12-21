@@ -108,6 +108,9 @@ def test_launcher_isolates_config_and_model_environment(monkeypatch, tmp_path):
     def run(command, cwd, env, **kwargs):
         assert cwd != tmp_path / "real-user"
         assert env["JIUWENSWARM_DATA_DIR"] == str(cwd)
+        assert env["HOME"] == env["USERPROFILE"] == str(cwd)
+        assert Path(env["APPDATA"]).is_relative_to(cwd)
+        assert Path(env["LOCALAPPDATA"]).is_relative_to(cwd)
         assert "JIUWEN_MEMORY_LOCAL_MEDIA_ROOTS" not in env
         assert "EMBED_API_KEY" not in env
         assert "JIUWENSWARM_RUNTIME_WORKSPACE_READY" not in env
@@ -124,7 +127,8 @@ def test_collection_scope_covers_security_and_excludes_optional_model_backends()
     packages = memory_bundle.MEMORY_RUNTIME_PACKAGES
     modules = memory_bundle.MEMORY_RUNTIME_MODULES
     assert "jiuwen_memory.common.security" in packages
-    assert "jiuwen_memory_entry.local" in packages
+    assert "jiuwen_memory_entry.local" not in packages
+    assert "jiuwen_memory_adapter.continuity" in packages
     assert "jiuwen_memory.common.trace.trace_impl" in packages
     assert "jiuwen_memory.common.normalizer.normalizer_impl" in packages
     assert "jiuwen_memory.storage.shadow_impl.sqlite_shadow_index" in modules
@@ -135,16 +139,155 @@ def test_collection_scope_covers_security_and_excludes_optional_model_backends()
     assert not any("bge" in name or "spacy" in name or "milvus" in name for name in modules)
 
 
+def test_spec_collects_http_memory_resources_without_local():
+    hooks = pytest.importorskip("PyInstaller.utils.hooks", reason="Requires the dev packaging extra")
+    spec = Path(__file__).resolve().parents[3] / "scripts" / "jiuwenswarm.spec"
+    source = spec.read_text(encoding="utf-8")
+    start = source.index("memory_prompt_datas = collect_data_files(")
+    end = source.index("# Gateway reads the product version", start)
+    packages = []
+
+    def collect(package, **kwargs):
+        assert package != "jiuwen_memory_entry.local", "HTTP packaging must not require Local resources"
+        packages.append(package)
+        return hooks.collect_data_files(package, **kwargs)
+
+    namespace = {"datas": [], "collect_data_files": collect}
+    exec(compile(source[start:end], str(spec), "exec"), namespace)
+
+    assert set(packages) == {
+        "jiuwen_memory.construction", "jiuwen_memory_entry.portal",
+        "jiuwen_memory_adapter.continuity", "jiuwen_memory_entry.core",
+    }
+    paths = [Path(path) for path, _ in namespace["datas"]]
+    assert paths and all(path.is_file() for path in paths)
+    assert {"index.html", "config_loader.py"} <= {path.name for path in paths}
+
+
 def test_local_bundle_verifier_creates_config_without_starting_a_service(tmp_path, monkeypatch):
-    from jiuwen_memory_entry.local import discovery
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
+    from jiuwen_memory_entry.local import cli, discovery, mcp_check
 
     def unexpected_start(*_args, **_kwargs):
         raise AssertionError("Bundle verification must not start a Local service")
 
     monkeypatch.setattr(discovery, "ensure_service", unexpected_start)
+    monkeypatch.setattr(mcp_check, "check_bridge", unexpected_start)
+    monkeypatch.setattr(cli, "_stop", unexpected_start)
     verifier.verify_local_memory_bundle(tmp_path)
     assert (tmp_path / "local" / "service.yaml").is_file()
     assert not (tmp_path / "local" / "run" / "service.json").exists()
+    assert not list((tmp_path / "local" / "installs").iterdir())
+
+
+def test_local_bundle_verifier_rejects_missing_mcp_bridge(monkeypatch, tmp_path):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
+    original = verifier.import_module
+
+    def without_bridge(name):
+        if name == "jiuwen_memory_adapter.continuity.mcp":
+            raise ModuleNotFoundError(f"No module named '{name}'")
+        return original(name)
+
+    monkeypatch.setattr(verifier, "import_module", without_bridge)
+    with pytest.raises(ModuleNotFoundError, match="continuity.mcp"):
+        verifier.verify_local_memory_bundle(tmp_path)
+    assert not (tmp_path / "local").exists()
+
+
+def test_real_local_memory_bridge_bundle_verifier(tmp_path):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
+    from jiuwen_memory_entry.local.discovery import live_discovery
+    from jiuwen_memory_entry.local.home import MemoryHome
+
+    verifier.verify_local_memory_bundle(tmp_path, check_mcp=True)
+    assert live_discovery(MemoryHome(tmp_path / "local")) is None
+
+
+@pytest.mark.parametrize("failure", [None, "service", "bridge"])
+@pytest.mark.parametrize("stop_failure", [None, "return", "raise"])
+def test_explicit_local_mcp_probe_always_stops_its_isolated_service(
+    tmp_path, monkeypatch, caplog, failure, stop_failure,
+):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
+    from jiuwen_memory_entry.local import cli, discovery, mcp_check
+
+    calls = []
+    expected_home = tmp_path / "local"
+    original_error = ValueError(f"{failure} failed")
+    stop_error = OSError("stop raised")
+
+    def start(home):
+        assert home.root == expected_home
+        calls.append("start")
+        if failure == "service":
+            raise original_error
+
+    def bridge(install, directory):
+        assert Path(install.memory_home) == expected_home
+        assert directory == expected_home / "run"
+        assert (expected_home / "installs" / install.install_id / "token").is_file()
+        calls.append("bridge")
+        if failure == "bridge":
+            raise original_error
+
+    def stop(home, *, force):
+        assert home.root == expected_home and force
+        calls.append("stop")
+        if stop_failure == "raise":
+            raise stop_error
+        if stop_failure == "return":
+            return 1
+        return 0
+
+    def probe():
+        # An unrelated caller exception must not hide a cleanup-only failure.
+        try:
+            raise LookupError("caller is handling another error")
+        except LookupError:
+            verifier.verify_local_memory_bundle(tmp_path, check_mcp=True)
+
+    monkeypatch.setattr(discovery, "ensure_service", start)
+    monkeypatch.setattr(mcp_check, "check_bridge", bridge)
+    monkeypatch.setattr(cli, "_stop", stop)
+    if failure:
+        with pytest.raises(ValueError, match=f"{failure} failed") as caught:
+            probe()
+        assert caught.value is original_error
+        if stop_failure:
+            assert "Isolated JiuwenMemory service cleanup failed" in caplog.text
+            assert "cleanup failed" in "\n".join(original_error.__notes__)
+    elif stop_failure == "return":
+        with pytest.raises(RuntimeError, match="could not stop its isolated service"):
+            probe()
+    elif stop_failure == "raise":
+        with pytest.raises(OSError, match="stop raised") as caught:
+            probe()
+        assert caught.value is stop_error
+    else:
+        probe()
+    assert calls == (["start", "stop"] if failure == "service" else ["start", "bridge", "stop"])
+
+
+def test_frozen_verifier_does_not_run_local_mcp_probe(tmp_path, monkeypatch):
+    calls = []
+
+    def local(root, *, check_mcp=False):
+        assert check_mcp is True
+        calls.append("local")
+
+    async def runtime(root, *, check_portal=False):
+        assert check_portal is True
+        calls.append("runtime")
+
+    monkeypatch.setattr(verifier.sys, "frozen", True, raising=False)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(verifier, "import_module", lambda _name: None)
+    monkeypatch.setattr(verifier, "verify_local_memory_bundle", local)
+    monkeypatch.setattr(verifier, "verify_memory_runtime", runtime)
+
+    assert verifier.main() == 0
+    assert calls == ["runtime"]
 
 
 def test_frozen_failure_preserves_diagnostics_without_logging(monkeypatch, tmp_path):

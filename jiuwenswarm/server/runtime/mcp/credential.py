@@ -33,9 +33,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 
-from jiuwenswarm.server.runtime.mcp.paths import load_json
+from jiuwenswarm.server.runtime.mcp.paths import load_json, package_roots
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
     McpPackageManifest,
     resolve_mcp_package,
@@ -177,13 +177,9 @@ def _packages_dir() -> Path:
     return _mcp_root() / "mcp_builtins"
 
 
-def _hub_packages_dir() -> Path:
-    return _mcp_root() / "mcp_hub"
-
-
 def _resolve_package(name: str) -> McpPackageManifest | None:
     return resolve_mcp_package(
-        str(name or "").strip(), _packages_dir(), _hub_packages_dir()
+        str(name or "").strip(), *package_roots(_mcp_root(), _packages_dir())
     )
 
 
@@ -333,6 +329,12 @@ def detect_credential_kind(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def host_oauth_auth(binding: dict[str, str], headers: dict[str, str] | None = None):
+    """Expose request-time host OAuth through the existing credential provider."""
+    from jiuwenswarm.server.runtime.mcp.oauth_flow import HostOAuthAuth
+    return HostOAuthAuth(binding, headers)
+
+
 class CredentialStore:
     """File-backed per-MCP token storage.
 
@@ -348,6 +350,15 @@ class CredentialStore:
         # MCPs whose on-disk file is still legacy plaintext and should be
         # re-encrypted on next _save.
         self._needs_reencrypt: set[str] = set()
+
+    @property
+    def workspace_dir(self) -> Path:
+        """Return the workspace owning this credential store."""
+        return self._workspace
+
+    def grant_lock_path(self, name: str) -> Path:
+        """Use the validated credential path for cross-process coordination."""
+        return self._path(name).with_suffix(".json.lock")
 
     def _path(self, name: str) -> Path:
         connector_name = str(name or "").strip()
@@ -382,7 +393,7 @@ class CredentialStore:
         self._needs_reencrypt.add(name)
         return data
 
-    def _save(self, name: str, data: dict[str, str]) -> None:
+    def _save(self, name: str, data: dict[str, str], *, strict: bool = False) -> None:
         """原子写入加密信封 + Unix 权限收紧到 0600。
 
         明文 dict 先经 _encrypt_payload 加密为 {v,salt,nonce,ct} 再落盘；
@@ -418,6 +429,13 @@ class CredentialStore:
                     tmp_path.unlink()
             except OSError:  # noqa: BLE001
                 pass
+
+            if strict:
+                raise
+
+    def replace_all(self, name: str, data: dict[str, str]) -> None:
+        """Atomically persist a complete grant; callers serialize updates."""
+        self._save(name, data, strict=True)
 
     def save_token(self, name: str, key: str, value: str) -> None:
         data = self._load(name)

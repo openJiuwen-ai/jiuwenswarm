@@ -79,7 +79,10 @@ from jiuwenswarm.common.mcp_config import (
     build_enabled_mcp_server_configs,
     preflight_mcp_server_reachable,
 )
-from jiuwenswarm.common.utils import get_agent_skills_dir, get_project_skills_dirs
+from jiuwenswarm.common.paths import (
+    get_agent_skills_dir,
+    get_project_skills_dirs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -329,10 +332,7 @@ _DESIGN_LEADER_SYSTEM_PROMPT = (
     "audio——outline/character/storyboard/script/scene/clip/film 等叙事角色绝不是 type，一律 type=\"text\"。"
     "config.role 合法值：text、table、image、video、audio；"
     "config.pipeline 合法值：brief、character、scene、storyboard、clip、compose、music、speech。不要自创其他取值。"
-    "\n4. 不要重建整张图，只 patch 用户要求改动的部分；保留既有节点 ID 与无关内容。"
-    "插入、删除或调换镜头时，镜头节点 ID 照旧保留，但要把所有镜头节点的 config.clip_index 按新顺序重排为 1..N"
-    "（每个镜头按这个序号读取分镜表的对应行，成片也按它排序），并把上一镜→下一镜的连线改成新顺序；"
-    "用户给某一镜指定了时长时，写到该镜节点的 config.duration_sec。graph_patch 返回 clip_order_warning 时按提示再 patch 一次。"
+    "\n4. {clip_edit_rule}"
     "\n5. designer_graph_autorun 建图成功后直接调用 swarmflow 开始执行（用户明确说先不要跑时除外）；graph_patch 小改后询问用户是否重跑（等用户确认或点运行按钮）。"
     "执行完成后如果用户反馈不满意，给出具体优化建议（哪个节点改什么提示词），询问是否按建议调整后重跑。"
     "\n6. 上传参考节点（id 以 n_ref_ 开头，config 带 user_reference_path）是用户上传的素材，"
@@ -355,6 +355,27 @@ _DESIGN_LEADER_SYSTEM_PROMPT = (
     "节点结果是静音占位（placeholder / no music API）说明音乐生成没开，提示用户在 设置→实验功能→设计模式 打开「音乐生成」并配置模型。"
     "\n详细创作规则见你的成员设定（team-context）。"
 )
+
+
+def _design_leader_system_prompt() -> str:
+    from jiuwenswarm.common.i18n import resolved_runtime_language
+
+    if resolved_runtime_language() == "cn":
+        rule = (
+            "只修改用户指定的部分，保留已有节点 ID 和无关内容。插入、删除或调换镜头时，"
+            "按新顺序把 config.clip_index 排为 1..N，分镜表行号与成片顺序均由该编号决定。"
+            "收到 clip_order_warning 时只修正编号。禁止在镜头之间新增连线来排序或保持连续性。"
+            "如用户要引用另一镜的视频，请用户在画布上手动连线。指定时长写入该镜的 config.duration_sec。"
+        )
+    else:
+        rule = (
+            "Patch only the requested changes. Preserve existing IDs and unrelated content. "
+            "When inserting, deleting or moving shots, number config.clip_index from 1 to N in the new order. "
+            "This determines storyboard rows and film order. For clip_order_warning, correct only the numbers. "
+            "Never link clips for ordering or continuity. For an explicit video reference, ask the user to "
+            "connect the clips on the canvas. Set requested shot durations in config.duration_sec."
+        )
+    return _DESIGN_LEADER_SYSTEM_PROMPT.replace("{clip_edit_rule}", rule)
 
 
 def _apply_design_agent_group(spec: Any, agent_group_name: str) -> None:
@@ -430,7 +451,7 @@ def _apply_design_agent_group(spec: Any, agent_group_name: str) -> None:
     # non-negotiables here makes them a static system-prompt section that
     # every model call sees.
     leader_spec = leader_spec.model_copy(
-        update={"system_prompt": _DESIGN_LEADER_SYSTEM_PROMPT}
+        update={"system_prompt": _design_leader_system_prompt()}
     )
     rails_specs, tool_specs = build_member_capability_specs(
         get_config(),

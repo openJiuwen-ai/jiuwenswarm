@@ -195,11 +195,6 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("skills.source.install", "POST", "/skills/sources/install"),
     ("skills.updates.check", "GET", "/skills/updates"),
     ("skills.update", "POST", "/skills/actions/update"),
-    ("skills.enterprise.list", "GET", "/skills/enterprise"),
-    ("skills.enterprise.install", "POST", "/skills/enterprise/install"),
-    ("skills.enterprise.uninstall", "POST", "/skills/enterprise/actions/uninstall"),
-    ("skills.enterprise.source.providers", "GET", "/skills/enterprise/sources"),
-    ("skills.enterprise.source.search", "GET", "/skills/enterprise/sources/search"),
     ("skills.files.list", "GET", "/skills/{name}/files"),
     ("skills.files.get", "GET", "/skills/{name}/files/content"),
     ("skills.versions.list", "GET", "/skills/{name}/versions"),
@@ -388,6 +383,11 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
     ``channel_context.routing``（``group_id`` / ``bot_id`` / ``gateway_id``）
     必须经 ``X-*`` 头传到 Agent，由 Agent HTTP 入口重建。
 
+    Web 逻辑路由同理：``channel_context.app_id`` / ``agent_ref`` 经
+    ``X-App-Id`` / ``X-Agent-Ref-Mode`` / ``X-Agent-Ref-Id`` 透传（A4P 授权
+    依赖它们与发单路由对齐）。键存在时即使值为空也发送，以便区分
+    「显式省略维度」与「缺失后填 default」。
+
     企业租户顶层字段同理：``service_id`` / ``agent_id`` / ``workspace_key``
     （Gateway ``apply_invoke_ids_to_envelope`` 写入）经
     ``X-Service-Id`` / ``X-Agent-Id`` / ``X-Workspace-Key`` 透传。
@@ -401,8 +401,8 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
     - ``channel_context.cron`` → ``X-Cron-Meta`` → ``metadata["cron"]``
     Agent 侧用同一套 ``metadata.get("cron")`` 识别无人值守执行（与个人版一致）。
 
-    平台展示身份 ``channel_context.agent_identity`` 中只透传 ``agent_id`` /
-    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``，
+    模板引用 ``channel_context.agent_identity`` 中只透传 ``runtime_template_id`` /
+    ``agent_template_id``（``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``），
     且仅企业版透传（个人版请求即使携带也不下发）。``agent_name`` 不属于身份链路。
 
     企业版另附 ``X-Jiuwenswarm-Expert-Packages``。值按这只 bot 的专家包模板展开，
@@ -452,6 +452,15 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
     channel_context = (
         envelope.channel_context if isinstance(envelope.channel_context, dict) else {}
     )
+    if "app_id" in channel_context:
+        headers["X-App-Id"] = str(channel_context.get("app_id") or "")
+    agent_ref = channel_context.get("agent_ref")
+    if isinstance(agent_ref, dict) and ("mode" in agent_ref or "id" in agent_ref):
+        headers["X-Agent-Ref-Mode"] = str(agent_ref.get("mode") or "")
+        headers["X-Agent-Ref-Id"] = str(agent_ref.get("id") or "")
+    ws_id = str(channel_context.get("ws_id") or "").strip()
+    if ws_id:
+        headers["X-Ws-Id"] = ws_id
     cron_targets = str(channel_context.get("targets") or "").strip()
     if cron_targets:
         headers["X-Cron-Targets"] = cron_targets
@@ -460,19 +469,18 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
         headers["X-Cron-Meta"] = json.dumps(
             cron_meta, ensure_ascii=True, separators=(",", ":"),
         )
-    # 展示身份只透传可用于跨进程的 id / 模板 id，且仅企业版透传：个人版请求
-    # 即使 channel_context 携带 agent_identity 也不下发。``X-Agent-Id`` 已被
-    # 路由层 Agent id 占用，展示 id 改用 ``X-Agent-Identity-Id``。
+    # 模板引用只透传模板 id，且仅企业版透传：个人版请求即使 channel_context
+    # 携带 agent_identity 也不下发。``X-Agent-Id`` 已被路由层 Agent id 占用，
+    # 模板 id 用独立的 ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id`` 头。
     from agent_gateway.enterprise.edition import is_enterprise
 
     if is_enterprise():
-        display_identity = read_agent_identity(channel_context)
+        template_identity = read_agent_identity(channel_context)
         for field, header_name in (
-            ("agent_id", "X-Agent-Identity-Id"),
             ("runtime_template_id", "X-Runtime-Template-Id"),
             ("agent_template_id", "X-Agent-Template-Id"),
         ):
-            value = display_identity.get(field)
+            value = template_identity.get(field)
             if value:
                 headers[header_name] = value
     encoded_ext = encode_internal_header(channel_context.get(METADATA_KEY))

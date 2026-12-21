@@ -140,11 +140,13 @@ def _validation_base_datetime(normalized: str, timezone: str) -> datetime:
     return datetime.now(tz=tz)
 
 
-def validate_cron_expression(expr: str, *, timezone: str) -> None:
+def validate_cron_expression(expr: str, *, timezone: str, check_calendar: bool = True) -> None:
     """Validate cron expression (5-field or 7-field Quartz format).
 
     5-field (minute hour day month dow) is auto-normalized to 7-field by prepending
     second=0 and appending year=*.
+
+    Set check_calendar=False only when reading persisted legacy schedules.
 
     Syntax alone is not enough: ``croniter.is_valid`` accepts expressions that
     can never match a real calendar date (e.g. February 31), which then blows
@@ -163,6 +165,9 @@ def validate_cron_expression(expr: str, *, timezone: str) -> None:
     # Use second_at_beginning=True for Quartz 7-field format
     if not croniter.is_valid(normalized, second_at_beginning=True):
         raise ValueError(f"invalid cron expression: '{raw}'")
+    if not check_calendar:
+        ZoneInfo(timezone)
+        return
     base_dt = _validation_base_datetime(normalized, timezone)
     try:
         croniter(

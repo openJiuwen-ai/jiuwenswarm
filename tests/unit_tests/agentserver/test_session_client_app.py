@@ -30,6 +30,7 @@ from jiuwenswarm.server.runtime.session.session_message_service import (
 from jiuwenswarm.server.runtime.session.session_message_store import SessionMessageStore
 from tests.unit_tests.agentserver.client_attachments_support import CLIENT_APP
 from tests.unit_tests.server.test_archive_lifecycle import archive  # noqa: F401 - the fixture
+from jiuwenswarm.common import paths
 
 MODE = "agent.work.normal"
 
@@ -55,11 +56,10 @@ class _Manager:
 
 @pytest.fixture
 def sessions(tmp_path, monkeypatch):
-    from jiuwenswarm.common import utils
 
     root = tmp_path / "sessions"
     root.mkdir()
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: root)
     session_metadata._METADATA_CACHE.clear()
     yield root

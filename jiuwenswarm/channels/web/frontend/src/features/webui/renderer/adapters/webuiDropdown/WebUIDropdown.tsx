@@ -1,3 +1,4 @@
+import { clsx } from 'clsx';
 import { useEffect, useState } from 'react';
 import { Button, Dropdown, type DropdownProps, type MenuProps } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +8,7 @@ import { buttonIcon } from '../webuiButton/buttonIcon.tsx';
 import './WebUIDropdown.css';
 
 /** Native AntD menu; selected items use the published ui.select contract. */
-export function WebUIDropdown({ node, context, children, contentGroups, emit, appearance }: WebUIAdapterProps) {
+export function WebUIDropdown({ node, context, children, contentGroups, emit, hostStyle }: WebUIAdapterProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const p = node.props;
@@ -15,8 +16,7 @@ export function WebUIDropdown({ node, context, children, contentGroups, emit, ap
   const disabled = p.disabled === true || !context.connected;
   const expanded = open && !disabled;
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
-  const className = ['webui-dropdown__trigger', p.icon ? 'webui-dropdown__trigger--icon' : undefined,
-    appearance?.className].filter(Boolean).join(' ');
+  const className = clsx('webui-dropdown__trigger', !!p.icon && 'webui-dropdown__trigger--icon', hostStyle?.className);
   const onMenuClick: MenuProps['onClick'] = ({ key }) => {
     if (disabled || !items.some((item) => item.type !== 'divider' && item.key === key && !item.disabled)) return;
     setOpen(false);
@@ -34,6 +34,8 @@ export function WebUIDropdown({ node, context, children, contentGroups, emit, ap
       align={p.align as DropdownProps['align']}
       autoFocus={p.autoFocus as boolean | undefined}
       destroyOnHidden={p.destroyOnHidden as boolean | undefined}
+      rootClassName={context.styleScope}
+      classNames={p.classNames as DropdownProps['classNames']}
       styles={p.styles as DropdownProps['styles']}
       disabled={disabled}
       open={expanded}
@@ -49,7 +51,7 @@ export function WebUIDropdown({ node, context, children, contentGroups, emit, ap
         aria-expanded={expanded}
         data-testid="webui-dropdown-trigger"
         className={className}
-        style={appearance?.style}
+        style={hostStyle?.style}
         onKeyDown={(event) => {
           if (!disabled && event.key === 'Escape') { event.preventDefault(); setOpen(false); }
         }}
@@ -62,7 +64,7 @@ export function WebUIDropdown({ node, context, children, contentGroups, emit, ap
         aria-expanded={expanded}
         aria-disabled={disabled}
         className={className}
-        style={appearance?.style}
+        style={hostStyle?.style}
         onKeyDown={(event) => {
           if (disabled) return;
           if (event.key === 'Enter' || event.key === ' ') {

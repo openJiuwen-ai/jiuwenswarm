@@ -11,9 +11,7 @@ import type { WebUIStyleOverrides } from '../webui/renderer/types';
 import { useOptionalWebUIAppContext } from '../webui/react/WebUIProvider';
 import type { StartupHint } from '../webui/splash/launch';
 import { onPluginPackagesChanged, type Declaration as SettingsDeclaration } from '../settings/registry/pluginSettingsCatalog';
-import type {
-  Locale, ExtensionContext,
-} from './extensionSdkTypes';
+import type { Locale, ExtensionContext, ConversationListItemContext } from './extensionSdkTypes';
 import { readCurrentWebUIStartup, webUIDeploymentPath, type WebUIStartup } from './readInstalledExtensions';
 import { WebUIRegistry, type RegisteredView } from './webuiRegistry';
 import { combineSignals } from './combineSignals';
@@ -207,6 +205,7 @@ export function ExtensionCover({ locale: _locale }: { locale: Locale }) {
 }
 
 interface ExtensionSlotProps {
+  listItem?: ConversationListItemContext;
   slot: string;
   scope: WebUISlotScope;
   sessionId?: string;
@@ -240,9 +239,26 @@ export function WebUIExtensionSlot(props: ExtensionSlotProps) {
   );
 }
 
-function ExtensionSlot({ registry, slot, scope, sessionKey, className, style, styles, packageId, instanceKey,
-  onActivate, onFrame, onFrameStatus, onReadySettled, containerFor, selectedTarget, mountOnly = false,
-  ...bindings }: ExtensionSlotProps & {
+function ExtensionSlot({
+  registry,
+  slot,
+  scope,
+  sessionKey,
+  listItem,
+  className,
+  style,
+  styles,
+  packageId,
+  instanceKey,
+  onActivate,
+  onFrame,
+  onFrameStatus,
+  onReadySettled,
+  containerFor,
+  selectedTarget,
+  mountOnly = false,
+  ...bindings
+}: ExtensionSlotProps & {
   registry: WebUIRegistry;
 }) {
   const snapshot = useSyncExternalStore(registry.subscribe, registry.getSnapshot);
@@ -273,6 +289,7 @@ function ExtensionSlot({ registry, slot, scope, sessionKey, className, style, st
             registry={registry}
             view={view}
             sessionKey={sessionKey}
+            listItem={listItem}
             className={className}
             target={target}
             style={style}

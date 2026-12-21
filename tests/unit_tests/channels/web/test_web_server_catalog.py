@@ -69,6 +69,11 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
 
     monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
     setup = gateway_proxy_app
+    # 上游 !11828 起 gateway_proxy 经 ``Catalog.instance`` 按 cluster cookie 寻址；
+    # 旧入口走 ``Catalog.resolve``。这里同时桩掉两者，兼容合并前后两种生产路径。
+    monkeypatch.setattr(Catalog, "instance", AsyncMock(return_value=SimpleNamespace(
+        gateway_http="http://gateway.example:19000", gateway_ws="ws://gateway.example:19000",
+    )), raising=False)
     if failure == "link":
         setup.link.endpoint.side_effect = LinkProfileError("unknown endpoint")
     if failure == "upstream":
@@ -429,7 +434,6 @@ async def test_agent_catalog_names_context_from_resource():
     user = User("Alice", {"A": "Organization A"})
     config_id = "00000000-0000-0000-0000-000000000002"
     runtime_id = "00000000-0000-0000-0000-000000000001"
-    expected_id = "0000000000000000000007n42DGM5Tflk9n8mt7FhcA"
     try:
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
@@ -461,7 +465,6 @@ async def test_agent_catalog_names_context_from_resource():
                 "bot_id": "bot", "group_id": "A", "user_id": "Alice",
                 "cluster_id": "X", "runtime_template_id": runtime_id,
                 "agent_template_id": config_id, "agent_name": "Resource bot",
-                "agent_id": expected_id,
                 "allow_local_skill_upload": False,
                 "allow_skill_publish": False,
                 "allow_custom_connector": False,

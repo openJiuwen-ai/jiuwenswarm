@@ -6,13 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
 from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
 
 @pytest.mark.parametrize("as_dict", [False, True])
 def test_model_retry_becomes_a_notice_without_provider_diagnostics(as_dict):
     payload = {
-        "content": "[Retry 2/10] RateLimitError: provider response and quota details",
+        "content": "[Retry 2/10] RateLimitError: limit 12 requests/minute",
         "retrying": True,
         "attempt": 2,
         "max_attempts": 10,
@@ -22,13 +23,14 @@ def test_model_retry_becomes_a_notice_without_provider_diagnostics(as_dict):
     if not as_dict:
         chunk = SimpleNamespace(**chunk)
 
-    parsed = parse_stream_chunk(chunk)
+    with bind_preferred_language_memo(user_id=None, language="zh", preference_language="en"):
+        parsed = parse_stream_chunk(chunk)
 
     assert parsed == {
         "event_type": "chat.notice",
         "notice_type": "model_retry",
         "level": "warning",
-        "content": "Model call failed; retrying (2/10).",
+        "content": "Model call failed; retrying (2/10). Reason: RateLimitError: limit 12 requests/minute",
         "retrying": True,
         "attempt": 2,
         "max_attempts": 10,
@@ -36,6 +38,35 @@ def test_model_retry_becomes_a_notice_without_provider_diagnostics(as_dict):
     }
     assert payload["content"] not in str(parsed)
     assert payload["retrying"] is True
+
+
+@pytest.mark.parametrize(("detail", "reason"), [
+    ("[181001] upstream busy", "upstream busy"),
+    ("[provider] [181001] model call failed: [HTTP 503] upstream busy", "upstream busy"),
+    ("[181001] model call failed, reason: upstream queue full", "upstream queue full"),
+    ("ReadTimeout: waited 45s Authorization: Bearer secret", "ReadTimeout: waited 45s"),
+    ("HTTP 429 - {'error': {'message': 'secret'}}", "HTTP 429"),
+    ("unknown backend\napi_key=secret", "unknown backend"),
+    ("capacity exceeded sk-secret", "capacity exceeded"),
+    ("token limit exceeded api_key=secret", "token limit exceeded"),
+    ("x" * 200, "x" * 159 + "…"),
+])
+def test_retry_preserves_sanitized_original_reason(detail, reason):
+    chunk = {"type": "llm_output", "payload": {
+        "retrying": True, "attempt": 1, "max_attempts": 10,
+        "content": f"\n\n[Retry 1/10] {detail}\n\n",
+    }}
+    with bind_preferred_language_memo(user_id=None, language="en", preference_language="zh"):
+        notice = parse_stream_chunk(chunk)
+    assert notice["content"] == f"模型调用失败，正在重试（1/10）。原因：{reason}"
+
+
+@pytest.mark.parametrize("content", ["[Retry 1/10]", "Bearer secret", '{"error":"secret"}', '["private"]', None])
+def test_no_safe_reason_keeps_original_retry_text(content):
+    chunk = SimpleNamespace(type="llm_output", payload={
+        "retrying": True, "attempt": 1, "max_attempts": 10, "content": content,
+    })
+    assert parse_stream_chunk(chunk)["content"] == "Model call failed; retrying (1/10)."
 
 
 @pytest.mark.parametrize("retrying", [None, False, "true"])
@@ -64,12 +95,18 @@ def test_retry_without_counters_still_has_a_short_notice():
     assert parsed["content"] == "Model call failed; retrying."
 
 
+def test_timeout_without_counters_has_no_empty_parentheses():
+    chunk = SimpleNamespace(type="llm_output", payload={"retrying": True, "content": "timeout"})
+    with bind_preferred_language_memo(user_id=None, language="en", preference_language="en"):
+        assert parse_stream_chunk(chunk)["content"] == "Model call failed; retrying. Reason: timeout"
+
+
 def test_retry_notice_does_not_stringify_invalid_metadata():
     chunk = SimpleNamespace(
         type="llm_output",
         payload={
             "retrying": True,
-            "content": "provider diagnostic",
+            "content": None,
             "attempt": {"provider": "diagnostic"},
             "max_attempts": True,
             "error_code": "provider diagnostic",
@@ -118,7 +155,7 @@ def test_retry_notice_history_roundtrip_keeps_diagnostics_out(tmp_path, monkeypa
 
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
     notice = parse_stream_chunk(SimpleNamespace(type="llm_output", payload={
-        "content": "[Retry 1/10] raw provider response",
+        "content": "[Retry 1/10] ReadTimeout: waited 45s\nraw provider response",
         "retrying": True, "attempt": 1, "max_attempts": 10,
     }))
     answer = parse_stream_chunk(SimpleNamespace(type="answer", payload={

@@ -13,6 +13,15 @@ from unittest.mock import AsyncMock, Mock, patch
 # when running unittest directly without installing the JiuwenBox subproject.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "jiuwenbox" / "src"))
 
+# An earlier-collected test module (e.g. the Windows server glue tests) may
+# already have imported the installed jiuwenbox copy into sys.modules; drop it
+# BEFORE the module-level imports below, so every jiuwenbox class object this
+# module binds (including PolicyValidationError for assertRaises) comes from
+# the in-checkout source the loader uses.
+for _name in list(sys.modules):
+    if _name == "jiuwenbox" or _name.startswith("jiuwenbox."):
+        del sys.modules[_name]
+
 from jiuwenbox.models.policy import SecurityPolicy
 from jiuwenbox.models.sandbox import ExecResult, PolicyMode, SandboxPhase, SandboxRef, SandboxSpec
 from jiuwenbox.server.etcd_sync.client import FetchResult

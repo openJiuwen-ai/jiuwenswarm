@@ -10,7 +10,7 @@ files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memo
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-12-14
+最近一次修订日期：2026-12-18
 
 ## 边界与请求
 
@@ -35,11 +35,34 @@ URL 不持久化到配置，不进入日志；HTTP 服务 API Key 不返回前�
 由浏览器相对于当前 Swarm 站点打开。显式配置的独立 HTTP Provider 及企业版仍返回原 HTTP(S) 地址。
 
 Swarm Web 只转发 `/portal/`、`/portal/` 下的单层静态文件与 `assets/` 文件、
-`POST /portal/api/bootstrap` 和单层 `/v1/<verb>` 请求。
+`POST /portal/api/bootstrap`、单层 `/v1/<verb>` 请求，以及下面明确列出的视频资源路由。
 `/portal/api/launch` 不对浏览器开放，Web 不接受请求指定目标 URL，也不添加服务 API Key。
 浏览器会话令牌和 Memory 自身的浏览器操作白名单、身份校验继续生效。
 Swarm 登录凭据和调用方自报的 Memory 身份头不转发；先校验外部同源请求，
 再将 Host/Origin 改成 Memory 监听器要求的回环地址，并强制标记为浏览器请求。
+
+视频资源前缀为 `/v1/portal-videos`，允许的方法与 Memory HTTP 契约一致：
+
+| 相对路径 | 方法 |
+|---|---|
+| `/capabilities` | GET |
+| `/settings`、`/resources` | GET、POST |
+| `/resources/<id>` | GET |
+| `/resources/<id>/content` | PUT |
+| `/resources/<id>/{category,ingest,forget,preview,sprite-preview,storyboard}` | POST |
+| `/resources/<id>/media/{original,poster}` | GET |
+| `/resources/<id>/media/{sprite,frame}/<version>` | GET |
+
+资源 ID、媒体版本仅允许有界的字母、数字、连字符和下划线，不将整个 `/v1/` 子树开放为通用代理。
+列表查询字符串原样交给 Memory 校验；未知路径、错误方法、点路径及跨源请求在转发前拒绝。
+能力接口成功且 `available=true` 时，Portal 才展示视频记忆入口；Swarm 不伪造能力，也不改变上游身份和资源权限。
+
+普通 JSON 请求继续保留 4 MiB 请求体上限。视频内容 PUT 必须有唯一的非负 Content-Length，
+禁止 Transfer-Encoding，并以至多 64 KiB 的块转发恰好声明的字节数；资源大小与上传限制由 Memory 验证。
+视频媒体响应按块转发，保留 Range 请求和 Content-Range、Accept-Ranges、Retry-After 响应头，
+不整段缓存原视频。响应开始后的传输错误只关闭连接，不向媒体数据后追加错误状态或 JSON。
+Portal CSP 仅为图片补充 `blob:`，支持鉴权获取后通过临时 blob 显示视频封面、雪碧图及片段图；
+脚本、连接、来源及会话隔离规则保持不变。
 
 监听器启动后在 `<数据根>/run/memory-portal.json` 原子登记端口、进程及其启动标识和登记代次。
 该文件仅用于同机 AgentServer/Web 进程发现，不存密钥，不进入共享用户数据目录。
@@ -69,12 +92,7 @@ HTTPS 入口由可信的同机前置代理传递协议；远程明文 HTTP 不�
 
 ## 身份与实例
 
-个人版 Local 连接的记忆入口由 AgentServer 直接签发本机 Operator 会话，不使用运行 Agent 的普通
-Provider 链接。会话绑定配置中的 `install_id` 与 `agent_id`，不接受前端自报目标；目标安装缺失时
-返回 `unavailable/portal_unavailable`。本机扫描、Agent 接入和记忆管理权限由 Memory 对该 Operator
-会话执行，聊天 Agent 不获得该会话凭据。AgentServer 登记该 Operator 服务的回环端口，浏览器仍通过
-Swarm Web 的同源代理访问；返回前移除 Memory 的 `tab=agents` 初始页签参数，使通用记忆入口默认进入
-概览。企业版、显式 HTTP 和 SDK 连接继续使用原 Provider 选择规则。
+当前版本依赖发行包 `JiuwenMemory==0.2.2`，个人版恢复托管 HTTP Portal。Local Operator 会话代码保留但不启用；遗留 Local 配置不签发 Operator 会话、不发现或启动 Local 服务。
 
 个人版默认托管路径共用内置 Memory HTTP 服务；以下 Provider 选择规则适用于显式独立连接及企业版。
 
@@ -149,7 +167,7 @@ Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integr
 重启或先创建会话；会话内选择模型不改变记忆默认值。调用在工作线程执行，保留服务
 生命周期保护，失败只记录异常类型，不阻塞聊天模型配置更新。
 
-Local 连接在 provider 首次成功初始化后，以及全局模型配置重载时，异步通过当前安装凭证
+当前 HTTP 回退版本不执行 Local 模型同步。以下为保留但停用的实现约束：Local 连接在 provider 首次成功初始化后，以及全局模型配置重载时，异步通过当前安装凭证
 调用 Local 服务的 `update_model_defaults`，更新 agent-memory 的默认模型配置。
 Local `sync_turn` 不解析会话模型，不自动附加 `request_model`；会话与回合标识仍随写入传递。
 重复初始化已就绪的 provider 不再次安排模型同步；记忆插件关闭时不因模型同步启动 Local 服务。

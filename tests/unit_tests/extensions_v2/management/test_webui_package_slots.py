@@ -17,7 +17,9 @@ from jiuwenswarm.extensions_v2.management.webui_package_manager import (
 )
 
 
-CATALOG = json.loads(files("jiuwenswarm").joinpath("resources", "webui", "slots.json").read_text(encoding="utf-8"))
+CATALOG = json.loads(
+    files("jiuwenswarm").joinpath("resources", "extensions_v2", "webui", "slots.json").read_text(encoding="utf-8")
+)
 PACKAGE_ID = "example.browser-slots"
 
 

@@ -27,6 +27,13 @@ _TERMINAL_STATES = frozenset({"claimed", "succeeded", "failed", "cancelled", "in
 _STATES = _BUSY_STATES | _TERMINAL_STATES | frozenset({"waiting_for_input", "paused"})
 
 
+def _is_busy_execution(fact: dict) -> bool:
+    state = fact.get("state")
+    if state == "waiting_for_control" and fact.get("wait_kind") == "user_input":
+        return False
+    return state in _BUSY_STATES
+
+
 def is_session_work_request(request: AgentRequest) -> bool:
     """Only execution-bearing requests enter the durable busy projection."""
     params = request.params if isinstance(request.params, dict) else {}
@@ -73,12 +80,12 @@ class SessionExecutionStateStore:
     @staticmethod
     def _iter_tenant_sessions() -> Iterator[tuple[str | None, str]]:
         """Yield (tenant_key, session_id) for every durable session resource."""
-        from jiuwenswarm.common.paths import get_profile_data_dir, _enterprise_tenant_dir_prefix
+        from jiuwenswarm.common.paths import _ENTERPRISE_TENANT_DIR_PREFIX, get_profile_data_dir
         from jiuwenswarm.enterprise import is_enterprise
 
         profile = get_profile_data_dir()
         if is_enterprise():
-            prefix = _enterprise_tenant_dir_prefix()
+            prefix = _ENTERPRISE_TENANT_DIR_PREFIX
             tenant_roots = (
                 (path.name[len(prefix):], path / "agent")
                 for path in profile.glob(f"{prefix}*")
@@ -216,13 +223,14 @@ class SessionExecutionStateStore:
         for item in facts:
             item["state"] = "interrupted"
             item["reason"] = reason
+            item.pop("wait_kind", None)
         last_execution_id = next(execution_id for execution_id, item in reversed(list(executions.items()))
                                  if item in facts)
         old_projection = self._projection(session_id, resource)
         revision = (old_projection.revision if old_projection is not None else 0) + 1
         projection = SessionStateProjection(
             session_id=session_id, revision=revision,
-            is_processing=any(item.get("state") in _BUSY_STATES for item in executions.values()),
+            is_processing=any(_is_busy_execution(item) for item in executions.values()),
             has_unfinished=any(item.get("state") not in _TERMINAL_STATES for item in executions.values()),
             execution_id=last_execution_id, state="interrupted", reason=reason,
         )
@@ -369,12 +377,15 @@ class SessionExecutionStateStore:
         owner_instance: str, state: str, reason: str = "", channel_id: str = "",
         owner_pid: int | None = None, owner_identity: float | str | None = None,
         owner_boot: float | str | None = None,
+        wait_kind: str | None = None,
     ) -> SessionStateProjection:
         """Commit an execution change and aggregate projection in one file write."""
         if not all((session_id, execution_id, request_id, owner_instance)):
             raise ValueError("session, execution, request, and owner identities are required")
         if state not in _STATES:
             raise ValueError(f"unsupported execution state: {state}")
+        if state != "waiting_for_control" and wait_kind is not None:
+            raise ValueError("wait_kind requires waiting_for_control")
         with lifecycle.resource_lock("session", session_id):
             resource = lifecycle.state("session", session_id)
             stored = resource.get("execution_state")
@@ -406,7 +417,7 @@ class SessionExecutionStateStore:
                 before = (previous.get("state"), previous.get("reason", ""))
                 if previous.get("state") in _TERMINAL_STATES and before != (state, reason):
                     raise ValueError("terminal execution cannot change state")
-                if before == (state, reason):
+                if before == (state, reason) and previous.get("wait_kind") == wait_kind:
                     projection = self._projection(session_id, resource)
                     if projection is None:
                         raise RuntimeError("execution exists without session projection")
@@ -418,6 +429,8 @@ class SessionExecutionStateStore:
                 "reason": reason,
                 "channel_id": channel_id or (previous.get("channel_id", "") if previous else ""),
             }
+            if wait_kind is not None:
+                fact["wait_kind"] = wait_kind
             if owner_boot is not None:
                 fact["boot"] = owner_boot
             executions[execution_id] = fact
@@ -431,7 +444,7 @@ class SessionExecutionStateStore:
                 session_id=session_id,
                 revision=revision,
                 is_processing=any(
-                    item.get("state") in _BUSY_STATES for item in executions.values()
+                    _is_busy_execution(item) for item in executions.values()
                 ),
                 has_unfinished=any(
                     item.get("state") not in _TERMINAL_STATES for item in executions.values()

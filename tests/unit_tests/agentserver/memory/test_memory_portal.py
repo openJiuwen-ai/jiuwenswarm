@@ -41,7 +41,7 @@ class Provider:
 
 @pytest.fixture
 def config(tmp_path, monkeypatch):
-    monkeypatch.setattr('jiuwenswarm.common.utils.get_user_workspace_dir', lambda: tmp_path)
+    monkeypatch.setattr('jiuwenswarm.common.paths.get_user_workspace_dir', lambda: tmp_path)
     monkeypatch.setattr(
         'jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder._inject_sdk_creds_and_root',
         lambda sdk, _: sdk,
@@ -82,6 +82,7 @@ async def test_explicit_external_http_portal_keeps_existing_provider(config):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_personal_local_portal_uses_operator_session(config, monkeypatch):
     from unittest.mock import Mock, create_autospec
 
@@ -122,6 +123,7 @@ async def test_personal_local_portal_uses_operator_session(config, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_personal_local_portal_reuses_current_endpoint(config, monkeypatch):
     from unittest.mock import Mock, create_autospec
 
@@ -153,6 +155,7 @@ async def test_personal_local_portal_reuses_current_endpoint(config, monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_personal_local_portal_replaces_changed_endpoint_after_publish(config, monkeypatch):
     from unittest.mock import Mock, create_autospec
 
@@ -189,6 +192,7 @@ async def test_personal_local_portal_replaces_changed_endpoint_after_publish(con
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_personal_local_portal_publish_failure_keeps_current_endpoint(config, monkeypatch):
     from unittest.mock import Mock, create_autospec
 
@@ -224,6 +228,7 @@ async def test_personal_local_portal_publish_failure_keeps_current_endpoint(conf
 
 @pytest.mark.parametrize('error_type', [OSError, TimeoutError])
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_personal_local_portal_endpoint_failure_does_not_skip_provider_shutdown(
     error_type,
 ):
@@ -244,6 +249,7 @@ async def test_personal_local_portal_endpoint_failure_does_not_skip_provider_shu
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_personal_local_portal_does_not_fallback_without_install_id(config, monkeypatch):
     from unittest.mock import Mock
 
@@ -266,6 +272,7 @@ async def test_personal_local_portal_does_not_fallback_without_install_id(config
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_personal_local_portal_does_not_fallback_when_proxy_registration_fails(
     config, monkeypatch,
 ):
@@ -291,6 +298,7 @@ async def test_personal_local_portal_does_not_fallback_when_proxy_registration_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_enterprise_local_portal_keeps_ordinary_provider(config, monkeypatch):
     from unittest.mock import Mock
 

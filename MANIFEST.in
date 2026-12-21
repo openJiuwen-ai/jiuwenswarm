@@ -1,5 +1,12 @@
 # 包含 package resources 目录
 recursive-include jiuwenswarm/resources *
+# Keep development files out of source distributions of built-in plugins.
+recursive-exclude jiuwenswarm/resources/builtin_extension_pks .env .env.* *.pyc *.pyo
+prune jiuwenswarm/resources/builtin_extension_pks/**/node_modules
+prune jiuwenswarm/resources/builtin_extension_pks/**/.venv
+prune jiuwenswarm/resources/builtin_extension_pks/**/.git
+prune jiuwenswarm/resources/builtin_extension_pks/**/.pytest_cache
+prune jiuwenswarm/resources/builtin_extension_pks/**/__pycache__
 # Keep generated local configuration and advisory locks out of distributions.
 exclude jiuwenswarm/resources/.env
 exclude jiuwenswarm/resources/*.lock

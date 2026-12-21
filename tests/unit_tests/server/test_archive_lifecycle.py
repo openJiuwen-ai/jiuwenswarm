@@ -144,7 +144,6 @@ def archive(tmp_path, monkeypatch):
     root = tmp_path / "agent"
     active = root / "sessions"
     active.mkdir(parents=True)
-    (root / "work").mkdir()
     for module in (lc, project_store):
         monkeypatch.setattr(module, "get_agent_root_dir", lambda: root)
     for module in (lc, sm):
@@ -507,7 +506,7 @@ def test_runtime_running_check_counts_only_running(state, monkeypatch):
 
     state = SessionExecutionState(state)
     snapshot = SimpleNamespace(
-        executions=[SimpleNamespace(state=state)]
+        executions=[SimpleNamespace(state=state, team=None)]
     )
     runtime = SimpleNamespace(
         _session_coordinator=SimpleNamespace(snapshot_session=lambda sid: snapshot)
@@ -1978,6 +1977,7 @@ async def test_delete_stops_heartbeat_instead_of_reporting_busy(archive, monkeyp
     execution = SimpleNamespace(
         execution_id="exec-heartbeat",
         work_kind=SessionWorkKind.HEARTBEAT,
+        team=None,
         state=SessionExecutionState.RUNNING,
     )
 
@@ -2037,6 +2037,7 @@ async def test_delete_proceeds_when_heartbeat_refuses_to_stop(archive, monkeypat
     execution = SimpleNamespace(
         execution_id="exec-heartbeat",
         work_kind=SessionWorkKind.HEARTBEAT,
+        team=None,
         state=SessionExecutionState.RUNNING,
     )
 

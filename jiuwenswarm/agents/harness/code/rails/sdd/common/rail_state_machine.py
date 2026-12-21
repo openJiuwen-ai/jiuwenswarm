@@ -42,7 +42,7 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 __all__ = ["RailStateMachineBase"]
 

@@ -6,8 +6,9 @@ A diagnosis only reports how a stretch of the task went (success, partial or
 fail). Generating the FACT / TIP rules and saving them is TTSE's own job: the
 reported outcome takes the place of TTSE's success detection, and the rail then
 runs its usual induction (blame, synthesize, induce, dedupe, save) on the
-supplied conversation. This module feeds that induction and never writes the
-bank.
+supplied conversation. This module feeds that induction through
+``induce_from_external_snapshot`` and never writes the bank. The call skips
+the five-iteration self-check and does not ask the user.
 """
 
 from __future__ import annotations
@@ -132,16 +133,16 @@ def explicit_score(outcome: str, score: float, threshold: float) -> float:
 
 
 async def _run_induction(rail: Any, jobs: Sequence[Mapping[str, Any]]) -> None:
-    # agent-core exposes no public entry for running induction on a supplied
-    # conversation, so the rail's induction coroutine is looked up by name.
+    # Diagnosis is an explicit "learn this stretch" entry. It does not wait
+    # for the five-iteration self-check and does not ask the user.
     # ``asyncio.CancelledError`` is a ``BaseException`` and is not caught below.
-    run_induction = getattr(rail, "_run_ttse_induction", None)
+    run_induction = getattr(rail, "induce_from_external_snapshot", None)
     if not callable(run_induction):
         logger.warning("[diagnosis] TTSE rail has no induction entry; %d job(s) skipped", len(jobs))
         return
     for job in jobs:
         try:
-            await run_induction(None, ctx=None, snapshot=dict(job["snapshot"]))
+            await run_induction(dict(job["snapshot"]))
         except Exception:  # noqa: BLE001
             logger.warning("[diagnosis] TTSE induction failed: id=%s", job.get("id"), exc_info=True)
 

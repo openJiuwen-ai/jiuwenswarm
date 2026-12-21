@@ -1,6 +1,5 @@
 """Shared Core answer, summary protocol and voice receipt presentation."""
 
-import os
 import re
 from typing import Any
 
@@ -117,10 +116,7 @@ def receipt_payload(result: dict, *, question: str = "") -> dict:
 
 
 def tool_language() -> str:
-    """Resolve tool-result language from duplex setting; match uses preferred_language."""
-    selected = (os.getenv("VIDEO_DUPLEX_REPLY_LANGUAGE") or "match").strip()
-    if selected in {"en", "zh-CN"}:
-        return selected
+    """Use the application's preferred language for Core answers and voice receipts."""
     try:
         from jiuwenswarm.enterprise.config.preferred_language import (
             resolve_preferred_language,

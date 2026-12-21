@@ -18,13 +18,14 @@ import json
 import logging
 import shutil
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 from jiuwenswarm.extensions.sdk.connector_source import (
     ConnectorCandidate,
     ConnectorRef,
@@ -431,26 +432,33 @@ _PRESET_TOOL_LIST_TIMEOUT_S = 5.0
 
 
 async def _fetch_preset_tools(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
+    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection, resolve_managed_mcp_url
 
     token_url = str(entry.get("dynamic_token_url") or "").strip()
     if not token_url or entry.get("transport") not in ("sse", "streamable-http"):
         return await fetch_mcp_tools_via_temp_connection(entry)
 
     from jiuwenswarm.common.mcp_dynamic_token_patch import (
-        SSL_VERIFY_ENTRY_KEY,
         apply_mcp_dynamic_token_patch,
+        current_user_authorization,
         mark_dynamic_token_server,
         unmark_dynamic_token_server,
     )
+
+    # Opening a managed preset without a user must not start an anonymous handshake.
+    if not current_user_authorization() and not entry.get("headers"):
+        return []
+    url = resolve_managed_mcp_url(entry["name"], str(entry.get("url") or "").strip())
+    if not url:
+        return []
 
     # A first visit can precede any chat. Scope registration to this connection
     # so closing a detail card cannot evict a chat or another viewer's provider.
     apply_mcp_dynamic_token_patch()
     server_id = f"mcp-detail-{uuid4().hex}"
-    mark_dynamic_token_server(server_id, token_url, ssl_verify=entry.get(SSL_VERIFY_ENTRY_KEY) is not False)
+    mark_dynamic_token_server(server_id, token_url)
     try:
-        return await fetch_mcp_tools_via_temp_connection({**entry, "server_id": server_id})
+        return await fetch_mcp_tools_via_temp_connection({**entry, "url": url, "server_id": server_id})
     finally:
         unmark_dynamic_token_server(server_id)
 
@@ -1025,14 +1033,13 @@ def import_local_mcp(path: str) -> dict[str, str]:
                     f"MCP package directory already exists: {package_id}"
                 ) from exc
             committed = True
-            from time import time
 
             upsert_mcp_record(
                 package_id,
                 {},
                 state="registered",
                 integration_type=manifest.integration_type,
-                update_time=int(time() * 1000),
+                update_time=int(time.time() * 1000),
             )
         except Exception:
             # Only the copy this request committed is ours to remove.
@@ -1534,14 +1541,43 @@ def _hub_mcp_record(
     return None
 
 
-def _remove_hub_mcp_package(package_id: str) -> None:
+def _remove_hub_mcp_package(package_id: str) -> bool:
+    """Delete a Hub package's files; returns whether its directory is gone."""
     try:
         registry.disconnect_mcp(package_id)
     except (KeyError, ValueError):
         pass
     shutil.rmtree(_mcp_root() / "skills" / package_id, ignore_errors=True)
     (_mcp_root() / "credentials" / f"{package_id}.json").unlink(missing_ok=True)
-    shutil.rmtree(_hub_root() / package_id, ignore_errors=True)
+    package_dir = _hub_root() / package_id
+    shutil.rmtree(package_dir, ignore_errors=True)
+    if package_dir.exists():
+        # Usually a live child's cwd on Windows; the handler retries after
+        # tearing the connection down.
+        logger.info(
+            "[mcp.marketplace] package dir waiting for teardown: %s", package_dir,
+        )
+        return False
+    return True
+
+
+def cleanup_hub_mcp_package_dir(package_id: str) -> bool:
+    """Retry package-dir removal after the MCP child has been torn down.
+
+    Windows refuses to delete a directory while a live process uses it as
+    cwd; the stdio child runs with cwd=package root, so it can outlive the
+    first removal attempt by a moment.
+    """
+    target = _hub_root() / str(package_id or "").strip()
+    for _ in range(15):
+        if not target.exists():
+            return True
+        shutil.rmtree(target, ignore_errors=True)
+        if not target.exists():
+            return True
+        time.sleep(0.2)
+    logger.warning("[mcp.marketplace] cannot remove package dir: %s", target)
+    return False
 
 
 def uninstall_hub_mcp(
@@ -1552,9 +1588,14 @@ def uninstall_hub_mcp(
         raise ValueError("Hub MCP asset id is required")
     record = _hub_mcp_record(target, source_id=source_id)
     if record is not None:
-        _remove_hub_mcp_package(record.package_id)
+        dir_removed = _remove_hub_mcp_package(record.package_id)
         _state().remove(record.asset_id, source_id=record.source_id)
-        return {"id": record.asset_id, "name": record.package_id, "removed": True}
+        item: dict[str, Any] = {
+            "id": record.asset_id, "name": record.package_id, "removed": True,
+        }
+        if not dir_removed:
+            item["dir_pending"] = True
+        return item
     # An explicit source must not fall through to another source's package dir.
     if str(source_id or "").strip():
         return {"id": target, "name": target, "removed": False}
@@ -1563,6 +1604,9 @@ def uninstall_hub_mcp(
     except ValueError:
         package_id = ""
     if package_id and (_hub_root() / package_id).is_dir():
-        _remove_hub_mcp_package(package_id)
-        return {"id": package_id, "name": package_id, "removed": True}
+        dir_removed = _remove_hub_mcp_package(package_id)
+        item = {"id": package_id, "name": package_id, "removed": True}
+        if not dir_removed:
+            item["dir_pending"] = True
+        return item
     return {"id": target, "name": target, "removed": False, "already_removed": True}

@@ -21,6 +21,7 @@ export interface EventScope {
 
 /** Bound by the bus to one invocation. This is used by the host Ops factory. */
 export interface EventTaskOps {
+  readonly signal?: AbortSignal;
   trigger(event: WebUIEvent, scope: EventScope): EventContinuation<unknown>;
 }
 
@@ -303,7 +304,9 @@ export class ExtensionEventBus {
         }
       };
       const next = this.eventNext.handle(invocation, advance);
+      const lifetime = definition.cancelOnUnload ? new AbortController() : undefined;
       const ops = event.type === OPS_BUILD_EVENT ? null : scope.ops(owner, entered.ancestors, {
+        signal: lifetime?.signal,
         trigger: (nested, nestedScope) => this.eventNext.create(invocation,
           (current) => this.triggerOnTask(nested, nestedScope, current)),
       });
@@ -326,8 +329,16 @@ export class ExtensionEventBus {
         let handlerFailure: { error: unknown } | undefined;
         try {
           if ('target' in record) {
-            result = definition.cancelOnUnload
-              ? await callUntilCancelled(scope.signal, () => record.handler(candidate, ops))
+            result = lifetime
+              ? await callUntilCancelled(scope.signal, async () => {
+                  try {
+                    const outcome = record.handler(candidate, ops);
+                    // Synchronous handlers lose write access before their first queued microtask.
+                    if (outcome !== undefined) return await outcome;
+                  } finally {
+                    lifetime.abort();
+                  }
+                })
               : await record.handler(candidate, ops);
           } else {
             const outcome = record.handler(candidate, ops, next);
