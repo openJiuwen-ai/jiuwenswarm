@@ -545,7 +545,8 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirmed", [True, False])
-async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypatch, tmp_path, confirmed):
+@pytest.mark.parametrize("reason", ["none", " None "])
+async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypatch, tmp_path, confirmed, reason):
     """同一请求先补任务状态，再实际调用发送工具。未取得回执时保留正文说明。"""
     from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
 
@@ -556,7 +557,7 @@ async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypa
         delivery, "confirmed_delivery_versions",
         lambda paths, **kw: {report: delivery.file_version(report)} if confirmed else {},
     )
-    check = AsyncMock(return_value=json.dumps({"deliver": [report], "missing": [report], "skip_reason": "none"}))
+    check = AsyncMock(return_value=json.dumps({"deliver": [report], "missing": [report], "skip_reason": reason}))
     monkeypatch.setattr(delivery, "call_delivery_check_model", check)
     monkeypatch.setattr(delivery, "_is_contract_governed", lambda: False)
     await rig.start()
@@ -699,12 +700,33 @@ async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypat
         await rig.stop()
 
 
-@pytest.mark.parametrize("reason", [None, "", "unknown", "draft", "local_only", "not_final", "asking_confirmation"])
+@pytest.mark.parametrize("reason", [
+    None, "", "   ", False, 0, [], {}, "unknown", "draft", "local_only", "not_final", "asking_confirmation",
+])
 def test_flash_auto_delivery_requires_an_explicit_decision(reason):
     from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
 
     raw = json.dumps({"deliver": ["a"], "missing": ["a"], "skip_reason": reason})
     assert parse_delivery_check(raw, ["a"], strict=True).exempt
+
+
+def test_flash_auto_delivery_rejects_missing_reason():
+    from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
+
+    raw = json.dumps({"deliver": ["a"], "missing": ["a"]})
+    assert parse_delivery_check(raw, ["a"], strict=True).skip_reason == "not_final"
+    assert parse_delivery_check(raw, ["a"]).skip_reason == "none"
+
+
+@pytest.mark.parametrize("reason", ["None", "none ", " none", " NoNe ", " DRAFT "])
+def test_flash_auto_delivery_normalizes_explicit_reason(reason):
+    from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
+
+    raw = json.dumps({"deliver": ["a"], "missing": ["a"], "skip_reason": reason})
+    decision = parse_delivery_check(raw, ["a"], strict=True)
+    assert decision.skip_reason == reason.strip().lower()
+    assert decision.exempt == (decision.skip_reason == "draft")
+    assert decision.deliver == decision.missing == ["a"]
 
 
 def test_flash_guard_rejects_scratch_and_outside_paths(tmp_path):
