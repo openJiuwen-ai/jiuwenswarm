@@ -116,6 +116,10 @@ def _patch_openai_modelarts_tool_choice(client_class: type) -> None:
 #: appliance (AgentOS) deployment routes model traffic through LiteLLM.
 _LITELLM_AGENT_ID = "jiuwenswarm"
 _AGENT_ID_PATCH_FLAG = "_litellm_agent_id_patch_applied"
+_LITELLM_AGENT_ID_BUILDERS = (
+    ("_build_request_params", "metadata"),
+    ("_build_responses_request_body", "litellm_metadata"),
+)
 
 _PARSE_CHUNK_ATTR = "_parse_stream_chunk"
 _PARSE_LINE_ATTR = "_parse_gateway_stream_line"
@@ -173,14 +177,10 @@ def _patch_openai_litellm_agent_id(client_class: type) -> None:
     to the same ``api_base`` (the LiteLLM proxy), so affinity requests are
     tagged too instead of being skipped by a client-level mode check.
     """
-    patched = [
-        method_name
-        for method_name, field in (
-            ("_build_request_params", "metadata"),
-            ("_build_responses_request_body", "litellm_metadata"),
-        )
-        if _patch_litellm_agent_id_builder(client_class, method_name, field)
-    ]
+    patched = False
+    for method_name, field in _LITELLM_AGENT_ID_BUILDERS:
+        if _patch_litellm_agent_id_builder(client_class, method_name, field):
+            patched = True
     if not patched:
         logger.warning(
             "OpenAI client %s has no LiteLLM request builder; agent_id patch NOT applied",
