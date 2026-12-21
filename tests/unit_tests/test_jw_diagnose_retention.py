@@ -3,13 +3,42 @@
 """Validate retention evidence against real Python ownership and adversarial snapshot gaps."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import TextIO
 
 import pytest
 
 from tests.unit_tests.test_jw_diagnose import PRIVATE, ROOT, SCRIPTS, clean_probe_startup, data, invoke
+
+
+def test_heap_snapshot_publishes_only_complete_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import heap_probe
+
+    destination = tmp_path / "heap-10-0.json"
+    payload = {"identity": "10@2", "traced_bytes": 1234}
+
+    def interrupted_dump(data: dict, stream: TextIO, *, ensure_ascii: bool) -> None:
+        stream.write('{"identity":')
+        stream.flush()
+        assert not destination.exists()
+        raise OSError("interrupted snapshot")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(heap_probe.json, "dump", interrupted_dump)
+        with pytest.raises(OSError, match="interrupted snapshot"):
+            heap_probe._write(destination, payload)
+    assert not list(tmp_path.iterdir())
+    heap_probe._write(destination, payload)
+    with pytest.raises(FileExistsError):
+        heap_probe._write(destination, {"traced_bytes": 0})
+    assert list(tmp_path.iterdir()) == [destination]
+    assert json.loads(destination.read_bytes()) == payload
+    if os.name != "nt":
+        assert destination.stat().st_mode & 0o077 == 0
 
 
 def test_real_lru_ownership_plateau_and_release(data: Path):

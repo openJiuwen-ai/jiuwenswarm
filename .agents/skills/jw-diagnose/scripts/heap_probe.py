@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import tracemalloc
@@ -76,9 +77,19 @@ def _holders(obj: object, evidence: dict, depth: int = 4) -> list[list[str]]:
 
 
 def _write(destination: str | Path, data: dict) -> None:
-    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as output:
-        json.dump(data, output, ensure_ascii=False)
+    """Publish a complete snapshot without replacing a previous capture."""
+    path = Path(destination)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".jw-heap-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(data, output, ensure_ascii=False)
+        # Readers use the final name as a completion signal. POSIX rename would overwrite it.
+        if os.name == "nt":
+            os.rename(temporary, path)
+        else:
+            os.link(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def snapshot(destination: str | Path, retained_type: str | None = None) -> dict:
