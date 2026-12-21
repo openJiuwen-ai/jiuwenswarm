@@ -6,41 +6,130 @@ import hashlib
 import logging
 import os
 import sys
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
+from types import FunctionType, MethodType
 from typing import Any, Literal
 
+from openjiuwen.agent_teams.paths import get_agent_teams_home as get_agent_teams_dir
+from openjiuwen.core.foundation.tool.utils.callable_schema_extractor import (
+    CallableSchemaExtractor,
+)
 from openjiuwen.core.sys_operation import (
     LocalWorkConfig,
     OperationMode,
     SandboxGatewayConfig,
+    SysOperation,
     SysOperationCard,
 )
+from openjiuwen.core.sys_operation import base as sysop_base
 from openjiuwen.core.sys_operation.config import (
     ContainerScope,
     PreDeployLauncherConfig,
     SandboxIsolationConfig,
 )
+from openjiuwen.harness.schema.deep_agent_spec import SysOperationSpec
+from pydantic import PrivateAttr
 
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import (
     get_sandbox_endpoint,
     get_sandbox_network_mode,
     get_sandbox_runtime,
     get_sandbox_startup_mode,
 )
-from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-from jiuwenswarm.common.paths import get_profile_data_dir
-from jiuwenswarm.common.projectless_workspace import ProjectlessTaskWorkspace, get_projectless_tasks_dir
 from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_sessions_dir,
     get_agent_teams_dir,
     get_agent_workspace_dir,
     get_config_file,
+    get_profile_data_dir,
     get_user_workspace_dir,
+)
+from jiuwenswarm.common.projectless_workspace import (
+    ProjectlessTaskWorkspace,
+    get_projectless_tasks_dir,
 )
 from jiuwenswarm.enterprise.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
+
+
+class TurnOperationSpec(SysOperationSpec):
+    """Share the turn-owned operation with SDK tools without global registration."""
+
+    _operation: SysOperation | None = PrivateAttr(default=None)
+
+    @classmethod
+    def bind(cls, card: SysOperationCard, operation: SysOperation) -> TurnOperationSpec:
+        spec = cls(id=card.id, mode=card.mode, work_config=card.work_config, gateway_config=card.gateway_config)
+        spec._operation = operation
+        return spec
+
+    def resolve(self) -> SysOperation:
+        if self._operation is None:
+            self._operation = SysOperation(self.build_card())
+        return self._operation
+
+
+_BUILTIN_OPERATION_MODULES = frozenset(
+    f"openjiuwen.core.sys_operation.{backend}.{kind}_operation"
+    for backend in ("local", "sandbox")
+    for kind in ("fs", "shell", "code")
+)
+
+
+def _builtin_method(method: Any) -> FunctionType | None:
+    if not isinstance(method, MethodType):
+        return None
+    function = method.__func__
+    owner = type(method.__self__)
+    if (
+        owner.__module__ in _BUILTIN_OPERATION_MODULES
+        and isinstance(function, FunctionType)
+        and function.__module__ == owner.__module__
+    ):
+        if vars(owner).get(function.__name__) is function:
+            return function
+    return None
+
+
+@lru_cache(maxsize=128)
+def _builtin_schema(function: FunctionType) -> dict[str, Any]:
+    # Core skips self when inspecting an unbound function. Never retain the
+    # bound operation, which owns the session's workspace or sandbox config.
+    return CallableSchemaExtractor.generate_schema(function)
+
+
+@lru_cache(maxsize=128)
+def _builtin_description(function: FunctionType) -> str:
+    return CallableSchemaExtractor.extract_function_description(function)
+
+
+class _OperationSchemaExtractor(CallableSchemaExtractor):
+    """Reuse reflection results only for Core's fixed operation methods."""
+
+    @classmethod
+    def generate_schema(cls, callable_obj: Any) -> dict[str, Any]:
+        function = _builtin_method(callable_obj)
+        if function is not None:
+            return deepcopy(_builtin_schema(function))
+        return super().generate_schema(callable_obj)
+
+    @staticmethod
+    def extract_function_description(callable_obj: Any) -> str:
+        function = _builtin_method(callable_obj)
+        if function is not None:
+            return _builtin_description(function)
+        return CallableSchemaExtractor.extract_function_description(callable_obj)
+
+
+# Scope the compatibility hook to BaseOperation's module. Leave the shared
+# tool extractor, custom adapters and Runner registration lifecycle intact.
+if getattr(sysop_base, "CallableSchemaExtractor", None) is CallableSchemaExtractor:
+    sysop_base.CallableSchemaExtractor = _OperationSchemaExtractor
 
 
 PreserveFileSharingMode = Literal["mount"]
@@ -1332,7 +1421,7 @@ def create_sandbox_sysop_card(
 
 def create_local_sysop_card() -> SysOperationCard:
     """构造本地模式 SysOperationCard."""
-    logger.info("[sysop_builder] local SysOperationCard created (mode=LOCAL)")
+    logger.debug("[sysop_builder] local SysOperationCard created (mode=LOCAL)")
     return SysOperationCard(
         mode=OperationMode.LOCAL,
         work_config=LocalWorkConfig(shell_allowlist=None),

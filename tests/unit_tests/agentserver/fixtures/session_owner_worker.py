@@ -20,6 +20,8 @@ class OwnershipRuntime:
         # without constructing a model, AgentManager or external providers.
         self.runtime = AgentRuntime.__new__(AgentRuntime)
         self.runtime._closed = False
+        self.runtime._closing = False
+        self.runtime._pending_session_registrations = set()
         self.runtime._session_coordinator = RuntimeSessionCoordinator()
         self.runtime._session_runtime_locks = {}
         self.sessions: set[str] = set()

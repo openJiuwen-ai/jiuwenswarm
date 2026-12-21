@@ -31,6 +31,8 @@ from agent_gateway.common.mode_matrix import (
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot, release_chat_params
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
 from jiuwenswarm.runtime.context import chat_params_scope, current_chat_params
@@ -532,6 +534,7 @@ class AgentRuntime:
                 set_reporter(self.record_session_inactive_by_id)
         self._lifecycle_lock = asyncio.Lock()
         self._session_provision_prepares = 0
+        self._pending_session_registrations: set[asyncio.Event] = set()
         self._pending_session_provisions: set[PreparedSessionProvision[Any]] = set()
         self._started = False
         self._closed = False
@@ -1439,13 +1442,29 @@ class AgentRuntime:
                 stop_runner=True,
             )
         lock = self._session_runtime_locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
-            claim_runtime(session_id)
+        from jiuwenswarm.server.runtime.session.history_io import drain_history_io
+
+        async def claim_and_register() -> None:
+            # Keep the OS lock, lifecycle checks and durable write on one thread.
+            await asyncio.to_thread(claim_runtime, session_id)
             await self._session_coordinator.register_session(
                 session_id,
                 channel_id,
                 SessionPersistencePolicy.PERSISTENT,
             )
+
+        async with lock:
+            # Admission and tracking are atomic on the runtime loop. Never hold
+            # the global lifecycle lock across independent session claims.
+            if self._closing or self._closed:
+                raise RuntimeStateError("runtime is closing or closed")
+            finished = asyncio.Event()
+            self._pending_session_registrations.add(finished)
+            try:
+                await drain_history_io(claim_and_register())
+            finally:
+                self._pending_session_registrations.discard(finished)
+                finished.set()
 
     def _owns_session(self, session_id: str | None) -> bool:
         """Return whether the Coordinator owns the current Session generation."""
@@ -1469,7 +1488,7 @@ class AgentRuntime:
             mode,
             work_mode=work_mode,
         )
-        return is_single_agent_mode(deprecate_mode(canonical))
+        return canonical == NORMAL_MODE or is_single_agent_mode(deprecate_mode(canonical))
 
     async def _prepare_chat_turn(
         self,
@@ -1484,6 +1503,7 @@ class AgentRuntime:
         self._require_started()
         from jiuwenswarm.runtime.request import prepare_chat_turn
 
+        started_at = time.perf_counter()
         prepare_kwargs: dict[str, Any] = {"sync_metadata": sync_metadata}
         if recheck_team_plan is not None:
             prepare_kwargs["recheck_team_plan"] = recheck_team_plan
@@ -1497,6 +1517,10 @@ class AgentRuntime:
             request,
             channel_id,
             **prepare_kwargs,
+        )
+        logger.debug(
+            "Runtime chat admission request_id=%s prepare_turn_ms=%.2f",
+            request.request_id, (time.perf_counter() - started_at) * 1000,
         )
         from jiuwenswarm.runtime.team_controller import LazyTeamExecutionController
 
@@ -2534,6 +2558,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(agent, request.session_id)
 
             primary_error: BaseException | None = cancellation or execution_error
             if primary_error is not None:
@@ -3429,6 +3455,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(agent, request.session_id)
 
             if mailbox_turn and (
                 not activity_execution_succeeded or plan_error is not None
@@ -3823,6 +3851,16 @@ class AgentRuntime:
             if callable(close_stream):
                 await close_stream()
 
+    @staticmethod
+    async def _release_evaluation_turn(agent: Any, session_id: str) -> None:
+        try:
+            if agent is not None:
+                await agent.cleanup_session_runtime(session_id)
+        except Exception:
+            logger.warning("Failed to release evaluation session %s", session_id, exc_info=True)
+        finally:
+            eval_sessions.release(session_id)
+
     async def cleanup_session(
         self,
         *,
@@ -3890,6 +3928,7 @@ class AgentRuntime:
             session_id=session_id,
         )
         if reset_plan_state:
+            eval_sessions.release(session_id)
             self._plan_controller.reset_session(session_id)
         return cleaned
 
@@ -4621,6 +4660,9 @@ class AgentRuntime:
                     "commit or abort them before close"
                 )
             self._closing = True
+            # Include every accepted claim in the coordinator shutdown snapshot.
+            for finished in tuple(self._pending_session_registrations):
+                await finished.wait()
             notifications = tuple(self._team_card_notifications)
             for task in notifications:
                 task.cancel()
@@ -5092,7 +5134,11 @@ class AgentRuntime:
         if isinstance(raw_mode, str) and raw_mode.strip():
             from jiuwenswarm.runtime.request import resolve_request_runtime_mode
 
-            if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
+            if not (
+                is_normal_mode(resolved_mode)
+                or is_single_agent_mode(deprecate_mode(resolved_mode))
+                or is_team_mode(resolved_mode)
+            ):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
             if request.channel_id == "tui":
@@ -5108,9 +5154,10 @@ class AgentRuntime:
                 # Control requests must address the persisted route even if the client is stale.
             # A committed mode.set fixes the route; chat may only drift plan state.
             elif request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
-                if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
-                    resolved_mode
-                ):
+                stored_base_mode = NORMAL_MODE if is_normal_mode(resolved_mode) else base_mode_without_plan(
+                    resolved_mode,
+                )
+                if base_mode_without_plan(requested_mode.canonical_mode) == stored_base_mode:
                     return request, metadata
             elif requested_mode.is_team == is_team_mode(resolved_mode):
                 return request, metadata
@@ -5555,6 +5602,12 @@ class AgentRuntime:
         """Idempotently adopt direct callers that already own a product ID."""
         session_id = str(request.session_id or "").strip()
         snapshot = self._session_coordinator.snapshot_session(session_id)
+        if snapshot is None:
+            # A concurrent create may still be publishing its durable claim.
+            lock = self._session_runtime_locks.get(session_id)
+            if lock is not None and lock.locked():
+                async with lock:
+                    snapshot = self._session_coordinator.snapshot_session(session_id)
         if snapshot is not None and snapshot.state not in {
             RuntimeSessionState.QUIESCING,
             RuntimeSessionState.CLOSED,

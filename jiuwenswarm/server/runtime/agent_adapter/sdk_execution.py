@@ -159,7 +159,10 @@ class SDKExecutionDriver:
         )
 
         config_base = getattr(owner, "_config_base_cache", None)
+        from openjiuwen.core.session.checkpointer.noop import NoopCheckpointer
+
         session = self._create_session(
+            checkpointer=NoopCheckpointer() if getattr(owner, "_single_use_evaluation", False) else None,
             session_id=session_id,
             card=getattr(owner._instance, "card", None),
             kv_cache_runtime=get_kv_cache_runtime(

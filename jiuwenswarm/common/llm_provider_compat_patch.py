@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from functools import wraps
 from typing import Any
 from urllib.parse import urlparse
 from weakref import WeakSet
@@ -268,6 +269,67 @@ def _patch_openai_tool_call_fragments(client_class: type, client_module: Any) ->
     setattr(client_class, _TOOL_CALL_PATCH_FLAG, True)
 
 
+def _install_stream_reuse(client_class: type) -> None:
+    """Finish fixed-length SSE framing before the SDK stops at [DONE]."""
+    build = getattr(client_class, "_build_async_openai_client", None)
+    if build is None or getattr(build, "_swarm_stream_reuse", False):
+        return
+    import httpx
+
+    class FramedStream(httpx.AsyncByteStream):
+        def __init__(self, source: httpx.AsyncByteStream, length: int) -> None:
+            self.source = source
+            self.length = length
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            remaining = self.length
+            final = None
+            async for chunk in self.source:
+                if final is not None:
+                    yield final
+                    final = None
+                remaining -= len(chunk)
+                if remaining == 0:
+                    # HTTP/1.1 EndOfMessage is already buffered. Let httpcore
+                    # return the connection to the pool before exposing DONE.
+                    final = chunk
+                else:
+                    yield chunk
+            if final is not None:
+                yield final
+
+        async def aclose(self) -> None:
+            await self.source.aclose()
+
+    async def finish_sse(response: httpx.Response) -> None:
+        headers = response.headers
+        if (
+            response.status_code == 200
+            and response.http_version == "HTTP/1.1"
+            and response.request.url.path.endswith("/chat/completions")
+        ):
+            is_sse_stream = (
+                headers.get("content-type", "").split(";")[0].strip().lower() == "text/event-stream"
+                and "transfer-encoding" not in headers
+                and "close" not in headers.get("connection", "").lower()
+            )
+            if is_sse_stream and isinstance(response.stream, httpx.AsyncByteStream):
+                length = headers.get("content-length", "")
+                if length.isdecimal() and len(length) < 20 and int(length) > 0:
+                    response.stream = FramedStream(response.stream, int(length))
+
+    @wraps(build)
+    def build_with_reuse(self, timeout=None):
+        client = build(self, timeout=timeout)
+        transport = getattr(client, "_client", None)
+        if isinstance(transport, httpx.AsyncClient):
+            transport.event_hooks["response"].append(finish_sse)
+        return client
+
+    build_with_reuse._swarm_stream_reuse = True  # pylint: disable=protected-access
+    client_class._build_async_openai_client = build_with_reuse  # pylint: disable=protected-access
+
+
 def apply_provider_compat_patches() -> None:
     """Install narrowly-scoped request-shape patches once per process."""
     global _PROVIDER_PATCHES_APPLIED  # pylint: disable=global-statement
@@ -298,6 +360,7 @@ def apply_provider_compat_patches() -> None:
     _patch_openai_litellm_agent_id(OpenAIModelClient)
     if ResponsesModelClient is not None:
         _patch_openai_litellm_agent_id(ResponsesModelClient)
+    _install_stream_reuse(OpenAIModelClient)
     _PROVIDER_PATCHES_APPLIED = True
     logger.info("Provider compatibility patches applied")
 

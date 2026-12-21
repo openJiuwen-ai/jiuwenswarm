@@ -40,6 +40,7 @@ from jiuwenswarm.server.interrupt_intent import (
 )
 
 from jiuwenswarm.common.request_ext import lift_from_metadata
+from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
 from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
@@ -419,7 +420,8 @@ class ExecutionRequests:
                 request.request_id,
                 request.session_id,
                 request.channel_id,
-                preview_text(_request_query_text(request)),
+                "<evaluation>" if is_single_use_evaluation((request.params or {}).get("mode"))
+                else preview_text(_request_query_text(request)),
             )
 
         if request.req_method in {ReqMethod.CHAT_SEND, ReqMethod.CHAT_ANSWER}:
@@ -3182,8 +3184,10 @@ class ExecutionRequests:
         if not session_id:
             return None
 
-        metadata = get_session_metadata(session_id, cache_bust=True)
         raw_mode = params.get("mode")
+        if is_single_use_evaluation(raw_mode):
+            return None
+        metadata = get_session_metadata(session_id, cache_bust=True)
         effective_mode = (
             raw_mode
             if isinstance(raw_mode, str) and raw_mode.strip()

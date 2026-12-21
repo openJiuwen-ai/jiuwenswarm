@@ -28,6 +28,7 @@ from agent_gateway.common.mode_matrix import (
 
 from e2a.acp.protocol import build_acp_initialize_result
 from jiuwenswarm.common.config import get_available_models, get_config
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
@@ -65,6 +66,8 @@ def _normalize_channel_id(channel_id: str | None) -> str:
 
 
 def _normalize_mode(mode: str | None) -> str:
+    if is_normal_mode(mode):
+        return NORMAL_MODE
     return str(mode or "agent").strip() or "agent"
 
 
@@ -87,12 +90,10 @@ def _auto_permission_request_workspace(request: Any) -> str | None:
 
     params = getattr(request, "params", {})
     params = params if isinstance(params, dict) else {}
+    if not supports_phase_auto_root(params):
+        return None
     permission_config = get_config().get("permissions", {})
-    if (
-        not isinstance(permission_config, dict)
-        or not is_auto_permission_enabled(permission_config)
-        or not supports_phase_auto_root(params)
-    ):
+    if not isinstance(permission_config, dict) or not is_auto_permission_enabled(permission_config):
         return None
     metadata = getattr(request, "metadata", {})
     metadata = metadata if isinstance(metadata, dict) else {}
@@ -178,12 +179,17 @@ def _matches_single_agent_owner(cache_key: str, mode: str | None) -> bool:
     if mode is None:
         return True
     parts = str(cache_key).split(":", 2)
-    if len(parts) < 2 or parts[0] != _normalize_mode(mode):
+    if len(parts) < 2:
+        return False
+    # Cache keys written before the minimal->normal normalization still use the
+    # legacy "minimal" prefix; accept both the normalized and the requested form.
+    requested = {str(mode or "").strip(), _normalize_mode(mode)} - {""}
+    if parts[0] not in requested:
         return False
     if parts[0] == "ptc":
         return parts[1] in {"", "work", "code", "work.plan", "code.plan"}
     allowed = {"", "normal", "plan", "fast"} if parts[0] == "agent" else {"", "normal", "plan"}
-    return parts[0] in {"agent", "code", "minimal"} and parts[1] in allowed
+    return parts[0] in {"agent", "code", NORMAL_MODE, "minimal"} and parts[1] in allowed
 
 
 def _make_defined_agent_cache_key(
@@ -267,7 +273,11 @@ class AgentManager:
 
         from jiuwenswarm.enterprise.edition import is_enterprise
 
-        self.warm_pool = AgentWarmPool(self, default_web_work=not is_enterprise())
+        personal = not is_enterprise()
+        self.warm_pool = AgentWarmPool(
+            self, full_sessions=personal,
+            max_ready_slots=4 if personal else 1,
+        )
 
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the process-owned Heartbeat service into single and Team agents."""
@@ -725,7 +735,7 @@ class AgentManager:
             await asyncio.to_thread(
                 importlib.import_module,
                 "jiuwenswarm.server.runtime.agent_adapter.interface_minimal"
-                if mode_key == "minimal"
+                if is_normal_mode(mode_key)
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_code"
                 if use_code_adapter
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
@@ -1299,6 +1309,9 @@ class AgentManager:
             f"{channel_key}_{int(time.time() * 1000):x}_"
             f"{uuid.uuid4().hex[:12]}"
         )
+        from jiuwenswarm.common.projectless_workspace import note_new_session
+
+        note_new_session(session_id)
         logger.info(
             "[AgentManager] session id allocated: channel_id=%s session_id=%s",
             channel_key,
@@ -1340,6 +1353,7 @@ class AgentManager:
         role_instructions: str = "",
         npc_team: dict | None = None,
         npc_session: bool = False,
+        mode: str | None = None,
     ):
         token = str(create_token or "").strip()
         key = self.warm_pool.make_key(
@@ -1348,11 +1362,12 @@ class AgentManager:
             project_dir=project_dir,
             work_mode=work_mode,
             is_swarm=is_swarm,
+            **({"mode": mode} if mode is not None else {}),
         )
         # persist_session 不属于 WarmKey：同一预热 Agent 可服务开启或关闭的
         # Session，避免为布尔开关复制预热槽。但它属于 session.create 的幂等
         # 身份，同一 create_token 不允许用不同值重试。
-        create_signature = (key, bool(prewarm_eligible), bool(persist_session), bool(moa_enabled))
+        create_signature = (key, bool(persist_session), bool(moa_enabled))
         if permission_create_intent is not None:
             create_signature += (permission_create_intent,)
         if npc_session:
