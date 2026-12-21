@@ -113,6 +113,8 @@ async def invoke_stream(ctx: RequestContext, handler: Handler) -> None:
             ctx.request.session_id,
         )
         raise
+    except InteractionAnswerError as exc:
+        await ctx.sink.send_response(_error_response(ctx, exc, code=exc.code))
     except Exception as exc:
         logger.exception(
             "[AgentHTTPServer] stream failed: request_id=%s",

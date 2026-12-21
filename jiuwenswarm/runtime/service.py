@@ -2833,6 +2833,7 @@ class AgentRuntime:
             return
         self._validate_permission_answer(request)
         self._validate_answer_source(request)
+        self._validate_swarmflow_reply(request)
         is_session_input = self._is_session_input_request(request)
         is_team_session_message = (
             self._request_targets_team(request)

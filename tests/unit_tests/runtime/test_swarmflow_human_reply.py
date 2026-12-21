@@ -232,7 +232,24 @@ async def test_run_scoped_question_requires_run_id_before_dispatch(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_missing_run_id_returns_http_bad_request(monkeypatch) -> None:
+async def test_run_scoped_question_rejects_blank_stream_reply_before_dispatch(monkeypatch) -> None:
+    request = _reply_request()
+    request.is_stream = True
+    request.params["run_id"] = "  "
+    async with _waiting_runtime(monkeypatch, INTERACTION_ID) as (runtime, coordinator, _):
+        with pytest.raises(InteractionAnswerError, match="run_id is required"):
+            await anext(runtime.stream(request, trigger_hook=False))
+
+        assert not runtime.agent_manager.agent_calls
+        assert coordinator.unanswered_interactions(SESSION_ID) == frozenset({INTERACTION_ID})
+        request.params["run_id"] = "wf_1"
+        events = [event async for event in runtime.stream(request, trigger_hook=False)]
+        assert events[-1].event_type == "chat.final"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_stream", [False, True])
+async def test_missing_run_id_returns_http_bad_request(monkeypatch, is_stream) -> None:
     import httpx
 
     from jiuwenswarm.server.agent_http_routes import build_http_app
@@ -249,19 +266,29 @@ async def test_missing_run_id_returns_http_bad_request(monkeypatch) -> None:
             response = await client.post(
                 f"/api/v1/chat/{SESSION_ID}/actions/swarmflow-reply",
                 json=request.params,
+                headers={"Accept": "text/event-stream"} if is_stream else {},
             )
 
-        assert response.status_code == 400
-        assert response.json()["error"]["code"] == "INTERACTION_BAD_REQUEST"
+        if is_stream:
+            assert response.headers["content-type"].startswith("text/event-stream")
+            (frame,) = [json.loads(line[5:]) for line in response.iter_lines() if line.startswith("data:")]
+            assert frame["ok"] is False
+            assert frame["payload"]["code"] == "INTERACTION_BAD_REQUEST"
+        else:
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == "INTERACTION_BAD_REQUEST"
         dispatch.assert_not_awaited()
+        assert not runtime.agent_manager.agent_calls
         assert coordinator.unanswered_interactions(SESSION_ID) == frozenset({INTERACTION_ID})
 
 
 @pytest.mark.asyncio
-async def test_missing_run_id_returns_websocket_bad_request(monkeypatch) -> None:
+@pytest.mark.parametrize("is_stream", [False, True])
+async def test_missing_run_id_returns_websocket_bad_request(monkeypatch, is_stream) -> None:
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
     request = _reply_request()
+    request.is_stream = is_stream
     del request.params["run_id"]
     async with _waiting_runtime(monkeypatch, INTERACTION_ID) as (runtime, coordinator, dispatch):
         server = AgentWebSocketServer.__new__(AgentWebSocketServer)
@@ -276,6 +303,7 @@ async def test_missing_run_id_returns_websocket_bad_request(monkeypatch) -> None
         assert reply["status"] == "failed"
         assert reply["body"]["details"]["code"] == "INTERACTION_BAD_REQUEST"
         dispatch.assert_not_awaited()
+        assert not runtime.agent_manager.agent_calls
         assert coordinator.unanswered_interactions(SESSION_ID) == frozenset({INTERACTION_ID})
 
 

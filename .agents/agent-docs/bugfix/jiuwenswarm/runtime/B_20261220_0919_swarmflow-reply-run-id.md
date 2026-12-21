@@ -33,4 +33,6 @@ author_email: xiaoxundong@huawei.com
 
 只在运行时拒绝请求时，HTTP 会把参数错误包装为 500 和 `INTERNAL_ERROR`，WebSocket 的失败帧也会丢失错误码。两条路径现在显式处理 `InteractionAnswerError`。HTTP 非流式接口返回 400，`error.code` 为 `INTERACTION_BAD_REQUEST`。WebSocket 失败帧的 `body.details.code` 使用同一错误码。
 
-测试用进程内 HTTP 客户端请求实际的审批回复路由，并从 WebSocket 分发入口捕获序列化后的失败帧。两条用例都检查错误码、待答问题和未分发状态。
+流式入口也要在分发前检查运行编号。只校验 `invoke` 时，WebSocket 流仍报告成功，HTTP 事件流仍输出正常数据。只补运行时校验时，HTTP 事件流会把参数错误误报为 `INTERNAL_ERROR`。现在 HTTP 事件流已建立时返回一条 `ok=false` 的失败帧，`payload.code` 与非流式错误码一致。
+
+测试用进程内 HTTP 客户端请求实际的审批回复路由，并从 WebSocket 分发入口捕获序列化后的失败帧。两种传输方式都覆盖流式和非流式请求，检查错误码、待答问题和未分发状态。运行时测试还验证了空白编号被拒绝后，补回原编号可以正常接收流式结果。
