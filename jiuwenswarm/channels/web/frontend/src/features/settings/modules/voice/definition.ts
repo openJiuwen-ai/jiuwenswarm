@@ -20,5 +20,12 @@ export const voiceModule: SettingsModuleDefinition = {
       titleKey: 'settingsPanel.experimental.taskAsr',
       items: [{ id: 'task-asr-enabled', component: 'custom', render: TaskAsrSetting }],
     },
+    {
+      id: 'playback',
+      titleKey: 'settingsPanel.voice.playback',
+      items: [
+        { id: 'automatic-tts-enabled', component: 'switch', key: 'automatic_tts_enabled', source: 'voicePlayback' },
+      ],
+    },
   ],
 };

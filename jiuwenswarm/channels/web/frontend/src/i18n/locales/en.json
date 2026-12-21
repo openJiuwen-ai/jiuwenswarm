@@ -1219,6 +1219,7 @@
       "noSupportingModel": "No configured model supports affinity. Configure one in Models first."
     },
     "voice": {
+      "playback": "Speech playback",
       "connectionFailed": "Connection failed. Check the endpoint, API key and model, then try again.",
       "connectionSuccess": "Model connection verified",
       "testConnection": "Test model connection",
@@ -1856,6 +1857,10 @@
       "task_asr_enabled": {
         "title": "Speech transcription",
         "description": "Enable microphone speech transcription in task conversations."
+      },
+      "automatic_tts_enabled": {
+        "title": "Automatically read replies aloud",
+        "description": "Use the configured speech synthesis model to read chat replies aloud in this browser."
       },
       "skill_evolution": {
         "title": "Automatic evolution and retention of local skills",

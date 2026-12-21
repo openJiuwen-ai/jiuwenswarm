@@ -14,6 +14,7 @@ const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
 let parseHistoryJsonFileToPreviewMessages, i18n;
 let useWebSocket, useChatStore, useSessionStore, useGoalStore, webClient, TaskQueue, ChatTimelineList, buildTimelineItems;
 let useAgentCatalogStore;
+let useAuthStore, getAutomaticTtsEnabled, SettingItemRenderer, SettingsServicesProvider, voiceModule;
 
 before(async () => {
   const outdir = join(frontendRoot, 'node_modules/.cache/session-input');
@@ -24,6 +25,8 @@ before(async () => {
       sessionStore: 'src/stores/sessionStore.ts',
       goalStore: 'src/stores/goalStore.ts',
       agentCatalog: 'src/stores/agentCatalogStore.ts',
+      authStore: 'src/stores/authStore.ts',
+      automaticTts: 'src/features/voice/automaticTtsPreference.ts',
       webClient: 'src/services/webClient.ts',
       timeline: 'src/features/chatTimeline/buildTurnTimeline.ts',
       history: 'src/features/historyRestore.ts',
@@ -44,7 +47,13 @@ before(async () => {
       setup(builder) {
         builder.onResolve({ filter: /^queue-component$/ }, () => ({ path: 'queue-component', namespace: 'queue-entry' }));
         builder.onLoad({ filter: /.*/, namespace: 'queue-entry' }, () => ({
-          contents: 'export { AgentActivityCard as TaskQueue } from "./src/components/ChatPanel/index.tsx"; export { ChatTimelineList } from "./src/components/ChatPanel/MessageList.tsx";',
+          contents: [
+            'export { AgentActivityCard as TaskQueue } from "./src/components/ChatPanel/index.tsx";',
+            'export { ChatTimelineList } from "./src/components/ChatPanel/MessageList.tsx";',
+            'export { SettingItemRenderer } from "./src/features/settings/components/SettingItemRenderer.tsx";',
+            'export { SettingsServicesProvider } from "./src/features/settings/services/SettingsServicesProvider.tsx";',
+            'export { voiceModule } from "./src/features/settings/modules/voice/definition.ts";',
+          ].join('\n'),
           resolveDir: frontendRoot,
         }));
         builder.onResolve({ filter: /\.svg\?react$/ }, ({ path }) => ({ path, namespace: 'svg-react-stub' }));
@@ -67,14 +76,16 @@ before(async () => {
   ({ useSessionStore } = await load('sessionStore'));
   ({ useGoalStore } = await load('goalStore'));
   ({ useAgentCatalogStore } = await load('agentCatalog'));
+  ({ useAuthStore } = await load('authStore'));
+  ({ getAutomaticTtsEnabled } = await load('automaticTts'));
   ({ webClient } = await load('webClient'));
   ({ buildTimelineItems } = await load('timeline'));
   ({ parseHistoryJsonFileToPreviewMessages } = await load('history'));
   ({ default: i18n } = await load('i18n'));
-  ({ TaskQueue, ChatTimelineList } = await load('TaskQueue'));
+  ({ TaskQueue, ChatTimelineList, SettingItemRenderer, SettingsServicesProvider, voiceModule } = await load('TaskQueue'));
 });
 
-async function mount(context) {
+async function mount(context, { showAutomaticTtsSetting = false } = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', virtualConsole: new VirtualConsole() });
   const sockets = [];
   class Socket {
@@ -82,6 +93,7 @@ async function mount(context) {
     readyState = 0;
     requests = [];
     listeners = [];
+    autoRespondToTts = true;
     constructor() {
       sockets.push(this);
       queueMicrotask(() => {
@@ -92,7 +104,7 @@ async function mount(context) {
     send(raw) {
       const request = JSON.parse(raw);
       this.requests.push(request);
-      if (request.method === 'tts.synthesize') queueMicrotask(() => this.response(request.id));
+      if (request.method === 'tts.synthesize' && this.autoRespondToTts) queueMicrotask(() => this.response(request.id));
     }
     receive(event, payload) {
       this.onmessage({ data: JSON.stringify({ type: 'event', event, payload }) });
@@ -134,6 +146,9 @@ async function mount(context) {
   useSessionStore.getState().setMode(sid, 'agent');
   useGoalStore.getState().ensureRuntime(sid);
   let api;
+  const automaticTtsItem = voiceModule.sections.flatMap((section) => section.items)
+    .find((item) => item.id === 'automatic-tts-enabled');
+  const request = async () => ({});
   function Probe() {
     api = useWebSocket({ activeSessionId: sid });
     const activeId = useChatStore((state) => state.activeSessionId);
@@ -148,6 +163,10 @@ async function mount(context) {
       }),
       createElement(A2UIProvider, null,
         createElement(ChatTimelineList, { messages: messages ?? [], sessionId: activeId, virtualized: false }),
+      ),
+      showAutomaticTtsSetting && createElement(SettingsServicesProvider,
+        { isConnected: true, connectionState: 'ready', request },
+        createElement(SettingItemRenderer, { item: automaticTtsItem }),
       ),
     );
   }
@@ -222,6 +241,79 @@ function addOriginalUser(c, content = 'original question') {
     timestamp: new Date(Date.now() - 1_000).toISOString(),
   }));
 }
+
+test('ordinary chat only requests and plays TTS after opting in through Voice settings', async (context) => {
+  const c = await mount(context, { showAutomaticTtsSetting: true });
+  const played = [];
+  let paused = 0;
+  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  Object.defineProperty(globalThis, 'Audio', { configurable: true, writable: true, value: class {
+    constructor(src) { this.src = src; }
+    async play() { played.push(this.src); }
+    pause() { paused += 1; }
+  } });
+  try {
+    c.socket.autoRespondToTts = false;
+    const toggle = document.querySelector('[data-variant="automatic-tts-enabled"][role="switch"]');
+    const ttsRequests = () => c.socket.requests.filter((request) => request.method === 'tts.synthesize');
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    c.receive('chat.final', { request_id: 'original', content: 'Silent by default' });
+    await c.flush();
+    assert.equal(ttsRequests().length, 0);
+
+    await act(async () => toggle.click());
+    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+    assert.equal(getAutomaticTtsEnabled(), true);
+    c.receive('chat.processing_status', { is_processing: true, request_id: 'enabled' });
+    c.receive('chat.final', { request_id: 'enabled', content: 'Read this reply' });
+    await c.flush();
+    const request = ttsRequests().at(-1);
+    assert.equal(request.params.text, 'Read this reply');
+    c.socket.response(request.id, true, { payload: { success: true, audio_base64: 'YWJj', audio_mime: 'audio/mpeg' } });
+    await c.flush();
+    assert.deepEqual(played, ['data:audio/mpeg;base64,YWJj']);
+
+    await act(async () => toggle.click());
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    assert.equal(paused, 1);
+    c.receive('chat.processing_status', { is_processing: true, request_id: 'disabled' });
+    c.receive('chat.final', { request_id: 'disabled', content: 'Silent again' });
+    await c.flush();
+    assert.equal(ttsRequests().length, 1);
+  } finally {
+    await c.dispose();
+    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
+    else delete globalThis.Audio;
+  }
+});
+
+test('disabling automatic TTS discards in-flight audio and keeps account preferences separate', async (context) => {
+  const c = await mount(context, { showAutomaticTtsSetting: true });
+  const previousUserId = useAuthStore.getState().userId;
+  try {
+    c.socket.autoRespondToTts = false;
+    const toggle = document.querySelector('[data-variant="automatic-tts-enabled"][role="switch"]');
+    act(() => useAuthStore.setState({ userId: 'account-a' }));
+    await act(async () => toggle.click());
+    c.receive('chat.final', { request_id: 'original', content: 'Pending speech' });
+    await c.flush();
+    const request = c.socket.requests.find((request) => request.method === 'tts.synthesize');
+    assert.ok(request);
+    await act(async () => toggle.click());
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    await act(async () => toggle.click());
+    c.socket.response(request.id, true, { payload: { success: true, audio_base64: 'YWJj' } });
+    await c.flush();
+    assert.equal(c.runtime().messages.some((message) => message.audioBase64), false);
+    act(() => useAuthStore.setState({ userId: 'account-b' }));
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    act(() => useAuthStore.setState({ userId: 'account-a' }));
+    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  } finally {
+    act(() => useAuthStore.setState({ userId: previousUserId }));
+    await c.dispose();
+  }
+});
 
 test('committed status revision rejects stale live frames', async (context) => {
   const c = await mount(context);

@@ -112,11 +112,13 @@ import {
   shouldMarkCronUnreadFromFinal,
 } from '../features/cron/cronUnreadFallback';
 import { createStreamDeltaBatcher } from '../services/streamDeltaBatcher';
+import { getAutomaticTtsEnabled, subscribeAutomaticTts } from '../features/voice/automaticTtsPreference';
 import {
   fetchTtsAudio,
   playAudioBase64,
   sanitizeTtsText,
   stopAllTts,
+  stopGlobalAudio,
   collapseWs,
   findAssistantSegmentIdForFinal,
   normalizeFinalContent,
@@ -1134,6 +1136,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // 同步更新 ref，避免竞态条件
   // 必须在渲染阶段同步更新，否则 effect 执行之前收到的事件会被错误过滤
   const userInputVersionRef = useRef(0);
+  const pendingTtsRequestsRef = useRef(new Set<AbortController>());
   // 企业版团队取消成功后，丢掉该会话迟到的正文和 is_processing:true，直到用户再发一句。
   const teamCancelLiveSuppressRef = useRef(new Set<string>());
   // Sessions whose current round has written a failure (chat.error / execution.error).
@@ -1439,8 +1442,22 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     optimisticUserBubblesRef.current.delete(requestId);
   }, []);
 
+  useEffect(() => {
+    const cancelAutomaticPlayback = () => {
+      pendingTtsRequestsRef.current.forEach((controller) => controller.abort());
+      pendingTtsRequestsRef.current.clear();
+      stopGlobalAudio();
+    };
+    const unsubscribe = subscribeAutomaticTts(cancelAutomaticPlayback);
+    return () => {
+      unsubscribe();
+      cancelAutomaticPlayback();
+    };
+  }, []);
+
   const handleTtsPlayback = useCallback(
     (sessionId: string, messageId: string, content: string) => {
+      if (!getAutomaticTtsEnabled()) return;
       const sanitized = sanitizeTtsText(content);
       if (!sanitized || sanitized.startsWith('[任务已中断]')) {
         return;
@@ -1453,8 +1470,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
       void (async () => {
         const versionAtStart = userInputVersionRef.current;
-        const response = await fetchTtsAudio(sanitized);
-        if (!response?.success || !response.audio_base64) {
+        const controller = new AbortController();
+        pendingTtsRequestsRef.current.add(controller);
+        const response = await fetchTtsAudio(sanitized, controller.signal);
+        pendingTtsRequestsRef.current.delete(controller);
+        if (controller.signal.aborted || !getAutomaticTtsEnabled() || !response?.success || !response.audio_base64) {
           return;
         }
 
