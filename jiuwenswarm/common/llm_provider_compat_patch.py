@@ -8,6 +8,8 @@ from typing import Any
 from urllib.parse import urlparse
 from weakref import WeakSet
 
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
 
 logger = logging.getLogger("jiuwenswarm.llm_provider_compat_patch")
 
@@ -109,10 +111,81 @@ def _patch_openai_modelarts_tool_choice(client_class: type) -> None:
     _OPENAI_PATCHED_CLASSES.add(client_class)
 
 
+#: LiteLLM attributes spend logs to ``metadata.agent_id``; declare the product
+#: line here instead of making every caller pass it per request. Only the
+#: appliance (AgentOS) deployment routes model traffic through LiteLLM.
+_LITELLM_AGENT_ID = "jiuwenswarm"
+_AGENT_ID_PATCH_FLAG = "_litellm_agent_id_patch_applied"
+_LITELLM_AGENT_ID_BUILDERS = (
+    ("_build_request_params", "metadata"),
+    ("_build_responses_request_body", "litellm_metadata"),
+)
+
 _PARSE_CHUNK_ATTR = "_parse_stream_chunk"
 _PARSE_LINE_ATTR = "_parse_gateway_stream_line"
 _BUILD_PARAMS_ATTR = "_build_request_params"
 _TOOL_CALL_PATCH_FLAG = "_tool_call_fragment_patch_applied"
+
+
+def _with_litellm_agent_id(params: dict[str, Any], field: str) -> dict[str, Any]:
+    """Merge the product-line agent id into an existing request metadata dict."""
+    previous = params.get(field)
+    if isinstance(previous, Mapping):
+        metadata = dict(previous)
+    else:
+        if previous is not None:
+            logger.warning(
+                "Replacing non-mapping %s payload while tagging the LiteLLM agent id",
+                field,
+            )
+        metadata = {}
+    metadata.setdefault("agent_id", _LITELLM_AGENT_ID)
+    params[field] = metadata
+    return params
+
+
+def _patch_litellm_agent_id_builder(client_class: type, method_name: str, field: str) -> bool:
+    """Wrap one request-body builder; return False when the class lacks it."""
+    flag = f"{_AGENT_ID_PATCH_FLAG}_{method_name}"
+    if getattr(client_class, flag, False):
+        return True
+    original = getattr(client_class, method_name, None)
+    if original is None:
+        return False
+
+    def _tagged_request_builder(self, *args, **kwargs):
+        payload = original(self, *args, **kwargs)
+        if not isinstance(payload, dict) or not is_agentos_runtime():
+            return payload
+        return _with_litellm_agent_id(payload, field)
+
+    setattr(client_class, method_name, _tagged_request_builder)
+    setattr(client_class, flag, True)
+    return True
+
+
+def _patch_openai_litellm_agent_id(client_class: type) -> None:
+    """Tag appliance model calls with the LiteLLM spend-log agent id.
+
+    The proxy reads ``metadata.agent_id`` for ``/chat/completions`` but
+    ``litellm_metadata.agent_id`` for ``/responses`` (see
+    ``_get_metadata_variable_name``), so each transport gets its own field.
+    Each builder is wrapped independently, so the same call works whether both
+    live on ``OpenAIModelClient`` or core later moves the Responses builder to
+    ``ResponsesModelClient``. Appliance model configs set
+    ``extensions.kv_cache.mode: affinity``; core's affinity branch still posts
+    to the same ``api_base`` (the LiteLLM proxy), so affinity requests are
+    tagged too instead of being skipped by a client-level mode check.
+    """
+    patched = False
+    for method_name, field in _LITELLM_AGENT_ID_BUILDERS:
+        if _patch_litellm_agent_id_builder(client_class, method_name, field):
+            patched = True
+    if not patched:
+        logger.warning(
+            "OpenAI client %s has no LiteLLM request builder; agent_id patch NOT applied",
+            client_class.__name__,
+        )
 
 
 def _is_continuation_of(prev: Any, fragment: Any) -> bool:
@@ -211,10 +284,20 @@ def apply_provider_compat_patches() -> None:
     except ImportError as exc:
         logger.warning("Unable to import model clients; skipping provider patches: %s", exc)
         return
+    try:
+        from openjiuwen.core.foundation.llm.model_clients.responses_model_client import (
+            ResponsesModelClient,
+        )
+    except ImportError:
+        # Older core keeps the Responses builder on OpenAIModelClient itself.
+        ResponsesModelClient = None
 
     _patch_anthropic_modelarts(AnthropicModelClient)
     _patch_openai_modelarts_tool_choice(OpenAIModelClient)
     _patch_openai_tool_call_fragments(OpenAIModelClient, openai_model_client)
+    _patch_openai_litellm_agent_id(OpenAIModelClient)
+    if ResponsesModelClient is not None:
+        _patch_openai_litellm_agent_id(ResponsesModelClient)
     _PROVIDER_PATCHES_APPLIED = True
     logger.info("Provider compatibility patches applied")
 

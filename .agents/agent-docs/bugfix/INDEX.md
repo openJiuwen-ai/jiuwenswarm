@@ -861,6 +861,7 @@ generated: true
 | [B_20261217_1524_mixed-root-archive-reject](jiuwenswarm/common/B_20261217_1524_mixed-root-archive-reject.md) | B | 混合根资产包被当作单根包接受，顶层散落文件被静默忽略 | owen_20251203 | 无独立 D：无独立设计文档；属既有单根包判定契约的小范围修复，只补全判定口径，不改变解包流程与产物结构。 |
 | [B_20261215_1433_mcp-env-resolver-empty-store](jiuwenswarm/common/B_20261215_1433_mcp-env-resolver-empty-store.md) | B | 凭证库为空时 ${VAR} 占位符不回退系统环境变量，连接器把字面量发出去 | joker320 | 无独立 D：对齐 build_mcp_credential_resolver 与 connect_mcp 预检既有口径的一致性局部修复。 |
 | [B_20261218_1600_login-models-block-model-list](jiuwenswarm/common/B_20261218_1600_login-models-block-model-list.md) | B | 登录服务卡住时自定义模型列表超时 | zhangfuzhi | 无独立 D：局部修复，方案由用户确认后直接实施，没有独立设计；主要改动见 agent-gateway 仓同名记录。 |
+| [B_20261218_1115_litellm-agent-id-spend-attribution](jiuwenswarm/common/B_20261218_1115_litellm-agent-id-spend-attribution.md) | B | 一体机模型调用未携带 agent_id，LiteLLM 消费日志无法按产品线归因 | liangfuqi | 无独立 D：仅在一体机的 LiteLLM 请求体上补齐归因字段，不改模型选择、路由、计费与请求参数语义；无独立设计。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
