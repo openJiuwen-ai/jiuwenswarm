@@ -141,11 +141,6 @@ def _with_litellm_agent_id(params: dict[str, Any], field: str) -> dict[str, Any]
     return params
 
 
-def _skips_affinity_gateway(client: Any) -> bool:
-    check = getattr(client, "_uses_affinity_gateway", None)
-    return bool(check()) if callable(check) else False
-
-
 def _patch_litellm_agent_id_builder(client_class: type, method_name: str, field: str) -> bool:
     """Wrap one request-body builder; return False when the class lacks it."""
     flag = f"{_AGENT_ID_PATCH_FLAG}_{method_name}"
@@ -158,8 +153,6 @@ def _patch_litellm_agent_id_builder(client_class: type, method_name: str, field:
     def _tagged_request_builder(self, *args, **kwargs):
         payload = original(self, *args, **kwargs)
         if not isinstance(payload, dict) or not is_agentos_runtime():
-            return payload
-        if _skips_affinity_gateway(self):
             return payload
         return _with_litellm_agent_id(payload, field)
 
@@ -176,8 +169,10 @@ def _patch_openai_litellm_agent_id(client_class: type) -> None:
     ``_get_metadata_variable_name``), so each transport gets its own field.
     Each builder is wrapped independently, so the same call works whether both
     live on ``OpenAIModelClient`` or core later moves the Responses builder to
-    ``ResponsesModelClient``. Ascend KV-cache affinity requests bypass the proxy
-    and must stay untouched.
+    ``ResponsesModelClient``. Appliance model configs set
+    ``extensions.kv_cache.mode: affinity``; core's affinity branch still posts
+    to the same ``api_base`` (the LiteLLM proxy), so affinity requests are
+    tagged too instead of being skipped by a client-level mode check.
     """
     patched = [
         method_name
