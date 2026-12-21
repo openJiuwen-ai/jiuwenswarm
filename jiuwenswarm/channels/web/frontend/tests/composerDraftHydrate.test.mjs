@@ -8,7 +8,24 @@ import {
   createComposerSkillRange,
   readComposerSkillPositions,
   readComposerText,
+  replaceComposerDraftText,
 } from '../node_modules/.cache/composer-draft-hydrate/composerDraftHydrate.mjs';
+
+test('replacing a draft removes skill chips and treats the entire replacement as text', () => {
+  const dom = new JSDOM('<div></div>');
+  try {
+    const editor = dom.window.document.querySelector('div');
+    for (const value of ['<b>报告</b>\nsecond line', 'old text', '']) {
+      editor.innerHTML = 'old <span data-skill="writer" contenteditable="false">Writer</span>text';
+      replaceComposerDraftText(editor, value);
+      assert.equal(readComposerText(editor), value);
+      assert.equal(editor.childElementCount, 0);
+      assert.deepEqual(readComposerSkillPositions(editor), []);
+    }
+  } finally {
+    dom.window.close();
+  }
+});
 
 test('only parameterized draft slash commands become chips (#5771)', () => {
   assert.equal(isComposerSlashChipCommand('persist'), true);

@@ -26,7 +26,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     node_config,
     node_pipeline,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,  # re-exported; image/compose handlers call it on this module
     get_default_project_session_workspace_dir,
 )
@@ -767,7 +767,7 @@ def note_media_settings_gap(ctx: object, kind: str, where: str) -> str | None:
     Settings > Agent writes only to ``.env``, so reload it first; otherwise a
     slot the user just fixed is reported from stale ``os.environ`` values.
     """
-    from jiuwenswarm.common.utils import get_env_file
+    from jiuwenswarm.common.paths import get_env_file
     from jiuwenswarm.dotenv_early import load_dotenv_runtime
     from jiuwenswarm.server.runtime.designer import media_generation
 
@@ -809,7 +809,7 @@ async def generate_designer_image(
     """
     import asyncio
 
-    from jiuwenswarm.common.utils import get_env_file
+    from jiuwenswarm.common.paths import get_env_file
     from jiuwenswarm.dotenv_early import load_dotenv_runtime
     from jiuwenswarm.server.runtime.designer import media_generation
 

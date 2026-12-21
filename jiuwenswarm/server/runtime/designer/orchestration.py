@@ -4435,6 +4435,7 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         if isinstance(meta.get("spatial_lock_by_setting"), dict)
         else {}
     )
+    scene_master_by_setting: dict[str, str] = {}
     setting_order: list[str] = []
     for n in frame_nodes:
         sid = str((n.get("config") or {}).get("setting_id") or "set_1").strip() or "set_1"
@@ -4487,6 +4488,16 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         cfg["setting_id"] = setting_id
         strategy = "compose_from_character_specs"
         if assign_strategy and role == "clip":
+            # Share scene information without creating a video dependency on a prior shot.
+            node_id = str(node["id"])
+            master = scene_master_by_setting.setdefault(setting_id, node_id)
+            cfg["is_scene_master"] = master == node_id
+            cfg["scene_master_node_id"] = master
+            cfg.pop("prior_clip_node_id", None)
+            if master == node_id:
+                cfg.pop("scene_prompt_handoff_from", None)
+            else:
+                cfg["scene_prompt_handoff_from"] = master
             cfg["clip_strategy"] = strategy
 
         specs = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else None
@@ -4511,6 +4522,9 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
             "costume_lock": costume_lock,
             "scene_node_id": None,
             "master_scene_node_id": None,
+            "scene_master_node_id": cfg.get("scene_master_node_id"),
+            "is_scene_master": bool(cfg.get("is_scene_master")),
+            "scene_prompt_handoff_from": cfg.get("scene_prompt_handoff_from"),
             "clip_strategy": "compose_from_character_specs",
             "setting_id": setting_id,
             "view_key": cfg.get("view_key"),
@@ -4625,7 +4639,7 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         node["config"] = cfg
 
     meta["scene_consistency_mode"] = "scene_specs_plus_clips"
-    meta.pop("scene_masters", None)
+    meta["scene_masters"] = scene_master_by_setting
     meta["scene_locks"] = dict(scene_locks)
     graph["metadata"] = meta
     notes.extend(_ensure_all_character_specs_precede_clips(graph))

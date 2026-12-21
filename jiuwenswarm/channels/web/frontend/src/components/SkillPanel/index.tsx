@@ -30,7 +30,11 @@ import { SourceManagerModal } from '../../features/SourceManagerModal';
 import { SkillNetSearchModal } from '../../features/SkillNetSearchModal';
 import { ClawHubSearchModal } from '../../features/ClawHubSearchModal';
 import { TeamSkillsHubModal } from '../../features/TeamSkillsHubModal';
-import { normalizeSkillNetUrl, resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
+import {
+  builtinCapabilityForMarketplaceSkill,
+  normalizeSkillNetUrl,
+  resolveMarketplaceInstalledLocalName,
+} from '../../utils/skillNetUrl';
 import { computeMySkills, filterEnabledMySkills } from '../../utils/mySkills';
 import { Switch } from '../Switch';
 import {
@@ -600,7 +604,11 @@ export function SkillPanel({
                   })
                 : `${data.detail || t('skills.errors.installFailed')}\n${t('skills.overwriteConfirm')}`;
             const overwrite = window.confirm(confirmText);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 同上：confirm 被浏览器拦截时静默返回 false，这里补可见反馈。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             force = true;
             continue;
           }
@@ -790,7 +798,12 @@ export function SkillPanel({
   }, []);
 
   // 新建会话并将技能选中到输入框：只有集群技能进集群模式，其余（普通技能、技能包等）固定单 agent
-  const handleGoToChat = useCallback((skillName: string, skillType?: string, resetAttachmentDrafts = false) => {
+  const handleGoToChat = useCallback((
+    skillName: string,
+    skillType?: string,
+    resetAttachmentDrafts = false,
+    capability?: string,
+  ) => {
     window.dispatchEvent(
       new CustomEvent('jiuwen:new-conversation', {
         detail: {
@@ -798,6 +811,9 @@ export function SkillPanel({
           mode: skillType === 'swarm_skill' ? ('team' as const) : ('agent' as const),
           preserveDraft: true,
           resetAttachmentDrafts,
+          ...(capability
+            ? { metadata: { scene: 'use_builtin_capability', capability } }
+            : {}),
         },
       }),
     );
@@ -807,9 +823,15 @@ export function SkillPanel({
     (skill: MarketplacePluginItem) => {
       const localName = resolveMarketplaceInstalledLocalName(skill, skills, installedSkillNames);
       if (localName) {
+        const capability = builtinCapabilityForMarketplaceSkill(skill, localName);
         return {
           icon: <NewConversationIcon aria-hidden />,
-          onClick: () => handleGoToChat(localName, skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined),
+          onClick: () => handleGoToChat(
+            localName,
+            skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined,
+            false,
+            capability,
+          ),
           tooltip: t('skills.actions.goTry'),
         };
       }
@@ -1023,7 +1045,12 @@ export function SkillPanel({
             const overwrite = confirmOverwrite
               ? await confirmOverwrite(confirmMessage)
               : window.confirm(confirmMessage);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 浏览器拦截重复 confirm 时会静默返回 false，必须给出可见反馈，
+              // 避免“无成功也无失败”的静默卡死（改自真实故障复盘）。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             data = await doImport(true);
           } else {
             throw error;
@@ -1946,8 +1973,13 @@ export function SkillPanel({
 
   const enterpriseSourceTabLabel = useCallback(
     (source: SourceDescriptor) => {
+      const configured = (source.display_name || '').trim();
+      // 工厂在未下发 display_name 时回落成 SwarmSkillHub，这时仍用产品文案。
+      const builtinFallback =
+        source.source_id === 'swarmskillhub' && configured === 'SwarmSkillHub';
+      if (configured && !builtinFallback) return configured;
       if (source.source_id === 'swarmskillhub') return t('skills.swarmskills.title');
-      return source.display_name || source.source_id;
+      return source.source_id;
     },
     [t],
   );

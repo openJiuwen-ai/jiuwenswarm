@@ -140,8 +140,8 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
         // Connector packages are not system plugins; skip the extension probe entirely.
         if (kind !== 'mcp') {
           // Keep the existing import path and its errors for other ZIPs or an unavailable check.
-          const packageId = await systemPluginApi.inspectImportPath(filePath).catch(() => null);
-          if (packageId && (await hasOtherEnabledSystemPlugin(packageId).catch(() => false))) {
+          const preview = await systemPluginApi.inspectImportPath(filePath).catch(() => null);
+          if (preview?.enabled && (await hasOtherEnabledSystemPlugin(preview.packageId).catch(() => false))) {
             setPendingConflictPath(filePath);
             return;
           }

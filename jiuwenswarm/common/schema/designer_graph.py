@@ -923,8 +923,15 @@ def isolate_storyboard_clips(graph: DesignerExecutionGraph) -> None:
     derived_media.discard("")
     # Production inputs themselves must also be independent. Otherwise repairing
     # a required card edge could silently reconnect a clip through that card.
-    graph["edges"] = [e for e in graph.get("edges") or []
-                      if e["target"] not in (clips | assets) or e["source"] not in derived]
+    # Preserve explicit canvas motion references. Legacy expansion synthesized
+    # e_<source>_<target> links, while canvas links have their own unique IDs.
+    graph["edges"] = [
+        edge for edge in graph.get("edges") or []
+        if edge["target"] not in (clips | assets) or edge["source"] not in derived
+        or (edge["source"] in clips and edge["target"] in clips
+            and edge.get("id") and edge["id"] != f"e_{edge['source']}_{edge['target']}"
+            and edge_kind(edge) == EDGE_KIND_DATA)
+    ]
     for node in nodes:
         if node["id"] in assets and any(parent in derived for parent in (node.get("config") or {}).get("inputs") or []):
             cfg = node.setdefault("config", {})
@@ -951,16 +958,17 @@ def isolate_storyboard_clips(graph: DesignerExecutionGraph) -> None:
         identity = dict(cfg.get("identity_refs") or {})
         for packet in (cfg, identity):
             for key in list(packet):
+                if key in {"scene_master_node_id", "scene_prompt_handoff_from", "is_scene_master"}:
+                    continue
                 if key.startswith(("previous_clip_", "scene_master_", "prior_clip_")) or key in {
-                    "continuity_clip_node_id", "scene_prompt_handoff_from", "prior_storyboard_shots",
-                    "speech_continuation_only", "is_scene_master", "forbidden_speech", "beat_done",
+                    "continuity_clip_node_id", "prior_storyboard_shots",
+                    "speech_continuation_only", "forbidden_speech", "beat_done",
                 }:
                     packet.pop(key)
         if "identity_refs" in cfg:
             cfg["identity_refs"] = identity
         if isinstance(cfg.get("end_state"), dict) and "from_clip_index" in cfg["end_state"]:
             cfg.pop("end_state")
-    (graph.get("metadata") or {}).pop("scene_masters", None)
 
 
 def repair_overlapping_pipeline_layout(graph: DesignerExecutionGraph) -> DesignerExecutionGraph:
@@ -1018,8 +1026,7 @@ def clip_order_problems(graph: DesignerExecutionGraph) -> list[str]:
     """Shot numbering that would pair clips with the wrong storyboard rows.
 
     A clip reads its storyboard row, and compose orders the film, by
-    ``node_clip_index``. Clips must therefore be numbered 1..N without repeats,
-    independently of video references between clips.
+    ``node_clip_index``. Media references and prompt handoffs do not set order.
     """
     index_by_id = {
         str(node.get("id") or ""): node_clip_index(node)
@@ -1298,6 +1305,7 @@ def expand_shot_nodes(
     brief_id = (_role_node_ids(NODE_ROLE_BRIEF) or [None])[0]
     delegate = _copied_delegate(graph)
     clip_nodes: list[DesignerGraphNode] = []
+    original_edges = {(e["source"], e["target"]): e for e in graph.get("edges") or []}
     live_inputs = kept_ids | {clip_node_id(i) for i in range(1, count + 1)}
     for index in range(1, count + 1):
         clip_id = clip_node_id(index)
@@ -1353,7 +1361,7 @@ def expand_shot_nodes(
                 continue
             kept_edges.append(
                 {
-                    "id": f"e_{source_id}_{clip_id}",
+                    "id": original_edges.get((source_id, clip_id), {}).get("id") or f"e_{source_id}_{clip_id}",
                     "source": source_id,
                     "target": clip_id,
                     "kind": EDGE_KIND_DATA,

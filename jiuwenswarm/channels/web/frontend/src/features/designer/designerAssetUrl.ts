@@ -65,6 +65,61 @@ export function withDesignerAssetCacheKey(url: string | null, version: number): 
   return `${url}${url.includes('?') ? '&' : '?'}t=${version}`;
 }
 
+/**
+ * Cache-key state of one media node: the uri on screen, the latest completed_at
+ * seen for it, the key currently rendered into its URL, and whether the node
+ * has been observed active (pending/running) since that uri appeared.
+ */
+export type DesignerMediaVersionState = {
+  uri: string | null;
+  seen: number;
+  shown: number;
+  active: boolean;
+};
+
+export const DESIGNER_MEDIA_VERSION_START: DesignerMediaVersionState = {
+  uri: null,
+  seen: 0,
+  shown: 0,
+  active: false,
+};
+
+/**
+ * Next cache-key state for a media node. The first completed_at observed for a
+ * uri is normally the production already on screen — the run snapshot lands
+ * after first paint — so it only records the baseline and leaves the key alone.
+ * Changing the key there would remount the <audio>/<video> element mid-playback
+ * and drop the click the user just made (#8144). A later completion belongs to
+ * a rerun that overwrote the file in place, so that one bumps the key and the
+ * player reloads the new track.
+ *
+ * A node observed active (pending/running) while the uri already exists is the
+ * exception: the file on screen then has no run state behind it (e.g. a canvas
+ * reloaded from disk, where the rerun's completed_at is the first one seen), so
+ * its completion is a new production and must bump instead of being taken as
+ * the baseline.
+ */
+export function nextDesignerMediaVersion(
+  state: DesignerMediaVersionState,
+  uri: string | null,
+  producedAt: number,
+  active = false,
+): DesignerMediaVersionState {
+  if (state.uri !== uri) {
+    return { uri, seen: producedAt > 0 ? producedAt : 0, shown: 0, active };
+  }
+  const armed = state.active || active;
+  if (producedAt <= 0 || producedAt === state.seen) {
+    return armed === state.active ? state : { ...state, active: armed };
+  }
+  return {
+    uri,
+    seen: producedAt,
+    shown: state.seen > 0 || armed ? producedAt : state.shown,
+    active: armed,
+  };
+}
+
 export async function saveDesignerTextFile(uri: string, content: string): Promise<void> {
   const filePath = fileUriToLocalPath(uri);
   if (!filePath) throw new Error('missing_file_path');

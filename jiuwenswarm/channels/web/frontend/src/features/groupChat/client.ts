@@ -175,7 +175,17 @@ export const groupChatClient = {
     webRequest<{ group_id: string; cleared: true; history_cleared_at: number }>('group.history.clear', { group_id: groupId }),
   delete: (groupId: string) =>
     webRequest<{ group_id: string; deleted: boolean }>('group.delete', { group_id: groupId }),
+  controlTask: (
+    groupId: string,
+    control: { execution_id: string; action: GroupTaskControlAction },
+  ) =>
+    webRequest<{ group_id: string; execution: GroupExecution }>('group.update', {
+      group_id: groupId,
+      execution_control: control,
+    }),
 };
+
+export type GroupTaskControlAction = 'stop' | 'resume' | 'retry';
 
 export interface GroupExpertTask {
   task_id: string;
@@ -191,6 +201,7 @@ export interface GroupExecution {
   owner_member?: string | null;
   display_name: string;
   execution_kind: 'agent' | 'team' | 'organization';
+  controllable?: boolean;
   organization_stage?: 'starting' | 'processing' | 'executing' | 'summarizing' | null;
   organization_plan_id?: string | null;
   error_code?: string;

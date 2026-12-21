@@ -42,7 +42,11 @@ import { TeamMemberAvatar } from '../TeamMemberAvatar';
 
 不要传展示名、角色名或任务名。
 
-## 当前头像规则
+## 外观插件与原生头像
+
+`member` 用于原生头像选择。展示键与成员 ID 不同时（例如镜像 worker），同时传入真实 `memberId`，供外观配置精确匹配。只有负责人角色信息的回复使用 `TeamLeaderAvatar`，子智能体使用 `avatarRole="subagent"`。会话之外的固定示例使用 `avatarRole="host"`。匹配顺序与状态见[宿主区域与品牌](../../features/webui/docs/specs/S_03_page-composition.md#宿主区域与品牌)。
+
+## 原生头像规则
 
 头像解析逻辑在 `src/utils/teamMemberAvatar.ts`：
 

@@ -78,7 +78,7 @@ from jiuwenswarm.common.tool_display import (
     is_our_call_goal_schema,
 )
 from jiuwenswarm.common.context_window import resolve_context_window_tokens
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend, todo_storage_lock
 from jiuwenswarm.server.wire_truncate import _json_wire_size
 
@@ -881,8 +881,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         try:
             if isinstance(ctx.inputs, InvokeInputs) and ctx.session is not None:
                 await self._project_complete_interruption(ctx)
-                if ctx.inputs.result is not None:
-                    await self._save_effective_context(ctx)
         finally:
             token = ctx.extra.pop(self._SHELL_SID_TOKEN_KEY, None)
             if token is not None:
@@ -1062,23 +1060,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if not self._read_image_multimodal_enabled():
                 strip_image_content_from_model_context(ctx.context)
             await self._fix_incomplete_tool_context(ctx)
-        await self._save_effective_context(ctx)
         await self._emit_llm_call_signal(ctx, "llm_call_start")
-
-    async def after_react_iteration(self, ctx: AgentCallbackContext) -> None:
-        # Native Core fires this only after all tool results have been installed.
-        await self._save_effective_context(ctx)
-
-    async def _save_effective_context(self, ctx: AgentCallbackContext) -> None:
-        sid = self._resolve_sid(ctx, ctx.session)
-        if self._main_sessions.get(sid) is not ctx.session or self._deep_agent is None:
-            return
-        react = getattr(self._deep_agent, "react_agent", None)
-        if react is None or ctx.session is None:
-            return
-        from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
-
-        await save_context_snapshot(context_engine=react.context_engine, session=ctx.session)
 
     @staticmethod
     def _inject_tool_call_goal_schema(ctx: AgentCallbackContext, *, language: str = "cn") -> None:

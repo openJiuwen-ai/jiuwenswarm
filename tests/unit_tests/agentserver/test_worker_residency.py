@@ -969,10 +969,10 @@ async def test_resident_worker_startup_window_retries_without_spawning(monkeypat
     from jiuwenswarm.server.supervisor import resident_lifecycle
     from jiuwenswarm.server.supervisor import runtime_supervisor as module
 
-    conn = SimpleNamespace(send=AsyncMock(), close=AsyncMock(), recv=AsyncMock(return_value={
+    conn = SimpleNamespace(send=AsyncMock(), close=AsyncMock(), enable_flow_control=AsyncMock(), recv=AsyncMock(return_value={
         "kind": KIND_HELLO, "protocol": module.PROTOCOL_VERSION,
         "data_scope": "scope", "code_identity": "code", "stub": False,
-        "instance": "original-worker",
+        "instance": "original-worker", "ipc_flow_control": "receive-credits-v1",
     }))
     connect = AsyncMock(return_value=conn) if ipc_opens else AsyncMock(side_effect=TimeoutError("IPC stayed busy"))
     process = Mock()

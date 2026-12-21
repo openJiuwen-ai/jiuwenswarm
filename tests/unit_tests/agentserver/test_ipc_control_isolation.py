@@ -518,7 +518,7 @@ async def test_real_worker_receipts_and_heartbeat_survive_business_stall(transpo
 
 
 @pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
-@pytest.mark.parametrize("failure", ["timeout", "protocol", "closed", "cancelled"])
+@pytest.mark.parametrize("failure", ["timeout", "protocol", "closed", "cancelled", "missing", "unknown"])
 async def test_failed_capacity_negotiation_closes_unpublished_transport(transport, failure, tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -530,13 +530,16 @@ async def test_failed_capacity_negotiation_closes_unpublished_transport(transpor
               "protocol": IpcError("invalid capacity handshake"),
               "closed": ConnectionError("peer closed during capacity handshake"),
               "cancelled": asyncio.CancelledError()}
-    error = errors[failure]
+    error = errors.get(failure)
     async with _pair(transport, tmp_path) as (worker, front):
         supervisor = RuntimeSupervisor(Readiness())
 
         async def connect():
             supervisor._conn = front
-            return {"ipc_flow_control": FLOW_CAPABILITY}, SimpleNamespace(pid=os.getpid()), None
+            hello = {} if failure == "missing" else {
+                "ipc_flow_control": "unknown" if failure == "unknown" else FLOW_CAPABILITY,
+            }
+            return hello, SimpleNamespace(pid=os.getpid()), None
 
         async def negotiate():
             raise error
@@ -545,9 +548,12 @@ async def test_failed_capacity_negotiation_closes_unpublished_transport(transpor
         monkeypatch.setattr(front, "enable_flow_control", negotiate)
         peer_read = asyncio.create_task(worker.recv())
         try:
-            with pytest.raises(type(error)) as raised:
+            with pytest.raises(type(error) if error else RuntimeError) as raised:
                 await supervisor._bring_up()
-            assert raised.value is error
+            if error:
+                assert raised.value is error
+            else:
+                assert "receive-credits-v1" in str(raised.value)
             assert supervisor._conn is None and supervisor._validated_conn is None
             assert supervisor.registry.get("primary") is None
             # Observe EOF independently of the local bookkeeping and pair cleanup.
@@ -929,11 +935,12 @@ async def test_retention_sync_requires_a_worker_instance(instance, monkeypatch):
 
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_IPC", "resident")
     supervisor = RuntimeSupervisor(Readiness())
-    conn = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
+    conn = SimpleNamespace(send=AsyncMock(), close=AsyncMock(), enable_flow_control=AsyncMock())
 
     async def connect():
         supervisor._conn = conn
-        return {"instance": instance, "generation": 1}, SimpleNamespace(pid=os.getpid()), None
+        hello = {"instance": instance, "generation": 1, "ipc_flow_control": FLOW_CAPABILITY}
+        return hello, SimpleNamespace(pid=os.getpid()), None
 
     monkeypatch.setattr(supervisor, "_connect_resident", connect)
     monkeypatch.setattr(supervisor, "_start_side_tasks", Mock())

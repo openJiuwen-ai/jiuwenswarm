@@ -156,6 +156,10 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     expanded = expand_shot_nodes(graph, 3)
     clip_ids = [node["id"] for node in expanded["nodes"] if node_pipeline(node) == NODE_ROLE_CLIP]
     assert clip_ids == ["n_clip_1", "n_clip_2", "n_clip_3"]
+    assert not any(e["source"] in clip_ids and e["target"] in clip_ids for e in expanded["edges"])
+    for node in expanded["nodes"]:
+        if node["id"] in clip_ids:
+            assert set(clip_ids).isdisjoint(node["config"]["inputs"])
     compose = next(node for node in expanded["nodes"] if node["id"] == "n_compose")
     assert node_pipeline(compose) == NODE_ROLE_COMPOSE
     assert (compose.get("config") or {}).get("inputs") == ["n_clip_1", "n_clip_2", "n_clip_3"]
@@ -174,13 +178,15 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     _assert_nodes_do_not_overlap(expanded["nodes"])
 
 
-def test_stale_save_cannot_restore_generated_clip_as_motion_input() -> None:
+@pytest.mark.parametrize("edge_id, keep", [("e_n_clip_1_n_clip_3", False), ("e_n_clip_1_n_clip_3_42ac1100", True)])
+def test_stale_save_preserves_only_explicit_motion_inputs(edge_id, keep) -> None:
     bootstrap = make_pipeline_graph(project_id="proj_refs", prompt="three shots")
     expanded = expand_shot_nodes(bootstrap, 3)
-    expanded["edges"].append({"id": "motion", "source": "n_clip_1", "target": "n_clip_3", "kind": "data"})
+    expanded["edges"].append({"id": edge_id, "source": "n_clip_1", "target": "n_clip_3", "kind": "data"})
     restored = preserve_expanded_shot_nodes(bootstrap, expanded)
     incoming = {e["source"] for e in restored["edges"] if e["target"] == "n_clip_3"}
-    assert incoming.isdisjoint({"n_clip_1", "n_clip_2"})
+    assert ("n_clip_1" in incoming) is keep
+    assert "n_clip_2" not in incoming
     assert {"n_storyboard", "n_scene"} <= incoming
     assert not any(e["source"] == "n_clip_1" and e["target"] == "n_clip_2" for e in restored["edges"])
 

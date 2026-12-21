@@ -19,6 +19,15 @@ export const experimentalModule: SettingsModuleDefinition = {
   source: 'config',
   sections: [
     {
+      id: 'acp-session-sidebar',
+      items: [{
+        id: 'acp-session-sidebar-enabled',
+        component: 'switch',
+        key: 'acp_session_sidebar_enabled',
+        optimistic: false,
+      }],
+    },
+    {
       id: 'external-cli-custom-agents',
       titleKey: 'settingsPanel.experimental.externalCliAgents',
       items: [{ id: 'external-cli-custom-agents', component: 'custom', render: ExternalCliCustomAgentsItem }],
@@ -87,7 +96,7 @@ export const experimentalModule: SettingsModuleDefinition = {
     },
     {
       id: 'team-scheduled-dispatch',
-      titleKey: 'settingsPanel.experimental.teamScheduledDispatch',
+      titleKey: 'settingsPanel.experimental.teamCluster',
       items: [
         {
           id: 'team-scheduled-dispatch-enabled',
@@ -103,6 +112,26 @@ export const experimentalModule: SettingsModuleDefinition = {
               { id: 'team-member-messaging-enabled', component: 'switch', key: 'team_member_messaging_enabled' },
               { id: 'team-member-subtasks-enabled', component: 'switch', key: 'team_member_subtasks_enabled' },
               { id: 'team-code-todo-reminder-disabled', component: 'switch', key: 'team_code_todo_reminder_disabled' },
+            ],
+          },
+        },
+        {
+          // 会话控制：决定输入框“+”菜单里各会话级团队选项是否出现。子开关不随父开关
+          // 一起关闭，重新打开会话控制时保留上次的选择。
+          id: 'team-session-control-enabled',
+          component: 'switch',
+          key: 'team_session_control_enabled',
+          subItems: {
+            show: 'when-parent-checked',
+            disabled: 'when-parent-unchecked',
+            items: [
+              { id: 'team-session-git-identity-enabled', component: 'switch', key: 'team_session_git_identity_enabled' },
+              {
+                id: 'team-session-leader-harness-enabled',
+                component: 'switch',
+                key: 'team_session_leader_harness_enabled',
+              },
+              { id: 'team-session-hitt-enabled', component: 'switch', key: 'team_session_hitt_enabled' },
             ],
           },
         },

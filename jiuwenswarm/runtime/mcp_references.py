@@ -164,9 +164,7 @@ def _load_config_servers() -> Iterable[Mapping[str, Any]]:
 def _load_runtime_state() -> Mapping[str, Any]:
     import json  # pylint: disable=import-outside-toplevel
 
-    from jiuwenswarm.common.utils import (  # pylint: disable=import-outside-toplevel
-        get_workspace_dir,
-    )
+    from jiuwenswarm.common.paths import get_workspace_dir
 
     state_path = get_workspace_dir() / "mcp" / "state.json"
     try:

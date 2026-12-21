@@ -22,6 +22,12 @@ const { AssetPublishHost } =
   await import('../node_modules/.cache/asset-publish-ui/components/AssetPublishDrawer/index.js');
 const { assetPublishApi, openAssetPublish } =
   await import('../node_modules/.cache/asset-publish-ui/services/assetPublishApi.js');
+const publishLocales = {};
+for (const language of ['en', 'zh']) {
+  const locale = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
+  i18next.addResourceBundle(language, 'translation', { assetPublish: locale.assetPublish });
+  publishLocales[language] = locale;
+}
 const tick = () =>
   act(async () => {
     await new Promise((r) => setTimeout(r, 0));
@@ -147,8 +153,7 @@ test('the enterprise publishing panel uses portal wording in Chinese and English
     await act(async () => root.render(React.createElement(AssetPublishHost)));
     await act(async () => openAssetPublish({ kind: 'skill', local_id: 'demo' }));
     for (const language of ['en', 'zh']) {
-      const locale = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
-      i18next.addResourceBundle(language, 'translation', { assetPublish: locale.assetPublish });
+      const locale = publishLocales[language];
       await act(async () => i18next.changeLanguage(language));
       const account = find('asset-publish-account-card');
       assert.ok(account.textContent.includes(locale.assetPublish.auth.portalAccount));
@@ -677,7 +682,72 @@ test('Hub request rejection identifies Hub and gives actionable guidance', async
   assert.doesNotMatch(message, /hub_request_failed/i);
   await act(async () => find('asset-publish-close').click());
 });
+test('saved upload reasons follow the current language in personal and Keycloak publishing', async (t) => {
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const { EnterpriseContext } = await import('../node_modules/.cache/asset-publish-ui/services/enterpriseContext.js');
+  t.mock.method(webClient, 'getState', () => 'ready');
+  t.mock.method(webClient, 'request', async (method) => {
+    assert.equal(method, 'marketplace.auth_mode');
+    return { auth_mode: 'keycloak' };
+  });
+  const savedAuth = ['marketplace_oauth_access_token', 'marketplace_oauth_provider']
+    .map((key) => [key, sessionStorage.getItem(key)]);
+  const record = { operation_id: 'upload', execution_status: 'failed', result: null };
+  t.mock.method(assetPublishApi, 'describe', async () => ({ ...description, records: [record] }));
+  t.mock.method(assetPublishApi, 'records', async () => ({ records: [record] }));
+  const portal = { user: { user_id: 'owner' }, selected: { bot_id: 'bot', group_id: 'group', cluster_id: 'cluster' } };
+  try {
+    for (const enterprise of [true, false]) {
+      if (enterprise) window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      else {
+        delete window.__JIUWENSWARM_EDITION__;
+        sessionStorage.setItem('marketplace_oauth_access_token', 'test-token');
+        sessionStorage.setItem('marketplace_oauth_provider', 'gitcode');
+      }
+      await act(async () => root.render(
+        React.createElement(EnterpriseContext.Provider, { value: enterprise ? portal : null, key: String(enterprise) },
+          React.createElement(AssetPublishHost)),
+      ));
+      for (const [error, zh, en] of [
+        [{ code: 'invalid_plugin_config', detail_key: 'detailBytes', detail_params: { limit: '8192' } },
+          /详情描述超过 8192 字节/, /description exceeds 8192 bytes/],
+        [{ code: 'invalid_plugin_config', detail_key: 'configLength', detail_params: { field: 'display_name', limit: '64' } },
+          /display_name 不能超过 64 个字符/, /display_name must be at most 64 characters/],
+        [{ code: 'invalid_skill_md', detail_key: 'rolesMinimum', detail_params: { limit: '2' } },
+          /至少需要 2 个角色/, /at least 2 entries/],
+        [{ code: 'visibility_immutable' }, /不能修改 Skill 可见性/, /existing Skill visibility/],
+        [{ code: 'plugin_type_publish_disabled', http_status: 403 },
+          /不支持发布此资源类型/, /does not accept uploads of this resource type/],
+        [{ code: 'invalid_plugin_config', message: 'secret-value' }, /发布包配置无效/, /package configuration is invalid/],
+        [{ code: 'storage_error', message: 'secret-value' }, /存储文件失败/, /could not store the files/],
+      ]) {
+        record.error = error;
+        await act(async () => openAssetPublish({ kind: 'skill', local_id: 'demo' }));
+        await tick();
+        await act(async () => find('asset-publish-record').click());
+        for (const [language, expected] of [['zh', zh], ['en', en]]) {
+          await act(async () => i18next.changeLanguage(language));
+          const rendered = document.querySelector('.asset-publish-result-error').textContent;
+          assert.match(rendered, expected);
+          assert.doesNotMatch(rendered, /secret-value|{{|assetPublish\.|重新登录|sign in again/);
+        }
+        await act(async () => find('asset-publish-close').click());
+      }
+    }
+  } finally {
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+    delete window.__JIUWENSWARM_EDITION__;
+    for (const [key, value] of savedAuth) {
+      if (value === null) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, value);
+    }
+    await act(async () => i18next.changeLanguage('en'));
+    await act(async () => root.render(React.createElement(AssetPublishHost)));
+  }
+});
+
 test('record errors show the Hub guidance instead of the generic fallback', async () => {
+  await act(async () => i18next.changeLanguage('zh'));
   const record = {
     operation_id: 'hub-guidance',
     execution_status: 'failed',
@@ -695,6 +765,8 @@ test('record errors show the Hub guidance instead of the generic fallback', asyn
   await act(async () => find('asset-publish-record').click());
   const message = document.querySelector('.asset-publish-result-error').textContent;
   assert.equal(message, '发布新版本时不能修改 Skill 可见性，请沿用现有设置');
+  await act(async () => i18next.changeLanguage('en'));
+  assert.doesNotMatch(document.querySelector('.asset-publish-result-error').textContent, /可见性/);
   assert.doesNotMatch(message, /Retry or sign in again/);
   await act(async () => find('asset-publish-close').click());
 });

@@ -377,13 +377,14 @@ def _graph_patch_summary(graph: DesignerExecutionGraph) -> dict[str, Any]:
     }
     problems = clip_order_problems(graph)
     if problems:
-        summary["clip_order_warning"] = (
-            "Each clip films the storyboard row at its config.clip_index and the final "
-            "film follows that order, so patch the clip nodes again: number them 1..N "
-            "in storyboard order and keep their IDs. Connect each film shot to compose in the requested order. "
-            "Use an independent uploaded video for a motion reference. Each shot reads its own storyboard row. "
-            "Problems: " + "; ".join(problems)
+        from jiuwenswarm.common.i18n import resolved_runtime_language
+
+        guidance = (
+            "按分镜顺序将 config.clip_index 修正为 1..N，保留镜头 ID 和连线。"
+            if resolved_runtime_language() == "cn"
+            else "Correct config.clip_index to 1..N in storyboard order. Keep clip IDs and edges unchanged."
         )
+        summary["clip_order_warning"] = guidance + " " + "; ".join(problems)
     return summary
 
 
@@ -998,7 +999,8 @@ class DesignerGraphToolkit:
             beat.cancel()
         self.completed = result
         ref = result.output_ref or {}
-        state = "music_placeholder" if is_silent_music_placeholder(ref.get("label")) else "music_ready"
+        # output_ref.label carries the canvas node name; the file token lives in the uri.
+        state = "music_placeholder" if is_silent_music_placeholder(ref.get("uri")) else "music_ready"
         return f"{state} uri={ref.get('uri') or ''} message={result.message}"
 
     async def ffmpeg_compose(self, *, prompt: str = "") -> str:
@@ -1382,6 +1384,8 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             )
         )
     if "call_image_model" in wanted:
+        from jiuwenswarm.server.runtime.designer.media_generation import image_tool_timeout_seconds
+
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
                 image_prompt_limit_guidance,
@@ -1410,6 +1414,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["prompt"],
                 },
                 call_image_model,
+                call_timeout=image_tool_timeout_seconds(),
             )
         )
     if "call_video_model" in wanted:

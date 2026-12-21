@@ -1,3 +1,4 @@
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -188,6 +189,35 @@ def test_native_file_dialogs_are_serialized(monkeypatch):
     assert not worker.is_alive()
     assert first_result == [[]]
     assert calls == 1
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_windows_project_directory_dialog_dispatches_to_window_thread(monkeypatch, tmp_path, cancelled):
+    monkeypatch.setattr(desktop_app.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda callback: callback))
+    monkeypatch.setattr(desktop_app.webview, "FileDialog", SimpleNamespace(FOLDER="folder"))
+    runtime = _runtime()
+    dispatched = False
+
+    def invoke(callback):
+        nonlocal dispatched
+        dispatched = True
+        callback()
+
+    def create_file_dialog(dialog_type, *, directory, allow_multiple):
+        assert dispatched
+        assert dialog_type == "folder"
+        assert directory == str(Path.home())
+        assert allow_multiple is False
+        return None if cancelled else (str(tmp_path),)
+
+    runtime.window = SimpleNamespace(
+        native=SimpleNamespace(InvokeRequired=True, Invoke=invoke),
+        create_file_dialog=create_file_dialog,
+    )
+
+    assert runtime.select_project_directory() == (None if cancelled else str(tmp_path.resolve()))
+    assert dispatched
 
 
 def test_desktop_drag_script_rejects_directories_before_dom_bridge():

@@ -34,9 +34,8 @@ RUN python3 -m venv /opt/venv \
 COPY --chown=1000:0 LICENSE OPEN_SOURCE_SOFTWARE_NOTICE.md ./
 COPY --chown=1000:0 jiuwenswarm/__init__.py ./jiuwenswarm/
 COPY --chown=1000:0 jiuwenswarm/channels/__init__.py ./jiuwenswarm/channels/
-COPY --chown=1000:0 jiuwenswarm/channels/web/__init__.py \
-    jiuwenswarm/channels/web/enterprise_backend.py jiuwenswarm/channels/web/enterprise_catalog.py \
-    ./jiuwenswarm/channels/web/
+COPY --chown=1000:0 jiuwenswarm/channels/web/__init__.py ./jiuwenswarm/channels/web/
+COPY --chown=1000:0 jiuwenswarm/channels/web/enterprise_web_server/ ./jiuwenswarm/channels/web/enterprise_web_server/
 RUN chgrp -R 0 /app/jiuwenswarm && chmod -R g+rwX /app/jiuwenswarm
 
 ENV HOME=/home/app \
@@ -46,4 +45,4 @@ ENV HOME=/home/app \
     JIUWENSWARM_EDITION=enterprise
 
 EXPOSE 8780
-CMD ["/opt/venv/bin/python", "-m", "uvicorn", "jiuwenswarm.channels.web.enterprise_backend:create_app", "--factory", "--host", "0.0.0.0", "--port", "8780", "--no-access-log"]
+CMD ["/opt/venv/bin/python", "-m", "uvicorn", "jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend:create_app", "--factory", "--host", "0.0.0.0", "--port", "8780", "--no-access-log"]

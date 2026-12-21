@@ -679,7 +679,7 @@ async def generate_clip_video(
     ``node_label`` names the node in the per-node Settings-gap warning, so a
     blocked clip is traceable in the log for first runs and regenerates alike.
     """
-    from jiuwenswarm.common.utils import get_env_file
+    from jiuwenswarm.common.paths import get_env_file
     from jiuwenswarm.dotenv_early import load_dotenv_runtime
     from jiuwenswarm.server.runtime.designer import media_generation
 

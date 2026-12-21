@@ -14,7 +14,7 @@ def render_document_mapping(path, docs, designs, identity):
     import sync_documents as sync
 
     registry = module_registry.module_registry(path.parent / "architecture/MODULES.yaml")
-    legacy_path = path.parent / "architecture/LEGACY_MODULE_MAP.yaml"
+    legacy_path = path.parent / "architecture/DOCUMENT_MODULE_MAP.yaml"
     legacy, documents, renames = module_registry.legacy_module_mappings(legacy_path, registry)
 
     def code(value):
@@ -100,7 +100,7 @@ def render_document_mapping(path, docs, designs, identity):
              "| 逻辑模块 | 代码路径及来源 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |",
              "|---|---|---|---|---|---|---|"]
     if legacy or documents:
-        note = "旧声明的明确关系复用[历史登记映射](architecture/LEGACY_MODULE_MAP.yaml)，保留固定 Git 来源、原登记依据与歧义候选；不代表当前代码归属。"
+        note = "旧声明的明确关系复用[历史登记映射](architecture/DOCUMENT_MODULE_MAP.yaml)，保留固定 Git 来源、原登记依据与歧义候选；不代表当前代码归属。"
         if documents:
             note += " 文档级关联、补充关联、不适用与外仓引用按具体文档记录，保留原文、代码路径及历史声明；源文档变化后需重新核对，不推广为目录全局别名。外仓未提供模块登记时只注明来源范围；跨仓新模块仅兼容已核实的旧登记版本。"
         if renames:

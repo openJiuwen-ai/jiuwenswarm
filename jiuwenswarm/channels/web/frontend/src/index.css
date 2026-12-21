@@ -27,7 +27,6 @@ html.electron-desktop {
 body {
   margin: 0;
   font: 400 var(--font-size-base)/1.55 var(--font-body);
-  letter-spacing: -0.02em;
   background: var(--effect-page-background);
   color: var(--color-text-primary);
   -webkit-font-smoothing: antialiased;

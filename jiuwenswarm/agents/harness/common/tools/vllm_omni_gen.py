@@ -42,7 +42,7 @@ from urllib.parse import unquote, urlparse
 
 import requests
 
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 
 from jiuwenswarm.common.video_limits import check_motion_durations, video_limits

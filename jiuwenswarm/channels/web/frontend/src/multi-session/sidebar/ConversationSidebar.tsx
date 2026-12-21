@@ -1,11 +1,12 @@
 import { findSessionProject } from '../../features/workspace/projectTypes';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
+import { Cable, Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isEnterprise } from '../../edition';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { useChatStore, type ChatRuntime } from '../../stores/chatStore';
+import { ACP_SESSION_LIMIT_MAX, useAcpSessionStore } from '../../stores/acpSessionStore';
 import { webClient } from '../../services/webClient';
 import {
   PROJECT_SESSION_PAGE_SIZE,
@@ -22,11 +23,13 @@ import {
   getSessionActivityAt,
   getSessionErrorMessage,
   getSessionIndicator,
+  isSessionProcessing,
   getTaskStatusLabel,
   getViewedSessionId,
   sortSessionsForSidebar,
 } from './sidebarModel';
 import { projectCreateErrorKey } from './projectCreateErrors';
+import { ConversationDecoration } from './ConversationDecoration';
 import { SidebarMenu } from './SidebarMenu';
 import { toggleSessionPin } from './useSidebarMenu';
 import {
@@ -48,7 +51,7 @@ import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
-import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import { WebUINavigationHost, useAppearancePart, type WebUIStyleOverrides } from '../../features/webui';
 
 const pluginTaskStyles: WebUIStyleOverrides = {
   Button: {
@@ -64,6 +67,7 @@ const pluginTaskStyles: WebUIStyleOverrides = {
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
 const RELATIVE_TIME_REFRESH_MS = 60_000;
+const ACP_SESSION_REFRESH_MS = 10_000;
 
 export type NewConversationOptions = {
   preserveProject?: boolean;
@@ -229,6 +233,7 @@ function ConversationListItem({
     },
   };
   const sessionProcessing = session.is_processing === true;
+  const processing = isSessionProcessing(runtime, sessionProcessing);
   const errorMessage = getSessionErrorMessage(runtime, sessionProcessing, session);
   const indicator = getSessionIndicator(runtime, unread, sessionProcessing, Boolean(errorMessage));
 
@@ -295,6 +300,7 @@ function ConversationListItem({
         onClick={onSelect}
         data-testid="multi-session-conversation-list-item-main"
       >
+        <ConversationDecoration position="prefix" session={session} processing={processing} />
         <span
           className="conversation-list-item__title"
           data-testid="multi-session-conversation-list-item-title"
@@ -303,6 +309,7 @@ function ConversationListItem({
         >
           {title}
         </span>
+        <ConversationDecoration position="suffix" session={session} processing={processing} />
         {session.npc_session && (
           <span className="shrink-0 text-xs text-text-muted" data-testid="multi-session-conversation-list-item-npc">
             {t('chat.npcSessionLabel')}
@@ -724,6 +731,7 @@ export function ConversationSidebar({
   onMouseLeave,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const enterprise = isEnterprise();
   const { tooltip: conversationsTooltip, handlers: conversationsTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: newProjectTooltip, handlers: newProjectTooltipHandlers } = useAdaptiveTooltip({ align: 'left' });
@@ -777,17 +785,60 @@ export function ConversationSidebar({
     };
   }, [workModeMenuOpen]);
 
+  const acpEnabled = useAcpSessionStore((s) => s.enabled);
+  const acpViewActive = useAcpSessionStore((s) => s.active);
+  const acpSessions = useAcpSessionStore((s) => s.sessions);
+  const acpSessionTotal = useAcpSessionStore((s) => s.total);
+  const acpSessionsRequested = useAcpSessionStore((s) => s.requested);
+  const acpSessionsLoading = useAcpSessionStore((s) => s.loading);
+  const acpSessionsError = useAcpSessionStore((s) => s.error);
+  const setAcpViewActive = useAcpSessionStore((s) => s.setActive);
+  const loadAcpSessions = useAcpSessionStore((s) => s.load);
+  const loadMoreAcpSessions = useAcpSessionStore((s) => s.loadMore);
+  // ACP 视图只在个人版提供：企业版没有模式切换菜单
+  const showAcpEntry = !enterprise && acpEnabled;
+  const acpView = showAcpEntry && acpViewActive;
+  // 菜单选中项：ACP 视图不改变 workMode，只替换侧边栏主体
+  const selectedMode: WorkMode | 'acp' = acpView ? 'acp' : workMode;
+
   const switchWorkMode = async (nextMode: WorkMode) => {
     setWorkModeMenuOpen(false);
     if (enterprise && nextMode !== 'work') return;
+    if (acpViewActive) setAcpViewActive(false);
     if (nextMode === workMode) return;
-    await setWorkMode(nextMode);
+    // setWorkMode applies the new mode synchronously and then refreshes the project list.
+    // Entering the new conversation before that refresh resolves keeps a slow project.list
+    // response from navigating the user back to the welcome page after they already started.
+    const switching = setWorkMode(nextMode);
     onNew();
+    await switching;
+  };
+
+  const openAcpView = () => {
+    setWorkModeMenuOpen(false);
+    if (!showAcpEntry || acpView) return;
+    setAcpViewActive(true);
   };
 
   useEffect(() => {
     if (enterprise && workMode !== 'work') void setWorkMode('work');
   }, [enterprise, workMode, setWorkMode]);
+
+  // ACP 会话由外部客户端创建，web 收不到推送：进入视图时加载，之后可见期间轮询刷新。
+  // peek 实例复用共享 store，不重复拉取。
+  useEffect(() => {
+    if (peek || !acpView) return;
+    void loadAcpSessions();
+    const reload = () => {
+      if (document.visibilityState === 'visible') void loadAcpSessions();
+    };
+    const intervalId = window.setInterval(reload, ACP_SESSION_REFRESH_MS);
+    document.addEventListener('visibilitychange', reload);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', reload);
+    };
+  }, [peek, acpView, loadAcpSessions]);
 
   const cronJobs = useCronStore((s) => s.jobs);
   const loadCronJobs = useCronStore((s) => s.loadJobs);
@@ -870,15 +921,21 @@ export function ConversationSidebar({
     localStorage.setItem(UNREAD_KEY, JSON.stringify([...unreadSessions]));
   }, [unreadSessions]);
 
-  const projectIdSnapshot = useMemo(() => projects.map((project) => project.project_id).join('\0'), [projects]);
+  const previousExpansion = useRef({ workMode, ids: new Set<string>() });
 
   useEffect(() => {
-    for (const projectId of projectIdSnapshot.split('\0')) {
-      if (projectId && expandedProjectIds[projectId]) {
-        void loadProjectSessions(projectId);
+    // A list refresh replaces the expansion map even when no project was opened.
+    const previous = previousExpansion.current;
+    const ids = new Set<string>();
+    for (const { project_id: id } of projects) {
+      if (!id || !expandedProjectIds[id]) continue;
+      ids.add(id);
+      if (previous.workMode !== workMode || !previous.ids.has(id)) {
+        void loadProjectSessions(id);
       }
     }
-  }, [expandedProjectIds, loadProjectSessions, projectIdSnapshot]);
+    previousExpansion.current = { workMode, ids };
+  }, [expandedProjectIds, loadProjectSessions, projects, workMode]);
 
   const defaultProject = useMemo(() => projects.find(isDefaultProject), [projects]);
 
@@ -953,7 +1010,7 @@ export function ConversationSidebar({
   }
 
   function openListedSession(session: Session) {
-    if (workMode !== 'design') {
+    if (acpView || workMode !== 'design') {
       onSelect(session);
       return;
     }
@@ -978,7 +1035,7 @@ export function ConversationSidebar({
         session={session}
         onReveal={shouldReveal ? onSessionRevealed : undefined}
         runtime={runtimes[session.session_id]}
-        active={workMode === 'design' ? designActive : activeSessionId === session.session_id}
+        active={workMode === 'design' && !acpView ? designActive : activeSessionId === session.session_id}
         nested={nested}
         unread={unreadSessions.has(session.session_id)}
         now={relativeTimeNow}
@@ -1170,6 +1227,52 @@ export function ConversationSidebar({
     );
   }
 
+  function renderAcpSessions() {
+    const canShowMore = acpSessionTotal > acpSessionsRequested && acpSessionsRequested < ACP_SESSION_LIMIT_MAX;
+    return (
+      <div
+        className="conversation-sidebar__group conversation-sidebar__group--conversations"
+        data-testid="multi-session-acp-group"
+      >
+        <div className="conversation-sidebar__section-heading" data-testid="multi-session-acp-heading">
+          <span className="conversation-sidebar__label" data-testid="multi-session-acp-label">
+            {t('multiSession.acp.sessions')}
+          </span>
+        </div>
+        <div className="conversation-sidebar__group-list" data-testid="multi-session-acp-list">
+          {acpSessions.length > 0 ? (
+            acpSessions.map((session) => renderSession(session))
+          ) : acpSessionsError ? (
+            <div className="conversation-sidebar__empty" data-testid="multi-session-acp-error">
+              {t('multiSession.acp.loadFailed')}
+            </div>
+          ) : acpSessionsLoading ? (
+            <div className="conversation-sidebar__empty" data-testid="multi-session-acp-loading">
+              <LoadingSpinner testId="multi-session-acp-loading-spinner" />
+            </div>
+          ) : (
+            <div className="conversation-sidebar__empty" data-testid="multi-session-acp-empty">
+              {t('multiSession.acp.empty')}
+            </div>
+          )}
+          {canShowMore ? (
+            <div className="conversation-sidebar__pagination" data-testid="multi-session-acp-pagination">
+              <button
+                type="button"
+                className="conversation-sidebar__pagination-button"
+                onClick={() => void loadMoreAcpSessions()}
+                disabled={acpSessionsLoading}
+                data-testid="multi-session-acp-pagination-show-more"
+              >
+                {t('multiSession.showMore')}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   const hasPinnedSection = (!enterprise && pinnedProjects.length > 0) || orderedPinnedSessions.length > 0;
 
   // peek（hover 预览）不带蒙层：蒙层属于"固定展开"态，peek 的消失由指针移开驱动
@@ -1185,6 +1288,7 @@ export function ConversationSidebar({
         />
       )}
       <aside
+        style={sidebarStyle}
         className={`conversation-sidebar${floating ? ' is-floating' : ''}${collapsed ? ' is-collapsed' : ''}`}
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
@@ -1204,12 +1308,14 @@ export function ConversationSidebar({
               style={enterprise ? { cursor: 'default' } : undefined}
               data-testid="multi-session-work-mode-trigger"
             >
-              <span data-testid="multi-session-work-mode-label" data-variant={enterprise ? 'work' : workMode}>
-                {!enterprise && workMode === 'code'
-                  ? t('codeMode.code')
-                  : !enterprise && workMode === 'design'
-                    ? t('nav.design')
-                    : t('codeMode.work')}
+              <span data-testid="multi-session-work-mode-label" data-variant={enterprise ? 'work' : acpView ? 'acp' : workMode}>
+                {acpView
+                  ? t('multiSession.acp.label')
+                  : !enterprise && workMode === 'code'
+                    ? t('codeMode.code')
+                    : !enterprise && workMode === 'design'
+                      ? t('nav.design')
+                      : t('codeMode.work')}
               </span>
               {!enterprise && <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />}
             </button>
@@ -1217,10 +1323,10 @@ export function ConversationSidebar({
               <div className="conversation-sidebar__mode-menu" role="menu" data-testid="multi-session-work-mode-menu">
                 <button
                   type="button"
-                  className={workMode === 'work' ? 'is-active' : ''}
+                  className={selectedMode === 'work' ? 'is-active' : ''}
                   onClick={() => void switchWorkMode('work')}
                   role="menuitemradio"
-                  aria-checked={workMode === 'work'}
+                  aria-checked={selectedMode === 'work'}
                   data-testid="multi-session-work-mode-menu-work"
                 >
                   <Workflow size={17} />
@@ -1228,14 +1334,14 @@ export function ConversationSidebar({
                     <strong>{t('codeMode.work')}</strong>
                     <small>{t('codeMode.workDescription')}</small>
                   </span>
-                  {workMode === 'work' ? <Check size={16} /> : null}
+                  {selectedMode === 'work' ? <Check size={16} /> : null}
                 </button>
                 <button
                   type="button"
-                  className={workMode === 'code' ? 'is-active' : ''}
+                  className={selectedMode === 'code' ? 'is-active' : ''}
                   onClick={() => void switchWorkMode('code')}
                   role="menuitemradio"
-                  aria-checked={workMode === 'code'}
+                  aria-checked={selectedMode === 'code'}
                   data-testid="multi-session-work-mode-menu-code"
                 >
                   <Code2 size={17} />
@@ -1243,14 +1349,14 @@ export function ConversationSidebar({
                     <strong>{t('codeMode.code')}</strong>
                     <small>{t('codeMode.codeDescription')}</small>
                   </span>
-                  {workMode === 'code' ? <Check size={16} /> : null}
+                  {selectedMode === 'code' ? <Check size={16} /> : null}
                 </button>
                 <button
                   type="button"
-                  className={workMode === 'design' ? 'is-active' : ''}
+                  className={selectedMode === 'design' ? 'is-active' : ''}
                   onClick={() => void switchWorkMode('design')}
                   role="menuitemradio"
-                  aria-checked={workMode === 'design'}
+                  aria-checked={selectedMode === 'design'}
                   data-testid="multi-session-work-mode-menu-design"
                 >
                   <Palette size={17} />
@@ -1258,8 +1364,25 @@ export function ConversationSidebar({
                     <strong>{t('nav.design')}</strong>
                     <small>{t('designer.subtitle')}</small>
                   </span>
-                  {workMode === 'design' ? <Check size={16} /> : null}
+                  {selectedMode === 'design' ? <Check size={16} /> : null}
                 </button>
+                {showAcpEntry && (
+                  <button
+                    type="button"
+                    className={selectedMode === 'acp' ? 'is-active' : ''}
+                    onClick={openAcpView}
+                    role="menuitemradio"
+                    aria-checked={selectedMode === 'acp'}
+                    data-testid="multi-session-work-mode-menu-acp"
+                  >
+                    <Cable size={17} />
+                    <span>
+                      <strong>{t('multiSession.acp.label')}</strong>
+                      <small>{t('multiSession.acp.description')}</small>
+                    </span>
+                    {selectedMode === 'acp' ? <Check size={16} /> : null}
+                  </button>
+                )}
               </div>
             ) : null}
             {onToggleCollapse && !hideCollapseButton && (
@@ -1307,7 +1430,7 @@ export function ConversationSidebar({
             />
           </div>
           <div className="conversation-sidebar__body" data-testid="multi-session-sidebar-body">
-            {hasPinnedSection ? (
+            {!acpView && hasPinnedSection ? (
               <div
                 className="conversation-sidebar__group conversation-sidebar__group--pinned"
                 data-testid="multi-session-pinned-group"
@@ -1343,7 +1466,7 @@ export function ConversationSidebar({
                 </div>
               </div>
             ) : null}
-            {!enterprise && (
+            {!enterprise && !acpView && (
             <div
               className="conversation-sidebar__group conversation-sidebar__project-add"
               data-testid="multi-session-project-add-group"
@@ -1377,6 +1500,7 @@ export function ConversationSidebar({
               </div>
             </div>
             )}
+            {acpView ? renderAcpSessions() : (
             <div
               className="conversation-sidebar__group conversation-sidebar__group--conversations"
               data-testid="multi-session-conversations-group"
@@ -1418,6 +1542,7 @@ export function ConversationSidebar({
                 {defaultProject ? renderSessionPagination(defaultProject.project_id, false) : null}
               </div>
             </div>
+            )}
           </div>
         </div>
         {pathDialogOpen ? (

@@ -43,8 +43,9 @@ export class MemberToolEventProjector {
   }
 
   toolResult(key: string, payload: Payload, result: NormalizedToolResult): void {
-    const events = useSessionStore.getState().getRuntime(key)?.teamMemberExecutionEvents ?? [];
-    const member = resolveMemberToolOwner(events, payload, result.toolCallId);
+    const runtime = useSessionStore.getState().getRuntime(key);
+    const source = runtime?.teamMemberExecutionStore ?? runtime?.teamMemberExecutionEvents ?? [];
+    const member = resolveMemberToolOwner(source, payload, result.toolCallId);
     if (!member) return;
     this.append(key, payload, member, 'tool_result', result.toolCallId, result.toolName,
       result.summary || executionContent(result.result), memberToolResultFields(payload, result));
@@ -52,9 +53,10 @@ export class MemberToolEventProjector {
 
   toolUpdate(key: string, payload: Payload, update: NormalizedToolUpdate): void {
     const store = useSessionStore.getState();
-    const events = store.getRuntime(key)?.teamMemberExecutionEvents ?? [];
+    const runtime = store.getRuntime(key);
+    const source = runtime?.teamMemberExecutionStore ?? runtime?.teamMemberExecutionEvents ?? [];
     const timestamp = parseTimestampToMs(payload.timestamp);
-    const event = memberToolUpdateEvent(events, payload, update, Number.isFinite(timestamp) ? timestamp : Date.now());
+    const event = memberToolUpdateEvent(source, payload, update, Number.isFinite(timestamp) ? timestamp : Date.now());
     if (!event) return;
     store.ensureRuntime(key);
     store.addTeamMemberExecutionEvent(key, event);

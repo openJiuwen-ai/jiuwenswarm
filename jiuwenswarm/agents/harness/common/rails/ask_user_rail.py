@@ -470,6 +470,20 @@ class StructuredAskUserRail(AskUserRail):
                     )
                 )
 
+        query = args.get("query")
+        has_query = isinstance(query, str) and bool(query.strip())
+        if questions_data is None and not has_query:
+            return self.reject(
+                tool_result=(
+                    "[INVALID_ARGUMENT] ask_user needs a non-empty query or "
+                    "questions. Send query with the sentence to put to the "
+                    'user, e.g. {"query": "Which branch should the fix go '
+                    'on?"}. To offer choices, send questions as a JSON array, '
+                    'e.g. questions: [{"question": "Which one?", "options": '
+                    '[{"label": "A"}, {"label": "B"}]}].'
+                )
+            )
+
         if user_input is None:
             return self.interrupt(self._build_ask_request(tool_call))
 

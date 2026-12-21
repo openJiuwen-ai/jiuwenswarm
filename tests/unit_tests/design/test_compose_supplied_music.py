@@ -236,6 +236,36 @@ def test_music_node_output_is_supplied_music(
     )
 
 
+def test_music_node_output_labeled_with_canvas_name_is_supplied_music(
+    tmp_path: Path, ffmpeg_calls: list[list[str]]
+) -> None:
+    music = tmp_path / "designer_music_run_bgm01_n_music.mp3"
+    music.write_bytes(b"a" * 600)
+    clip1, clip2 = _clips(tmp_path)
+    ctx = _ctx(_graph(music_node=True), clip1, clip2, music=music)
+    ctx.run["node_states"]["n_music"]["output_ref"]["label"] = "BGM: 雨夜重逢"
+
+    assert compose_mod._film_has_supplied_music(ctx)
+    assert compose_mod._collect_role_audio_paths(ctx, {"music", NODE_TYPE_AUDIO}) == [music.resolve()]
+
+
+def test_labeled_silent_music_placeholder_is_not_supplied_music(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffmpeg_calls: list[list[str]]
+) -> None:
+    _upload_audio(monkeypatch, tmp_path)
+    placeholder = tmp_path / "designer_music_run_bgm01_n_music_placeholder_silent.m4a"
+    placeholder.write_bytes(b"a" * 600)
+    clip1, clip2 = _clips(tmp_path)
+    ctx = _ctx(_graph(music_node=True), clip1, clip2, music=placeholder)
+    ctx.run["node_states"]["n_music"]["output_ref"]["label"] = "BGM: 雨夜重逢"
+
+    inputs = compose_mod._clips_for_supplied_music(
+        ctx, [clip1, clip2], tmp_path
+    )
+
+    assert inputs == [clip1, clip2]
+
+
 def test_overlay_leaves_the_film_audio_unfiltered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffmpeg_calls: list[list[str]]
 ) -> None:

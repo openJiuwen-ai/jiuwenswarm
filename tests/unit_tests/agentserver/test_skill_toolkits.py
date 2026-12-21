@@ -228,10 +228,10 @@ def test_search_builtin_skills_matches_name_and_description(tmp_path):
     toolkit = SkillToolkit(manager)
 
     with patch(
-        "jiuwenswarm.common.utils.get_builtin_skills_dir",
+        "jiuwenswarm.common.paths.get_builtin_skills_dir",
         return_value=builtin_dir,
     ), patch(
-        "jiuwenswarm.common.utils.get_agent_skills_dir",
+        "jiuwenswarm.common.paths.get_agent_skills_dir",
         return_value=user_skills_dir,
     ):
         results = toolkit._search_builtin_skills("deep", set(), 10)
@@ -264,10 +264,10 @@ def test_search_builtin_skills_skips_already_installed(tmp_path):
     toolkit = SkillToolkit(manager)
 
     with patch(
-        "jiuwenswarm.common.utils.get_builtin_skills_dir",
+        "jiuwenswarm.common.paths.get_builtin_skills_dir",
         return_value=builtin_dir,
     ), patch(
-        "jiuwenswarm.common.utils.get_agent_skills_dir",
+        "jiuwenswarm.common.paths.get_agent_skills_dir",
         return_value=user_skills_dir,
     ):
         results = toolkit._search_builtin_skills("deep", set(), 10)
@@ -303,10 +303,10 @@ def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path)
     toolkit = SkillToolkit(manager)
 
     with patch(
-        "jiuwenswarm.common.utils.get_builtin_skills_dir",
+        "jiuwenswarm.common.paths.get_builtin_skills_dir",
         return_value=builtin_dir,
     ), patch(
-        "jiuwenswarm.common.utils.get_agent_skills_dir",
+        "jiuwenswarm.common.paths.get_agent_skills_dir",
         return_value=user_skills_dir,
     ):
         fresh = toolkit._search_builtin_skills("wiki", set(), 10)
@@ -335,7 +335,7 @@ def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path)
         installed_catalog = asyncio.run(
             toolkit.install_skill(fresh[0]["identifier"], source="builtin")
         )
-        rejected = asyncio.run(toolkit.install_skill("llm-wiki", source="builtin"))
+        reused = asyncio.run(toolkit.install_skill("llm-wiki", source="builtin"))
 
     assert hidden_catalog == []
     assert [item["identifier"] for item in catalog_hit] == ["workswarm-builtin"]
@@ -353,7 +353,9 @@ def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path)
     assert (
         tmp_path / "workspace" / "skills" / "workswarm-builtin" / "references" / "capabilities" / "llm-wiki" / "SKILL.md"
     ).is_file()
-    assert rejected["success"] is False
+    assert reused["success"] is True
+    assert reused["name"] == "workswarm-builtin"
+    assert not (tmp_path / "workspace" / "skills" / "llm-wiki").exists()
 
 
 def test_search_skill_with_builtin_source(tmp_path):
@@ -373,10 +375,10 @@ def test_search_skill_with_builtin_source(tmp_path):
     toolkit = SkillToolkit(manager)
 
     with patch(
-        "jiuwenswarm.common.utils.get_builtin_skills_dir",
+        "jiuwenswarm.common.paths.get_builtin_skills_dir",
         return_value=builtin_dir,
     ), patch(
-        "jiuwenswarm.common.utils.get_agent_skills_dir",
+        "jiuwenswarm.common.paths.get_agent_skills_dir",
         return_value=user_skills_dir,
     ):
         result = asyncio.run(toolkit.search_skill("deep", source="builtin"))

@@ -432,7 +432,7 @@ def _wrap_command(command: str) -> str:
 def _runtime_dir() -> Path | None:
     """Sandbox-visible scratch dir for CLI connectors (``<workspace>/mcp``)."""
     try:
-        from jiuwenswarm.common.utils import get_agent_workspace_dir
+        from jiuwenswarm.common.paths import get_agent_workspace_dir
 
         return Path(get_agent_workspace_dir()) / "mcp" / ".cli_runtime"
     except Exception as exc:  # noqa: BLE001

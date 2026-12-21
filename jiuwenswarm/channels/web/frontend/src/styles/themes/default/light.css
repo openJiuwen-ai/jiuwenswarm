@@ -26,6 +26,7 @@
   --color-surface-content: #ffffff;
   --color-surface-card: #ffffff;
   --color-surface-card-rgb: 255, 255, 255;
+  --color-surface-card-hover: #f3f3f3;
   --color-surface-highlight: rgba(0, 0, 0, 0.03);
   --color-surface-highlight-rgb: 0, 0, 0;
   --color-surface-highlight-alpha: 0.03;
@@ -73,6 +74,7 @@
   --color-border-default: #e4e4e7;
   --color-border-default-rgb: 228, 228, 231;
   --color-border-card: #e6e6e6;
+  --color-border-pill: #dfdfdf;
   --color-border-strong: #d4d4d8;
   --color-border-hover: #a1a1aa;
   --color-border-accent: rgba(37, 99, 235, 0.5);
@@ -282,7 +284,6 @@
   --color-chat-attachment-error-border: rgb(224.8, 152, 153.8);
   --color-chat-attachment-retry-hover: rgb(34.12, 81.24, 184.6);
   --color-chat-local-alert-dismiss: rgb(120.64, 69.68, 76.16);
-  --color-chat-suggestion-hover: rgba(96, 165, 250, 0.08);
   --color-harness-success: #22c55e;
   --color-harness-timeout: #f59e0b;
   --color-harness-pending: #71717a;
@@ -300,8 +301,6 @@
   --effect-chat-popover-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
   --effect-context-usage-shadow: 0 2px 12px rgba(0, 0, 0, 0.16);
   --effect-chat-alert-shadow: 0 12px 28px rgba(185, 28, 28, 0.12);
-  --effect-chat-suggestion-hover: 0 4px 16px rgba(96, 165, 250, 0.1);
-  --effect-chat-suggestion-rest: 0 1px 4px rgba(25, 25, 25, 0.05);
   --effect-chat-active-marker: 0 0 6px rgba(var(--color-action-primary-rgb), 0.4);
   --effect-interaction-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
   --effect-interaction-highlight: 0 -1px 0 rgba(255, 255, 255, 0.78);
@@ -336,8 +335,6 @@
   --color-team-status-completed: #088c58;
   --color-team-status-completed-icon: #17c456;
   --color-team-status-completed-surface: #d3f3e6;
-  --color-team-status-cancelled: #c84646;
-  --color-team-status-cancelled-surface: #fde2e2;
   --color-chat-paused: #f5a623;
   --color-source-selected-surface: #eaeaeb;
   --color-option-disabled: #8c8c96;

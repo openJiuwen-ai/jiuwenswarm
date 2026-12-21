@@ -1,3 +1,4 @@
+import { subagentAvatarState } from '../../features/subagent/subagentStatusPresentation';
 import { useTranslation } from 'react-i18next';
 import { useSubagentStore, selectSubagents } from '../../stores/subagentStore';
 import { getSubagentStatusLabelKey } from '../../features/subagent/subagentStatusPresentation';
@@ -47,6 +48,8 @@ export function SubagentCompactPanel({ sessionId, onExpand }: { sessionId: strin
             >
               <TeamMemberAvatar
                 member={subagent.subagent_id}
+                avatarRole="subagent"
+                avatarState={subagentAvatarState(subagent)}
                 avatarUrl={subagent.avatar}
                 alt={displayName}
                 className="h-6 w-6 rounded-lg"

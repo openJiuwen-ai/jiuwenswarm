@@ -9,11 +9,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import URL, insert, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.websockets import WebSocketDisconnect
 
-from jiuwenswarm.channels.web.enterprise_backend import Settings, _target, create_app
-from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User, _matches_agent_rule
+from jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend import Settings, _target, create_app
+from jiuwenswarm.channels.web.enterprise_web_server.enterprise_catalog import Catalog, User, _matches_agent_rule
 
 
 @pytest.fixture
@@ -68,6 +69,11 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
 
     monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
     setup = gateway_proxy_app
+    # 上游 !11828 起 gateway_proxy 经 ``Catalog.instance`` 按 cluster cookie 寻址；
+    # 旧入口走 ``Catalog.resolve``。这里同时桩掉两者，兼容合并前后两种生产路径。
+    monkeypatch.setattr(Catalog, "instance", AsyncMock(return_value=SimpleNamespace(
+        gateway_http="http://gateway.example:19000", gateway_ws="ws://gateway.example:19000",
+    )), raising=False)
     if failure == "link":
         setup.link.endpoint.side_effect = LinkProfileError("unknown endpoint")
     if failure == "upstream":
@@ -300,20 +306,21 @@ async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_fl
             await db.execute(insert(catalog.agents), [{
                 "cluster_id": "X", "resource_id": "bot", "ref_template_id": "cfg",
                 "match_expr": "group_id in('A',)", "enabled": True,
-                "allow_skill_publish": stored_flag,
+                "upload_local_skill": not expected_flag, "allow_skill_publish": stored_flag,
             }])
 
         async with engine.connect() as db:
             contexts, matched = await catalog.contexts(db, user)
 
         assert matched == 1
+        assert contexts[0]["allow_local_skill_upload"] is (not expected_flag)
         assert contexts[0]["allow_skill_publish"] is expected_flag
     finally:
         await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_agent_catalog_legacy_view_defaults_publish_flag_false():
+async def test_agent_catalog_requires_upgraded_agent_view():
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)
     user = User("Alice", {"A": "Organization A"})
@@ -352,16 +359,14 @@ async def test_agent_catalog_legacy_view_defaults_publish_flag_false():
             ))
 
         async with engine.connect() as db:
-            contexts, matched = await catalog.contexts(db, user)
-
-        assert matched == 1
-        assert contexts[0]["allow_skill_publish"] is False
+            with pytest.raises(OperationalError, match="allow_skill_publish"):
+                await catalog.contexts(db, user)
     finally:
         await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_ready_probe_tolerates_legacy_agent_view(tmp_path, monkeypatch):
+async def test_ready_probe_requires_upgraded_agent_view(tmp_path, monkeypatch):
     db_path = tmp_path / "ready-legacy.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
     async with engine.begin() as db:
@@ -378,7 +383,7 @@ async def test_ready_probe_tolerates_legacy_agent_view(tmp_path, monkeypatch):
             "resource_id VARCHAR, ref_template_id VARCHAR, priority INTEGER, match_expr JSON, "
             "enabled BOOLEAN, expires_at DATETIME)"
         ))
-        # Deliberately omit allow_skill_publish: the /ready probe must not select it.
+        # Simulate the pre-upgrade view, then apply the missing column below.
         await db.execute(text(
             "CREATE TABLE user_access_agent_resource (cluster_id VARCHAR, resource_id VARCHAR, "
             "resource_name VARCHAR, match_expr JSON, enabled BOOLEAN, expires_at DATETIME, "
@@ -411,6 +416,12 @@ async def test_ready_probe_tolerates_legacy_agent_view(tmp_path, monkeypatch):
             base_url="https://web.example",
         ) as client:
             response = await client.get("/ready")
+            assert response.status_code == 503
+
+            async with engine.begin() as db:
+                await db.execute(text("ALTER TABLE user_access_agent_resource ADD COLUMN allow_skill_publish BOOLEAN"))
+            response = await client.get("/ready")
+    await engine.dispose()
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -423,7 +434,6 @@ async def test_agent_catalog_names_context_from_resource():
     user = User("Alice", {"A": "Organization A"})
     config_id = "00000000-0000-0000-0000-000000000002"
     runtime_id = "00000000-0000-0000-0000-000000000001"
-    expected_id = "0000000000000000000007n42DGM5Tflk9n8mt7FhcA"
     try:
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
@@ -455,7 +465,6 @@ async def test_agent_catalog_names_context_from_resource():
                 "bot_id": "bot", "group_id": "A", "user_id": "Alice",
                 "cluster_id": "X", "runtime_template_id": runtime_id,
                 "agent_template_id": config_id, "agent_name": "Resource bot",
-                "agent_id": expected_id,
                 "allow_local_skill_upload": False,
                 "allow_skill_publish": False,
                 "allow_custom_connector": False,

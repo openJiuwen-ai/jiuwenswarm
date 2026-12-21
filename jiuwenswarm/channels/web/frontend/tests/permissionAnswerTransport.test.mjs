@@ -375,11 +375,18 @@ for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
     assertPlanToggleAllowed(false);
     assert.ok(prompt(), 'legacy permission must be displayed');
     const header = document.querySelector('[data-testid="interaction-slot-auth-bar"]');
+    assert.equal(header.tagName, 'BUTTON');
+    assert.equal(header.type, 'button');
+    assert.equal(header.getAttribute('aria-expanded'), 'false');
+    const decision = document.querySelector(`[data-variant="${action}"]`);
+    assert.equal(decision.tagName, 'BUTTON');
+    assert.equal(decision.closest('[aria-expanded]'), null, 'a decision is independent of the disclosure');
     assert.equal(header.querySelector('[data-testid="chat-panel-auto-reviewer-badge"]'), null);
     await act(async () => header.click());
     assert.equal(prompt().querySelector('[data-testid="chat-panel-auto-reviewer-details"]'), null);
     assert.match(prompt().textContent, /\/protected\.txt/);
-    await act(async () => document.querySelector(`[data-variant="${action}"]`).click());
+    assert.equal(header.getAttribute('aria-expanded'), 'true');
+    await act(async () => decision.click());
     const request = socket.requests.at(-1);
     assert.equal(request.method, 'chat.send');
     assert.equal(request.params.request_id, 'sdk-request');
@@ -411,6 +418,21 @@ test('child Skill approval answers its Future, not a new chat turn', async () =>
   await respond(socket, request);
   assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
 }));
+
+for (const [button, value] of [['allow-once', 'allow_once'], ['reject', 'reject']]) {
+  test(`child tool approval sends ${value} to its waiting request`, async () => mounted(async ({ socket }) => {
+    const requestId = 'subagent_tool_permission_1';
+    await deliver(socket, { ...payload(), request_id: requestId, source: 'subagent_tool_permission' });
+    await act(async () => document.querySelector(`[data-variant="${button}"]`).click());
+    const request = socket.requests.at(-1);
+    assert.equal(request.method, 'chat.user_answer');
+    assert.equal(request.params.request_id, requestId);
+    assert.equal(request.params.source, 'subagent_tool_permission');
+    assert.deepEqual(request.params.answers[0].selected_options, [value]);
+    await respond(socket, request);
+    assert.equal(prompt(), null);
+  }));
+}
 
 test('child expiry consumes only the matching request and source', async () => mounted(async ({ socket }) => {
   await deliver(socket, { ...payload(), request_id: 'subagent_tool_permission_1', source: 'subagent_tool_permission' });

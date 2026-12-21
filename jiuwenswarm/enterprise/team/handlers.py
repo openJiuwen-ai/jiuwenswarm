@@ -21,7 +21,7 @@ from jiuwenswarm.common.request_identity import (
     web_routing_identity,
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.handlers.team import _server_global
 from jiuwenswarm.enterprise.team.control_store import (
@@ -76,30 +76,7 @@ def request_identity(request: AgentRequest) -> OwnerIdentity:
     metadata = request.metadata if isinstance(request.metadata, dict) else {}
     identity = web_routing_identity(metadata)
     params = request.params if isinstance(request.params, dict) else {}
-    owner = owner_from_metadata(metadata, identity, params)
-    # agent_id resolution (issue #7427, CR-11164-01/02): prefer the display
-    # identity (metadata.agent_identity.agent_id, set by gateway from
-    # X-Agent-Identity-Id header) which carries the user-facing agent_name
-    # that quota ``agent_id in ('agent1')`` expressions match against; fall
-    # back to metadata.routing.agent_id (WEB_ROUTING_ID_FIELDS) for
-    # deployments where the display identity is absent.
-    # The gateway's X-Agent-Id header (→ top-level metadata.agent_id) carries
-    # an MD5-hashed invoke id, NOT the agent_name — top-level metadata.agent_id
-    # and params.agent_id are intentionally not read (untrusted / client-
-    # controlled). Same contract as tenant_identity.extract_agent_id and
-    # bootstrap._reject_session_create_if_quota_blocked.
-    agent_identity = metadata.get("agent_identity") or {}
-    if not isinstance(agent_identity, dict):
-        agent_identity = {}
-    agent_id = str(
-        agent_identity.get("agent_id") or identity.get("agent_id") or ""
-    ).strip()
-    return OwnerIdentity(
-        user_id=owner.user_id,
-        group_id=owner.group_id,
-        bot_id=owner.bot_id,
-        agent_id=agent_id,
-    )
+    return owner_from_metadata(metadata, identity, params)
 
 
 def owner_from_metadata(

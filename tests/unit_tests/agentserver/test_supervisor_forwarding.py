@@ -54,10 +54,10 @@ class _Connection:
         await self.send_release.wait()
         self.frames.append(message)
 
-    async def recv(self) -> dict:
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict, int]:
         message = await self.messages.get()
         self.reads += 1
-        return message
+        return message, 0
 
     async def close(self) -> None:
         self.closed = True
@@ -382,33 +382,6 @@ async def test_send_timeout_fails_request_without_worker_restart(
 
 
 @pytest.mark.asyncio
-async def test_queue_overflow_fails_request_and_keeps_reading(
-    monkeypatch, caplog
-) -> None:
-    monkeypatch.setattr(module, "_FORWARD_QUEUE_SIZE", 2, raising=False)
-    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    ws = _WebSocket(blocked=True)
-    supervisor._routes["r1"] = (ws, asyncio.Lock())
-    future = asyncio.get_running_loop().create_future()
-    supervisor._pending["r1"] = future
-    async with _running(supervisor) as (conn, pump):
-        await conn.messages.put(_wire("r1", 0))
-        await asyncio.wait_for(ws.started.wait(), 1)
-        for sequence in range(1, 5):
-            await conn.messages.put(_wire("r1", sequence))
-        await conn.messages.put(_done("r1"))
-        await conn.messages.put({"kind": KIND_HEARTBEAT})
-        await _until(lambda: conn.reads == 7)
-        result = await asyncio.wait_for(future, 1)
-        assert result["ok"] is False
-        assert "queue is full" in result["error"]
-        assert "queue is full" in caplog.text
-        assert supervisor._forward_queue.qsize() <= 2
-        assert not conn.closed and not pump.done()
-        ws.release.set()
-
-
-@pytest.mark.asyncio
 async def test_gateway_reconnect_does_not_reroute_queued_server_push() -> None:
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     old_ws, new_ws = _WebSocket(blocked=True), _WebSocket()
@@ -476,33 +449,14 @@ async def test_cancelled_pump_does_not_leave_a_gateway_writer() -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_done_queue_overflow_cannot_report_success(monkeypatch) -> None:
-    monkeypatch.setattr(module, "_FORWARD_QUEUE_SIZE", 1)
-    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    ws = _WebSocket(blocked=True)
-    supervisor._routes["r1"] = (ws, asyncio.Lock())
-    future = asyncio.get_running_loop().create_future()
-    supervisor._pending["r1"] = future
-    async with _running(supervisor) as (conn, _pump):
-        await conn.messages.put(_wire("r1", 0))
-        await asyncio.wait_for(ws.started.wait(), 1)
-        await conn.messages.put(_wire("r1", 1))
-        await conn.messages.put(_done("r1"))
-        result = await asyncio.wait_for(future, 1)
-        assert result["ok"] is False
-        assert result["code"] == "GATEWAY_FORWARD_FAILED"
-
-
 def _retained_done(dispatch_id="r1", *, generation=1, instance="resident-instance"):
     return {**_done(dispatch_id), "dispatch_id": dispatch_id, "generation": generation,
             "completion_ack_required": True, "worker_instance": instance}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed_at", ["done", "wire", "timeout", "exception", "no_waiter"])
+@pytest.mark.parametrize("failed_at", ["timeout", "exception", "no_waiter"])
 async def test_failed_completion_reclaimed_while_gateway_remains_blocked(monkeypatch, failed_at):
-    monkeypatch.setattr(module, "_FORWARD_QUEUE_SIZE", 1)
     monkeypatch.setattr(module, "_COMPLETION_ACK_RETRY_INTERVAL", .02, raising=False)
     if failed_at == "timeout":
         monkeypatch.setattr(module, "_FORWARD_TIMEOUT", .03)
@@ -527,12 +481,6 @@ async def test_failed_completion_reclaimed_while_gateway_remains_blocked(monkeyp
             # A different route now blocks the writer indefinitely.
         await conn.messages.put(_wire("blocker", 0))
         await asyncio.wait_for(blocked.started.wait(), 1)
-        if failed_at in {"done", "wire"}:
-            await conn.messages.put(_wire("blocker", 1))
-            await _until(lambda: supervisor._forward_queue.full())
-        if failed_at == "wire":
-            await conn.messages.put(_wire("r1", 1))
-            await asyncio.wait_for(future, 1)
         await conn.messages.put(_retained_done())
         await _until(lambda: any(frame.get("kind") == KIND_REQUEST_DONE_ACK for frame in conn.frames))
         if failed_at != "no_waiter":
@@ -546,7 +494,7 @@ async def test_failed_completion_reclaimed_while_gateway_remains_blocked(monkeyp
                             "generation": 1, "worker_instance": "resident-instance"}
                    for frame in conn.frames)
         sender = supervisor._completion_ack_task
-        if failed_at == "done":
+        if failed_at == "no_waiter":
             for _ in range(600):
                 await supervisor._handle(_retained_done())
             assert supervisor._completion_acks == {"r1": "resident-instance"}

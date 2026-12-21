@@ -16,7 +16,7 @@ import { agentContextKey, useEnterpriseContext } from '../../services/enterprise
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
-import type { AssetPublishOpenRequest, AssetReference, PublishMetadata } from '../../types/assetPublish';
+import type { AssetPublishOpenRequest, AssetReference, PublishError, PublishMetadata } from '../../types/assetPublish';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import './style.css';
@@ -388,7 +388,7 @@ function AssetPublishDrawer({
     return Number.isFinite(time) ? new Date(time).toLocaleString(i18n.language) : '';
   };
   const issueText = (value: unknown) => {
-    const issue = value as { code?: string; message?: string; path?: string };
+    const issue = value as PublishError & { path?: string };
     const code = typeof value === 'string' ? value : issue?.code;
     if (isApp && typeof code === 'string' && code.toUpperCase() === 'VERSION_CONFLICT') {
       return text('appVersionConflict');
@@ -428,9 +428,22 @@ function AssetPublishDrawer({
     if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     // Connector validation errors can contain credential details in the Hub message.
     if (safeKey === 'undefinedPlaceholder' || safeKey === 'invalidAgentMcp') return text(safeKey);
-    // Prefer the Hub's own guidance when it is short enough; it is more specific than any code table.
+    // Resolve saved upload reasons in the current UI language, including after a language switch.
+    for (const reason of [issue?.detail_key, code]) {
+      if (!reason || !/^[a-zA-Z0-9_]+$/.test(reason)) continue;
+      const key = `assetPublish.hubErrors.${reason}`;
+      if (i18n.exists(key)) {
+        const { field, limit, index, used } = issue.detail_params ?? {};
+        return t(key, { field, limit, index, used });
+      }
+      if (reason === issue.detail_key) {
+        const fallback = publishIssueKey(reason);
+        if (fallback !== 'requestFailed') return failureText(fallback);
+      }
+    }
+    // Custom OAuth Hubs may supply guidance without a translatable error code.
     const reported = typeof issue?.message === 'string' ? issue.message.trim() : '';
-    if (reported) return reported;
+    if (reported && (safeKey !== 'hubRequestFailed' || zh === /[\u3400-\u9fff]/.test(reported))) return reported;
     return failureText(safeKey);
   };
   const panel = useRef<HTMLElement | null>(null);

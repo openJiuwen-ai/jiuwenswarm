@@ -236,9 +236,7 @@ sudo env \
 `run_docker.sh` skips the management-API TCP port mapping under UDS mode and
 bind-mounts the host socket directory into the container; **the proxy port
 `${JIUWENBOX_PROXY_PORT:-8322}` is still mapped as TCP** because the
-Inference Privacy Proxy is an independent TCP listener. Both TCP ports bind to
-`127.0.0.1` by default. Set `JIUWENBOX_HOST_BIND_IP=0.0.0.0` only for an
-intentional remote deployment, and enable `JIUWENBOX_API_TOKEN` in that case.
+Inference Privacy Proxy is an independent TCP listener.
 
 Reach the server:
 
@@ -256,7 +254,6 @@ UDS-related env vars:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `JIUWENBOX_HOST_BIND_IP` | `127.0.0.1` | Host address used by `run_docker.sh` for both published TCP ports. Set `0.0.0.0` explicitly for remote access and configure `JIUWENBOX_API_TOKEN`; do not expose an unauthenticated management API on an untrusted network. |
 | `JIUWENBOX_LISTEN` | `http://<HTTP_IP_ADDRESS>:<PORT>` | Management API listen URI; accepts `http://host:port` or `unix:///abs/socket/path`. |
 | `JIUWENBOX_UDS_MODE` | `0600` | UDS socket file permissions (octal string). Default is owner-only. To let another uid connect, set a wider mode (for example `0660`) and align the server uid/gid with `docker run --user $(id -u):$(id -g)`. |
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | Host directory bind-mounted by `run_docker.sh` to expose the socket. |
@@ -409,12 +406,13 @@ not enabled.
 
 #### Bundled Lite policy
 
-`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel: a
-full copy of `enterprise-policy.yaml` with `name: server-lite`, top-level
-`runtime: lite`, and `network.mode: host`. In host mode the sandbox shares the
-pod network and the Lite engine installs no egress/ingress firewall rules (see
-[Network modes](#network-policy)), so isolation relies on the container
-boundary. Keep `cgroup` empty. Deployment packages select this file with
+`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel.
+It is based on `enterprise-policy.yaml` and sets `name: server-lite`,
+`runtime: lite`, and `network.mode: isolated`. With `egress.default: allow`
+and empty block lists, the Lite proxy permits outbound TCP connections to
+destinations that pass its public-address checks. Deployments that require
+direct access to the pod network can set `network.mode: host`. Keep `cgroup`
+empty. Deployment packages select this file with
 `SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
 bwrap still require on-site validation.
 
@@ -724,10 +722,12 @@ create request takes precedence over the policy field. Accepted values are
 - Persistent files: the sandbox workspace is created on the host and reused
   across commands, so file changes made by one command are visible to the next.
   Files outside the authorized policy are not visible inside the sandbox.
-- Network: `network.mode` is passed through unchanged. `isolated` uses the
-  policy's egress allow-list; `host` shares the host network namespace, in which
-  case in-sandbox egress/ingress rules are not installed (as with the default
-  runtime). Use `isolated` when you need egress restrictions.
+- Network: `network.mode` is passed through unchanged. `isolated` uses
+  Process-compatible egress rules (default allow/deny + allow/block
+  IP/CIDR/domain/port lists) applied by the in-sandbox HTTP/SOCKS5 proxy; `host`
+  shares the host network namespace, in which case in-sandbox egress/ingress
+  rules are not installed (as with the default runtime). Use `isolated` when you
+  need egress restrictions.
 - Capabilities and LSM: the lite runtime does not ask for extra Linux
   capabilities. In container deployments you may need to relax seccomp,
   AppArmor, and system-path restrictions so that the nested isolation can start;

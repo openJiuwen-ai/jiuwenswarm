@@ -411,6 +411,8 @@ class SessionModeSwitchError(ValueError):
 def is_stateless_method_request(request: AgentRequest) -> bool:
     """Return whether the RPC skips session adapter setup."""
     if request.req_method in (
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET,
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET,
         ReqMethod.ASSETS_EXPORT,
         ReqMethod.ASSETS_IMPORT,
         ReqMethod.ASSETS_STAGE_LOCAL,
@@ -1066,7 +1068,7 @@ class AgentRuntime:
         if not target:
             return None
 
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_history import (
             resolve_session_dir,
         )
@@ -1779,10 +1781,15 @@ class AgentRuntime:
                 from jiuwenswarm.runtime.request import cancel_request
 
                 manager = await self.resolve_manager(request)
+                adapter_started = time.monotonic()
                 response = await cancel_request(
                     manager,
                     request,
                     allow_create=allow_create,
+                )
+                logger.info(
+                    "[Runtime] adapter_interrupt_returned request_id=%s session_id=%s intent=%s elapsed_ms=%.1f",
+                    request.request_id, request.session_id, intent, (time.monotonic() - adapter_started) * 1000,
                 )
                 if is_team_request and intent == "pause":
                     from jiuwenswarm.agents.harness.team.team_manager import (
@@ -1849,6 +1856,7 @@ class AgentRuntime:
                 and not skip_coordinator_cancel
             ):
                 target_request_id = str(params.get("target_request_id") or "").strip()
+                drain_started = time.monotonic()
                 if is_team_request and intent == "pause":
                     # The pause cleanup is bound to the executions this
                     # request captured above: a blanket session+generation
@@ -1869,13 +1877,25 @@ class AgentRuntime:
                 executions_cancelled = cancellation.cancelled > 0
                 logger.warning(
                     "[Runtime] interrupt cancel done intent=%s session_id=%s matched=%s "
-                    "cancelled=%s timed_out=%s adapter_ok=%s adapter_success=%s",
+                    "cancelled=%s timed_out=%s adapter_ok=%s adapter_success=%s "
+                    "request_id=%s target_request_id=%s drain_ms=%.1f",
                     intent, request.session_id, cancellation.matched,
                     cancellation.cancelled, cancellation.timed_out,
                     response.ok,
                     response.payload.get("success")
                     if isinstance(response.payload, dict) else None,
+                    request.request_id, target_request_id, (time.monotonic() - drain_started) * 1000,
                 )
+                if intent == "cancel" and not cancellation_drained:
+                    # Cancellation was requested, but the execution is still
+                    # active (#12412): the authoritative projection keeps the
+                    # session processing until it really exits, so the response
+                    # must not claim a confirmed stop.
+                    if isinstance(response.payload, dict):
+                        response.payload["success"] = False
+                        response.payload["cancellation_pending"] = True
+                        response.payload["has_active_task"] = True
+                        response.payload["message"] = "取消请求已受理，任务仍在停止中"
                 if team_paused and not cancellation_drained:
                     logger.warning(
                         "[Runtime] Team pause completion skipped after cancellation timeout: session_id=%s "
@@ -2298,6 +2318,24 @@ class AgentRuntime:
         on_control_event: Callable[[RuntimeEvent], Awaitable[None]] | None,
         agent_execution: RuntimeAgentExecution | None,
     ) -> list[RuntimeEvent]:
+        from jiuwenswarm.common.schema.chat_params import release_chat_params
+
+        try:
+            return await self._invoke_prepared(
+                request, trigger_hook=trigger_hook, on_control_event=on_control_event,
+                agent_execution=agent_execution,
+            )
+        finally:
+            release_chat_params(request)
+
+    async def _invoke_prepared(
+        self,
+        request: AgentRequest,
+        *,
+        trigger_hook: bool,
+        on_control_event: Callable[[RuntimeEvent], Awaitable[None]] | None,
+        agent_execution: RuntimeAgentExecution | None,
+    ) -> list[RuntimeEvent]:
         from jiuwenswarm.runtime.events import RuntimeEvent
 
         refusal, recheck_team_plan = await self._prepare_team_plan_chat(request, self.session_work_kind(request))
@@ -2307,6 +2345,9 @@ class AgentRuntime:
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
+        params_refusal = await self._prepare_chat_params(request)
+        if params_refusal is not None:
+            return [params_refusal]
         from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
         prepare_request(request)
@@ -2697,6 +2738,7 @@ class AgentRuntime:
                             request.request_id,
                             SessionWorkKind.HEARTBEAT,
                             operation,
+                            channel_id=request.channel_id,
                             wait_for_terminal=True,
                             timeout_scope=deadline,
                             timeout_error=timeout_error,
@@ -2945,6 +2987,16 @@ class AgentRuntime:
                                     continue
                                 yield event
 
+                    def terminal_error(event: RuntimeEvent) -> str | None:
+                        from jiuwenswarm.runtime.events import TERMINAL_ERROR_EVENT_TYPES
+
+                        # A persistent stream can also carry another request's events.
+                        if event.request_id != request.request_id:
+                            return None
+                        if event.event_type in TERMINAL_ERROR_EVENT_TYPES:
+                            return event.event_type
+                        return None if event.ok else "unsuccessful_response"
+
                     stream = self._session_coordinator.run_team_stream(
                         request.session_id or "default",
                         request.request_id,
@@ -2953,6 +3005,11 @@ class AgentRuntime:
                         details=details,
                         interaction_ids=interaction_ids,
                         control_outcome=team_control_outcome,
+                        terminal_error=(
+                            terminal_error
+                            if work_kind is SessionWorkKind.TEAM_REQUEST and not details.observation_only
+                            else None
+                        ),
                         channel_id=request.channel_id or "default",
                         permission_delivery=team_permission_delivery(request),
                     )
@@ -3053,6 +3110,29 @@ class AgentRuntime:
         on_agent_ready: Callable[[Any], Any] | None,
         agent_execution: RuntimeAgentExecution | None,
     ) -> AsyncIterator[RuntimeEvent]:
+        from jiuwenswarm.common.schema.chat_params import release_chat_params
+
+        try:
+            async with aclosing(self._stream_prepared(
+                request, trigger_hook=trigger_hook, on_control_event=on_control_event,
+                background=background, on_agent_ready=on_agent_ready,
+                agent_execution=agent_execution,
+            )) as stream:
+                async for event in stream:
+                    yield event
+        finally:
+            release_chat_params(request)
+
+    async def _stream_prepared(
+        self,
+        request: AgentRequest,
+        *,
+        trigger_hook: bool,
+        on_control_event: Callable[[RuntimeEvent], Awaitable[None]] | None,
+        background: bool,
+        on_agent_ready: Callable[[Any], Any] | None,
+        agent_execution: RuntimeAgentExecution | None,
+    ) -> AsyncIterator[RuntimeEvent]:
         from jiuwenswarm.runtime.events import RuntimeEvent
 
         refusal, recheck_team_plan = await self._prepare_team_plan_chat(
@@ -3065,6 +3145,11 @@ class AgentRuntime:
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
+        if not background:
+            params_refusal = await self._prepare_chat_params(request)
+            if params_refusal is not None:
+                yield params_refusal
+                return
         from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
         prepare_request(request)
@@ -3339,6 +3424,22 @@ class AgentRuntime:
             )
 
     async def _stream_session_input_started(
+        self, request: AgentRequest, owner_channel: str,
+    ) -> AsyncIterator[RuntimeEvent]:
+        from jiuwenswarm.common.schema.chat_params import release_chat_params
+
+        try:
+            refusal = await self._prepare_chat_params(request)
+            if refusal is not None:
+                yield refusal
+                return
+            async with aclosing(self._stream_session_input_prepared(request, owner_channel)) as stream:
+                async for event in stream:
+                    yield event
+        finally:
+            release_chat_params(request)
+
+    async def _stream_session_input_prepared(
         self,
         request: AgentRequest,
         owner_channel: str,
@@ -3843,10 +3944,24 @@ class AgentRuntime:
             metadata, channel_id=request.channel_id, user_id=request.user_id or "",
         ):
             raise SessionModeSwitchError("session not found", code="NOT_FOUND")
-        team = bool(metadata.get("team_name")) or is_team_mode(metadata.get("mode"))
-        if team and commit:
+
+        def team_permission_locked(record: dict[str, Any]) -> bool:
+            # Switching an empty app editor to Team precedes its first team build.
+            if record.get("team_name"):
+                return True
+            if not is_team_mode(record.get("mode")):
+                return False
+            selection = read_permission_selection(record)
+            return (
+                record.get("message_count") != 0
+                or bool(selection and selection.get("bound_team_name"))
+                or session_mode_switch_blocker(record) is not None
+            )
+
+        locked = team_permission_locked(metadata)
+        if locked and commit:
             raise SessionModeSwitchError("Team permission selection is read-only", code="BAD_REQUEST")
-        if team:
+        if locked:
             from jiuwenswarm.common.team_runtime_registry import (
                 get_existing_team_manager,
             )
@@ -3876,7 +3991,7 @@ class AgentRuntime:
                 current, channel_id=request.channel_id, user_id=request.user_id or "",
             ):
                 raise SessionModeSwitchError("session not found", code="NOT_FOUND")
-            if current.get("team_name") or is_team_mode(current.get("mode")):
+            if team_permission_locked(current) or current.get("mode") != metadata.get("mode"):
                 raise SessionModeSwitchError("session route changed", code="PERMISSION_CONFLICT")
             selected = read_permission_selection(current)
             if commit:
@@ -4073,6 +4188,7 @@ class AgentRuntime:
         snapshot = self._session_coordinator.snapshot_session(session_id)
         if snapshot and any(
             execution.state is SessionExecutionState.RUNNING
+            and not (execution.team is not None and execution.team.observation_only)
             and not (
                 ignore_heartbeats
                 and execution.work_kind is SessionWorkKind.HEARTBEAT
@@ -4639,7 +4755,7 @@ class AgentRuntime:
             is_interrupt_resume_payload,
         )
 
-        return is_interrupt_resume_payload(request.params)
+        return is_interrupt_resume_payload(request.params, request.channel_id)
 
     @staticmethod
     def _is_stale_ask_user_answer(params: object) -> bool:
@@ -5126,7 +5242,7 @@ class AgentRuntime:
 
         # Delegated answers carry a parent session and question ID, not a new
         # mode selection. They must reach that live execution even without mode.
-        if is_subagent_approval_answer(params):
+        if is_subagent_approval_answer(params, request.channel_id):
             return SessionWorkKind.CONTROL_INPUT
         if not cls._is_single_agent_session_mode(
             params.get("mode"),
@@ -5748,6 +5864,27 @@ class AgentRuntime:
         if request.req_method not in AgentRuntime._chat_turn_methods():
             return
         await self._hooks.before_chat(request)
+
+    async def _prepare_chat_params(self, request: AgentRequest) -> RuntimeEvent | None:
+        from jiuwenswarm.common.schema.chat_params import ChatParamsError
+        from jiuwenswarm.runtime.events import RuntimeEvent
+
+        prepare = getattr(self._hooks, "prepare_chat_params", None)
+        if prepare is None:
+            return None
+        try:
+            await prepare(request)
+        except ChatParamsError as exc:
+            return RuntimeEvent(
+                request_id=request.request_id, channel_id=request.channel_id,
+                session_id=request.session_id, is_complete=True, ok=False,
+                payload={
+                    "event_type": "chat.error", "code": exc.code,
+                    "error": exc.reason or exc.code, "detail_key": exc.detail_key,
+                    "detail_params": {"reason": exc.reason},
+                },
+            )
+        return None
 
 
 __all__ = ["AgentRuntime", "RuntimeStateError"]

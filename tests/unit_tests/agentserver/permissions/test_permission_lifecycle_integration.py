@@ -142,6 +142,34 @@ async def lifecycle(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_manual_rail_keeps_host_guard_when_full_permissions_turn_off(lifecycle):
+    h = lifecycle
+    h.change("manual")["permissions"].update(enabled=False, always_on_components=["host_guard"])
+    cold_rail = build_permission_rail(h.desired, session_id="always-on-cold")
+    assert isinstance(cold_rail, PermissionInterruptRail)
+    cold_rail.uninit(None)
+    h.adapter._update_permission_rail(h.desired)
+
+    rail, = h.permissions()
+    assert rail is h.adapter._permission_rail
+    tool = ToolCall(
+        id="host-guard-floor", type="function", name="bash",
+        arguments='{"command":"taskkill /IM python.exe /F"}',
+    )
+    context = SimpleNamespace(
+        session=None, extra={}, inputs=SimpleNamespace(tool_name="bash", tool_call=tool),
+    )
+    assert isinstance(await rail.resolve_interrupt(context, tool, None), RejectResult)
+    ordinary = ToolCall(id="routine-command", type="function", name="bash", arguments='{"command":"echo ok"}')
+    context.inputs.tool_call = ordinary
+    assert isinstance(await rail.resolve_interrupt(context, ordinary, None), ApproveResult)
+
+    h.desired["permissions"]["always_on_components"] = []
+    await h.adapter._unregister_permission_rail_if_disabled(h.desired)
+    assert not h.permissions()
+
+
+@pytest.mark.asyncio
 async def test_manual_smart_manual_replaces_complete_registered_group(lifecycle, monkeypatch):
     h = lifecycle
     adapter = h.adapter
@@ -641,8 +669,58 @@ async def test_real_capture_overlay_changes_do_not_rebuild_graph(lifecycle, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("always_on", [False, True])
+async def test_idle_profile_round_trip_uses_installed_policy(lifecycle, monkeypatch, always_on):
+    adapter = lifecycle.adapter
+    if always_on:
+        lifecycle.desired["permissions"]["always_on_components"] = ["host_guard"]
+        adapter._update_permission_rail(lifecycle.desired)
+    metadata = {"channel_id": "web"}
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda _sid: metadata)
+    for turn, (profile, revision) in enumerate([
+        ("default", 0), ("full_access", 1), ("full_access", 1), ("default", 2),
+    ]):
+        metadata["permission_selection"] = {"profile": profile, "revision": revision}
+        previous = adapter._permission_rail
+        request = AgentRequest(
+            request_id=f"turn-{turn}", session_id="lifecycle", channel_id="web",
+            req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+        )
+        async with adapter._permission_request_admission(request, {"query": "inspect"}):
+            rail = adapter._permission_rail
+            assert (rail is previous) == (turn in (0, 2))
+            assert adapter.session_permission_status("lifecycle")["profile"] == profile
+            if profile == "full_access" and not always_on:
+                assert rail is None and not lifecycle.permissions()
+                continue
+            assert lifecycle.permissions() == [rail]
+            installed = rail.installed_permission_config()
+            assert installed["enabled"] is (profile == "default")
+            if always_on:
+                assert installed["always_on_components"] == ["host_guard"]
+            tool = ToolCall(id=f"bash-{turn}", type="function", name="bash",
+                            arguments=json.dumps({"command": f"echo probe-{turn}"}))
+            ctx = SimpleNamespace(session=None, extra={}, inputs=SimpleNamespace(tool_name="bash", tool_call=tool))
+            result = await rail.resolve_interrupt(ctx, tool, None)
+            assert isinstance(result, InterruptResult if profile == "default" else ApproveResult)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [None, {}, {"enabled": 0}, {"enabled": "false"}])
+async def test_invalid_installed_policy_blocks_admission(lifecycle, monkeypatch, snapshot):
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda _sid: {
+        "channel_id": "web", "permission_selection": {"profile": "default", "revision": 1},
+    })
+    monkeypatch.setattr(lifecycle.adapter._permission_rail, "installed_permission_config", lambda: snapshot)
+    with pytest.raises(RuntimeError, match="permission_rail_snapshot_invalid"):
+        await lifecycle.request()
+    assert not lifecycle.observed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("always_on", [False, True])
 @pytest.mark.parametrize("prewarmed, selected", [("default", "full_access"), ("full_access", "default")])
-async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monkeypatch, prewarmed, selected):
+async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monkeypatch, prewarmed, selected, always_on):
     adapter = lifecycle.adapter
     monkeypatch.setattr(
         session_lifecycle, "raw_metadata", lambda _sid: {
@@ -650,9 +728,10 @@ async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monk
         },
     )
 
-    if prewarmed == "full_access":
-        await lifecycle.instance.unregister_rail(adapter._permission_rail)
-        adapter._permission_rail = None
+    if always_on:
+        lifecycle.desired["permissions"]["always_on_components"] = ["host_guard"]
+    await adapter._replace_permission_group(lifecycle.desired, profile=prewarmed)
+    previous = adapter._permission_rail
 
     request = AgentRequest(
         request_id="first-input", session_id="lifecycle", channel_id="web",
@@ -660,7 +739,8 @@ async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monk
     )
     async with adapter._permission_request_admission(request, {"query": "inspect"}):
         assert adapter._installed_permission_profile() == selected
-        assert lifecycle.permissions() == ([adapter._permission_rail] if selected == "default" else [])
+        assert adapter._permission_rail is not previous
+        assert lifecycle.permissions() == ([adapter._permission_rail] if selected == "default" or always_on else [])
 
 
 @pytest.mark.asyncio
@@ -791,7 +871,7 @@ async def test_non_web_config_tightens_graph_without_session_selection(
     assert h.instance.is_registered_rail(installed)
     assert all(rail is installed for rail in h.permissions())
     assert installed._static_config["enabled"] is True
-    level, _ = installed._engine.evaluate_global_policy_directly("bash", {"command": "true"})
+    level, _ = await installed._engine.evaluate_global_policy_directly("bash", {"command": "true"})
     assert getattr(level, "value", level) == "ask"
     event = h.instance.react_agent.agent_callback_manager._get_agent_event(AgentCallbackEvent.BEFORE_TOOL_CALL)
     active = [info for info in Runner.callback_framework._callbacks.get(event, ())
