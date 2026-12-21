@@ -985,31 +985,48 @@ class RuntimeSessionCoordinator:
                     self._registry.mark_terminal(
                         handle, SessionExecutionState.FAILED, error=failure_reason,
                     )
-                elif (
-                    team is not None
-                    and team.waiter_kind is TeamWaiterKind.PERSISTENT
-                    and not team.observation_only
-                    and team_work_active is not None
-                    and team_work_active(handle.session_id, handle.generation)
-                ):
-                    # The foreground short stream ended after handing the
-                    # round to its background runner/session_live stream. Keep
-                    # the persistent response owner RUNNING so its terminal
-                    # fact does not publish a versioned idle frame while the
-                    # Team round is still active; round release parks it via
-                    # mark_session_waiting_for_input.
-                    logger.info(
-                        "[Coordinator] team_stream_deferred_terminal session_id=%s "
-                        "execution_id=%s request_id=%s generation=%s",
-                        handle.session_id,
-                        handle.execution_id,
-                        handle.request_id,
-                        handle.generation,
-                    )
                 else:
-                    self._registry.mark_terminal(
-                        handle, SessionExecutionState.SUCCEEDED
-                    )
+                    team_work_pending = False
+                    if (
+                        team is not None
+                        and team.waiter_kind is TeamWaiterKind.PERSISTENT
+                        and not team.observation_only
+                        and team_work_active is not None
+                    ):
+                        try:
+                            team_work_pending = bool(
+                                team_work_active(handle.session_id, handle.generation)
+                            )
+                        except Exception:
+                            logger.warning(
+                                "[Coordinator] team_work_active probe failed: "
+                                "session_id=%s execution_id=%s request_id=%s generation=%s",
+                                handle.session_id,
+                                handle.execution_id,
+                                handle.request_id,
+                                handle.generation,
+                                exc_info=True,
+                            )
+                            team_work_pending = False
+                    if team_work_pending:
+                        # The foreground short stream ended after handing the
+                        # round to its background runner/session_live stream. Keep
+                        # the persistent response owner RUNNING so its terminal
+                        # fact does not publish a versioned idle frame while the
+                        # Team round is still active; round release parks it via
+                        # mark_session_waiting_for_input.
+                        logger.info(
+                            "[Coordinator] team_stream_deferred_terminal session_id=%s "
+                            "execution_id=%s request_id=%s generation=%s",
+                            handle.session_id,
+                            handle.execution_id,
+                            handle.request_id,
+                            handle.generation,
+                        )
+                    else:
+                        self._registry.mark_terminal(
+                            handle, SessionExecutionState.SUCCEEDED
+                        )
                 terminal_item = _StreamItem(done=True)
             finally:
                 if stream is not None:

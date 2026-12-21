@@ -322,8 +322,12 @@ class TeamSessionLifecycleAdapter:
         if not team_name:
             return
 
-        members = await TeamMonitorHandler.get_member_list_from_db(team_name, exclude_leader=True)
+        members = await TeamMonitorHandler.get_member_list_from_db(team_name)
+        leader_present = False
         for member in members or ():
+            if member["member_id"] == "team-leader":
+                leader_present = True
+                continue
             if member["status"] != MemberStatus.PAUSED.value:
                 continue
             event = {
@@ -388,6 +392,48 @@ class TeamSessionLifecycleAdapter:
                     member["member_id"],
                 )
 
+        if not leader_present:
+            return
+        # Core quiesces its transport subscription before pausing the round, so
+        # the leader's own cancellation transitions may never reach the monitor.
+        # Replay the converged cancelled -> idle chain explicitly on the owner
+        # close-out path so live clients still observe the interrupted leader.
+        for execution in ("cancelled", "idle"):
+            execution_event = {
+                "event_type": "team.member",
+                "session_id": session_id,
+                "event": {
+                    "type": "team.member.execution_changed",
+                    "team_id": team_name,
+                    "member_id": "team-leader",
+                    "new_status": execution,
+                },
+            }
+            try:
+                await run_history_io(
+                    _persist_team_history_event, channel_id, session_id, execution_event,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to record leader pause execution: session_id=%s status=%s",
+                    session_id,
+                    execution,
+                    exc_info=True,
+                )
+            delivered = await self._push_pause_event(
+                session_id, execution_event, channel_id=channel_id,
+            )
+            if not delivered and self._team_manager.has_waiters(session_id):
+                delivered = await self._team_manager.broadcast_event(
+                    session_id, execution_event, channel_id=channel_id,
+                )
+            if not delivered:
+                logger.warning(
+                    "Team paused leader execution push not delivered: session_id=%s status=%s",
+                    session_id,
+                    execution,
+                )
+
     @staticmethod
     async def _push_pause_event(
         session_id: str,
@@ -402,21 +448,25 @@ class TeamSessionLifecycleAdapter:
             "session_id": session_id,
             "payload": event,
         }
-        from jiuwenswarm.enterprise.edition import is_enterprise
-        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
-            _build_team_event_chunk_meta,
-        )
-
-        agent_ref, _ = _build_team_event_chunk_meta(event)
-        if agent_ref is not None:
-            message["agent_ref"] = agent_ref
-
-        # Enterprise Web 只订阅 /sessions/{sid}/live，没有会话级 WebSocket。
-        # pause close-out 是带外推送，显式限定到 session_live 订阅者，避免
-        # 同时命中普通 WS 会话广播而重复投递；个人版仍走原有 WS 推送。
-        if is_enterprise():
-            message["metadata"] = {"delivery_scope": "session_live"}
         try:
+            from jiuwenswarm.enterprise.edition import is_enterprise
+            from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                _build_team_event_chunk_meta,
+            )
+
+            # Pass a shallow copy so metadata extraction cannot pop fields
+            # (such as the permission card) out of the outbound payload.
+            agent_ref, _ = _build_team_event_chunk_meta(dict(event))
+            if agent_ref is not None:
+                message["agent_ref"] = agent_ref
+
+            # Enterprise Web subscribes only to /sessions/{sid}/live and has
+            # no session-level WebSocket. The pause close-out is an out-of-band
+            # push explicitly scoped to session_live subscribers to avoid
+            # duplicate delivery over the regular WS session broadcast; the
+            # personal edition keeps the original WS push.
+            if is_enterprise():
+                message["metadata"] = {"delivery_scope": "session_live"}
             return await send_runtime_push(message)
         except Exception:
             logger.warning(

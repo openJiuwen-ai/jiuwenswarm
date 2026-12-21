@@ -1936,7 +1936,6 @@ class AgentRuntime:
                 await self._publish_team_pause_completed(
                     request,
                     generation=snapshot.generation if snapshot is not None else None,
-                    local_pause_transition=local_pause_transition,
                 )
             elif team_paused and cancellation_drained:
                 logger.info(
@@ -1994,7 +1993,6 @@ class AgentRuntime:
         request: AgentRequest,
         *,
         generation: int | None,
-        local_pause_transition: bool = False,
     ) -> None:
         """Publish pause completion after business streams exit, retaining observers.
 
@@ -2003,14 +2001,6 @@ class AgentRuntime:
         after it is already paused) still returns an idempotent success, but
         its close-out would duplicate the paused member and terminal frames.
         """
-        if not local_pause_transition:
-            logger.info(
-                "[Runtime] Skipped Team pause completion without local pause transition: "
-                "session_id=%s generation=%s",
-                request.session_id,
-                generation,
-            )
-            return
         current = self._session_coordinator.snapshot_session(request.session_id)
         current_generation = current.generation if current is not None else None
         if (
