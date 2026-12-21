@@ -396,15 +396,21 @@ class TeamSessionLifecycleAdapter:
         channel_id: str | None,
     ) -> bool:
         """Send a pause event through the host and return whether it was delivered."""
+        message: dict[str, Any] = {
+            "request_id": "",
+            "channel_id": (channel_id or "").strip() or "web",
+            "session_id": session_id,
+            "payload": event,
+        }
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        # Enterprise Web 只订阅 /sessions/{sid}/live，没有会话级 WebSocket。
+        # pause close-out 是带外推送，显式限定到 session_live 订阅者，避免
+        # 同时命中普通 WS 会话广播而重复投递；个人版仍走原有 WS 推送。
+        if is_enterprise():
+            message["metadata"] = {"delivery_scope": "session_live"}
         try:
-            return await send_runtime_push(
-                {
-                    "request_id": "",
-                    "channel_id": (channel_id or "").strip() or "web",
-                    "session_id": session_id,
-                    "payload": event,
-                },
-            )
+            return await send_runtime_push(message)
         except Exception:
             logger.warning(
                 "Failed to push Team pause event: session_id=%s event_type=%s",

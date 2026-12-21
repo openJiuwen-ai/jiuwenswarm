@@ -411,3 +411,32 @@ async def test_pause_completion_pushes_terminal_without_waiters(
     if not delivered:
         assert "Team pause completion push not delivered: session_id=session-a" in caplog.text
     test_logger.info("Pause completion server push delivered=%s", delivered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enterprise", [False, True])
+async def test_pause_completion_push_is_scoped_to_session_live_in_enterprise(
+    monkeypatch: pytest.MonkeyPatch,
+    enterprise: bool,
+) -> None:
+    from jiuwenswarm.agents.harness.team import TeamManager
+
+    if enterprise:
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    else:
+        monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(lifecycle_module, "get_session_metadata_async", AsyncMock(return_value={}))
+    adapter = TeamSessionLifecycleAdapter(coordinator=_RecordingCoordinator(), team_manager=TeamManager())
+
+    previous = host_services.install_runtime_push_handler(push)
+    try:
+        await adapter.publish_pause_completed("session-a", generation=None, channel_id="web")
+    finally:
+        host_services.restore_runtime_push_handler(push, previous)
+
+    message = push.await_args.args[0]
+    if enterprise:
+        assert message["metadata"] == {"delivery_scope": "session_live"}
+    else:
+        assert "metadata" not in message
