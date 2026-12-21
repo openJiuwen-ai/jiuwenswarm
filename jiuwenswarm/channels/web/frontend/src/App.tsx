@@ -751,6 +751,11 @@ function AppContent({
   }, [isJiuwenMate]);
   const openInstalledExpertRef = useRef<(packageName: string) => void>(() => {});
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
+  const [webUIPageRefreshKey, setWebUIPageRefreshKey] = useState(0);
+  const closeWebUIPage = useCallback(() => {
+    setWebUIPage(null);
+    setActiveNav((nav) => (nav === 'webui' ? 'chat' : nav));
+  }, []);
   const memoryEnabled = useMemoryEnabled();
   const masterEnabled = usePersonalContextStore(
     (s) => s.config.collection_enabled || s.config.agent_use_enabled,
@@ -6015,6 +6020,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   const webUIPageSection =
     webUIPage && (webUIPage.scope === 'application' || (activeNav === 'webui' && webUIPage.sessionId === sessionId)) ? (
       <div
+        key={webUIPageRefreshKey}
         className={`app-section flex min-h-0 min-w-0 flex-col overflow-y-auto${activeNav === 'webui' ? '' : ' is-hidden'}`}
         data-testid="app-webui-page"
       >
@@ -6029,6 +6035,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       onOpenPage={(target) => {
         if (handleNavigate('webui')) setWebUIPage(target);
       }}
+      onClosePage={closeWebUIPage}
     >
     {webUIPanels.localViews}
     <div
@@ -6553,6 +6560,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               <ConversationSidebar
                 activeSessionId={null}
                 onNew={(options) => requestSessionNavigation('new', options)}
+                onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}
                 onSelectDesignSession={handleSelectDesignSession}
                 activeDesignSessionId={route.kind === 'design-project' ? route.sessionId : undefined}

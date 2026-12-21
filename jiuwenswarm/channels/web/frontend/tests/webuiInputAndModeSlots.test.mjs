@@ -480,6 +480,361 @@ test('ConversationSidebar renders ModeItem with native mode-menu DOM, links head
   }
 });
 
+test('ConversationSidebar peek instance does not mount task.mode.menu twice', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      await act(async () => {
+        root.render(
+          createElement(
+            I18nextProvider,
+            { i18n },
+            createElement(
+              WebUIProvider,
+              { runtime, registry },
+              createElement(
+                WebUISlotProvider,
+                { sessionId: null },
+                createElement(
+                  'div',
+                  null,
+                  createElement(ConversationSidebar, {
+                    key: 'main',
+                    activeSessionId: null,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                  createElement(ConversationSidebar, {
+                    key: 'peek',
+                    activeSessionId: null,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: true,
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+      });
+
+      const readyDispatches = transport.dispatches.filter(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'task.mode.menu',
+      );
+      assert.equal(readyDispatches.length, 1, 'peek instance must not mount task.mode.menu a second time');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar closes the plugin page when its task.mode.main target disappears', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      let activePage = null;
+      let closeCalls = 0;
+
+      const renderHost = async () => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  {
+                    sessionId: null,
+                    activePage,
+                    onOpenPage: (target) => {
+                      activePage = target;
+                    },
+                    onClosePage: () => {
+                      closeCalls += 1;
+                      activePage = null;
+                    },
+                  },
+                  createElement(ConversationSidebar, {
+                    activeSessionId: null,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      await renderHost();
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'ModeItem',
+            props: { title: { zh: '数据分析', en: 'Data Analysis' } },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+
+      const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+      await act(async () => trigger.click());
+      const pluginBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+      await act(async () => pluginBtn.click());
+      await renderHost();
+      assert.deepEqual(activePage, {
+        scope: 'application',
+        sessionId: '',
+        slotId: 'task.mode.main',
+        packageId: 'pkg.dataswarm',
+        instanceKey: 'data-analysis',
+      });
+
+      await act(async () => {
+        transport.injectClearFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          revision: 2,
+        });
+      });
+      await renderHost();
+
+      assert.equal(closeCalls, 1, 'losing the ModeItem must close the active plugin page');
+      assert.equal(activePage, null);
+      assert.equal(document.querySelector('[data-testid="multi-session-work-mode-label"]')?.textContent, '工作');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar exits task.mode.main by activePage even when its ModeItem is missing', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ runtime, registry, root }) => {
+      let closeCalls = 0;
+      let newCalls = 0;
+      const stalePage = {
+        scope: 'application',
+        sessionId: '',
+        slotId: 'task.mode.main',
+        packageId: 'pkg.missing',
+        instanceKey: 'missing',
+      };
+
+      await act(async () => {
+        root.render(
+          createElement(
+            I18nextProvider,
+            { i18n },
+            createElement(
+              WebUIProvider,
+              { runtime, registry },
+              createElement(
+                WebUISlotProvider,
+                {
+                  sessionId: null,
+                  activePage: stalePage,
+                  onClosePage: () => {
+                    closeCalls += 1;
+                  },
+                },
+                createElement(ConversationSidebar, {
+                  activeSessionId: null,
+                  onNew: () => {
+                    newCalls += 1;
+                  },
+                  onSelect: noop,
+                  onOpenCron: noop,
+                  isCronActive: false,
+                  peek: false,
+                }),
+              ),
+            ),
+          ),
+        );
+      });
+
+      const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+      await act(async () => trigger.click());
+      const workBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-work"]');
+      await act(async () => workBtn.click());
+
+      assert.equal(newCalls, 1, 'switching to the current built-in mode must exit the stale plugin page');
+      assert.equal(closeCalls, 1, 'stale task.mode.main must be closed via onClosePage');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar keeps task.mode.main open while the mode menu slot reloads on layout switch', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      let nav = 'chat';
+      let activePage = null;
+      let closeCalls = 0;
+
+      const renderHost = async () => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  {
+                    sessionId: null,
+                    activePage: nav === 'webui' ? activePage : null,
+                    onOpenPage: (target) => {
+                      activePage = target;
+                      nav = 'webui';
+                    },
+                    onClosePage: () => {
+                      closeCalls += 1;
+                      activePage = null;
+                      nav = 'chat';
+                    },
+                  },
+                  createElement(ConversationSidebar, {
+                    key: nav,
+                    activeSessionId: null,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      await renderHost();
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'ModeItem',
+            props: { title: { zh: '数据分析', en: 'Data Analysis' } },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+      const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+      await act(async () => trigger.click());
+      const pluginBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+      await act(async () => pluginBtn.click());
+
+      // Switching to the task page layout remounts ConversationSidebar, releasing and re-mounting
+      // task.mode.menu before the plugin resubmits ModeItem frames.
+      await renderHost();
+      assert.equal(closeCalls, 0, 'remounting the sidebar must not immediately close the newly opened plugin page');
+      assert.deepEqual(activePage, {
+        scope: 'application',
+        sessionId: '',
+        slotId: 'task.mode.main',
+        packageId: 'pkg.dataswarm',
+        instanceKey: 'data-analysis',
+      });
+
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 2,
+          mode: 'replace',
+          root: {
+            component: 'ModeItem',
+            props: { title: { zh: '数据分析', en: 'Data Analysis' } },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+      assert.equal(document.querySelector('[data-testid="multi-session-work-mode-label"]')?.textContent, '数据分析');
+      assert.equal(closeCalls, 0);
+
+      await act(async () => {
+        transport.injectClearFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          revision: 3,
+        });
+      });
+      assert.equal(closeCalls, 1, 'losing the ModeItem after reload should still close the plugin page');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
 test('ConversationSidebar does not mount task.mode.menu in enterprise mode', async () => {
   const previousWorkspace = useWorkspaceStore.getState();
   window.__JIUWENSWARM_EDITION__ = 'enterprise';

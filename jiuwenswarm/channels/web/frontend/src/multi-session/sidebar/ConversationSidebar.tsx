@@ -145,6 +145,8 @@ interface ConversationSidebarProps {
   /** peek 保活/收起用：面板根的鼠标进出（进入取消排程收起，移出排程收起） */
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
+  /** 自定义模式主页面内点击“新建任务”：重载插件页面而不是离开当前模式 */
+  onRestartPluginPage?: () => void;
 }
 
 interface ConversationListItemProps {
@@ -737,6 +739,7 @@ export function ConversationSidebar({
   peek = false,
   onMouseEnter,
   onMouseLeave,
+  onRestartPluginPage,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
   const enterprise = isEnterprise();
@@ -802,12 +805,12 @@ export function ConversationSidebar({
   const setAcpViewActive = useAcpSessionStore((s) => s.setActive);
   const loadAcpSessions = useAcpSessionStore((s) => s.load);
   const loadMoreAcpSessions = useAcpSessionStore((s) => s.loadMore);
-  const { activePage, onOpenPage } = useWebUISlotContext();
+  const { activePage, onOpenPage, onClosePage } = useWebUISlotContext();
   const {
     items: pluginModeItems,
     activateItem: activatePluginModeItem,
     localViews: pluginModeLocalViews,
-  } = useWebUIModeItems({ enabled: !enterprise, workMode });
+  } = useWebUIModeItems({ enabled: !enterprise && !peek, workMode });
 
   const activePluginModeItem = useMemo(
     () => (
@@ -823,6 +826,34 @@ export function ConversationSidebar({
     [enterprise, activePage, pluginModeItems],
   );
   const pluginModeActive = activePluginModeItem !== null;
+  const pluginPageActive = activePage?.slotId === TASK_MODE_MAIN_SLOT;
+  const pluginPageTargetKey = pluginPageActive
+    ? `${activePage.sessionId}|${activePage.packageId}|${activePage.instanceKey}`
+    : null;
+  const matchedPluginPageTargetRef = useRef<string | null>(null);
+
+  const handleNewTask = () => {
+    setSelectedProject(null);
+    if (pluginPageActive) {
+      onRestartPluginPage?.();
+      return;
+    }
+    onNew();
+  };
+
+  useEffect(() => {
+    if (enterprise || peek || !pluginPageTargetKey) {
+      matchedPluginPageTargetRef.current = null;
+      return;
+    }
+    if (activePluginModeItem) {
+      matchedPluginPageTargetRef.current = pluginPageTargetKey;
+      return;
+    }
+    if (matchedPluginPageTargetRef.current !== pluginPageTargetKey) return;
+    matchedPluginPageTargetRef.current = null;
+    onClosePage?.();
+  }, [enterprise, peek, pluginPageTargetKey, activePluginModeItem, onClosePage]);
 
   // ACP 视图只在个人版提供：企业版没有模式切换菜单
   const showAcpEntry = !enterprise && acpEnabled;
@@ -836,10 +867,12 @@ export function ConversationSidebar({
     if (acpViewActive) setAcpViewActive(false);
     if (nextMode !== workMode) {
       await setWorkMode(nextMode);
+      if (pluginPageActive) onClosePage?.();
       onNew();
       return;
     }
-    if (pluginModeActive) {
+    if (pluginPageActive) {
+      onClosePage?.();
       onNew();
     }
   };
@@ -848,7 +881,10 @@ export function ConversationSidebar({
     setWorkModeMenuOpen(false);
     if (!showAcpEntry) return;
     if (!acpView) setAcpViewActive(true);
-    if (pluginModeActive) onNew();
+    if (pluginPageActive) {
+      onClosePage?.();
+      onNew();
+    }
   };
 
   const selectPluginMode = (item: WebUIModeMenuItem) => {
@@ -1471,10 +1507,7 @@ export function ConversationSidebar({
             <button
               type="button"
               className="conversation-sidebar__new"
-              onClick={() => {
-                setSelectedProject(null);
-                onNew();
-              }}
+              onClick={handleNewTask}
               data-testid="multi-session-new-conversation-button"
             >
               <NewTaskIcon aria-hidden />
@@ -1581,10 +1614,7 @@ export function ConversationSidebar({
                 <button
                   type="button"
                   className="conversation-sidebar__section-new"
-                  onClick={() => {
-                    setSelectedProject(null);
-                    onNew();
-                  }}
+                  onClick={handleNewTask}
                   aria-label={t('multiSession.project.newConversation')}
                   data-tooltip={t('multiSession.project.newConversation')}
                   data-testid="multi-session-conversations-new-button"

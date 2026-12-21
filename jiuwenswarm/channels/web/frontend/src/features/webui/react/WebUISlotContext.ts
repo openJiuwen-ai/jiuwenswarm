@@ -8,6 +8,7 @@ export interface WebUIPageTarget extends WebUINormalizedTarget {
 export interface WebUISlotContextValue {
   sessionId: string | null;
   onOpenPage?: (target: WebUIPageTarget) => void;
+  onClosePage?: () => void;
   activePage?: WebUIPageTarget | null;
 }
 
