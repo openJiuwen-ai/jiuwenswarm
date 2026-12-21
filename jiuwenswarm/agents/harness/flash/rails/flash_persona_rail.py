@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
@@ -11,6 +12,7 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     PersonaIntroSection,
+    PersonaFallbackIdentity,
     _ARTIFACT_PRESENTATION_CN,
     _ARTIFACT_PRESENTATION_EN,
     _IDENTITY_BLOCKS_CN,
@@ -45,8 +47,8 @@ _PERSONA_DERIVED_NAMES: tuple[str, ...] = (
 )
 
 
-class _PersonaFallbackIdentity(PromptSection):
-    """标记回退路径生成的剥后 identity 段；restore 时据此替换回原始原文。"""
+# H1/H2 标题行（块边界）：同级（##）或更高层级（#）。
+_HEADER_LINE_RE = re.compile(r"(?m)^#{1,2}\s")
 
 
 def _strip_merged_artifact_blocks(content: str, language: str) -> str:
@@ -54,25 +56,21 @@ def _strip_merged_artifact_blocks(content: str, language: str) -> str:
 
     ``_split_identity`` 命中守卫（标题缺失/乱序）时走回退，raw identity 可能仍带
     420/460 旧正文（含与 530 冲突的旧 target_channels 默认描述）。这里分别剥除
-    420（## 产物格式偏好）与 460（## 文件发送）两块：每块从自身块头到下一个已知
-    段头（或文末），因此乱序时也不会连带删掉运行环境/任务执行准则等其它段。
+    420（## 产物格式偏好）与 460（## 文件发送）两块：每块从自身块头到下一个
+    H1/H2 标题行（不看是否登记，含未登记的同级标题），乱序时也不连带删掉其它段。
     """
     if not content:
         return content
     artifact = "## 产物格式偏好" if language == "cn" else "## Artifact Format Preference"
     file_delivery = "## 文件发送" if language == "cn" else "## Sending Files"
-    blocks = _IDENTITY_BLOCKS_CN if language == "cn" else _IDENTITY_BLOCKS_EN
-    headers = [h for h, _, _ in blocks]
     ranges: list[tuple[int, int]] = []
     for target in (artifact, file_delivery):
         start = content.find(target)
         if start < 0:
             continue
-        end = len(content)
-        for header in headers:
-            idx = content.find(header, start + len(target))
-            if 0 <= idx < end:
-                end = idx
+        # 边界 = 下一个 H1/H2 标题行，否则到文末。
+        m = _HEADER_LINE_RE.search(content, start + len(target))
+        end = m.start() if m else len(content)
         ranges.append((start, end))
     if not ranges:
         return content
@@ -189,7 +187,11 @@ class FlashPersonaRail(DeepAgentRail):
     def _apply_fallback(self, builder: Any, language: str) -> None:
         """保留最新原文和独立静态规则，清掉依赖旧正文的派生段。"""
         if self._applied_builder is builder and self._fallback_language == language:
-            return
+            # 仅当当前 identity 仍是上一轮生成的回退段时复用；SDK 重写新原文（普通
+            # PromptSection）时须继续重新剥除，避免旧 460 与新注入的 530 并存。
+            section = self._get_section(builder, _SECTION_IDENTITY)
+            if isinstance(section, PersonaFallbackIdentity):
+                return
         self.restore(builder)
         # 420/460 已并入 530：回退时仍注入 530（意见一/意见二修正对回退路径同样生效），
         # 并剥掉 raw identity 里的 420/460 块，避免旧正文（如 target_channels 默认描述）
@@ -205,7 +207,7 @@ class FlashPersonaRail(DeepAgentRail):
                 self._extract_content(identity_section, builder), language
             )
             builder.remove_section(_SECTION_IDENTITY)
-            builder.add_section(_PersonaFallbackIdentity(
+            builder.add_section(PersonaFallbackIdentity(
                 name=_SECTION_IDENTITY,
                 content={language: stripped},
                 priority=int(getattr(identity_section, "priority", 0) or 0),
@@ -236,7 +238,7 @@ class FlashPersonaRail(DeepAgentRail):
             section = self._get_section(builder, _SECTION_IDENTITY)
             if self._original_identity is not None and (
                 section is None
-                or isinstance(section, (PersonaIntroSection, _PersonaFallbackIdentity))
+                or isinstance(section, (PersonaIntroSection, PersonaFallbackIdentity))
             ):
                 name, priority, content = self._original_identity
                 builder.add_section(PromptSection(name=name, content=content, priority=priority))

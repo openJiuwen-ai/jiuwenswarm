@@ -15,6 +15,10 @@ class PersonaIntroSection(PromptSection):
     """标记 Persona 生成的开场段，供后续段变换保留其来源。"""
 
 
+class PersonaFallbackIdentity(PromptSection):
+    """标记 Persona 拆分守卫回退时生成的剥后 identity 段，restore 据此替换回原文。"""
+
+
 # 源段名（prompt_builder.py 构造期注入）。
 _SECTION_IDENTITY = "identity"
 

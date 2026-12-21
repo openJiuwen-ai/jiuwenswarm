@@ -289,6 +289,80 @@ class TestMaybeSplitIdentity:
         assert "## 运行环境" in sec.content["cn"]
         assert "## 任务执行准则" in sec.content["cn"]
 
+    def test_fallback_restrips_rewritten_identity(self) -> None:
+        """P2 回归：SDK 同 builder/同语言重写仍缺标题的新原文时，须重新剥除，不与 530 并存。"""
+        # 缺「## 任务执行准则」标题触发回退，但 420/460 都在。
+        content = _INTRO + _B0 + _B1 + _B2 + _B3 + _B5 + _B6 + _B7
+        agent = _FakeAgent("cn", [
+            SimpleNamespace(name="identity", content={"cn": content}, priority=10)
+        ])
+        rail = FlashPersonaRail()
+        rail.init(agent)
+        rail._maybe_split_identity(agent.system_prompt_builder)
+        sec = agent.system_prompt_builder.get_section("identity")
+        assert "## 产物格式偏好" not in sec.content["cn"]
+        assert "## 文件发送" not in sec.content["cn"]
+
+        # SDK 重写同内容原文（同 builder/语言，仍缺标题）。
+        agent.system_prompt_builder.add_section(
+            SimpleNamespace(name="identity", content={"cn": content}, priority=10)
+        )
+        rail._maybe_split_identity(agent.system_prompt_builder)
+        sec = agent.system_prompt_builder.get_section("identity")
+        assert "## 产物格式偏好" not in sec.content["cn"]
+        assert "## 文件发送" not in sec.content["cn"]
+        assert agent.system_prompt_builder.get_section("artifact_presentation") is not None
+
+
+def test_strip_merged_artifact_blocks_keeps_unregistered_sibling_headers() -> None:
+    """P2 回归：460 后追加未登记的同级 ## 标题，其正文不能被一并剥除。"""
+    from jiuwenswarm.agents.harness.flash.rails.flash_persona_rail import (
+        _strip_merged_artifact_blocks,
+    )
+
+    content = (
+        "# JiuwenSwarm 内部数据\n内部数据说明\n\n"
+        "## 运行环境\n运行环境说明\n\n"
+        "## 产物格式偏好\n格式偏好\n\n"
+        "## 文件发送\n文件发送说明\n\n"
+        "## 未登记的其它内容\n这段不能被删\n"
+    )
+    stripped = _strip_merged_artifact_blocks(content, "cn")
+    assert "## 产物格式偏好" not in stripped
+    assert "## 文件发送" not in stripped
+    assert "## 未登记的其它内容" in stripped
+    assert "这段不能被删" in stripped
+    assert "## 运行环境" in stripped
+
+
+def test_fallback_identity_survives_section_order_and_restore() -> None:
+    """P2 回归：回退段经 SectionOrderRail 重锚后仍保留标记，关闭 Persona 能恢复 send_file_to_user。"""
+    from jiuwenswarm.agents.harness.flash.prompt.content.persona import PersonaFallbackIdentity
+    from jiuwenswarm.agents.harness.flash.rails.flash_section_order_rail import FlashSectionOrderRail
+
+    # 缺「## 任务执行准则」标题触发回退，但 420/460 都在。
+    content = _INTRO + _B0 + _B1 + _B2 + _B3 + _B5 + _B6 + _B7
+    agent = _FakeAgent("cn", [SimpleNamespace(name="identity", content={"cn": content}, priority=10)])
+    persona = FlashPersonaRail()
+    persona.init(agent)
+    persona._maybe_split_identity(agent.system_prompt_builder)
+    sec = agent.system_prompt_builder.get_section("identity")
+    assert isinstance(sec, PersonaFallbackIdentity)
+    assert "## 文件发送" not in sec.content["cn"]
+
+    # SectionOrderRail 重锚（identity 的 H1 → H2 触发重建）。
+    order = FlashSectionOrderRail()
+    order.init(agent)
+    order.apply(agent.system_prompt_builder)
+    sec = agent.system_prompt_builder.get_section("identity")
+    assert isinstance(sec, PersonaFallbackIdentity)  # 标记保留
+
+    # 关闭 Persona → restore 恢复原文（含 send_file_to_user 规则）。
+    persona.restore(agent.system_prompt_builder)
+    sec = agent.system_prompt_builder.get_section("identity")
+    assert "## 文件发送" in sec.content["cn"]
+    assert "## 产物格式偏好" in sec.content["cn"]
+
     def test_restore_does_not_clobber_different_builder(self) -> None:
         """评审 #1：拆 builder A 后热重载重建 builder B，restore(B) 不能把 A 的旧快照写回 B。"""
         agent_a, rail = self._run("cn")
