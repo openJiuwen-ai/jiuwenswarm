@@ -94,6 +94,7 @@ export function DesignerPage({
   const resetForGraph = useDesignerRunStore((state) => state.resetForGraph);
   const boundGraphId = useDesignerRunStore((state) => state.boundGraphId);
   const run = useDesignerRunStore((state) => state.run);
+  const saveConflict = useDesignerStore((state) => state.saveStatus === 'referenceConflict');
   const runError = useDesignerRunStore((state) => state.runError);
   const runWarning = useDesignerRunStore((state) => state.runWarning);
   const selectedMaterialId = useDesignerUiStore((state) => state.selectedMaterialId);
@@ -316,6 +317,11 @@ export function DesignerPage({
                   : runError}
             </div>
           </div>
+        ) : null}
+        {saveConflict ? (
+          <p className="designer-page__warning" role="alert" data-testid="designer-reference-conflict">
+            {t('designer.run.referenceConflict')}
+          </p>
         ) : null}
         {runWarning ? (
           <p className="designer-page__warning" data-testid="designer-warning">

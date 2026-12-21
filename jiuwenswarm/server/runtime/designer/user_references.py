@@ -480,22 +480,7 @@ def attach_user_references_to_graph(
     meta = dict(graph.get("metadata") or {})
     meta["user_references"] = stored
     graph["metadata"] = meta
-    roster = prompt_slot_roster(stored)
-    ids = [str(item["id"]) for item in stored]
-    for node in graph.get("nodes") or []:
-        if not isinstance(node, dict) or node_pipeline(node) != NODE_ROLE_BRIEF:
-            continue
-        cfg = dict(node.get("config") or {})
-        cfg["user_reference_ids"] = ids
-        task = str(cfg.get("director_task") or "").strip()
-        if roster:
-            extra = (
-                " User attached reference media; original files are visual/audio "
-                f"authority. Slots:\n{roster}"
-            )
-            cfg["director_task"] = f"{task}{extra}".strip() if task else extra.strip()
-        node["config"] = cfg
-        break
+    _refresh_brief_reference_roster(graph, stored)
     attach_user_reference_nodes(graph)
     return graph
 
@@ -922,11 +907,7 @@ def _refresh_brief_reference_roster(graph: dict[str, Any], refs: list[dict[str, 
         if marker_at >= 0:
             task = task[:marker_at].rstrip()
         if roster:
-            extra = (
-                " User attached reference media; original files are visual/audio "
-                f"authority. Slots:\n{roster}"
-            )
-            cfg["director_task"] = f"{task}{extra}".strip() if task else extra.strip()
+            cfg["director_task"] = f"{task} {_REFERENCE_ROSTER_MARKER}\n{roster}".strip()
         elif marker_at >= 0:
             if task:
                 cfg["director_task"] = task
@@ -952,16 +933,16 @@ def _remap_image_slots(
     def remap(rows: list, *, intent: bool = False) -> list[dict]:
         result = []
         for row in rows:
-            if not isinstance(row, dict):
-                continue
             try:
-                slot = int(row.get("slot") or 0)
-            except (TypeError, ValueError):
-                continue
+                slot = int(row.get("slot") or 0) if isinstance(row, dict) else 0
+            except (TypeError, ValueError, OverflowError):
+                slot = 0
             if not 1 <= slot <= len(old):
+                logger.debug("Discarding malformed reference classification (source images: %d)", len(old))
                 continue
             new_slot = positions.get(old[slot - 1].get("id"))
             if new_slot is None:
+                logger.debug("Dropping classification for deleted image slot %d", slot)
                 continue
             updated = {**row, "slot": new_slot}
             if intent:
@@ -985,6 +966,42 @@ def _remap_image_slots(
         else:
             analysis.pop("creative_intent", None)
     meta["script_analysis"] = analysis
+
+
+def _prune_clip_sources(
+    nodes: list[dict[str, Any]], dropped: set[str], before: list[dict[str, Any]], kept: list[dict[str, Any]],
+) -> None:
+    """Older clip plans cache absolute paths, which take precedence over node IDs."""
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import reference_path_key
+
+    def image_keys(refs: list[dict[str, Any]]) -> set[str]:
+        return {
+            reference_path_key(str(ref[field]))
+            for ref in refs if ref.get("kind") == KIND_IMAGE
+            for field in ("path", "uri") if ref.get(field)
+        }
+
+    # An upload can still be referenced under a second ID.
+    removed = image_keys(before) - image_keys(kept)
+
+    def deleted(node_id: Any, path: Any) -> bool:
+        return str(node_id or "") in dropped or bool(
+            removed and path and reference_path_key(str(path)) in removed
+        )
+
+    for node in nodes:
+        cfg = node.get("config") or {}
+        plan = cfg.get("reference_image_plan")
+        if isinstance(plan, list):
+            cfg["reference_image_plan"] = [
+                row for row in plan
+                if not isinstance(row, dict) or not deleted(row.get("node_id"), row.get("path"))
+            ]
+        if deleted(cfg.get("reference_first_frame_node"), cfg.get("reference_first_frame")):
+            cfg.pop("reference_first_frame", None)
+            cfg.pop("reference_first_frame_node", None)
+            if cfg.get("reference_call_mode") == "i2v":
+                cfg.pop("reference_call_mode")
 
 
 def remove_user_references(
@@ -1026,6 +1043,7 @@ def remove_user_references(
         if str(cfg.get("character_source_reference") or "") in ref_ids:
             cfg.pop("character_source_reference")
     meta = graph["metadata"]
+    _prune_clip_sources(graph["nodes"], dropped, refs, kept)
     meta["user_references"] = kept
     meta["user_reference_nodes"] = user_reference_node_ids(graph)
     _remap_image_slots(meta, refs, kept)
@@ -1055,7 +1073,9 @@ def apply_reference_aware_patch(graph: dict[str, Any], patch: Any) -> dict[str, 
     return updated
 
 
-def reconcile_user_reference_removals(graph: dict[str, Any], previous: dict[str, Any]) -> None:
+def reconcile_user_reference_removals(
+    graph: dict[str, Any], previous: dict[str, Any], *, reference_upload: bool = False,
+) -> None:
     """Reconcile patch and canvas edits once, under the graph store lock."""
     before = graph_user_references(previous)
     incoming = graph_user_references(graph)
@@ -1065,7 +1085,13 @@ def reconcile_user_reference_removals(graph: dict[str, Any], previous: dict[str,
     new_ids = [r.get("id") for r in incoming if r.get("id")]
     if old_ids != new_ids:
         # Client timestamps can advance on an unrelated edit to a stale snapshot.
-        if meta.get("user_reference_revision", 0) != revision or (before and "user_references" not in meta):
+        # A full canvas save cannot introduce uploads, even with a matching revision.
+        added = set(new_ids) - set(old_ids)
+        if (
+            meta.get("user_reference_revision", 0) != revision
+            or (before and "user_references" not in meta)
+            or (added and not reference_upload)
+        ):
             raise DesignerGraphValidationError("Reference list changed. Reload the canvas before saving.")
         revision += 1
         removed = set(old_ids) - set(new_ids)

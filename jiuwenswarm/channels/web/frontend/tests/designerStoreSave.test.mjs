@@ -268,3 +268,51 @@ test('removing a user reference node prunes its metadata and brief reference id'
   store.reset();
 });
 
+
+
+test('reference conflicts keep unsaved edits and stop retries until a reload', async () => {
+  const store = useDesignerStore.getState();
+  store.reset();
+  store.applyGraph(graph('draft'));
+  let count = 0;
+  designerGraphClient.save = async () => {
+    count += 1;
+    throw new Error('Reference list changed. Reload the canvas before saving.');
+  };
+  await store.flushSave();
+  await store.flushSave();
+  assert.equal(count, 1);
+  assert.equal(promptOf(useDesignerStore.getState()), 'draft');
+  assert.equal(useDesignerStore.getState().saveStatus, 'referenceConflict');
+  store.applyGraph(graph('reloaded'));
+  designerGraphClient.save = async (graph) => ({ graph });
+  await store.flushSave();
+  assert.equal(useDesignerStore.getState().saveStatus, 'saved');
+  store.reset();
+});
+
+test('a pending deletion clears clip paths locally without dropping surviving inputs', async () => {
+  const store = useDesignerStore.getState();
+  const calls = deferredSaves();
+  store.applyGraph({
+    ...graph('draft'),
+    nodes: [
+      { id: 'n_ref_01', type: 'image', config: { user_reference_id: 'ref_01' } },
+      { id: 'clip', type: 'video', config: {
+        reference_call_mode: 'i2v', reference_first_frame: '/old.png',
+        reference_first_frame_node: 'n_ref_01',
+        reference_image_plan: [{ path: 'file:///old.png' }, { node_id: 'n_ref_01' }, { path: '/keep.png' }],
+      } },
+    ],
+    metadata: { user_references: [{ id: 'ref_01', kind: 'image', path: '/old.png', uri: 'file:///old.png' }] },
+  });
+  store.removeNodes(['n_ref_01']);
+  const cfg = useDesignerStore.getState().domainGraph.nodes[0].config;
+  assert.deepEqual(cfg.reference_image_plan, [{ path: '/keep.png' }]);
+  assert.equal(cfg.reference_first_frame, undefined);
+  assert.equal(cfg.reference_first_frame_node, undefined);
+  assert.equal(cfg.reference_call_mode, undefined);
+  calls[0].resolve();
+  await settle();
+  store.reset();
+});
