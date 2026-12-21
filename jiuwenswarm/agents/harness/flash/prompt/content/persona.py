@@ -420,12 +420,14 @@ def _identity_sections(content: str) -> Iterator[tuple[str, int, int]]:
             marker = line.strip()
             if marker.startswith(fence) and not marker.lstrip(fence[0]):
                 fence = ""
-        elif match := _FENCE_RE.match(line):
-            fence = match.group(1)
-        elif _HEADER_RE.match(line):
-            if offset > start:
-                yield heading, start, offset
-            heading, start = line.rstrip(), offset
+        else:
+            fence_match = _FENCE_RE.match(line)
+            if fence_match:
+                fence = fence_match.group(1)
+            elif _HEADER_RE.match(line):
+                if offset > start:
+                    yield heading, start, offset
+                heading, start = line.rstrip(), offset
         offset += len(line)
     if offset > start:
         yield heading, start, offset
