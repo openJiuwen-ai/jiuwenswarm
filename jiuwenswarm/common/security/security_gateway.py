@@ -867,6 +867,19 @@ def _is_migratable_api_key(value: Any) -> bool:
     return True
 
 
+def _migration_needs_rebind(
+    key: str,
+    canonical_ref: str,
+    existing_hash: str,
+    expected_hash: str,
+    rebind_api_base: bool,
+) -> bool:
+    """Whether an existing reference needs a vault record rewrite."""
+    if key != canonical_ref or not existing_hash:
+        return True
+    return bool(rebind_api_base and existing_hash != expected_hash)
+
+
 def migrate_model_api_keys(
     *, dry_run: bool = False, rebind_api_base: bool = False
 ) -> dict[str, Any]:
@@ -934,10 +947,12 @@ def migrate_model_api_keys(
                         _secret_reference_meta(key).get("api_base_hash") or ""
                     )
                     expected_hash = api_base_hash(api_base)
-                    if (
-                        key != canonical_ref
-                        or not existing_hash
-                        or (rebind_api_base and existing_hash != expected_hash)
+                    if _migration_needs_rebind(
+                        key,
+                        canonical_ref,
+                        existing_hash,
+                        expected_hash,
+                        rebind_api_base,
                     ):
                         rebound += 1
         return {"migrated": migrated, "rebound": rebound, "dry_run": True}
@@ -1008,10 +1023,12 @@ def migrate_model_api_keys(
             canonical_ref = reference_for_record(record_id)
             existing_hash = str(_secret_reference_meta(key).get("api_base_hash") or "")
             expected_hash = str(meta.get("api_base_hash") or "")
-            if (
-                key == canonical_ref
-                and existing_hash
-                and not (rebind_api_base and existing_hash != expected_hash)
+            if not _migration_needs_rebind(
+                key,
+                canonical_ref,
+                existing_hash,
+                expected_hash,
+                rebind_api_base,
             ):
                 continue
             put_secret(record_id, plaintext, meta=meta)
