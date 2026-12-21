@@ -42,9 +42,12 @@ from openjiuwen.agent_evolving.checkpointing.evolution_store import (
     EvolutionRecord as EvolutionEntry,
 )
 from jiuwenswarm.common.builtin_skills import (
+    BUILTIN_CATALOG_NAME,
     builtin_catalog_member_conflict,
     builtin_capability_install_hint,
     builtin_catalog_name_conflict,
+    catalog_capability_available,
+    list_installed_catalog_capabilities,
 )
 from jiuwenswarm.common.paths import (
     get_agent_root_dir,
@@ -1862,7 +1865,7 @@ class SkillManager:
             await self._sync_marketplace_repos()
         # Startup migration may have been followed by a stale manager write or
         # a legacy installer. Reconcile against disk before projecting the UI.
-        from jiuwenswarm.common.builtin_skills import BUILTIN_CATALOG_NAME, migrate_builtin_catalog
+        from jiuwenswarm.common.builtin_skills import migrate_builtin_catalog
 
         if (self._skills_dir / BUILTIN_CATALOG_NAME / "SKILL.md").is_file():
             self.reload_state()
@@ -3574,6 +3577,9 @@ class SkillManager:
         # 内置安装只能安装总目录或其顶层内置技能。总目录成员必须通过
         # workswarm-builtin 使用，不能复制成独立技能；企业版自动安装直接
         # 调用 _install_builtin_skill_sync，不受此入口限制。
+        ready = self._catalog_capability_ready(self._skills_dir, name)
+        if ready is not None:
+            return ready
         conflict = builtin_catalog_member_conflict(self._skills_dir, name)
         if conflict is None:
             conflict = builtin_catalog_member_conflict(get_builtin_skills_dir(), name)
@@ -3587,6 +3593,17 @@ class SkillManager:
             }
 
         return await asyncio.to_thread(self._install_builtin_skill_sync, name)
+
+    @staticmethod
+    def _catalog_capability_ready(skills_dir: Path, name: str) -> dict[str, Any] | None:
+        """Return success when the installed catalog already provides this capability."""
+        if not catalog_capability_available(skills_dir, name):
+            return None
+        return {
+            "success": True,
+            "already_available": True,
+            "skill": {"name": BUILTIN_CATALOG_NAME, "capability": name},
+        }
 
     @staticmethod
     def _normalize_online_search_identifier(source: str, identifier: str) -> str:
@@ -5206,6 +5223,9 @@ class SkillManager:
                         self.reload_state()
                         conflict = builtin_catalog_name_conflict(install_root, skill_name)
                         if conflict:
+                            ready = self._catalog_capability_ready(install_root, skill_name)
+                            if ready is not None and not use_custom_output:
+                                return ready
                             raise SkillRpcError(
                                 ERROR_SKILL_IS_BUILTIN,
                                 conflict,
@@ -8428,6 +8448,8 @@ class SkillManager:
             and str(meta.get("name") or "") in _load_proprietary_builtin_names()
         )
         meta["has_evolutions"] = _has_effective_evolutions(child)
+        if child.name == BUILTIN_CATALOG_NAME:
+            meta["catalog_capabilities"] = list_installed_catalog_capabilities(child)
         self.apply_archive_version_and_type(meta, child)
         # 企业版：无 .archive 时保留安装账本 version / version_id（不回退 YAML）。
         # 单机版不补账本 version，避免列表/详情字段语义变化。

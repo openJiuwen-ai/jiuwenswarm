@@ -13,7 +13,7 @@ import { WebUIAppRoot } from './features/webui'
 import { ShareImageExportRunner } from './features/shareImageExport'
 import { openSourceSettingsPageDefinition } from './features/settings/registry/openSourceDefinition'
 import { enterpriseSettingsPageDefinition } from './features/settings/registry/enterpriseDefinition';
-import { isEnterprise } from './edition';
+import { isEnterprise, supportsWebUIExtensions } from './edition';
 import type { SettingsRequest } from './features/settings/services/settingsContract'
 import { dispatchA2UIAction } from './features/a2ui/actionBridge';
 import { installDesktopLocalFilesBridge } from './features/workspace/localFilePicker';
@@ -73,8 +73,28 @@ function subscribeConnectionReady(listener: () => void): () => void {
   return unsubscribe;
 }
 
+const webUIEnabled = supportsWebUIExtensions();
+
+function Workspace({ startup }: { startup: WebUIStartup | null }) {
+  const workspace = (
+    <EnterpriseEntry>
+      <App
+        settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
+        resolveSettingsRequest={resolveOpenSourceSettingsRequest}
+      />
+    </EnterpriseEntry>
+  );
+  if (!webUIEnabled) return workspace;
+  return (
+    <WebUIExtensionRoot startup={startup} subscribePublicationChanged={subscribePublicationChanged}
+      subscribeConnectionReady={subscribeConnectionReady}>
+      <WebUIAppRoot>{workspace}</WebUIAppRoot>
+    </WebUIExtensionRoot>
+  );
+}
+
 const runnerQuery = new URLSearchParams(window.location.search)
-const presentationWindow = runnerQuery.get('application-presentation') === '1' && !!window.jiuwenPresentation;
+const presentationWindow = webUIEnabled && runnerQuery.get('application-presentation') === '1' && !!window.jiuwenPresentation;
 if (presentationWindow) {
   document.documentElement.setAttribute('data-application-presentation', '');
   document.getElementById('workswarm-neutral')?.remove();
@@ -89,6 +109,7 @@ const runnerJobId = window.location.pathname === '/share-export-runner'
 const enterpriseLogin = isEnterprise() && isUserLoginRoute(userWebPaths().route)
 let extensionStartup: WebUIStartup | null = null;
 try {
+  // The embedded descriptor can report built-in conflicts even when WebUI extensions are disabled.
   extensionStartup = readWebUIStartup(document);
 } catch (error) {
   console.error('WebUI startup descriptor could not be read', error);
@@ -97,7 +118,7 @@ try {
 function mountApplication(extensionStartup: WebUIStartup | null) {
   const builtinConflicts = extensionStartup?.builtin_conflicts ?? [];
   // Block before login or plugin execution. The underlying application must not be mounted.
-  if (builtinConflicts.length || enterpriseLogin || browserRunner || runnerJobId || runnerSessionId) {
+  if (builtinConflicts.length || !webUIEnabled || browserRunner || runnerJobId || runnerSessionId) {
     document.getElementById('workswarm-neutral')?.remove();
   }
 
@@ -113,26 +134,14 @@ function mountApplication(extensionStartup: WebUIStartup | null) {
         />
       ) : enterpriseLogin ? (
         <UserLoginPage />
-      ) : (
-        <WebUIExtensionRoot startup={extensionStartup} subscribePublicationChanged={subscribePublicationChanged}
-          subscribeConnectionReady={subscribeConnectionReady}>
-          <WebUIAppRoot>
-            <EnterpriseEntry>
-              <App
-                settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
-                resolveSettingsRequest={resolveOpenSourceSettingsRequest}
-              />
-            </EnterpriseEntry>
-          </WebUIAppRoot>
-        </WebUIExtensionRoot>
-      )}
+      ) : <Workspace startup={extensionStartup} />}
       <SkillPackInstallPlanHost />
     </A2UIProvider>,
   )
 }
 
 // Vite serves its own HTML without Python's embedded startup information.
-if (import.meta.env.DEV && !extensionStartup && location.protocol !== 'file:') {
+if (import.meta.env.DEV && webUIEnabled && !extensionStartup && location.protocol !== 'file:') {
   void readCurrentWebUIStartup('', new AbortController().signal).then(mountApplication, (error) => {
     console.error('Development WebUI startup is unavailable', error);
     mountApplication(null);

@@ -568,8 +568,9 @@ async def test_host_shutdown_drains_cli_requests_before_releasing_manager(
     service = Control("agent_server", blocked_query)
     await service.start()
     monkeypatch.setattr(assembly, "_LOCAL_CLI", service)
+    measurement = SimpleNamespace(close=AsyncMock())
     monkeypatch.setattr(assembly, "_ASSEMBLY", SimpleNamespace(
-        manager=manager, compact=SimpleNamespace(close=AsyncMock()),
+        manager=manager, compact=SimpleNamespace(close=AsyncMock()), measurement=measurement,
         authorization=SimpleNamespace(close=lambda: None),
         webui=SimpleNamespace(stop_state_refresh=AsyncMock(), shutdown=AsyncMock()),
     ))
@@ -582,6 +583,7 @@ async def test_host_shutdown_drains_cli_requests_before_releasing_manager(
         release.set()
         assert (await request)["ok"]
         await shutdown
+        measurement.close.assert_awaited_once_with()
         assert not manager.initialized
         assert transport.ENV_PREFIX + "AGENT_SERVER" not in os.environ
     finally:

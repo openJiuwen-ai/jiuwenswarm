@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import asyncio
 import copy
 import hashlib
+import importlib
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Mapping
@@ -620,10 +622,13 @@ _ROUND_TERMINAL_CHUNK_TYPES = frozenset(
 _ROUND_VISIBLE_TEXT_MAX_CHARS = 256 * 1024
 
 # TTSE Auto-dream knobs are Host-fixed (not user yaml).
+# Self-check cadence is user yaml: ``react.ttse.review_interval``.
+_TTSE_REVIEW_INTERVAL_DEFAULT = 5
 _TTSE_DREAM_INTERVAL = 50
 _TTSE_DREAM_MIN_HOURS = 24.0
 _TTSE_DREAM_TTL_DAYS = 90
 _TTSE_CONSULT_TOOL_NAME = "ttse_consult"
+_TTSE_COMMIT_TOOL_NAME = "commit_ttse_induction"
 
 
 def _merge_ttse_config(runtime_config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2630,6 +2635,12 @@ class JiuWenSwarmDeepAdapter:
     _subagent_progress_batches: dict[str, list[str]] = {}
     _subagent_progress_batches_lock = threading.Lock()
     _RUNTIME_STATE_WRITE_LIMIT = threading.BoundedSemaphore(2)
+    # Process-level cache for AGENT_EXTRA_TOOLS loads, keyed by module path
+    # (see _load_extra_tools_from_env): session-scoped adapters rebuild per
+    # session, and extra tools register process-shared under their card id,
+    # so the same module must resolve to the same instances on every build.
+    _EXTRA_TOOLS_CACHE: dict[str, list[Any]] = {}
+    _EXTRA_TOOLS_CACHE_LOCK = threading.Lock()
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
     # on the class as well so the goal helpers stay safe to call on an instance
     # that has not run through __init__.
@@ -3501,9 +3512,10 @@ class JiuWenSwarmDeepAdapter:
             profile
         )
         path = self._skill_retrieval_profile_path(self._parent_session_id)
-        temporary = path.with_name(
-            f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-        )
+        # Keep the temporary name independent of the session id. Long session
+        # ids can make the legacy ``.<final-name>.<pid>.<thread>.tmp`` path
+        # exceed Windows MAX_PATH even when the final profile path fits.
+        temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(
@@ -11050,6 +11062,17 @@ class JiuWenSwarmDeepAdapter:
             ttse_cfg.get("consult_retrieve_mode")
         )
 
+    @staticmethod
+    def _ttse_review_interval(ttse_cfg: dict[str, Any]) -> int:
+        """Parse ``react.ttse.review_interval``; non-positive values fall back to 5."""
+        try:
+            review_interval = int(ttse_cfg.get("review_interval", _TTSE_REVIEW_INTERVAL_DEFAULT))
+        except (TypeError, ValueError):
+            return _TTSE_REVIEW_INTERVAL_DEFAULT
+        if review_interval < 1:
+            return _TTSE_REVIEW_INTERVAL_DEFAULT
+        return review_interval
+
     def _build_ttse_rail(self, config: dict[str, Any]) -> Any | None:
         """Build TTSERail for FACT/TIP dual-track self-evolution.
 
@@ -11082,6 +11105,7 @@ class JiuWenSwarmDeepAdapter:
             evolve_enabled = coerce_config_bool(ttse_cfg.get("evolve_enabled"), True)
             inject_enabled = coerce_config_bool(ttse_cfg.get("inject_enabled"), True)
             dream_enabled = coerce_config_bool(ttse_cfg.get("dream_enabled"), True)
+            review_interval = self._ttse_review_interval(ttse_cfg)
             consult_top_k, consult_retrieve_mode = self._ttse_consult_knobs(ttse_cfg)
             try:
                 consult_rrf_k = int(ttse_cfg.get("consult_rrf_k", 60) or 60)
@@ -11122,6 +11146,7 @@ class JiuWenSwarmDeepAdapter:
                 "store_path": store_path,
                 "evolve_enabled": evolve_enabled,
                 "inject_enabled": inject_enabled,
+                "trigger_mode": "review",
                 "embedding": embedding,
                 "dream_enabled": bool(dream_enabled),
                 "dream_interval": _TTSE_DREAM_INTERVAL,
@@ -11156,14 +11181,17 @@ class JiuWenSwarmDeepAdapter:
                 llm=self._model,
                 model=self._resolve_model_name(),
                 ttse_config=TTSEConfig(**ttse_kwargs),
+                review_trigger=True,
+                review_interval=review_interval,
                 trajectory_span_processor=trajectory_span_processor,
             )
             logger.info(
                 "[JiuWenSwarmDeepAdapter] TTSERail create success, "
-                "store_path=%s evolve_enabled=%s inject_enabled=%s has_embedding=%s",
+                "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s has_embedding=%s",
                 store_path,
                 evolve_enabled,
                 inject_enabled,
+                review_interval,
                 embedding is not None,
             )
         except Exception as exc:
@@ -11181,6 +11209,15 @@ class JiuWenSwarmDeepAdapter:
         evolve_enabled = coerce_config_bool(ttse_cfg.get("evolve_enabled"), True)
         inject_enabled = coerce_config_bool(ttse_cfg.get("inject_enabled"), True)
         dream_enabled = coerce_config_bool(ttse_cfg.get("dream_enabled"), True)
+        review_interval = self._ttse_review_interval(ttse_cfg)
+        # The pinned TTSERail stores the cadence on init and has no public setter.
+        # A later agent-core may add set_review_interval; until then write the field.
+        setter = getattr(rail, "set_review_interval", None)
+        interval_field = "_review_interval"
+        if callable(setter):
+            setter(review_interval)
+        elif hasattr(rail, interval_field):
+            setattr(rail, interval_field, review_interval)
         apply_config = getattr(rail, "apply_runtime_config", None)
         if callable(apply_config):
             # Older agent-core apply_runtime_config only accepts store/evolve/inject.
@@ -11232,27 +11269,15 @@ class JiuWenSwarmDeepAdapter:
                     cfg_obj.embedding = embedding
         logger.info(
             "[JiuWenSwarmDeepAdapter] TTSERail config synced: "
-            "store_path=%s evolve_enabled=%s inject_enabled=%s",
+            "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s",
             store_path,
             evolve_enabled,
             inject_enabled,
+            review_interval,
         )
 
-    def _mark_ttse_consult_direct_exposure(self) -> None:
-        """Keep ``ttse_consult`` visible under ProgressiveToolRail when inject is on.
-
-        This repo's ProgressiveToolRail filters by ToolCard exposure rather than
-        an eager_tools list. Mark the consult tool DIRECT after rail register.
-        """
-        if self._instance is None or self._ttse_rail is None:
-            return
-        inject_enabled = _ttse_consult_should_be_eager(self._config_base_cache or self._config_cache)
-        if not inject_enabled:
-            return
-        if not get_progressive_tool_enabled(
-            self._config_base_cache or get_config()
-        ):
-            return
+    def _mark_named_tool_direct(self, tool_name: str) -> None:
+        """Force one registered tool to stay in the model's direct tool list."""
         ability_manager = getattr(getattr(self, "_instance", None), "ability_manager", None)
         if ability_manager is None:
             return
@@ -11260,7 +11285,7 @@ class JiuWenSwarmDeepAdapter:
         get_ability = getattr(ability_manager, "get_ability", None)
         if callable(get_ability):
             try:
-                card = get_ability(_TTSE_CONSULT_TOOL_NAME)
+                card = get_ability(tool_name)
             except Exception:
                 card = None
         if card is None:
@@ -11271,7 +11296,7 @@ class JiuWenSwarmDeepAdapter:
                         name = getattr(item, "name", None) or getattr(
                             getattr(item, "card", None), "name", None
                         )
-                        if name == _TTSE_CONSULT_TOOL_NAME:
+                        if name == tool_name:
                             card = getattr(item, "card", item)
                             break
                 except Exception:
@@ -11285,14 +11310,36 @@ class JiuWenSwarmDeepAdapter:
                 set_declared(True)
             logger.info(
                 "[JiuWenSwarmDeepAdapter] marked %s as DIRECT for progressive tools",
-                _TTSE_CONSULT_TOOL_NAME,
+                tool_name,
             )
         except Exception as exc:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] failed to mark %s DIRECT: %s",
-                _TTSE_CONSULT_TOOL_NAME,
+                tool_name,
                 exc,
             )
+
+    def _mark_ttse_consult_direct_exposure(self) -> None:
+        """Keep TTSE tools visible under ProgressiveToolRail.
+
+        This repo's ProgressiveToolRail filters by ToolCard exposure rather than
+        an eager_tools list. ``ttse_consult`` stays direct while inject is on.
+        ``commit_ttse_induction`` stays direct while evolution is on, because the
+        self-check calls it in the same turn.
+        """
+        if self._instance is None or self._ttse_rail is None:
+            return
+        if not get_progressive_tool_enabled(
+            self._config_base_cache or get_config()
+        ):
+            return
+        config = self._config_base_cache or self._config_cache
+        if _ttse_consult_should_be_eager(config):
+            self._mark_named_tool_direct(_TTSE_CONSULT_TOOL_NAME)
+        merged = _merge_ttse_config(config if isinstance(config, dict) else None)
+        evolve_enabled = coerce_config_bool(merged.get("evolve_enabled"), True)
+        if get_ttse_enabled({"ttse": merged}) and evolve_enabled:
+            self._mark_named_tool_direct(_TTSE_COMMIT_TOOL_NAME)
 
     async def _ensure_ttse_rail_registered(self) -> None:
         """Build and register TTSERail when missing; else refresh flags from yaml."""
@@ -11514,6 +11561,121 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("[JiuWenSwarmDeepAdapter] JiuSwarmStreamEventRail create failed: %s", exc)
             stream_event_rail = None
         return stream_event_rail
+
+    @staticmethod
+    def _load_extra_tools_from_env() -> list[Any]:
+        """Load extra tools from AGENT_EXTRA_TOOLS env var.
+
+        Env format (semicolon-separated module paths):
+            AGENT_EXTRA_TOOLS=path.to.module1;path.to.module2
+
+        Each module must expose a ``register_tools()`` function that returns
+        a list of Tool instances. Only honored under enterprise edition.
+
+        Results are cached per module for the process lifetime: session-scoped
+        adapters rebuild per session, and extra tools register process-shared
+        under their card id — without the cache, a factory returning fresh
+        instances would register a new id on every build (registry leak,
+        since stateless registrations are never torn down). Failures are not
+        cached, so a transient failure retries on the next build.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return []
+        env_value = os.getenv("AGENT_EXTRA_TOOLS", "").strip()
+        if not env_value:
+            return []
+
+        extra_tools: list[Any] = []
+        for module_path in [p.strip() for p in env_value.split(";") if p.strip()]:
+            try:
+                # The lock spans cache lookup + import + factory call: concurrent
+                # session builds must not race past a not-yet-written cache entry
+                # and invoke register_tools() twice (double-checked locking cannot
+                # close that gap when the factory runs between the checks).
+                with JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE_LOCK:
+                    cached = JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE.get(module_path)
+                    if cached is None:
+                        mod = importlib.import_module(module_path)
+                        register_fn = getattr(mod, "register_tools", None)
+                        if register_fn is None:
+                            logger.warning(
+                                "[JiuWenSwarmDeepAdapter] Extra tool module '%s' has no register_tools(), skipping",
+                                module_path,
+                            )
+                            continue
+                        tools = register_fn()
+                        if tools and not isinstance(tools, list):
+                            tools = [tools]
+                        cached = tools or []
+                        JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE[module_path] = cached
+                        logger.info(
+                            "[JiuWenSwarmDeepAdapter] Loaded %d tool(s) from '%s'",
+                            len(cached),
+                            module_path,
+                        )
+                extra_tools.extend(cached)
+            except Exception as exc:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] Failed to load extra tools from '%s': %s",
+                    module_path,
+                    exc,
+                )
+        return extra_tools
+
+    @staticmethod
+    def _load_extra_rails_from_env() -> list[Any]:
+        """Load extra rails from AGENT_EXTRA_RAILS env var.
+
+        Env format (semicolon-separated module paths):
+            AGENT_EXTRA_RAILS=path.to.module1;path.to.module2
+
+        Each module must expose a ``register_rails()`` function that returns
+        a DeepAgentRail instance or a list of them. Honored on any deployment
+        — the env var itself is the opt-in (unset means no-op).
+
+        Unlike tools, rails are NOT cached: each returned instance is mounted
+        into a single session-scoped adapter (rails do not self-register into
+        a process-shared registry), so per-build instances are the intended
+        semantics.
+        """
+        env_value = os.getenv("AGENT_EXTRA_RAILS", "").strip()
+        if not env_value:
+            return []
+
+        extra_rails: list[Any] = []
+        for module_path in [p.strip() for p in env_value.split(";") if p.strip()]:
+            try:
+                mod = importlib.import_module(module_path)
+                register_fn = getattr(mod, "register_rails", None)
+                if register_fn is None:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] Extra rail module '%s' has no register_rails(), skipping",
+                        module_path,
+                    )
+                    continue
+                rails = register_fn()
+                if rails is None:
+                    continue
+                if isinstance(rails, (list, tuple)):
+                    extra_rails.extend(rails)
+                    loaded_count = len(rails)
+                else:
+                    extra_rails.append(rails)
+                    loaded_count = 1
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] Loaded %d rail(s) from '%s'",
+                    loaded_count,
+                    module_path,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] Failed to load extra rails from '%s': %s",
+                    module_path,
+                    exc,
+                )
+        return extra_rails
 
     @staticmethod
     def _build_multimodal_image_rail(
@@ -12061,10 +12223,19 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("[JiuWenSwarmDeepAdapter] CronBudgetRail create failed: %s", exc)
             return None
 
-    def _build_circuit_breaker_rail(self) -> CircuitBreakerRail | None:
+    def _build_circuit_breaker_rail(
+        self,
+        config_base: dict[str, Any] | None = None,
+    ) -> CircuitBreakerRail | None:
         try:
-            guard_cfg = (get_config() or {}).get("execution_guard") or {}
-            cb_cfg = guard_cfg.get("circuit_breaker") or {}
+            from jiuwenswarm.enterprise.config.effective.circuit_breaker_config import (
+                resolve_circuit_breaker_cfg,
+            )
+
+            cb_cfg = resolve_circuit_breaker_cfg(
+                config_base,
+                config_cache=getattr(self, "_config_base_cache", None),
+            )
             if cb_cfg.get("enabled", False) is not True:
                 logger.info("[JiuWenSwarmDeepAdapter] CircuitBreakerRail disabled by config")
                 return None
@@ -12375,6 +12546,17 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("%s Failed to load UserHookRail: %s", log_prefix, exc)
         stage_timer.mark("user_hook_rail")
 
+        # 从环境变量加载额外 Rails（非侵入式扩展；env 变量本身即开关，未设置时不生效）
+        extra_rails = self._load_extra_rails_from_env()
+        if extra_rails:
+            rails_list.extend(extra_rails)
+            logger.info(
+                "%s Extra rails loaded from env: %s",
+                log_prefix,
+                [type(r).__name__ for r in extra_rails],
+            )
+        stage_timer.mark("extra_rails")
+
         # Keeps each turn's last main model call, which the next-input suggestion forks. It is
         # mounted before the observability rail, which stays last so it sees every call.
         from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import (
@@ -12589,7 +12771,11 @@ class JiuWenSwarmDeepAdapter:
                 "_session_messaging_route_rail",
                 self._build_session_messaging_route_rail,
             ),
-            _RailBuildInfo("_circuit_breaker_rail", self._build_circuit_breaker_rail),
+            _RailBuildInfo(
+                "_circuit_breaker_rail",
+                self._build_circuit_breaker_rail,
+                {"config_base": config_base},
+            ),
             _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_avatar_rail", self._build_avatar_rail),
             _RailBuildInfo("_memory_forbidden_rail", self._build_memory_forbidden_rail),
@@ -13372,7 +13558,18 @@ class JiuWenSwarmDeepAdapter:
     def _installed_permission_profile(self) -> str:
         if self._enable_auto_permission:
             return "automatic"
-        return "default" if self._permission_rail is not None else "full_access"
+        rail = self._permission_rail
+        if rail is None:
+            return "full_access"
+        if not self._allows_session_permission_selection():
+            return "default"
+
+        # Full access can retain a rail for always-on checks such as host_guard.
+        snapshot = rail.installed_permission_config()
+        enabled = snapshot.get("enabled") if isinstance(snapshot, dict) else None
+        if not isinstance(enabled, bool):
+            raise RuntimeError("permission_rail_snapshot_invalid")
+        return "default" if enabled else "full_access"
 
     def session_permission_status(self, session_id: str) -> dict[str, Any] | None:
         """Expose only existing session installation and work state to Host controls."""
@@ -13871,6 +14068,53 @@ class JiuWenSwarmDeepAdapter:
             if not any(card is tool.card for card in self._tool_cards):
                 self._tool_cards.append(tool.card)
 
+    def _append_extra_tool_cards(self, tool_cards: list[Any]) -> None:
+        """Append extra tools loaded from AGENT_EXTRA_TOOLS to ``tool_cards``.
+
+        Non-invasive tool extension (see ``_load_extra_tools_from_env``):
+        enterprise only, semicolon-separated module paths, each exposing
+        ``register_tools()``. Every tool is registered process-shared
+        (``_register_shared_tool``) and its card joins ``tool_cards``, so it
+        flows through the same config pipeline as builtin tools (model
+        visibility, ``disabled_tools`` filtering, and the tool_search deferred
+        snapshot that is assembled after this hook).
+
+        Isolation: a tool without a card name, a name conflicting with an
+        already-collected card, or a failing registration is logged and
+        skipped — one bad extension tool never blocks the agent build nor
+        the remaining tools (same convention as the vision/audio/extension
+        registration blocks above).
+
+        Args:
+            tool_cards: Cards collected so far by ``_get_tool_cards_sync``;
+                extra cards are appended in place.
+        """
+        existing_names = {card.name for card in tool_cards}
+        for tool in self._load_extra_tools_from_env():
+            tname = getattr(getattr(tool, "card", None), "name", "")
+            if not tname:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] extra tool without card.name, skip"
+                )
+                continue
+            if tname in existing_names:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] extra tool '%s' conflicts with existing tool, skip",
+                    tname,
+                )
+                continue
+            try:
+                self._register_shared_tool(tool)
+            except Exception as exc:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] extra tool '%s' registration failed: %s",
+                    tname,
+                    exc,
+                )
+                continue
+            tool_cards.append(tool.card)
+            existing_names.add(tname)
+
     async def _get_tool_cards(self, agent_id: str):
         """Build tool cards outside the event loop."""
         async with _agent_build_registry_guard():
@@ -14043,6 +14287,9 @@ class JiuWenSwarmDeepAdapter:
                 logger.info("[JiuWenSwarmDeepAdapter] acp_chat tool registered")
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] acp_chat registration failed: %s", exc)
+
+        # 动态加载环境变量配置的非侵入式工具扩展（AGENT_EXTRA_TOOLS，仅企业版）
+        self._append_extra_tool_cards(tool_cards)
 
         # tool_search: progressive disclosure of explicitly-deferred tools.
         # Registered last so the session-frozen deferred snapshot covers every
@@ -20664,7 +20911,6 @@ class JiuWenSwarmDeepAdapter:
         self, request: AgentRequest, inputs: dict[str, Any],
     ) -> AsyncIterator[AgentResponseChunk]:
         """Project application execution facts around the existing session stream."""
-        import uuid
         from jiuwenswarm.runtime.client_tools import (
             APPLICATION_RUN_REF, _APPLICATION_RUNS, application_tool_cards, parse_client_tools,
         )
@@ -25641,7 +25887,7 @@ class JiuWenSwarmDeepAdapter:
 
 
     def _restored_permission_fresh_input(self, request: AgentRequest | None) -> bool:
-        """Select only a cold, unowned full batch replaced by actual user text."""
+        """Select an unowned, unanswered batch that fresh user text may supersede."""
         if request is None or not self._is_host_permission_update_input(request):
             return False
         params = request.params if isinstance(request.params, dict) else {}
@@ -25658,7 +25904,9 @@ class JiuWenSwarmDeepAdapter:
         if (self._permission_work_pending(sid, include_core_interrupt=False)
                 or self._goal_record_is_active()):
             return False
-        return unanswered_permission_batch(self._instance, sid, self._deep_agent_loop_session_id()) is not None
+        return unanswered_permission_batch(
+            self._instance, sid, self._deep_agent_loop_session_id(), include_ask_user=request.channel_id == "web",
+        ) is not None
 
 
 
@@ -25730,7 +25978,6 @@ class JiuWenSwarmDeepAdapter:
 
 
     async def _register_static_mcp_server(self, cfg: McpServerConfig, *, tag: str) -> bool:
-        import uuid
         if self._instance is None:
             return False
         if str(cfg.client_type).strip().lower() == "stdio":

@@ -8,12 +8,15 @@ import { assertCatalogMatchesRegistry } from '../renderer/validate.ts';
 import type { PresentationCommands } from '../presentation/start.ts';
 import type { WebUIRendererRegistry } from '../renderer/types.ts';
 import type { WebUIRuntime } from '../runtime/types.ts';
+import type { WsEventSource } from '../../../services/sessionEventGate';
 import { WebUIThemeProvider } from './WebUIThemeProvider.tsx';
 
 export interface WebUIAppContextValue {
   runtime: WebUIRuntime;
   registry: WebUIRendererRegistry;
   presentationCommands?: PresentationCommands;
+  /** Event frames of the Web Client, for the session event handlers of the plugins running in this page. */
+  events?: WsEventSource;
 }
 
 const WebUIAppContext = createContext<WebUIAppContextValue | null>(null);
@@ -22,10 +25,13 @@ export interface WebUIProviderProps extends WebUIAppContextValue {
   children: ReactNode;
 }
 
-export function WebUIProvider({ runtime, registry, presentationCommands, children }: WebUIProviderProps) {
+export function WebUIProvider({ runtime, registry, presentationCommands, events, children }: WebUIProviderProps) {
   // 在子树挂载前校验目录与注册表精确对应；错配直接失败，不做部分展示。
   useMemo(() => assertCatalogMatchesRegistry(runtime.getCatalog(), registry), [runtime, registry]);
-  const value = useMemo(() => ({ runtime, registry, presentationCommands }), [runtime, registry, presentationCommands]);
+  const value = useMemo(
+    () => ({ runtime, registry, presentationCommands, events }),
+    [runtime, registry, presentationCommands, events],
+  );
   return (
     <WebUIAppContext.Provider value={value}>
       <WebUIThemeProvider>{children}</WebUIThemeProvider>

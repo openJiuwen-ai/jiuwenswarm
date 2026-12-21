@@ -1,4 +1,4 @@
-class DuplexCaptureProcessor extends AudioWorkletProcessor {
+class PcmCaptureProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.chunkSamples = Math.round(sampleRate * (options?.processorOptions?.chunkMs ?? 100) / 1000);
@@ -23,4 +23,4 @@ class DuplexCaptureProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('jiuwen-duplex-capture', DuplexCaptureProcessor);
+registerProcessor('jiuwen-pcm-capture', PcmCaptureProcessor);

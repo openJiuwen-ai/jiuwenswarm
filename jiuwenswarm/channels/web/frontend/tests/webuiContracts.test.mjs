@@ -48,6 +48,7 @@ test('catalog contains the supported components', () => {
       'Iframe',
       'Image',
       'Input',
+      'Input.Password',
       'MediaSurface',
       'Modal',
       'Panel',
@@ -59,6 +60,7 @@ test('catalog contains the supported components', () => {
       'Tag',
       'Text',
       'TextArea',
+      'Title',
       'TreeSelect',
     ].sort(),
   );
@@ -90,8 +92,14 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('conversation.input.below'), {
     id: 'conversation.input.below',
     display: 'list',
-    scopes: ['session'],
+    scopes: ['session', 'draft'],
     maxVisible: 2,
+  });
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.footer.actions'), {
+    id: 'conversation.input.footer.actions',
+    display: 'list',
+    scopes: ['draft'],
+    maxVisible: 3,
   });
   assert.equal(componentCatalog.getSlot('conversation.header.title.after').maxVisible, 2);
   assert.equal(componentCatalog.getSlot('conversation.header.actions').maxVisible, 3);
@@ -251,7 +259,7 @@ test('component event sets retain the source restrictions', () => {
 
 test('size aliases normalize consistently and compact components reject large sizes', () => {
   const cases = [
-    ['Text', {}], ['Button', {}], ['Input', {}], ['Select', { options: [] }],
+    ['Text', {}], ['Button', {}], ['Input', {}], ['Input.Password', {}], ['Select', { options: [] }],
     ['TreeSelect', { treeData: [] }], ['Tabs', { items: [] }], ['Divider', {}], ['Avatar', { src: '/logo.svg' }],
     ['Icon', { name: 'search' }],
   ];

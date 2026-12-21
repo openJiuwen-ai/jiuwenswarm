@@ -88,7 +88,7 @@ const {
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
   setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate, SplashGateContext,
-  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
+  NeutralBrand, WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
   WebUIExtensionView, WebUIRegistry, useChatStore, SidebarFooterProvider,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
@@ -1285,6 +1285,18 @@ const selectTree = (props = {}, bindings = selectEvents) => ({
   component: 'Select', props: { options: selectOptions, showSearch: true, allowClear: true, ...props }, events: bindings,
 });
 
+test('Select passes a numeric popup width to the dropdown without resizing the control', async () => {
+  const app = await setup(selectTree({ popupMatchSelectWidth: 320 }));
+  try {
+    const control = app.container.querySelector('[data-testid="webui-select"]');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    assert.equal(document.querySelector('.ant-select-dropdown').style.width, '320px');
+    assert.equal(control.style.width, '180px');
+  } finally {
+    await app.close();
+  }
+});
+
 test('Select handles search, selection and clearing through the existing event bindings', async () => {
   const app = await setup(selectTree({ defaultValue: 'a', ariaLabel: 'City' }));
   try {
@@ -2158,6 +2170,82 @@ test('Switch change respects replacement, unbound edits, disabled, loading and d
   } finally { await app.close(); }
 });
 
+test('Title uses native heading levels and localizes its value', async () => {
+  const value = { zh: '账号', en: 'Account' };
+  const app = await setup({ component: 'Title', props: { value } });
+  const language = i18n.language;
+  try {
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(app.container.querySelector('h1').textContent, value.zh);
+    await act(async () => i18n.changeLanguage('en'));
+    assert.equal(app.container.querySelector('h1').textContent, value.en);
+    await app.replace({ component: 'Title', props: { value, level: 5 } });
+    assert.equal(app.container.querySelector('h5').textContent, value.en);
+  } finally {
+    await app.close();
+    await i18n.changeLanguage(language);
+  }
+});
+
+test('Input autoFocus only requests focus on mount and keeps the plain password input', async () => {
+  const tree = (autoFocus) => rightPanelTree({ component: 'Input', props: { autoFocus, type: 'password' } });
+  const app = await setup(tree(true), rightPanelTarget);
+  try {
+    const field = app.container.querySelector('input');
+    assert.equal(document.activeElement, field);
+    assert.equal(field.type, 'password');
+    assert.equal(app.container.querySelector('.ant-input-password-icon'), null);
+    await act(async () => field.blur());
+    await app.replace(tree(false));
+    await app.replace(tree(true), 3);
+    assert.equal(app.container.querySelector('input'), field);
+    assert.notEqual(document.activeElement, field);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Input.Password toggles locally and submits only the bound value through Form', async () => {
+  const app = await setup({
+    component: 'Form',
+    children: [
+      {
+        component: 'Form.Item',
+        props: { name: 'secret', initialValue: 'initial' },
+        children: [{ component: 'Input.Password', props: { autoFocus: true, autoComplete: 'current-password' } }],
+      },
+      { component: 'Button', props: { htmlType: 'submit', value: 'Submit' }, events },
+      { component: 'Button', props: { htmlType: 'reset', value: 'Reset' } },
+    ],
+  });
+  const field = () => app.container.querySelector('input');
+  const toggle = () => app.container.querySelector('.ant-input-password-icon');
+  try {
+    assert.equal(document.activeElement, field());
+    assert.equal(field().type, 'password');
+    assert.equal(field().autocomplete, 'current-password');
+    assert.equal(field().value, 'initial');
+    await changeInput(field(), 'draft');
+    await click(toggle());
+    assert.equal(field().type, 'text');
+    assert.equal(field().value, 'draft');
+    assert.deepEqual(app.business(), []);
+    await click(app.container.querySelector('button[type="submit"]'));
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ secret: 'draft' }],
+    );
+    await click(app.container.querySelector('button[type="reset"]'));
+    assert.equal(field().value, 'initial');
+    assert.equal(field().type, 'password');
+    await app.replace({ component: 'Input.Password', props: { visibilityToggle: false } });
+    assert.equal(toggle(), null);
+    assert.equal(field().type, 'password');
+  } finally {
+    await app.close();
+  }
+});
+
 const inputTree = (props = {}, bindings = inputEvents) => ({ component: 'Input', props, events: bindings });
 const inputClickEvents = { 'ui.click': { id: 'inspect', args: { field: 'city' } } };
 
@@ -2348,6 +2436,7 @@ test('Input ignores Enter during composition and keyCode 229, then submits after
 
 for (const [component, selector, value] of [
   ['Input', 'input', 'Read only'],
+  ['Input.Password', 'input', 'Read only'],
   ['TextArea', 'textarea', 'one\ntwo'],
 ]) {
   test(`${component} preserves existing text when the plugin lowers maxLength`, async () => {
@@ -2666,6 +2755,100 @@ test('Box retains native layout and host override priority on both scroll axes',
   }
 });
 
+test('native inline and semantic styles reach their DOM regions on controls and a portal', async () => {
+  const app = await setup({
+    component: 'Box',
+    props: { className: 'panel' },
+    children: [
+      {
+        component: 'Button',
+        props: {
+          value: 'Run',
+          className: 'action',
+          classNames: { content: 'action-label' },
+          styles: { content: { fontSize: 17 } },
+          style: { width: 140 },
+        },
+      },
+      { component: 'Text', props: { value: 'Label', styles: { root: { fontSize: 24 } } } },
+      {
+        component: 'Slider',
+        props: { orientation: 'vertical', classNames: { root: 'height-control' }, styles: { root: { minHeight: 273 } } },
+      },
+      { component: 'Select', props: { options: [], styles: { root: { width: 240 } } } },
+      {
+        component: 'Input.Password',
+        props: { classNames: { input: 'password-input' }, styles: { input: { fontSize: 16 } } },
+      },
+      {
+        component: 'Modal',
+        props: {
+          open: true,
+          classNames: { body: 'dialog-body' },
+          styles: { body: { padding: 22 } },
+        },
+        children: [{ component: 'Text', props: { value: 'Dialog' } }],
+      },
+    ],
+  });
+  try {
+    const button = app.container.querySelector('.panel button.action');
+    assert.equal(button.style.width, '140px');
+    assert.equal(button.querySelector('.action-label').style.fontSize, '17px');
+    assert.equal(app.container.querySelector('[data-testid="webui-text"]').style.fontSize, '24px');
+    assert.equal(app.container.querySelector('.height-control').style.minHeight, '273px');
+    assert.equal(app.container.querySelector('[data-testid="webui-select"]').style.width, '240px');
+    assert.equal(app.container.querySelector('input.password-input').style.fontSize, '16px');
+    assert.equal(document.querySelector('.dialog-body').style.padding, '22px');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Select keeps host overrides, plugin classes and the view scope on its popup', async () => {
+  const result = createProtocolPipeline(componentCatalog).processRenderFrame(
+    frame(
+      selectTree({
+        className: 'city',
+        classNames: { root: 'city-control', popup: { root: 'city-options', listItem: 'city-option' } },
+        style: { width: 260 },
+        styles: { root: { width: 240 }, popup: { root: { padding: 12 } } },
+      }),
+    ),
+  );
+  assert.equal(result.ok, true);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(WebUISchemaRenderer, {
+          tree: result.value.tree,
+          registry: componentRendererRegistry,
+          renderGeneration: 1,
+          context: {
+            instanceKey: 'test',
+            connected: true,
+            styleScope: 'webui-view-scope-test webui-view-scope-boundary',
+            styles: { Select: { className: 'host-select', style: { width: 280 } } },
+          },
+        }),
+      ),
+    );
+    const control = container.querySelector('.host-select.city.city-control');
+    assert.equal(control.style.width, '280px');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    const popup = document.querySelector('.city-options.webui-view-scope-test.webui-view-scope-boundary');
+    assert.equal(popup.style.padding, '12px');
+    assert.ok(popup.querySelector('.city-option'));
+    assert.equal(container.contains(popup), false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test('host appearance supplies native layout, selection, icons and accessible icon-only buttons', async () => {
   const result = createProtocolPipeline(componentCatalog).processRenderFrame(frame({
     component: 'Box', children: [{ component: 'Button', props: { value: 'Open' }, events }],
@@ -2753,7 +2936,7 @@ test('Text respects theme sizes, semantic types and host style precedence', asyn
   try {
     await act(async () => root.render(createElement(componentRendererRegistry.get('Text'), {
       node: { props: { value: 'Status', type: 'danger', size: 'lg', strong: true, code: true, ellipsis: true } },
-      appearance: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
+      hostStyle: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
     })));
     const text = container.querySelector('[data-testid="webui-text"]');
     assert.equal(text.textContent, 'Status');
@@ -6551,7 +6734,7 @@ function firstPaint() {
       window, document, window.localStorage, window.sessionStorage);
     return {
       kept: neutral.isConnected,
-      name: neutral.querySelector('.workswarm-neutral__name').textContent,
+      name: neutral.querySelector('.workswarm-neutral__name')?.textContent ?? null,
       logo: neutral.querySelector('img').getAttribute('src'),
       title: document.title,
       icon: icon.getAttribute('href'),
@@ -6583,6 +6766,13 @@ test('the first-paint script keeps the neutral layer for the appearance wait and
         kept: true, name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', title: 'Acme',
         icon: '/extension-assets/pkg.logo/g1/icon.png', iconType: 'image/png',
       });
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({ name: '' }));
+      const unnamed = firstPaint();
+      assert.deepEqual([unnamed.kept, unnamed.name, unnamed.title], [true, null, ''],
+        'a recorded empty name shows no name in the layer or in the tab');
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({
+        name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', favicon: '/extension-assets/pkg.logo/g1/icon.png',
+      }));
       window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '0');
       const removed = firstPaint();
       assert.deepEqual([removed.kept, removed.title, removed.icon], [false, 'Acme', '/extension-assets/pkg.logo/g1/icon.png'],
@@ -6644,6 +6834,143 @@ test('home-page brand spots show host defaults without an appearance', async () 
     } finally {
       await view.unmount();
       await act(async () => i18n.changeLanguage(previousLanguage));
+    }
+  });
+});
+
+test('page appearance parts preserve the Gateway boundary and reject invalid resources and selectors', () => {
+  const src = '/extension-assets/pkg.theme/g2/idle.webp';
+  const mascot = { src, hoverSrc: src, hoverMs: 30000, playOn: 'enter' };
+  // A page package may leave the brand name and the welcome text empty.
+  const identity = { name: '' };
+  const welcome = { default: { zh: '', en: '' } };
+  const surfaces = { sidebar: { backgroundImage: 'linear-gradient(45deg, red, blue)', backgroundSize: 'cover' } };
+  const change = {
+    identity,
+    welcome,
+    mascot,
+    colors: { surfaces },
+    teamMemberAvatars: [{ role: 'leader', default: src }, { default: src }],
+  };
+  const validate = (value) => appearanceModule.validateAppearance(value, 'page');
+  assert.deepEqual(validate(change), change);
+  assert.equal(appearanceModule.validateAppearance({ mascot }), null);
+  assert.equal(appearanceModule.validateAppearance({ identity }), null);
+  assert.equal(appearanceModule.validateAppearance({ welcome }), null);
+  assert.equal(
+    appearanceModule.readAppearanceFrame({
+      revision: 1,
+      parts: { identity: { package_id: 'pkg', value: identity } },
+    }),
+    null,
+  );
+  assert.equal(
+    appearanceModule.readAppearanceFrame({ revision: 1, parts: { welcome: { package_id: 'pkg', value: welcome } } }),
+    null,
+  );
+  for (const invalid of [
+    { welcome: { heading: { zh: '欢迎', en: 'Welcome' } } },
+    { mascot: { ...mascot, hoverMs: 30001 } },
+    { mascot: { src, playOn: 'enter' } },
+    { mascot: { ...mascot, playOn: 'mount' } },
+    { replyAvatar: { running: src } },
+    { subagentAvatar: { generating: src } },
+    { teamMemberAvatars: [{ role: 'developer', default: src }] },
+    { teamMemberAvatars: [{ role: 'leader', memberId: 'x', default: src }] },
+    {
+      teamMemberAvatars: [
+        { role: 'leader', default: src },
+        { role: 'leader', done: src },
+      ],
+    },
+    {
+      teamMemberAvatars: [
+        { memberId: 'x', default: src },
+        { memberId: 'x', done: src },
+      ],
+    },
+    { colors: { surfaces: { body: { backgroundColor: 'red' } } } },
+    { colors: { surfaces: { sidebar: { position: 'fixed' } } } },
+    ...[
+      'url(https://example.com/a.svg)',
+      'var(--external)',
+      'linear-gradient(red,blue), url(/secret)',
+      'image-set("external" 1x)',
+    ].map((backgroundImage) => ({ colors: { surfaces: { sidebar: { backgroundImage } } } })),
+  ])
+    assert.equal(validate(invalid), null, JSON.stringify(invalid));
+});
+
+test('a page package may leave out the brand name or the welcome text; entry playback ignores ordinary rerenders', async () => {
+  const view = await renderBrandSpots(splashTransport({}));
+  const language = i18n.language;
+  const src = '/extension-assets/pkg.theme/g2/idle.webp';
+  const hoverSrc = '/extension-assets/pkg.theme/g2/active.webp';
+  try {
+    await act(async () => i18n.changeLanguage('en'));
+    await act(async () =>
+      view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
+        identity: { name: '' },
+        welcome: { default: { zh: '欢迎', en: 'Welcome' } },
+        mascot: { src, hoverSrc, hoverMs: 500, playOn: 'enter' },
+      }),
+    );
+    assert.equal(view.query('chat-panel-welcome-heading-brand'), null, 'an empty brand name is not shown');
+    assert.equal(view.query('heading').textContent, 'Welcome');
+    assert.equal(view.query('chat-panel-welcome-banner').getAttribute('src'), hoverSrc);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 550)));
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(view.query('heading').textContent, '欢迎');
+    const img = view.query('chat-panel-welcome-banner');
+    await act(async () => img.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+    assert.equal(img.getAttribute('src'), src);
+    // An empty welcome text leaves the brand name alone; an empty name and text leave the line empty.
+    await act(async () =>
+      view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
+        identity: null,
+        welcome: { default: { zh: '', en: '' } },
+      }),
+    );
+    assert.equal(view.query('chat-panel-welcome-heading-suffix'), null, 'an empty welcome text is not shown');
+    assert.equal(view.query('chat-panel-welcome-heading-brand').textContent, 'WorkSwarm');
+    await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, { identity: { name: '' } }));
+    assert.equal(view.query('heading').childElementCount, 0, 'nothing is shown when both texts are empty');
+    await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, null));
+    assert.deepEqual(view.heading(), ['WorkSwarm', '轻松解决工作每个问题！'], 'withdrawn parts return to the host');
+  } finally {
+    await view.unmount();
+    await i18n.changeLanguage(language);
+  }
+});
+
+test('an empty brand name from a page package hides the name on the splash layer and in the tab', async () => {
+  await withBrandRecords(async () => {
+    const runtime = createWebUIRuntime({ transport: splashTransport({}), catalog: componentCatalog });
+    runtime.start();
+    const preparation = appearanceModule.createAppearancePreparation({ runtime, timers: fakeTimers() });
+    preparation.finish();
+    const container = document.createElement('div'); document.body.append(container);
+    const root = createRoot(container);
+    const title = document.title;
+    const splashName = () => container.querySelector('[data-testid="webui-splash-neutral-name"]');
+    try {
+      await act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+        createElement(brandModule.AppearanceBrandContext.Provider, { value: preparation },
+          createElement(NeutralBrand), createElement(WebUIAppearanceHost)))));
+      assert.equal(splashName().textContent, 'WorkSwarm', 'without a name the host brand shows');
+      assert.equal(document.title, 'WorkSwarm');
+      await act(async () => runtime.setLocalAppearance('view', 'pkg.theme', 0, { identity: { name: '' } }));
+      assert.equal(splashName(), null, 'a name the package left empty is not shown');
+      assert.equal(document.title, '', 'the tab shows no brand name either');
+      await act(async () => runtime.setLocalAppearance('view', 'pkg.theme', 0, null));
+      assert.equal(splashName().textContent, 'WorkSwarm', 'the host brand returns when the package withdraws');
+      assert.equal(document.title, 'WorkSwarm');
+    } finally {
+      await act(async () => root.unmount());
+      document.title = title;
+      container.remove();
+      preparation.dispose();
+      runtime.dispose();
     }
   });
 });

@@ -10,7 +10,13 @@ name: "server-lite"
 runtime: lite
 
 # Environment variables injected into every process running inside the sandbox.
-environment: {}
+environment:
+  # 用户 site 根指向镜像内置共享安装根：PYTHONUSERBASE 供 pip --user 定位；
+  # PYTHONPATH 保证 sitecustomize.py（zipfile 权限归一化补丁）随解释器启动被自动导入，
+  # 即使 CLI 包装命令覆盖了 PYTHONUSERBASE 也不失效。current 为镜像内版本无关符号链接；
+  # /opt 已按只读挂入沙箱，文件可见。
+  PYTHONUSERBASE: "/opt/jiuwenbox-pip"
+  PYTHONPATH: "/opt/jiuwenbox-pip/current/site-packages"
 
 # Filesystem access rules. Paths are sandbox-visible absolute paths.
 filesystem_policy:
@@ -22,7 +28,7 @@ filesystem_policy:
   # The permissions value may be quoted or numeric, but quoted octal strings are recommended.
   # Paths must be absolute sandbox-visible paths. Directories persist for the sandbox
   # lifecycle and are removed when the sandbox is deleted. Access is still controlled
-  # by the directory permissions and Landlock.
+  # by the directory permissions.
   directories:
     - path: "/tmp"
       permissions: "1777"
@@ -119,53 +125,6 @@ process:
   # Same as run_as_user.
   run_as_group: app
 
-# Linux namespace isolation controlled by bubblewrap.
-namespace:
-  # user:
-  #   true: create a new user namespace
-  #   false: reuse the current user namespace
-  # The one-shot engine builds its own namespace policy and always runs the
-  # sandbox in a user namespace; this field is not forwarded to the engine.
-  # Keep true: in an unprivileged sidecar (no CAP_SYS_ADMIN), bwrap needs a
-  # user namespace to unshare the other namespaces.
-  user: true
-
-  # pid:
-  #   true: create a new PID namespace
-  #   false: reuse the current PID namespace
-  pid: true
-
-  # ipc:
-  #   true: create a new IPC namespace
-  #   false: reuse the current IPC namespace
-  ipc: true
-
-  # cgroup:
-  #   true: create a new cgroup namespace
-  #   false: reuse the current cgroup namespace
-  cgroup: true
-
-  # uts:
-  #   true: create a new UTS namespace
-  #   false: reuse the current UTS namespace
-  uts: true
-
-# Linux capability rules applied by bubblewrap.
-capabilities:
-  # Capabilities to add, for example ["CAP_NET_RAW"] or ["NET_RAW"].
-  add: []
-
-  # Capabilities to drop. "ALL" drops all capabilities when supported by bubblewrap.
-  drop: []
-
-# Landlock filesystem access enforcement.
-landlock:
-  # compatibility:
-  #   disabled: do not apply Landlock
-  #   best_effort: apply Landlock when supported, otherwise continue
-  #   hard_requirement: fail sandbox startup if Landlock is unavailable
-  compatibility: best_effort
-
 # Seccomp syscall filtering.
 syscall:
   # Syscall names to block on x86_64. Leave empty to disable explicit syscall blocking.
@@ -245,11 +204,6 @@ network:
   #     rules below are not applied by the Lite engine in this mode
   mode: isolated
 
-  # Uplink settings apply to the Process backend. Lite isolated uses its proxy.
-  uplink:
-    nat: true
-    interface: ""
-
   # Outbound traffic from sandbox to outside destinations.
   egress:
     # default:
@@ -279,31 +233,9 @@ network:
     # TCP destination ports blocked for outbound traffic. Block rules take precedence.
     blocked_ports: []
 
-  # Inbound traffic from outside sources into the sandbox.
-  ingress:
-    # default:
-    #   deny: block traffic unless it matches allowed_domains/allowed_ips and allowed_ports
-    #   allow: allow traffic unless it matches blocked_domains/blocked_ips/blocked_ports
-    default: allow
-
-    # Domain names allowed as inbound sources. These are resolved to source IP rules.
-    allowed_domains: []
-
-    # Domain names blocked as inbound sources. Block rules take precedence over allow rules.
-    blocked_domains: []
-
-    # IP/CIDR ranges allowed as inbound sources. With default: deny, sources not listed here
-    # are blocked unless allowed by allowed_ports-only rules.
-    allowed_ips: []
-
-    # IP/CIDR ranges blocked as inbound sources. Block rules take precedence.
-    blocked_ips: []
-
-    # TCP destination ports allowed for inbound traffic when default is deny.
-    allowed_ports: []
-
-    # TCP destination ports blocked for inbound traffic. Block rules take precedence.
-    blocked_ports: []
+  # Not applied by the Lite runtime; kept minimal to avoid PolicyEngine's
+  # default-deny ingress warning.
+  ingress: { default: allow }
 
 # ---------------------------------------------------------------------------
 # Cgroup resource limits (optional)

@@ -1,4 +1,5 @@
 import { Children, createContext, useContext, useId, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { clsx } from 'clsx';
 import { Form, type FormItemProps, type FormProps } from 'antd';
 import type { Rule } from 'antd/es/form';
 import { useTranslation } from 'react-i18next';
@@ -41,7 +42,7 @@ export function WebUIForm(props: WebUIAdapterProps) {
   return <FrameForm {...props} />;
 }
 
-function FormBody({ node, context, children, emit, appearance }: WebUIAdapterProps) {
+function FormBody({ node, context, children, emit, hostStyle }: WebUIAdapterProps) {
   const forms = useWebUIForms();
   const [form] = Form.useForm<Values>();
   const active = useContentActivity();
@@ -72,8 +73,8 @@ function FormBody({ node, context, children, emit, appearance }: WebUIAdapterPro
       form={form}
       name={id}
       id={id}
-      className={[props.className, appearance?.className].filter(Boolean).join(' ')}
-      style={{ ...props.style, ...appearance?.style }}
+      className={clsx(props.className, hostStyle?.className)}
+      style={{ ...props.style, ...hostStyle?.style }}
       disabled={disabled}
       onSubmitCapture={(event) => {
         const button = (event.nativeEvent as SubmitEvent).submitter;
@@ -118,7 +119,7 @@ function FormBody({ node, context, children, emit, appearance }: WebUIAdapterPro
   );
 }
 
-export function WebUIFormItem({ node, children, appearance }: WebUIAdapterProps) {
+export function WebUIFormItem({ node, children, hostStyle, context }: WebUIAdapterProps) {
   const { i18n } = useTranslation();
   const initialValues = useContext(InitialValues);
   const localize = (text: unknown) =>
@@ -127,11 +128,14 @@ export function WebUIFormItem({ node, children, appearance }: WebUIAdapterProps)
   const props: FormItemProps = {
     ...layout,
     label: localize(label),
-    tooltip: localize(tooltip),
+    tooltip:
+      tooltip && context.styleScope
+        ? { title: localize(tooltip), rootClassName: context.styleScope }
+        : localize(tooltip),
     extra: localize(extra),
     help: localize(help),
-    className: [layout.className, appearance?.className].filter(Boolean).join(' '),
-    style: { ...(layout.style as FormItemProps['style']), ...appearance?.style },
+    className: clsx(layout.className as string | undefined, hostStyle?.className),
+    style: { ...(layout.style as FormItemProps['style']), ...hostStyle?.style },
   };
   if (typeof name !== 'string')
     return (

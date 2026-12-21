@@ -1,6 +1,6 @@
 # TTSE Dual-Track Self-Evolution
 
-TTSE (Two-Track Self-Evolution) induces environment facts (FACT) and capability-selection hints (TIP) from dialogue trajectories and injects catalog guidance. It is independent of [Skill-body evolution](SkillSelfEvolution.md): **it does not rewrite SKILL.md or show an approval dialog**.
+TTSE (Two-Track Self-Evolution) induces environment facts (FACT) and capability-selection hints (TIP) from dialogue trajectories and injects catalog guidance. It is independent of [Skill-body evolution](SkillSelfEvolution.md): **it does not rewrite SKILL.md**. Online induction follows `react.ttse.review_interval` (default 5): that many ordinary task iterations insert one self-check. When the model finds a reusable FACT or TIP, it writes the bank in that turn and does not ask the user.
 
 Builtin TTSE is gated by `react.ttse.enabled` and supports agent/work mode only. The shipped template is **off by default**: set `enabled: true` to mount `TTSERail` when agent-core provides it (Host skips with a warning if missing). Main code sessions enable TTSE exclusively by selecting the plugin; the legacy switch never mounts a code Rail.
 
@@ -10,7 +10,8 @@ Trajectory induction needs LLM/tool spans: when TTSE is on, the Host auto-acquir
 react:
   ttse:
     enabled: false          # off by default; controls builtin TTSE in agent/work mode only
-    evolve_enabled: true    # induce FACT/TIP from trajectories
+    evolve_enabled: true    # induce FACT/TIP and write the bank directly, with no approval dialog
+    review_interval: 5      # ordinary task iterations between self-checks
     inject_enabled: true    # inject system-prompt guidance
     # Auto-dream (silent bank hygiene; does not hijack the user turn)
     dream_enabled: true

@@ -9,7 +9,6 @@
   "webuiExtensions": {
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
-    "actionFailed": "The extension could not complete this action.",
     "retry": "Retry"
   },
   "pluginReplacement": {
@@ -2520,10 +2519,6 @@
   },
   "team": {
     "delivery": {
-      "system": "System notification",
-      "default": "Default delivery",
-      "noExplicitMode": "Private message (source and mode unspecified)",
-      "loading": "Loading",
       "refreshFailed": "Refresh failed; existing values are from the last observation",
       "missingRecord": "Delivery status unavailable. Any values shown are from the last update.",
       "requested": "Requested mode",
@@ -2531,9 +2526,8 @@
       "receiverDecision": "Receiver decision",
       "handled": "Handled",
       "pending": "Pending",
-      "unrecorded": "No receiver decision recorded yet",
       "unavailable": "No receipt yet",
-      "evidenceTip": "System notifications come from the framework. Default delivery means the sender omitted the mode. Jev does not route private messages. Handled means consumed, not task completion.",
+      "evidenceTip": "Jev does not route private messages. A handled receipt confirms message consumption only.",
       "modes": {
         "steer": "steer: notify at a tool boundary",
         "follow_up": "follow_up: process after the current task",
@@ -3130,6 +3124,8 @@
       "busy": "This conversation is still running. Stop it, then switch modes again.",
       "conflict": "Mode not switched: this conversation's mode was changed elsewhere.",
       "uncertain": "Couldn't confirm the mode switch. Check the connection and try again.",
+      "staleSession": "The conversation context has changed; the permission profile was not modified. Refresh and try again.",
+      "unsupportedTransport": "The current connection does not support changing the permission profile.",
       "failed": "Failed to switch mode: {{error}}"
     },
     "teamSelect": {
@@ -4748,6 +4744,7 @@
       "teamSkill": "Team skill",
       "nonTeamSkill": "Non-team skill",
       "sourceTimeout": "The online source search timed out",
+      "unsupportedSource": "This online source does not support search. Please choose another source.",
       "sourceStatus": {
         "success": "Available ({{count}})",
         "error": "Unavailable",
@@ -5293,6 +5290,7 @@
         "saveTokenFailed": "Failed to save token",
         "searchFailed": "Search failed",
         "downloadFailed": "Download failed",
+        "skillMdNotFound": "The download is incomplete or the package is missing SKILL.md. Please retry.",
         "tokenNotConfigured": "ClawHub CLI Token not configured. Please configure it first.",
         "skillAlreadyInstalled": "This skill is already installed",
         "httpError": "Request failed. Please check your token or try again later if you've been making frequent requests."
@@ -5311,7 +5309,16 @@
       },
       "errors": {
         "searchFailed": "Search failed",
-        "installFailed": "Install failed"
+        "installFailed": "Install failed",
+        "deleteFailed": "Delete failed. Please try again later.",
+        "publishFailed": "Publish failed. Please try again later."
+      }
+    },
+    "swarmskillshub": {
+      "errors": {
+        "detailNotFound": "Skill details were not found.",
+        "detailFailed": "Failed to load skill details. Please try again later.",
+        "recommendFailed": "Failed to load recommended skills. Please try again later."
       }
     },
     "marketplacesAvailable": "Available marketplaces: {{names}}",
@@ -6135,7 +6142,10 @@
       "question": "Activate extension **{{extensionName}}**?",
       "accept": "Activate",
       "reject": "Reject"
-    }
+    },
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "collapseLinesSuffix": "line preview"
   },
   "share": {
     "export": "Export PNG",
@@ -7027,6 +7037,7 @@
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
       "mcpUpdated": "Connector saved successfully.",
       "mcpUpdatedAndConnected": "Connector saved and connected successfully.",
+      "pluginCreated": "Plugin created successfully.",
       "pluginInstalled": "Plugin installed successfully.",
       "pluginUninstalled": "Plugin uninstalled successfully.",
       "pluginUpdated": "Plugin updated."

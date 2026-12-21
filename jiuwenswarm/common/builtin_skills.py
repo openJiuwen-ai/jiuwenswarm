@@ -66,6 +66,43 @@ def builtin_catalog_member_conflict(skills_dir: Path, name: str) -> str | None:
     return _catalog_name_conflict(skills_dir, name, include_catalog=False)
 
 
+def list_installed_catalog_capabilities(catalog_dir: Path) -> list[str]:
+    """Return capability directory names shipped inside an installed catalog."""
+    names: list[str] = []
+    root = catalog_dir / "references" / "capabilities"
+    try:
+        if not root.is_dir():
+            return []
+        catalog_root = catalog_dir.resolve()
+        for child in root.iterdir():
+            if not child.is_dir() or child.is_symlink():
+                continue
+            if not (child / "SKILL.md").is_file():
+                continue
+            if not child.resolve().is_relative_to(catalog_root):
+                continue
+            names.append(child.name)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    return sorted(names)
+
+
+def catalog_capability_available(skills_dir: Path, name: str) -> bool:
+    """The installed catalog already contains this capability directory."""
+    candidate = str(name or "").strip()
+    if not candidate or candidate in {".", ".."} or any(char in candidate for char in ("/", "\\", ":")):
+        return False
+    catalog = skills_dir / BUILTIN_CATALOG_NAME
+    try:
+        if not (catalog / "SKILL.md").is_file():
+            return False
+        if catalog.resolve().parent != skills_dir.resolve():
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return candidate in list_installed_catalog_capabilities(catalog)
+
+
 def with_builtin_catalog(skills: list[str], skills_dir: Path) -> list[str]:
     """Keep explicit legacy names and add their migrated catalog entry point."""
     try:

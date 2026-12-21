@@ -9,7 +9,6 @@
   "webuiExtensions": {
     "startupFailed": "无法加载本次部署的工作台扩展。",
     "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
-    "actionFailed": "扩展未能完成此操作。",
     "retry": "重试"
   },
   "pluginReplacement": {
@@ -2520,10 +2519,6 @@
   },
   "team": {
     "delivery": {
-      "system": "系统通知（system）",
-      "default": "默认投递",
-      "noExplicitMode": "普通私信（未标注来源和模式）",
-      "loading": "正在获取",
       "refreshFailed": "更新失败，已有值为上次记录",
       "missingRecord": "本次未获取到投递状态，已有值为上次记录",
       "requested": "发送模式",
@@ -2531,9 +2526,8 @@
       "receiverDecision": "接收方决策",
       "handled": "已处理",
       "pending": "待处理",
-      "unrecorded": "暂无接收方决策记录",
       "unavailable": "暂无接收回执",
-      "evidenceTip": "系统通知由框架生成。默认投递表示发送者没有指定模式。私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
+      "evidenceTip": "私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
       "modes": {
         "steer": "steer：在工具调用边界通知",
         "follow_up": "follow_up：当前任务结束后处理",
@@ -3129,6 +3123,8 @@
       "busy": "当前对话仍在执行，请停止后再切换模式。",
       "conflict": "未切换：该对话的模式已在其他地方更改。",
       "uncertain": "无法确认模式是否已切换，请检查连接后重试。",
+      "staleSession": "会话上下文已切换，权限档位未修改，请刷新后重试。",
+      "unsupportedTransport": "当前连接方式不支持修改权限档位。",
       "failed": "切换模式失败：{{error}}"
     },
     "teamSelect": {
@@ -4745,6 +4741,7 @@
       "teamSkill": "团队技能",
       "nonTeamSkill": "非团队技能",
       "sourceTimeout": "该在线源搜索超时",
+      "unsupportedSource": "该在线源不支持搜索，请更换来源。",
       "sourceStatus": {
         "success": "可用（{{count}}）",
         "error": "不可用",
@@ -5290,6 +5287,7 @@
         "saveTokenFailed": "保存 Token 失败",
         "searchFailed": "搜索失败",
         "downloadFailed": "下载失败",
+        "skillMdNotFound": "下载未完成或内容不完整，未找到 SKILL.md，请重试。",
         "tokenNotConfigured": "未配置 ClawHub CLI Token，请先配置",
         "skillAlreadyInstalled": "该技能已安装",
         "httpError": "请求失败，请检查token或者访问太频繁，稍后重试"
@@ -5308,7 +5306,16 @@
       },
       "errors": {
         "searchFailed": "搜索失败",
-        "installFailed": "安装失败"
+        "installFailed": "安装失败",
+        "deleteFailed": "删除失败，请稍后重试。",
+        "publishFailed": "发布失败，请稍后重试。"
+      }
+    },
+    "swarmskillshub": {
+      "errors": {
+        "detailNotFound": "未找到该技能的详情信息。",
+        "detailFailed": "获取技能详情失败，请稍后重试。",
+        "recommendFailed": "获取推荐技能失败，请稍后重试。"
       }
     },
     "marketplacesAvailable": "可用 marketplace: {{names}}",
@@ -6132,7 +6139,10 @@
       "question": "是否激活扩展 **{{extensionName}}**？",
       "accept": "激活",
       "reject": "拒绝"
-    }
+    },
+    "collapse": "收起",
+    "expand": "展开",
+    "collapseLinesSuffix": "行预览"
   },
   "share": {
     "export": "导出长图",
@@ -7024,6 +7034,7 @@
       "mcpCreatedAndConnected": "连接器已创建并连接成功。",
       "mcpUpdated": "连接器已保存成功。",
       "mcpUpdatedAndConnected": "连接器已保存并连接成功。",
+      "pluginCreated": "插件已创建成功。",
       "pluginInstalled": "插件安装成功。",
       "pluginUninstalled": "插件卸载成功。",
       "pluginUpdated": "插件已更新。"

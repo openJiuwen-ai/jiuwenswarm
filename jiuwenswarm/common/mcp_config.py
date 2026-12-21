@@ -57,9 +57,10 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
     """Build a ``${VAR}`` resolver for an MCP: ``CredentialStore(name)`` ∪ ``os.environ``.
 
     Shared by the single-agent and team assembly paths so both resolve
-    placeholders identically. Returns ``None`` when no credentials are stored
-    for ``name`` (placeholders stay literal, matching
-    :func:`build_mcp_server_config`'s default ``credential_resolver=None``).
+    placeholders identically. Returns ``None`` only for an empty ``name`` or
+    an unavailable store. An empty store still yields a resolver so
+    ``os.environ`` keeps working — connect_mcp's precheck counts env vars as
+    provisioned (#8477); keys found nowhere stay literal.
     """
     name = str(name or "").strip()
     if not name:
@@ -68,8 +69,6 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
         store = _credential_store()
         stored = store.get_all(name)
     except Exception:  # noqa: BLE001 — no store / not an MCP → leave as-is
-        return None
-    if not stored:
         return None
 
     def resolver(key: str) -> str | None:

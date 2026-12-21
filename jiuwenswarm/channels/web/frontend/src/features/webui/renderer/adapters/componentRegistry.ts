@@ -1,5 +1,6 @@
 import { createRendererRegistry } from '../types.ts';
 import { WebUIBox } from './webuiBox/WebUIBox.tsx';
+import { WebUITitle } from './webuiTitle/WebUITitle.tsx';
 import { WebUIText } from './webuiText/WebUIText.tsx';
 import { WebUIButton } from './webuiButton/WebUIButton.tsx';
 import { WebUIInput } from './webuiInput/WebUIInput.tsx';
@@ -33,8 +34,10 @@ export function createComponentRendererRegistry() {
   return createRendererRegistry({
     Box: WebUIBox,
     Text: WebUIText,
+    Title: WebUITitle,
     Button: WebUIButton,
     Input: WebUIInput,
+    'Input.Password': WebUIInput,
     TextArea: WebUITextArea,
     Checkbox: WebUICheckbox,
     Modal: WebUIModal,

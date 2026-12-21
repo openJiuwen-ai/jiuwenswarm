@@ -56,10 +56,8 @@ import DesignerModelSelector from './DesignerModelSelector';
 import {
   DESIGNER_REF_LIMITS,
   designerReferenceKindFromMime,
-  designerReferencePreviewUrl,
   filesToBootstrapReferences,
   type DesignerReferenceKind,
-  type DesignerStoredReference,
 } from '../designerReferences';
 
 type ComposerDraft = {
@@ -93,12 +91,22 @@ export function DesignerEmptyState({
   );
 }
 
+/** A reference chip's kind spans both file-attachment kinds (image/video/audio)
+ * and canvas node types (adds text/table) -- a mentioned node can be any of
+ * them (#8056). */
+type ReferenceChipItem = {
+  kind: string;
+  filename: string;
+  previewUrl?: string | null;
+  id?: string;
+};
+
 function ReferenceChips({
   items,
   onRemove,
   removeLabel,
 }: {
-  items: Array<DesignerStoredReference & { previewUrl?: string | null; id?: string }>;
+  items: ReferenceChipItem[];
   onRemove?: (id: string) => void;
   removeLabel?: string;
 }) {
@@ -107,10 +115,16 @@ function ReferenceChips({
     <ul className="designer-chat-panel__refs" data-testid="designer-chat-panel-refs">
       {items.map((item, index) => {
         const key = item.id || `${item.kind}-${item.filename}-${index}`;
-        const preview = item.previewUrl || designerReferencePreviewUrl(item);
+        const preview = item.previewUrl;
         return (
           <li key={key} className="designer-chat-panel__ref" data-kind={item.kind}>
-            {preview ? <img src={preview} alt="" /> : <span>{item.kind}</span>}
+            {preview ? (
+              <img src={preview} alt="" />
+            ) : (
+              <span className="designer-chat-panel__at-thumb" aria-hidden>
+                <MentionKindIcon type={item.kind} />
+              </span>
+            )}
             <em title={item.filename}>{item.filename}</em>
             {onRemove && item.id ? (
               <button
@@ -581,7 +595,7 @@ export function DesignerChatPanel() {
         {draftMentions.length > 0 ? (
           <ReferenceChips
             items={draftMentions.map((item) => ({
-              kind: item.type === 'video' ? 'video' : 'image',
+              kind: item.type,
               filename: item.label,
               previewUrl: item.type === 'image' ? designerAssetPreviewUrl(item.uri) : null,
             }))}
