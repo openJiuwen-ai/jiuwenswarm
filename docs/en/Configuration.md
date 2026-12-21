@@ -165,10 +165,9 @@ own credential handling for them. Other configuration fields keep their
 existing encryption behavior; migration warns (but does not rewrite) plaintext
 keys in unsupported sections.
 
-- **Enable**: new installs default to
-  `JIUWENSWARM_SECURITY_GATEWAY_ENABLED=1`; existing deployments can add that
-  variable, or set `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR` directly. Set it
-  to `0` to fall back to the legacy encryption path.
+- **Enable**: off by default (`JIUWENSWARM_SECURITY_GATEWAY_ENABLED=0` in
+  `.env.template`). Set it to `1` to use the vault, or set
+  `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR` directly.
 - **Independent directory**: defaults to `<data-root>/security-gateway/vault`,
   never inside the config directory. Override it with
   `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR`.
