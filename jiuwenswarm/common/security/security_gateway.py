@@ -249,6 +249,15 @@ def security_gateway_vault_dir() -> Path:
     return get_config_dir().parent / "security-gateway" / "vault"
 
 
+def _require_security_gateway_enabled() -> None:
+    """Refuse vault writes when the operator has not opted in."""
+    if not security_gateway_enabled():
+        raise SecretStoreUnavailableError(
+            "security gateway is disabled; set JIUWENSWARM_SECURITY_GATEWAY_ENABLED=1 "
+            "or JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR to enable it"
+        )
+
+
 def _warn_import_once(exc: BaseException) -> None:
     global _IMPORT_WARNING_LOGGED
     if _IMPORT_WARNING_LOGGED:
@@ -724,6 +733,8 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
     not exist in the configuration, and refuses ambiguous duplicate ids that
     would require one record to carry two different ``api_base`` bindings.
     """
+    _require_security_gateway_enabled()
+
     model_id = str(model_id or "").strip()
     api_key = str(api_key or "").strip()
     if not model_id:
@@ -861,6 +872,8 @@ def migrate_model_api_keys(
     writes the config through ``update_config`` so the file lock and YAML
     round-trip are the same as every other configuration write.
     """
+    _require_security_gateway_enabled()
+
     from jiuwenswarm.common import config as config_module
 
     if dry_run:
