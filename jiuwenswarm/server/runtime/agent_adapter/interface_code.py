@@ -116,7 +116,7 @@ from jiuwenswarm.common.coding_memory_paths import (
     resolve_coding_memory_project_name,
     resolve_project_coding_memory_dir,
 )
-from jiuwenswarm.common.config import get_config, get_evolution_auto_save_enabled
+from jiuwenswarm.common.config import get_config, get_evolution_auto_save_enabled, is_tool_retrieval_enabled
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.runtime_workspace import (
     resolve_bound_runtime_workspace_paths,
@@ -1555,6 +1555,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         ProgressiveToolRail (``progressive_tool_enabled`` stays True to keep
         the deferred whitelist armed), and a bundled copy registered by an
         earlier reload is treated as an external rail that never retires.
+        With bundled search, reapply the main agent's attachment-catalogue
+        policy before the fresh rail initializes, just as on initial create.
         For sessions still running our profile (frozen on ∧ switch on) strip
         every bundled copy (pending and registered) so ``ensure_initialized``
         only keeps our ToolRetrievalPromptRail. The gate matches the
@@ -1567,6 +1569,13 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         rail stays as the disclosure owner instead of leaving the session
         with neither system.
         """
+
+        if not is_tool_retrieval_enabled(config_base or self._config_base_cache):
+            # A fresh bundled rail defaults to an inline System directory.
+            # Restore only the built-in profile; the shared create-path gate
+            # preserves custom Specs and leaves the optimized handover alone.
+            self._drop_pending_progressive_tool_rail()
+            return
 
         if not self._tool_retrieval_tools_enabled_for_runtime(
             config_base or self._config_base_cache
