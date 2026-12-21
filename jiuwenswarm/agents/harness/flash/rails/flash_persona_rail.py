@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
@@ -18,6 +17,7 @@ from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     _IDENTITY_BLOCKS_CN,
     _IDENTITY_BLOCKS_EN,
     _INTRO_NAME,
+    _INTRO_PRIORITY,
     _INTRO_TITLE_CN,
     _INTRO_TITLE_EN,
     _NAME_ARTIFACT_PRESENTATION,
@@ -25,6 +25,7 @@ from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     _PRIO_ENV_RESIDUAL,
     _SECTION_IDENTITY,
     _build_env_residual_entity,
+    _identity_sections,
     _split_identity,
 )
 from jiuwenswarm.agents.harness.flash.prompt.registry import (
@@ -47,37 +48,19 @@ _PERSONA_DERIVED_NAMES: tuple[str, ...] = (
 )
 
 
-# H1/H2 标题行（块边界）：同级（##）或更高层级（#）。
-_HEADER_LINE_RE = re.compile(r"(?m)^#{1,2}\s")
+_MERGED_ARTIFACT_NAMES = {"artifact_format", "file_delivery"}
 
 
-def _strip_merged_artifact_blocks(content: str, language: str) -> str:
-    """剥掉 raw identity 里已并入 530 的 420/460 块（按各自块边界，不误删其它段）。
-
-    ``_split_identity`` 命中守卫（标题缺失/乱序）时走回退，raw identity 可能仍带
-    420/460 旧正文（含与 530 冲突的旧 target_channels 默认描述）。这里分别剥除
-    420（## 产物格式偏好）与 460（## 文件发送）两块：每块从自身块头到下一个
-    H1/H2 标题行（不看是否登记，含未登记的同级标题），乱序时也不连带删掉其它段。
-    """
-    if not content:
-        return content
-    artifact = "## 产物格式偏好" if language == "cn" else "## Artifact Format Preference"
-    file_delivery = "## 文件发送" if language == "cn" else "## Sending Files"
-    ranges: list[tuple[int, int]] = []
-    for target in (artifact, file_delivery):
-        start = content.find(target)
-        if start < 0:
-            continue
-        # 边界 = 下一个 H1/H2 标题行，否则到文末。
-        m = _HEADER_LINE_RE.search(content, start + len(target))
-        end = m.start() if m else len(content)
-        ranges.append((start, end))
-    if not ranges:
-        return content
-    result = content
-    for start, end in sorted(ranges, reverse=True):
-        result = result[:start] + result[end:]
-    return result.rstrip() + "\n"
+def _strip_merged_artifact_blocks(content: str, language: str, *, split_block: bool = False) -> str:
+    """只移除 420/460 自身，保留未登记的同级或更高层级标题及其正文。"""
+    blocks = _IDENTITY_BLOCKS_CN if language == "cn" else _IDENTITY_BLOCKS_EN
+    targets = {header for header, name, _ in blocks if name in _MERGED_ARTIFACT_NAMES}
+    sections = _identity_sections(content)
+    if split_block:
+        # 正常拆分已将 420/460 的首标题提升为 H1。跳过首块，其余按原始标题过滤。
+        next(sections, None)
+    kept = "".join(content[start:end] for header, start, end in sections if header not in targets)
+    return kept if split_block or kept == content else kept.rstrip() + "\n"
 
 
 class FlashPersonaRail(DeepAgentRail):
@@ -147,23 +130,29 @@ class FlashPersonaRail(DeepAgentRail):
         )
         builder.remove_section(_SECTION_IDENTITY)
         intro_title = _INTRO_TITLE_CN if language == "cn" else _INTRO_TITLE_EN
+        identity_parts: list[str] = []
         for name, priority, text in split:
-            # 000 身份：intro 原以正文开头、无标题，按语言补 H1（cn「# 身份」/ en「# Identity」）。
-            if name == _INTRO_NAME and text.strip() and not text.lstrip().startswith("#"):
-                text = intro_title + "\n\n" + text
-            # 210 运行环境残留 → 独立实体「Python 库与权限」（一次性裁剪：库清单 + 沙箱权限），
-            # 迁到 1001 与 env@1000 并列；丢弃与 env 重复的平台/Shell/命令表。
-            elif name == "runtime_environment":
+            if name == _INTRO_NAME:
+                if not text.lstrip().startswith("#"):
+                    text = intro_title + "\n\n" + text
+                identity_parts.append(text)
+                continue
+            if name in _MERGED_ARTIFACT_NAMES:
+                # split 只按登记标题切分。首块已并入 530，后续未登记的段落仍归源 identity。
+                extra = _strip_merged_artifact_blocks(text, language, split_block=True)
+                if extra:
+                    identity_parts.append(extra)
+                continue
+            # 210 运行环境残留 → 独立实体「Python 库与权限」，迁到 1001 与 env@1000 并列。
+            if name == "runtime_environment":
                 text = _build_env_residual_entity(text, language)
                 priority = _PRIO_ENV_RESIDUAL
-            # 420 产物格式偏好 / 460 文件发送 → 已并入 530 产物展示，不再单独注入。
-            elif name in ("artifact_format", "file_delivery"):
-                continue
-            section_type = PersonaIntroSection if name == _INTRO_NAME else PromptSection
-            builder.add_section(section_type(
-                name=name,
-                content={language: text},
-                priority=priority,
+            builder.add_section(PromptSection(name=name, content={language: text}, priority=priority))
+        if identity_parts:
+            builder.add_section(PersonaIntroSection(
+                name=_INTRO_NAME,
+                content={language: "".join(identity_parts)},
+                priority=_INTRO_PRIORITY,
             ))
         # 530 产物展示：420 + 460 合并后的硬编码正文（独立于 identity 拆分内容）。
         builder.add_section(PromptSection(

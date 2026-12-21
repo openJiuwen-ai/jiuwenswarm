@@ -8,6 +8,9 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
+
 from openjiuwen.harness.prompts import PromptSection
 
 
@@ -404,6 +407,30 @@ def _build_env_residual_entity(block: str, language: str) -> str:
     return title + "\n\n" + "\n\n".join(parts) + "\n"
 
 
+_FENCE_RE = re.compile(r"^[ \t]*(```+|~~~+)")
+_HEADER_RE = re.compile(r"^#{1,2}[ \t]")
+
+
+def _identity_sections(content: str) -> Iterator[tuple[str, int, int]]:
+    """按围栏外的 H1/H2 划分原文，返回标题、起点和终点。首标题前的正文标题为空。"""
+    heading = fence = ""
+    start = offset = 0
+    for line in content.splitlines(keepends=True):
+        if fence:
+            marker = line.strip()
+            if marker.startswith(fence) and not marker.lstrip(fence[0]):
+                fence = ""
+        elif match := _FENCE_RE.match(line):
+            fence = match.group(1)
+        elif _HEADER_RE.match(line):
+            if offset > start:
+                yield heading, start, offset
+            heading, start = line.rstrip(), offset
+        offset += len(line)
+    if offset > start:
+        yield heading, start, offset
+
+
 def _split_identity(content: str, blocks: list[tuple[str, str, int]]) -> list[tuple[str, int, str]] | None:
     """按块表切分源内容；标题缺失/乱序返回 None（触发整体回退）。
 
@@ -413,9 +440,14 @@ def _split_identity(content: str, blocks: list[tuple[str, str, int]]) -> list[tu
     if not content:
         return None
 
+    # 只匹配完整标题行，避免误把正文引用、同前缀标题或代码示例当作切分点。
+    starts: dict[str, int] = {}
+    for heading, start, _ in _identity_sections(content):
+        starts.setdefault(heading, start)
+
     positions: list[int] = []
     for header, _name, _prio in blocks:
-        idx = content.find(header)
+        idx = starts.get(header, -1)
         if idx < 0:
             return None  # 缺失标题 → 回退
         positions.append(idx)
