@@ -2,7 +2,7 @@
 
 """S3 终态如实宣告 §7.1 / §7.2：可控捣乱模型 stub，flash 装配形态下连续多轮。
 
-真实装配（FlashTodoRail + FlashStreamEventRail + FlashArtifactDeliveryRail 经
+真实装配（FlashTodoRail + FlashStreamEventRail + FlashTurnGuardRail 经
 ``JiuwenSwarmFlashAdapter._build_agent_rails`` 入表）+ 脚本化假模型 + 假工作工具。
 驱动方式与适配层一致：``attach_output`` 后 ``send_input``，再消费交互输出流。
 Flash 由适配器在流结束时发布只读终态。Code 和 Deep 仍从交互输出流读取终态。
@@ -342,12 +342,10 @@ class _Rig:
                     async for chunk in stream:
                         if type(chunk).__name__ == "OutputSchema":
                             if self.profile == "flash":
-                                if chunk.type in ("todo_close_drop", "flash_todo_hold_check"):
+                                if chunk.type == "todo_close_drop":
                                     ticket = chunk.payload.get("flash_drop")
                                     if ticket:
                                         assert self.todo_rail.confirm_answer_drop(ticket, hold.armed)
-                                    if chunk.type == "flash_todo_hold_check":
-                                        continue
                                 hold.decide(chunk.type)
                             record.frames.append((chunk.type, chunk.payload))
                             if chunk.type == TURN_COMPLETE_STREAM_TYPE:
