@@ -1,10 +1,13 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { ConfigProvider } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { WebUIContentActivity } from '../renderer/ContentActivity.tsx';
 import type { WebUIRendererRegistry } from '../renderer/types.ts';
 import type { WebUIRuntime } from '../runtime/types.ts';
 import type { WebUIDispatchReceipt } from '../transport/types.ts';
+import { preferenceVersion, subscribePreferences } from '../client/preferences.ts';
 import { WebUIHost } from './WebUIHost.tsx';
+import { selectSlotInstances } from './slotSelection.ts';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import { useSplashGateOpen } from './splashGateContext.ts';
 import './WebUIEntryHost.css';
@@ -13,7 +16,7 @@ const ENTRY_SLOT_ID = 'application.entry';
 const ENTRY_SESSION_ID = '';
 const ENTRY_VISIT_STORAGE_KEY = 'workswarm.webui.entry.visited';
 const noopSubscribe = (): (() => void) => () => undefined;
-const noopVersion = (): number => 0;
+const noopVersion = (): string => '';
 
 export interface WebUIEntryHostProps {
   notice?: ReactNode;
@@ -56,7 +59,7 @@ export function WebUIEntryHost({
   const context = useOptionalWebUIAppContext();
   const runtime = runtimeOverride ?? context?.runtime;
   const registry = registryOverride ?? context?.registry;
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   const firstVisit = useMemo(() => isFirstVisit(), []);
   const mountOptions = useMemo(() => ({
     notifyReady: firstVisit,
@@ -69,34 +72,50 @@ export function WebUIEntryHost({
     },
   }), [firstVisit]);
 
-  const scopeStore = useMemo(() => {
+  // A preference change re-reads whether the entry is shown at all.
+  const preference = useSyncExternalStore(subscribePreferences, preferenceVersion, preferenceVersion);
+  // Follow the entry slot as a whole: an entry can be replaced, fail or be removed without the set changing.
+  const entryStore = useMemo(() => {
     if (!runtime) {
       return null;
     }
+    const read = () => JSON.stringify([
+      runtime.getScopeVersion(ENTRY_SESSION_ID, ENTRY_SLOT_ID),
+      ...runtime.getScopeSnapshot(ENTRY_SESSION_ID, ENTRY_SLOT_ID).instanceKeys
+        .map((key) => [key, runtime.getInstanceVersion(key)]),
+    ]);
     return {
-      subscribe: (listener: () => void) => runtime.subscribeScope(ENTRY_SESSION_ID, ENTRY_SLOT_ID, listener),
-      getVersion: () => runtime.getScopeVersion(ENTRY_SESSION_ID, ENTRY_SLOT_ID),
+      subscribe(listener: () => void) {
+        let instanceSubscriptions: Array<() => void> = [];
+        const trackInstances = () => {
+          instanceSubscriptions.forEach((unsubscribe) => unsubscribe());
+          instanceSubscriptions = runtime.getScopeSnapshot(ENTRY_SESSION_ID, ENTRY_SLOT_ID).instanceKeys
+            .map((key) => runtime.subscribeInstance(key, listener));
+        };
+        const unsubscribeScope = runtime.subscribeScope(ENTRY_SESSION_ID, ENTRY_SLOT_ID, () => {
+          trackInstances();
+          listener();
+        });
+        trackInstances();
+        return () => {
+          unsubscribeScope();
+          instanceSubscriptions.forEach((unsubscribe) => unsubscribe());
+        };
+      },
+      getSnapshot: read,
     };
   }, [runtime]);
 
   const version = useSyncExternalStore(
-    scopeStore ? scopeStore.subscribe : noopSubscribe,
-    scopeStore ? scopeStore.getVersion : noopVersion,
-    scopeStore ? scopeStore.getVersion : noopVersion,
+    entryStore ? entryStore.subscribe : noopSubscribe,
+    entryStore ? entryStore.getSnapshot : noopVersion,
+    entryStore ? entryStore.getSnapshot : noopVersion,
   );
 
-  const scope = useMemo(
-    () => (runtime ? runtime.getScopeSnapshot(ENTRY_SESSION_ID, ENTRY_SLOT_ID) : null),
-    [runtime, version],
-  );
-  const instances = useMemo(
-    () => (runtime && scope ? scope.instanceKeys.map((key) => runtime.getInstance(key)).filter(Boolean) : []),
-    [runtime, scope, version],
-  );
-  const latestInstance = useMemo(
-    () => [...instances].sort((left, right) => (right?.localFrameId ?? 0) - (left?.localFrameId ?? 0))[0],
-    [instances],
-  );
+  // The dialog follows the entry the slot host shows. Both use one selection: an entry hidden by its
+  // client preference does not open the dialog or block the workspace, and a service entry comes first.
+  const latestInstance = useMemo(() => (runtime ? selectSlotInstances(runtime, ENTRY_SESSION_ID, ENTRY_SLOT_ID).shown[0] : undefined),
+    [runtime, version, preference]);
   const hasFailedInstance = Boolean(
     latestInstance && (latestInstance.state === 'error' || Boolean(latestInstance.error || latestInstance.renderFailure)),
   );
@@ -109,17 +128,16 @@ export function WebUIEntryHost({
   const gateOpen = useSplashGateOpen();
   const entryOpen = Boolean(entryMounted && gateOpen && (hasActiveTree || hasFailedInstance));
   useLayoutEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    if (entryOpen && !element.open) element.showModal();
-    else if (!entryOpen && element.open) element.close();
-  }, [entryOpen]);
+    if (!dialog) return;
+    if (entryOpen && !dialog.open) dialog.showModal();
+    else if (!entryOpen && dialog.open) dialog.close();
+  }, [dialog, entryOpen]);
 
   return (
     <>
       {entryMounted && (
         <dialog
-          ref={dialog}
+          ref={setDialog}
           aria-modal={entryOpen ? 'true' : undefined}
           aria-label={t('webui.entryLabel', 'Welcome')}
           className="webui-entry-host"
@@ -128,15 +146,19 @@ export function WebUIEntryHost({
           onKeyDown={(event) => event.stopPropagation()}
         >
           {entryOpen && notice}
-          <WebUIHost
-            slotId={ENTRY_SLOT_ID}
-            sessionId={ENTRY_SESSION_ID}
-            mountOptions={mountOptions}
-            runtime={runtime}
-            registry={registry}
-            className="webui-entry-host__body"
-            instanceClassName="webui-entry-host__instance"
-          />
+          {dialog && (
+            <ConfigProvider getPopupContainer={() => dialog}>
+              <WebUIHost
+                slotId={ENTRY_SLOT_ID}
+                sessionId={ENTRY_SESSION_ID}
+                mountOptions={mountOptions}
+                runtime={runtime}
+                registry={registry}
+                className="webui-entry-host__body"
+                instanceClassName="webui-entry-host__instance"
+              />
+            </ConfigProvider>
+          )}
         </dialog>
       )}
       {children === undefined ? null : (

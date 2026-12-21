@@ -1,4 +1,4 @@
-type Translate = (key: string) => string;
+type Translate = (key: string, params?: Record<string, unknown>) => string;
 
 const UPSTREAM_HINT_KEYS: Record<string, string> = {
   login_required: 'auth.huawei.modelError.loginRequired',
@@ -50,19 +50,52 @@ function withQuotaExhaustedHint(message: string, t: Translate): string | null {
   return t('auth.huawei.quota.exhaustedHint');
 }
 
+const MODEL_FAILURE = /^(?:\[181001\]|model (?:call|invoke) failed\b|模型调用失败)/i;
+const PLACEHOLDER = /^(?:runtime execution failed|execution error|task failed|unknown error|internal error|model call failed|模型调用失败|未知错误|内部错误|任务执行失败)?$/i;
+
+const DIAGNOSTIC_TAIL =
+  /[\r\n{<]|\[\s*["\x27{]|https?:\/\/|\b(?:authorization|bearer|cookie|password|secret|sk-[\w-]+|ghp_\w+|eyJ[\w-]+\.)|\b\w*(?:api[_ -]?key|access[_ -]?key|password|secret|token)["']?\s*[:=]/i;
+
+export function modelErrorText(
+  payload: { message?: unknown; error?: unknown; detail?: unknown },
+  original: string,
+): string {
+  if (!PLACEHOLDER.test(original.trim())) return original;
+  for (const field of [payload.message, payload.error, payload.detail]) {
+    const value = field && typeof field === 'object' && 'message' in field ? field.message : field;
+    if (typeof value !== 'string' || !MODEL_FAILURE.test(value.trim())) continue;
+    const text = value.split(DIAGNOSTIC_TAIL, 1)[0].trim();
+    if (!text || PLACEHOLDER.test(text)) continue;
+    const chars = Array.from(text);
+    return chars.length > 160 ? chars.slice(0, 159).join('') + '…' : text;
+  }
+  return original;
+}
+
 export function describeChatError(
   payload: {
     code?: unknown;
     upstream?: unknown;
     error?: unknown;
+    message?: unknown;
     detail?: unknown;
     detail_key?: unknown;
+    detail_params?: unknown;
   },
   rawErrorMsg: string,
   t: Translate,
 ): string {
   const detailKey = typeof payload.detail_key === 'string' ? payload.detail_key.trim() : '';
-  if (detailKey) return t(detailKey);
+  if (detailKey) {
+    const params = payload.detail_params;
+    return t(
+      detailKey,
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as Record<string, unknown>)
+        : undefined,
+    );
+  }
+  rawErrorMsg = modelErrorText(payload, rawErrorMsg);
   if (MODEL_OUTPUT_LIMIT_PATTERN.test(rawErrorMsg)) return t('chat.modelOutputLimit');
   const code = typeof payload.code === 'string' ? payload.code : '';
   if (code === 'model_not_configured') return t('chat.modelNotConfigured');

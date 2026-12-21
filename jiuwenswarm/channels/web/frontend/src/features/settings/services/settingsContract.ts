@@ -174,10 +174,25 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('progressive_tool_optimize', 'experimental', 'boolean', 'progressive_tool_optimize'),
   yamlField('trajectory_ui_diagnosis_enabled', 'experimental', 'boolean', 'trajectory_ui.diagnosis_enabled'),
   yamlField('team_message_delivery_enabled', 'experimental', 'boolean', 'experimental.team_message_delivery_enabled'),
+  yamlField('acp_session_sidebar_enabled', 'experimental', 'boolean', 'experimental.acp_session_sidebar_enabled'),
   yamlField('team_organization_ui_enabled', 'experimental', 'boolean', 'experimental.team_organization_ui_enabled'),
   yamlField('comfyui_workflow_enabled', 'experimental', 'boolean', 'experimental.comfyui_workflow_enabled'),
   yamlField('team_leader_goal_enabled', 'experimental', 'boolean', 'modes.team.jiuwen_team.leader.goal'),
   yamlField('team_scheduled_dispatch_enabled', 'experimental', 'boolean', 'modes.team.jiuwen_team.dispatch_mode'),
+  yamlField('team_session_control_enabled', 'experimental', 'boolean', 'experimental.team_session_control_enabled'),
+  yamlField(
+    'team_session_git_identity_enabled',
+    'experimental',
+    'boolean',
+    'experimental.team_session_git_identity_enabled',
+  ),
+  yamlField(
+    'team_session_leader_harness_enabled',
+    'experimental',
+    'boolean',
+    'experimental.team_session_leader_harness_enabled',
+  ),
+  yamlField('team_session_hitt_enabled', 'experimental', 'boolean', 'experimental.team_session_hitt_enabled'),
   yamlField(
     'team_task_verification_enabled',
     'experimental',
@@ -261,6 +276,12 @@ export const SETTINGS_CONFIG_FIELD_BY_KEY = new Map(SETTINGS_CONFIG_FIELDS.map((
 export const SETTINGS_OTHER_PERSISTENCE = [
   // 个人版：写 config.yaml；企业版：Gateway 写 user_preference[user_id]（不写 yaml）。
   { id: 'language', method: 'locale.set_conf', persistence: 'config.yaml | gateway.user_preference', path: 'preferred_language' },
+  {
+    id: 'model-response-language',
+    method: 'locale.set_conf',
+    persistence: 'gateway.model_response_language_preference',
+    path: 'model_response_language',
+  },
   { id: 'models', method: 'models.replace_all', persistence: 'config.yaml', path: 'models.defaults' },
   {
     id: 'browser',

@@ -81,6 +81,7 @@ export function WebUIAppearanceHost({ runtime: runtimeOverride }: WebUIAppearanc
   }, [colors]);
 
   useEffect(() => {
+    // A name the package set but left empty clears the tab title; no name keeps the host brand.
     if (branded) document.title = identity?.name ?? DEFAULT_BRAND_NAME;
   }, [branded, identity?.name]);
   useEffect(

@@ -273,7 +273,7 @@ export function useOrganizationEvents(): void {
           chat.addMessage(key, {
             id: generateUuidV4(),
             role: 'system',
-            content: describeChatError(payload, rawError, (translationKey) => i18n.t(translationKey)),
+            content: describeChatError(payload, rawError, (translationKey, params) => i18n.t(translationKey, params)),
             timestamp: new Date().toISOString(),
             teamId,
           });

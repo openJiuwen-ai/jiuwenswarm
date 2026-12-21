@@ -58,7 +58,7 @@ from jiuwenswarm.dotenv_early import parse_dotenv_early
 
 parse_dotenv_early("jiuwenswarm-debug")
 
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.common.process_identity import ProcessIdentity, process_identity_matches, read_process_identity
 from jiuwenswarm.common.ptc_config import is_ptc_enabled
 from jiuwenswarm.common.python_process import (

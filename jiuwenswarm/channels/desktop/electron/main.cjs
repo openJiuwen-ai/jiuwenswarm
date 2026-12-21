@@ -474,6 +474,8 @@ function runToExit(command, args, { cwd } = {}) {
 }
 
 function prepareRuntimeWorkspace() {
+  // The one-shot preparation process cannot propagate environment changes to its siblings.
+  process.env.JIUWENSWARM_EXTENSION_START_ID = randomUUID();
   // Aligned with the Python desktop launcher (desktop_app.start_services):
   // workspace migration/repair runs exactly once in the launcher, then
   // agent/gateway skip the same disk work via
@@ -487,7 +489,8 @@ function prepareRuntimeWorkspace() {
     'python',
     '-c',
     'from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace; ' +
-      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config()',
+      'from jiuwenswarm.extensions_v2.installation import prepare_for_launch; ' +
+      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config(); prepare_for_launch()',
   ]);
 }
 
@@ -1779,7 +1782,8 @@ function setBrowserPaneVisible(sessionId, visible, focus = true) {
 // ─── 浏览器端点发现文件（跨进程交接）──────────────────────────────────────
 // Electron 的 CDP 端口与 target resolver 端口每次启动随机分配，且只在
 // spawnService 里注入给亲自拉起的后端。FrontendOnly 场景后端由外部启动，
-// 因此把端点心跳写入用户数据目录的 runtime_state/ 下；外部后端必须设置
+// 因此把端点心跳写入数据根 profile/runtime_state/ 下（源数据端，与 backend
+// 读取侧 electron_sideview.py 同路径）；外部后端必须设置
 // JIUWENSWARM_ELECTRON_BROWSER=1 才能读取，不能覆盖已有 managed 配置。
 const BROWSER_ENDPOINTS_FILE_NAME = 'electron-browser-endpoints.json';
 const BROWSER_ENDPOINTS_HEARTBEAT_MS = 10_000;
@@ -1787,7 +1791,7 @@ let browserEndpointsTimer = null;
 
 function browserEndpointsFilePath() {
   const dataDir = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-  return path.join(dataDir, 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
+  return path.join(dataDir, 'profile', 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
 }
 
 function buildBrowserEndpointsPayload() {

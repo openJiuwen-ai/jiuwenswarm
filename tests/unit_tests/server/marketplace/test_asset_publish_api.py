@@ -526,7 +526,7 @@ def test_skill_resolver_rejects_symlink(tmp_path, monkeypatch):
     package = tmp_path / "package"
     package.mkdir()
     (package / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_skills_dir", lambda: skills)
     try:
         (skills / "demo").symlink_to(package, target_is_directory=True)
     except OSError as exc:

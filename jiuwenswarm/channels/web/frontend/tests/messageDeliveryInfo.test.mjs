@@ -22,8 +22,19 @@ await build({
     ` }));
   } }],
 });
-const { MessageDeliveryDetails, subscribeDelivery } = await import('../node_modules/.cache/message-delivery/view.mjs');
-const render = (isBroadcast, state) => renderToStaticMarkup(createElement(MessageDeliveryDetails, { event: { isBroadcast }, state }));
+const { MessageDeliveryDetails, subscribeDelivery, getDeliverySnapshot } = await import('../node_modules/.cache/message-delivery/view.mjs');
+const render = (isBroadcast, state, overrides = {}) => renderToStaticMarkup(createElement(MessageDeliveryDetails, {
+  event: { isBroadcast, type: isBroadcast ? 'team.message.broadcast' : 'team.message.p2p',
+    fromMember: 'alice', toMember: 'bob', ...overrides }, state,
+}));
+
+test('only agent exchanges can display a private mode', () => {
+  for (const event of [{ fromMember: 'user' }, { toMember: 'user' }, { recipientIsHuman: true },
+    { isDisplayProjection: true }, { handoff: {} }, { type: 'team.notification' }, { toMember: undefined }]) {
+    assert.equal(render(false, { meta: { private_delivery_mode: 'steer' } }, event), '');
+  }
+  assert.match(render(false, { meta: { private_delivery_mode: 'steer' } }), /steer/);
+});
 
 test('private follow_up remains visibly pending', () => {
   const html = render(false, { is_read: false, meta: { private_delivery_mode: 'follow_up' } });
@@ -39,24 +50,33 @@ test('consumed abort is not reported as confirmed execution stop', () => {
   assert.doesNotMatch(html, /stopped|completed/);
 });
 
+test('hide notifications, default sends and messages without delivery evidence', () => {
+  assert.equal(render(false), '');
+  for (const meta of [{}, { delivery_source: 'default' }, { delivery_source: 'system' },
+    { template: 'task_assigned', private_delivery_mode: 'steer' }, { private_delivery_mode: 'other' }]) {
+    assert.equal(render(false, { meta, is_read: true }), '');
+  }
+});
+
 test('broadcast preserves independent receiver decisions', () => {
-  const html = render(true, { meta: { delivery_feedback: {
+  const html = render(true, { meta: { receiver_routed: true, delivery_feedback: {
     alice: { mode: 'steer', handled: true },
     bob: { mode: 'follow_up', handled: false },
     carol: { mode: 'drop', handled: true },
+    dana: { mode: 'legacy', handled: false },
   } } });
   for (const value of ['alice', 'bob', 'carol', 'steer', 'follow_up', 'drop']) assert.ok(html.includes(value));
+  assert.match(html, /dana: team.delivery.modes.legacy · team.delivery.pending/);
   assert.match(html, /team.delivery.pending/);
 });
 
-test('historical handled broadcasts do not invent steer or drop', () => {
-  const html = render(true, { meta: { delivery_feedback: { alice: { handled: true } } } });
-  assert.match(html, /team.delivery.unrecorded/);
-  assert.doesNotMatch(html, /steer|drop|follow_up/);
+test('hide ordinary broadcasts and incomplete receiver feedback', () => {
+  assert.equal(render(true, { meta: { delivery_feedback: { alice: { mode: 'steer' } } } }), '');
+  assert.equal(render(true, { meta: { receiver_routed: true, delivery_feedback: { alice: { handled: true } } } }), '');
 });
 
 test('malformed recipient entries leave valid broadcast receipts visible', () => {
-  const html = render(true, { meta: { delivery_feedback: {
+  const html = render(true, { meta: { receiver_routed: true, delivery_feedback: {
     missing: null,
     corrupt: ['steer'],
     alice: { mode: 'steer', handled: true },
@@ -76,8 +96,12 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
   globalThis.clearTimeout = id => timers.delete(id);
   globalThis.document = { visibilityState: 'visible' };
   const requests = [];
+  let outcome = 'success';
   globalThis.deliveryRequest = async (_, params) => {
     requests.push(params.message_ids);
+    if (outcome === 'error') throw new Error('offline');
+    if (outcome === 'missing') return { message_deliveries: [] };
+    if (outcome === 'omitted') return {};
     const a = { mode: 'steer', handled: true };
     const b = { handled: false, mode: 'drop' };
     const feedback = requests.length > 3
@@ -106,6 +130,32 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
     const before = notifications;
     await tick();
     assert.equal(notifications, before);
+    outcome = 'error';
+    await tick();
+    assert.ok(notifications > before);
+    const firstFailure = notifications;
+    await tick(); // Next batch also becomes stale.
+    assert.ok(notifications > firstFailure);
+    const failed = notifications;
+    outcome = 'missing';
+    await tick();
+    assert.ok(notifications > failed);
+    const snapshot = () => getDeliverySnapshot('session', 'team', 'm0');
+    assert.equal(snapshot().observation, 'missing');
+    assert.deepEqual(snapshot().meta.delivery_feedback.alice, { mode: 'steer', handled: true });
+    outcome = 'omitted';
+    await tick();
+    await tick();
+    const missing = notifications;
+    await tick();
+    assert.equal(notifications, missing);
+    assert.equal(snapshot().meta.delivery_feedback.alice.handled, true);
+    outcome = 'success';
+    await tick();
+    assert.ok(notifications > missing);
+    await tick();
+    await tick();
+    assert.equal(snapshot().observation, undefined);
     for (const stop of stops) stop();
     assert.equal(timers.size, 0);
     const stop = subscribeDelivery('session', 'team', 'm0', () => notifications++);
@@ -120,4 +170,19 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
     globalThis.document = originalDocument;
     delete globalThis.deliveryRequest;
   }
+});
+
+
+test('unknown receipt does not imply pending for either message type', () => {
+  for (const html of [render(false, { meta: { private_delivery_mode: 'steer' } }), render(true, { meta: { receiver_routed: true, delivery_feedback: { alice: { mode: 'steer' } } } })]) {
+    assert.match(html, /team.delivery.unavailable/);
+    assert.doesNotMatch(html, /team.delivery.pending/);
+  }
+});
+
+test('failed refresh marks retained evidence as stale and missing rows remain unknown', () => {
+  const html = render(false, { observation: 'error', is_read: true, meta: { private_delivery_mode: 'follow_up' } });
+  assert.match(html, /follow_up/);
+  assert.match(html, /team.delivery.refreshFailed/);
+  assert.equal(render(false, { observation: 'missing', meta: {} }), '');
 });

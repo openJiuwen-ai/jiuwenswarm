@@ -2,7 +2,7 @@
 
 """Debug trace directory / file resolution.
 
-All paths derive from ``jiuwenswarm.common.utils.get_user_workspace_dir``
+All paths derive from ``jiuwenswarm.common.paths.get_user_workspace_dir``
 (respects ``JIUWENSWARM_DATA_DIR``, falls back to ``~/.jiuwenswarm``).
 Mode-prefixed dirs keep Agent and Code dumps separate:
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 
 def _safe_segment(value: str, fallback: str = "_") -> str:

@@ -46,6 +46,7 @@ from openjiuwen.agent_teams.rails.subagent_elements import (
 from openjiuwen.agent_teams.schema.build_context import register_build_context_factory
 
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+from jiuwenswarm.agents.swarm.model_auth_retry import install_model_auth_retry_guard
 from jiuwenswarm.agents.swarm import group_chat as _group_chat  # noqa: F401 -- registers tool providers
 from jiuwenswarm.agents.swarm import group_execution as _group_execution  # noqa: F401 -- registers task providers
 from jiuwenswarm.agents.swarm import group_org_lifecycle as _group_org_lifecycle  # noqa: F401 -- registers org policy
@@ -189,6 +190,7 @@ SUBAGENT = _OJ_SUBAGENT
 SECURITY = _OJ_SECURITY
 HEARTBEAT = _member_rails.HEARTBEAT
 SESSION_MESSAGING_ROUTE = _member_rails.SESSION_MESSAGING_ROUTE
+TEAM_LEADER_TRACE_NAME = _member_rails.TEAM_LEADER_TRACE_NAME
 CODE_LSP = _OJ_LSP
 CODE_CONFIRM_INTERRUPT = _OJ_CONFIRM_INTERRUPT
 CODE_WORKTREE = _OJ_WORKTREE
@@ -367,6 +369,7 @@ def register_swarm_providers() -> None:
     )
 
     register_template_connector_resolver(_resolve_template_connectors)
+    install_model_auth_retry_guard()
 
     _REGISTERED = True
 
@@ -434,6 +437,7 @@ __all__ = [
     "SECURITY",
     "HEARTBEAT",
     "SESSION_MESSAGING_ROUTE",
+    "TEAM_LEADER_TRACE_NAME",
     "AVATAR_PROMPT",
     "CODE_EXTRA_TOOLS",
     "CODE_RUNTIME_PROMPT",

@@ -49,3 +49,31 @@ def _jiuwenswarm_logs_reach_caplog(request: pytest.FixtureRequest) -> Generator[
         yield
     finally:
         logger.propagate = previous
+
+
+_WRITE_TOOL_TESTS = frozenset({
+    "test_apply_direct.py",
+    "test_lifecycle.py",
+    "test_structure.py",
+    "test_clouddoc_toolkit.py",
+    "test_feishu_provider.py",
+    "test_google_formats.py",
+    "test_feishu_formats.py",
+    "test_formats_tools.py",
+})
+
+
+@pytest.fixture(autouse=True)
+def _ask_channel_present(request, monkeypatch):
+    """Run every write-tool test in the attended world unless it says otherwise.
+
+    The write tools consult the session's confirmation channel. Tests run with one
+    present unless they override it with ``False``, as the Full Access floor tests do.
+    """
+    if request.path.name not in _WRITE_TOOL_TESTS:
+        yield
+        return
+    import jiuwenswarm.clouddoc.tools.base as ct
+
+    monkeypatch.setattr(ct, "_ask_channel_available", lambda: True)
+    yield

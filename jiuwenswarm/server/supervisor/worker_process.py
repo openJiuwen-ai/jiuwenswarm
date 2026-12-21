@@ -286,6 +286,12 @@ class WorkerProcess:
                     and worker_env.get(HEADLESS_PROCESS_ENV_VAR) == "1"
                     else {}
                 )
+                # Keep the resident Worker out of the launcher's console Ctrl+C.
+                # The application owner retires it over IPC after Front detaches.
+                if self._ipc_listener is None and sys.platform == "win32":
+                    creation_kwargs["creationflags"] = (
+                        creation_kwargs.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+                    )
                 self._proc = subprocess.Popen(
                     command,
                     env=worker_env,

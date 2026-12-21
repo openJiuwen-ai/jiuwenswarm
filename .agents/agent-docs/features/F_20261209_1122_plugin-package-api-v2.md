@@ -2,6 +2,8 @@
 id: F_20261209_1122_plugin-package-api-v2
 title: Agent 插件接口 v2
 type: F
+author: "ray_le"
+author_email: "lilei336@huawei.com"
 modules:
   - jiuwenswarm/server
   - jiuwenswarm/server/runtime
@@ -15,6 +17,7 @@ files:
   - jiuwenswarm/server/runtime/agent_adapter/management_routes.py
   - jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
 designs: []
+design_note: 本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。
 ---
 
 # Agent 插件接口 v2

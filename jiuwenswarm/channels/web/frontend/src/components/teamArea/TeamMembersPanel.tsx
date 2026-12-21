@@ -77,6 +77,7 @@ import { MemberChatComposer } from './MemberChatComposer';
 import { buildMemberConversationItems, escapeInlineMentions, type PendingMemberChatMessage } from './memberConversation';
 import { readMemberDetailViewMode, writeMemberDetailViewMode, type MemberDetailViewMode } from './memberDetailViewMode';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
+import { selectMemberExecutionEvents } from '../../features/teamMemberExecutionMerge';
 import { generateUuidV4 } from '../../utils/uuid';
 
 type TeamMembersPanelProps = {
@@ -753,7 +754,7 @@ const TeamMemberOverviewCard = memo(function TeamMemberOverviewCard({
   const todos = useTodoStore((s) => s.runtimes[activeSessionId ?? '']?.todos ?? []);
   const teamTaskEvents = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
   const teamMemberExecutionEvents = useSessionStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionEvents ?? [],
+    (s) => selectMemberExecutionEvents(s.runtimes[activeSessionId ?? '']?.teamMemberExecutionStore, member.member_id),
   );
   const messages = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.messages ?? []);
 
@@ -837,7 +838,7 @@ function MemberTaskDetail({
   const todos = useTodoStore((s) => s.runtimes[activeSessionId ?? '']?.todos ?? []);
   const teamTaskEvents = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
   const teamMemberExecutionEvents = useSessionStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionEvents ?? [],
+    (s) => selectMemberExecutionEvents(s.runtimes[activeSessionId ?? '']?.teamMemberExecutionStore, member.member_id),
   );
   const teamMemberContextCompression = useSessionStore(
     (s) => s.runtimes[activeSessionId ?? '']?.teamMemberContextCompression ?? {},

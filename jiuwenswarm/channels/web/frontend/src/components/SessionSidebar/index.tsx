@@ -23,7 +23,7 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
-import { WebUIHost, WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import { WebUIHost, WebUINavigationHost, useAppearancePart, type WebUIStyleOverrides } from '../../features/webui';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
 const pluginNavigationStyles: WebUIStyleOverrides = {
@@ -176,6 +176,7 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const footerMountOptions = useMemo(() => ({ notifyReady: webUIReady }), [webUIReady]);
 
   const handleNewSession = useCallback(() => {
@@ -206,7 +207,7 @@ export function SessionSidebar({
   const isNavItemActive = (item: NavItem) => activeNav === item.key || (item.key === 'chat' && activeNav === 'cron');
 
   return (
-    <aside className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
+    <aside style={sidebarStyle} className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
       <div className="icon-rail-logo" data-testid="session-sidebar-logo">
         <SidebarBrandLogo />
       </div>

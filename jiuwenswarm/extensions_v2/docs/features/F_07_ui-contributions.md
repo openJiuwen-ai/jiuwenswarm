@@ -9,7 +9,7 @@
 | 关联计划 | EXTV2-07 界面项声明、挂载与上行交互 |
 | 所属模块 | `jiuwenswarm/extensions_v2/webui/{contributions,adapter}.py` |
 | 设计依据 | [F_05 平台事件](F_05_platform-events.md)、[F_06 渲染服务](F_06_render-service.md)、[详细架构](../designs/extensions-v2-architecture.md) |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-12-19 |
 | 方案状态 | 已实现 |
 
 ## 1. 问题与目标
@@ -88,7 +88,8 @@ flowchart LR
 | 槽位 | 展示模式 | 说明 |
 | --- | --- | --- |
 | `conversation.input.above` | `list` | 输入区上方，可并列多个实例 |
-| `conversation.input.below` | `single` | 输入区下方，只展示最新实例 |
+| `conversation.input.below` | `list` | 输入区下方，最多显示 2 个实例。支持已有会话（`session`），页内插件还支持新会话草稿（`draft`） |
+| `conversation.input.footer.actions` | `list` | 新会话工作栏右端，最多显示 3 个实例，仅供页内插件以 `draft` 作用域挂载 |
 | `conversation.panel.right` | `list` | 右侧工作区，可并列多个实例；插件实例与原生页签并列 |
 | `conversation.header.title.after` | `list` | 会话标题之后，横向排列；最多 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，横向排列；最多 3 个实例 |
@@ -114,10 +115,10 @@ flowchart LR
 离开菜单或任务页面查看聊天时，宿主保留已打开的应用范围页面及其 iframe，仅隐藏页面容器；
 返回同一入口复用原页面，选择其他插件页面时释放原页面。
 设置范围见 [S_18](../specs/S_18_settings-location.md)。
-平台在 `webui/constants.py` 的 `SLOT_SPECS` 中维护槽位的范围、展示模式和可选的 `max_instances`；
+AgentServer 从[槽位目录](../../../resources/extensions_v2/webui/slots.json)中读取带 `agentServer` 的声明，排除 `draft` 后生成 `SLOT_SPECS`。草稿视图的就绪和交互都在浏览器内处理。
 范围及目标字段见 [F_06 第 3.2 节](F_06_render-service.md#32-数据模型)。`list` 槽位默认不限制实例数，
 声明 `max_instances` 后，超过上限的新实例在 `render_core` 被拒绝，已有实例仍可更新；计数范围与容量组一致，
-会话槽位按会话、应用槽位按连接。前端 `catalog/slots.ts` 用相同的 `maxVisible` 截断显示，优先保留有效帧；仅错误实例在有空位时显示，同类实例按到达顺序排列。
+会话槽位按会话、应用槽位按连接。前端按 `maxVisible` 限制可见数量，输入区的显示上限不限制服务端登记数量。槽位优先保留有效帧；仅错误实例在有空位时显示，同类实例按到达顺序排列。
 当前标题后槽位为 2、头部操作区为 3、侧栏底部为 3。
 新增槽位还需要接入前端，不能只改后端表项；前端挂载方式见
 [F_08 第 4.5 节](F_08_frontend-render.md#45-会话与全局槽位的挂载)。
@@ -193,8 +194,15 @@ change 业务 Handler 从 data 读取 value 与 isComposing；需要完整文本
 在 isComposing=false 时处理提交值，并通过 `ops.ui.render` 返回新视图。
 Enter 业务 Handler 只读取 `{value}`，其中 value 是按下 Enter 时的当前编辑值，可以为空字符串；
 该事件不携带 isComposing，组合输入期间的 Enter 由前端拦截。
-服务端仍按下发节点检查 disabled、readOnly、maxLength 和数据预算，
-不能因为前端已禁用控件就省略校验。
+AgentServer 校验事件绑定、禁用状态和数据预算，只读字段拒绝修改事件。输入长度与回车规则见 [S_17 第 4.4 节](../specs/S_17_webui-component-props.md#44-input)。
+
+#### 表单事件的归属
+
+表单在浏览器管理字段和执行校验。插件通过已有按钮事件取得提交结果，需要持续观察编辑时才订阅
+`ui.values_change`。两种交互复用现有 `webui.dispatch`，无需反向读取浏览器或在宿主另存草稿。
+普通按钮的数据必须为空，表单按钮的数据范围由同一棵树中的字段决定，因此单个节点的事件形状校验不足以判定提交是否合法。
+AgentServer 在登记前检查字段与按钮引用，在事件入口使用当前版本的声明校验数据，不接受客户端指定另一个目标。
+校验和验证范围见 [S_17](../specs/S_17_webui-component-props.md#422-form) 和本篇第 8 节。
 
 ### 4.3 请求与回执
 
@@ -374,6 +382,7 @@ Chrome 在用户截图对应的 20:13 历史回合确认显示“输入 未上�
 - `tests/unit_tests/extensions_v2/webui/test_webui_adapter.py`
 - `tests/unit_tests/extensions_v2/webui/test_webui_runtime.py`
 - `tests/unit_tests/extensions_v2/webui/test_webui_events.py`
+- `tests/unit_tests/extensions_v2/webui/test_webui_forms.py`
 - `tests/unit_tests/extensions_v2/webui/test_webui_input.py`
 - `tests/unit_tests/extensions_v2/webui/test_application_slots.py`
 - `tests/unit_tests/extensions_v2/test_session_files.py`
@@ -394,6 +403,17 @@ render → Handler → replace；前端测试使用 jsdom 验证页面点击产�
 当前执行结果：上述用例通过。
 2026-10-30 的后端定向复核见 [F_06 第 8 节](F_06_render-service.md#8-验证)，前端宿主与交互验证见
 [F_08 第 8 节](F_08_frontend-render.md#8-验证)。
+
+### 表单交互与数据校验
+
+Extension V2 后端单元测试 2,312 项通过，其中 WebUI 903 项。表单用例覆盖字段类型和初值、同实例引用、
+匿名表单、禁用选项保留、按钮加载态、变化字段与整表数据的一致性，以及非法数据和旧版本请求在 Handler 前被拒绝。
+整表字段数受事件对象键数上限约束，分组布局不增加可传输的字段数。
+
+Chrome 159 使用 Web Client 的请求适配器，经本地测试通道调用 `WebUIDispatchAdapter` 和进程内 `WebUIRuntime`。
+测试插件处理编辑、保存草稿、关闭、继续编辑和提交等 10 次交互，收到的数据与浏览器操作一致。
+插件回填后字段值恢复，模拟保存失败后显示对应字段错误，恢复到已保存值后可以直接关闭。
+测试通道替代网络连接和推送，未覆盖真实 Gateway 转发、网络乱序、持久化和设备登录。
 
 ### 2026-11-04 任务槽位应用范围验证
 
@@ -433,4 +453,4 @@ render → Handler → replace；前端测试使用 jsdom 验证页面点击产�
 - 目录随生效记录刷新、包卸载后目录失效尚未单独验证；当前用例只覆盖实例清理。
 - 本地化资源已声明和校验，但尚未参与标题解析。
 - 界面项不支持运行时禁用、灰度或按用户过滤。
-- 当前槽位为 15 个位置：应用范围包含 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 和 `task.function.main`；其余 9 个位置默认使用会话范围，设置槽位还允许显式应用范围。新增槽位时，前后端登记的名称、范围、展示模式和可选实例上限（`max_instances` / `maxVisible`）必须一致，未知槽位或范围不一致的目标会被拒绝。
+- 槽位及其作用域见[第 3.3 节](#33-槽位)。只有支持 AgentServer 的槽位才登记服务端范围和容量限制。

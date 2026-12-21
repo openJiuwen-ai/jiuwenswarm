@@ -1,0 +1,63 @@
+{
+  "name": "TextArea",
+  "allowChildren": false,
+  "props": {
+    "value": { "kind": "string" },
+    "defaultValue": { "kind": "string" },
+    "placeholder": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "ariaLabel": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "rows": { "kind": "number", "integer": true, "min": 1 },
+    "autoSize": {
+      "kind": "union",
+      "choices": [
+        { "kind": "boolean" },
+        {
+          "kind": "object",
+          "fields": {
+            "minRows": { "kind": "number", "integer": true, "min": 1 },
+            "maxRows": { "kind": "number", "integer": true, "min": 1 }
+          },
+          "required": []
+        }
+      ]
+    },
+    "maxLength": { "kind": "number", "integer": true, "min": 0 },
+    "allowClear": { "kind": "boolean" },
+    "showCount": { "kind": "boolean" },
+    "disabled": { "kind": "boolean" },
+    "readOnly": { "kind": "boolean" },
+    "size": { "kind": "token", "values": ["small", "medium", "middle", "large"] },
+    "variant": { "kind": "token", "values": ["outlined", "borderless", "filled", "underlined"] },
+    "status": { "kind": "token", "values": ["error", "warning"] },
+    "autoComplete": { "kind": "string" }
+  },
+  "events": {
+    "ui.click": { "kind": "object", "fields": { "value": { "kind": "string" } }, "required": ["value"] },
+    "ui.change": {
+      "kind": "object",
+      "fields": { "value": { "kind": "string" }, "isComposing": { "kind": "boolean" } },
+      "required": ["value", "isComposing"]
+    },
+    "ui.press_enter": { "kind": "object", "fields": { "value": { "kind": "string" } }, "required": ["value"] }
+  }
+}

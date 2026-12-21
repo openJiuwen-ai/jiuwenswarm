@@ -19,8 +19,9 @@ import uuid
 
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import PublishIdentity
 from jiuwenswarm.server.runtime.marketplace.hub_publish_client import PublishRequest
+from jiuwenswarm.server.runtime.marketplace.hub_publish_errors import HUB_ERRORS, valid_upload_guidance
 
-_SAFE_ERRORS = frozenset(
+_SAFE_ERRORS = HUB_ERRORS | frozenset(
     {
         "interrupted",
         "upload_timeout",
@@ -28,28 +29,6 @@ _SAFE_ERRORS = frozenset(
         "network_error",
         "auth_required",
         "publish_forbidden",
-        "unauthorized",
-        "permission_denied",
-        "checksum_required",
-        "checksum_mismatch",
-        "invalid_file_format",
-        "invalid_version",
-        "invalid_plugin_structure",
-        "invalid_plugin_config",
-        "invalid_agent_plugin_manifest",
-        "invalid_agent_plugin_capability",
-        "invalid_agent_mcp",
-        "invalid_manifest_json",
-        "missing_persona",
-        "dangerous_content",
-        "invalid_visibility",
-        "plugin_not_found",
-        "version_conflict",
-        "version_exists",
-        "plugin_name_exists",
-        "plugin_type_immutable",
-        "file_too_large",
-        "rate_limited",
         "artifact_changed",
         "invalid_response",
         "publish_failed",
@@ -127,9 +106,15 @@ def _safe_error(value: dict | None) -> str | None:
         "outcome_unknown",
         "retry_after",
         "message",
+        "detail_key",
+        "detail_params",
     }:
         raise PublishStoreError("invalid_record")
     if not isinstance(value.get("code"), str) or value["code"] not in _SAFE_ERRORS:
+        raise PublishStoreError("invalid_record")
+    if ("detail_key" in value or "detail_params" in value) and not valid_upload_guidance(
+        value["code"], value.get("detail_key"), value.get("detail_params", {})
+    ):
         raise PublishStoreError("invalid_record")
     for name in ("http_status", "retry_after"):
         number = value.get(name)

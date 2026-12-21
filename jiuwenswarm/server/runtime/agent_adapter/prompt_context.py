@@ -16,6 +16,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_ORIGIN_EXTERNAL,
 )
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.schema.chat_params import read_chat_params
 from jiuwenswarm.extensions_v2.event_types.prompt_context import (
     PROMPT_CONTEXT_EVENT,
     PromptContextInput,
@@ -128,8 +129,10 @@ def _session_metadata(
     params = request.params if isinstance(request.params, dict) else {}
     return {
         "request_id": request.request_id,
+        "chat_params": read_chat_params(request),
         "channel_id": request.channel_id,
         "prompt_channel": turn.prompt_channel(),
+        "language": turn.language,
         "mode": str(params.get("mode") or ""),
         "context_names": [block.name for block in event_input.blocks],
         "context_count": len(event_input.blocks),

@@ -1891,6 +1891,7 @@ class AgentManager:
         target_session_id: str | None = None,
         reload_scopes: set[str] | None = None,
         permission_notification: bool = False,
+        force: bool = False,
     ) -> None:
         """reload agent config.
 
@@ -1964,7 +1965,7 @@ class AgentManager:
                 target_session_id=target_session,
                 reload_scopes=sorted(scope_set) if scope_set else None,
             )
-            if fingerprint == self._last_reload_fingerprint:
+            if not force and fingerprint == self._last_reload_fingerprint:
                 logger.info(
                     "[AgentManager] reload agent config skipped: unchanged scope/config/env "
                     "(channel=%s session=%s)",

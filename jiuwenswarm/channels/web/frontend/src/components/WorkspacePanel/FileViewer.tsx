@@ -431,9 +431,11 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
                   messages={historyMessages}
                   executions={historyExecutions}
                   reasoningSegments={historyReasoningSegments}
+                  sessionId={sessionIdFromAgentPath(filePath)}
                   staticTimeline
                   mode={historyPreviewMode ?? undefined}
                   disableA2UIInteraction={true}
+                  disableCollapse={true}
                 />
               </div>
             )

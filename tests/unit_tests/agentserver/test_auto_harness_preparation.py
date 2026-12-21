@@ -96,7 +96,7 @@ async def test_active_packages_use_current_workspace_and_keep_validation(monkeyp
     from jiuwenswarm.agents.harness.common.auto_harness.state import get_harness_packages_file
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path)
     safe_config = tmp_path / "safe.yaml"
     safe_config.write_text("id: safe\ntools: []\n", encoding="utf-8")
     unsafe_config = tmp_path / "unsafe.yaml"

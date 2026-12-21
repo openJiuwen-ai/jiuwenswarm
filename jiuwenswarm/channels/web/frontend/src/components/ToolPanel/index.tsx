@@ -17,7 +17,7 @@ import { OrganizationTeamsList } from '../teamArea/OrganizationTeamsList';
 import { useSessionArtifacts, useSessionArtifactsCount } from '../ArtifactsPanel';
 import { useTaskPlanningMetrics } from '../teamArea';
 import { ExpandedPanel } from '../teamArea/ExpandedPanel';
-import { isEnterprise } from '../../edition';
+import { isEnterprise, supportsWebUIExtensions } from '../../edition';
 import { loadTeamHistoryPanelState } from '../../features/teamHistoryPanelRestore';
 import { restoreOrganizationGroupHistory } from '../../features/teamOrganization/groupHistory';
 import { mergeTaskTimeline } from '../teamArea/groupChatTimeline';
@@ -33,6 +33,7 @@ import { CollapsibleSection } from './CollapsibleSection';
 import { mergeById, mergeRestoredTeamRoster } from '../../features/teamRosterRestore';
 import { mergeRestoredExecutionEvents } from '../../features/teamMemberExecutionMerge';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
+import { subagentAvatarState } from '../../features/subagent/subagentStatusPresentation';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamPanelTeammate } from '../../features/teamLeaderIdentity';
 import { getMemberAvatarIdentity, getMemberAvatarKey, getMemberPlainName, type TabType, type TeamDetailTab } from '../teamArea/shared';
@@ -80,7 +81,7 @@ function todoItemToTeamTask(todo: TodoItem): TeamTask {
   return {
     task_id: todo.id,
     title: todo.content || todo.activeForm || todo.id,
-    content: todo.activeForm && todo.activeForm !== todo.content ? todo.activeForm : undefined,
+    content: todo.description?.trim() || undefined,
     status: statusMap[todo.status] ?? 'pending',
     assignee: todo.claimedBy,
     timestamp: Number.isFinite(ts) ? ts : undefined,
@@ -266,6 +267,7 @@ export function ToolPanel({
     const member = teamMembers.find((item) => item.member_id === task.assignee);
     return (
       <TeamMemberAvatar
+        memberId={member?.member_id ?? task.assignee ?? undefined}
         member={member ? getMemberAvatarKey(member) : task.assignee ?? ''}
         identity={member ? getMemberAvatarIdentity(member) : undefined}
         alt={task.title ?? ''}
@@ -484,6 +486,7 @@ export function ToolPanel({
 
   const panelExpanded = mode === 'team' ? teamAreaExpanded : singleAgentPanelExpanded;
   const nativePanelTab = mode === 'team' ? teamAreaActiveTab : singleAgentPanelActiveTab;
+  const pluginTabsEnabled = supportsWebUIExtensions() && mode !== 'auto_harness';
   // Discovery mounts the slot and keeps every contribution available; the plus button creates a
   // blank plugin tab whose picker converts that tab into the chosen plugin tab.
   const pluginTabs = useWebUIPluginPanelTabs({
@@ -494,7 +497,7 @@ export function ToolPanel({
     renderPanel: webUIPanels.renderPanel,
     openRequest: webUIPanels.openRequest,
     consumeOpenRequest: webUIPanels.consumeOpenRequest,
-    enabled: mode !== 'auto_harness',
+    enabled: pluginTabsEnabled,
     expanded: panelExpanded,
   });
 
@@ -536,10 +539,10 @@ export function ToolPanel({
             activeTab={pluginTabs.activeTabKey ?? nativePanelTab}
             onTabChange={handlePanelTabChange}
             additionalPanels={pluginTabs.tabs}
-            addTab={{
+            addTab={pluginTabsEnabled ? {
               label: t('toolPanel.plugins.add'),
               onOpen: pluginTabs.openDraft,
-            }}
+            } : undefined}
             onTabClose={handleTabClose}
             onCollapse={
               isTeam
@@ -813,15 +816,20 @@ export function ToolPanel({
             emptyText={t('subagent.empty')}
             emptyIllustration={emptyMembersIcon}
             renderStatusIcon={() => null}
-            renderTaskIcon={task => (
-              <TeamMemberAvatar
-                member={task.assignee ?? ''}
-                avatarUrl={subagentRuntime?.subagentsById[task.task_id]?.avatar}
-                alt={task.title ?? ''}
-                className="h-4 w-4 rounded-full shrink-0"
-                imageClassName="rounded-full"
-              />
-            )}
+            renderTaskIcon={(task) => {
+              const actor = subagentRuntime?.subagentsById[task.task_id];
+              return (
+                <TeamMemberAvatar
+                  avatarRole="subagent"
+                  avatarState={actor && subagentAvatarState(actor)}
+                  member={task.assignee ?? ''}
+                  avatarUrl={actor?.avatar}
+                  alt={task.title ?? ''}
+                  className="h-4 w-4 rounded-full shrink-0"
+                  imageClassName="rounded-full"
+                />
+              );
+            }}
             onTaskClick={taskId => {
               setSingleAgentPanelSelectedSubagentId(taskId);
               expandTo('subagents');

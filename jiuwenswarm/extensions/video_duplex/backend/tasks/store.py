@@ -10,7 +10,7 @@ from .errors import TaskNotFound
 
 
 def task_database():
-    from jiuwenswarm.common.utils import get_agent_root_dir
+    from jiuwenswarm.common.paths import get_agent_root_dir
 
     return get_agent_root_dir() / "voice-agent-tasks.sqlite"
 
