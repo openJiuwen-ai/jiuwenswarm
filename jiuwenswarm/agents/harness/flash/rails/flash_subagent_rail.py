@@ -94,7 +94,7 @@ class FlashSubagentRail(SubagentRail):
         try:
             from jiuwenswarm.agents.harness.flash import SlimSysOperationRail
 
-            return [SlimSysOperationRail()]
+            return [SlimSysOperationRail(with_code_tool=True)]
         except Exception:
             logger.warning(
                 "[FlashSubagentRail] SlimSysOperationRail construction failed; "

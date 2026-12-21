@@ -7237,7 +7237,7 @@ class JiuWenSwarmDeepAdapter:
                 FlashBashSysOperationRail,
             )
 
-            fs_rail = FlashBashSysOperationRail()
+            fs_rail = FlashBashSysOperationRail(with_code_tool=True)
             logger.info("[JiuWenSwarmDeepAdapter] SysOperationRail create success")
         except Exception as exc:
             logger.warning(
@@ -7246,7 +7246,7 @@ class JiuWenSwarmDeepAdapter:
                 exc,
             )
             try:
-                fs_rail = SysOperationRail()
+                fs_rail = SysOperationRail(with_code_tool=True)
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] stock SysOperationRail fallback "
                     "create success"

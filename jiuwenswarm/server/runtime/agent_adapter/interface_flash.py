@@ -1741,7 +1741,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         """flash 文件系统 rail：不注册 powershell / list_files，
         glob / read 注册 flash 增强版（mtime 排序、多文件并行读）。"""
         try:
-            fs_rail = SlimSysOperationRail()
+            fs_rail = SlimSysOperationRail(with_code_tool=True)
             logger.info("[JiuwenSwarmFlashAdapter] SlimSysOperationRail create success")
         except Exception as exc:
             logger.warning("[JiuwenSwarmFlashAdapter] SlimSysOperationRail create failed: %s", exc)

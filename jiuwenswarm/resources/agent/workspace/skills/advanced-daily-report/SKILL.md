@@ -3,7 +3,7 @@ name: advanced-daily-report
 version: 2.0.0
 description: 进阶版日报生成器，支持多数据源采集、工作分析、趋势对比、周报月报聚合
 tags: [report, automation, productivity, daily, weekly, monthly, advanced]
-allowed_tools: [read_memory, write_memory, bash, read_file, write_file]
+allowed_tools: [bash, read_file, write_file]
 ---
 
 # 进阶版日报生成器

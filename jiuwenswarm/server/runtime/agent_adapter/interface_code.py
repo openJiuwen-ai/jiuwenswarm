@@ -966,7 +966,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     def _build_filesystem_rail(self) -> SysOperationRail | None:
         """构建 SysOperationRail（FileSystemRail）."""
         try:
-            fs_rail = SysOperationRail()
+            fs_rail = SysOperationRail(with_code_tool=True)
             logger.info("[JiuwenSwarmCodeAdapter] SysOperationRail create success")
             return fs_rail
         except Exception as exc:
@@ -1345,7 +1345,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 if coding_memory_rail is not None:
                     # SysOperationRail is default rail for code_agent;
                     # passing rails overrides defaults, must include it explicitly
-                    code_agent_rails = [SysOperationRail(), coding_memory_rail]
+                    code_agent_rails = [SysOperationRail(with_code_tool=True), coding_memory_rail]
                 code_spec = build_code_agent_config(
                     model,
                     workspace=workspace,

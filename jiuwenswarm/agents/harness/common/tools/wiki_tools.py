@@ -200,7 +200,7 @@ class LLMWiki:
             resolved_language, DEFAULT_WIKI_AGENT_SYSTEM_PROMPT["cn"]
         )
         final_tools = tools if tools is not None else []
-        final_rails = rails if rails is not None else [SysOperationRail()]
+        final_rails = rails if rails is not None else [SysOperationRail(with_code_tool=True)]
         # read_file 默认不读取图片：关闭多模态内联（调用方显式传入时遵从）。
         config_kwargs.setdefault("enable_read_image_multimodal", DEFAULT_ENABLE_READ_IMAGE_MULTIMODAL)
 
