@@ -5,10 +5,14 @@ type: B
 author: "BarakeelFanseuKamhoua"
 author_email: padacobarak@gmail.com
 modules:
+  - jiuwenswarm/server/runtime/gateway_adapter
   - jiuwenswarm/server/runtime/design
   - jiuwenswarm/server/runtime/designer/handlers
   - jiuwenswarm/channels/web/frontend/src/features/designer
 files:
+  - jiuwenswarm/server/runtime/designer/music_generation.py
+  - jiuwenswarm/server/runtime/gateway_adapter/designer_adapter.py
+  - tests/unit_tests/design/test_music_generation.py
   - jiuwenswarm/server/runtime/designer/handlers/types.py
   - jiuwenswarm/server/runtime/designer/handlers/audio_nodes.py
   - jiuwenswarm/server/runtime/design/media_guarantee.py
@@ -27,7 +31,15 @@ design_note: 沿用既有 run 记录与画布横幅通道，只新增可选的 w
 
 根因：音频处理器有意把后端失败降级为静音占位（保证合成可完成），但降级事实没有结构化载体；`NodeResult` 只有 output_ref/message，运行记录里也没有 warning 字段，前端缺少可渲染的数据源。
 
-修复：`NodeResult` 新增 `warning` 字段；`audio_nodes._silent_placeholder` 在失败时填入 `BGM generation failed: <reason> - using a silent track`（未配置音乐后端时保持空串，避免「未启用」误报）；`media_guarantee` 两处节点结果透传该字段（member 分支重建 `NodeResult` 时同样带上）；`event_bridge.on_node_result` 把它提升到 run 记录的 `warning` 与 `warnings`（截断 500 字符、截断后去重），后续成功节点不清除；`run_coordinator` 在新的触发开始时清理上一轮的 warning/warnings；Web 端 `designerRunWarningMessage` 仅在 run 未失败时返回 run.warning（失败时返回 null，避免与 runError 双报），`nextRunWarning` 决定横幅何时消失（failed 清空、run_id 变化清空、同 run 保留，以保护 ComfyUI 导入的限时提示），`designerRunStore.applyRun` 据此写入 `runWarning`，由 `DesignerPage` 渲染既有横幅。
+## Manual BGM generation and automatic fallback
+
+The reporter retested #8142 with music generation switched off. The canvas used to dispatch the request anyway. The music handler then returned a silent placeholder without a warning.
+
+- For Generate or a cascade starting at a music node, the gateway checks the same music settings as the provider before dispatch. It returns a visible error for a disabled switch, missing provider, missing endpoint or missing credentials. The previous output stays intact.
+- The check follows the registered handler and allows speech, upload nodes and reuse of a valid reference track. A full film run can still include an intentionally disabled optional soundtrack.
+- An enabled but incomplete provider and a failed provider call produce a warning on fallback. The event bridge preserves the warning across subsequent nodes. A new trigger clears it and a failed run shows its error instead.
+
+Regression coverage includes both forms of manual rerun, enabled and disabled fallback behavior, valid audio references, speech, and successful and failed provider requests.
 
 契约：warning 的产生方目前只有 BGM 静音回退；生命周期以 trigger 为界（run_coordinator 在 trigger start 清理），节点成功后保留；前端只在 run 未 failed 时展示，failed 由 runError 单独报出。为保持兼容，`run.warning`/`warnings` 与 `NodeResult.warning` 都是可选字段，未产生 warning 的节点行为不变。
 

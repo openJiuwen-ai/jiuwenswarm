@@ -1336,6 +1336,21 @@ def _is_comfyui_target(graph: dict[str, Any], node_id: str) -> bool:
     )
 
 
+def _music_rerun_problem(graph: dict[str, Any], node: dict[str, Any]) -> str | None:
+    """Refuse an explicit BGM request before a placeholder can replace the last track."""
+    from jiuwenswarm.common.schema.designer_graph import NODE_ROLE_MUSIC, NODE_TYPE_AUDIO
+    from jiuwenswarm.server.runtime.designer.handlers import resolve_handler_key
+    from jiuwenswarm.server.runtime.designer.music_generation import music_problem
+    from jiuwenswarm.server.runtime.designer.user_references import user_reference_audio_path
+
+    if resolve_handler_key(node) not in (NODE_ROLE_MUSIC, NODE_TYPE_AUDIO):
+        return None
+    # MusicNodeHandler can reuse an uploaded soundtrack without a provider.
+    if user_reference_audio_path(graph) is not None:
+        return None
+    return music_problem()
+
+
 def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """Resolve the run target (graph + optional node); no execution here.
 
@@ -1374,8 +1389,12 @@ def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | Non
         return None, "graph_id or run_id is required", "BAD_REQUEST"
     node_ids: list[str] | None = None
     if node_id:
-        if not any(str(n.get("id") or "") == node_id for n in graph.get("nodes") or []):
+        target = next((n for n in graph.get("nodes") or [] if str(n.get("id") or "") == node_id), None)
+        if target is None:
             return None, "node not found", "NOT_FOUND"
+        problem = _music_rerun_problem(graph, target)
+        if problem:
+            return None, problem, BAD_REQUEST
         node_ids = [node_id]
     elif cascade:
         return None, "cascade requires node_id", "BAD_REQUEST"

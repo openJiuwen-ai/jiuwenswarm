@@ -287,14 +287,16 @@ async def _try_music_api(
     duration_sec: float,
     instructions: str = "",
 ) -> tuple[NodeResult | None, str]:
-    """(generated bed, "") or (None, warning); no warning when no backend is configured."""
+    """An intentionally disabled optional soundtrack can stay silent in a full run."""
     from jiuwenswarm.server.runtime.designer.music_generation import (
         MusicRequest,
         generate_music,
-        music_problem,
+        music_slot,
     )
 
-    if music_problem():
+    # Explicit canvas requests are checked before dispatch. For an enabled
+    # slot let generate_music report missing configuration just like a provider failure.
+    if not music_slot().enabled:
         return None, ""
     caption = bgm_caption(node, ctx, instructions)
     result = await generate_music(
