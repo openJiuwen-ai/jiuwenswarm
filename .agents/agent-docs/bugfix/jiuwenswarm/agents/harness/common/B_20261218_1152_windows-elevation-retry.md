@@ -7,6 +7,8 @@ author_email: xiangxiaoneng@h-partners.com
 modules:
   - jiuwenswarm/agents/harness/common
 files:
+  - pyproject.toml
+  - uv.lock
   - jiuwenswarm/agents/harness/common/rails/permissions/_auto_permission/before_tool.py
   - jiuwenswarm/agents/harness/common/rails/runtime_prompt_rail.py
   - jiuwenswarm/agents/harness/common/tools/bash_tool_safety.py
@@ -33,13 +35,16 @@ design_note: 用户确认直接修复现有命令执行与审批行为，不新�
 - 先只读分辨登录自启和系统服务。仅合并用户已明确授权且相关的操作。系统密码只交给 Windows。
 - 在现有命令钩子中，按可信会话与请求 ID，在首次等待前登记一次前台启动。应用审批拒绝时也记录，
   使同轮可识别的 RunAs、服务、注册表和计划任务替代写入不再发起第二次请求。只读核实及新请求互不影响。
-- 兼容官方锁定 SDK：只接受约定的前台字面量命令，等待完成，单独读取子进程退出码。
-  无有效数值时不推断用户拒绝。若 [Agent Core #4102](https://github.com/openJiuwen-ai/agent-core/pull/4102)
-  已提供结构化结果则直接保留，不再次解析。未变更 SDK 依赖、UAC 或权限规则。
+- 固定包含 [Agent Core #4102](https://github.com/openJiuwen-ai/agent-core/pull/4102) 的官方 SDK 0.1.23。
+  直接保留 `windows_elevation` 返回的启动状态、Win32 错误码与子进程退出码。旧版 SDK 仅在约定的前台
+  命令返回独立数值时读取子进程退出码，不据此推断用户拒绝。未变更 Windows UAC 或权限规则。
 
 ## 回归证据与范围
 
-releases/0.2.11，Windows / Python 3.11.5，使用官方 SDK 871fd15a9 和 Gateway 4c7c1856e，301 通过、14 跳过。换用 #4102 后结果相同。
+releases/0.2.11，Windows / Python 3.11.5，使用官方 SDK bcaf805fb 和 Gateway 6fe2da369。
+锁文件校验、锁定安装通过。定向测试（含发布依赖、可选依赖和 Gateway 兼容性检查）：304 通过、14 跳过。
+release 基线另有 Gateway 要求 `openjiuwen-e2a==0.3.1`、项目固定 `0.3.0` 的不一致，本次 SDK 更新未改动协议依赖。
+模拟进程结果验证 Bash 和 PowerShell 均保留用户取消、拒绝访问、子进程失败、成功及状态未知五种结果。
 范围：test_windows_elevation、test_bash_tool_safety、test_command_tools_sandbox、test_command_tools_posix_windows、
 test_shell_environment、test_auto_permission_pipeline 和运行环境提示词顺序用例。
 覆盖并行派发、审批拒绝、跨工具重试、前后台、只读查询、新请求、沙箱、语言及真实工具类与模拟进程的组合。
