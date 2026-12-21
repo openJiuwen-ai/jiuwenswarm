@@ -4,9 +4,10 @@ import test from 'node:test';
 import {
   designerRunFailureMessage,
   designerRunWarningMessage,
-  musicFeedback,
   nextRunWarning,
 } from '../node_modules/.cache/designer-run-warning/designerRunView.js';
+
+import { musicFeedback } from '../node_modules/.cache/designer-run-warning/designerMusicFeedback.js';
 
 const bgmFallback = 'BGM generation failed: HTTP 429 rate limited - using a silent track';
 
