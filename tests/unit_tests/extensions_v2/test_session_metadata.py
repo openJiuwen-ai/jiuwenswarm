@@ -34,7 +34,8 @@ def saved(tmp_path, monkeypatch):
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({
         "session_id": "session-a", "title": "Review", "tags": ["review"], "user_id": "owner",
-        "channel_id": "web", "delivery_context": {"target": "private"}, "project_dir": "private",
+        "channel_id": "web", "delivery_context": {"target": "private"}, "channel_metadata": {"query": "private"},
+        "permission_selection": {"profile": "private"}, "model_selection": {"id": "private"},
     }), encoding="utf-8")
     return path
 
@@ -43,9 +44,12 @@ def test_metadata_uses_bound_session_and_returns_public_copy(saved):
     before = saved.read_bytes()
     context = SessionContext("session-a")
     value = read_session_metadata_view(context)
-    assert set(value) == {
-        "session_id", "title", "type", "mode", "work_mode", "project_id", "created_at",
-        "last_message_at", "last_user_message_at", "message_count", "pinned", "pin_order", "tags",
+    assert value == {
+        "session_id": "session-a", "title": "Review", "type": "chat", "mode": "unknown", "work_mode": "work",
+        "project_id": "", "channel_id": "web", "project_dir": "", "model": "", "model_mode": None,
+        "moa_enabled": False, "team_name": "", "team_template_id": "", "round_id": 0, "status": "",
+        "persist_session": False, "cron_id": "", "created_at": 0, "last_message_at": 0,
+        "last_user_message_at": None, "message_count": 0, "pinned": False, "pin_order": 0, "tags": ["review"],
     }
     value["tags"].clear()
     assert read_session_metadata_view(context)["tags"] == ["review"]
@@ -89,6 +93,12 @@ async def installed(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_installed_plugin_reads_session_properties_across_views(saved, installed):
     bus, associations = installed
+    stored = {
+        "channel_id": "web", "project_dir": "/projects/orders", "model": "saved-model", "model_mode": "manual",
+        "moa_enabled": True, "team_name": "orders", "team_template_id": "review", "round_id": 7,
+        "status": "idle", "persist_session": True, "cron_id": "daily",
+    }
+    saved.write_text(json.dumps({**json.loads(saved.read_text(encoding="utf-8")), **stored}), encoding="utf-8")
     descriptor = SessionDescriptor(session_id="session-a", channel_id="web", mode="agent.work.normal",
                                    work_mode="work")
     target = SessionLifecycleTarget(descriptor, SessionKind.AGENT)
@@ -99,6 +109,7 @@ async def test_installed_plugin_reads_session_properties_across_views(saved, ins
     value = await _properties(bus, "session-a")
     assert value["session_id"] == value["metadata"]["session_id"] == "session-a"
     assert value["metadata"]["tags"] == ["review"]
+    assert {key: value["metadata"][key] for key in stored} == stored
     assert value["surfaces"] == ["terminal", "desktop"]
     assert value["version"]["version"] == version.get_runtime_version()
     assert value["version"]["base"] == version.VERSION

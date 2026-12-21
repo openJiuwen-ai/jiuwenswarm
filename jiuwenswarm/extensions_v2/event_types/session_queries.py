@@ -21,6 +21,8 @@ SESSION_QUERY_EVENTS = (
 
 METADATA_FIELDS = (
     "session_id", "title", "type", "mode", "work_mode", "project_id",
+    "channel_id", "project_dir", "model", "model_mode", "moa_enabled",
+    "team_name", "team_template_id", "round_id", "status", "persist_session", "cron_id",
     "created_at", "last_message_at", "last_user_message_at", "message_count",
     "pinned", "pin_order", "tags",
 )
@@ -196,17 +198,25 @@ def _metadata(value: object) -> bool:
         return True
     if not isinstance(value, Mapping) or set(value) != set(METADATA_FIELDS):
         return False
-    for field in ("session_id", "title", "mode", "work_mode", "project_id"):
+    for field in (
+        "session_id", "title", "mode", "work_mode", "project_id", "channel_id", "project_dir",
+        "model", "team_name", "team_template_id", "status", "cron_id",
+    ):
         if not isinstance(value[field], str):
             return False
     for field in ("created_at", "last_message_at", "last_user_message_at"):
         if value[field] is not None and not _number(value[field]):
             return False
-    for field in ("message_count", "pin_order"):
+    for field in ("message_count", "pin_order", "round_id"):
         if not isinstance(value[field], int) or isinstance(value[field], bool):
             return False
-    return (value["type"] in ("chat", "group_chat") and isinstance(value["pinned"], bool)
-            and valid_tags(value["tags"]))
+    if not all(isinstance(value[field], bool) for field in ("pinned", "moa_enabled", "persist_session")):
+        return False
+    return (
+        value["type"] in ("chat", "group_chat")
+        and value["model_mode"] in (None, "auto", "manual")
+        and valid_tags(value["tags"])
+    )
 
 
 def valid_query_output(event_type: str, value: object) -> bool:

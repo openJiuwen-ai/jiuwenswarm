@@ -9,4 +9,8 @@
 3. 未保存资料时 `metadata` 为 `null`，无界面关联时 `surfaces` 为 `[]`。无构建日期时省略 `version.builtAt`。
 4. 其他插件明确拒绝查询时，命令返回 `{"error":"DENIED"}`。读取失败或字段格式异常时，命令返回 `{"error":"METADATA_UNAVAILABLE"}`。这两种情况都由插件直接回复，命令不会转给模型。
 
+`metadata` 包含 24 个公开字段。除标题、标签等基本资料外，也能看到保存的渠道、项目目录、模型配置、团队及模板、轮次编号、状态、持久化选项和定时任务 ID。`model_mode` 未记录时为 `null`。`project_dir` 可能包含本地路径，分享命令输出前请留意。
+
+查询只读已保存的元数据，不额外查询历史、Git 或 Runtime。需要当前工作目录、有效模型、已提交用户轮数或实时运行状态时，分别调用 `ops.session.cwd()`、`ops.session.model()`、`ops.session.turns()` 或 `ops.session.state()`。
+
 修改查询结果只影响本地副本。字段含义见[会话属性契约](../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md)。

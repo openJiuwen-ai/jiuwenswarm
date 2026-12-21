@@ -40,6 +40,14 @@ def read_session_metadata_view(context: SessionContext) -> dict | None:
             raise SessionQueryError("METADATA_ACCESS_DENIED")
 
     info = to_session_info(metadata)
-    info["session_id"] = session_id
-    info["tags"] = metadata.get("tags", [])
+    info.update(
+        session_id=session_id,
+        channel_id=metadata.get("channel_id", ""),
+        model_mode=info.get("model_mode"),
+        team_template_id=metadata.get("team_template_id", ""),
+        round_id=metadata.get("round_id", 0),
+        status=metadata.get("status", ""),
+        persist_session=metadata.get("persist_session", False),
+        tags=metadata.get("tags", []),
+    )
     return {name: info[name] for name in METADATA_FIELDS}

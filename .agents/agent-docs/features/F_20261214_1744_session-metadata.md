@@ -42,7 +42,7 @@ design_note: 沿用会话查询链和已有关联记录，公开当前会话的�
 
 | 方法 | 谁提供数据 | 何时使用 |
 | --- | --- | --- |
-| `await ops.session.metadata()` | Server 根据绑定 ID 读取已保存的公开资料 | 显示标题、项目、标签和置顶等信息，允许 USER 统一调整展示值 |
+| `await ops.session.metadata()` | Server 根据绑定 ID 读取已保存的公开资料 | 显示标题、项目、模型配置、团队、标签和置顶等资料，允许 USER 统一调整展示值 |
 | `await ops.session.id()` | Handler 的 `SessionContext.session_id` | 只需当前会话 ID 时直接读，不访问文件 |
 | `await ops.session.surfaces()` | Worker 当前的界面关联记录 | 判断会话是否仍有关联的界面。同一类型多个窗口只占一项 |
 | `await ops.session.version()` | 运行包版本与构建配置 | 插件诊断宿主版本，适配不同构建 |
@@ -59,7 +59,7 @@ design_note: 沿用会话查询链和已有关联记录，公开当前会话的�
 | BUILTIN | `session_query_builtin` 在放行前后计时，复制结果，记录事件名、调用包及耗时 |
 | CORE | `session_query_core` 读取受信绑定，将读取结果封装为 `{"value": ...}`。资料暂缺时返回 `{"value": null}` |
 
-调用方得到 `value` 本身。USER 修改展示内容必须保留公开字段结构和原会话 ID。拒绝时调用方捕获 `SessionQueryDenied`。凭据、路由、工作目录及内部检查点都在公开字段之外。
+调用方得到 `value` 本身。USER 修改展示内容必须保留公开字段结构和原会话 ID。拒绝时调用方捕获 `SessionQueryDenied`。插件需要调整展示值时，建议复制下游返回对象后修改指定字段。直接构造旧版 13 个字段的对象将无法通过当前校验。公开的 `project_dir` 可以包含本地路径，展示或分享时可按需隐藏。用户身份、凭据、投递路由及内部检查点都在公开字段之外。
 
 ## 4. 方法契约
 
@@ -75,6 +75,17 @@ design_note: 沿用会话查询链和已有关联记录，公开当前会话的�
     "mode": "agent.work.normal",
     "work_mode": "work",
     "project_id": "default",
+    "channel_id": "web",
+    "project_dir": "",
+    "model": "",
+    "model_mode": null,
+    "moa_enabled": false,
+    "team_name": "",
+    "team_template_id": "",
+    "round_id": 0,
+    "status": "idle",
+    "persist_session": false,
+    "cron_id": "",
     "created_at": 1797815000,
     "last_message_at": 1797815100,
     "last_user_message_at": 1797815080,
@@ -103,16 +114,19 @@ design_note: 沿用会话查询链和已有关联记录，公开当前会话的�
     │   → bus.trigger(Event("session.metadata", {}), context_A)
     │   → USER on_query → BUILTIN session_query_builtin → CORE session_query_core
     │   → read_session_query → 在线程中执行 read_session_metadata_view
-    │   → read_metadata_with_status → to_session_info → 选取 13 个公开字段
+    │   → read_metadata_with_status → to_session_info → 选取 24 个公开字段
     │   ← CORE 包装 value → BUILTIN → USER → 校验会话 ID、解包和复制
     ├─ surfaces() → WorkerExecutionHost.session_surfaces → associations.for_session(A)
     └─ version() → 复制注册时取得的宿主版本信息
   ← 命令 Handler 返回 JSON 文本
 ```
 
-CORE 沿用已有读取服务，不调用迁移写回逻辑。保存的元数据与 `ops.session_context.metadata` 含义不同，后者只提供本次事件携带的上下文。即使 `session.start` 没有用户或渠道信息，也可通过绑定 ID 查询。双方都有归属信息且值冲突时拒绝访问。
+CORE 沿用已有读取服务。模型、项目及团队等字段复用 `to_session_info`，渠道、团队模板、轮次编号、状态、持久化选项与标签取自同一份元数据。缺少模型选择方式时返回 `null`，缺少保存状态时返回空串。查询不触发迁移写回，也不额外读取历史、访问 Git 或查询 Runtime。保存的元数据与 `ops.session_context.metadata` 含义不同，后者只提供本次事件携带的上下文。即使 `session.start` 没有用户或渠道信息，也可通过绑定 ID 查询。双方都有归属信息且值冲突时拒绝访问。
 
 ## 6. 验收与边界
+
+- 扩充字段后，在 Windows 上重新安装示例，通过 Web Gateway、Front 和 Worker 执行 10 次 `/session_metadata`，并在 `session.attach` 中直接查询。两种入口都拿到 24 个字段。用已保存的会话文件逐项对照，修改本地标题和标签后再次查询，原文件内容未变。
+- 用隔离会话对默认查询计数，单次 Ops 调用一次 `read_metadata_with_status`，未调用历史、Git、模型或运行状态读取方法。用两个会话的文件副本做 20 并发、共 200 次查询，ID 和标签均对应各自的会话。
 
 - 安装[示例插件](../../../examples/extensions_v2/session_metadata/README.md)，在 A 添加 `review` 标签，在 A、B、A 依次发送 `/session_metadata`，检查绑定 ID、标签及 `surfaces`。移除标签后重查应为空。
 - 实际 Web Gateway、Front 和 Worker 联调验证了 A → B → A 的隔离。生命周期插件在 `session.start` 和 `session.attach` 中可读到当前资料。唯一界面离开后在 `session.detach` 中读取原会话，关联类型为 `[]`。普通对话使用本地模型协议模拟服务。
