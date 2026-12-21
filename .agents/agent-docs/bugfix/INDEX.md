@@ -164,6 +164,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_2007_remote-image-reference](jiuwenswarm/agents/harness/common/prompt/B_20261215_2007_remote-image-reference.md) | B | 保留用户消息中的远程图片引用 | zhongxiaotian | 无独立 D：恢复既有图片引用的可见性，沿用 Work 和 Code 的消息投影契约。 |
+| [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
 
 <a id="module-agent-runtime"></a>
 
@@ -281,6 +282,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261130_2109_worker-failure-history](jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
+| [B_20261218_1152_windows-elevation-retry](jiuwenswarm/agents/harness/common/B_20261218_1152_windows-elevation-retry.md) | B | Windows 管理员授权后重复请求与结果误判 | ShowHsiang | 无独立 D：用户确认直接修复现有命令执行与审批行为，不新增权限模式。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-memory"></a>
 
@@ -576,6 +578,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
+| [B_20261214_1525_calendar-modal-month-reset](jiuwenswarm/channels/web/frontend/B_20261214_1525_calendar-modal-month-reset.md) | B | 日期范围日历翻月后关闭再打开不回当前月，翻页状态跨开关残留 | gunner_heart | 无独立 D：按既定缺陷修复队列（第二轮盲区检视批7 B-L9④）执行，无新增设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
@@ -1455,6 +1458,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
+| [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
 
 <a id="module-symphony-integration"></a>
 

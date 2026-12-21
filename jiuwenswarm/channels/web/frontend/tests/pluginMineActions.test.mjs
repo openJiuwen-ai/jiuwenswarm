@@ -44,7 +44,7 @@ await build({
           ].join('\n')
           : [
             `export { useHorizontalScrollEdges } from ${JSON.stringify(resolve('src/hooks/useHorizontalScrollEdges.ts'))};`,
-            'export const useDesktopLocalFilePickerReady = () => false;',
+            'export const useDesktopLocalFilePickerReady = () => Boolean(globalThis.pluginActionFilePick);',
           ].join('\n'),
         loader: 'js',
         resolveDir: process.cwd(),
@@ -170,6 +170,7 @@ const plugin = {
 
 function resetState({ installed = false, connected = false } = {}) {
   const calls = { install: [], connect: [], use: [], detail: [], systemInstall: [], systemToggle: [], systemUninstall: [], agentUninstall: [] };
+  delete globalThis.pluginActionFilePick;
   globalThis.connectorToastCalls = [];
   globalThis.pluginActionState = {
     packages: [plugin], localPackages: [plugin],
@@ -637,6 +638,39 @@ test('plugin ZIP upload localizes the missing root manifest error in Chinese and
   const other = prefix + "enable must be a boolean''";
   await render(UploadFileCreateModal, { error: other, onCancel() {}, onConfirm() {} }, async () => {
     assert.equal(getError(), other);
+  });
+});
+
+test('browser ZIP upload retries after failure, imports the staged path and discards it', async (t) => {
+  resetState();
+  globalThis.systemPluginActionApi.inspectImportPath = async () => null;
+  const path = '/staged/demo.zip';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    if (String(url).endsWith('/upload-temp')) {
+      calls.push(['upload', body.get('file').name]);
+      return calls.length === 1 ? Response.json({}, { status: 500 }) : Response.json({ path });
+    }
+    calls.push([String(url).split('/').pop(), JSON.parse(body).path]);
+    return Response.json({});
+  });
+  const onConfirm = async (filePath) => { calls.push(['import', filePath]); };
+  await render(UploadFileCreateModal, { onCancel() {}, onConfirm }, async () => {
+    const element = (name) => document.querySelector(`[data-testid="connector-market-upload-${name}"]`);
+    const input = element('browser-file-input');
+    assert.ok(input, 'Browser uploads require a local file input');
+    const confirm = element('confirm');
+    const click = t.mock.method(input, 'click');
+    await act(async () => element('dropzone').click());
+    assert.equal(click.mock.callCount(), 1);
+    Object.defineProperty(input, 'files', { value: [new File(['zip'], 'demo.zip')] });
+    await act(async () => input.dispatchEvent(new window.Event('change', { bubbles: true })));
+    assert.deepEqual(calls, []);
+    await act(async () => confirm.click());
+    assert.ok(element('error'));
+    assert.equal(confirm.disabled, false);
+    await act(async () => confirm.click());
+    assert.deepEqual(calls, [['upload', 'demo.zip'], ['upload', 'demo.zip'], ['import', path], ['upload-discard', path]]);
   });
 });
 

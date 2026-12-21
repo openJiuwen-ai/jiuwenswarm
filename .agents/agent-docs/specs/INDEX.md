@@ -411,6 +411,7 @@ generated: true
 |---|---|---|---|---|
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 | [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
+| [S_27_session-metadata](jiuwenswarm/extensions_v2/S_27_session-metadata.md) | S | 会话属性查询契约（session.metadata、id、surfaces、version） | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -593,6 +594,7 @@ generated: true
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 | [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
+| [S_27_session-metadata](jiuwenswarm/extensions_v2/S_27_session-metadata.md) | S | 会话属性查询契约（session.metadata、id、surfaces、version） | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 

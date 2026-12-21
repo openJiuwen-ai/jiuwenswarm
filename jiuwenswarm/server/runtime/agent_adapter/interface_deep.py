@@ -3248,6 +3248,18 @@ class JiuWenSwarmDeepAdapter:
         except Exception:
             return False
 
+    async def _attach_tool_revert(self, session_id: str | None, root: str) -> None:
+        """Record what this round's tools change in ``root`` (``JIUWENSWARM_TOOL_REVERT=1``).
+
+        A cron run is skipped: nobody is there to confirm a revert, and while it
+        ran, a chat working in the same directory could not record.
+        """
+        from jiuwenswarm.server.runtime import tool_revert_runtime
+
+        if not tool_revert_runtime.tool_revert_enabled() or self._is_cron_execution_session(session_id):
+            return
+        await tool_revert_runtime.attach(self._instance, session_id, root)
+
     def _build_heartbeat_rail(self) -> HeartbeatRail | None:
         if self._heartbeat_service is None:
             return None
@@ -16528,6 +16540,9 @@ class JiuWenSwarmDeepAdapter:
             or "web"
         )
         stage_timer.mark("cwd_seed")
+        if bind_request and self._is_session_scoped_adapter:
+            await self._attach_tool_revert(runtime_config.session_id, task_workspace)
+            stage_timer.mark("tool_revert")
 
         a4p_config_base = self._a4p_runtime_config()
         self._sync_a4p_tools_for_runtime(
@@ -24135,7 +24150,7 @@ class JiuWenSwarmDeepAdapter:
             response["stats"] = None
             context = context_engine.get_context(session_id=session_id)
             if context:
-                from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
+                from jiuwenswarm.server.runtime.session.context_snapshot import commit_context
                 from jiuwenswarm.agents.harness.common.session_ops_service import resolve_live_agent_session
 
                 effective_session = session or resolve_live_agent_session(self._instance, session_id)
@@ -24143,7 +24158,7 @@ class JiuWenSwarmDeepAdapter:
                     effective_session = context.get_session_ref()
                 if effective_session is None:
                     raise RuntimeError("The compacted context has no persistent session")
-                await save_context_snapshot(context_engine=context_engine, session=effective_session)
+                await commit_context(context_engine=context_engine, session=effective_session)
                 if raw_total_tokens is not None:
                     try:
                         total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
