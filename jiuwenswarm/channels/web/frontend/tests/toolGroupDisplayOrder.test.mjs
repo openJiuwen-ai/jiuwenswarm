@@ -54,6 +54,20 @@ async function renderToolGroup(execution) {
           chatUi: {
             toolResult: {
               flowchart: '流程图',
+              running: '执行中...',
+              success: '完成',
+              failed: '失败',
+              timeout: '执行超时',
+              pending: '已接受，执行中...',
+              toolName: '工具名称',
+              arguments: '参数',
+              result: '结果',
+            },
+            toolGroup: {
+              running: '执行中：{{label}}',
+              completed: '已完成：{{label}}',
+              failed: '执行失败：{{label}}',
+              sessionCompleted: '会话已完成',
             },
           },
         },
@@ -72,6 +86,51 @@ async function renderToolGroup(execution) {
     ),
   );
 }
+
+test('completed tool calls without results do not render a pending detail status', async () => {
+  const execution = {
+    toolCallId: 'call-completed',
+    toolCall: { id: 'call-completed', name: 'powershell', arguments: { command: 'time.sleep(180)' } },
+    status: 'completed',
+    startedAt: new Date(1_700_000_000_000).toISOString(),
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+  const html = await renderToolGroup(execution);
+
+  assert.match(html, /data-testid="chat-panel-tool-tree-header-line-text" data-variant="completed"/);
+  assert.match(html, /data-testid="chat-panel-tool-execution-details-status" data-variant="success"/);
+  assert.doesNotMatch(html, /执行中/);
+  assert.doesNotMatch(html, /data-variant="running"/);
+});
+
+test('failed tool calls without results render a failed detail status', async () => {
+  const execution = {
+    toolCallId: 'call-failed',
+    toolCall: { id: 'call-failed', name: 'powershell', arguments: { command: 'exit 1' } },
+    status: 'error',
+    startedAt: new Date(1_700_000_000_000).toISOString(),
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+  const html = await renderToolGroup(execution);
+
+  assert.match(html, /data-testid="chat-panel-tool-execution-details-status" data-variant="failed"/);
+  assert.doesNotMatch(html, /执行中/);
+});
+
+test('pending tool calls without results keep the running detail status', async () => {
+  const execution = {
+    toolCallId: 'call-pending',
+    toolCall: { id: 'call-pending', name: 'powershell', arguments: { command: 'time.sleep(180)' } },
+    status: 'pending',
+    startedAt: new Date(1_700_000_000_000).toISOString(),
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+  const html = await renderToolGroup(execution);
+
+  assert.match(html, /data-testid="chat-panel-tool-tree-header-line-text" data-variant="running"/);
+  assert.match(html, /data-testid="chat-panel-tool-execution-details-status" data-variant="running"/);
+  assert.match(html, /执行中/);
+});
 
 test('renders the Beam search tree and flowchart from history without live progress', async () => {
   const call = { tool_call_id: 'compose-1', name: 'symphony_compose_graph', arguments: { query: '生成报告' } };
