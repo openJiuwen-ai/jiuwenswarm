@@ -993,7 +993,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             body = b""
             length = 0
             if self.command not in ("GET", "HEAD"):
-                length = int(self.headers.get("Content-Length", "0") or "0")
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                except (TypeError, ValueError):
+                    self._write_json(400, {"error": "invalid_content_length"})
+                    return
+                if length < 0:
+                    self._write_json(400, {"error": "invalid_content_length"})
+                    return
                 if not stream_body:
                     body = self.rfile.read(length) if length > 0 else b""
 
