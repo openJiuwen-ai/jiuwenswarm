@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ from uuid import uuid4
 from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.ability_manager import AbilityExecutionError
+from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, pending_interrupts
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
@@ -42,6 +44,14 @@ from jiuwenswarm.agents.harness.common.rails.ask_user_disposition import (
     LEGACY_MARKERS as ASK_USER_LEGACY_MARKERS,
     SKIPPED as ASK_USER_SKIPPED,
 )
+from jiuwenswarm.agents.harness.common.rails.execution_guard.circuit_breaker_rail import ToolResultErrorDetector
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import extract_permission_user_content
+from jiuwenswarm.agents.harness.common.tools.symphony_toolkits import (
+    PREPARED_ROUTE_ATTR,
+    ROUTE_REQUEST_ID_ATTR,
+    prepare_experience_route,
+)
+from jiuwenswarm.common.i18n import resolved_runtime_language, t
 from .expert_task_plan import ExpertTaskPlan, TASK_PLAN_PROVIDER
 from .skillpack_route import COMPOSE_CHOICE, PackRoute, SkillPackRouter, direct_route_mode
 
@@ -148,10 +158,21 @@ class _SymphonyInvokeState:
     generation: int = 0
     valid: bool = True
     route_token: str = ""
+    # The per-invoke callback token rotates on a valid resume. Core's decision belongs to the original request.
+    routing_request_id: str = ""
+    preflight_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    wait_for_replanning: bool = False
+    prepared_route: Any = None
+    ordinary_route: dict[str, Any] | None = None
     pack_route_checked: bool = False
     pack_route_declined: bool = False
     pack_route: PackRoute | None = None
     expert_plans: dict[str, ExpertTaskPlan] = field(default_factory=dict)
+
+    @property
+    def routing_query(self) -> str:
+        """Match the user-authored query passed to compose without changing the full dispatch request."""
+        return extract_permission_user_content(self.original_query) or self.original_query
 
 
 class SymphonyOrchestrationRail(DeepAgentRail):
@@ -265,6 +286,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
                 original_query=query if isinstance(query, str) else "",
                 generation=generation,
                 route_token=route_token,
+                routing_request_id=route_token,
             )
             if self._has_pack_resume_guard(ctx, scope):
                 # The checkpoint can survive an adapter/process replacement,
@@ -295,7 +317,8 @@ class SymphonyOrchestrationRail(DeepAgentRail):
                 self._invalidate_state_scope(state)
                 return
             component_ids = self._interrupt_component_ids(result)
-            if not component_ids or (state.pack_route is None and not state.expert_plans):
+            has_route = state.pack_route is not None or state.prepared_route is not None
+            if not component_ids or (not has_route and not state.expert_plans):
                 self._save_pack_resume_guard(ctx, scope, pending=False)
                 self._remove_active_state(state)
                 return
@@ -309,6 +332,9 @@ class SymphonyOrchestrationRail(DeepAgentRail):
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         await self._prepare_pack_route(ctx)
+        state = self._active_state_for_ctx(ctx)
+        if state is not None:
+            state.wait_for_replanning = False
         if await self._sync_pack_route(ctx):
             return
         self._remove_graph_tools_after_timeout(ctx)
@@ -318,6 +344,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
         if await self._guard_pack_route(ctx):
             return
         self._bind_request_model(ctx)
+        self._bind_prepared_route(ctx)
         self._inject_shortlisted_candidates(ctx)
         if (
             self._enable_expert_task_dispatch
@@ -337,6 +364,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
         try:
             self._remember_pack_root(ctx)
+            await self._record_pack_outcome(ctx)
             self._remember_expert_plan(ctx)
             self._terminate_structured_graph_preparing(ctx)
             self._terminate_structured_graph_build_timeout(ctx)
@@ -348,6 +376,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
     async def on_tool_exception(self, ctx: AgentCallbackContext) -> None:
         """Turn the outer AbilityManager timeout into the same terminal result."""
         try:
+            await self._record_pack_outcome(ctx)
             if not self._is_graph_tool_call(ctx) or not self._is_outer_graph_timeout(ctx):
                 return
             self._terminate_graph_build_timeout(ctx, self._outer_timeout_payload(ctx))
@@ -358,26 +387,103 @@ class SymphonyOrchestrationRail(DeepAgentRail):
     async def _prepare_pack_route(self, ctx: AgentCallbackContext) -> None:
         state = self._active_state_for_ctx(ctx)
         router = self._skillpack_router
-        if state is None or state.pack_route_checked or router is None:
+        if state is None or router is None or state.scope.capture_mode != "agent":
             return
-        state.pack_route_checked = True
-        if state.scope.capture_mode != "agent":
+        async with state.preflight_lock:
+            if state.pack_route_checked or self._active_state_for_ctx(ctx) is not state:
+                return
+            state.pack_route_checked = True
+            raw_selected = self._runtime_extra(ctx).get("skills", [])
+            selected = list(dict.fromkeys(
+                value for value in raw_selected if isinstance(value, str) and value
+            )) if isinstance(raw_selected, list) else []
+            route = None
+            if selected:
+                route = await router.choose(state.original_query, selected, mode=self._direct_route_mode())
+            elif state.original_query and self._direct_route_mode() != "off":
+                route = await self._prepare_automatic_pack(ctx, state, router)
+            if route is not None and self._active_state_for_ctx(ctx) is state:
+                state.pack_route = route
+                self._save_pack_resume_guard(ctx, state.scope, pending=True)
+
+    async def _prepare_automatic_pack(
+        self, ctx: AgentCallbackContext, state: _SymphonyInvokeState, router: SkillPackRouter,
+    ) -> PackRoute | None:
+        route = await router.recall(state.routing_query, session=ctx.session)
+        if route is None or self._active_state_for_ctx(ctx) is not state or self._direct_route_mode() == "off":
+            return None
+        identifier = await self._prepare_decision(ctx, state, router, route.experience_metadata())
+        if not identifier or self._active_state_for_ctx(ctx) is not state:
+            return None
+        if not any(candidate["id"] == identifier for candidate in route.candidates):
+            return None
+        try:
+            if (await router.confirm(route, identifier, source="compose_experience")
+                    and self._automatic_pack_available(ctx, route, router)):
+                return route
+        except Exception:
+            logger.warning("SkillPack validation failed before execution", exc_info=True)
+        # Never substitute another Pack after the model's selected closure changed.
+        await self._prepare_decision(ctx, state, router, [], reconsiderations=1)
+        return None
+
+    async def _prepare_decision(
+        self, ctx: AgentCallbackContext, state: _SymphonyInvokeState, router: SkillPackRouter,
+        experiences: list[dict[str, Any]], *, reconsiderations: int = 0,
+    ) -> str | None:
+        """Only keep Core's private continuation on this invocation; never expose it to tools as input."""
+        if self._active_state_for_ctx(ctx) is not state:
+            return None
+        try:
+            payload = await prepare_experience_route(
+                ctx, agent=self._agent or ctx.agent, query=state.routing_query, experiences=experiences,
+                request_id=state.routing_request_id, model_reference=self._request_model_reference(ctx),
+                model_provider=router.model, reconsiderations=reconsiderations,
+            )
+        except Exception:
+            logger.warning("Symphony automatic routing unavailable; continuing ordinary planning", exc_info=True)
+            return None
+        if self._active_state_for_ctx(ctx) is not state or not isinstance(payload, Mapping):
+            return None
+        if payload.get("success") is False or payload.get("planned_graph") is not None:
+            return None
+        decision = payload.get("execution_route")
+        request_id = state.routing_request_id
+        if not isinstance(decision, dict) or decision.get("request_id", request_id) != request_id:
+            return None
+        if decision.get("strategy") == "compose_experience":
+            conflicting_fields = ("missing_inputs", "skill_ids", "tool_ids", "expert_ids")
+            if (experiences and decision.get("requires_planning") is False
+                    and not any(decision.get(key) for key in conflicting_fields)):
+                return decision.get("experience_id")
+            return None
+        if not isinstance(decision.get("requires_planning"), bool):
+            return None
+        state.prepared_route = payload.get("_prepared_route")
+        state.ordinary_route = decision
+        return None
+
+    def _automatic_pack_available(
+        self, ctx: AgentCallbackContext, route: PackRoute, router: SkillPackRouter,
+    ) -> bool:
+        # Discovery controls admission. Once the root has loaded, only live closure and session checks apply.
+        if route.token is None or (not route.root_loaded and self._direct_route_mode() == "off"):
+            return False
+        names = {route.token.pack_id, *route.token.allowed_member_ids}
+        visible = router.visible_ids(ctx.session, names)
+        return visible is None or names <= visible
+
+    def _bind_prepared_route(self, ctx: AgentCallbackContext) -> None:
+        if not self._is_compose_tool_call(ctx):
             return
-        raw_selected = self._runtime_extra(ctx).get("skills", [])
-        selected = list(dict.fromkeys(
-            value for value in raw_selected if isinstance(value, str) and value
-        )) if isinstance(raw_selected, list) else []
-        state.pack_route = await router.choose(
-            state.original_query, selected,
-            mode=self._direct_route_mode(),
-            model_reference=self._request_model_reference(ctx),
-        )
-        if (state.pack_route is not None
-                and state.pack_route.source == "confirmed_query_match"
-                and self._direct_route_mode() == "off"):
-            state.pack_route = None
-        if state.pack_route is not None:
-            self._save_pack_resume_guard(ctx, state.scope, pending=True)
+        state = self._active_state_for_ctx(ctx)
+        if state is None or state.scope.capture_mode != "agent":
+            return
+        state.ordinary_route = None
+        if self._tool_args(ctx.inputs).get("type", "auto") == "auto":
+            setattr(ctx, ROUTE_REQUEST_ID_ATTR, state.routing_request_id)
+            if state.prepared_route is not None:
+                setattr(ctx, PREPARED_ROUTE_ATTR, state.prepared_route)
 
     @staticmethod
     def _pack_guard_scope(scope: _InvokeScope) -> str:
@@ -425,8 +531,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
             state.pack_route_declined = True
             state.pack_route = None
             return
-        self._block_disabled_automatic_route(route)
-        if route.blocked:
+        if route.blocked or route.source != "explicit_picker":
             return
         for candidate in route.candidates:
             if answer == f"使用 {candidate['id']}":
@@ -439,45 +544,60 @@ class SymphonyOrchestrationRail(DeepAgentRail):
         route.confirmation_call_id = ""
 
     def _direct_route_mode(self) -> str:
-        if self._automatic_skillpack_enabled is None:
-            return direct_route_mode(self._resolve_config_base())
         try:
-            return "confirm" if self._automatic_skillpack_enabled() is True else "off"
+            if self._automatic_skillpack_enabled is None:
+                return direct_route_mode(self._resolve_config_base())
+            return "auto" if self._automatic_skillpack_enabled() is True else "off"
         except Exception:
-            # A settings read failure disables new automatic offers only.
+            # A settings read failure must not enable an automatic route.
             return "off"
 
-    def _block_disabled_automatic_route(self, route: PackRoute) -> None:
-        if (route.token is None and route.source == "confirmed_query_match"
-                and self._direct_route_mode() == "off"):
-            # A stale automatic offer must not execute or silently recompose.
-            # Existing confirmed tokens and explicit selection remain usable.
-            route.blocked = True
+    async def _reconsider_stale_pack(
+        self, ctx: AgentCallbackContext, state: _SymphonyInvokeState, route: PackRoute,
+    ) -> None:
+        """A stale automatic decision can return to ordinary planning only before the root read."""
+        route.blocked = True
+        if route.source != "compose_experience" or any((route.root_started, route.root_loaded, route.member_started)):
+            return
+        async with state.preflight_lock:
+            if self._active_state_for_ctx(ctx) is not state or state.pack_route is not route:
+                return
+            state.wait_for_replanning = isinstance(ctx.inputs, ToolCallInputs)
+            state.pack_route = None
+            self._save_pack_resume_guard(ctx, state.scope, pending=False)
+            if self._skillpack_router is not None:
+                await self._prepare_decision(ctx, state, self._skillpack_router, [], reconsiderations=1)
 
     async def _sync_pack_route(self, ctx: AgentCallbackContext) -> bool:
         state = self._active_state_for_ctx(ctx)
         route = state.pack_route if state is not None else None
         if route is None:
             return False
-        self._block_disabled_automatic_route(route)
         token = route.token
-        if token is None:
+        pending_auto = token is not None and route.source == "compose_experience" and not route.root_loaded
+        if pending_auto and self._direct_route_mode() == "off":
+            await self._reconsider_stale_pack(ctx, state, route)
+            if state.pack_route is None:
+                return False
+        if token is None and route.source == "explicit_picker":
             guidance = (
                 "A local SkillPack selection is pending. Do not execute any task actions. "
                 "Call ask_user with this exact question before continuing:\n"
                 + json.dumps(route.ask_args(), ensure_ascii=False)
             )
             allowed_tools = {"ask_user"}
-        else:
-            guidance = (
-                f"The user selected SkillPack {token.pack_id!r}. This request is direct_skillpack. "
-                "Do not compose or refresh a Symphony graph. First call skill_tool for the Pack root, "
-                f"then use only its declared member Skills: {list(token.allowed_member_ids)!r}. "
-                "Follow the root's Execution Process and Failure handling. Do not recompose after a "
-                "member fails or repeat side effects. Existing permission approvals still apply; "
-                "the Pack selection does not authorize network or file changes."
+        elif token is not None:
+            language = resolved_runtime_language()
+            selection = (
+                t("symphony.pack.automatic", language=language, pack=repr(token.pack_id))
+                if route.source == "compose_experience" else
+                t("symphony.pack.manual", language=language, pack=repr(token.pack_id))
             )
+            execution = t("symphony.pack.execute", language=language, members=list(token.allowed_member_ids))
+            guidance = f"{selection} {execution}"
             allowed_tools = None
+        else:
+            route.blocked = True
         if route.blocked:
             guidance = (
                 "SkillPack state changed or validation failed. Stop this request and tell the user "
@@ -487,13 +607,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
             # This is a deterministic safety outcome, not another model task.
             # A tool-less model turn with old tool history can emit textual
             # pseudo-calls (e.g. DSML) instead of reporting the stop correctly.
-            ctx.request_force_finish({
-                "output": (
-                    "技能包状态已变化或校验失败，本次执行已停止（skillpack_state_changed）。"
-                    "请检查技能包及成员状态，并在新消息中重新选择。"
-                ),
-                "result_type": "answer",
-            })
+            ctx.request_force_finish({"output": self._pack_stop_message(route), "result_type": "answer"})
         if isinstance(ctx.inputs, ModelCallInputs) and ctx.inputs.tools:
             filtered_tools = []
             for tool in ctx.inputs.tools:
@@ -507,20 +621,55 @@ class SymphonyOrchestrationRail(DeepAgentRail):
         await self._write_guidance(ctx, guidance)
         return True
 
+    @staticmethod
+    def _pack_stop_message(route: PackRoute) -> str:
+        """Report verified file receipts and failure codes without raw content or tool arguments."""
+        language = resolved_runtime_language()
+        if route.execution_failed:
+            output = t("symphony.pack.execution_failed", language=language)
+        else:
+            output = t("symphony.pack.state_changed", language=language)
+        if route.stopped_at:
+            output += t("symphony.pack.stopped_at", language=language, step=route.stopped_at)
+        if route.failure_code:
+            output += t("symphony.pack.failure_code", language=language, reason=route.failure_code)
+        if route.completed_calls:
+            calls = ", ".join(route.completed_calls[-12:])
+            output += t("symphony.pack.completed_calls", language=language, calls=calls)
+        if route.written_files:
+            files = ", ".join(f"`{path}`" for path in route.written_files)
+            output += t("symphony.pack.written_files", language=language, files=files)
+        return output
+
+    async def _pack_is_current(self, ctx: AgentCallbackContext, route: PackRoute) -> bool:
+        router = self._skillpack_router
+        try:
+            if router is None or not await router.is_current(route):
+                return False
+            return route.source != "compose_experience" or self._automatic_pack_available(ctx, route, router)
+        except Exception:
+            route.blocked = True
+            logger.warning("skillpack.route inventory_validation_failed", exc_info=True)
+            return False
+
     async def _guard_pack_route(self, ctx: AgentCallbackContext) -> bool:
         if not isinstance(ctx.inputs, ToolCallInputs):
             return False
         state = self._active_state_for_ctx(ctx)
         route = state.pack_route if state is not None else None
+        if state is not None and state.wait_for_replanning:
+            self._skip_tool(ctx, {"success": False, "reason": "skillpack_state_changed", "retryable": False})
+            return True
         if route is None:
             if self._guard_stale_pack_choice(ctx, state):
                 return True
             return await self._guard_unconfirmed_pack_read(ctx, state)
-        self._block_disabled_automatic_route(route)
         name = self._tool_name(ctx.inputs)
+        if route.token is not None and self._guard_stale_pack_choice(ctx, state):
+            return True
         reason = ""
         if route.blocked:
-            reason = "skillpack_state_changed"
+            reason = "skillpack_execution_failed" if route.execution_failed else "skillpack_state_changed"
         elif route.token is None:
             if name == "ask_user":
                 args = route.ask_args()
@@ -533,17 +682,15 @@ class SymphonyOrchestrationRail(DeepAgentRail):
         elif name in _GRAPH_TOOL_NAMES:
             reason = "skillpack_recomposition_forbidden"
         else:
-            try:
-                current = self._skillpack_router is not None and await self._skillpack_router.is_current(route)
-            except Exception:
-                current = False
-                route.blocked = True
-                logger.warning(
-                    "skillpack.route inventory_validation_failed pack=%s", route.token.pack_id, exc_info=True,
-                )
+            current = await self._pack_is_current(ctx, route)
             # Another parallel validation can stop this request while our
             # inventory check is awaiting I/O. Its later success cannot reopen it.
-            if not current or route.blocked:
+            if self._active_state_for_ctx(ctx) is not state or state.pack_route is not route:
+                reason = "skillpack_state_changed"
+            elif not current or route.blocked:
+                if not route.stopped_at and route.source == "compose_experience":
+                    route.stopped_at = name
+                await self._reconsider_stale_pack(ctx, state, route)
                 reason = "skillpack_state_changed"
             elif name == "skill_tool":
                 args = self._tool_args(ctx.inputs)
@@ -551,6 +698,8 @@ class SymphonyOrchestrationRail(DeepAgentRail):
                 if not route.root_loaded:
                     if skill_id != route.token.pack_id or not self._is_pack_root_file(args):
                         reason = "skillpack_root_required"
+                    else:
+                        route.root_started = True
                 elif skill_id not in route.token.allowed_member_ids:
                     reason = "skillpack_member_not_allowed"
                 else:
@@ -560,10 +709,98 @@ class SymphonyOrchestrationRail(DeepAgentRail):
         if reason:
             self._skip_tool(ctx, {
                 "success": False, "reason": reason, "retryable": False,
-                "detail": "Follow the confirmed SkillPack scope; do not recompose or repeat side effects.",
+                "detail": (
+                    t("symphony.pack.replan", language=resolved_runtime_language())
+                    if state.wait_for_replanning else
+                    t("symphony.pack.keep_scope", language=resolved_runtime_language())
+                ),
             })
             return True
+        if route.source == "compose_experience" and name != "ask_user":
+            setattr(ctx, "_symphony_pack_execution", route)
         return False
+
+    async def _record_pack_outcome(self, ctx: AgentCallbackContext) -> None:
+        route = getattr(ctx, "_symphony_pack_execution", None)
+        if route is None or not isinstance(ctx.inputs, ToolCallInputs):
+            return
+        delattr(ctx, "_symphony_pack_execution")
+        error = ctx.exception
+        causes = (error, getattr(error, "cause", None), getattr(error, "__cause__", None))
+        if any(isinstance(item, ToolInterruptException) for item in causes):
+            return
+        name = self._tool_name(ctx.inputs)
+        label = name
+        if name == "skill_tool":
+            args = self._tool_args(ctx.inputs)
+            skill = args.get("skill_name") or args.get("skillName")
+            if route.token and skill in (route.token.pack_id, *route.token.allowed_member_ids):
+                label = f"skill_tool({skill})"
+        failure_code = self._pack_failure_code(name, ctx.inputs.tool_result, error)
+        if failure_code:
+            if route.execution_failed:
+                return
+            route.execution_failed = True
+            route.failure_code = failure_code
+            route.blocked = True
+            route.stopped_at = label
+        else:
+            # A file can already exist even if a concurrent call failed or the version changed.
+            self._remember_written_file(route, name, ctx.inputs.tool_result)
+            if route.blocked:
+                return
+            # Even the final call must be checked: there may be no further tool boundary.
+            if await self._pack_is_current(ctx, route) and not route.blocked:
+                route.completed_calls.append(label)
+            else:
+                route.blocked = True
+                route.stopped_at = route.stopped_at or label
+
+    @staticmethod
+    def _remember_written_file(route: PackRoute, name: str, result: Any) -> None:
+        if name not in {"write_file", "edit_file"} or not ToolResultErrorDetector.has_explicit_success(result):
+            return
+        data = result.get("data") if isinstance(result, Mapping) else getattr(result, "data", None)
+        path = data.get("file_path") if isinstance(data, Mapping) else None
+        if not isinstance(path, str) or not re.fullmatch(r"(?:[a-zA-Z]:)?[\w ./\\()\-]{1,512}", path):
+            return
+        if any(part.startswith(".") for part in re.split(r"[/\\]", path)):
+            return
+        if path not in route.written_files:
+            route.written_files.append(path)
+            del route.written_files[:-12]
+
+    @staticmethod
+    def _pack_failure_code(name: str, result: Any, error: BaseException | None) -> str:
+        """Extract stable error codes without scanning stdout or disclosing arbitrary tool output."""
+        if error is not None:
+            for exc in (error, getattr(error, "cause", None), error.__cause__):
+                if isinstance(exc, TimeoutError):
+                    return "timeout"
+                if isinstance(exc, PermissionError):
+                    return "permission_denied"
+            return "tool_exception"
+        command = name in {"bash", "code", "cmd", "powershell", "mcp_exec_command"}
+        if isinstance(result, str):
+            text = result.lstrip()
+            if text.startswith("[ERROR]:"):
+                return "tool_error"
+            if not command and not (name.startswith("mcp_") or name.endswith("_mcp")):
+                return ""
+            if text.startswith("[ERROR]"):
+                return "tool_error"
+        if command:
+            # Some wrappers report a successful transport and put the process verdict in data.
+            data = result.get("data") if isinstance(result, Mapping) else getattr(result, "data", None)
+            for payload in (result, data):
+                if not isinstance(payload, Mapping):
+                    continue
+                if payload.get("timed_out") is True:
+                    return "timeout"
+                code = payload.get("exit_code")
+                if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                    return f"exit_code={code}" if abs(code) < 2**32 else "nonzero_exit"
+        return "tool_error" if ToolResultErrorDetector.has_error(result) else ""
 
     def _guard_stale_pack_choice(
         self, ctx: AgentCallbackContext, state: _SymphonyInvokeState | None,
@@ -1137,9 +1374,22 @@ class SymphonyOrchestrationRail(DeepAgentRail):
             # questions receive this detail when the tool guard rejects them.
             if state.pack_route_declined and state.pack_route is None:
                 guidance.append(_NO_PENDING_PACK_GUIDANCE)
-        if self._has_compose_tool(ctx) and self._orchestration_enabled():
+        has_composer = self._has_compose_tool(ctx) and self._orchestration_enabled()
+        if state is not None and state.ordinary_route:
+            decision = state.ordinary_route
+            summary = {key: decision[key] for key in ("strategy", "skill_ids", "tool_ids", "expert_ids")
+                       if decision.get(key)}
+            language = resolved_runtime_language()
+            route_json = json.dumps(summary, ensure_ascii=False)
+            guidance.append(t("symphony.route.selected", language=language, route=route_json))
+            if decision.get("requires_planning") and has_composer:
+                guidance.append(t("symphony.route.graph", language=language))
+            elif not decision.get("requires_planning"):
+                guidance.append(t("symphony.route.direct", language=language))
+        if has_composer:
             guidance.append(self._build_orchestration_guidance(
                 expert_task_dispatch=self._has_expert_task_tool(ctx),
+                prepared=bool(state is not None and state.ordinary_route and state.prepared_route is not None),
             ))
         await self._write_guidance(ctx, "\n\n".join(guidance))
 
@@ -1413,7 +1663,20 @@ class SymphonyOrchestrationRail(DeepAgentRail):
         return isinstance(parameters, dict) and "plan_id" in parameters.get("properties", {})
 
     @staticmethod
-    def _build_orchestration_guidance(*, expert_task_dispatch: bool = False) -> str:
+    def _build_orchestration_guidance(*, expert_task_dispatch: bool = False, prepared: bool = False) -> str:
+        if prepared:
+            workflow_guidance = t("symphony.route.prepared", language=resolved_runtime_language())
+            candidate_guidance = ""
+        else:
+            workflow_guidance = """Call `symphony_compose_graph` with the original user task before executing
+Skills or answering when the user explicitly requests combining or
+orchestrating multiple Skills, the task needs multiple selected Skills, or
+those Skills form an ordered or dependent workflow. Pass the selected exact
+Skill IDs as `candidate_ids`."""
+            candidate_guidance = """When composition is required, pass only the selected exact capability IDs
+as `candidate_ids`; never pass all retrieval results. With automatic planning,
+only these candidates can be selected. If no candidate is known, omit
+`candidate_ids` to select from visible capabilities. """
         expert_guidance = (
             """For a `ready` graph with `metadata.plan_kind=expert_tasks`, show the plan without
 running nodes in Plan mode or when the user asks only for a plan or diagram.
@@ -1458,11 +1721,7 @@ expert. Omit `type` for automatic planning.
 Use `type=skill` or `type=expert` only when the user explicitly requests that kind
 of plan. If a requested tool is unavailable, explain the limitation.
 
-Call `symphony_compose_graph` with the original user task before executing
-Skills or answering when the user explicitly requests combining or
-orchestrating multiple Skills, the task needs multiple selected Skills, or
-those Skills form an ordered or dependent workflow. Pass the selected exact
-Skill IDs as `candidate_ids`.
+{workflow_guidance}
 
 Before starting complex work, assess whether planning would clarify the steps,
 dependencies, required capabilities, or acceptance criteria. When it would help,
@@ -1507,11 +1766,7 @@ question, a simple single-Skill command, pure search, listing, comparison, or
 recommendation, or when the user merely mentions a Skill or 技能. Capability
 discovery alone does not trigger composition.
 
-When composition is required, pass only the selected exact capability IDs
-as `candidate_ids`; never pass all retrieval results. With automatic planning,
-only these candidates can be selected. If no candidate is known, omit
-`candidate_ids` to select from visible capabilities. Before
-composing Skills, do not call `skill_tool`, `read_file`, or read any SKILL.md.
+{candidate_guidance}Before composing Skills, do not call `skill_tool`, `read_file`, or read any SKILL.md.
 
 On success without a `planned_graph`, continue the task directly with the available capabilities.
 When a graph is returned, read its status, nodes, and edges, including the

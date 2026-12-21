@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Mapping
 from contextvars import ContextVar
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard, ToolExposure
@@ -27,19 +29,74 @@ from jiuwenswarm.runtime.symphony.planning_inputs import (
 )
 if TYPE_CHECKING:
     from jiuwenswarm.runtime.symphony.service import SwarmSymphonyService
-from jiuwenswarm.runtime.symphony.llm import LLMConfig, current_request_llm_config
+from jiuwenswarm.runtime.symphony.llm import LLMConfig, current_request_llm_config, resolve_request_llm_config
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SERVICE_TIMEOUT_S = 1800.0
 _COMPOSE_SERVICE_TIMEOUT_S = 3300.0
 _COMPOSE_CALLBACK_CONTEXT: ContextVar[Any] = ContextVar("symphony_compose_callback", default=None)
+EXPERIENCE_ROUTE_TIMEOUT_S = 60.0
+PREPARED_ROUTE_ATTR = "_symphony_prepared_route"
+ROUTE_REQUEST_ID_ATTR = "_symphony_route_request_id"
 
 
 def get_swarm_symphony_service() -> SwarmSymphonyService:
     """Resolve the optional service only when a real Symphony tool uses it."""
     from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service as get_service
     return get_service()
+
+
+def _ordinary_skills(skills: dict[str, Any]) -> tuple[list[dict[str, str]], set[str]]:
+    """Check the same live session roots that skill_tool uses, including external directories."""
+    from jiuwenswarm.server.runtime.skill.skillpack import SkillPackValidationError, read_skill_kind
+
+    visible = []
+    packs = set()
+    for name, skill in skills.items():
+        directory = getattr(skill, "directory", None)
+        kind = getattr(skill, "skill_type", "")
+        if directory:
+            try:
+                kind = read_skill_kind(Path(directory), strict=True)
+            except SkillPackValidationError:
+                # A stale session entry cannot establish an executable ordinary Skill.
+                continue
+        if kind == "skillpack":
+            packs.add(name)
+            continue
+        visible.append({"id": name, "name": name, "description": skill.description or ""})
+    return visible, packs
+
+
+async def prepare_experience_route(
+    ctx: Any, *, agent: Any, query: str, experiences: list[dict[str, Any]],
+    request_id: str, model_reference: str, reconsiderations: int = 0,
+    model_provider: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Classify once before the first model turn without preparing a graph or executing a Pack."""
+    try:
+        async with asyncio.timeout(EXPERIENCE_ROUTE_TIMEOUT_S):
+            context = await SymphonyToolkit.planning_context(ctx, agent=agent, request_id=request_id)
+            if not context or not request_id:
+                return {"success": False, "reason": "routing_context_unavailable"}
+            visible = {item["id"] for item in context["skills"]}
+            candidates = [item for item in experiences if set(item["members"]).issubset(visible)]
+            if not candidates and not reconsiderations:
+                return {"success": False, "reason": "no_visible_experience"}
+            context.update(experiences=candidates, reconsiderations=reconsiderations)
+            if model_reference:
+                config = resolve_request_llm_config(model_reference)
+            elif model_provider is not None:
+                config = LLMConfig.from_model(model_provider())
+            else:
+                config = current_request_llm_config()
+            return await get_swarm_symphony_service().plan(
+                query, capability_type="auto", context=context, llm_config=config, defer_planning=True,
+            )
+    except Exception as exc:
+        logger.warning("Symphony experience routing unavailable (%s)", type(exc).__name__)
+        return {"success": False, "reason": "experience_routing_unavailable", "detail": type(exc).__name__}
 
 
 def _coerce_compose_inputs(inputs: Any) -> Any:
@@ -385,7 +442,10 @@ class SymphonyToolkit:
         kwargs.update(llm_kwargs)
         callback_context = _COMPOSE_CALLBACK_CONTEXT.get()
         if type == "auto" and callback_context is not None:
-            kwargs["context"] = await self._planning_context(callback_context)
+            kwargs["context"] = await self.planning_context(callback_context)
+            prepared_route = getattr(callback_context, PREPARED_ROUTE_ATTR, None)
+            if prepared_route is not None and kwargs["context"] is not None:
+                kwargs["prepared_route"] = prepared_route
         payload = await self._call_service("plan", query_text, **kwargs)
         if isinstance(payload, dict):
             if callback_context is not None:
@@ -396,8 +456,8 @@ class SymphonyToolkit:
         return payload
 
     @staticmethod
-    async def _planning_context(ctx: Any) -> dict[str, Any] | None:
-        agent = ctx.extra.get("_symphony_host_agent") or ctx.agent
+    async def planning_context(ctx: Any, *, agent: Any = None, request_id: str = "") -> dict[str, Any] | None:
+        agent = agent or ctx.extra.get("_symphony_host_agent") or ctx.agent
         configured_rails = getattr(agent, "configured_rails", None)
         if not callable(configured_rails):
             return None
@@ -407,7 +467,8 @@ class SymphonyToolkit:
         for rail in configured_rails():
             read_skills = getattr(rail, "get_skills_for_session", None)
             for skill in read_skills(ctx.session) if callable(read_skills) else ():
-                skills[skill.name] = {"id": skill.name, "name": skill.name, "description": skill.description}
+                skills[skill.name] = skill
+        ordinary, packs = await asyncio.to_thread(_ordinary_skills, skills)
         manager = agent.ability_manager
         controls = {"skill_tool", "list_skill", "list_tools", "capability_search",
                     "task_tool", "subagent_spawn", "ask_user"}
@@ -416,17 +477,19 @@ class SymphonyToolkit:
                  if isinstance(card, ToolCard) and card.name not in controls and not card.name.startswith("symphony_")]
         task = manager.get("task_tool")
         properties = (getattr(task, "input_params", None) or {}).get("properties", {})
-        extra = getattr(ctx.extra.get("run_context"), "extra", None)
-        if isinstance(ctx.extra.get("run_context"), dict):
-            extra = ctx.extra["run_context"].get("extra")
+        run = getattr(ctx.inputs, "run_context", None) or ctx.extra.get("run_context")
+        extra = run.get("extra") if isinstance(run, Mapping) else getattr(run, "extra", None)
+        selected = (extra or {}).get("skills") or []
+        request_id = request_id or getattr(ctx, ROUTE_REQUEST_ID_ATTR, "")
+        call_id = getattr(getattr(ctx.inputs, "tool_call", None), "id", "")
         experts = await _installed_expert_candidates()
         return {
-            "request_id": str(getattr(ctx.inputs.tool_call, "id", "") or ""),
-            "skills": list(skills.values()), "tools": tools,
+            "request_id": str(request_id or call_id or ""),
+            "skills": ordinary, "tools": tools,
             "experts": [{"id": item.descriptor.capability_id, "name": item.descriptor.name,
                          "description": item.descriptor.description}
                         for item in experts if item.descriptor.available],
-            "required_skill_ids": (extra or {}).get("skills", []),
+            "required_skill_ids": [item for item in selected if item not in packs],
             "allow_experts": "plan_id" in properties,
         }
 
