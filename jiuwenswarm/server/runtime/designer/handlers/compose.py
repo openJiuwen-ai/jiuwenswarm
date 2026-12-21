@@ -713,6 +713,12 @@ def _align_music_tracks(
     return aligned_tracks
 
 
+def _silent_shot_plan(ctx: NodeExecutionContext) -> bool:
+    meta = ctx.graph.get("metadata") or {}
+    audio = (meta.get("script_analysis") or {}).get("audio") or meta.get("audio_intent") or {}
+    return audio.get("policy") == "silent"
+
+
 def mix_compose_soundtrack(
     video: Path,
     dest: Path,
@@ -741,10 +747,13 @@ def mix_compose_soundtrack(
 
     upstream: list[Path] = []
     if ctx is not None:
+        music_only = _silent_shot_plan(ctx)
         upstream = _collect_role_audio_paths(
             ctx,
-            {"speech", "music", NODE_TYPE_AUDIO},
+            {"music", NODE_TYPE_AUDIO} if music_only else {"speech", "music", NODE_TYPE_AUDIO},
         )
+        if music_only:
+            upstream = [path for path in upstream if not is_silent_music_placeholder(path)]
         if not upstream:
             return video
 
@@ -988,20 +997,27 @@ def _assemble_film(
     ctx: NodeExecutionContext, paths: list[Path], dest: Path, stem: str, brief: str
 ) -> Path:
     """Concatenate ``paths`` into ``dest`` and lay the soundtrack on (blocking ffmpeg)."""
-    meta = ctx.graph.get("metadata") or {}
-    policy = ((meta.get("script_analysis") or {}).get("audio") or meta.get("audio_intent") or {}).get("policy")
-    if policy == "silent":
-        return silent_copy(_verified_concat(paths, dest))
-    with tempfile.TemporaryDirectory(
-        prefix="designer_compose_", ignore_cleanup_errors=True
-    ) as scratch:
-        inputs = _clips_for_supplied_music(ctx, paths, Path(scratch))
-        merged = _verified_concat(inputs, dest)
+    silent = _silent_shot_plan(ctx)
+    if silent:
+        # A silent shot plan suppresses provider audio. A separately wired
+        # soundtrack can still be supplied by the user with generation off.
+        merged = silent_copy(_verified_concat(paths, dest))
+        if not _film_has_supplied_music(ctx):
+            return merged
+        inputs = paths
+    else:
+        with tempfile.TemporaryDirectory(
+            prefix="designer_compose_", ignore_cleanup_errors=True
+        ) as scratch:
+            inputs = _clips_for_supplied_music(ctx, paths, Path(scratch))
+            merged = _verified_concat(inputs, dest)
     scored = Path(
         mix_compose_soundtrack(
             merged, dest.parent / f"{stem}_bgm.mp4", ctx=ctx, brief=brief, clip_paths=paths
         )
     )
+    if silent and scored.resolve() == merged.resolve():
+        raise RuntimeError("Compose could not add the connected soundtrack to the silent film.")
     # The prepared clips gave up their own audio for the supplied score; without the score, keep it.
     if inputs != paths and scored.resolve() == Path(merged).resolve():
         logger.warning("compose could not lay the supplied music on; keeping the clips' own audio")

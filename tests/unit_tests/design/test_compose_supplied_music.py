@@ -348,3 +348,39 @@ async def test_failed_score_falls_back_to_the_clips_own_audio(
     assert joined[0] != [clip1, clip2]
     assert joined[1] == [clip1, clip2]
     assert (tmp_path / result.output_ref["label"]).read_bytes().startswith(b"scored join 2")
+
+
+@pytest.mark.parametrize("wired, placeholder, expect_score", [
+    (True, False, True),
+    (True, True, False),
+    (False, False, False),
+])
+def test_silent_shots_keep_only_a_wired_soundtrack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wired: bool, placeholder: bool, expect_score: bool,
+) -> None:
+    graph = _graph(music_node=wired)
+    graph["metadata"] = {"script_analysis": {"audio": {"policy": "silent"}}}
+    clips = _clips(tmp_path)
+    music = tmp_path / ("bed_placeholder_silent.m4a" if placeholder else "bed_user_ref.mp3")
+    music.write_bytes(b"a" * 600)
+    ctx = _ctx(graph, *clips, music=music)
+    master, muted = clips
+    scored = tmp_path / "film_bgm.mp4"
+    scored.write_bytes(b"v" * 600)
+    monkeypatch.setattr(compose_mod, "_verified_concat", lambda paths, dest: master)
+    monkeypatch.setattr(compose_mod, "silent_copy", lambda path: muted)
+    monkeypatch.setattr(compose_mod, "_find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(compose_mod, "_media_duration_seconds", lambda *args: 12.0)
+    monkeypatch.setattr(compose_mod, "_probe_has_audio", lambda *args: False)
+    seen = []
+
+    def mix(ffmpeg, tracks, dest, duration):
+        seen.extend(tracks)
+        return music
+
+    monkeypatch.setattr(compose_mod, "_mix_audio_tracks", mix)
+    monkeypatch.setattr(compose_mod, "_mux_bgm", lambda ffmpeg, video, audio, dest: video == muted)
+    monkeypatch.setattr(compose_mod, "_verify_scored_film", lambda *args, **kwargs: None)
+    result = compose_mod._assemble_film(ctx, list(clips), master, "film", "")
+    assert result == (scored if expect_score else muted)
+    assert seen == ([music] if expect_score else [])
