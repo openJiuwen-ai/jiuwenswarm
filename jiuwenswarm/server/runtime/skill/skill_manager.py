@@ -3424,6 +3424,8 @@ class SkillManager:
         if not isinstance(entries, list):
             raise ValueError("参数 entries 必须是数组")
 
+        from openjiuwen.agent_evolving.protocols import VALID_SECTIONS
+
         normalized_entries: list[EvolutionEntry] = []
         for idx, item in enumerate(entries):
             if not isinstance(item, dict):
@@ -3434,7 +3436,11 @@ class SkillManager:
                 raise ValueError(f"entries[{idx}].id 不能为空")
             if not isinstance(content, str):
                 raise ValueError(f"entries[{idx}].change.content 必须是字符串")
-            normalized_entries.append(EvolutionEntry.from_dict(item))
+            entry = EvolutionEntry.from_dict(item)
+            # Apply the same section contract to every action before rendering any files.
+            if not isinstance(entry.change.section, str) or entry.change.section not in VALID_SECTIONS:
+                raise ValueError(f"entries[{idx}].change.section 无效")
+            normalized_entries.append(entry)
 
         evo_path = skill_dir / _EVOLUTION_FILENAME
         evo_file = EvolutionFile.empty(skill_id=name)

@@ -243,6 +243,47 @@ async def test_evolution_save_omits_skipped_entries_from_preview(manager: SkillM
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["append", "skip"])
+async def test_evolution_save_checks_sections_before_rendering(manager: SkillManager, monkeypatch, action: str) -> None:
+    from unittest.mock import AsyncMock
+
+    name = "local-doc"
+    skill = manager._skills_dir / name
+    _write_skill(skill, name=name)
+    manager._add_local_skill({"name": name, "source": "local"})
+    entries = _pending_evolution(name)["entries"]
+    entries[0]["change"].update(action=action, section="Uncategorized")
+    render = AsyncMock(return_value=(b"", {}))
+    monkeypatch.setattr("jiuwenswarm.server.runtime.skill.skill_manager._render_evolution_files", render)
+
+    with pytest.raises(ValueError, match="section"):
+        await manager.handle_skills_evolution_save({"name": name, "entries": entries})
+    render.assert_not_awaited()
+    assert not (skill / "evolutions.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_evolution_save_preserves_files_on_incomplete_render(manager: SkillManager, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.agent_evolving.checkpointing.evolution_store import EvolutionStore
+
+    name = "local-doc"
+    skill = manager._skills_dir / name
+    _write_skill(skill, name=name)
+    manager._add_local_skill({"name": name, "source": "local"})
+    await manager.handle_skills_evolution_save({"name": name, "entries": _pending_evolution(name)["entries"]})
+    paths = [skill / "SKILL.md", skill / "evolutions.json", skill / "evolution" / "troubleshooting.md"]
+    before = [p.read_bytes() for p in paths]
+    monkeypatch.setattr(EvolutionStore, "render_evolution_markdown", AsyncMock())
+
+    with pytest.raises(RuntimeError, match="Incomplete evolution Markdown"):
+        changed = _pending_evolution(name, "New")["entries"]
+        await manager.handle_skills_evolution_save({"name": name, "entries": changed})
+    assert [p.read_bytes() for p in paths] == before
+
+
+@pytest.mark.asyncio
 async def test_evolution_save_rolls_back_generated_files(manager: SkillManager, monkeypatch) -> None:
     name = "document-review"
     skill = manager._skills_dir / name
