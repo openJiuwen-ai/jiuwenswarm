@@ -317,7 +317,8 @@ async def test_explicit_expert_membership_changes_use_stable_scope(monkeypatch):
     revoke = AsyncMock()
 
     @asynccontextmanager
-    async def lease(_config, *, create=False):
+    async def lease(_config, *, create=False, managed_only=True):
+        assert managed_only is True
         assert create is (client.attach_collective.await_count == 0)
         yield client, "service-admin", ("org", "", "user")
 

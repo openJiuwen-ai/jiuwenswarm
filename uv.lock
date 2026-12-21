@@ -2818,7 +2818,7 @@ wheels = [
 [[package]]
 name = "jiuwenmemory"
 version = "0.2.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-memory.git?rev=release%2F0.2.3#794aa5014a6ec0dfae57fcea86cc7889a5d41506" }
+source = { git = "https://gitcode.com/openJiuwen/agent-memory.git?rev=release%2F0.2.3#54fa543c0f0bf6e82b21218d5339dadbe413b271" }
 dependencies = [
     { name = "cryptography" },
     { name = "jieba" },

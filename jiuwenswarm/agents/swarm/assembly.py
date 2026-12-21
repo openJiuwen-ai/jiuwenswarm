@@ -743,8 +743,11 @@ def enrich_team_spec_for_swarm(
     if "extension_bus" in getattr(SwarmBuildContext, "__dataclass_fields__", {}):
         context_kwargs["extension_bus"] = extension_bus
     base = SwarmBuildContext(**context_kwargs)
-    from jiuwenswarm.common.team_memory_binding import team_memory_key, uses_jiuwen_team_memory
-    if uses_jiuwen_team_memory(config, mode):
+    from jiuwenswarm.common.memory_config import team_memory_route
+    from jiuwenswarm.common.team_memory_binding import team_memory_key
+
+    route = team_memory_route(config, mode)
+    if route != "native":
         from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
         from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
             get_collective_memory_owner,
@@ -752,7 +755,17 @@ def enrich_team_spec_for_swarm(
         base.memory_agent_name = "main_agent"
         base.memory_project = resolve_coding_memory_project_name(project_dir)
         base.memory_group = agent_group_name or ""
-        base.memory_team = team_memory_key(*get_collective_memory_owner(config), base.memory_group)
+        if route == "external":
+            from urllib.parse import quote
+
+            # Collective dimension keys already include org and space, but lack a user axis.
+            org, bot, user = TenantContext.current_triple()
+            if org and bot and user:
+                prefix = quote(user, safe="") + ":"
+                base.memory_project = prefix + base.memory_project
+                base.memory_team = prefix + team_memory_key(org, bot, user, base.memory_group)
+        elif route == "personal":
+            base.memory_team = team_memory_key(*get_collective_memory_owner(config), base.memory_group)
         base.bind_memory_membership_hook()
         if spec.memory is not None:
             spec.memory = spec.memory.model_copy(update={"enabled": False})

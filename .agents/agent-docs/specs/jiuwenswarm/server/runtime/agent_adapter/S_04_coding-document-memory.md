@@ -62,13 +62,13 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 `server/runtime/managed_memory_http.py`；验证入口为
 `tests/unit_tests/agentserver/memory/test_local_connection.py` 及既有记忆、模型重载测试。
 
-## 单人 Work / Code 外置 HTTP 服务
+## 外置 HTTP 服务
 
-- `JIUWEN_MEMORY_EXTERNAL_ENABLED=true` 显式选择外置服务，两种版本默认均关闭。开关只在部署环境中设置，独立于 `memory.engine` 和会话默认选择。开启后跳过 Local 初始化、内置 HTTP 启动和预热，Team 不使用此连接。凭据无效时不回退其他连接。
-- 个人版从 `JIUWEN_MEMORY_BASE_URL` 和 `JIUWEN_MEMORY_API_KEY` 读取连接，按宿主 `memory.builtin.jiuwen` 中的 `identity_org`、`identity_user` 和 `agent_id` 绑定，缺省为 `local`、`developer` 和 `main_agent`。企业版只读取当前租户的凭据，禁止使用个人密钥。
-- 企业版开启外置服务后，每个业务集群的 AgentServer Pod 由部署方注入同一独立 Agent Memory 的 `JIUWEN_MEMORY_BASE_URL` 和只读凭据目录 `JIUWEN_MEMORY_EE_KEY_DIR`。目录须为绝对路径，每个文件以 `build_tenant_key(group_id, bot_id, user_id)` 命名，内容为该租户独有的 Bearer 凭据。服务端须将此凭据绑定到 `org=group_id`、`user=tenant_key`，限制为该主体自己的数据。连接配置不从会话或插件参数接收。
-- 企业版开启外置服务且租户连接配置有效时，租户池首次创建 Manager 时在共享租户目录获取文件锁。持锁期间检查播种标记、安装插件并登记安装记录，最后写入标记。获取锁失败时跳过本次播种，保留显式卸载状态。默认选择遵循 `memory.plugin.default_enabled` 和会话装备快照，显式空列表保持关闭。Team 不走此分支。地址或凭据缺失、租户三元组不完整、有占位值或与绑定键不符时跳过装配，不启动个人服务。三元组各字段禁止包含 `::` 或在首尾使用 `:`，以免与键分隔符混淆。若凭据在可用性检查通过后、Rail 装配时失效，本轮跳过记忆，保留会话插件选择，其他插件错误仍按原规则处理。装配检查只确认本地配置，连通性和鉴权由真实请求验证。
-- 企业 HTTP 的 `agent_id` 取 bot，`user_id` 取 tenant_key。HTTP 适配器以稳定用户键作为远端 session，业务会话和 Pod 切换均不改变记忆归属。不同集群的隔离依赖部署方分配独立服务和持久化目录。项目键仍遵循现有规则。只保证回写成功后可检索，切换会话不会同步等待异步回写。
+- 在部署环境中设置 `JIUWEN_MEMORY_EXTERNAL_ENABLED=true` 和 `JIUWEN_MEMORY_BASE_URL`。开关默认关闭，独立于 `memory.engine` 和会话默认选择。开启后跳过 Local 初始化、内置 HTTP 启动和预热。连接不可用时不回退其他连接。
+- 个人版单人会话还须设置 `JIUWEN_MEMORY_API_KEY`，按宿主 `memory.builtin.jiuwen` 中的 `identity_org`、`identity_user` 和 `agent_id` 绑定，缺省为 `local`、`developer` 和 `main_agent`。个人版 Team 不使用外置连接。
+- 企业版使用受网络隔离的 Agent Memory 企业版入口。AgentServer 在建立 HTTP 连接时从环境读取共享的 `JIUWEN_MEMORY_API_KEY`，仅用于服务鉴权，密钥不进入插件选项。AgentServer 从已认证请求上下文绑定 `org=group_id`、`space=bot_id`、`user=user_id`。工作区租户键只用于工作区定位。连接和身份不从插件、会话参数或个人密钥读取。无效身份跳过装配。单人会话传入实际 session，回写成功后同一用户可跨会话检索。
+- 租户池首次创建 Manager 时，在共享租户目录获得文件锁后检查播种标记、安装插件并登记安装记录，最后写入标记。获取锁失败跳过本次播种。保留显式卸载、会话装备快照和 `memory.plugin.default_enabled` 选择。预检只检查本地配置，真实请求仍须通过服务端授权。
+- 企业版 Work Cluster 使用同一 HTTP 服务的 Team Rail。项目和团队维度没有独立的用户字段，故给两种 ID 加上转义后的用户前缀。按组织、空间、用户、成员及维度校验共享权限，成员登记失败跳过记忆，不回退本地记忆。不同业务集群须隔离服务和持久化目录。
 
 ## 身份和存储
 
@@ -105,11 +105,11 @@ Team Harness 由宿主直接从内置包加载记忆 Rail 工厂，按会话插�
 
 `attach_only` 是被动事件订阅，不调整宿主的记忆 Rail；真实输入仍按原规则移除入口的普通记忆 Rail。同一 DeepAdapter 的内置记忆配置协调必须串行覆盖判断、注册、清理和注销，避免请求与配置刷新重复释放同一对象；不同 Adapter 独立协调。回归与故障依据见 [Team 记忆 Rail 并发卸载修复](../../../../../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261126_1052_team-memory-rail-race.md)。
 
-team.work、team.code 在 memory.builtin.provider=jiuwen 时进入 Jiuwen 路线，Team Harness 根据会话的内置记忆插件选项装配 Team Rail，旧会话无装备时沿用插件默认值。关闭插件后不再召回或写回，也不启用旧 Team 记忆。内置监听器及宿主团队坐标须可用；缺少团队坐标时记录告警并跳过 Rail，初始化失败不回退旧记忆。team.design 和 provider 为空时保持原生路线；单人 Work/Code 的长期记忆独立由会话插件控制。
+除上述企业版 Work Cluster 外，team.work、team.code 在 memory.builtin.provider=jiuwen 时进入 Jiuwen 路线，Team Harness 根据会话的内置记忆插件选项装配 Team Rail，旧会话无装备时沿用插件默认值。关闭插件后不再召回或写回，也不启用旧 Team 记忆。内置监听器及宿主团队坐标须可用；缺少团队坐标时记录告警并跳过 Rail，初始化失败不回退旧记忆。team.design 和 provider 为空时保持原生路线；单人 Work/Code 的长期记忆独立由会话插件控制。
 
 团队入口通过 SwarmBuildContext 绑定账号、项目与团队，在 Swarm 内部保留专家团标识用于派生稳定团队键与解析成员模板身份（包括 role="leader" 对应的 {专家团}:leader），但向 Memory 仅绑定和登记项目与团队维度，不向 Memory 传递或登记 group 维度。常规集群使用主 Agent 身份，专家团的稳定专家（含配置了 leader 模板的团长）使用模板身份，临时成员使用 main_agent。每位回答者各持 Rail、Provider 和缓存。SDK 按规范文档根共享 Runtime，首份配置生效，后续差异告警。入口只装配 Rail，答复者负责预取和回写。恢复时按当前配置解析记忆身份。SDK 始终提供共享文档根，每次请求解析调用身份。HTTP 通过现有可信连接调用服务端 Runtime。
 
-团队键按归属账号和专家团派生。项目使用宿主确定的项目键，无项目时为 default。Swarm 经专用管理身份在内置服务所拥有的库上管理成员，不向 HTTP 客户端授予管理权限，不访问旧 SDK 或外部 HTTP。服务离线时跳过登记和新增成员；专家团从未安装切换为已安装时，恢复当前包模板成员及 main_agent 在同一团队的既有离队资格。重复安装已启用的包与普通会话重建均保留显式移出结果。撤权和重装恢复记录按同一账号的操作顺序持久化，在内置服务下次开放监听前重放，成功后清除。登记失败同步到成员恢复使用的 seed，恢复成员与 Leader 一样跳过 Team 记忆 Rail。
+内置服务的团队键按归属账号和专家团派生。项目使用宿主确定的项目键，无项目时为 default。Swarm 经专用管理身份在内置服务所拥有的库上管理成员，不向 HTTP 客户端授予管理权限，不访问旧 SDK 或外部 HTTP。服务离线时跳过登记和新增成员；专家团从未安装切换为已安装时，恢复当前包模板成员及 main_agent 在同一团队的既有离队资格。重复安装已启用的包与普通会话重建均保留显式移出结果。撤权和重装恢复记录按同一账号的操作顺序持久化，在内置服务下次开放监听前重放，成功后清除。登记失败同步到成员恢复使用的 seed，恢复成员与 Leader 一样跳过 Team 记忆 Rail。
 
 Team 的四个工具为 team_memory_search/read/write/edit。每次搜索使用请求的总条数预算及前置成员和分享校验。自动提炼由真人成功回合或子任务验收触发，单次抽取决定条目的合适落点。敏感内容过滤沿用原开关，覆盖显式写改及自动回写。
 
