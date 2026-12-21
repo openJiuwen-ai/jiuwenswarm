@@ -220,17 +220,8 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 判断归 CompatibleTodoModifyTool 的保存前共用入口；不在 TaskExecutionRail 添加业务完成拦截、初始化执行上下文
 或专用调度。skill_complete 调用同一判定函数。详见 [[S_01]] 及 SkillTurbo 的 S_14。
 
-## 多守卫同轮 HOLD 的统一提交
+## Flash 主会话共用一个正文缓冲
 
-正文缓冲是全局单份、没有 hold id。同一轮里若有第二个守卫（Flash 产物交付守卫
-`FlashArtifactDeliveryRail`，见 [[S_30]]）也要 HOLD，后写者会清空前者的缓冲，先到的
-RELEASE 又会提前放出对方想丢弃的正文。约定：
+FlashTurnGuardRail 在模型返回后先检查 Todo，再检查交付。FlashTodoRail 继续管理计划和催办预算。只暂存一份正文，每次替换前需确认已丢弃草稿。待办需要续接时先处理待办，文件核对留到下一次纯文本收尾。还存在打开的任务段时，在释放最终正文前关段，保留未完成项的原始状态。
 
-- 本轮写了 HOLD 的参与方只向回合级协调器 `RoundHoldCoordinator`（`todo_close_gate.py`，
-  状态放在回合级 extra）登记意图：DROP / RELEASE；全部登记后由最后登记的一方统一写入
-  一帧。任一方要 DROP 即 DROP，否则 RELEASE。
-- 只有一个参与方时，登记即提交，行为与无协调器时逐帧一致；Code 模式
-  `CodeTaskPlanningRail` 与普通模式 `TaskExecutionRail` 不接入协调器，收口不变。
-- 参与方异常退出没有登记时，`FlashArtifactDeliveryRail.after_invoke` 无条件提交；
-  未登记意图按 RELEASE。
-- 回归入口：`test_flash_artifact_delivery_guard.py`（双 HOLD 用例）。
+文件补发使用真实工具，沿用权限、去重和工具回执。等待用户、强制结束、截断或取消时不发起补发。after_invoke 只清理回合，不补发协议事件。其他模式继续使用原有收尾流程。

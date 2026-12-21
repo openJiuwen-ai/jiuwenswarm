@@ -79,8 +79,3 @@ class FlashStreamEventRail(JiuSwarmStreamEventRail):
                 return written, written
             return UncertainTaskWrite(written, written)
         return written, None
-
-    @staticmethod
-    def publish_turn_complete(payload: dict) -> dict:
-        """The adapter already owns the outgoing stream when the final result is known."""
-        return {"event_type": "turn.complete", **payload}

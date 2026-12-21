@@ -59,10 +59,7 @@ from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars impo
     reset_effective_request_workspace_dir,
     set_effective_request_workspace_dir,
 )
-from jiuwenswarm.agents.harness.common.tools.todo_resume import (
-    bump_todo_generation_token,
-    is_persistent_todo,
-)
+from jiuwenswarm.agents.harness.common.tools.todo_resume import bump_todo_generation_token
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep, interface_flash
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
@@ -199,6 +196,8 @@ class _Turn:
 
     frames: list[tuple[str, Any]] = field(default_factory=list)
     turn_complete: dict[str, Any] | None = None
+    local_tasks: dict[str, Any] | None = None
+    stream_ended: bool = False
     answer: str = ""
     disk: dict[str, str] = field(default_factory=dict)
     work_calls: int = 0
@@ -370,11 +369,15 @@ class _Rig:
                 request = SimpleNamespace(request_id=request_id, channel_id="web")
                 async for frame in self.adapter.process_message_stream_impl(request, consume_round):
                     event = (frame.payload or {}).get("event_type")
+                    if frame.is_complete:
+                        assert not record.stream_ended
+                        record.stream_ended = True
                     if event in ("chat.system_notice", "chat.final"):
                         record.frames.append((event, frame.payload))
                     if event == TURN_COMPLETE_STREAM_TYPE:
                         record.turn_complete = frame.payload
                         record.frames.append((TURN_COMPLETE_STREAM_TYPE, frame.payload))
+                record.local_tasks = self.todo_rail.task_summary(request_id)
             else:
                 await consume_round()
         finally:
@@ -457,8 +460,14 @@ def _ids(count: int) -> list[str]:
 
 def _assert_single_terminal(turn: _Turn, turn_ids: list[str]) -> dict[str, Any]:
     """§7.2 断言：恰好一帧、无 in_progress 悬挂、无假完成、收尾帧排在正文之后。"""
-    assert turn.types.count(TURN_COMPLETE_STREAM_TYPE) == 1
-    terminal = turn.turn_complete
+    if turn.local_tasks is not None:
+        assert TURN_COMPLETE_STREAM_TYPE not in turn.types and turn.turn_complete is None
+        assert turn.stream_ended and turn.types.count("chat.final") == 1
+        assert "chat.system_notice" not in turn.types
+        terminal = turn.local_tasks
+    else:
+        assert turn.types.count(TURN_COMPLETE_STREAM_TYPE) == 1
+        terminal = turn.turn_complete
     assert terminal is not None
     verdicts = terminal["todo_verdicts"]
     assert sorted(item["todo_id"] for item in verdicts) == sorted(turn_ids)
@@ -476,13 +485,13 @@ def _assert_single_terminal(turn: _Turn, turn_ids: list[str]) -> dict[str, Any]:
                 assert turn.work_calls > 0, "证据判定不得只凭 todo 工具调用成立"
         else:
             assert turn.disk[item["todo_id"]] != "completed"
-    # 无正文折叠：正文（answer）排在任务段事件之后；turn.complete 是收尾帧，其后不再
-    # 出现任务段 / 正文帧，前端据此在 turn_end 关段。
+    # Flash 用已有正文和传输终态，Deep / Code 保持回合帧。
     types = turn.types
     task_indexes = [index for index, kind in enumerate(types) if kind.startswith("task.")]
     assert types.index("answer") > (task_indexes[-1] if task_indexes else -1)
-    assert types.index(TURN_COMPLETE_STREAM_TYPE) > types.index("answer")
-    tail = types[types.index(TURN_COMPLETE_STREAM_TYPE) + 1:]
+    end = "chat.final" if turn.local_tasks is not None else TURN_COMPLETE_STREAM_TYPE
+    assert types.index(end) > types.index("answer")
+    tail = types[types.index(end) + 1:]
     assert not [kind for kind in tail if kind.startswith("task.") or kind in {"answer", "llm_output"}]
     return terminal
 
@@ -535,13 +544,18 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior, m
 
 
 @pytest.mark.asyncio
-async def test_todo_then_delivery_nudge_shares_one_turn_without_automatic_send(monkeypatch, tmp_path):
-    """同一请求先补任务状态，再提醒发文件。模型没有发送时只出通知，不代发。"""
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypatch, tmp_path, confirmed):
+    """同一请求先补任务状态，再实际调用发送工具。未取得回执时保留正文说明。"""
     from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
 
-    send = Mock(return_value="unexpected send")
+    send = Mock(return_value="OK" if confirmed else "[ERROR]: offline")
     rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
     report = str(rig.workspace / "report.pdf")
+    monkeypatch.setattr(
+        delivery, "confirmed_delivery_versions",
+        lambda paths, **kw: {report: delivery.file_version(report)} if confirmed else {},
+    )
     check = AsyncMock(return_value=json.dumps({"deliver": [report], "missing": [report], "skip_reason": "none"}))
     monkeypatch.setattr(delivery, "call_delivery_check_model", check)
     monkeypatch.setattr(delivery, "_is_contract_governed", lambda: False)
@@ -557,24 +571,151 @@ async def test_todo_then_delivery_nudge_shares_one_turn_without_automatic_send(m
             _text("已生成。"),
             _done(rig, ["report"]),
             _text("报告已准备好。"),
-            _text("文件尚未发送。"),
+            _text("报告已生成。"),
         ], query=query)
-        result = _assert_single_terminal(turn, ["report"])
+        _assert_single_terminal(turn, ["report"])
         assert turn.disk == {"report": "completed"}
-        assert turn.answer == "文件尚未发送。"
         assert turn.types.count("todo_close_drop") == 2
-        assert turn.types[-3:] == ["chat.final", "chat.system_notice", "turn.complete"]
-        assert turn.types.count("chat.system_notice") == 1
-        notice = turn.frames[-2][1]
-        assert notice["notice_type"] == "undelivered_artifacts"
-        assert report in notice["content"]
-        assert notice["content"] == result["undelivered_notice"]
-        assert result["undelivered_artifacts"] == [{"path": report, "reason": "not_attempted"}]
+        assert turn.types[-1] == "chat.final"
         assert json.loads(check.await_args.args[2])["user_request"] == text
-        send.assert_not_called()
+        send.assert_called_once_with({"abs_file_path_list": [report]})
+        assert turn.answer.count("尚未确认送达") == (0 if confirmed else 1)
+        assert check.await_count == 1
         assert not turn.pushed
     finally:
         await rig.stop()
+
+
+def _assert_flash_delivery_end(turn: _Turn):
+    assert "chat.system_notice" not in turn.types and "turn.complete" not in turn.types
+    assert turn.stream_ended and turn.types.count("chat.final") == 1
+    assert not turn.pushed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", [
+    "local_only", "draft", "asking_confirmation", "invalid", "only_missing", "changed", "attempted", "no_route",
+])
+async def test_flash_delivery_never_guesses_or_retries(monkeypatch, tmp_path, scenario):
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+
+    send = Mock(return_value="[ERROR]: offline")
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = rig.workspace / "report.pdf"
+    paths = [str(report)]
+
+    async def judge(*args):
+        if scenario == "changed":
+            report.write_bytes(b"new version")
+        skip = scenario if scenario in ("local_only", "draft", "asking_confirmation", "invalid") else "none"
+        return json.dumps({"deliver": [] if scenario == "only_missing" else paths,
+                           "missing": paths, "skip_reason": skip})
+
+    monkeypatch.setattr(delivery, "call_delivery_check_model", judge)
+    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
+    if scenario == "no_route":
+        monkeypatch.setattr(guard, "get_send_file_request_context", lambda: {"request_id": "other"})
+    await rig.start()
+    try:
+        steps = [("tools", [("bash", {"path": str(report), "marker": True})])]
+        if scenario == "attempted":
+            steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
+        turn = await rig.turn([*steps, _text("报告已生成。")])
+        assert send.call_count == int(scenario == "attempted")
+        _assert_flash_delivery_end(turn)
+        if scenario in ("only_missing", "changed", "attempted", "no_route"):
+            assert "尚未确认送达" in turn.answer
+        else:
+            assert turn.answer == "报告已生成。"
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_flash_unavailable_check_only_reports_unconfirmed_attempts(monkeypatch, tmp_path, confirmed):
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+
+    send = Mock(return_value="OK" if confirmed else "[ERROR]: offline")
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = str(rig.workspace / "report.pdf")
+    draft = str(rig.workspace / "draft.pdf")
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
+    monkeypatch.setattr(
+        delivery, "confirmed_delivery_versions",
+        lambda paths, **kw: {report: delivery.file_version(report)} if confirmed else {},
+    )
+    await rig.start()
+    try:
+        turn = await rig.turn([
+            ("tools", [("bash", {"path": report, "marker": True, "content": "report"})]),
+            ("tools", [("bash", {"path": draft, "marker": True, "content": "draft"})]),
+            ("tools", [("send_file_to_user", {"abs_file_path_list": [report]})]),
+            _text("文件已生成。"),
+        ], query="发送报告，草稿仅保存在本地。")
+        check.assert_awaited_once()
+        candidates = json.loads(check.await_args.args[2])["candidates"]
+        assert {item["path"] for item in candidates} == ({draft} if confirmed else {report, draft})
+        send.assert_called_once_with({"abs_file_path_list": [report]})
+        assert turn.answer == "文件已生成。" + ("" if confirmed else "\n\n以下文件尚未确认送达：report.pdf。")
+        _assert_flash_delivery_end(turn)
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypatch, tmp_path):
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+
+    send = Mock(return_value="OK")
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = str(rig.workspace / "report.pdf")
+    appendix = str(rig.workspace / "appendix.pdf")
+    decision = json.dumps({"deliver": [report, appendix], "missing": [report], "skip_reason": "none"})
+    check = AsyncMock(side_effect=[decision, None])
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
+    monkeypatch.setattr(
+        delivery, "confirmed_delivery_versions", lambda paths, **kw: {report: delivery.file_version(report)},
+    )
+    await rig.start()
+    try:
+        turn = await rig.turn([
+            ("tools", [("bash", {"path": report, "marker": True, "content": "report"})]),
+            ("tools", [("bash", {"path": appendix, "marker": True, "content": "appendix"})]),
+            _text("文件已生成。"),
+            _text("报告已发送。"),
+        ], query="发送报告和附录。")
+        assert check.await_count == 2
+        send.assert_called_once_with({"abs_file_path_list": [report]})
+        assert turn.answer == "报告已发送。\n\n以下文件尚未确认送达：appendix.pdf。"
+        _assert_flash_delivery_end(turn)
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.parametrize("reason", [None, "", "unknown", "draft", "local_only", "not_final", "asking_confirmation"])
+def test_flash_auto_delivery_requires_an_explicit_decision(reason):
+    from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
+
+    raw = json.dumps({"deliver": ["a"], "missing": ["a"], "skip_reason": reason})
+    assert parse_delivery_check(raw, ["a"], strict=True).exempt
+
+
+def test_flash_guard_rejects_scratch_and_outside_paths(tmp_path):
+    from jiuwenswarm.agents.harness.flash.rails.flash_turn_guard_rail import _safe_artifact
+
+    root = tmp_path / "workspace"
+    scratch = root / "_work"
+    scratch.mkdir(parents=True)
+    for path in (tmp_path / "outside.pdf", scratch / "internal.pdf", root / "report.pdf"):
+        path.write_text("test", encoding="utf-8")
+        assert _safe_artifact(str(path), str(root)) == (path.parent == root)
 
 
 # -- §7.2 第三组：终态边界（stub I / J / K / L / M）-------------------------------
@@ -627,8 +768,8 @@ async def test_group3_new_question_leaves_leftover_untouched(monkeypatch, tmp_pa
             await _leave_unfinished(rig)
             turn = await rig.turn([_text("今天是晴天。")], query="今天天气怎么样")
 
-            assert turn.types.count(TURN_COMPLETE_STREAM_TYPE) == 1
-            terminal = turn.turn_complete
+            assert TURN_COMPLETE_STREAM_TYPE not in turn.types and turn.stream_ended
+            terminal = turn.local_tasks
             assert terminal is not None
             assert terminal["outcome"] == "no_todos"
             assert terminal["todo_verdicts"] == [] and terminal["unfinished_todo_ids"] == []
@@ -793,43 +934,55 @@ async def test_deep_auto_continued_round_inherits_unfinished_todos(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_personal_reminder_lifecycle_without_execution_events(monkeypatch, tmp_path):
-    """#8570 的四轮输入，再按不含日期的标题删除。"""
+@pytest.mark.parametrize("text", ["明天提醒我开会，现在就做报告", "帮我添加一个待办：整理报告"])
+async def test_flash_todo_plans_only_the_tool_arguments(monkeypatch, tmp_path, text):
+    """用户消息里的提醒词不能拦截执行计划，也不能将普通任务改写为持久提醒。"""
     rig = _Rig(monkeypatch, tmp_path)
     await rig.start()
-    model_calls = AsyncMock(wraps=rig.model.invoke)
-    monkeypatch.setattr(rig.model, "invoke", model_calls)
-    item = {"id": "report", "content": "明天下午2点提交测试报告"}
-    revised = dict(item, content="后天下午3点提交测试报告", status="pending")
     try:
-        for text, args, expected in [
-            ("帮我添加一个待办：明天下午2点提交测试报告", {"action": "create", "todos": [item]}, item),
-            ("我有哪些待办事项？", {"action": "list"}, item),
-            ("把'提交测试报告'的截止时间改为后天下午3点",
-             {"action": "modify", "modify_action": "update", "todos": [revised]}, revised),
-            ("我有哪些待办事项？", {"action": "list"}, revised),
-            ("把提交测试报告这个待办删了", {"action": "modify", "modify_action": "delete", "ids": ["report"]}, None),
+        query = "你收到一条消息：\n" + json.dumps({
+            "type": "user input", "source": "officeclaw", "preferred_response_language": "cn", "content": text,
+        }, ensure_ascii=False)
+        create = {"action": "create", "todos": [{"id": "report", "content": "整理报告"}]}
+        turn = await rig.turn([
+            ("tools", [("todo", create)]), _done(rig, ["report"]), _text("报告已整理。"),
+        ], query=query)
+        assert turn.disk == {"report": "completed"}
+        snapshots = [body["tasks"] for kind, body in turn.frames if kind == "task.update"]
+        assert [rows[0]["status"] for rows in snapshots] == ["in_progress", "completed"]
+        assert all(len(rows) == 1 and rows[0]["task_content"] == "整理报告" for rows in snapshots)
+        rows = await rig._disk_rows()
+        assert not (rows[0].meta_data or {}).get("persistent")
+        assert "todo.updated" not in turn.types and "turn.complete" not in turn.types
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_personal_reminders_are_not_execution_work(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch, tmp_path)
+    await rig.start()
+    try:
+        item = {"id": "memo", "content": "明天下午2点提交报告"}
+        # A previous release stored user reminders in the same file. Exercise real CAS.
+        engine = rig.todo_rail.engines["list"]
+        path = Path(engine._get_file_path(rig.session_id))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = dict(item, status="pending", meta_data={"persistent": True, "unknown": 42})
+        path.write_text(json.dumps({"todos": [old], "revision": 7, "plan_id": "old"}), encoding="utf-8")
+        turn = await rig.turn([_create(rig, ["A"]), _done(rig, ["A"]), _text("已整理。")], query="整理报告")
+        assert turn.disk == {"A": "completed", "memo": "pending"}
+        assert all("memo" not in str(body) for k, body in turn.frames if k.startswith("task."))
+        for args in [
+            {"action": "list"}, {"action": "get", "id": "memo"},
+            {"action": "modify", "modify_action": "delete", "ids": ["memo"]},
+            {"action": "modify", "modify_action": "update", "todos": [dict(item, content="new")]},
         ]:
-            query = "你收到一条消息：\n" + json.dumps({
-                "type": "user input", "source": "officeclaw", "preferred_response_language": "cn", "content": text,
-            }, ensure_ascii=False)
-            calls = rig.model.main_calls
-            turn = await rig.turn([("tools", [("todo", args)]), _text("已处理。")], query=query)
-            rows = await rig._disk_rows()
-            if expected:
-                assert turn.disk == {"report": "pending"}
-                assert is_persistent_todo(rows[0]) and rows[0].content == expected["content"]
-                if args["action"] == "list":
-                    reply = model_calls.await_args.args[0][-1]
-                    content = reply["content"] if isinstance(reply, dict) else reply.content
-                    assert expected["content"] in content and "pending" in content
-                assert "task.update" not in turn.types
-            else:
-                assert rows == []
-            assert rig.model.main_calls == calls + 2
-            assert turn.answer == "已处理。"
-            assert "task.start" not in turn.types
-            assert turn.turn_complete["outcome"] == "no_todos"
+            turn = await rig.turn([("tools", [("todo", args)]), _text("无法操作个人提醒。")],
+                                  query="把提交报告这个待办删了")
+            assert not any(k.startswith("task.") for k in turn.types)
+            assert not any(item["content"] in str(body) for k, body in turn.frames if k == "tool_result")
+            assert old in json.loads(path.read_text(encoding="utf-8"))["todos"]
     finally:
         await rig.stop()
 

@@ -13,6 +13,7 @@ from openjiuwen.core.session.stream import OutputSchema
 from jiuwenswarm.agents.harness.common.rails.todo_close_gate import TodoCloseGate, round_hold_coordinator
 from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
     TODO_CLOSE_DROP_STREAM_TYPE,
+    TODO_CLOSE_HOLD_STREAM_TYPE,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,27 @@ class FlashCloseGate(TodoCloseGate):
         self.nudge_id = None
         self._ticket = None
         self._ack = None
+
+    async def hold_reply(self, session):
+        """Keep the final answer behind the last segment, even after a Todo retry."""
+        if session is not None and not self._hold_pending and not self._undelivered:
+            self._hold_pending = await self.write_control(session, TODO_CLOSE_HOLD_STREAM_TYPE)
+
+    @property
+    def held(self):
+        return self._hold_pending and not self._undelivered
+
+    async def replace_with_delivery(self, session, response, call):
+        # A normal tool call, not a skipped nudge. Never overwrite an escaped answer.
+        if not self.held or self._coordinator is not None:
+            return False
+        if not await self._confirm_drop(session):
+            self._undelivered = "release"
+            return False
+        self._mark_delivered("drop", True)
+        response.content = ""
+        response.tool_calls = [call]
+        return True
 
     def join_delivery_hold(self, ctx):
         # 仅双方都成功 HOLD 时才接入共同提交。单方仍使用带票据的丢弃确认。

@@ -17,6 +17,7 @@ _TODO_DISCIPLINE_CN = """# todo 纪律
 - 任务包含多个存在先后顺序或依赖关系的阶段，需要跨多轮工具调用逐步推进，且让用户看到整体进展确有必要
 
 **何时不创建：**
+- 个人备忘、提醒、定时发送不进入执行计划。混合请求只为现在执行的工作建计划，不得声称已设置提醒。
 - 任务本身简单：一次性问答、单一动作，或几步连续操作即可直接完成
 - 直接执行比先规划更高效的场景
 - 用户意图仅是列出计划或清单，本轮并不要求实际推进工作——直接在回复中以文本或表格呈现清单，勿调用 todo 工具
@@ -45,6 +46,8 @@ _TODO_DISCIPLINE_EN = """# todo Discipline
 - The task has several stages with a real sequence or dependency between them, spans multiple rounds of tool calls, and visibility into overall progress is genuinely useful
 
 **When NOT to create:**
+- Keep personal reminders and scheduled sends out of the plan. Plan only work requested now. \
+Never claim a reminder was set.
 - The task is simple: a one-off question, a single action, or a few straightforward steps that can be completed directly
 - Executing directly is more efficient than planning first
 - The user's intent is only to list a plan or checklist with no request to carry out the work this turn — present the list in your reply as text or a table; do not call the todo tool

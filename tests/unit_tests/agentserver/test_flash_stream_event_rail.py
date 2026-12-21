@@ -274,12 +274,16 @@ async def test_expired_call_cannot_mutate_replacement():
 async def test_compat_projection_keeps_cancellation_and_status():
     s = Session()
     adapter, rail, stream = await build(s)
-    stream.task_format = "todo"
+    stream.task_format = "task"
     data = snapshot(2, "pending", "completed", "cancelled")
     await rail.after_tool_call(tool(s, data))
-    assert s.kinds() == ["todo.updated"]
-    assert _parse_stream_chunk(s.events[0]) == adapter.project_task_history(data, None, "web")
-    assert [row["status"] for row in s.events[0].payload["todos"]] == ["pending", "completed", "cancelled"]
+    assert s.kinds() == ["task.update"]
+    live = _parse_stream_chunk(s.events[0])
+    history = adapter.project_task_history(data, None, "web")
+    for frame in (live, history):
+        assert frame.pop("timestamp") > 0
+    assert live == history
+    assert [row["status"] for row in s.events[0].payload["tasks"]] == ["pending", "completed", "cancelled"]
 
 
 @pytest.mark.asyncio
@@ -356,47 +360,30 @@ async def test_real_todo_engine_and_core_stream(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("same_request", [True, False])
-async def test_delivery_result_joins_one_read_only_summary(monkeypatch, same_request):
+@pytest.mark.parametrize("combined", [False, True])
+async def test_only_legacy_file_notice_and_root_terminal_are_suppressed(monkeypatch, combined):
     from jiuwenswarm.common.schema.agent import AgentResponseChunk
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-    s = Session()
-    adapter, rail, _ = await build(s)
-    adapter._is_session_scoped_adapter = True
-    await rail.after_tool_call(tool(s, snapshot(1, "pending"), "create"))
-    collector = adapter._build_turn_finalizer_rail()
-    assert collector.todo_completer is None
-    files = [{"path": "B.pdf", "reason": "send_failed"}]
-    notice = "以下文件尚未发送：B.pdf"
+    adapter, todo, _ = await build(Session())
+    recovery = {"event_type": "chat.system_notice", "content": "recovering"}
+    final = {"event_type": "chat.final", "content": "ok"}
 
     async def run(self, request, inputs):
-        ctx = NS(session=s, inputs=NS(query="send B"), extra={}, exception=None)
-        assert await collector._load_rows(ctx) == []
-        await collector._emit(ctx, {
-            "request_id": "r" if same_request else "other", "outcome": "completed",
-            "undelivered_artifacts": files, "undelivered_notice": notice,
-            "delivery_source": "fallback", "auto_delivered_artifacts": ["legacy.pdf"],
-        })
-        yield AgentResponseChunk(request_id="r", channel_id="officeclaw", payload={"event_type": "chat.final"})
-        yield AgentResponseChunk(request_id="r", channel_id="officeclaw", is_complete=True)
+        for payload in (recovery, final, {"event_type": "chat.system_notice",
+                                         "notice_type": "undelivered_artifacts"},
+                        {"event_type": "turn.complete"}):
+            yield AgentResponseChunk(request_id="r", channel_id="officeclaw", payload=payload,
+                                     is_complete=combined and payload["event_type"] == "turn.complete")
+        if not combined:
+            yield AgentResponseChunk(request_id="r", channel_id="officeclaw", is_complete=True)
 
     monkeypatch.setattr(JiuWenSwarmDeepAdapter, "process_message_stream_impl", run)
-    request = NS(request_id="r", channel_id="officeclaw", session_id="s")
-    frames = [chunk async for chunk in adapter.process_message_stream_impl(request, {})]
-    expected = ["chat.final", "turn.complete", None]
-    if same_request:
-        expected.insert(1, "chat.system_notice")
-        assert frames[1].payload["content"] == notice
-        assert frames[1].payload["notice_type"] == "undelivered_artifacts"
-    assert [(chunk.payload or {}).get("event_type") for chunk in frames] == expected
-    result = frames[-2].payload
-    assert result["outcome"] == "closed_unconfirmed" and result["unfinished_todo_ids"] == ["A"]
-    assert result.get("undelivered_artifacts") == (files if same_request else None)
-    assert result.get("undelivered_notice") == (notice if same_request else None)
-    assert "auto_delivered_artifacts" not in result and "delivery_source" not in result
-    assert s.kinds() == ["task.update"]
-    rail.engines["list"].load_todos.assert_not_called()
+    req = NS(request_id="r", channel_id="officeclaw")
+    frames = [chunk async for chunk in adapter.process_message_stream_impl(req, {})]
+    assert [frame.payload or None for frame in frames] == [recovery, final, None]
+    assert frames[-1].is_complete and not todo._close_gate.streaming
+    todo.engines["list"].load_todos.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -505,8 +492,11 @@ async def test_adapter_terminal_only_on_final_result(monkeypatch, end):
         frames = frames[2:]
     payloads = [frame.payload or {} for frame in frames]
     summaries = [payload for payload in payloads if payload.get("event_type") == "turn.complete"]
-    expected = "no_todos" if end == "child" else end
-    assert [p["outcome"] for p in summaries] == ([] if end in ("paused", "stop") else [expected])
+    assert not summaries
+    assert len(frames) == 2 and frames[-1].is_complete
+    assert payloads[0]["event_type"] == ("chat.error" if end == "failed" else "chat.final")
+    if end == "paused":
+        assert payloads[-1]["event_type"] == "chat.invocation_paused"
 
 
 def test_cold_assembly_binds_actual_factory_once_and_does_not_replace_common_rail(monkeypatch):
@@ -542,7 +532,8 @@ def test_cold_assembly_binds_actual_factory_once_and_does_not_replace_common_rai
     assert type(streams[0]) is FlashStreamEventRail
     assert type(JiuWenSwarmDeepAdapter._build_stream_event_rail()) is JiuSwarmStreamEventRail
     assert adapter._task_planning_rail._publish_tasks.__self__ is streams[0]
-    assert adapter._turn_finalizer_rail.todo_completer is None
+    assert getattr(adapter, "_turn_finalizer_rail", None) is None
+    assert adapter._task_planning_rail.turn_guard is adapter._flash_artifact_post_process_rail
     with pytest.raises(RuntimeError):
         adapter._bind_flash_task_outputs([*rails, streams[0]])
 
@@ -563,22 +554,20 @@ async def test_flash_terminal_error_fields(monkeypatch, event, code, reason):
     adapter._is_session_scoped_adapter = True
 
     async def run(self, request, inputs):
-        self._record_file_result({"request_id": "r", "error_type": "tool_failed", "reason": "已记录原因"})
         yield AgentResponseChunk(request_id="r", channel_id="officeclaw", payload=event)
         yield AgentResponseChunk(request_id="r", channel_id="officeclaw", is_complete=True)
 
     monkeypatch.setattr(JiuWenSwarmDeepAdapter, "process_message_stream_impl", run)
     request = NS(request_id="r", channel_id="officeclaw")
     frames = [chunk async for chunk in adapter.process_message_stream_impl(request, {})]
-    assert len(frames) == 3 and frames[0].payload == event and frames[-1].is_complete
-    terminal = frames[1].payload
-    assert terminal["event_type"] == "turn.complete" and terminal["outcome"] == "failed"
-    assert (terminal["error_type"], terminal["reason"]) == (code, reason)
+    assert len(frames) == 2 and frames[0].payload == event and frames[-1].is_complete
+    error_type = frames[0].payload.get("error_type") or frames[0].payload.get("code")
+    assert error_type == event.get("error_type", event.get("code"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["create", "restore", "recover"])
-async def test_step_guard_counts_reminders_but_task_stream_excludes_them(origin):
+async def test_step_guard_and_stream_exclude_legacy_reminders(origin):
     s = Session()
     memo = {"id": "memo", "content": "备忘", "status": "pending", "meta_data": {"persistent": True}}
     current = snapshot(7, "pending", "in_progress")
@@ -594,15 +583,12 @@ async def test_step_guard_counts_reminders_but_task_stream_excludes_them(origin)
     updated.todos.insert(0, memo)
     invoke = AsyncMock(return_value=TodoResult({}, updated, commit_state="committed"))
     rail.engines["modify"] = NS(invoke=invoke)
-    await rail._track_step_declaration(model(s, "[当前步骤: 1 备忘]"))
-    invoke.assert_not_awaited()
-    assert "提醒" in rail._pending_step_warning
-    # 改写名称使其无法精确匹配，此时序号必须指向完整清单的第二项 A。
-    await rail._track_step_declaration(model(s, "[当前步骤: 2 整理资料]"))
+    # The first visible execution task is A, even if an old reminder precedes it on disk.
+    await rail._track_step_declaration(model(s, "[当前步骤: 1 整理资料]"))
     invoke.assert_awaited_once_with({"action": "update", "todos": [
         {"id": "B", "status": "pending"}, {"id": "A", "status": "in_progress"},
     ]}, session=s)
-    assert [row["id"] for row in rail._todo_rows] == ["memo", "A", "B"]
+    assert [row["id"] for row in rail._todo_rows] == ["A", "B"]
     payload = s.events[-1].payload
     assert [(t["task_id"], t["task_index"]) for t in payload["tasks"]] == [("todo:A", 0), ("todo:B", 1)]
     assert rail.task_summary("r")["todo_summary"]["total"] == 2
@@ -661,10 +647,9 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
     guard = adapter._build_flash_artifact_post_process_rail()
     assert isinstance(guard, guard_module.ArtifactDeliveryGuardRail)
     assert todo.priority > guard.priority > stream.priority
-    collector = adapter._build_turn_finalizer_rail()
+    guard.bind_todo(todo)
     outer = NS(session=s, inputs=NS(query="生成报告"), extra={}, exception=None)
     await guard.before_invoke(outer)
-    await collector.before_invoke(outer)
     report = tmp_path / "report.pdf"
     report.write_bytes(b"local sample")
     record_turn_artifacts(outer, "write_file", [str(report)])
@@ -689,11 +674,10 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
             assert todo.confirm_answer_drop(frame.payload["flash_drop"], hold.armed)
             return
         if frame.type == "todo_close_drop":
-            # Only the probe carries a ticket. A second ticket would send the
-            # coordinator decision back through the adapter's stale-ack filter.
-            assert "flash_drop" not in frame.payload
             if scenario == "write_failure":
                 raise OSError("injected")
+            if "flash_drop" in frame.payload:
+                assert todo.confirm_answer_drop(frame.payload["flash_drop"], hold.armed)
         hold.decide(frame.type)
         await write(frame)
 
@@ -716,8 +700,8 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
             assert hold.armed
             hold.push({"content": response.content})
         await todo.after_model_call(ctx)
+        await guard.after_model_call(ctx)
         if scenario.startswith("refusal"):
-            await guard.after_model_call(ctx)
             await guard.after_invoke(outer)
             events = s.kinds()
             assert events.count("todo_close_drop") == 1 and "todo_close_release" not in events
@@ -726,29 +710,25 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
                 assert events.index("todo_close_drop") < events.index("task.complete")
             check.assert_not_awaited()
             return
-        assert "todo_close_release" not in s.kinds() and "todo_close_drop" not in s.kinds()
-        await guard.after_model_call(ctx)
         if scenario == "both":
             assert response.content == "" and [call.name for call in response.tool_calls] == ["todo"]
             assert s.kinds().count("todo_close_drop") == 1 and "todo_close_release" not in s.kinds()
             check.assert_not_awaited()
         elif scenario == "write_failure":
-            assert response.content == "原始正文" and not response.tool_calls
+            assert response.content.startswith("原始正文") and not response.tool_calls
+            assert "本轮仍未完成" in response.content
             assert not todo._close_gate.used
         else:
             assert not response.tool_calls
             assert s.kinds().count("todo_close_release") == 1 and "todo_close_drop" not in s.kinds()
-        await guard.after_invoke(outer)
     finally:
-        await collector.after_invoke(outer)
-    result = adapter._readonly_turn(NS(request_id="r", channel_id="officeclaw"), None).payload
-    assert "delivery_source" not in result and "auto_delivered_artifacts" not in result
+        await guard.after_invoke(outer)
+    assert "turn.complete" not in s.kinds() and "chat.system_notice" not in s.kinds()
     if scenario == "delivery_only":
-        assert str(report) in result["undelivered_notice"]
-        assert result["undelivered_artifacts"] == [{"path": str(report), "reason": "not_attempted"}]
-        assert result["outcome"] == "no_todos"
+        check.assert_awaited_once()
+        assert response.content == "原始正文"
     else:
-        assert result["unfinished_todo_ids"] == ["A"]
+        assert todo.task_summary("r")["unfinished_todo_ids"] == ["A"]
 
 
 @pytest.mark.asyncio

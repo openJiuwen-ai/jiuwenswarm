@@ -196,7 +196,7 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
         raw = await call_delivery_check_model(ctx, DELIVERY_CHECK_SYSTEM_PROMPT, prompt)
         if raw is None:
             return None
-        return parse_delivery_check(raw, candidates)
+        return parse_delivery_check(raw, candidates, strict=getattr(self, "strict_delivery_check", False))
 
     def _attachable(self, ctx: Any) -> bool:
         """模型这一轮是否以可判定的纯文本收尾（无工具调用、未截断、未中断）。"""

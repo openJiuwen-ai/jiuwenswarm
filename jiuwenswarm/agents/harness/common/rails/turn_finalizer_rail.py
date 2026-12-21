@@ -853,7 +853,7 @@ class TurnFinalizerRail(AgentRail):
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
         inputs = ctx.inputs
         tool_name = str(getattr(inputs, "tool_name", "") or "")
-        self._record_tool_trace(ctx)
+        self.record_tool_trace(ctx)
         if tool_name not in TODO_TOOL_NAMES:
             return
         if _is_read_only_todo_call(getattr(inputs, "tool_args", None)):
@@ -880,7 +880,7 @@ class TurnFinalizerRail(AgentRail):
                 at.setdefault(todo_id, index)
 
     @staticmethod
-    def _record_tool_trace(ctx: AgentCallbackContext) -> None:
+    def record_tool_trace(ctx: AgentCallbackContext) -> None:
         """留存本轮工具轨迹（模型核对的输入）：只留末尾若干条，单字段截断。"""
         inputs = ctx.inputs
         try:

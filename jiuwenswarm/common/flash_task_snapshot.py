@@ -50,13 +50,9 @@ def task_update(rows: list[dict], plan_id: str, revision: int) -> dict[str, Any]
 
 def encode_task_list(payload: dict, mode: str) -> dict:
     """Choose one representation without refiltering or mutating the accepted snapshot."""
-    if mode == "versioned":
-        return {"event_type": "task.update", **payload}
     if mode == "task":
-        return {"event_type": "task.update", **{k: v for k, v in payload.items() if k != "todo_meta"}}
-    todos = [{"id": t["task_id"].removeprefix("todo:"), "content": t["task_content"],
-              "activeForm": t["activeForm"], "status": t["status"]} for t in payload["tasks"]]
-    return {"event_type": "todo.updated", "todos": todos}
+        payload = {key: value for key, value in payload.items() if key != "todo_meta"}
+    return {"event_type": "task.update", **payload}
 
 
 def flash_task_payload(kind: str, payload: dict) -> dict | None:
@@ -79,8 +75,6 @@ def flash_task_format(channel_id: str, config: dict, *, versioned: bool) -> str:
     """Resolve once at request ingress using the host policy, not model arguments."""
     channels = (config.get("todo") or {}).get("flash_task_channels", {})
     configured = channels.get(channel_id) if isinstance(channels, dict) else None
-    if configured in ("versioned", "task", "todo"):
+    if configured in ("versioned", "task"):
         return configured
-    if channel_id in ("web", "tui", "cli", "feishu"):
-        return "todo"
     return "versioned" if versioned or channel_id == "officeclaw" else "task"

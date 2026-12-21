@@ -20031,9 +20031,11 @@ class JiuWenSwarmDeepAdapter:
                             continue
                         if chunk_type == "flash_todo_hold_check":
                             continue
-                close_action = todo_close_hold.decide(
-                    chunk_type, foreign=foreign_output,
-                )
+                # Flash closes the work segment before releasing the held root reply.
+                if chunk_type == "task.complete" and getattr(self, "_close_before_reply", False):
+                    close_action = "pass"
+                else:
+                    close_action = todo_close_hold.decide(chunk_type, foreign=foreign_output)
                 scrub_content = ""
                 if chunk_type == "llm_output":
                     payload = chunk.payload

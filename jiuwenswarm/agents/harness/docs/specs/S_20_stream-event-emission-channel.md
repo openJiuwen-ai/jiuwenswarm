@@ -52,9 +52,9 @@
 - **N6（context.usage 轻量模式不丢不阻塞）**：`JIUWENCLAW_ADAPTER_CKPT_LIGHT` 开启时 `after_model_call` 把 `_emit_context_usage` 丢进 `asyncio.create_task` 后台发射（`_bg_emit_tasks` 集合持有防 GC，done 回调自摘）；无 loop 时退回同步 await。跳过条件是 `extra["_context_usage_event_emitted"]`（agent-core 已发 v1 快照）——**不得**改判 `context_usage_report`（core 在 analyze/write_stream 之前赋值，发射失败后跳过会同时丢 v1 帧与 legacy 兜底）。
 - **N7（symphony force_finish 条件）**：`request_force_finish` 仅当结果 `direct_display` 为真、渲染内容非空、且 `continue_after_display` 为假时调 `ctx.request_force_finish`；`_RESULT_FIELDS` 五字段（graph_status / graph_build / direct_display / continue_after_display / followup_action）从 raw_output dict 富化进 tool_result payload。
 - **N8 Flash 专用流式出口**。FlashStreamEventRail 继承公共类，沿用优先级 80，ProgressiveToolRail 同值在先。子类覆写 _emit_todo_updated，跳过公共工具后与恢复时的重复投影。FlashTodoRail 在接纳有效快照后同步主任务统计，直接传入只读 OutputSchema 序列。publish_tasks 按序写出，返回已确认前缀长度和首个未确认位置。该返回约定优先于公共旁路事件的失败处理。其他模式不变。
-  Flash 会话适配器收到主流 chat.final、chat.error 或 execution.error 后，在普通空结束帧之前至多发布一次只读 turn.complete。失败分类和原因优先取主流错误帧，缺字段时从同请求文件结果补足。子流镜像、等待交互和用户停止不触发主回合终态。
+  Flash 主流沿用 chat.final、原有错误事件和传输结束标志。等待交互、停止和异常沿用各自路径。主流移除 turn.complete 及文件漏发类 chat.system_notice，其他系统通知和子流保持原义。
   写入返回的两个位置只表示会话流的写入进度。超时、连接断开或未知异常时以 `UncertainTaskWrite` 标记首个未确认位置，由 [[S_05]] N23 区分可能已入队的帧和后续未尝试的帧。取消异常保留已写数量并向上传播。
-  `officeclaw` 默认使用带版本的 `task.update`。部署时先升级 Relay，再切换九问。需要推迟切换或回退时，按新请求读取 `todo.flash_task_channels.officeclaw`，显式设置 `task`（无版本）或 `todo`（旧列表）优先于默认值。列表格式不控制 `turn.complete`，接收方仍需支持回合结束事件。
+  Flash 的实时和历史列表均为 task.update。officeclaw 默认携带 todo_meta（plan_id、revision）。配置 task 可省略版本，旧值 todo 回退到渠道默认格式。Relay 以 task.start 和 task.complete 限定任务正文，单独出现 in_progress 不占用主回复。
 - **N9（发射跳过名单）**：`before_tool_call` 按当前工具调用 ID 区分外层权限回执和技能作答。`skill_acceleration_exec` 获批后首次执行正常发射事件，技能交互恢复时跳过 `_emit_tool_call` / `_emit_tool_update`，避免重复发射。`is_todo_close_nudge(tc)` 同跳。`after_tool_call` 对 deepresearch_execute 的 TIE 结果、todo close nudge 提前 return。
 - **N10（公共工厂装配失败降级，Flash 启用任务时须完整绑定）**：`_build_stream_event_rail`（deep @9620）try/except——构建失败记 warning 返回 None，adapter 以 `_stream_event_rail is None` 分支继续运行（无流式事件但功能不瘫）。
 

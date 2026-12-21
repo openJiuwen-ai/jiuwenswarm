@@ -106,11 +106,17 @@ request_id 为空                 → 不做跨调用内容表比对/预占，�
 - 交付判定 `skip_reason` 非空（正文征询是否发送 / 草稿待确认 / 用户只要本地保存 /
   中间版本）视为豁免：不催办、不追加未交付清单。
 
-## 交付守卫（`ArtifactDeliveryGuardRail`：Flash / Deep 共用）
+## Flash 主会话的静默补发
 
-Flash（`FlashArtifactDeliveryRail`）与 Deep（`DeepArtifactDeliveryRail`，仅 `agent*`
-装配）都始终挂载交付守卫（无开关），漏发由守卫提醒模型补发，**系统不代发**。
-Code 没有交付守卫，也没有系统直发。
+FlashTurnGuardRail 复用产物登记、发送台账和交付判定，在最终正文放出前检查。核对器必须明确返回 skip_reason 为 none，且同一文件同时出现在 deliver 和 missing。文件必须来自本轮登记，位于当前工作区且版本未变化。排除临时文件、工作区外路径、已尝试发送的路径及无有效请求路由的调用。草稿、仅本地保存、等待确认、合同接管和停止路径不自动发送。
+
+同一次执行最多合成一批真实 send_file_to_user 调用，经工具权限、去重、正常上下文和回执处理。只有确认丢弃被暂存的草稿且剩余轮次足够才替换为工具调用。成功时无需另发通知，已判断应交付但回执不匹配的文件在回答中列出。Flash 不追加 turn.complete 或文件类 chat.system_notice。
+
+交付核对不可用时，Flash 不发起补发。对本轮已尝试发送或前一次核对已判定应交付的文件，若缺少当前版本的有效回执，在最终回答中列出文件名。仅登记过的产物（如本地草稿）不据此提示。
+
+## Deep 交付守卫及公共回执约定
+
+Deep 的 agent 模式沿用 DeepArtifactDeliveryRail 提醒主模型。Code 不挂载交付守卫。以下催办和终态清单仅适用于原有路径。
 
 - **候选集**：本回合产物登记 − 推送回执。回执 = `send_file_to_user` 真实送达的
   「路径 + 发送时版本指纹 `(size, mtime_ns)`」；候选解析复用 `resolve_delivery_candidates`

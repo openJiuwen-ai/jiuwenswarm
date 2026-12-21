@@ -527,7 +527,7 @@ async def test_history_tenant_failure_keeps_messages_without_using_default_manag
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("channel,expected", [("officeclaw", "task.update"), ("web", "todo.updated")])
+@pytest.mark.parametrize("channel,expected", [("officeclaw", "task.update"), ("web", "task.update")])
 async def test_flash_history_uses_one_projection_for_each_channel(channel, expected, _history):
     from unittest.mock import AsyncMock
 
@@ -554,7 +554,7 @@ async def test_flash_history_uses_one_projection_for_each_channel(channel, expec
     await session_handlers.handle_history_get_stream(RequestContext(ctx.request, sink, "test", services))
     assert [frame["payload"]["event_type"] for frame in sink.sent] == ["history.message", expected, "history.message"]
     payload = sink.sent[1]["payload"]
-    rows = payload["tasks"] if channel == "officeclaw" else payload["todos"]
+    rows = payload["tasks"]
     assert [row["status"] for row in rows] == ["pending", "completed", "cancelled"]
     if channel == "officeclaw":
         assert payload["todo_meta"] == {"plan_id": "P", "revision": 8}

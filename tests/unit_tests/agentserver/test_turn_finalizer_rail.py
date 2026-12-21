@@ -885,16 +885,14 @@ def test_code_adapter_mounts_finalizer_for_single_agent_profiles(
     assert "_turn_finalizer_rail" not in [info.attr_name for info in captured]
 
 
-def test_flash_keeps_parent_finalizer_entry_without_duplicate(
+def test_flash_replaces_parent_finalizer_with_one_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # flash 的 _instantiate_rails 裁剪父类入表的 rail：终态 rail 在白名单内，
-    # 保留且仅一条（构建走 flash 覆写的 _build_turn_finalizer_rail）。
     adapter = object.__new__(JiuwenSwarmFlashAdapter)
     infos = [_RailBuildInfo("_turn_finalizer_rail", adapter._build_turn_finalizer_rail)]
     kept = [info.attr_name for info in adapter._filter_rail_infos_by_keep(infos)]
 
-    assert kept == ["_turn_finalizer_rail"]
+    assert kept == []
     parent_infos: list = []
     monkeypatch.setattr(
         JiuWenSwarmDeepAdapter,
@@ -904,7 +902,8 @@ def test_flash_keeps_parent_finalizer_entry_without_duplicate(
 
     adapter._instantiate_rails(list(infos), {})
 
-    assert [info.attr_name for info in parent_infos].count("_turn_finalizer_rail") == 1
+    assert "_turn_finalizer_rail" not in [info.attr_name for info in parent_infos]
+    assert [info.attr_name for info in parent_infos].count("_flash_artifact_post_process_rail") == 1
 
 
 @pytest.mark.asyncio
@@ -1113,29 +1112,18 @@ async def test_new_request_id_is_not_treated_as_continued_round() -> None:
         reset_turn_request(token)
 
 
-# -- flash 装配的待办读盘 -------------------------------------------------------------
-
-
-def _flash_rail_with(list_tool) -> TurnFinalizerRail:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError("Todo file not found"), OSError("disk")])
+async def test_flash_guard_never_rereads_tasks_at_end(error):
     adapter = object.__new__(JiuwenSwarmFlashAdapter)
-    adapter._task_planning_rail = SimpleNamespace(engines={"list": list_tool})
-    return adapter._build_turn_finalizer_rail()
-
-
-@pytest.mark.asyncio
-async def test_flash_loader_missing_todo_file_means_no_todos() -> None:
-    # 新会话还没有 todo.json：按空表发终态帧，不能当成「读不到」而不发。
-    rail = _flash_rail_with(_TodoToolStub(error=RuntimeError("Todo file not found")))
-
-    assert await rail._todo_loader.load(SimpleNamespace(session=_FakeSession())) == []
-
-
-@pytest.mark.asyncio
-async def test_flash_loader_other_load_errors_propagate() -> None:
-    rail = _flash_rail_with(_TodoToolStub(error=OSError("disk")))
-
-    with pytest.raises(OSError):
-        await rail._todo_loader.load(SimpleNamespace(session=_FakeSession()))
+    from unittest.mock import AsyncMock
+    reader = AsyncMock(side_effect=error)
+    adapter._task_planning_rail = SimpleNamespace(engines={"list": SimpleNamespace(load_todos=reader)})
+    guard = adapter._build_flash_artifact_post_process_rail()
+    ctx = SimpleNamespace(session=_FakeSession(), extra={})
+    await guard.before_invoke(ctx)
+    await guard.after_invoke(ctx)
+    reader.assert_not_awaited()
 
 
 def test_tool_trace_budget_keeps_failures_and_recent_calls() -> None:
