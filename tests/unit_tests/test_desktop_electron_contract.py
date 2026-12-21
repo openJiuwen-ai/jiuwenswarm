@@ -641,6 +641,16 @@ def test_electron_build_bundles_runtime_into_backend_dir() -> None:
     ), "build-exe.ps1 的 node-runtime 落地目录漂移(应为 dist 根目录=后端 exe 目录)"
 
 
+def test_electron_builds_ship_ptc_runtime_helper_on_windows_and_macos() -> None:
+    """Both Electron builders must ship the helper required by main.cjs."""
+    windows_source = _read(BUILD_ELECTRON_PS1)
+    macos_source = _read(BUILD_ELECTRON_SH)
+    assert 'Copy-Item -Path (Join-Path $DesktopDir "ptc_runtime.cjs") -Destination $AppDir -Force' in windows_source
+    assert 'Join-Path $AppDir "ptc_runtime.cjs"' in windows_source
+    assert 'cp "$DESKTOP_DIR/ptc_runtime.cjs" "$APP_DIR/"' in macos_source
+    assert "REQUIRED_FILES=(main.cjs ptc_runtime.cjs" in macos_source
+
+
 def test_windows_electron_installs_runtime_before_validating_executable() -> None:
     """干净 checkout 必须先安装桌面依赖, 再解析并硬校验 electron.exe。"""
     source = _read(BUILD_ELECTRON_PS1)

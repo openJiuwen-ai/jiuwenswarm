@@ -42,6 +42,7 @@ $PreviousProcessorArchitecture = $env:PROCESSOR_ARCHITECTURE
 $env:PROCESSOR_ARCHITECTURE = "AMD64"
 Import-Module (Join-Path $PSScriptRoot "build-ptc-v8.psm1") -Force
 $PtcBuildEnabled = Get-PtcBuildEnabled
+$PtcRuntimeEnabled = $false
 
 try {
 
@@ -647,6 +648,7 @@ if ($FrontendOnly) {
     Write-Host "`n[4/6] Skipping PyInstaller (FrontendOnly)" -ForegroundColor Gray
 } elseif ($ReuseBackend -and (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
     Write-Host "`n[4/6] Reusing existing PyInstaller backend: $BackendDist" -ForegroundColor Yellow
+    $PtcRuntimeEnabled = Test-Path -LiteralPath (Join-Path $BackendDist ".ptc-enabled") -PathType Leaf
 } else {
     Write-Host "`n[4/6] Running PyInstaller (backend)..." -ForegroundColor Yellow
     # Use an extended local path when collecting deeply nested runtime data.
@@ -655,6 +657,7 @@ if ($FrontendOnly) {
     # the root lockfile; do not let uv run resync it away before PyInstaller.
     uv run --no-sync pyinstaller scripts\jiuwenswarm.spec --noconfirm --distpath $CollectDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $PtcRuntimeEnabled = $PtcBuildEnabled
     if (-not (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
         throw "PyInstaller output not found: $BackendDist\$BuildExecutableNameWindows"
     }
@@ -853,7 +856,7 @@ if (-not $FrontendOnly) {
     # The native build is the source of truth for the packaged PTC capability.
     # Do not infer this from the presence of stale files in BackendDist.
     $PtcMarkerPath = Join-Path $BackendDir ".ptc-enabled"
-    if ($PtcBuildEnabled) {
+    if ($PtcRuntimeEnabled) {
         Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
     } else {
         Remove-Item -LiteralPath $PtcMarkerPath -Force -ErrorAction SilentlyContinue
@@ -955,7 +958,7 @@ $RequiredFiles = @(
 )
 if (-not $FrontendOnly) {
     $RequiredFiles += Join-Path $BackendDir $BuildExecutableNameWindows
-    if ($PtcBuildEnabled) {
+    if ($PtcRuntimeEnabled) {
         $RequiredFiles += Join-Path $BackendDir ".ptc-enabled"
     }
     if (Test-Truthy $BundleNode) {

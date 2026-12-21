@@ -115,8 +115,9 @@ def _apply_packaged_ptc_environment(executable: Path | None = None) -> None:
     frozen_executable = executable or Path(sys.executable).resolve()
     if not (frozen_executable.parent / ".ptc-enabled").is_file():
         return
-    os.environ.setdefault("JIUWENSWARM_PTC_ENABLED", "true")
-    os.environ.setdefault("JIUWENSWARM_PTC_STORE_ENABLED", "true")
+    for variable in ("JIUWENSWARM_PTC_ENABLED", "JIUWENSWARM_PTC_STORE_ENABLED"):
+        if not os.environ.get(variable, "").strip():
+            os.environ[variable] = "true"
 
 
 if _CORE_POSIX_HELPER_ERROR is None and not _IS_EMAIL_MCP_CLEANUP and not is_windows_installer_restore():

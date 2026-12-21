@@ -98,6 +98,7 @@ def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
 def test_ptc_marker_is_written_only_after_native_build_and_consumed_by_frozen_entry() -> None:
     build_exe = (PROJECT_ROOT / "scripts" / "build-exe.ps1").read_text(encoding="utf-8")
     electron = (PROJECT_ROOT / "scripts" / "build-electron-exe.ps1").read_text(encoding="utf-8")
+    macos_electron = (PROJECT_ROOT / "scripts" / "build-electron-exe.sh").read_text(encoding="utf-8")
     entry = (PROJECT_ROOT / "scripts" / "jiuwenswarm_exe_entry.py").read_text(encoding="utf-8")
 
     for source in (build_exe, electron):
@@ -107,9 +108,14 @@ def test_ptc_marker_is_written_only_after_native_build_and_consumed_by_frozen_en
         assert source.index('Invoke-PtcNativeBuild') < source.index('Set-Content -LiteralPath $PtcMarkerPath')
         assert 'Remove-Item -LiteralPath $PtcMarkerPath' in source
 
+    assert '$PtcRuntimeEnabled = Test-Path -LiteralPath (Join-Path $BackendDist ".ptc-enabled")' in electron
+    assert '$PtcRuntimeEnabled = $PtcBuildEnabled' in electron
+    assert electron.index('Invoke-PtcNativeBuild') < electron.index('$PtcRuntimeEnabled = $PtcBuildEnabled')
+    assert electron.index('$PtcRuntimeEnabled = $PtcBuildEnabled') < electron.index('Set-Content -LiteralPath $PtcMarkerPath')
+    assert 'cp "$DESKTOP_DIR/ptc_runtime.cjs" "$APP_DIR/"' in macos_electron
+    assert 'REQUIRED_FILES=(main.cjs ptc_runtime.cjs' in macos_electron
     assert 'frozen_executable.parent / ".ptc-enabled"' in entry
-    assert 'os.environ.setdefault("JIUWENSWARM_PTC_ENABLED", "true")' in entry
-    assert 'os.environ.setdefault("JIUWENSWARM_PTC_STORE_ENABLED", "true")' in entry
+    assert 'if not os.environ.get(variable, "").strip()' in entry
 
 
 def test_electron_ptc_marker_enables_backend_environment(tmp_path: Path) -> None:
@@ -173,6 +179,24 @@ def test_frozen_entry_ptc_marker_enables_backend_environment(tmp_path: Path, mon
 
     monkeypatch.delenv(PTC_ENV_VAR, raising=False)
     monkeypatch.delenv(PTC_STORE_ENV_VAR, raising=False)
+    entry._apply_packaged_ptc_environment(package_dir / "workswarm.exe")
+
+    assert os.environ[PTC_ENV_VAR] == "true"
+    assert os.environ[PTC_STORE_ENV_VAR] == "true"
+
+
+def test_frozen_entry_ptc_marker_replaces_blank_environment_values(tmp_path: Path, monkeypatch) -> None:
+    package_dir = tmp_path / "package"
+    package_dir.mkdir()
+    (package_dir / ".ptc-enabled").write_text("enabled\n", encoding="ascii")
+    entry_path = PROJECT_ROOT / "scripts" / "jiuwenswarm_exe_entry.py"
+    spec = importlib.util.spec_from_file_location("jiuwenswarm_exe_entry_blank_test", entry_path)
+    assert spec and spec.loader
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+
+    monkeypatch.setenv(PTC_ENV_VAR, " \t")
+    monkeypatch.setenv(PTC_STORE_ENV_VAR, "\n")
     entry._apply_packaged_ptc_environment(package_dir / "workswarm.exe")
 
     assert os.environ[PTC_ENV_VAR] == "true"
