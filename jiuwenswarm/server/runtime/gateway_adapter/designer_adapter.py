@@ -1341,12 +1341,12 @@ def _music_rerun_problem(graph: dict[str, Any], node: dict[str, Any]) -> str | N
     from jiuwenswarm.common.schema.designer_graph import NODE_ROLE_MUSIC, NODE_TYPE_AUDIO
     from jiuwenswarm.server.runtime.designer.handlers import resolve_handler_key
     from jiuwenswarm.server.runtime.designer.music_generation import music_problem
-    from jiuwenswarm.server.runtime.designer.user_references import user_reference_audio_path
+    from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import reusable_music_path
 
     if resolve_handler_key(node) not in (NODE_ROLE_MUSIC, NODE_TYPE_AUDIO):
         return None
     # MusicNodeHandler can reuse an uploaded soundtrack without a provider.
-    if user_reference_audio_path(graph) is not None:
+    if reusable_music_path(graph, node) is not None:
         return None
     return music_problem()
 

@@ -584,6 +584,11 @@ def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch):
     track.write_bytes(b"audio")
     graph = {"metadata": {"user_references": [{"id": "ref_01", "kind": "audio", "uri": track.as_uri()}]}}
     assert check(graph, audio) is None
+    assert check(graph, {**audio, "config": {"prompt": "  "}}) is None
+    requested = {**audio, "config": {"pipeline": "music", "prompt": "new piano theme"}}
+    assert "switched off" in check(graph, requested)
+    track.unlink()
+    assert "switched off" in check(graph, audio)
     _configure(monkeypatch, enabled="true", protocol="openrouter", api_key="k")
     assert check({}, audio) is None
 
