@@ -1225,6 +1225,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261130_2035_native-image-input-sdk-context](jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261202_2305_desktop-export-zip-mime](jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
+| [B_20261214_1545_bgm-fallback-warning](jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

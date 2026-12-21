@@ -509,6 +509,8 @@
     },
     "run": {
       "moderationBlocked": "生成内容被模型的内容安全审核拦截。请把该节点提示词中的暴力、血腥等描写改为含蓄、象征性的画面后重新生成。",
+      "musicDisabled": "音乐生成已关闭。请在设置中启用音乐生成后重试。",
+      "musicFallback": "音乐生成失败（{{reason}}），已使用静音音轨。",
       "controlLabel": "执行控制",
       "execute": "执行",
       "continue": "继续",

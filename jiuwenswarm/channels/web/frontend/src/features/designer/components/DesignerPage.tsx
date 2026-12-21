@@ -6,7 +6,7 @@ import { collectDesignerMaterials } from '../designerMaterials';
 import { useDesignerChatStore } from '../designerChatStore';
 import { seedDesignerChatHistory } from '../designerEntry';
 import { bindDesignerRuntime, useDesignerRunStore } from '../designerRunStore';
-import { isDesignerModerationError } from '../designerRunView';
+import { isDesignerModerationError, musicFeedback } from '../designerRunView';
 import { DESIGNER_UPLOAD_TOO_LARGE } from '../designerAssetUrl';
 import { isDesignerPreviewGraph } from '../designerBootstrapGraph';
 import {
@@ -96,6 +96,7 @@ export function DesignerPage({
   const run = useDesignerRunStore((state) => state.run);
   const runError = useDesignerRunStore((state) => state.runError);
   const runWarning = useDesignerRunStore((state) => state.runWarning);
+  const errorText = runError && musicFeedback(runError, t);
   const selectedMaterialId = useDesignerUiStore((state) => state.selectedMaterialId);
   const viewerOpen = useDesignerUiStore((state) => state.viewerOpen);
   const editRequestKey = useDesignerUiStore((state) => state.editRequestKey);
@@ -308,18 +309,18 @@ export function DesignerPage({
             className="app-toast-wrapper app-toast-wrapper--top-center"
             data-testid="designer-run-error-toast"
           >
-            <div className="designer-error-toast" role="alert" data-testid="designer-error" title={runError}>
+            <div className="designer-error-toast" role="alert" data-testid="designer-error" title={errorText || undefined}>
               {runError === DESIGNER_UPLOAD_TOO_LARGE
                 ? t('designer.dock.uploadTooLarge')
                 : isDesignerModerationError(runError)
                   ? t('designer.run.moderationBlocked')
-                  : runError}
+                  : errorText}
             </div>
           </div>
         ) : null}
         {runWarning ? (
           <p className="designer-page__warning" data-testid="designer-warning">
-            {runWarning}
+            {musicFeedback(runWarning, t)}
           </p>
         ) : null}
 

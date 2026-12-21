@@ -570,7 +570,8 @@ def test_canvas_music_rerun_refuses_invalid_settings_before_dispatch(monkeypatch
     assert reason in error
 
 
-def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch):
+@pytest.mark.parametrize("location", ["path", "uri"])
+def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch, location):
     from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter
 
     _configure(monkeypatch, enabled="false")
@@ -582,7 +583,9 @@ def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch):
     assert check({}, {"id": "scene", "type": "image"}) is None
     track = tmp_path / "track.mp3"
     track.write_bytes(b"audio")
-    graph = {"metadata": {"user_references": [{"id": "ref_01", "kind": "audio", "uri": track.as_uri()}]}}
+    source = str(track) if location == "path" else track.as_uri()
+    ref = {"id": "ref_01", "kind": "audio", location: source}
+    graph = {"metadata": {"user_references": [ref]}}
     assert check(graph, audio) is None
     assert check(graph, {**audio, "config": {"prompt": "  "}}) is None
     requested = {**audio, "config": {"pipeline": "music", "prompt": "new piano theme"}}
@@ -750,3 +753,12 @@ def test_bgm_caption_leads_with_the_node_prompt(tmp_path: Path, monkeypatch: pyt
     ctx.graph["metadata"]["bgm_lock"] = {"user_request": "欢快的钢琴小品", "mood": "bright"}
     lines = audio_nodes.bgm_caption(node, ctx, "solo piano, 100 bpm").splitlines()
     assert lines[:3] == ["欢快的钢琴小品", "solo piano, 100 bpm", "mood: bright"]
+
+
+def test_music_preflight_follows_registered_handler(monkeypatch):
+    from jiuwenswarm.server.runtime.designer.handlers import NODE_HANDLERS
+    from jiuwenswarm.server.runtime.gateway_adapter.designer_adapter import _music_rerun_problem
+
+    _configure(monkeypatch, enabled="false")
+    monkeypatch.setitem(NODE_HANDLERS, "audio", NODE_HANDLERS["text"])
+    assert _music_rerun_problem({}, {"type": "audio", "config": {}}) is None

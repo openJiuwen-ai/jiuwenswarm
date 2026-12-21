@@ -127,6 +127,19 @@ class DesignEventBridge:
         self._persist_run()
         self._push(node_id)
 
+    def on_workflow_output(self, node_id: str, output: Any) -> None:
+        """Fill an absent worker result without losing a warning from this trigger."""
+        result = output if isinstance(output, dict) else {"text": output}
+        text = result.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return
+        previous = self.produced_for(node_id) or {}
+        warning = result.get("warning") or previous.get("warning")
+        produced = {"text": text}
+        if isinstance(warning, str) and warning.strip():
+            produced["warning"] = warning
+        self.on_node_result(node_id, produced)
+
     def produced_for(self, node_id: str) -> dict[str, Any] | None:
         """The result a node wrote during THIS trigger, or None."""
         produced = self._produced.get(node_id)

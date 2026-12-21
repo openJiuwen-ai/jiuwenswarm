@@ -1334,15 +1334,13 @@ def _is_comfyui_target(graph: dict[str, Any], node_id: str) -> bool:
 
 def _music_rerun_problem(graph: dict[str, Any], node: dict[str, Any]) -> str | None:
     """Refuse an explicit BGM request before a placeholder can replace the last track."""
-    from jiuwenswarm.common.schema.designer_graph import NODE_ROLE_MUSIC, NODE_TYPE_AUDIO
-    from jiuwenswarm.server.runtime.designer.handlers import resolve_handler_key
+    from jiuwenswarm.server.runtime.designer.handlers import uses_music_handler
+    from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import (
+        reusable_music_path,
+    )
     from jiuwenswarm.server.runtime.designer.music_generation import music_problem
-    from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import reusable_music_path
 
-    if resolve_handler_key(node) not in (NODE_ROLE_MUSIC, NODE_TYPE_AUDIO):
-        return None
-    # MusicNodeHandler can reuse an uploaded soundtrack without a provider.
-    if reusable_music_path(graph, node) is not None:
+    if not uses_music_handler(node) or reusable_music_path(graph, node) is not None:
         return None
     return music_problem()
 

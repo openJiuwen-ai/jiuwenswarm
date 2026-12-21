@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   designerRunFailureMessage,
   designerRunWarningMessage,
+  musicFeedback,
   nextRunWarning,
 } from '../node_modules/.cache/designer-run-warning/designerRunView.js';
 
@@ -81,4 +82,12 @@ test('a fresh warning replaces the one on screen', () => {
     }),
     next,
   );
+});
+
+
+test('music feedback translates the banner while retaining provider detail and unrelated errors', () => {
+  const translate = (key, args) => args ? key + '/' + args.reason : key;
+  assert.equal(musicFeedback('BAD_REQUEST: Music generation is switched off. Enable Music Generation in Settings and try again.', translate), 'designer.run.musicDisabled');
+  assert.equal(musicFeedback(bgmFallback, translate), 'designer.run.musicFallback/HTTP 429 rate limited');
+  assert.equal(musicFeedback('No image', translate), 'No image');
 });

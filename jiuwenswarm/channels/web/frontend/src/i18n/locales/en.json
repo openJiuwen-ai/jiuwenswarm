@@ -509,6 +509,8 @@
     },
     "run": {
       "moderationBlocked": "The model's content safety review blocked this generation. Tone down violent or graphic details in this node's prompt (imply them symbolically) and generate again.",
+      "musicDisabled": "Music generation is switched off. Enable Music Generation in Settings and try again.",
+      "musicFallback": "Music generation failed ({{reason}}). The film uses a silent track.",
       "controlLabel": "Run controls",
       "execute": "Run",
       "continue": "Continue",
