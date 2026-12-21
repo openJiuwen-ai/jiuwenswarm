@@ -106,6 +106,21 @@ def test_image_alone_uses_baseline(select_changes):
     assert select_changes({ICON: image.read_bytes()}) == BASELINE
 
 
+@pytest.mark.parametrize('legacy,current', [
+    ('.agents/agent-docs/implementation-records/assets/document-assets-20261105/migration-map.json',
+     '.agents/agent-docs/feature-impl/assets/document-assets-20261105/migration-map.json'),
+    ('jiuwenswarm/agents/harness/minimal/docs/features/F_01_minimal-mode.md',
+     '.agents/agent-docs/feature-impl/F_minimal_minimal-mode.md'),
+    ('jiuwenswarm/agents/harness/minimal/docs/features/INDEX.md',
+     '.agents/agent-docs/feature-impl/INDEX.md'),
+    ('jiuwenswarm/channels/web/frontend/src/components/teamArea/docs/features/F_01_member-conversation-mode.md',
+     '.agents/agent-docs/feature-impl/F_team-area_member-conversation-mode.md'),
+])
+def test_feature_migration_map_move_uses_baseline(select_changes, legacy, current):
+    assert select_changes({legacy: b'{}'}) == BASELINE
+    assert select_changes({legacy: None, current: b'{}'}) == BASELINE
+
+
 def test_image_with_shared_change_runs_full(select_changes):
     image = ROOT / 'jiuwenswarm/channels/browser/frontend/icons/icon-32.png'
     assert select_changes({ICON: image.read_bytes(), 'jiuwenswarm/common/config.py': b'# shared'}) == FULL

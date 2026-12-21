@@ -117,10 +117,10 @@ Core 消费宿主发布快照、执行上下文及提交、窗口和预算端口
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_01](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_01_core-contract.md) | ConfigSnapshot.load_spec 和 build_execution_context 核对发布 Spec、配置指纹及执行归属。 | 本地组件及已发布依赖版本需要区分；不以类型适配宣称真实 Core 执行闭环完成。 |
-| [F_04](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_04_commit-port.md) | HostCommitPort、CommitQueue 与执行仓库承担事件提交、队列交接及日志查询。 | 事件接收、数据库保存、候选确认与平台送达分别判断，不把普通显示事件与关键事件等同。 |
-| [F_05](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_05_window-backend.md) | WindowBackendStore 和 SessionWindowBackend 提供绑定会话的 KV 适配及键操作。 | 适配器存在不代表生产存储可靠性、崩溃一致性或任意 Core 功能都已验证。 |
-| [F_06](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_06_budget-port.md) | HostBudgetPort.admit/report 对接 BudgetRepository 的预算预留和结算。 | 预算账本与模型实际计量依赖真实 provider 回报；不能把替身结果当成线上用量准确性。 |
+| [F_01](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md) | ConfigSnapshot.load_spec 和 build_execution_context 核对发布 Spec、配置指纹及执行归属。 | 本地组件及已发布依赖版本需要区分；不以类型适配宣称真实 Core 执行闭环完成。 |
+| [F_04](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md) | HostCommitPort、CommitQueue 与执行仓库承担事件提交、队列交接及日志查询。 | 事件接收、数据库保存、候选确认与平台送达分别判断，不把普通显示事件与关键事件等同。 |
+| [F_05](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md) | WindowBackendStore 和 SessionWindowBackend 提供绑定会话的 KV 适配及键操作。 | 适配器存在不代表生产存储可靠性、崩溃一致性或任意 Core 功能都已验证。 |
+| [F_06](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md) | HostBudgetPort.admit/report 对接 BudgetRepository 的预算预留和结算。 | 预算账本与模型实际计量依赖真实 provider 回报；不能把替身结果当成线上用量准确性。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -181,10 +181,10 @@ CommitQueue 排序、数据库事务、预算结算和 KV 操作的覆盖范围�
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_01 | [F_01 JiuwenMate 核心契约适配：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_01_core-contract.md) | [test_core_contract.py](../../../../../tests/unit_tests/server/jiuwenmate/test_core_contract.py) |
-| F_04 | [F_04 JiuwenMate 事件提交端口：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_04_commit-port.md) | [test_commit_port.py](../../../../../tests/unit_tests/server/jiuwenmate/test_commit_port.py) |
-| F_05 | [F_05 JiuwenMate 窗口持久化后端：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_05_window-backend.md) | [test_window_backend.py](../../../../../tests/unit_tests/server/jiuwenmate/test_window_backend.py) |
-| F_06 | [F_06 JiuwenMate 模型预算端口：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_06_budget-port.md) | [test_budget_port.py](../../../../../tests/unit_tests/server/jiuwenmate/test_budget_port.py) |
+| F_01 | [F_01 JiuwenMate 核心契约适配：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md) | [test_core_contract.py](../../../../../tests/unit_tests/server/jiuwenmate/test_core_contract.py) |
+| F_04 | [F_04 JiuwenMate 事件提交端口：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md) | [test_commit_port.py](../../../../../tests/unit_tests/server/jiuwenmate/test_commit_port.py) |
+| F_05 | [F_05 JiuwenMate 窗口持久化后端：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md) | [test_window_backend.py](../../../../../tests/unit_tests/server/jiuwenmate/test_window_backend.py) |
+| F_06 | [F_06 JiuwenMate 模型预算端口：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md) | [test_budget_port.py](../../../../../tests/unit_tests/server/jiuwenmate/test_budget_port.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -243,7 +243,7 @@ CommitQueue 排序、数据库事务、预算结算和 KV 操作的覆盖范围�
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-01、JM-04～JM-06 及 [F_01_core-contract](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_01_core-contract.md)、[F_04_commit-port](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_04_commit-port.md)、[F_05_window-backend](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_05_window-backend.md)、[F_06_budget-port](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_06_budget-port.md)，仅校准已有专题的管理阶段。发布快照、提交、KV 和预算适配已有源码与组件证据；四份 F 和开发计划均保留联合验收待完成的结论，没有找到覆盖本专题全部端口的交付确认。已有后续接线不应再说成全部未实现，但也不据此推断验收完成。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-01、JM-04～JM-06 及 [F_01_core-contract](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md)、[F_04_commit-port](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md)、[F_05_window-backend](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md)、[F_06_budget-port](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md)，仅校准已有专题的管理阶段。发布快照、提交、KV 和预算适配已有源码与组件证据；四份 F 和开发计划均保留联合验收待完成的结论，没有找到覆盖本专题全部端口的交付确认。已有后续接线不应再说成全部未实现，但也不据此推断验收完成。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -257,10 +257,10 @@ CommitQueue 排序、数据库事务、预算结算和 KV 操作的覆盖范围�
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_01_core-contract | [F_01_core-contract.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_01_core-contract.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_01 JiuwenMate 核心契约适配：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_01_core-contract.md) |
-| F_04_commit-port | [F_04_commit-port.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_04_commit-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_04 JiuwenMate 事件提交端口：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_04_commit-port.md) |
-| F_05_window-backend | [F_05_window-backend.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_05_window-backend.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_05 JiuwenMate 窗口持久化后端：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_05_window-backend.md) |
-| F_06_budget-port | [F_06_budget-port.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_06_budget-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_06 JiuwenMate 模型预算端口：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_06_budget-port.md) |
+| F_01_core-contract | [F_01_core-contract.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_01 JiuwenMate 核心契约适配：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md) |
+| F_04_commit-port | [F_04_commit-port.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_04 JiuwenMate 事件提交端口：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md) |
+| F_05_window-backend | [F_05_window-backend.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_05 JiuwenMate 窗口持久化后端：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md) |
+| F_06_budget-port | [F_06_budget-port.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_06 JiuwenMate 模型预算端口：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

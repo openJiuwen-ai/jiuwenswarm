@@ -1,5 +1,7 @@
 # Extensions V2 开发与文档维护规范
 
+> F 统一归档：所有正式特性记录统一放在仓库根 `.agents/agent-docs/feature-impl/`；本模块旧 F 已迁出，原路径通过固定 Git 来源和迁移表追溯。新 F 使用 `F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md`，唯一关联本仓 D。下文 F_NN、旧目录和局部取号说明只保留为历史语境，不再用于新建 F；其他类型规则不变。
+
 本目录用于 JiuwenSwarm V2 扩展机制的建设及其设计、规约、特性记录和开发计划维护。
 通用开发与文档要求采用 [JiuwenSwarm 包公共规范](../AGENTS.md)，本文仅补充模块职责和维护入口；
 当前行为通过实现与测试核实，已确认契约由主责规约维护。两者不一致时，按
@@ -32,7 +34,7 @@
 | [AGENTS.md](AGENTS.md) | 模块规则、职责边界与阅读入口 | 模块职责或维护要求变化时 |
 | [docs/designs/](docs/designs/) | 概览、详细架构、开发计划、备选方案和待确认问题 | 整体方案、范围或开发安排变化时 |
 | [docs/specs/](docs/specs/) 中的 `S_NN_*.md` | 扩展接口、装配与生命周期语义、边界和不变量 | 新契约形成或已有契约变化时 |
-| [docs/features/](docs/features/) 中的 `F_NN_*.md` | 具体特性或重构的方案、决策、实施影响和验证记录 | 实现前建档，开发中补充，落地后保留历史 |
+| [docs/features/](../../.agents/agent-docs/feature-impl/INDEX.md) 中的 `F_NN_*.md` | 具体特性或重构的方案、决策、实施影响和验证记录 | 实现前建档，开发中补充，落地后保留历史 |
 
 ### 主要设计文件
 
@@ -41,26 +43,26 @@
 - [设计概览](docs/designs/extensions-v2-overview.md)：整体定位、适用范围、宿主装配、业务与 WebUI 流程、职责边界及落地条件。
 - [详细架构](docs/designs/extensions-v2-architecture.md)：公共抽象、依赖方向、装配与生命周期、状态隔离、故障责任及待确认事项。
 - [特性开发计划](docs/designs/extensions-v2-development-plan.md)：本期特性的拆分、开工条件、依赖、验收要求与进度台账。
-- [启动装配与来源](docs/features/F_01_assembly-and-source.md)：单例装配顺序、宿主注册回调、启动激活与停机。
-- [包加载与安装存储](docs/features/F_02_control-plane.md)：管理事件复用、安装副本、失败副本补偿与启动选版。
-- [包管理门面](docs/features/F_03_registry-facade.md)：Registry 门面、安装、启动加载、卸载、重载、查询与停机。
-- [发布与归属](docs/features/F_04_activation-and-attribution.md)：整包发布、可信包身份、重载与在途计数限制。
-- [平台事件](docs/features/F_05_platform-events.md)：`ui.render`、上行 `ui.*`、`ops.build` 与 `ops.ui.render`。
-- [渲染服务](docs/features/F_06_render-service.md)：校验、revision、实例登记、容量淘汰与下行帧。
-- [界面项与交互](docs/features/F_07_ui-contributions.md)：`manifest.json ui` 段、槽位目录与 `webui.dispatch`。
-- [前端渲染](docs/features/F_08_frontend-render.md)：前端运行时（协议校验、实例管理、挂载所有权）、槽位宿主、渲染注册表、上行交互与验证记录。
+- [启动装配与来源](../../.agents/agent-docs/feature-impl/F_extensions-v2_assembly-and-source.md)：单例装配顺序、宿主注册回调、启动激活与停机。
+- [包加载与安装存储](../../.agents/agent-docs/feature-impl/F_extensions-v2_control-plane.md)：管理事件复用、安装副本、失败副本补偿与启动选版。
+- [包管理门面](../../.agents/agent-docs/feature-impl/F_extensions-v2_registry-facade.md)：Registry 门面、安装、启动加载、卸载、重载、查询与停机。
+- [发布与归属](../../.agents/agent-docs/feature-impl/F_extensions-v2_activation-and-attribution.md)：整包发布、可信包身份、重载与在途计数限制。
+- [平台事件](../../.agents/agent-docs/feature-impl/F_extensions-v2_platform-events.md)：`ui.render`、上行 `ui.*`、`ops.build` 与 `ops.ui.render`。
+- [渲染服务](../../.agents/agent-docs/feature-impl/F_extensions-v2_render-service.md)：校验、revision、实例登记、容量淘汰与下行帧。
+- [界面项与交互](../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md)：`manifest.json ui` 段、槽位目录与 `webui.dispatch`。
+- [前端渲染](../../.agents/agent-docs/feature-impl/F_extensions-v2_frontend-render.md)：前端运行时（协议校验、实例管理、挂载所有权）、槽位宿主、渲染注册表、上行交互与验证记录。
 - [门面规约](docs/specs/S_01_extension-management-facade.md)：当前对外契约、不变量、错误码与验证索引。
-- [后端管理入口](docs/features/F_09_backend-management-requests.md)：V2 包管理请求、Web `/extension` 命令及实际安装目录返回。
-- [失败核对](docs/features/F_10_management-failure-recovery.md)：Core 回滚与没有 Report 时的状态查询。
-- [管理串行](docs/features/F_11_management-serialization.md)：根写操作互斥、取消及退出通知。
-- [停机撤销](docs/features/F_12_management-shutdown.md)：逆依赖撤销、失败保留及上下文释放。
+- [后端管理入口](../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_backend-management-requests.md)：V2 包管理请求、Web `/extension` 命令及实际安装目录返回。
+- [失败核对](../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-failure-recovery.md)：Core 回滚与没有 Report 时的状态查询。
+- [管理串行](../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-serialization.md)：根写操作互斥、取消及退出通知。
+- [停机撤销](../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-shutdown.md)：逆依赖撤销、失败保留及上下文释放。
 - [后端包管理协议](docs/specs/S_02_backend-package-management.md)：`extensions.v2.*` 参数、响应及错误边界。
 - [内置事件开发模板](docs/designs/builtin-event-development-guide.md)：面向 WebClient、Gateway 和 AgentServer 开发者，说明事件、Handler、Ops 登记与真实业务生效；第 3.7 节区分槽位交互与独立内置请求，列出前端、Gateway 转发和 AgentServer 适配器的完整登记入口，第 4.7 节说明 Gateway 渠道事件的往返链路。新增代码标为待实现模板。
 - [系统插件包开发指南](docs/designs/system-plugin-package-guide.md)：面向插件包作者，说明包结构、`manifest.json` 字段写法、`README.md` 生效机制说明与交付前自检。
-- [系统插件启用状态](docs/features/F_34_system-plugin-enable.md)：受管 manifest 的可选 `enable`、启用和禁用边界。
-- [系统插件还原](docs/features/F_35_system-plugin-recovery.md)：启动期还原记录、独立回环恢复页和恢复边界。
+- [系统插件启用状态](../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-enable.md)：受管 manifest 的可选 `enable`、启用和禁用边界。
+- [系统插件还原](../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-recovery.md)：启动期还原记录、独立回环恢复页和恢复边界。
 - [系统插件接口 2.0](docs/specs/S_21_system-plugin-list-api.md)：目录过滤、搜索、排序、分页与批量启停/卸载的接口契约。
-- [系统插件接口 2.0 开发方案](docs/features/F_36_system-plugin-list-api.md)：复用共享列表层、前端分页与服务端批量操作的实施记录。
+- [系统插件接口 2.0 开发方案](../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-list-api.md)：复用共享列表层、前端分页与服务端批量操作的实施记录。
 
 新增内置事件或 Handler 时，先阅读内置事件开发模板，再根据涉及的模块查阅规约与特性方案；需要了解完整协作与生命周期时，再查阅详细架构。
 

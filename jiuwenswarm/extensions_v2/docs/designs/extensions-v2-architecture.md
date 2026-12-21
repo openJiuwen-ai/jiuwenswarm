@@ -553,9 +553,9 @@ AgentServer 核对管理入口返回的逐包结果与实际生效、残留后�
 
 #### 4.1.3 管理入口与资源责任
 
-运行中的后端通过 `extensions.v2.query/install/uninstall/reload` 管理 V2 包。Gateway 只转发，AgentServer 的管理适配器调用已装配的唯一 `ExtensionManager`；与旧 `extensions.*` 分开。协议见 [S_02](../specs/S_02_backend-package-management.md)，入口与验证见 [F_09](../features/F_09_backend-management-requests.md)。
+运行中的后端通过 `extensions.v2.query/install/uninstall/reload` 管理 V2 包。Gateway 只转发，AgentServer 的管理适配器调用已装配的唯一 `ExtensionManager`；与旧 `extensions.*` 分开。协议见 [S_02](../specs/S_02_backend-package-management.md)，入口与验证见 [F_09](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_backend-management-requests.md)。
 
-门面串行执行根写操作，查询不占写锁，包退出通知在锁外执行。取得失败 Report 就按报告处理；只有未取得 Report 时才查询，不重放原操作或另发回滚。停机先撤销依赖方，只通知成功退出的包，失败时保留门面和装配实例；全部成功才解除 Core 上下文，再清理剩余视图。具体方案见 [F_10](../features/F_10_management-failure-recovery.md)、[F_11](../features/F_11_management-serialization.md)、[F_12](../features/F_12_management-shutdown.md)。
+门面串行执行根写操作，查询不占写锁，包退出通知在锁外执行。取得失败 Report 就按报告处理；只有未取得 Report 时才查询，不重放原操作或另发回滚。停机先撤销依赖方，只通知成功退出的包，失败时保留门面和装配实例；全部成功才解除 Core 上下文，再清理剩余视图。具体方案见 [F_10](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-failure-recovery.md)、[F_11](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-serialization.md)、[F_12](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-shutdown.md)。
 
 AgentServer 通过 Registry 便捷方法或受控事件请求包管理，按公共接口提交操作并读取结果。公共入口见[Extension 第 4.1 节](../../../../../agent-core/openjiuwen/core/extension/docs/designs/extension-architecture.md#41-registry统一管理入口)。
 
@@ -765,13 +765,13 @@ AgentServer WebUI 服务分别管理“用户可以打开哪些UI界面项”和
 
 - **视图绑定记录**在用户打开面板、服务端校验挂载请求后按渲染目标建立，保存目标归属、revision 和最近一帧。
   会话槽位按聊天会话隔离，应用槽位按 Web 连接隔离；具体字段和实例键见
-  [F_06 第 3.2 节](../features/F_06_render-service.md#32-数据模型)。服务端收到交互时用目标定位实例，
+  [F_06 第 3.2 节](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_render-service.md#32-数据模型)。服务端收到交互时用目标定位实例，
   发送更新时用它确定去向。实例存在不代表具有操作权限，实际授权仍须单独检查。
 
 槽位支持会话和全局两种范围。全局槽位不依赖聊天会话，每个 Web 连接维护自己的视图。
 平台在前后端登记一致的槽位范围，再挂载对应宿主；定义与挂载方式见
-[F_07 第 3.3 节](../features/F_07_ui-contributions.md#33-槽位)和
-[F_08 第 4.4 节](../features/F_08_frontend-render.md#44-会话与全局槽位的挂载)。
+[F_07 第 3.3 节](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md#33-槽位)和
+[F_08 第 4.4 节](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_frontend-render.md#44-会话与全局槽位的挂载)。
 
 首版不额外分配 `viewBindingId`。挂载响应只确认 `ui.ready` 已受理，不携带视图标识；首帧携带完整渲染目标，Web前端收到首帧后按目标创建或更新本地视图。响应与首帧独立传输，先后到达都不影响关联。上行交互携带同一目标，服务端以该目标是否有活跃记录判断来源，记录不存在或已清理时拒绝。知道目标不等于拥有操作权限，权限检查见第 9.1 节。
 
@@ -788,7 +788,7 @@ WebUI 服务同时适配交互输入和渲染输出，两条路径分别校验�
 
 绑定失效由 AgentServer WebUI 服务根据连接、会话与包的生命周期维护，不能依赖扩展一定继续到 `ui.unmount` 的 Core Handler。退出范围与顺序见第 5.2.4 节。
 全局连接关闭时，Gateway 发送内部生命周期通知，AgentServer 清理对应实例，并阻止等待中的旧调用重新创建全局视图。
-聊天会话删除入口尚未接入自动清理，实际限制见 [F_06 第 9 节](../features/F_06_render-service.md#9-风险与遗留)。
+聊天会话删除入口尚未接入自动清理，实际限制见 [F_06 第 9 节](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_render-service.md#9-风险与遗留)。
 
 ### 4.5 Gateway、WebClient 与 Front 传输适配
 
@@ -1587,8 +1587,8 @@ V5 和 WebUI 方案是外部设计材料，下面以文件名标识，不要求�
 
 参考冲突按当前 core 规约处理：包入口采用 `manifest.json`；EventBus 初始化登记 core 内置事件及九类管理事件；`Registry.init` 执行 swarm 登记回调后触发一次 Build，AgentServer 不再单独 Build；包信息由 Runtime 发布时填入并由 EventBus 保存；重载采用 Handler 热切换。网络仍由 Front、Gateway 和 WebClient 适配。旧示例中的 `delivered`、`handler_error` 和简化 revision 键不直接成为产品契约，分别按第 6.3、8.1、6.2 节解释。
 
-概览维护整体说明，本架构维护模块协作；spec 维护定稿契约，feature 维护具体方案与证据，开发计划维护执行进度。包管理门面契约见[门面规约](../specs/S_01_extension-management-facade.md)，包管理与 WebUI 方案见[F_02](../features/F_02_control-plane.md)至[F_08](../features/F_08_frontend-render.md)，开发计划见[特性开发计划](extensions-v2-development-plan.md)；不复制完整公共模型、manifest Schema 或 WebUI 帧结构，也不为填满目录创建空文档。
+概览维护整体说明，本架构维护模块协作；spec 维护定稿契约，feature 维护具体方案与证据，开发计划维护执行进度。包管理门面契约见[门面规约](../specs/S_01_extension-management-facade.md)，包管理与 WebUI 方案见[F_02](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_control-plane.md)至[F_08](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_frontend-render.md)，开发计划见[特性开发计划](extensions-v2-development-plan.md)；不复制完整公共模型、manifest Schema 或 WebUI 帧结构，也不为填满目录创建空文档。
 
 ## 按域安装与报告接入
 
-[F_32](../features/F_32_domain-install-report.md)记录按域加载、共享安装报告及其验证。AgentServer 的实现目录和启动入口保持不变。
+[F_32](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_domain-install-report.md)记录按域加载、共享安装报告及其验证。AgentServer 的实现目录和启动入口保持不变。

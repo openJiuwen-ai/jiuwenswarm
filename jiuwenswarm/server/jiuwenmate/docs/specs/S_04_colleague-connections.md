@@ -8,7 +8,7 @@
 | 编号 / slug | S_04 / colleague-connections |
 | 关联模块 | `repository.py`、`service.py`、`web_adapter.py`、`agent_manager.py`、`feishu_group_fanout.py`、`dingtalk_inbound.py`；独立仓 `agent-gateway` 中 `agent_gateway/channel_manager/web/persistent_bindings.py` 的飞书、钉钉绑定与同事删除 |
 | 最近一次修订日期 | 2026-11-09 |
-| 关联 feature | [F_02_02 同事配置与连接聚合](../features/F_02_02_colleague-connections.md)、[F_02](../features/F_02_colleague-management.md)、[F_21_02](../features/F_21_02_dingtalk-direct-message.md) |
+| 关联 feature | [F_02_02 同事配置与连接聚合](../../../../../.agents/agent-docs/feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md)、[F_02](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md)、[F_21_02](../../../../../.agents/agent-docs/feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md) |
 | 设计依据 | [架构](../designs/jiuwenmate-architecture.md)第 2.1、4.1、9.2 节 |
 
 状态：三渠道 canonical 身份已在本地实现并完成定向回归；真实渠道联调待验收。当前实现见 F_02_02 第 12 节；此前连接登记的历史验证仅适用于当时版本。

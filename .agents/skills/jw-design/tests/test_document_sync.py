@@ -543,7 +543,7 @@ def test_shifted_reference_diagnostics_merge_views_and_keep_all_line_numbers(
     sync_module: ModuleType, tmp_path: Path, kind: str, failure: str,
 ) -> None:
     """Metadata preparation shifts lines but cannot duplicate or lose a reference finding."""
-    folder = "specs" if kind == "S" else "implementation-records"
+    folder = "specs" if kind == "S" else "features"
     ownership = "designs: null\n" if kind == "F" else ""
     target = "../missing.md" if failure == "missing target" else "../manual.md#absent"
     source = write_doc(
@@ -1023,7 +1023,7 @@ def test_markdown_cache_shares_bodies_but_retains_candidate_lines_and_anchors(
 
     @lib.validation_operation
     def operation():
-        disk = sync_module.Document(source, "---\nid: F_01\n---\n" + body, {}, body, "implementation-records")
+        disk = sync_module.Document(source, "---\nid: F_01\n---\n" + body, {}, body, "feature-impl")
         candidate = sync_module.Document(source, "---\nid: F_01\nauthor: writer\n---\n" + body, {}, body, disk.section)
         assert sync_module.markdown_body_references(disk, parser) == [(6, "target.md#same", True)]
         assert sync_module.markdown_body_references(candidate, parser) == [(7, "target.md#same", True)]
@@ -1198,6 +1198,14 @@ def test_real_repository_documents_support_scoped_and_index_only_operations(sync
         return destination
 
     shutil.copytree(actual, root, copy_function=copy_bytes)
+    import subprocess
+    repository = root.parents[1]
+    subprocess.run(["git", "init", "--quiet", str(repository)], check=True)
+    actual_repo = Path(__file__).resolve().parents[4]
+    common = subprocess.check_output(["git", "-C", str(actual_repo), "rev-parse", "--git-common-dir"], text=True).strip()
+    object_root = (actual_repo / common).resolve() / "objects"
+    alternates = repository / ".git/objects/info/alternates"
+    alternates.write_text(object_root.as_posix() + "\n", encoding="utf-8", newline="\n")
     pending = write_doc(root, "specs/S_01_pending-regression.md", "# Pending regression\n[Old](missing-regression.md)\n")
     current = write_doc(root, "specs/S_01_scope-regression.md", "---\nauthor: null\nmodules: [regression-fixture]\n---\n\n# Scoped regression\n")
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}

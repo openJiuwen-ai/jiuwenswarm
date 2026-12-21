@@ -25,6 +25,7 @@ sys.dont_write_bytecode = True
 import yaml
 
 import generate_index
+import feature_records
 import module_indexes
 import lib_frontmatter
 from document_identity import GitIdentity, IdentitySource, author_fields, git_identity, public_author, valid_email
@@ -34,9 +35,9 @@ if TYPE_CHECKING:
     from markdown_it.token import Token
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
-_SECTIONS = ("architecture", "designs", "features", "bugfix", "specs")
-_NAMES = {"designs": "设计 D", "features": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S"}
-_TYPES = {"designs": "D", "features": "F", "bugfix": "B", "specs": "S"}
+_SECTIONS = ("architecture", "designs", "features", "feature-impl", "bugfix", "specs")
+_NAMES = {"designs": "设计 D", "features": "实施与决策 F", "feature-impl": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S"}
+_TYPES = {"designs": "D", "features": "F", "feature-impl": "F", "bugfix": "B", "specs": "S"}
 _MODULE_PREFIX = ""
 
 
@@ -51,9 +52,9 @@ class Document:
     section: str
 
 
-def read_document(path: Path, root: Path) -> Document:
+def read_document(path: Path, root: Path, *, text: str | None = None) -> Document:
     """Parse frontmatter while retaining the original body and header text."""
-    text = lib_frontmatter.read_text(path)
+    text = lib_frontmatter.read_text(path) if text is None else text
     match = _FRONTMATTER.match(text)
     data = lib_frontmatter.load_yaml(match.group(1)) if match else {}
     if data is None:
@@ -68,6 +69,8 @@ def read_document(path: Path, root: Path) -> Document:
     if section == "designs" and len(parts) == 2 and data.get("type") == "reference":
         section = "reference"
     if section == "architecture" and path.name not in ("overview.md", "architecture.md"):
+        section = "reference"
+    if section == "feature-impl" and ("assets" in parts or (data.get("type") == "reference" and not path.name.startswith("F_"))):
         section = "reference"
     return Document(path, text, data, body, section)
 
@@ -216,6 +219,13 @@ def prepare_metadata(
 ) -> dict:
     """Prepare selected source metadata while preserving historical attribution."""
     data = migrate_attribution(doc)
+    if doc.section == "features" and (doc.path == current or data.get("author_pending") is True):
+        legacy_root = next((parent for parent in doc.path.parents if parent.name == "features"), None)
+        if legacy_root is not None and (legacy_root.parent / "feature-impl").is_dir():
+            raise ValueError(f"{doc.path}: create new F in feature-impl, not the legacy features layout")
+    if doc.section == "feature-impl" and (doc.path == current or data.get("author_pending") is True):
+        if not isinstance(doc.metadata.get("id"), str) or not doc.metadata["id"].strip():
+            raise ValueError(f"{doc.path}: a new F requires an explicit stable id")
     title = re.search(r"^#\s+(.+)$", doc.body, re.M)
     data.setdefault("title", title.group(1).strip() if title else doc.path.stem)
     author = data.get("author")
@@ -253,7 +263,7 @@ def prepare_metadata(
         data.setdefault("files", [])
         list_value(data["modules"], doc.path, "modules")
         list_value(data["files"], doc.path, "files")
-    if doc.section in ("features", "bugfix"):
+    if doc.section in ("features", "feature-impl", "bugfix"):
         if "designs" not in data:
             data["designs"] = None
             data["design_note"] = "历史设计关联待核实，不等同于没有关联设计"
@@ -316,7 +326,7 @@ def index_row(doc: Document, parent: Path, designs: dict[str, Document]) -> str:
     label = cell(data.get("id", doc.path.stem))
     stated_author = data.get("author") or data.get("owner")
     author = cell(public_author(stated_author)) if isinstance(stated_author, str) and stated_author else "待确认"
-    relation = design_links(doc, parent, designs) if doc.section in ("features", "bugfix") else "—"
+    relation = design_links(doc, parent, designs) if doc.section in ("features", "feature-impl", "bugfix") else "—"
     fields = [
         f"[{label}]({relative_link(doc.path, parent)})",
         cell(data.get("type", "说明")),
@@ -410,7 +420,11 @@ def planned_outputs(
         # Preserve empty navigation targets on first creation, even for a scoped sync.
         return index_sections is None or section in index_sections or (not has_sources and not path.exists())
 
-    for section in ("features", "bugfix", "specs"):
+    for section in ("features", "feature-impl", "bugfix", "specs"):
+        if section == "features" and (root / "feature-impl").is_dir() and not any(doc.section == "features" for doc in docs):
+            continue
+        if section == "feature-impl" and not (root / section).is_dir():
+            continue
         path = root / section / "INDEX.md"
         section_docs = [doc for doc in docs if doc.section == section]
         if not needs_index(section, path, bool(section_docs)):
@@ -483,6 +497,7 @@ def synchronize(
     """Write selected metadata and applicable indexes after incremental preflight."""
     root = _protection_root(root)
     selected, refresh_all = metadata_selection(root, current_document, paths)
+    creating_paths = {path for path in selected if read_document(path, root).metadata.get("author_pending") is True}
     if adopt_legacy_author and not selected:
         raise ValueError("Author adoption requires an explicit --document or --scope")
     sections = None
@@ -491,7 +506,7 @@ def synchronize(
         if sections - {"testing"}:
             sections.add("root")
         if "designs" in sections:
-            sections.update(("features", "bugfix"))
+            sections.update(("features", "feature-impl", "bugfix"))
     docs, writes = planned_outputs(
         root, identity, current_document, adopt_legacy_author,
         metadata_paths=selected, index_sections=sections,
@@ -499,6 +514,13 @@ def synchronize(
     attribution = attribution_findings([doc for doc in docs if doc.path in selected])
     if attribution:
         raise ValueError("\n".join(attribution))
+    semantic = feature_records.findings(root, docs, current_document=current_document, creating_paths=creating_paths)
+    # Existing errors in untouched F sources remain visible in --check. Selected
+    # sources and new effects in any consumer are enforced by the preflight below.
+    if selected:
+        semantic = [issue for issue in semantic if any(issue.startswith(f"{path}:") for path in selected)]
+    if semantic:
+        raise ValueError("\n".join(semantic))
     issues = write_preflight_findings(root, docs, writes, selected)
     if issues:
         raise ValueError("Document reference validation failed:\n" + "\n".join(merge_diagnostics(("candidate", issues))))
@@ -1024,10 +1046,16 @@ def reference_findings(
     candidates = []
     for doc in sources:
         text = texts.get(doc.path, doc.text)
-        match = _FRONTMATTER.match(text)
-        candidates.append(Document(doc.path, text, doc.metadata, text[match.end():] if match else text, doc.section))
+        if doc.path.is_relative_to(root):
+            candidates.append(read_document(doc.path, root, text=text))
+        else:
+            match = _FRONTMATTER.match(text)
+            metadata = lib_frontmatter.load_yaml(match[1]) if match else {}
+            if not isinstance(metadata, dict):
+                raise ValueError(f"{doc.path}: frontmatter must be a mapping")
+            candidates.append(Document(doc.path, text, metadata, text[match.end():] if match else text, doc.section))
     parser = _markdown_parser()
-    relationship_docs = {doc.path: doc for doc in candidates if doc.section in ("designs", "features")}
+    relationship_docs = {doc.path: doc for doc in candidates if doc.section in ("designs", "features", "feature-impl") or doc.metadata.get("type") == "D"}
     anchors: dict[Path, set[str]] = {}
     outgoing: dict[Path, set[Path]] = {}
     reference_count = anchor_count = 0
@@ -1059,6 +1087,7 @@ def reference_findings(
                     continue
             if is_link and destination in relationship_docs:
                 outgoing.setdefault(path, set()).add(destination)
+    issues.extend(feature_records.findings(root, candidates, outgoing))
     return reference_count, anchor_count, issues
 
 
@@ -1117,6 +1146,7 @@ def source_document_paths(root: Path) -> list[Path]:
     """Discover managed sources while leaving evidence attachments opaque."""
     return [path for path in sorted(root.rglob("*"))
             if path.suffix.lower() == ".md" and path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+            and not (path.relative_to(root).parts[0] == "feature-impl" and "assets" in path.relative_to(root).parts)
             and not (path.relative_to(root).parts[0] == "designs"
                      and lib_frontmatter.uses_display_layout(root / "designs")
                      and "assets" in path.relative_to(root).parts)

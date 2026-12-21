@@ -22,7 +22,7 @@ files:
 | 类型 | spec |
 | 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/common/prompt`、`jiuwenswarm/agents/harness/common/rails`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
 | 最近一次修订日期 | 2026-12-10 |
-| 关联 feature | [F_20261210_1702_request-time-runtime-attachment](../../../../../features/F_20261210_1702_request-time-runtime-attachment.md) |
+| 关联 feature | [F_20261210_1702_request-time-runtime-attachment](../../../../../feature-impl/F_20261210_1702_request-time-runtime-attachment.md) |
 | 修复依据 | [B_20261026_1602_code-multimodal-loading](../../../../../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261026_1602_code-multimodal-loading.md) |
 
 ## 范围与配置来源
