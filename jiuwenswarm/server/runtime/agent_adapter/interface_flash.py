@@ -298,6 +298,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                 # FlashMemoryRail 每轮注入 memory(mode=search) 提示，
                 # 不 eager 则该 rail 引导形同虚设（deep eager 五件套同理）。
                 "memory",
+                # ExternalMemoryRail 的系统提示直接引导模型调 external_memory_search；
+                # 与 deep 出厂 eager 保持一致，不 eager 则该引导指向不可见工具。
+                "external_memory_search",
                 "office_claw_list_wishes",
             ],
         },

@@ -7,6 +7,9 @@ import pytest
 
 from jiuwenswarm.agents.harness.common.memory import config as memory_module
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+from jiuwenswarm.server.runtime.agent_adapter.deep.progressive_tools import (
+    build_progressive_tool_rail_from_config,
+)
 from jiuwenswarm.server.runtime.agent_adapter.interface_flash import (
     JiuwenSwarmFlashAdapter,
 )
@@ -104,3 +107,41 @@ async def test_flash_uses_existing_disable_and_reenable_lifecycle(flash_memory):
     config["memory"]["engine"] = "external"
     await adapter._update_rails_for_mode("flash")
     assert {rail.kind for rail in adapter._instance.rails} == {"external", "profile"}
+
+
+def _tool_card(name: str) -> SimpleNamespace:
+    return SimpleNamespace(name=name, id=f"id-{name}", description=f"desc-{name}", input_params={})
+
+
+@pytest.mark.asyncio
+async def test_flash_eager_exposes_external_memory_search_to_model():
+    """flash 默认 eager 含外部记忆检索工具：注册即直接进入模型 tools schema。"""
+    adapter = object.__new__(JiuwenSwarmFlashAdapter)
+    merged = adapter._apply_flash_react_override(
+        {"react": {"tool_lazy_load": {"enabled": True}}}
+    )
+    assert "external_memory_search" in merged["react"]["tool_lazy_load"]["eager_tools"]
+
+    rail = build_progressive_tool_rail_from_config(merged["react"], language="cn")
+    assert rail is not None and rail.enabled
+
+    cards = [_tool_card("external_memory_search"), _tool_card("web_image_search")]
+    ability_manager = SimpleNamespace(
+        list=lambda: list(cards),
+        get=lambda name: next((card for card in cards if card.name == name), None),
+    )
+    sections: list[object] = []
+    prompt_builder = SimpleNamespace(
+        sections=sections,
+        add_section=lambda section: sections.append(section),
+    )
+    agent = SimpleNamespace(ability_manager=ability_manager, system_prompt_builder=prompt_builder)
+    rail._deep_agent = agent
+    ctx = SimpleNamespace(agent=agent, inputs=SimpleNamespace(tools=list(cards)), extra={})
+
+    await rail.before_model_call(ctx)
+
+    visible = [tool.name for tool in ctx.inputs.tools]
+    assert "external_memory_search" in visible
+    # flash 的 web 工具由 web_flash 承担，web_image_search 不在 eager 名单里，仍被延迟。
+    assert "web_image_search" not in visible
