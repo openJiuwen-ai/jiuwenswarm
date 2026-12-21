@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   captureTeamConnectionPresentation,
   isRunningTeamTaskStatus,
+  isTeamMemberPresentedRunning,
   loadTeamConnectionPresentation,
   retainRunningTeamConnectionPresentation,
   saveTeamConnectionPresentation,
@@ -38,6 +39,16 @@ test('projects only captured running members', () => {
   assert.equal(shouldPresentTeamMemberIdle('other', 'busy', presentation), false);
   assert.equal(isRunningTeamTaskStatus('in_progress'), true);
   assert.equal(isRunningTeamTaskStatus('completed'), false);
+});
+
+test('members presented idle after runtime loss count as stopped for conversation tools', () => {
+  const unavailable = { memberIds: ['runner'], reason: 'runtime_unavailable' };
+
+  // 运行时已不可用：卡片按空闲展示，对话里的无结果工具也按已结束收尾。
+  assert.equal(isTeamMemberPresentedRunning(true, 'runner', 'running', unavailable), false);
+  assert.equal(isTeamMemberPresentedRunning(true, 'runner', 'running', null), true);
+  assert.equal(isTeamMemberPresentedRunning(false, 'runner', 'idle', unavailable), false);
+  assert.equal(isTeamMemberPresentedRunning(true, 'other', 'running', unavailable), true);
 });
 
 test('keeps the member hint for the same tab after reload and clears it per session', () => {
