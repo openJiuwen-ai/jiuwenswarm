@@ -1132,3 +1132,60 @@ async def test_record_goal_completed_history_is_idempotent(monkeypatch: pytest.M
         goal_payload={"goal_id": "g2", "status": "active"},
     )
     assert captured == []
+
+
+@pytest.mark.parametrize("field", ["error", "detail"])
+def test_execution_error_recovers_safe_reason_from_provider_failure(field):
+    payload = {"code": "round_execution_error", field: "ReadTimeout: Authorization: Bearer secret"}
+    chunk = {"type": "execution.error", "payload": payload}
+
+    for frame in (chunk, SimpleNamespace(**chunk)):
+        event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+        assert event["message"] == "ReadTimeout"
+        assert event["code"] == "round_execution_error"
+        assert "secret" not in str(event)
+
+
+def test_execution_error_preserves_message_and_omits_unsafe_diagnostics():
+    payload = {"message": "Session expired", "detail": "ReadTimeout"}
+    frame = SimpleNamespace(type="execution.error", payload=payload)
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "Session expired"
+
+    frame.payload = {"detail": "Bearer secret"}
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "execution error"
+
+
+def test_task_failure_projects_the_same_safe_reason_for_sdk_and_dict_frames():
+    text = "RateLimitError: Authorization: Bearer secret"
+    payload = {"type": "task_failed", "data": [{"text": text}]}
+    sdk_payload = SimpleNamespace(type=SimpleNamespace(value="task_failed"), data=[SimpleNamespace(text=text)])
+    frames = [
+        {"type": "controller_output", "payload": payload},
+        SimpleNamespace(type="controller_output", payload=payload),
+        SimpleNamespace(type="controller_output", payload=sdk_payload),
+    ]
+    for frame in frames:
+        event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+        assert event["event_type"] == "chat.error"
+        assert event["error"] == "RateLimitError"
+
+
+@pytest.mark.parametrize("text", ["Tool execution timed out after 300s", "任务执行超时", "CLI timeout"])
+def test_unrelated_timeout_is_not_a_model_failure(text):
+    payload = SimpleNamespace(type="task_failed", data=[SimpleNamespace(text=text)])
+    frame = SimpleNamespace(type="controller_output", payload=payload)
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == text
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": {"detail": text}})
+    assert event["message"] == text
+
+
+@pytest.mark.parametrize(("language", "expected"), [("en", "Task failed"), ("zh", "任务执行失败")])
+def test_empty_task_failure_uses_configured_language(monkeypatch, language, expected):
+    from jiuwenswarm.enterprise.config import preferred_language
+    from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
+
+    monkeypatch.setattr(preferred_language, "resolve_preferred_language", lambda: language)
+    frame = SimpleNamespace(type="controller_output", payload={"type": "task_failed", "data": []})
+    assert parse_stream_chunk(frame)["error"] == expected
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == expected
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(vars(frame))["error"] == expected
