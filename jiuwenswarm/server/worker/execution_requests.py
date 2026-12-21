@@ -810,9 +810,9 @@ class ExecutionRequests:
                 await self._handle_command_mcp(ws, request, send_lock)
                 return
             if self._enterprise_mcp_plaza_uses_facade(request):
-                # Enterprise marketplace RPCs need the facade-owned
-                # ConnectorSourceManager. Local handlers look that manager up
-                # on AgentManager, which does not own it.
+                # Enterprise marketplace and connection RPCs need the
+                # facade-owned ConnectorSourceManager. Local handlers look
+                # that manager up on AgentManager, which does not own it.
                 if request.is_stream:
                     await self._handle_stream(ws, request, send_lock)
                 else:
@@ -1527,7 +1527,7 @@ class ExecutionRequests:
 
     @staticmethod
     def _enterprise_mcp_plaza_uses_facade(request: AgentRequest) -> bool:
-        """Enterprise connector plaza RPCs use the JiuWenSwarm facade."""
+        """Enterprise marketplace and connection RPCs use the JiuWenSwarm facade."""
         from jiuwenswarm.enterprise import is_enterprise
         from jiuwenswarm.server.runtime.mcp.ops_dispatch import MCP_PLAZA_METHODS
 
