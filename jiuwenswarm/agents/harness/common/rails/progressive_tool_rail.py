@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from typing import Any
@@ -70,6 +71,60 @@ from jiuwenswarm.common.mcp_config import (
 
 def _office_claw_tool_env_value(tool: Any, key: str) -> str:
     return office_claw_tool_identity_value(tool, key)
+
+
+# web_flash 的 fetch 超时允许写在嵌套 action 对象里：{"fetch": {"url": ..., "timeout_seconds": N}}
+# （契约来源：agents/harness/flash/tools/web_flash.py 的 normalize_web_action，嵌套字段优先、
+# 顶层 shortcut 只补空缺）。AbilityManager._timeout_seconds_from_args 只读参数顶层键，嵌套
+# 声明对它不可见，外层 tool-call deadline 会退回 DEFAULT_TOOL_CALL_TIMEOUT(300s)，在工具自身
+# 超时之前掐断长抓取。这里把嵌套声明投影到一份浅拷贝的顶层，仅供外层 deadline 解析使用；
+# 传给工具的真实 arguments 不变。键顺序与 agent-core 一致：ms > seconds > bare。
+_WEB_FLASH_NESTED_TIMEOUT_ACTION = "fetch"
+_OUTER_DEADLINE_TIMEOUT_KEYS = (
+    "timeout_ms",
+    "timeoutMs",
+    "timeout_seconds",
+    "timeout_sec",
+    "timeout",
+)
+
+
+def _outer_deadline_args(tool_name: str, arguments: Any) -> Any:
+    """Return the arguments the outer tool-call deadline resolver should see.
+
+    For web_flash, a valid timeout declared inside the nested ``fetch`` object is
+    projected onto the top level of a shallow copy so that agent-core's
+    top-level-only resolver honours it. Any top-level timeout keys are dropped
+    from that copy so a stale ``timeout_ms`` cannot shadow the nested declaration
+    (agent-core reads ms keys before seconds keys). When the nested object
+    declares nothing usable, the original arguments are returned unchanged and
+    agent-core reads the top-level keys itself.
+    """
+    if not isinstance(tool_name, str) or tool_name.strip().lower() != "web_flash":
+        return arguments
+    if not isinstance(arguments, dict):
+        return arguments
+    action = arguments.get(_WEB_FLASH_NESTED_TIMEOUT_ACTION)
+    if not isinstance(action, dict):
+        return arguments
+    for key in _OUTER_DEADLINE_TIMEOUT_KEYS:
+        raw = action.get(key)
+        # bool is an int subclass; ``True`` must not become 1 second.
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(value) and value > 0:
+            without_timeout = {
+                k: v
+                for k, v in arguments.items()
+                if k not in _OUTER_DEADLINE_TIMEOUT_KEYS
+            }
+            return {**without_timeout, key: raw}
+    return arguments
+
 
 logger = logging.getLogger(__name__)
 
@@ -2820,8 +2875,12 @@ class ProgressiveToolRail(DeepAgentRail):
             args_resolver = getattr(
                 AbilityManager, "_resolve_call_timeout_for_args", None
             )
+            # Nested web_flash fetch timeouts are invisible to the top-level-only
+            # resolver; project them onto a copy so the outer deadline follows the
+            # declared value instead of the 300s default.
+            resolver_args = _outer_deadline_args(tool_name, arguments)
             if args_resolver is not None:
-                call_timeout = args_resolver(target_tool_card, arguments)
+                call_timeout = args_resolver(target_tool_card, resolver_args)
             else:
                 call_timeout = getattr(AbilityManager, "_resolve_call_timeout")(
                     target_tool_card
@@ -2849,7 +2908,7 @@ class ProgressiveToolRail(DeepAgentRail):
                         AbilityManager, "_describe_timeout_layer", None
                     )
                     message = (
-                        describe(tool_name, call_timeout, arguments)
+                        describe(tool_name, call_timeout, resolver_args)
                         if describe is not None
                         else f"Tool '{tool_name}' timed out after {call_timeout}s"
                     )
