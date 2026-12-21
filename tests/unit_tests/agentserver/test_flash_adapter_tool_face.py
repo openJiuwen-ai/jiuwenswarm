@@ -169,6 +169,9 @@ def test_react_override_replaces_eager_tools_and_keeps_siblings() -> None:
         "skill_complete",
         "todo",
         "memory",
+        # ExternalMemoryRail 的系统提示直接引导 external_memory_search，
+        # flash 默认 eager 与 deep 出厂配置保持一致。
+        "external_memory_search",
         "office_claw_list_wishes",
     ]
     assert lazy["enabled"] is True
