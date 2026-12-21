@@ -44,7 +44,7 @@ await build({
           ].join('\n')
           : [
             `export { useHorizontalScrollEdges } from ${JSON.stringify(resolve('src/hooks/useHorizontalScrollEdges.ts'))};`,
-            'export const useDesktopLocalFilePickerReady = () => false;',
+            'export const useDesktopLocalFilePickerReady = () => Boolean(globalThis.pluginActionFilePick);',
           ].join('\n'),
         loader: 'js',
         resolveDir: process.cwd(),
