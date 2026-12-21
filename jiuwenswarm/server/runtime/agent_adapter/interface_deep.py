@@ -352,6 +352,14 @@ from jiuwenswarm.agents.harness.common.rails import (
 from jiuwenswarm.agents.harness.common.rails.eternal_conversation import (
     EternalConversationRail,
 )
+from jiuwenswarm.agents.harness.common.rails.background_notification_rail import (
+    BackgroundTaskNotificationRail,
+)
+from jiuwenswarm.agents.harness.common.tools.background_tools import (
+    bash_kill,
+    bash_list,
+    bash_output,
+)
 from jiuwenswarm.agents.harness.common.rails.execution_guard import (
     CircuitBreakerRail,
     CircuitBreakerConfig,
@@ -5681,7 +5689,7 @@ class JiuWenSwarmDeepAdapter:
         return channel_id == "acp"
 
     def _filesystem_rail_enabled_for_profile(self) -> bool:
-        raw = self._instance_overrides.get("enable_filesystem_rail", True)
+        raw = getattr(self, "_instance_overrides", {}).get("enable_filesystem_rail", True)
         return bool(raw)
 
     def _leaves_out(self, capability: Capability) -> bool:
@@ -12285,6 +12293,15 @@ class JiuWenSwarmDeepAdapter:
             )
             return None
 
+    def _build_background_notification_rail(self) -> BackgroundTaskNotificationRail:
+        """Build the rail that delivers finished background-task notifications.
+
+        Delivery happens per model call (turn boundary): finished, unconsumed
+        tasks of this session are injected as <task-notification> blocks right
+        before the current user input, until the model reads or kills them.
+        """
+        return BackgroundTaskNotificationRail(session_id=self._parent_session_id)
+
     def _build_runtime_prompt_rail(self) -> RuntimePromptRail | None:
         """Build RuntimePromptRail for per-model-call time/channel/runtime injection."""
         try:
@@ -12754,6 +12771,10 @@ class JiuWenSwarmDeepAdapter:
 
         rail_infos = [
             _RailBuildInfo("_runtime_prompt_rail", self._build_runtime_prompt_rail),
+            _RailBuildInfo(
+                "_background_notification_rail",
+                self._build_background_notification_rail,
+            ),
             _RailBuildInfo("_web_research_budget_rail", self._build_web_research_budget_rail),
             *([] if self._leaves_out(Capability.MESSAGE_RULES) else [
                 _RailBuildInfo("_response_prompt_rail", self._build_response_prompt_rail),
@@ -14195,6 +14216,11 @@ class JiuWenSwarmDeepAdapter:
             )
             self._register_agent_owned_tool(tool_instance, agent_id)
             tool_cards.append(tool_instance.card)
+
+        if getattr(self, "_filesystem_rail_enabled_for_profile", lambda: True)():
+            for bg_tool in (bash_output, bash_kill, bash_list):
+                self._register_shared_tool(bg_tool)
+                tool_cards.append(bg_tool.card)
 
         multimodal_tools = self._register_multimodal_tools(agent_id)
         self._set_multimodal_runtime_state(multimodal_tools)
@@ -17321,6 +17347,26 @@ class JiuWenSwarmDeepAdapter:
         except Exception:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] interrupt(%s): kill_shell_processes failed",
+                intent,
+                exc_info=True,
+            )
+        try:
+            from jiuwenswarm.agents.harness.common.tools.background_notifier import (
+                cleanup_background_tasks,
+            )
+
+            removed_tasks = await cleanup_background_tasks(sid)
+            if removed_tasks:
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] interrupt(%s): removed %d background "
+                    "task(s) session=%s",
+                    intent,
+                    removed_tasks,
+                    sid,
+                )
+        except Exception:
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): background task cleanup failed",
                 intent,
                 exc_info=True,
             )
