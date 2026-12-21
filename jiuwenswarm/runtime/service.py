@@ -1218,6 +1218,34 @@ class AgentRuntime:
         """Read the authoritative execution state without attaching a consumer."""
         return self._session_coordinator.snapshot_session(session_id)
 
+    def can_admit_background_notification(self, session_id: str, generation: int, request_id: str) -> bool:
+        """Check whether an idle notification can request the output stream."""
+        return self._session_coordinator.can_admit_background_notification(session_id, generation, request_id)
+
+    async def run_background_notification(
+        self, session_id: str, generation: int, request_id: str, agent: Any, forward: Callable[[], Awaitable[bool]],
+    ) -> bool:
+        """Recheck ownership after scheduling before binding the agent to the notification."""
+        async def run() -> bool:
+            if not self.can_admit_background_notification(session_id, generation, request_id):
+                return False
+            self._session_coordinator.bind_agent(session_id, request_id, agent)
+            return await forward()
+
+        return await self._session_coordinator.run_unary(
+            session_id, request_id, SessionWorkKind.BACKGROUND_NOTIFICATION, run,
+            channel_id="web",
+        )
+
+    async def record_background_interaction(self, event: RuntimeEvent) -> bool:
+        """Track controls emitted by the background turn before forwarding them to the client."""
+        controls = interaction_ids(event)
+        if not controls or not event.session_id:
+            return False
+        self._session_coordinator.record_interaction(event.session_id, event.request_id, controls)
+        await self._mark_pending_interaction(event)
+        return True
+
     def sessions_awaiting_answers(self) -> tuple[str, ...]:
         """The Sessions with an unfinished execution paused on interactions (questions, client tool calls)."""
         return tuple(
@@ -3286,7 +3314,12 @@ class AgentRuntime:
                     work_mode=(request.params or {}).get("work_mode"),
                 )
             )
+            from jiuwenswarm.runtime.background_notifications import background_output_dispatcher
+
             response_stream = agent.process_message_stream(request)
+            background_token = background_output_dispatcher.set(
+                getattr(self, "background_notification_dispatcher", None),
+            )
             try:
                 async for chunk in response_stream:
                     event = RuntimeEvent.from_agent_message(
@@ -3338,9 +3371,16 @@ class AgentRuntime:
                     yield event
                 activity_execution_succeeded = True
             finally:
-                close_stream = getattr(response_stream, "aclose", None)
-                if callable(close_stream):
-                    await close_stream()
+                try:
+                    close_stream = getattr(response_stream, "aclose", None)
+                    if callable(close_stream):
+                        await close_stream()
+                finally:
+                    try:
+                        background_output_dispatcher.reset(background_token)
+                    except ValueError:
+                        # A server-side stream closer can own a different Context.
+                        background_output_dispatcher.set(None)
         except GeneratorExit as exc:
             generator_exit = exc
             raise

@@ -139,7 +139,7 @@ def is_agent_initiated_record(record: dict[str, Any]) -> bool:
 
     metadata = record.get("metadata")
     automation = metadata.get("automation") if isinstance(metadata, dict) else None
-    return record.get("message_origin") == SESSION_MESSAGE_ORIGIN or (
+    return record.get("message_origin") in (SESSION_MESSAGE_ORIGIN, "background_tool_notification") or (
         isinstance(automation, dict) and automation.get("kind") == "heartbeat"
     )
 
