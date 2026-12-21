@@ -8,6 +8,12 @@ modules: []
 files:
   - scripts/local_ut/
   - tests/unit_tests/scripts/test_local_ut_proof.py
+  - tests/unit_tests/common/test_rea_setup.py
+  - tests/unit_tests/deploy/test_refresh_user_config.py
+  - tests/unit_tests/agentserver/test_worker_completion_replies.py
+  - tests/unit_tests/conftest.py
+  - tests/unit_tests/runtime/test_runtime_session_provisioner.py
+  - tests/unit_tests/server/test_archive_lifecycle.py
 designs: []
 design_note: 方案在用户会话中确认，直接授权实现；无独立设计文档。
 ---
@@ -20,7 +26,7 @@ design_note: 方案在用户会话中确认，直接授权实现；无独立设�
 
 信任团队成员不主动造假，以源提交 Author/Committer 标记责任身份，不另设身份系统或强制签名。普通本地证明不提供对抗恶意提交者的执行认证。
 
-本地框架使用固定 Linux amd64/Python 3.12 容器，从 Git bundle 构造干净合并代码，运行原 swarm-ut.sh full 模式的全量 tests/unit_tests。绑定源 SHA、目标基线、合并代码树、锁文件 blob、镜像 ID、框架和策略摘要、报告及完整 worker 收集；源/基线变化必须重跑。细节与命令以 scripts/local_ut/README.md 为维护位置。
+本地框架使用固定 Python 3.12 容器，按 Docker 服务端原生架构选择策略认可的 Linux amd64/arm64 镜像，从 Git bundle 构造干净合并代码，运行原 swarm-ut.sh full 模式的全量 tests/unit_tests。绑定源 SHA、目标基线、合并代码树、锁文件 blob、架构与镜像 ID 配对、框架和策略摘要、报告及完整 worker 收集；源/基线变化必须重跑。细节与命令以 scripts/local_ut/README.md 为维护位置。
 
 证据推送到来源 fork 的 ut-evidence 独立历史，只追加且不强推；产品分支不写入证明。CI 验证器从受保护制品加载，使用平台 PR 事件取得来源和输入，读取证明并验明，不安装产品依赖、不重跑 UT。真实合入仍由平台最新提交门禁负责。
 
@@ -30,12 +36,38 @@ design_note: 方案在用户会话中确认，直接授权实现；无独立设�
 
 ## 实施与兼容
 
-保留原脚本两个 worker、超时、调度、SQLite 替换及兼容安装；增加锁文件不变约束和完整执行记录。初始化、依赖或测试失败均不签发成功证明。证据有效期 90 天，不自动改写远端历史。
+保留原脚本两个 worker、超时、调度和初始化。依赖严格采用 uv.lock，不在同步后另行安装或降级；固定镜像使用标准库 SQLite，并验证版本 >= 3.35，不再强制替换 pysqlite3。增加完整执行记录、Python 故障栈和 cgroup 内存事件输出。初始化、依赖或测试失败均不签发成功证明。证据有效期 90 天，不自动改写远端历史。
 
 Docker HTTP Debian 镜像下载曾遇到 502，改为 HTTPS。Apple Silicon 上 amd64 QEMU 启动 uv 发生 SIGSEGV，实际验证设置 QEMU_GUEST_BASE=0x800000000000 后可启动；设置仅作用于工具镜像，不改宿主全局 Docker 配置。
 
+后续诊断实测 QEMU 子进程内外观察到不同的启动计数、可执行文件和 argv，因此不适合真实进程身份测试。改用原生架构；策略 v2 认可每个架构对应的固定镜像，CI 可以验证不同架构的证明。未放宽进程身份检查或测试断言。
+
+继续排查时 rebase 到 upstream/develop 0f77037c6cf2d63d6804c55e5f1d672519025ccb；上游已修复脱敏正则复杂度与 fallback 测试异步等待，不重复修改业务代码。端到端模拟使用独立临时索引捕获全部已跟踪候选改动，避免只复制框架而漏测其他变动。
+
+原生 ARM64 全量运行发现 3 个 IDA 配置测试隐含依赖宿主平台；这些用例验证配置内容，应显式模拟获准平台。修复测试隔离，并新增 Linux ARM64 不受支持时拒绝且不写文件的测试；不扩展产品的平台清单。
+
+确认 OOM 后，经用户明确授权，将本机 Docker Desktop 内存从 4 GiB 调整为 8 GiB 并重启，实际可用 8,320,491,520 字节。全量入口增加内存前置校验（至少 7 GiB 实际可用，对应 Desktop 配置 8 GiB 以上），不足时直接给出配置提示；框架不自动修改宿主全局设置。增加 2 个行为测试覆盖已知不足的 4 GiB 与配置 8 GiB 后扣除系统开销的场景。
+
+最后两处用例隔离修复：ADX 渲染测试显式选择仓库模板并禁止包探测，避免依赖宿主 python3.11；TCP 夹具保留暂停读取、受限发送和发送队列阻塞断言，移除会在 Linux 上造成恢复后吞吐滞留的极小接收窗口，恢复阶段还原发送缓冲区。测试超时、控制消费断言和产品 IPC 代码均未放宽。
+
+pytest 9 的 JUnit 汇总包含 subtest 数量，但复用父 testcase；控制端独立记录成功、跳过、失败 subtest，要求其数量精确解释汇总差异。新增真实 xdist 子测试成功/跳过与失败拒绝回归。提供显式 UT_INSTALL_OFFLINE=1 安装模式，严格按锁文件使用已有缓存，缺少缓存时失败；模式写入日志及证明，不影响测试参数。网络 TLS 中断时可据此重建环境，无需替换依赖来源。
+
+继续全量发现 aiosqlite 后台线程在所属事件循环关闭后回写 Future，错误延迟出现在无关测试。临时生命周期跟踪定位到撤销测试创建的 SQLAlchemy 引擎未释放（13 条连接记录）。增加仅由这些测试显式请求的 SQLite 存储工厂夹具，在原事件循环内 await engine.dispose()，将 4 个撤销相关测试文件的真实数据库交由夹具持有。保留真实数据库与业务断言，不屏蔽线程异常、不关闭警告检查。
+
+再次 rebase 到 upstream/develop 时，上游已在 test_tool_revert_runtime.py 与 test_tool_revert_session_rounds.py 的 revert_on 夹具中自行释放引擎，这两个文件采用上游实现；存储工厂夹具保留给 test_runtime_session_provisioner.py 与 test_archive_lifecycle.py。
+
 ## 验证记录
 
+- 原生架构与策略 v2：框架定向行为测试 20 项通过（含资源前置校验和 subtest 兼容）。ARM64 双容器夹具真实执行 1 个 UT，证明发布、11 类拒绝场景与模拟合入全部通过；门禁耗时 0.070 秒，CI 总计 0.369 秒。记录位于 outputs/local-ut-protocol/20261221T074044Z-44440/e2e-result.json；此项仍不代表 swarm 全量 UT 验收。
+- 原生定向复测：脱敏、自动审查、团队 fallback、IPC、冷恢复及框架共 1,000 项通过，耗时 66.08 秒，无 worker 崩溃。修复平台假设后，REA 配置测试文件 137 项全部通过，耗时 3.63 秒。
+- 第一次原生全量尝试收集 38,082 个可执行用例及 5 个收集阶段跳过；运行中 Docker 的 32 GiB 虚拟磁盘耗尽，主动中止。11,300 通过、134 跳过、4 失败及 2,375 setup 错误；3 个失败来自上述平台假设，另 1 个失败及批量 setup 错误来自磁盘已满。无成功证明，CI 在 0.057 秒拒绝并确认主干不变。记录位于 outputs/local-ut-e2e/20261221T081649Z-45518/。随后只清理本任务旧诊断容器、诊断卷与不用的 AMD64 下载缓存，保留镜像和 ARM64 依赖。
+- 第二次原生全量尝试：收集 38,083 个可执行用例及 5 个收集阶段跳过；19,281 通过、166 跳过后 gw0 退出，pytest 以 1 个 worker 崩溃错误结束（439.75 秒），无断言失败。memory.events 的 oom_kill 从 0 增至 1，确认这次退出为 OOM；Docker Desktop 配置内存 4 GiB，实际可用约 3.8 GiB。CI 在 0.060 秒拒绝无成功证明的模拟 PR，主干不变。记录位于 outputs/local-ut-e2e/20261221T082521Z-45991/。此证据不追溯认定旧 AMD64 运行的崩溃原因。
+- 扩容后的完整全量运行：37,703 通过、385 跳过、2 失败，另有 34 个 subtest 通过，耗时 1,411.91 秒；两个 worker 均完成，无 worker 崩溃，oom_kill=0。两个失败即上述 ADX 模板和 TCP 夹具问题；CI 以 0.056 秒拒绝无成功证明的模拟 PR。记录位于 outputs/local-ut-e2e/20261221T083723Z-48005/。
+- 最终候选定向合并复测：框架、REA、ADX 部署和 TCP 完成回执 4 个文件共 200 项通过，另有 8 个 subtest 通过，耗时 6.95 秒。正式统计器成功校验 200 个 testcase + 8 个 subtest = 208 个 JUnit 汇总计数。记录位于 outputs/local-ut-debug/targeted-final/。
+- 随后的完整全量运行：37,708 通过、385 跳过、2 个 aiosqlite 线程生命周期错误，另有 34 个 subtest 通过，耗时 1,414.70 秒；ADX/TCP 原失败均通过，无 worker 崩溃、oom_kill=0。记录位于 outputs/local-ut-e2e/20261221T090837Z-52258/。
+- SQLite 生命周期复测：最初 676 项通过但跟踪仍发现 1 条未释放连接；补充撤销相关文件后共定位到 13 条连接记录。修复后相关 6 个文件 194 通过、1 个既有条件跳过（15.71 秒），跟踪未再发现未关闭连接；两处原报错文件包括在复测范围。诊断插件仅保存在 outputs，不进入产品或正式运行器。
+- 最后一轮全量按用户接受剩余风险的决定主动停止：中止前 5,451 通过、5 跳过，耗时 149.74 秒；未签发成功证明。记录位于 outputs/local-ut-e2e/20261221T094401Z-53410/。最终候选没有取得完整全量通过结果。
+- 最终代码快速双容器协议验证通过：真实执行 1 个夹具 UT，按锁文件离线重建环境，生成并发布证明，再通过正式 CI 入口验证、拒绝全部 11 类无效证明并模拟合入。门禁 0.071 秒、CI 总计 0.391 秒，未安装产品依赖或重跑 UT。记录位于 outputs/local-ut-protocol/20261221T094720Z-53588/e2e-result.json。此项只验协议，不代表 swarm 全量通过。
 - 框架定向行为测试：10 项通过，覆盖成功、source/base/fork 不匹配、摘要损坏、后续 suite 失败、worker 收集不一致、未认可框架、证据追加与历史保留，以及真实 xdist 收集阶段模块跳过。
 - 协议夹具验证（不代表 swarm 全量 UT）：正式 ci.sh 入口验证成功，11 类无效证明均拒绝，模拟主干合入成功；门禁本身耗时 0.388 秒，整个协议模拟 2.037 秒。记录位于 outputs/protocol-smoke-mb43nywn/e2e-result.json。
 - 双容器正向协议（真实执行一个夹具 UT，不代表 swarm 全量）：正式 local.sh publish 在首个容器执行 pytest、生成证明并先推证明再推代码；第二个容器通过正式 ci.sh 验证、拒绝 11 类无效证明并实际更新模拟 upstream/develop。门禁本身 1.913 秒，CI 阶段合计 7.675 秒，没有安装项目依赖或重跑 UT。记录位于 outputs/protocol-real-docker/e2e-result.json；可用 protocol_smoke.sh 重现。
@@ -48,4 +80,4 @@ Docker HTTP Debian 镜像下载曾遇到 502，改为 HTTPS。Apple Silicon 上 
 
 ## 上线边界
 
-上述验证只操作本地临时 fork / upstream。当前变更提交为草稿 PR 供框架检视，全量验收尚未通过，真实远端流水线及保护规则尚未配置。实际平台需采用当前 source/base 的必需检查、批准框架/策略及镜像分发；本地模拟只覆盖 Git、容器与验证入口，不代表 GitCode API/权限配置已验收。
+上述验证只操作本地临时 fork / upstream。变更通过 PR #12929 供检视；定向验证和最终协议链路通过，最终候选的完整全量验收尚未完成，真实远端流水线及保护规则尚未配置。实际平台需采用当前 source/base 的必需检查、批准框架/策略及镜像分发；本地模拟只覆盖 Git、容器与验证入口，不代表 GitCode API/权限配置已验收。

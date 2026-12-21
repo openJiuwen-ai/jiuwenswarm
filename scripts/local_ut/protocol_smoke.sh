@@ -4,6 +4,7 @@
 set -euo pipefail
 product=$(git rev-parse --show-toplevel)
 framework=$(cd "$(dirname "$0")" && pwd)
+source "$framework/runner.sh"
 exchange="$product/outputs/local-ut-protocol/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 repo="$exchange/developer"
 mkdir -p "$repo"
@@ -24,7 +25,10 @@ build-backend = "setuptools.build_meta"
 name = "local-ut-protocol-fixture"
 version = "0.0.1"
 requires-python = ">=3.11,<3.15"
-dependencies = ["pytest==9.2.0"]
+dependencies = [
+    "pytest>=8.3.5", "pytest-html>=4.1.1", "pytest-cov>=7.0.0",
+    "pytest-timeout>=2.3", "pytest-asyncio>=1.0.0", "pytest-xdist>=3.6",
+]
 [project.scripts]
 jiuwenswarm-init = "fixture_app:init"
 [tool.setuptools]
@@ -67,8 +71,9 @@ git add fixture_app.py tests/unit_tests scripts/local_ut
 git -c core.hooksPath=/dev/null commit --quiet --no-gpg-sign -m 'test: add executable protocol fixture'
 echo "Executable fixture only; not the swarm full-suite acceptance: $exchange"
 bash scripts/local_ut/local.sh publish develop
-image=$(sed -n 's/.*"image": "\([^"]*\)".*/\1/p' "$framework/policy.json")
-docker run --rm --name "swarm-ut-protocol-ci-$$" --platform linux/amd64 \
+platform=$(ut_runner_platform)
+image=$(ut_runner_image "$framework" "$platform")
+docker run --rm --name "swarm-ut-protocol-ci-$$" --platform "$platform" \
     --mount "type=bind,source=$framework,target=/framework,readonly" \
     --mount "type=bind,source=$exchange,target=$exchange" \
     "$image" bash -c 'uv venv .venv && source .venv/bin/activate && export PYTHONPATH=.:/framework && python /framework/ci_simulate.py --exchange "$1" --policy "$1/developer/scripts/local_ut/policy.json"' _ "$exchange"

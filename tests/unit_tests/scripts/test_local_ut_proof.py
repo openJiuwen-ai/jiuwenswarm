@@ -7,6 +7,7 @@ import importlib.util
 import json
 import logging
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -17,6 +18,25 @@ _ROOT = Path(__file__).resolve().parents[3]
 _SPEC = importlib.util.spec_from_file_location("local_ut_proof", _ROOT / "scripts/local_ut/proof.py")
 proof = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(proof)
+
+
+@pytest.mark.parametrize("available,accepted", [(4 * 1024**3, False), (8 * 1024**3 - 256 * 1024**2, True)])
+def test_runner_checks_usable_memory_before_testing(available: int, accepted: bool) -> None:
+    """Reject the observed OOM budget and accept a provisioned native VM."""
+    if shutil.which("bash") is None:
+        pytest.skip("The Docker runner requires Bash or WSL2")
+    result = subprocess.run(
+        [
+            "bash", "-c",
+            'source "$1"; available=$2; docker() { echo "$available"; }; ut_runner_check_resources',
+            "_", str(_ROOT / "scripts/local_ut/runner.sh"), str(available),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert (result.returncode == 0) is accepted
+    if not accepted:
+        assert "Configure Docker Desktop with 8 GiB" in result.stderr
+    test_logger.info("Checked usable Docker memory: %s bytes, accepted=%s", available, accepted)
 
 
 @pytest.fixture
@@ -36,8 +56,8 @@ def evidence_case(tmp_path: Path) -> tuple:
     source = proof.git(repo, "rev-parse", "HEAD")
     policy = tmp_path / "policy.json"
     proof.dump(policy, {
-        "schema": 1, "scope": "tests/unit_tests", "platform": "linux/amd64",
-        "max_age_days": 90, "image": "sha256:approved",
+        "schema": 2, "scope": "tests/unit_tests",
+        "max_age_days": 90, "profiles": {"linux/amd64": "sha256:approved"},
         "framework": {name: proof.digest(proof.FRAMEWORK / name) for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile")},
     })
     evidence = tmp_path / "evidence"
@@ -66,6 +86,33 @@ def test_matching_evidence_is_accepted(evidence_case: tuple) -> None:
     assert result["statistics"]["passed"] == 1
     assert result["inputs"]["identity"]["committer_email"] == "developer@example.com"
     test_logger.info("Verified evidence against real Git merge inputs")
+
+
+@pytest.mark.parametrize("runner_platform", ["linux/amd64", "linux/arm64"])
+def test_approved_architecture_is_bound_to_its_image(evidence_case: tuple, runner_platform: str) -> None:
+    """CI accepts an approved runner without requiring the same CI architecture."""
+    args, evidence, manifest = evidence_case
+    policy = json.loads(args.policy.read_text())
+    policy["profiles"]["linux/arm64"] = "sha256:approved-arm64"
+    proof.dump(args.policy, policy)
+    manifest.update(
+        platform=runner_platform, image=policy["profiles"][runner_platform],
+        policy_sha256=proof.digest(args.policy),
+    )
+    proof.dump(evidence / "manifest.json", manifest)
+    assert proof.verify_directory(args, evidence)["platform"] == runner_platform
+    test_logger.info("Verified an explicitly approved %s runner", runner_platform)
+
+
+@pytest.mark.parametrize("runner_platform", ["linux/arm64", "linux/ppc64le"])
+def test_image_cannot_be_reused_for_another_architecture(evidence_case: tuple, runner_platform: str) -> None:
+    """An approved amd64 image does not authorize a different platform."""
+    args, evidence, manifest = evidence_case
+    manifest["platform"] = runner_platform
+    proof.dump(evidence / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="unapproved policy or runner image"):
+        proof.verify_directory(args, evidence)
+    test_logger.info("Rejected an unapproved platform/image pair")
 
 
 @pytest.mark.parametrize("field", ["source", "base", "fork"])
@@ -108,6 +155,18 @@ def test_worker_collection_mismatch_is_rejected(evidence_case: tuple) -> None:
     proof.dump(evidence / "manifest.json", manifest)
     with pytest.raises(ValueError, match="worker collections"):
         proof.verify_directory(args, evidence)
+
+
+@pytest.mark.parametrize("passed", [-1, 1])
+def test_unrecorded_or_invalid_subtest_counts_are_rejected(evidence_case: tuple, passed: int) -> None:
+    """Subtest totals must be nonnegative and exactly explain the JUnit count."""
+    _, evidence, _ = evidence_case
+    record = json.loads((evidence / "collection.json").read_text())
+    record["subtests"] = {"passed": passed, "failed": 0, "skipped": 0}
+    proof.dump(evidence / "collection.json", record)
+    with pytest.raises(ValueError, match="subtest"):
+        proof.statistics(evidence)
+    test_logger.info("Rejected unexplained or invalid subtest totals: %s", passed)
 
 
 def test_unapproved_framework_is_rejected(evidence_case: tuple) -> None:
@@ -160,3 +219,46 @@ def test_collection_skip_is_recorded_and_verified(tmp_path: Path) -> None:
     assert stats["passed"] == 1
     assert stats["collection_skipped"] == 1
     test_logger.info("Verified a real collection-stage skip with two workers")
+
+
+@pytest.mark.parametrize("failing", [False, True])
+def test_real_subtests_are_recorded_and_verified(tmp_path: Path, failing: bool) -> None:
+    """Reconcile real subtest totals and reject a failed child assertion."""
+    import os
+    import sys
+
+    pytest.importorskip("xdist")
+    pytest.importorskip("_pytest.subtests")
+    expectation = "3 * value" if failing else "2 * value"
+    (tmp_path / "test_children.py").write_text(
+        'import unittest\n'
+        'class TestChildren(unittest.TestCase):\n'
+        '    def test_children(self):\n'
+        '        for value in range(2):\n'
+        '            with self.subTest(value=value):\n'
+        f'                self.assertEqual(value + value, {expectation})\n'
+        '        with self.subTest(value="optional"):\n'
+        '            self.skipTest("optional subtest")\n'
+        'def test_normal():\n'
+        '    assert True\n'
+    )
+    env = os.environ.copy()
+    env.update(UT_OUTPUT=str(tmp_path), PYTHONPATH=str(proof.FRAMEWORK))
+    env.pop("PYTEST_ADDOPTS", None)
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "collection_record", "-n2", "--junitxml=junit.xml", "-q"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
+    )
+    if failing:
+        assert result.returncode != 0
+        with pytest.raises(ValueError, match="JUnit"):
+            proof.statistics(tmp_path)
+        test_logger.info("Rejected a real failed subtest reported through xdist")
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    stats = proof.statistics(tmp_path)
+    assert stats["tests"] == 2
+    assert stats["passed"] == 2
+    assert stats["reported_tests"] == 5
+    assert stats["subtests"] == {"passed": 2, "failed": 0, "skipped": 1}
+    test_logger.info("Verified real subtest outcomes against the JUnit summary")

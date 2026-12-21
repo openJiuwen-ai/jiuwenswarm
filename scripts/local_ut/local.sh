@@ -21,7 +21,12 @@ if [ "$mode" = publish ]; then
     [ "$(git remote get-url --push origin)" = "$fork" ] || { echo 'Origin fetch and push URLs must identify the same fork URL.' >&2; exit 1; }
 fi
 policy="$framework/policy.json"
-image=$(sed -n 's/.*"image": "\([^"]*\)".*/\1/p' "$policy")
+source "$root/.venv/bin/activate"
+export PYTHONPATH=.:${PYTHONPATH:-}
+source "$framework/runner.sh"
+ut_runner_check_resources
+platform=$(ut_runner_platform)
+image=$(ut_runner_image "$framework" "$platform")
 [ -n "$image" ] || { echo 'Missing approved runner image.' >&2; exit 1; }
 output="$root/outputs/local-ut/$source_sha/$base_sha"
 mkdir -p "$output"
@@ -30,7 +35,8 @@ trap 'rm -rf "$exchange"' EXIT
 git bundle create "$exchange/source.bundle" HEAD "refs/remotes/upstream/$target"
 run_id=$(date -u +%Y%m%dT%H%M%SZ)-$$
 echo "UT logs: $output/$run_id/execution.log (compressed after completion)"
-docker run --rm --platform linux/amd64 \
+docker run --rm --platform "$platform" \
+    --env "UT_INSTALL_OFFLINE=${UT_INSTALL_OFFLINE:-0}" \
     --mount "type=bind,source=$framework,target=/framework,readonly" \
     --mount "type=bind,source=$exchange,target=/input,readonly" \
     --mount "type=bind,source=$output,target=/evidence" \

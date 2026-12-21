@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -49,12 +50,23 @@ def dump(path: Path, data: object) -> None:
 def policy_data(path: Path) -> dict:
     """Read the independently configured CI policy."""
     policy = json.loads(path.read_text(encoding="utf-8"))
-    if policy["schema"] != 1 or policy["scope"] != "tests/unit_tests" or policy["platform"] != "linux/amd64":
+    if policy["schema"] != 2 or policy["scope"] != "tests/unit_tests":
         raise ValueError("Unsupported UT policy")
+    profiles = policy["profiles"]
+    if not profiles or set(profiles) - {"linux/amd64", "linux/arm64"}:
+        raise ValueError("Unsupported runner platforms")
     for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile"):
         if policy["framework"][name] != digest(FRAMEWORK / name):
             raise ValueError(f"Framework differs from approved policy: {name}")
     return policy
+
+
+def runtime_platform() -> str:
+    """Identify the Linux runner architecture recorded in the evidence."""
+    machines = {"x86_64": "amd64", "aarch64": "arm64"}
+    if sys.platform != "linux" or platform.machine() not in machines:
+        raise ValueError("UT execution requires an approved Linux runner")
+    return f"linux/{machines[platform.machine()]}"
 
 
 def identity(repo: Path, source: str) -> dict:
@@ -85,11 +97,22 @@ def statistics(directory: Path) -> dict:
         raise ValueError("JUnit contains no suites")
     result = {name: sum(int(s.get(name, "0")) for s in suites) for name in ("tests", "failures", "errors", "skipped")}
     cases = list(root.iter("testcase"))
-    if result["failures"] or result["errors"] or result["tests"] != len(cases):
+    if result["failures"] or result["errors"]:
         raise ValueError("Failed or inconsistent JUnit report")
     if any(case.find("failure") is not None or case.find("error") is not None for case in cases):
         raise ValueError("JUnit has unsuccessful test cases")
     record = json.loads((directory / "collection.json").read_text(encoding="utf-8"))
+    subtests = record.get("subtests", {"passed": 0, "failed": 0, "skipped": 0})
+    if set(subtests) != {"passed", "failed", "skipped"} or any(type(value) is not int or value < 0 for value in subtests.values()):
+        raise ValueError("Invalid subtest counters")
+    if subtests["failed"] or result["tests"] != len(cases) + sum(subtests.values()):
+        raise ValueError("Failed or inconsistent JUnit subtest accounting")
+    if not 0 <= result["skipped"] - subtests["skipped"] <= len(cases):
+        raise ValueError("JUnit skips disagree with subtest counters")
+    result["reported_tests"] = result["tests"]
+    result["tests"] = len(cases)
+    result["skipped"] -= subtests["skipped"]
+    result["subtests"] = subtests
     collections = list(record["workers"].values())
     if len(collections) != 2 or not collections[0] or any(ids != collections[0] for ids in collections):
         raise ValueError("Missing, empty, or inconsistent worker collections")
@@ -106,7 +129,8 @@ def statistics(directory: Path) -> dict:
 def run(args: argparse.Namespace) -> None:
     """Run full UT in a fresh repository and issue evidence only after success."""
     policy = policy_data(args.policy)
-    if args.image != policy["image"]:
+    runner_platform = runtime_platform()
+    if args.image != policy["profiles"].get(runner_platform):
         raise ValueError("Runner image differs from approved policy")
     directory = args.output.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -134,7 +158,8 @@ def run(args: argparse.Namespace) -> None:
         stats = statistics(directory)
         dump(directory / "manifest.json", {
             "schema": 1, "inputs": bound, "policy_sha256": digest(args.policy),
-            "image": args.image, "platform": policy["platform"], "scope": policy["scope"],
+            "image": args.image, "platform": runner_platform, "scope": policy["scope"],
+            "install_offline": env.get("UT_INSTALL_OFFLINE", "0") == "1",
             "run_id": str(uuid.uuid4()), "started": started.isoformat(),
             "finished": datetime.now(timezone.utc).isoformat(), "exit_code": 0,
             "statistics": stats, "artifacts": {name: digest(directory / name) for name in ARTIFACTS},
@@ -149,9 +174,9 @@ def verify_directory(args: argparse.Namespace, directory: Path) -> dict:
     expected = inputs(args.repo, args.source, args.base, args.target, args.fork)
     if manifest["schema"] != 1 or manifest["inputs"] != expected:
         raise ValueError("Evidence does not match the current PR inputs")
-    if manifest["policy_sha256"] != digest(args.policy) or manifest["image"] != policy["image"]:
+    if manifest["policy_sha256"] != digest(args.policy) or manifest["image"] != policy["profiles"].get(manifest["platform"]):
         raise ValueError("Evidence uses an unapproved policy or runner image")
-    if manifest["platform"] != policy["platform"] or manifest["scope"] != policy["scope"] or manifest["exit_code"] != 0:
+    if manifest["platform"] not in policy["profiles"] or manifest["scope"] != policy["scope"] or manifest["exit_code"] != 0:
         raise ValueError("Wrong platform, test scope, or unsuccessful execution")
     now = datetime.now(timezone.utc)
     started = datetime.fromisoformat(manifest["started"])
@@ -231,8 +256,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     policy = commands.add_parser("policy", help="Bootstrap an explicitly reviewed runner policy")
-    policy.add_argument("--image", required=True)
+    policy.add_argument("--runner", action="append", required=True, help="Approved platform=image pair")
     policy.add_argument("--output", type=Path, required=True)
+    image = commands.add_parser("image", help="Select an approved native runner image")
+    image.add_argument("--policy", type=Path, required=True)
+    image.add_argument("--platform", choices=("linux/amd64", "linux/arm64"), required=True)
     for name in ("run", "verify", "publish"):
         child = commands.add_parser(name)
         child.add_argument("--policy", type=Path, required=True)
@@ -248,9 +276,23 @@ def main() -> None:
             child.add_argument("--repo", type=Path, required=True)
             child.add_argument("--evidence", type=Path, required=name == "publish")
     args = parser.parse_args()
+    if args.command == "image":
+        selected = policy_data(args.policy)["profiles"].get(args.platform)
+        if not selected:
+            raise ValueError(f"No approved native runner for {args.platform}")
+        print(selected)
+        return
     if args.command == "policy":
+        profiles = {}
+        for runner in args.runner:
+            runner_platform, image_id = runner.split("=", 1)
+            if runner_platform not in {"linux/amd64", "linux/arm64"} or not image_id.startswith("sha256:"):
+                raise ValueError("Expected an approved platform=sha256:image pair")
+            if runner_platform in profiles:
+                raise ValueError("Duplicate runner platform")
+            profiles[runner_platform] = image_id
         dump(args.output, {
-            "schema": 1, "image": args.image, "platform": "linux/amd64",
+            "schema": 2, "profiles": profiles,
             "scope": "tests/unit_tests", "max_age_days": 90,
             "framework": {name: digest(FRAMEWORK / name) for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile")},
         })

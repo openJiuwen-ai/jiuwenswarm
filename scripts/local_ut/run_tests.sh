@@ -2,25 +2,23 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # Run the original swarm-ut.sh full scope in an isolated checkout.
 set -euo pipefail
-H=https://repo.huaweicloud.com/repository/pypi/simple
-T=https://pypi.tuna.tsinghua.edu.cn/simple
+export PYTHONFAULTHANDLER=1
 uv venv .venv
 source .venv/bin/activate
 export PYTHONPATH=.:${PYTHONPATH:-}
-uv pip install --upgrade pip -i "$T"
 # Preserve the registries recorded by the lock instead of resolving mirror substitutions.
-uv sync --locked --all-extras
-uv pip install pysqlite3-binary==0.5.4.post2 --force-reinstall -i "$H"
-uv pip install pytest pytest-html pytest-cov pytest-timeout pytest-asyncio pytest-xdist -i "$H"
-uv pip install fastmcp==2.14.5 rich==14.3.3 -i "$T" || :
-uv pip install httpx2 -i "$T" || uv pip install httpx2 -i "$H" || :
+sync_args=(--locked --all-extras)
+case "${UT_INSTALL_OFFLINE:-0}" in
+    0) ;;
+    1) sync_args+=(--offline) ;;
+    *) echo 'UT_INSTALL_OFFLINE must be 0 or 1.' >&2; exit 2 ;;
+esac
+printf 'UT dependency installation offline=%s\n' "${UT_INSTALL_OFFLINE:-0}"
+uv sync "${sync_args[@]}"
+# The fixed Python image already supplies a supported SQLite implementation.
+python -c 'import sqlite3; assert sqlite3.sqlite_version_info >= (3, 35, 0), sqlite3.sqlite_version'
 S=$(python -c 'import site; print(site.getsitepackages()[0])')
 export PYTHONPATH="$S:$UT_FRAMEWORK"
-cat > "$S/sitecustomize.py" <<'PY'
-import sys
-import pysqlite3
-sys.modules['sqlite3'] = pysqlite3
-PY
 if [ -f tests/unit_tests/telemetry/conftest.py ]; then
 cat >> tests/unit_tests/telemetry/conftest.py <<'PY'
 from jiuwenclaw.telemetry.metrics import metrics_session_id
@@ -42,8 +40,10 @@ if [ "$UT_TARGET" != dev-stable ]; then
     [ ! -f scripts/ut_schedule.py ] || args=(-p scripts.ut_schedule "${args[@]}")
 fi
 set +e
+[ ! -r /sys/fs/cgroup/memory.events ] || { echo 'UT memory events before pytest'; cat /sys/fs/cgroup/memory.events; }
 python -m pytest -p collection_record -n2 --dist="$dist" "${args[@]}" tests/unit_tests
 status=$?
+[ ! -r /sys/fs/cgroup/memory.events ] || { echo 'UT memory events after pytest'; cat /sys/fs/cgroup/memory.events; }
 set -e
 [ ! -f outputs/unit_test_result.xml ] || cp outputs/unit_test_result.xml "$UT_OUTPUT/junit.xml"
 [ ! -f outputs/unit_test_report.html ] || gzip -c outputs/unit_test_report.html > "$UT_OUTPUT/report.html.gz"

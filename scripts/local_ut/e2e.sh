@@ -4,10 +4,25 @@
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 framework=$(cd "$(dirname "$0")" && pwd)
-image=$(sed -n 's/.*"image": "\([^"]*\)".*/\1/p' "$framework/policy.json")
+source "$root/.venv/bin/activate"
+export PYTHONPATH=.:${PYTHONPATH:-}
+source "$framework/runner.sh"
+ut_runner_check_resources
+platform=$(ut_runner_platform)
+image=$(ut_runner_image "$framework" "$platform")
 exchange="$root/outputs/local-ut-e2e/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$exchange"
 echo "Simulation artifacts: $exchange"
+# Snapshot the candidate without changing the real index or creating a product commit.
+candidate_head=$(git rev-parse HEAD)
+index_dir=$(mktemp -d)
+trap 'rm -rf "$index_dir"' EXIT
+cp "$(git rev-parse --git-path index)" "$index_dir/index"
+GIT_INDEX_FILE="$index_dir/index" git add -u
+GIT_INDEX_FILE="$index_dir/index" git add -- scripts/local_ut tests/unit_tests/scripts/test_local_ut_proof.py
+candidate_tree=$(GIT_INDEX_FILE="$index_dir/index" git write-tree)
+rm -rf "$index_dir"
+trap - EXIT
 # All commits and pushes below belong only to this disposable simulation.
 git clone --quiet --shared --no-checkout "$root" "$exchange/developer"
 git -C "$exchange/developer" checkout --quiet -b develop upstream/develop 2>/dev/null || git -C "$exchange/developer" checkout --quiet -b develop "$(git rev-parse upstream/develop)"
@@ -18,22 +33,15 @@ git -C "$exchange/developer" push --quiet "$exchange/upstream.git" HEAD:refs/hea
 git -C "$exchange/upstream.git" config receive.denyNonFastForwards true
 git init --quiet --bare "$exchange/fork.git"
 git -C "$exchange/fork.git" symbolic-ref HEAD refs/heads/feature/local-ut
-git -C "$exchange/developer" checkout --quiet -b feature/local-ut
-mkdir -p "$exchange/developer/scripts/local_ut"
-for file in "$framework/"*; do
-    [ ! -f "$file" ] || cp "$file" "$exchange/developer/scripts/local_ut/"
-done
-if [ -f "$root/tests/unit_tests/scripts/test_local_ut_proof.py" ]; then
-    cp "$root/tests/unit_tests/scripts/test_local_ut_proof.py" "$exchange/developer/tests/unit_tests/scripts/"
-fi
-git -C "$exchange/developer" add scripts/local_ut tests/unit_tests/scripts
-git -C "$exchange/developer" -c core.hooksPath=/dev/null -c "user.name=$(git config user.name)" -c "user.email=$(git config user.email)" commit --quiet --no-gpg-sign -m 'test(ut): stage local evidence framework in simulation'
+candidate_commit=$(git -C "$exchange/developer" -c commit.gpgsign=false -c "user.name=$(git config user.name)" -c "user.email=$(git config user.email)" commit-tree "$candidate_tree" -p "$candidate_head" -m 'test(ut): stage candidate in simulation')
+git -C "$exchange/developer" checkout --quiet -b feature/local-ut "$candidate_commit"
 source_sha=$(git -C "$exchange/developer" rev-parse HEAD)
 git -C "$exchange/developer" bundle create "$exchange/source.bundle" HEAD refs/heads/develop
 printf '%s\n' "$source_sha" > "$exchange/source-sha"
 printf '%s\n' "$base" > "$exchange/base-sha"
 set +e
-docker run --rm --name "swarm-ut-local-$$" --platform linux/amd64 \
+docker run --rm --name "swarm-ut-local-$$" --platform "$platform" \
+    --env "UT_INSTALL_OFFLINE=${UT_INSTALL_OFFLINE:-0}" \
     --mount "type=bind,source=$framework,target=/framework,readonly" \
     --mount "type=bind,source=$exchange,target=/exchange" \
     --mount type=volume,source=swarm-ut-uv-cache,target=/root/.cache/uv \
@@ -46,7 +54,7 @@ if [ "$local_status" -ne 0 ]; then
     git -C "$exchange/developer" -c core.hooksPath=/dev/null push --quiet "$exchange/fork.git" "$source_sha:refs/heads/feature/local-ut"
     set -- --expect-rejection
 fi
-docker run --rm --name "swarm-ut-ci-$$" --platform linux/amd64 \
+docker run --rm --name "swarm-ut-ci-$$" --platform "$platform" \
     --mount "type=bind,source=$framework,target=/framework,readonly" \
     --mount "type=bind,source=$exchange,target=/exchange" \
     "$image" bash -c 'uv venv .venv && source .venv/bin/activate && export PYTHONPATH=.:/framework && python /framework/ci_simulate.py --exchange /exchange --policy /framework/policy.json "$@"' _ "$@"
