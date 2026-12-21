@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -13,6 +15,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 PTC_BUILD_MODULE = PROJECT_ROOT / "scripts" / "build-ptc-v8.psm1"
 PTC_ENV_VAR = "JIUWENSWARM_PTC_ENABLED"
+PTC_STORE_ENV_VAR = "JIUWENSWARM_PTC_STORE_ENABLED"
 
 
 def _powershell() -> str:
@@ -90,3 +93,87 @@ def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
     assert ".pyd" in spec
     assert "sys.platform == \"win32\"" in spec
     assert "upx_exclude" in spec
+
+
+def test_ptc_marker_is_written_only_after_native_build_and_consumed_by_frozen_entry() -> None:
+    build_exe = (PROJECT_ROOT / "scripts" / "build-exe.ps1").read_text(encoding="utf-8")
+    electron = (PROJECT_ROOT / "scripts" / "build-electron-exe.ps1").read_text(encoding="utf-8")
+    entry = (PROJECT_ROOT / "scripts" / "jiuwenswarm_exe_entry.py").read_text(encoding="utf-8")
+
+    for source in (build_exe, electron):
+        assert '".ptc-enabled"' in source
+        assert 'Set-Content -LiteralPath $PtcMarkerPath' in source
+        assert 'if ($PtcBuildEnabled)' in source
+        assert source.index('Invoke-PtcNativeBuild') < source.index('Set-Content -LiteralPath $PtcMarkerPath')
+        assert 'Remove-Item -LiteralPath $PtcMarkerPath' in source
+
+    assert 'frozen_executable.parent / ".ptc-enabled"' in entry
+    assert 'os.environ.setdefault("JIUWENSWARM_PTC_ENABLED", "true")' in entry
+    assert 'os.environ.setdefault("JIUWENSWARM_PTC_STORE_ENABLED", "true")' in entry
+
+
+def test_electron_ptc_marker_enables_backend_environment(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required to verify the Electron startup helper")
+
+    resources = tmp_path / "resources"
+    backend = resources / "backend"
+    backend.mkdir(parents=True)
+    marker = backend / ".ptc-enabled"
+    marker.write_text("PTC native runtime enabled\n", encoding="ascii")
+    helper = PROJECT_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "ptc_runtime.cjs"
+    script = (
+        "const { applyPackagedPtcEnvironment } = require(%s);"
+        "const result = applyPackagedPtcEnvironment({}, { isPackaged: true, resourcesPath: %s });"
+        "process.stdout.write(JSON.stringify(result));"
+        % (json.dumps(str(helper)), json.dumps(str(resources)))
+    )
+    result = subprocess.run([node, "-e", script], check=False, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == '{"JIUWENSWARM_PTC_ENABLED":"true","JIUWENSWARM_PTC_STORE_ENABLED":"true"}'
+
+
+def test_electron_ptc_marker_does_not_override_explicit_environment(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required to verify the Electron startup helper")
+
+    resources = tmp_path / "resources"
+    backend = resources / "backend"
+    backend.mkdir(parents=True)
+    (backend / ".ptc-enabled").write_text("enabled\n", encoding="ascii")
+    helper = PROJECT_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "ptc_runtime.cjs"
+    script = (
+        "const { applyPackagedPtcEnvironment } = require(%s);"
+        "const result = applyPackagedPtcEnvironment(%s, { isPackaged: true, resourcesPath: %s });"
+        "process.stdout.write(JSON.stringify(result));"
+        % (
+            json.dumps(str(helper)),
+            json.dumps({PTC_ENV_VAR: "false", PTC_STORE_ENV_VAR: "false"}),
+            json.dumps(str(resources)),
+        )
+    )
+    result = subprocess.run([node, "-e", script], check=False, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == '{"JIUWENSWARM_PTC_ENABLED":"false","JIUWENSWARM_PTC_STORE_ENABLED":"false"}'
+
+
+def test_frozen_entry_ptc_marker_enables_backend_environment(tmp_path: Path, monkeypatch) -> None:
+    package_dir = tmp_path / "package"
+    package_dir.mkdir()
+    (package_dir / ".ptc-enabled").write_text("enabled\n", encoding="ascii")
+    entry_path = PROJECT_ROOT / "scripts" / "jiuwenswarm_exe_entry.py"
+    spec = importlib.util.spec_from_file_location("jiuwenswarm_exe_entry_test", entry_path)
+    assert spec and spec.loader
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+
+    monkeypatch.delenv(PTC_ENV_VAR, raising=False)
+    monkeypatch.delenv(PTC_STORE_ENV_VAR, raising=False)
+    entry._apply_packaged_ptc_environment(package_dir / "workswarm.exe")
+
+    assert os.environ[PTC_ENV_VAR] == "true"
+    assert os.environ[PTC_STORE_ENV_VAR] == "true"

@@ -810,6 +810,7 @@ New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, launch.cjs, target_mcp_wrapper.cjs)
 Write-Host "  Copying Electron desktop shell..." -ForegroundColor Gray
 Copy-Item -Path (Join-Path $DesktopDir "main.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "ptc_runtime.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "update_shutdown.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "cdp_port.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDir -Force
@@ -848,6 +849,15 @@ if (-not $FrontendOnly) {
     $BackendDir = Join-Path $ElectronAppDir "resources\backend"
     New-Item -ItemType Directory -Path $BackendDir -Force | Out-Null
     Copy-Item -Path (Join-Path $BackendDist "*") -Destination $BackendDir -Recurse -Force
+
+    # The native build is the source of truth for the packaged PTC capability.
+    # Do not infer this from the presence of stale files in BackendDist.
+    $PtcMarkerPath = Join-Path $BackendDir ".ptc-enabled"
+    if ($PtcBuildEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } else {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force -ErrorAction SilentlyContinue
+    }
 
     # Node/uv 运行时绑进后端 exe 目录（resources\backend），与 Python 独立包
     # （dist\<包名>\runtime\...）同一契约：冻结入口统一在 <后端 exe 目录>\runtime\
@@ -926,6 +936,7 @@ if ($FrontendOnly) {
 $RequiredFiles = @(
     (Join-Path $ElectronAppDir $ShellExeName),
     (Join-Path $AppDir "main.cjs"),
+    (Join-Path $AppDir "ptc_runtime.cjs"),
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
     (Join-Path $AppDir "browser_downloads.cjs"),
@@ -944,6 +955,9 @@ $RequiredFiles = @(
 )
 if (-not $FrontendOnly) {
     $RequiredFiles += Join-Path $BackendDir $BuildExecutableNameWindows
+    if ($PtcBuildEnabled) {
+        $RequiredFiles += Join-Path $BackendDir ".ptc-enabled"
+    }
     if (Test-Truthy $BundleNode) {
         $RequiredFiles += Join-Path $BackendDir "runtime\node-runtime\node.exe"
     }
