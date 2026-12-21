@@ -4,6 +4,7 @@
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -42,6 +43,8 @@ def _get_task_data_path() -> str:
 _connector = JSONFileConnector(indent=2)
 
 _service: Optional[Any] = None  # TaskMemoryService instance
+# Serializes the temporary API_BASE override used while constructing the service.
+_API_BASE_LOCK = threading.Lock()
 
 
 def _apply_ce_defaults() -> None:
@@ -177,16 +180,22 @@ def _get_service():
         # TaskMemoryService reads API_BASE from its config; patch via kwarg if supported
         # The constructor accepts no api_base param, so we pass via the wrappers internally.
         # Temporarily set env vars so the wrappers pick them up.
-        _orig_base = os.environ.get("API_BASE")
-        if api_base:
-            os.environ["API_BASE"] = api_base
+        # Serialize set/restore: concurrent initializers must not interleave
+        # and clobber each other's process-wide API_BASE value.
+        with _API_BASE_LOCK:
+            _orig_base = os.environ.get("API_BASE")
+            try:
+                if api_base:
+                    os.environ["API_BASE"] = api_base
 
-        _service = TaskMemoryService(**kwargs)
-
-        if api_base and _orig_base is None:
-            del os.environ["API_BASE"]
-        elif api_base and _orig_base is not None:
-            os.environ["API_BASE"] = _orig_base
+                _service = TaskMemoryService(**kwargs)
+            finally:
+                # Restore the process-wide env var even when construction fails.
+                if api_base:
+                    if _orig_base is None:
+                        os.environ.pop("API_BASE", None)
+                    else:
+                        os.environ["API_BASE"] = _orig_base
 
         logger.info("[Experience] TaskMemoryService initialized (llm=%s, embed=%s)", llm_model, embedding_model)
     except Exception as exc:
