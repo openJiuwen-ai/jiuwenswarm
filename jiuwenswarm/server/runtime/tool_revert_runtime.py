@@ -81,7 +81,7 @@ _KV_STORE: Any = None
 
 
 def storage_dir() -> Path:
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     return get_user_workspace_dir() / "tool-revert"
 
@@ -196,15 +196,15 @@ def interface_language() -> str | None:
     return to_runtime_language(resolve_preferred_language())
 
 
-def _auto_permission_check(deep_agent: Any, tool_name: str, command: str) -> str | None:
+async def _auto_permission_check(deep_agent: Any, tool_name: str, command: str) -> str | None:
     """The deny rules of a permission rail that auto mode wraps, where the core's own check does not look."""
+    from agent_shield.tool_permission import PermissionLevel
     from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
-    from openjiuwen.harness.security.permission_engine.models import PermissionLevel
 
     for rail in deep_agent.configured_rails():
         base = getattr(rail, "base_rail", None)
         if isinstance(base, PermissionInterruptRail):
-            level, rule = base.evaluate_global_policy_directly(tool_name, {"command": command})
+            level, rule = await base.evaluate_global_policy_directly(tool_name, {"command": command})
             if level == PermissionLevel.DENY:
                 return f"the command is denied by the permission policy ({rule})"
     return None
