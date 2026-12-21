@@ -717,13 +717,18 @@ def test_evolution_self_check_buffer_and_sentinel_filter_hardening() -> None:
     assert flt.consume_delta("<N") == (False, "")
     assert flt.flush_buffered_delta() == "<N"
 
-    # 3) EvolutionSelfCheckBuffer whole-round decision.
+    # 3) EvolutionSelfCheckBuffer whole-round decision (including fenced ```<NO_USER_OUTPUT/>```).
     buf = EvolutionSelfCheckBuffer()
     buf.start()
     buf.add_delta("<NO_USER_OUTPUT/>")
     buf.add_delta("\n")
     buf.set_final("<NO_USER_OUTPUT/>\n")
     assert buf.finalize() is None
+
+    buf.start()
+    buf.add_delta("```xml\n<NO_USER_OUTPUT/>\n```")
+    assert buf.finalize() is None
+    assert is_no_user_output_sentinel("```\n<NO_USER_OUTPUT/>\n```") is True
 
     # Pre-tool transient filler cleared at silent tool boundary -> post-tool sentinel stays silent.
     buf.start()
@@ -842,6 +847,17 @@ async def test_stream_projection_fallback_resets_on_silent_tool_and_flushes_shor
         if isinstance(chunk, AgentResponseChunk) and isinstance(chunk.payload, dict):
             emitted2.append(chunk.payload)
     assert any(e.get("event_type") == "chat.delta" and e.get("content") == "<" for e in emitted2)
+
+    # Case 3: Follow-up chat.final with evolution_followup=True preserves main projector.final_answer_content.
+    pipeline3 = _build_pipeline()
+    async for _ in pipeline3._project_mapping({"event_type": "chat.final", "content": "主任务正文。"}):
+        pass
+    assert pipeline3.projector.final_answer_content == "主任务正文。"
+    async for _ in pipeline3._project_mapping(
+        {"event_type": "chat.final", "content": "是否沉淀为新 Skill？", "evolution_followup": True}
+    ):
+        pass
+    assert pipeline3.projector.final_answer_content == "主任务正文。"
 
 
 @pytest.mark.asyncio
@@ -1022,6 +1038,34 @@ async def test_deep_adapter_in_band_self_check_round_splits_tracks_cleanly(monke
     assert all("<NO_USER_OUTPUT/>" not in str(p) for p in payloads_c)
     assert otel_outputs == ["任务完成。"]
 
+    # Case D: Internal self-check error must be swallowed without emitting chat.error to the user.
+    otel_outputs.clear()
+    chunks_self_check_error = [
+        SimpleNamespace(type="llm_output", payload={"content": "主任务正常完成。"}),
+        SimpleNamespace(type="answer", payload={"output": "主任务正常完成。", "result_type": "answer"}),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "start", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+        SimpleNamespace(type="answer", payload={"output": "model overloaded", "result_type": "error"}),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "end", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+    ]
+    monkeypatch.setattr(
+        adapter,
+        "_attach_and_send_inputs",
+        AsyncMock(return_value=(_FakeStream(chunks_self_check_error), False)),
+    )
+    payloads_d = [
+        c.payload
+        async for c in adapter.process_message_stream_impl(req, {"query": "执行主任务"})
+        if isinstance(c.payload, dict)
+    ]
+    assert not any(p.get("event_type") == "chat.error" for p in payloads_d)
+    assert otel_outputs == ["主任务正常完成。"]
+
 
 @pytest.mark.asyncio
 async def test_deep_adapter_syncs_model_language_and_respects_ttse_review_interval(
@@ -1089,7 +1133,7 @@ async def test_deep_adapter_syncs_model_language_and_respects_ttse_review_interv
     assert manager.language == "en"
     assert manager.interrupt_rail.language == "en"
 
-    # 3) _cleanup_evolution_background_tasks passes 600s timeout, unregisters UnifiedEvolutionRail, and clears refs.
+    # 3) _cleanup_evolution_background_tasks passes 600s timeout, unregisters rails, and clears ALL module refs.
     aclose_calls: list[dict[str, Any]] = []
     orig_aclose = manager.aclose
 
@@ -1097,13 +1141,26 @@ async def test_deep_adapter_syncs_model_language_and_respects_ttse_review_interv
         aclose_calls.append({"timeout": timeout, "agent": agent})
         await orig_aclose(timeout=timeout, grace_timeout=grace_timeout, agent=agent)
 
+    # First verify _unconfigure_active_evolution_rails retains manager ref if aclose raises TimeoutError.
+    async def _fail_timeout(*, timeout=30.0, grace_timeout=5.0, agent=None):
+        del timeout, grace_timeout, agent
+        raise TimeoutError("drain timeout")
+
+    monkeypatch.setattr(manager, "aclose", _fail_timeout)
+    with pytest.raises(TimeoutError, match="drain timeout"):
+        await adapter._unconfigure_active_evolution_rails()
+    assert adapter.evolution_manager is manager
+
     monkeypatch.setattr(manager, "aclose", _track_aclose)
     await adapter._cleanup_evolution_background_tasks()
     assert len(aclose_calls) == 1
     assert aclose_calls[0]["timeout"] == mod._TTSE_CLEANUP_WAIT_SECS
     assert adapter.evolution_manager is None
     assert adapter._unified_evolution_rail is None
+    assert adapter._skill_evolution_module is None
+    assert adapter._skill_create_module is None
     assert adapter._ttse_evolution_module is None
+    assert adapter._evolution_interrupt_rail is None
 
 
 

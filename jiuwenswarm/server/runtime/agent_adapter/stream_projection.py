@@ -839,7 +839,14 @@ class StreamResponsePipeline:
                     )
             if et == "chat.final":
                 next_final_content = str(data.payload.get("content", ""))
-                if next_final_content:
+                is_evo_followup = bool(data.payload.get("evolution_followup"))
+                if next_final_content and not (
+                    is_evo_followup
+                    and (
+                        self.projector.final_answer_content
+                        or self.projector.final_answer_chunks
+                    )
+                ):
                     self.projector.final_answer_content = next_final_content
                     self.projector.final_answer_chunks.clear()
         yield data
@@ -1159,7 +1166,14 @@ class StreamResponsePipeline:
                 self.history_committer.final_content = str(data.get("content", ""))
         if et == "chat.final":
             next_final_content = str(data.get("content", ""))
-            if next_final_content:
+            is_evo_followup = bool(data.get("evolution_followup"))
+            if next_final_content and not (
+                is_evo_followup
+                and (
+                    self.projector.final_answer_content
+                    or self.projector.final_answer_chunks
+                )
+            ):
                 self.projector.final_answer_content = next_final_content
                 self.projector.final_answer_chunks.clear()
         yield AgentResponseChunk(

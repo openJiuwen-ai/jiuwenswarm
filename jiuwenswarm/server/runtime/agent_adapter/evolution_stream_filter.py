@@ -98,9 +98,22 @@ def is_silent_evolution_tool_event(
 
 
 def is_no_user_output_sentinel(text: str) -> bool:
-    """Return True when text is solely the silent fallback self-check sentinel."""
+    """Return True when text is solely the silent fallback self-check sentinel.
+
+    Also tolerates optional single-backtick or triple-backtick markdown fences
+    (e.g. `````\\n<NO_USER_OUTPUT/>\\n`````).
+    """
     stripped = (text or "").strip()
-    return stripped in _CANONICAL_SENTINELS
+    if stripped in _CANONICAL_SENTINELS:
+        return True
+    if stripped.startswith("```") and stripped.endswith("```") and len(stripped) >= 6:
+        inner = stripped[3:-3].strip()
+        # Strip optional language identifier on the opening fence line (e.g. ```xml\n<NO_USER_OUTPUT/>).
+        lines = inner.splitlines()
+        if len(lines) >= 2 and lines[0].strip().isalnum():
+            inner = "\n".join(lines[1:]).strip()
+        return inner in _CANONICAL_SENTINELS
+    return False
 
 
 def _could_be_sentinel_prefix(text: str) -> bool:

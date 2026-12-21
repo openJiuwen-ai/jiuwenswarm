@@ -11732,10 +11732,14 @@ class JiuWenSwarmDeepAdapter:
             False,
         )
         trajectory_export_path = str(ttse_cfg.get("trajectory_export_path") or "").strip()
+        consult_direct_exposure = _ttse_consult_should_be_eager(
+            config if isinstance(config, dict) else (self._config_base_cache or self._config_cache)
+        )
         payload: dict[str, Any] = {
             "store_path": store_path,
             "evolve_enabled": evolve_enabled,
             "inject_enabled": inject_enabled,
+            "consult_direct_exposure": bool(consult_direct_exposure),
             "trigger_mode": trigger_mode,
             "trajectory_export_enabled": bool(trajectory_export_enabled),
             "trajectory_export_path": trajectory_export_path,
@@ -11814,6 +11818,7 @@ class JiuWenSwarmDeepAdapter:
                 model=self._resolve_model_name(),
                 ttse_config=TTSEConfig(**ttse_kwargs),
                 review_interval=payload["review_interval"],
+                consult_direct_exposure=payload.get("consult_direct_exposure", True),
                 language=self._resolve_runtime_language(),
             )
             logger.info(
@@ -12174,6 +12179,13 @@ class JiuWenSwarmDeepAdapter:
             ]
         agent_instance = self._instance
         manager = self._evolution_manager
+        if manager is not None:
+            # Drain and close BEFORE clearing references so a TimeoutError retains
+            # manager handles for retry instead of orphaning still-running tasks.
+            await manager.aclose(
+                timeout=_TTSE_CLEANUP_WAIT_SECS,
+                agent=agent_instance,
+            )
         self._evolution_manager = None
         self._unified_evolution_rail = None
         self._skill_evolution_module = None
@@ -12181,8 +12193,6 @@ class JiuWenSwarmDeepAdapter:
         self._ttse_evolution_module = None
         self._skill_evolution_rail = None
         self._evolution_interrupt_rail = None
-        if manager is not None:
-            await manager.aclose(agent=agent_instance)
 
     def _refresh_active_evolution_rail_refs(self) -> None:
         """Refresh cached rail references after agent-core runtime configure."""
@@ -17922,12 +17932,16 @@ class JiuWenSwarmDeepAdapter:
             if agent_instance is not None:
                 unregister = getattr(agent_instance, "unregister_rail", None)
                 if callable(unregister):
-                    for rail in list(agent_instance.find_rails_by_type((UnifiedEvolutionRail,))):
+                    for rail in list(
+                        agent_instance.find_rails_by_type(
+                            (UnifiedEvolutionRail, EvolutionInterruptRail)
+                        )
+                    ):
                         try:
                             await unregister(rail)
                         except Exception:
                             logger.debug(
-                                "[JiuWenSwarmDeepAdapter] unregister UnifiedEvolutionRail failed during teardown",
+                                "[JiuWenSwarmDeepAdapter] unregister evolution rail failed during teardown",
                                 exc_info=True,
                             )
             try:
@@ -17944,7 +17958,10 @@ class JiuWenSwarmDeepAdapter:
                 raise
             self._evolution_manager = None
             self._unified_evolution_rail = None
+            self._skill_evolution_module = None
+            self._skill_create_module = None
             self._ttse_evolution_module = None
+            self._evolution_interrupt_rail = None
         rail = getattr(self, "_skill_evolution_rail", None)
         cleanup = getattr(rail, "cleanup_background_tasks", None)
         if callable(cleanup):
@@ -23418,6 +23435,7 @@ class JiuWenSwarmDeepAdapter:
                                         {
                                             "event_type": "chat.final",
                                             "content": resolved_self_check,
+                                            "evolution_followup": True,
                                         },
                                         preserve_run_answer=True,
                                     ),
@@ -23425,12 +23443,21 @@ class JiuWenSwarmDeepAdapter:
                                 )
                     continue
                 if self_check_buffer.active:
-                    first_chunk_seen, run_failure = observe_runner_stream_chunk(
+                    first_chunk_seen, _sc_failure = observe_runner_stream_chunk(
                         chunk,
                         stream_started_at=runner_stream_started_at,
                         first_seen=first_chunk_seen,
-                        failure=run_failure,
+                        failure=None,
                     )
+                    if _sc_failure is not None:
+                        logger.warning(
+                            "[JiuWenSwarmDeepAdapter] suppressed failure inside internal evolution "
+                            "self-check round: session_id=%s request_id=%s error=%s",
+                            session_id,
+                            rid,
+                            _sc_failure,
+                        )
+                        continue
                     if snapshot_projection:
                         raw_ct = getattr(chunk, "type", None)
                         if raw_ct == "__interaction__" and not (
@@ -23492,6 +23519,14 @@ class JiuWenSwarmDeepAdapter:
                         if parsed.get("event_type") == "chat.final":
                             self_check_buffer.set_final(str(parsed.get("content") or ""))
                             continue
+                        if parsed.get("event_type") == "chat.error":
+                            logger.warning(
+                                "[JiuWenSwarmDeepAdapter] suppressed chat.error inside internal "
+                                "evolution self-check round: session_id=%s error=%s",
+                                session_id,
+                                parsed.get("error"),
+                            )
+                            continue
                         if should_skip_duplicate_ask_user(parsed):
                             continue
                         yield AgentResponseChunk(
@@ -23514,6 +23549,14 @@ class JiuWenSwarmDeepAdapter:
                     if parsed_et in ("chat.tool_call", "chat.tool_update", "chat.tool_result"):
                         self_check_buffer.on_tool_boundary()
                     if parsed_et == "chat.reasoning":
+                        continue
+                    if parsed_et == "chat.error":
+                        logger.warning(
+                            "[JiuWenSwarmDeepAdapter] suppressed chat.error inside internal "
+                            "evolution self-check round: session_id=%s error=%s",
+                            session_id,
+                            parsed.get("error"),
+                        )
                         continue
                     if parsed_et == "chat.delta":
                         self_check_buffer.add_delta(str(parsed.get("content") or ""))
@@ -23895,6 +23938,7 @@ class JiuWenSwarmDeepAdapter:
                             {
                                 "event_type": "chat.final",
                                 "content": resolved_self_check,
+                                "evolution_followup": True,
                             },
                             preserve_run_answer=True,
                         ),
