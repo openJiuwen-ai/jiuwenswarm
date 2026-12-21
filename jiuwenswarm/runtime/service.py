@@ -1938,6 +1938,13 @@ class AgentRuntime:
                     generation=snapshot.generation if snapshot is not None else None,
                     local_pause_transition=local_pause_transition,
                 )
+            elif team_paused and cancellation_drained:
+                logger.info(
+                    "[Runtime] Skipped Team pause completion without local pause transition: "
+                    "session_id=%s generation=%s",
+                    request.session_id,
+                    snapshot.generation if snapshot is not None else None,
+                )
             stop_confirmed = team_stopped or team_paused or executions_cancelled or (
                 response.ok and isinstance(response.payload, dict) and response.payload.get("success") is True
             )
