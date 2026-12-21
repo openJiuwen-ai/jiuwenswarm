@@ -47,4 +47,5 @@ enterprise.team.dissolved_remote_idle: "团队已清空并解散，远端成员�
 enterprise.team.dissolve_cleanup_incomplete: "团队解散清理未完成，请查看后端日志确认原因。"
 
 model_retry.notice: "模型调用失败，正在重试{counter}。原因：{reason}"
+model_retry.notice_no_reason: "模型调用失败，正在重试{counter}。"
 task.failure: "任务执行失败"

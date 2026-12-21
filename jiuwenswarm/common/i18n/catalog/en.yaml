@@ -47,4 +47,5 @@ enterprise.team.dissolved_remote_idle: "The team has been cleared and dissolved;
 enterprise.team.dissolve_cleanup_incomplete: "Team dissolve cleanup did not finish; check backend logs for details."
 
 model_retry.notice: "Model call failed; retrying{counter}. Reason: {reason}"
+model_retry.notice_no_reason: "Model call failed; retrying{counter}."
 task.failure: "Task failed"

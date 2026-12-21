@@ -301,10 +301,10 @@ def parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
     count = ""
     if "attempt" in metadata and "max_attempts" in metadata:
         count = f"{metadata['attempt']}/{metadata['max_attempts']}"
+    language = resolve_preferred_language()
+    counter = f"（{count}）" if language == "zh" else f" ({count})"
     reason = model_failure_summary(payload.get("content"))
     if reason:
-        language = resolve_preferred_language()
-        counter = f"（{count}）" if language == "zh" else f" ({count})"
         content = t(
             "model_retry.notice",
             language=language,
@@ -312,7 +312,11 @@ def parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
             counter=counter if count else "",
         )
     else:
-        content = f"Model call failed; retrying ({count})." if count else "Model call failed; retrying."
+        content = t(
+            "model_retry.notice_no_reason",
+            language=language,
+            counter=counter if count else "",
+        )
     return {
         "event_type": "chat.notice",
         "notice_type": "model_retry",

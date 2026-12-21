@@ -61,11 +61,21 @@ def test_retry_preserves_sanitized_original_reason(detail, reason, monkeypatch):
 
 
 @pytest.mark.parametrize("content", ["[Retry 1/10]", "Bearer secret", '{"error":"secret"}', None])
-def test_no_safe_reason_keeps_original_retry_text(content):
+def test_no_safe_reason_keeps_original_retry_text(content, monkeypatch):
+    monkeypatch.setattr(preferred_language, "resolve_preferred_language", lambda: "en")
     chunk = SimpleNamespace(type="llm_output", payload={
         "retrying": True, "attempt": 1, "max_attempts": 10, "content": content,
     })
     assert parse_stream_chunk(chunk)["content"] == "Model call failed; retrying (1/10)."
+
+
+@pytest.mark.parametrize("content", ["[Retry 1/10]", "Bearer secret", None])
+def test_no_safe_reason_notice_follows_configured_language(content, monkeypatch):
+    monkeypatch.setattr(preferred_language, "resolve_preferred_language", lambda: "zh")
+    chunk = {"type": "llm_output", "payload": {
+        "retrying": True, "attempt": 1, "max_attempts": 10, "content": content,
+    }}
+    assert parse_stream_chunk(chunk)["content"] == "模型调用失败，正在重试（1/10）。"
 
 
 @pytest.mark.parametrize("retrying", [None, False, "true"])
@@ -83,7 +93,8 @@ def test_normal_model_output_is_not_reclassified(retrying):
     }
 
 
-def test_retry_without_counters_still_has_a_short_notice():
+def test_retry_without_counters_still_has_a_short_notice(monkeypatch):
+    monkeypatch.setattr(preferred_language, "resolve_preferred_language", lambda: "en")
     chunk = SimpleNamespace(
         type="llm_output", payload={"retrying": True, "content": ""},
     )
@@ -94,13 +105,23 @@ def test_retry_without_counters_still_has_a_short_notice():
     assert parsed["content"] == "Model call failed; retrying."
 
 
+def test_retry_without_counters_follows_chinese_language(monkeypatch):
+    monkeypatch.setattr(preferred_language, "resolve_preferred_language", lambda: "zh")
+    chunk = SimpleNamespace(type="llm_output", payload={"retrying": True, "content": ""})
+
+    parsed = parse_stream_chunk(chunk)
+
+    assert parsed["content"] == "模型调用失败，正在重试。"
+
+
 def test_timeout_without_counters_has_no_empty_parentheses(monkeypatch):
     chunk = SimpleNamespace(type="llm_output", payload={"retrying": True, "content": "timeout"})
     monkeypatch.setattr(preferred_language, "resolve_preferred_language", lambda: "en")
     assert parse_stream_chunk(chunk)["content"] == "Model call failed; retrying. Reason: timeout"
 
 
-def test_retry_notice_does_not_stringify_invalid_metadata():
+def test_retry_notice_does_not_stringify_invalid_metadata(monkeypatch):
+    monkeypatch.setattr(preferred_language, "resolve_preferred_language", lambda: "en")
     chunk = SimpleNamespace(
         type="llm_output",
         payload={

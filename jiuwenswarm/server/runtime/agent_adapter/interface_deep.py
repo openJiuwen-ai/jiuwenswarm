@@ -22252,10 +22252,19 @@ class JiuWenSwarmDeepAdapter:
                     if parsed is not None:
                         if parsed.get("notice_type") == "model_retry":
                             continue
-                        if parsed.get("event_type") in ("chat.error", ERROR_EVENT_TYPE):
-                            error_text = parsed.get("error") or parsed.get("message") or error_text
+                        event_type = str(parsed.get("event_type") or "").strip()
+                        if event_type in ("chat.error", "error", ERROR_EVENT_TYPE):
+                            err = parsed.get("error") or parsed.get("message") or ""
+                            if err:
+                                error_text = str(err)
+                                if terminal_failure is None:
+                                    _run_error_type = str(
+                                        parsed.get("error_type")
+                                        or parsed.get("code")
+                                        or event_type
+                                    )
                             continue
-                        if parsed.get("event_type") in USER_INTERACTION_EVENTS:
+                        if event_type in USER_INTERACTION_EVENTS:
                             pending_interaction = parsed
                         text = parsed.get("content", "")
                         if text:
@@ -25032,8 +25041,8 @@ class JiuWenSwarmDeepAdapter:
     @staticmethod
     def _execution_error_payload(payload: Any) -> dict[str, Any]:
         fields = payload if isinstance(payload, dict) else {}
-        message = fields.get("message")
-        if not isinstance(message, str) or not message.strip() or message == "execution error":
+        message = model_failure_summary(fields.get("message"))
+        if not message or message == "execution error":
             message = (
                 model_failure_summary(fields.get("error"))
                 or model_failure_summary(fields.get("detail"))
