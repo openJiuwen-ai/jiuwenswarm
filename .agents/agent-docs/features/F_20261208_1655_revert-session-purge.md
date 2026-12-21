@@ -1,0 +1,20 @@
+---
+id: F_20261208_1655_revert-session-purge
+title: 永久删除聊天时清理撤销快照
+type: F
+modules: [jiuwenswarm/runtime, jiuwenswarm/server/runtime]
+files: [jiuwenswarm/runtime/session_provisioner.py, jiuwenswarm/server/runtime/tool_revert_runtime.py, jiuwenswarm/server/runtime/session/session_archive.py, jiuwenswarm/server/runtime/offline_session_cleanup.py, tests/unit_tests/server/test_archive_lifecycle.py, tests/unit_tests/test_tool_revert_session_rounds.py]
+designs: [D-20261129-1937-tool-undo]
+author: Song Haoran
+
+---
+
+# 永久删除聊天时清理撤销快照
+
+WorkSwarm 把稳定的聊天 ID 交给 Core 作为撤销存储的所有者。这样即使 Worker 刚重启，用户也能直接删除已归档的聊天及其备份。
+
+永久删除使用已有生命周期日志。受理后停止接受新的撤销，销毁运行时前等待已确认的撤销结束。会话目录删除后记录 `runtime_deleted`，进入 `cleanup_revert` 清理工作区与外部文件的备份、撤销单和记录，然后清理邮件箱。成功后才发布完成状态。失败沿用会话删除的退避、重试和达到上限后的失败状态。归档和取消归档都保留快照。有撤销记录的普通会话通过离线网关删除时也使用这一日志。
+
+真实本地 WorkSwarm 通过网页 WebSocket 接口接收请求，脚本模型调用真实 Bash。两个会话的订单文件都从 `initial` 改为 `edited`。A 归档后备份仍在，重启后直接删除 A，数据库中其撤销键为零，备份目录消失，订单仍是 `edited`。B 用重启前的确认单恢复了 `initial`。在线删除 B 后，C 可以在 B 的原工作区记录改动。停止 AgentServer 后从离线入口删除 C，生命周期显示完成，项目文件保留。
+
+故障回归在文件已清理、SQLite 清理失败处模拟一次磁盘错误。在线与离线删除均保留未完成状态，新服务从 `runtime_deleted` 重试并完成清理。功能尚未上线，按工作区共享的旧布局不读取也不迁移。Core 的一轮结束不再等首次扫描，回归测试改为显式等扫描写完再检查备份目录。

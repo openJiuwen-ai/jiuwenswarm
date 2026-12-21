@@ -81,12 +81,43 @@ _SECRET_URL_QUERY_KEY_PATTERN = re.compile(
     r"access[_-]?token|client[_-]?secret|aws[_-]?access[_-]?key[_-]?id|"
     r"aws[_-]?secret[_-]?access[_-]?key)$"
 )
-_SECRET_ASSIGNMENT_PATTERN = re.compile(
+_SECRET_ASSIGNMENT_PREFIX = (
     r"(?i)([\"']?(?:api[_-]?key|authorization|credential|credentials|password|"
     r"private[_-]?key|secret|token|access[_-]?token|refresh[_-]?token|"
     r"session[_-]?token|client[_-]?secret|aws[_-]?access[_-]?key[_-]?id|"
     r"aws[_-]?secret[_-]?access[_-]?key)[\"']?\s*[:=]\s*)"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\"'\s,;}&|<>`]+)"
+)
+# Display and audit callers keep their original matching and failure behavior.
+_SECRET_ASSIGNMENT_PATTERN = re.compile(
+    _SECRET_ASSIGNMENT_PREFIX + r"""(?:"[^"]*"|'[^']*'|[^"'\s,;}&|<>`]+)"""
+)
+# Path extraction can strip the closing quote. Never treat path text as executable.
+_SINGLE_QUOTED = re.compile(r"'(?:\\[\s\S]|[^'\\])*+(?:'|\Z)")
+_PATH_ASSIGNMENT_PATTERN = re.compile(
+    _SECRET_ASSIGNMENT_PREFIX + rf'''(?:"(?:\\[\s\S]|[^"\\])*+(?:"|\Z)|{_SINGLE_QUOTED.pattern}|[^\s,;}}&|<>]+)'''
+)
+# Consume simple substitutions as units so spaces, pipes and inner quotes survive.
+_SUBSTITUTION = re.compile(r"\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`")
+# Stop before an unrecognized $(...) rather than masking its executable prefix.
+_QUOTED_VALUE = (
+    rf'''"(?:{_SUBSTITUTION.pattern}|\\[\s\S]|(?!\$\()[^"\\])*+(?:"|\Z|(?=\$\())|{_SINGLE_QUOTED.pattern}'''
+)
+_VALUE_PART = (
+    rf'''(?:{_SUBSTITUTION.pattern}|\$\{{[^{{}}]*\}}|\\[\s\S]|"[^"\s]*"|'[^'\s]*'|(?!\$\()[^"'\s,;}}&|<>\\])'''
+)
+_REVIEW_ASSIGNMENT_PATTERN = re.compile(
+    _SECRET_ASSIGNMENT_PREFIX + rf"(?:{_QUOTED_VALUE}|[\w.]+\([^()\n;|&]*\)|{_VALUE_PART}){_VALUE_PART}*+"
+)
+# Only preserve whole references and narrowly recognizable source expressions.
+_VARIABLE_REFERENCE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
+_SOURCE_REFERENCE = re.compile(
+    r"secrets\.token_(?:urlsafe|hex|bytes)\(\d*\)"
+    r"|[a-z_]\w*_(?:token|password|secret)\([a-z_][a-z_0-9]*\)"
+    r'''|[\w.]+\.get\(["'](?:password|token|secret|api_key)["']\)'''
+)
+# Mask literal output without consuming a nested operation or a following pipeline.
+_SUBSTITUTION_LITERAL = re.compile(
+    r"((?:^|[|;&])[ \t]*(?:echo|printf)[ \t]++)[^|;&<>\n`()]++(?=[|;&<>\n]|$)"
 )
 _AUTH_VALUE_PATTERN = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _COMMON_SECRET_VALUE_PATTERNS = (
@@ -238,7 +269,7 @@ def _redact_path_values(value: str) -> str:
     )
     for pattern in _COMMON_SECRET_VALUE_PATTERNS:
         value = pattern.sub(lambda match: mask_parts(match.group(0)), value)
-    return _SECRET_ASSIGNMENT_PATTERN.sub(mask_assignment, value)
+    return _PATH_ASSIGNMENT_PATTERN.sub(mask_assignment, value)
 
 
 def redact_reviewable_payload_text(
@@ -280,6 +311,46 @@ def redact_secret_values(
     return f"{normalized[: max_length - 3]}..."
 
 
+def _mask_reviewer_assignment(match: re.Match[str], *, nested: bool = False) -> str:
+    prefix = match.group(1)
+    value = match.group(0)[len(prefix):]
+    if value == '"':
+        return match.group(0)
+    literal = _SINGLE_QUOTED.match(value)
+    if literal is not None:
+        # Single-quoted text is literal. A substitution after the quote can still run.
+        value = "[redacted]" + value[literal.end():]
+    quoted = value.startswith('"') and value.endswith('"')
+    body = value[1:-1] if quoted else value
+    if _VARIABLE_REFERENCE.fullmatch(body) or (not quoted and _SOURCE_REFERENCE.fullmatch(body)):
+        return match.group(0)
+
+    # Mask the literal parts, keeping the operations in command substitutions visible.
+    parts = []
+    offset = 0
+    for operation in _SUBSTITUTION.finditer(body):
+        if operation.start() > offset:
+            parts.append("[redacted]")
+        token = operation.group(0)
+        start = 2 if token.startswith("$(") else 1
+        command = token[start:-1]
+        if not nested:
+            command = _REVIEW_ASSIGNMENT_PATTERN.sub(
+                lambda item: _mask_reviewer_assignment(item, nested=True), command,
+            )
+        else:
+            command = _SECRET_ASSIGNMENT_PATTERN.sub(r"\1[redacted]", command)
+        command = _SUBSTITUTION_LITERAL.sub(r"\1[redacted]", command)
+        parts.append(token[:start] + command + token[-1])
+        offset = operation.end()
+    if not parts:
+        return prefix + "[redacted]"
+    if offset < len(body):
+        parts.append("[redacted]")
+    safe = "".join(parts)
+    return prefix + (f'"{safe}"' if quoted else safe)
+
+
 def redact_secret_values_preserve_format(
     value: Any,
     *,
@@ -287,31 +358,38 @@ def redact_secret_values_preserve_format(
     require_literal_values: bool = False,
 ) -> str:
     """Redact values without changing paths or executable whitespace."""
-    def mask_assignment(match: re.Match[str]) -> str:
-        value = match.group(0)[len(match.group(1)):]
-        # Do not erase expressions under the guise of hiding a literal secret.
-        # This is a redaction eligibility check, not command interpretation.
-        if require_literal_values and not value.startswith("'") and any(
-            marker in value for marker in ("$", "`", "(", ")", "\\", "\n", "\r")
-        ):
-            raise ValueError("reviewer_redaction_incomplete")
-        return match.group(1) + "[redacted]"
-
     text = _stringify(value)
-    if require_literal_values:
-        for match in _SECRET_ASSIGNMENT_PATTERN.finditer(text):
-            mask_assignment(match)
-    text = re.sub(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>;|`(){}]+", _redact_url_values, text)
-    text = _AUTH_VALUE_PATTERN.sub(lambda match: f"{match.group(1)} [redacted]", text)
+
+    def apply_rule(pattern: re.Pattern[str], replacement: Any) -> None:
+        nonlocal text
+        if not require_literal_values:
+            text = pattern.sub(replacement, text)
+            return
+        try:
+            text = pattern.sub(replacement, text)
+        except Exception:
+            # Keep earlier rules' work and continue best effort reviewer redaction.
+            # The display-only caller retains its separate fail-closed boundary.
+            pass
+
+    # Only try a scheme once per run. Retrying at every letter is quadratic
+    # on long task bodies. Preserve non-letter prefixes outside the URL.
+    apply_rule(
+        re.compile(r"(?<![A-Za-z0-9+.-])([0-9+.-]*)([A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>;|`(){}]+)"),
+        lambda match: match.group(1) + _redact_url_values(match.group(2)),
+    )
+    apply_rule(_AUTH_VALUE_PATTERN, lambda match: f"{match.group(1)} [redacted]")
     for pattern in _COMMON_SECRET_VALUE_PATTERNS:
-        text = pattern.sub("[redacted]", text)
-    text = _SECRET_ASSIGNMENT_PATTERN.sub(mask_assignment, text)
+        apply_rule(pattern, "[redacted]")
+    if require_literal_values:
+        apply_rule(_REVIEW_ASSIGNMENT_PATTERN, _mask_reviewer_assignment)
+    else:
+        apply_rule(_SECRET_ASSIGNMENT_PATTERN, r"\1[redacted]")
     return text if max_length is None else _truncate_text(text, max_length=max_length)
 
 
-def _redact_url_values(match: re.Match[str]) -> str:
+def _redact_url_values(value: str) -> str:
     """Reuse URL secret-key rules without normalizing the surrounding source."""
-    value = match.group(0)
     try:
         parsed = urlparse(value)
         if "@" in parsed.netloc:
@@ -333,7 +411,7 @@ def redact_reviewer_value(value: Any) -> Any:
         result = {}
         for key, item in value.items():
             normalized, compact = _normalized_permission_ui_key(key)
-            safe_key = redact_secret_values_preserve_format(key, max_length=None)
+            safe_key = redact_secret_values_preserve_format(key, max_length=None, require_literal_values=True)
             result[safe_key] = (
                 "[redacted]" if _is_permission_ui_secret_key(normalized, compact)
                 else redact_reviewer_value(item)

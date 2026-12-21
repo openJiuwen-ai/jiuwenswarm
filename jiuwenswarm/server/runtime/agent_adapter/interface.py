@@ -47,7 +47,7 @@ from e2a.constants import (
 )
 from e2a.hooks import AgentServerHookEvents
 from e2a.hooks import MemoryHookContext
-from jiuwenswarm.common.utils import get_agent_home_dir
+from jiuwenswarm.common.paths import get_agent_home_dir
 from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.runtime.client_tools import client_tool_answers
@@ -129,11 +129,11 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter.prompt_context import prepare_prompt_context
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
 from jiuwenswarm.common.input_guard import InputTooLongError
-from jiuwenswarm.common.utils import (
-    apply_free_search_runtime_defaults,
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,
     get_env_file,
 )
+from jiuwenswarm.common.utils import apply_free_search_runtime_defaults
 from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import deferred
 from jiuwenswarm.agents.harness.common.auto_memory import (
     _execute_auto_memory_extraction,
@@ -247,7 +247,7 @@ def _person_drove_turn(request: AgentRequest, *, is_team_mode: bool) -> bool:
     """
     if request.channel_id == "ag-ui" or is_team_mode or _session_message_owns_completion(request):
         return False
-    if is_interrupt_resume_payload(request.params):
+    if is_interrupt_resume_payload(request.params, request.channel_id):
         return True
     return is_external_user_authored_dispatch(
         request.params, channel_id=request.channel_id, request_method=request.req_method, metadata=request.metadata,
@@ -470,16 +470,17 @@ async def restore_chat_send_equipment_params(
 
 
 def get_session_language(session_id: str | None) -> str | None:
-    """Return the stored session language, or ``None`` when nothing is locked.
+    """Return the stored team lock, or ``None`` when nothing is locked.
 
-    Reads the request ContextVar first, then session metadata. Does not choose
-    a language and does not write metadata. Callers pass the result into
-    ``resolve_turn_language_state``. Persistence stays on the history write
-    path (``_update_history_record_metadata``).
+    Reads the persistable team lock first, then session metadata. Does not
+    choose a language and does not write metadata. Non-team callers must not
+    use this to apply an old ``session_language``.
     """
-    from jiuwenswarm.enterprise.config.preferred_language import session_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        persistable_session_language,
+    )
 
-    bound = session_turn_language()
+    bound = persistable_session_language()
     if bound:
         return bound
     if not session_id:
@@ -497,16 +498,64 @@ def get_session_language(session_id: str | None) -> str | None:
     return stored or None
 
 
-def _resolved_turn(request: Any, preferred_lang: str):
-    """Resolve this request with the stored session lock, if any."""
+def _resolved_turn(
+    request: Any,
+    preferred_lang: str,
+    *,
+    model_response_language: str | None = None,
+    detect: bool | None = None,
+):
+    """Resolve this request. Non-team sessions do not read a stored lock.
+
+    The first call at a request entry passes the prefetched model preference.
+    Later calls inside the request language context omit it and read the same
+    value back.
+    Answer turns (interrupt resume) pass ``detect=False`` so card text is not
+    treated as a language and a missing team lock is not created.
+    """
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_turn_language_state,
     )
 
-    return resolve_turn_language_state(
+    params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+    if detect is None:
+        detect = not is_interrupt_resume_payload(
+            params, str(getattr(request, "channel_id", "") or ""),
+        )
+    team_session = is_team_params(params)
+    stored = (
+        get_session_language(getattr(request, "session_id", None))
+        if team_session
+        else None
+    )
+    kwargs: dict[str, Any] = {
+        "team_session": team_session,
+        "session_language": stored,
+        "detect": detect,
+    }
+    if model_response_language is not None:
+        kwargs["model_response_language"] = model_response_language
+    return resolve_turn_language_state(request, preferred_lang, **kwargs)
+
+
+async def _request_language_context(request: Any, preferred_lang: str, user_id: str | None):
+    """Prefetch the model language preference once, then resolve once."""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        RequestLanguageContext,
+        resolve_model_response_language_async,
+    )
+
+    model_language = await resolve_model_response_language_async(user_id)
+    resolved = _resolved_turn(
         request,
         preferred_lang,
-        session_language=get_session_language(getattr(request, "session_id", None)),
+        model_response_language=model_language,
+    )
+    return RequestLanguageContext(
+        turn_language=resolved.language,
+        session_lock=resolved.session,
+        preference_language=preferred_lang,
+        model_response_language=model_language,
     )
 
 
@@ -614,7 +663,7 @@ def is_external_user_authored_dispatch(
         return False
     if params.get("attach_goal") is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     if request_method == ReqMethod.COMMAND_GOAL:
         return False
@@ -623,7 +672,7 @@ def is_external_user_authored_dispatch(
     return not str(params.get("source") or "").strip()
 
 
-def _should_record_user_history(params: Any) -> bool:
+def _should_record_user_history(params: Any, channel_id: str = "") -> bool:
     # History visibility is not permission authority: retain Heartbeat turns.
     if not isinstance(params, dict):
         return True
@@ -636,7 +685,7 @@ def _should_record_user_history(params: Any) -> bool:
     # leave a dangling user turn that makes the frontend wait forever.
     if params.get(TEAM_ATTACH_ONLY_PARAM) is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     return str(params.get("source") or "") != "proactive_recommendation"
 
@@ -673,7 +722,7 @@ async def _reload_workspace_quota_policies_if_enabled() -> None:
     await reload_quota_policies_from_gateway_db()
 
 
-def _is_ask_user_answer_resume(params: Any) -> bool:
+def _is_ask_user_answer_resume(params: Any, channel_id: str = "") -> bool:
     """问题澄清答案 resume：source=ask_user_interrupt 且带非空 answers 数组。
 
     这类 resume 被 _should_record_user_history 排除（不写 user 消息），但答案需要
@@ -685,7 +734,7 @@ def _is_ask_user_answer_resume(params: Any) -> bool:
         is_subagent_approval_answer,
     )
 
-    if is_subagent_approval_answer(params):
+    if is_subagent_approval_answer(params, channel_id):
         return True
     if str(params.get("source") or "").strip() != "ask_user_interrupt":
         return False
@@ -908,10 +957,19 @@ async def _team_preflight_failure_chunks(
         exc,
     )
     if not isinstance(exc, HistoryReplayError):
+        error_payload: dict[str, Any] = {
+            "event_type": "chat.error",
+            "error": mask_sensitive(str(exc)),
+        }
+        wire_fields = getattr(exc, "wire_fields", None)
+        if callable(wire_fields):
+            extra = wire_fields()
+            if isinstance(extra, dict):
+                error_payload.update(extra)
         yield AgentResponseChunk(
             request_id=request_id,
             channel_id=channel_id,
-            payload={"event_type": "chat.error", "error": mask_sensitive(str(exc))},
+            payload=error_payload,
             is_complete=False,
         )
     if not team_session_has_active_work(session_id):
@@ -943,7 +1001,7 @@ async def _persist_ask_user_answer_history(
     params: dict[str, Any],
 ) -> None:
     """Persist an answered question under the original question request ID."""
-    if not _is_ask_user_answer_resume(params):
+    if not _is_ask_user_answer_resume(params, request.channel_id):
         return
     answer_request_id = str(params.get("request_id") or "").strip()
     if not answer_request_id:
@@ -1142,6 +1200,18 @@ def _with_heartbeat_history_metadata(
     return result
 
 
+def _stamp_cross_session_framework_language(extra: dict[str, Any]) -> None:
+    """Record the framework language actually used for this cross-session turn."""
+    cross_session = extra.get("cross_session")
+    if not isinstance(cross_session, dict):
+        return
+    from jiuwenswarm.enterprise.config.preferred_language import current_turn_language
+
+    language = current_turn_language()
+    if language:
+        cross_session["framework_language"] = language
+
+
 def _history_user_extra(params: Any) -> dict[str, Any] | None:
     """Extract media/files/skills from ``params`` for the history extra.
 
@@ -1158,6 +1228,7 @@ def _history_user_extra(params: Any) -> dict[str, Any] | None:
     extra = with_cross_session_history_metadata(
         None, _cross_session_marker_from_params(params)
     ) or {}
+    _stamp_cross_session_framework_language(extra)
     automation = params.get("automation")
     typed_by_person = "message_origin" not in extra and not (
         isinstance(automation, dict) and automation.get("kind") == "heartbeat"
@@ -2542,6 +2613,10 @@ class JiuWenSwarm:
         # Only Host-authenticated provenance may select Agent/tool input. Never
         # trust a client-supplied copy inside the SDK's extensible run context.
         run_extra = inputs["run"]["context"]["extra"]
+        from jiuwenswarm.common.schema.chat_params import CHAT_PARAMS_RUN_KEY, read_chat_params
+
+        # Replace even an empty snapshot so reused runs cannot inherit old values.
+        run_extra[CHAT_PARAMS_RUN_KEY] = read_chat_params(request)
         # Explicit selectors belong to this turn, not history or a reused run
         # context. Keep the prompt and routing on the same parsing rules, and
         # clear stale nested selections even when this turn selects nothing.
@@ -3413,18 +3488,17 @@ class JiuWenSwarm:
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
-            bind_preferred_language_memo,
+            bind_turn_language,
             current_preferred_language_user_id,
         )
 
         with bind_request_subject(request.metadata):
             async with bind_preferred_language(request) as preferred_lang:
-                resolved = _resolved_turn(request, preferred_lang)
-                with bind_preferred_language_memo(
-                    user_id=current_preferred_language_user_id(),
-                    language=resolved.language,
-                    session_language=resolved.session,
-                ):
+                user_id = current_preferred_language_user_id()
+                context = await _request_language_context(
+                    request, preferred_lang, user_id,
+                )
+                with bind_turn_language(user_id=user_id, context=context):
                     return await self._process_message(
                         request, schedule_session=True
                     )
@@ -3435,18 +3509,17 @@ class JiuWenSwarm:
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
-            bind_preferred_language_memo,
+            bind_turn_language,
             current_preferred_language_user_id,
         )
 
         with bind_request_subject(request.metadata):
             async with bind_preferred_language(request) as preferred_lang:
-                resolved = _resolved_turn(request, preferred_lang)
-                with bind_preferred_language_memo(
-                    user_id=current_preferred_language_user_id(),
-                    language=resolved.language,
-                    session_language=resolved.session,
-                ):
+                user_id = current_preferred_language_user_id()
+                context = await _request_language_context(
+                    request, preferred_lang, user_id,
+                )
+                with bind_turn_language(user_id=user_id, context=context):
                     return await self._process_message(
                         request, schedule_session=False
                     )
@@ -3706,7 +3779,7 @@ class JiuWenSwarm:
         await _reload_workspace_quota_policies_if_enabled()
         _a2ui_turn = None
         try:
-            if _should_record_user_history(request.params):
+            if _should_record_user_history(request.params, request.channel_id):
                 try:
                     await _check_user_input_guard(adapter, request, query)
                 except InputTooLongError:
@@ -3936,7 +4009,7 @@ class JiuWenSwarm:
         from jiuwenswarm.runtime.session_input import resolve_session_input_mode, validate_session_input
 
         input_mode = resolve_session_input_mode(request.params)
-        if is_interrupt_resume_payload(request.params) or input_mode is None:
+        if is_interrupt_resume_payload(request.params, request.channel_id) or input_mode is None:
             raise ValueError("supplemental input requires an explicit input mode")
         validate_session_input(request.params)
         adapter = self._adapter
@@ -3984,35 +4057,31 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Inject an interaction answer into this Session's active execution."""
-        if not is_interrupt_resume_payload(request.params):
+        if not is_interrupt_resume_payload(request.params, request.channel_id):
             raise ValueError("control input must answer an active interaction")
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
-            bind_preferred_language_memo,
+            bind_turn_language,
             current_preferred_language_user_id,
         )
 
-        # 续聊不经过 process_message。绑定当次请求的名单，深研适配器里的 allows 才能放行已授权专家。
-        # 作答轮只恢复 metadata/ContextVar 中已有会话锁；无锁则 session_language=None。
-        # 不把偏好、检测值或显式 zh/en 写成新锁（与普通 chat.send 按 resolved.session 落锁分轨）。
+        # 续聊不经过 process_message。作答轮不检测卡片正文。
+        # 团队只恢复已有锁；无锁不新建。非团队不读 metadata。
         # 不把 ContextVar token 留过 yield。关流可能发生在另一个 Task，跨上下文 reset 会抛 ValueError。
-        # preference_language= 仅流式/续跑需要：外层 bind 在 yield 前已 reset。
         async with bind_preferred_language(request) as preferred_lang:
             preferred_user_id = current_preferred_language_user_id()
-            resolved = _resolved_turn(request, preferred_lang)
-        # Same lock read as _resolved_turn; bind session CV from the stored lock only.
-        session_language = get_session_language(getattr(request, "session_id", None))
+            context = await _request_language_context(
+                request, preferred_lang, preferred_user_id,
+            )
 
         stream = self._stream_control_input(request)
         try:
             while True:
                 with bind_request_subject(request.metadata):
-                    with bind_preferred_language_memo(
+                    with bind_turn_language(
                         user_id=preferred_user_id,
-                        language=resolved.language,
-                        session_language=session_language,
-                        preference_language=preferred_lang,
+                        context=context,
                     ):
                         try:
                             chunk = await anext(stream)
@@ -4037,27 +4106,25 @@ class JiuWenSwarm:
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
-            bind_preferred_language_memo,
+            bind_turn_language,
             current_preferred_language_user_id,
         )
 
         # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
-        # preference_language= 仅流式需要：外层 bind 在 yield 前已 reset。
-        # 同步 process_message / execute_message 不传该参数（外层 bind 包住整次调用、不 yield）。
-        # session_language=resolved.session：无锁时可落偏好/检测/显式（既有首轮语义；与续跑只恢复锁分轨）。
+        # 每个分片重新绑定同一个上下文对象。
         async with bind_preferred_language(request) as preferred_lang:
             preferred_user_id = current_preferred_language_user_id()
-            resolved = _resolved_turn(request, preferred_lang)
+            context = await _request_language_context(
+                request, preferred_lang, preferred_user_id,
+            )
 
         stream = self._process_message_stream(request)
         try:
             while True:
                 with bind_request_subject(request.metadata):
-                    with bind_preferred_language_memo(
+                    with bind_turn_language(
                         user_id=preferred_user_id,
-                        language=resolved.language,
-                        session_language=resolved.session,
-                        preference_language=preferred_lang,
+                        context=context,
                     ):
                         try:
                             chunk = await anext(stream)
@@ -4696,7 +4763,7 @@ class JiuWenSwarm:
         )
 
         params = request.params if isinstance(request.params, dict) else {}
-        if is_subagent_approval_answer(params):
+        if is_subagent_approval_answer(params, request.channel_id):
             adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             session_id = self._session_manager.get_session_id(request.session_id)
             response = await adapter.handle_user_answer(request)

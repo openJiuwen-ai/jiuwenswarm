@@ -132,7 +132,7 @@ class SkillToolkit:
         limit: int,
     ) -> list[dict[str, Any]]:
         """从内置技能目录中模糊匹配 query，返回未安装的内置技能列表。"""
-        from jiuwenswarm.common.utils import (
+        from jiuwenswarm.common.paths import (
             get_builtin_skills_dir,
             get_agent_skills_dir,
         )

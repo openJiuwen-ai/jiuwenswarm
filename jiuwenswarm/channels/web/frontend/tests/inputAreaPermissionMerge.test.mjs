@@ -223,6 +223,47 @@ test('enterprise composer keeps only upload, skills and plan, with single Agent 
   }
 });
 
+test('precreated team session allows model and permission changes only before its first prompt', async (t) => {
+  await mount({ mode: 'team' }, async ({ sessionId, saved }) => {
+    const store = useSessionStore.getState();
+    const previous = store.currentSession;
+    const session = { session_id: sessionId, mode: 'team', message_count: 0 };
+    try {
+      await act(async () => {
+        useSessionStore.setState({
+          chatAvailableModels: [
+            { model_id: 'm1', model_name: 'first' },
+            { model_id: 'm2', model_name: 'second' },
+          ],
+        });
+        store.setCurrentSession(session);
+        store.setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      const request = t.mock.method(webClient, 'request', async () => ({}));
+      await click(byId('chat-panel-model-selector-trigger'));
+      await click(byId('chat-panel-model-selector-option', 'm2'));
+      assert.ok(request.mock.calls.some(({ arguments: [method, params] }) =>
+        method === 'session.selection.set' && params.session_id === sessionId && params.model_selection.id === 'm2'
+      ));
+      await click(byId('chat-panel-permission-selector-trigger'));
+      await click(byId('chat-panel-permission-selector-option', 'automatic'));
+      assert.deepEqual(saved, [{ permissions_profile: 'automatic' }]);
+      for (const patch of [{ message_count: 1 }, { team_name: 'bound' }]) {
+        await act(async () => store.setCurrentSession({ ...session, ...patch }));
+        assert.equal(byId('chat-panel-model-selector-trigger').disabled, true);
+        await click(byId('chat-panel-permission-selector-trigger'));
+        assert.equal(byId('chat-panel-permission-selector-option', 'automatic').disabled, true);
+        await click(byId('chat-panel-permission-selector-trigger'));
+      }
+    } finally {
+      await act(async () => {
+        useSessionStore.setState({ chatAvailableModels: store.chatAvailableModels });
+        store.setCurrentSession(previous);
+      });
+    }
+  });
+});
+
 test('personal composer retains mode, permissions and extra menu entries', async () => {
   await mount({}, async ({ props, render }) => {
     props.onSetGoal = () => {};
@@ -1334,6 +1375,49 @@ for (const workMode of ['work', 'code']) {
   });
 }
 
+test('first Team send shows the server selection until the final binding supersedes it', async () => {
+  await mount({ mode: 'team', profile: 'default' }, async ({ sessionId, props, render, saved }) => {
+    const store = useSessionStore.getState();
+    const original = store.currentSession;
+    const session = { session_id: sessionId, mode: 'team', message_count: 0 };
+    const trigger = () => byId('chat-panel-permission-selector-trigger');
+    try {
+      await act(async () => {
+        store.setCurrentSession(session);
+        store.setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      props.isProcessing = true;
+      await render();
+      assert.equal(trigger().dataset.variant, 'unknown');
+      await act(async () => store.setSessionPermissionSelection(sessionId, { profile: 'full_access', revision: 0 }));
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await click(trigger());
+      const choices = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+      assert.equal(choices.length, 3);
+      assert.ok(choices.every((choice) => choice.disabled));
+      await click(trigger());
+      props.isProcessing = false;
+      await render();
+      assert.notEqual(trigger().dataset.variant, 'full_access');
+      props.isProcessing = true;
+      await render();
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await act(async () => store.setCurrentSession({ ...session, message_count: 1 }));
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await act(async () => store.setCurrentSession({ ...session, message_count: 2 }));
+      assert.equal(trigger().dataset.variant, 'unknown');
+      await act(async () => store.setCurrentSession({ ...session, team_name: 'old-team', message_count: 1 }));
+      assert.equal(trigger().dataset.variant, 'unknown');
+      props.boundTeamPermission = 'default';
+      await render();
+      assert.equal(trigger().dataset.variant, 'default');
+      assert.deepEqual(saved, []);
+    } finally {
+      await act(async () => store.setCurrentSession(original));
+    }
+  });
+});
+
 test('an existing Team keeps its selected profile while all choices are read-only', async () => {
   await mount({ mode: 'team', profile: 'default' }, async ({ saved, sessionId, props, render }) => {
     await act(async () => useWorkspaceStore.setState({ workMode: 'work' }));
@@ -1498,6 +1582,10 @@ for (const action of ['cancel', 'confirm']) {
         byId('chat-panel-perm-warning-title').textContent,
         i18n.t('chat.config.permission.fullAccessWarning.title'),
       );
+      // The app-market pane hides its surface for any open modal via
+      // `[role="dialog"][aria-modal="true"], dialog[open]`; the warning must stay
+      // discoverable to that detector or the right-side app covers the dialog (#8406).
+      assert.ok(byId('chat-panel-perm-warning-modal').matches('[role="dialog"][aria-modal="true"]'));
       await click(byId(`chat-panel-perm-warning-${action}`));
       assert.deepEqual(saved, action === 'confirm' ? [{ permissions_profile: 'full_access' }] : []);
       assert.equal(document.querySelector('[data-testid="chat-panel-perm-warning-modal"]'), null);
@@ -2453,13 +2541,14 @@ test('late session records preserve a confirmed permission profile and revision'
   }
 });
 
-for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) {
-  test(`permission control preserves a draft until confirmed: ${outcome}`, async () => {
+for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment', 'unknown outcome', 'unreadable recovery', 'unreadable selection']) {
+  test(`permission control rolls back a draft on definite failure and keeps it while the outcome is unknown: ${outcome}`, async () => {
     const target = 'permission-control-origin';
     const draft = { profile: 'automatic', revision: 2 };
     const permissionDraftsRef = { current: { [target]: draft } };
     const calls = [], updates = [], toasts = [];
     let saved = { profile: 'default', revision: outcome === 'conflict' ? 3 : 2 };
+    let gets = 0;
     const commit = loadCallback('App.tsx', 'commitPermissionDraft', {
       permissionDraftsRef,
       permissionRequestsRef: { current: new Map() },
@@ -2467,12 +2556,18 @@ for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) 
       request: async (method, params) => {
         calls.push({ method, params });
         assert.equal(params.session_id, target);
-        if (method === 'session.permission.get') return { permission_selection: saved, read_only: false };
+        if (method === 'session.permission.get') {
+          if (outcome === 'unknown outcome' && ++gets > 1) throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
+          if (outcome === 'unreadable recovery' && ++gets > 1) return { permission_selection: null, read_only: false };
+          return { permission_selection: saved, read_only: false };
+        }
         assert.equal(method, 'session.permission.set');
         assert.deepEqual(params, { session_id: target, profile: 'automatic', revision: 2 });
         if (outcome === 'busy') throw new Error('SESSION_BUSY');
+        if (outcome === 'unreadable selection') return { permission_selection: null };
         saved = { profile: 'automatic', revision: 3 };
         if (outcome === 'lost acknowledgment') throw new Error('disconnected');
+        if (outcome === 'unknown outcome' || outcome === 'unreadable recovery') throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
         return { permission_selection: saved };
       },
       useSessionStore: { getState: () => ({
@@ -2486,12 +2581,17 @@ for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) 
       t: (key) => key,
     });
     const confirmed = outcome === 'confirmed' || outcome === 'lost acknowledgment';
+    const uncertain = outcome === 'unknown outcome' || outcome === 'unreadable recovery' || outcome === 'unreadable selection';
     assert.equal(await commit(target), confirmed);
-    assert.equal(permissionDraftsRef.current[target] === undefined, confirmed);
+    assert.equal(permissionDraftsRef.current[target] === draft, uncertain);
+    assert.equal(permissionDraftsRef.current[target] === undefined, !uncertain);
     assert.equal(updates.filter(update => update.patch.permission_selection.profile === 'automatic').length, confirmed ? 1 : 0);
     assert.equal(toasts.length, confirmed ? 0 : 1);
+    if (!confirmed) assert.equal(toasts[0].content, uncertain ? 'chat.sessionModeSwitch.uncertain' : 'chat.sessionModeSwitch.failed');
     if (outcome === 'conflict') assert.equal(calls.length, 1, 'stale draft never overwrites a newer server choice');
     if (confirmed) assert.equal(updates[0].id, target, 'late confirmation updates only its original conversation');
+    if (outcome === 'unknown outcome' || outcome === 'unreadable recovery') assert.equal(calls.length, 3, 'set plus pre-write and compensating read-back');
+    if (outcome === 'unreadable selection') assert.equal(calls.length, 2, 'set answered without a readable selection');
   });
 }
 
@@ -2621,7 +2721,7 @@ test('a synchronous second selection cannot create a stale draft while its own c
   const saved = [];
   const target = 'permission-pending-guard';
   const save = loadCallback('App.tsx', 'savePermissionSilent', {
-    sessionIdRef: { current: target }, sessionId: target,
+    sessionIdRef: { current: target }, sessionId: target, NEW_CONVERSATION_ID: 'new', canControlPermission: true,
     permissionRequestsRef: { current: new Map([[target, Promise.resolve(true)]]) },
     setPermissionDrafts: () => assert.fail('a stale second draft must not be created'),
     commitPermissionDraft: () => assert.fail('no second control is queued'),
@@ -2631,21 +2731,30 @@ test('a synchronous second selection cannot create a stale draft while its own c
   assert.equal(saved.length, 1);
 });
 
-for (const reason of ['team_not_bound', 'team_not_ready']) {
-  test(`Team retry respects the lifecycle reason before ordinary send: ${reason}`, async () => {
-    const id = 'team-retry-after-build';
-    const sends = [], notices = [];
-    const session = { session_id: id, mode: 'team' };
+for (const [mode, transport, reason, allowed] of [
+  ['team', 'websocket', 'team_not_bound', true],
+  ['team', 'websocket', 'team_not_ready', false],
+  ['team', 'http', 'saved', true],
+  ['agent', 'http', 'saved', true],
+  ['agent', 'http', 'draft', false],
+  ['agent', 'http', 'pending', false],
+]) {
+  test(`${transport} existing ${mode} send respects permission state: ${reason}`, async () => {
+    const id = 'permission-resume';
+    const sends = [], notices = [], requests = [];
+    const session = { session_id: id, mode };
     const submit = loadCallback('App.tsx', 'handleSendMessage', {
-      normalizeComposerSkillOrder: content => content, // These lifecycle cases use plain text without skill markers.
+      normalizeComposerSkillOrder: content => content,
       sessionIdRef: { current: id }, NEW_CONVERSATION_ID: 'new', isEnterprise: () => false,
+      canControlPermission: transport === 'websocket',
       route: { kind: 'chat-session' },
       useSessionStore: { getState: () => ({ currentSession: session, sessions: [session],
-        getRuntime: () => ({ mode: 'team' }), updateSession() {},
+        getRuntime: () => ({ mode }), updateSession() {},
       }) },
-      permissionRequestsRef: { current: new Map() }, permissionDraftsRef: { current: {} },
+      permissionRequestsRef: { current: new Map(reason === 'pending' ? [[id, Promise.resolve(true)]] : []) },
+      permissionDraftsRef: { current: reason === 'draft' ? { [id]: { profile: 'automatic' } } : {} },
       request: async method => {
-        assert.equal(method, 'session.permission.get');
+        requests.push(method);
         return { permission_selection: { profile: 'automatic', revision: 0 }, ready: false, read_only: true, reason };
       },
       readSessionPermissionSelection: selection => selection,
@@ -2654,12 +2763,34 @@ for (const reason of ['team_not_bound', 'team_not_ready']) {
       useWorkspaceStore: { getState: () => ({ refreshSessionWorkspace: async () => {} }) },
       toast: { open: notice => notices.push(notice) }, t: key => key,
     });
-    assert.equal(await submit('retry the original Team build'), reason === 'team_not_bound' ? id : undefined);
-    assert.equal(sends.length, reason === 'team_not_bound' ? 1 : 0);
-    assert.equal(notices.length, reason === 'team_not_bound' ? 0 : 1);
-    if (sends.length) assert.equal(sends[0][3], undefined, 'the build retry carries no permission-control payload');
+    assert.equal(await submit('continue'), allowed ? id : undefined);
+    assert.deepEqual(requests, transport === 'http' ? [] : ['session.permission.get']);
+    assert.equal(sends.length, Number(allowed));
+    assert.equal(notices.length, Number(!allowed));
+    if (allowed) assert.deepEqual(sends[0].slice(0, 4), ['continue', id, undefined, undefined]);
   });
 }
+
+test('HTTP allows initial selection and makes saved permissions read-only', async () => {
+  const previous = window.__JIUWEN_WEB_TRANSPORT__;
+  window.__JIUWEN_WEB_TRANSPORT__ = 'http';
+  try {
+    for (const sessionId of ['new', 'saved']) {
+      await mount({ sessionId, profile: 'automatic' }, async ({ saved }) => {
+        const trigger = byId('chat-panel-permission-selector-trigger');
+        assert.equal(trigger.dataset.variant, 'automatic');
+        await click(trigger);
+        const option = byId('chat-panel-permission-selector-option', 'default');
+        assert.equal(option.disabled, sessionId === 'saved');
+        await click(option);
+        assert.deepEqual(saved, sessionId === 'new' ? [{ permissions_profile: 'default' }] : []);
+      });
+    }
+  } finally {
+    if (previous === undefined) delete window.__JIUWEN_WEB_TRANSPORT__;
+    else window.__JIUWEN_WEB_TRANSPORT__ = previous;
+  }
+});
 
 for (const accepted of [true, false]) {
   test(`queued handoff reports acceptance explicitly: ${accepted}`, async () => {

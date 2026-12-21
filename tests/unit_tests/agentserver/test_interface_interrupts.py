@@ -797,6 +797,7 @@ async def _deliver_and_read_session_language(
     metadata: dict | None,
     *,
     request: AgentRequest | None = None,
+    model_language: str = "auto",
 ) -> str | None:
     from contextlib import asynccontextmanager
 
@@ -813,6 +814,14 @@ async def _deliver_and_read_session_language(
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
         lambda _session_id, **_kwargs: metadata,
+    )
+
+    async def _model_language(_user_id):
+        return model_language
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_model_response_language_async",
+        _model_language,
     )
     claw = _InterruptHarness()
     _captured, set_fake_stream = _build_control_input_harness(claw, monkeypatch)
@@ -837,61 +846,61 @@ async def _deliver_and_read_session_language(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("metadata", "param_overrides", "expected"),
+    ("metadata", "param_overrides", "mode", "expected"),
     [
-        ({"session_language": "en"}, {}, "en"),
-        ({}, {}, None),
-        ({}, {"preferred_response_language": "auto"}, None),
+        ({"session_language": "en"}, {}, "agent", "zh"),
+        ({}, {}, "agent", "zh"),
+        ({"session_language": "en"}, {}, "team.work.normal", "en"),
+        ({}, {}, "team.work.normal", "zh"),
     ],
 )
 async def test_deliver_control_input_restores_stored_session_lock_only(
     monkeypatch: pytest.MonkeyPatch,
     metadata: dict,
     param_overrides: dict,
+    mode: str,
     expected: str | None,
 ) -> None:
-    """Resume restores a stored lock; unlocked resume never creates one."""
+    """Non-team resume ignores metadata. Team resume restores a stored lock only."""
+    request = _resume_language_request(**param_overrides)
+    request.params["mode"] = mode
     seen = await _deliver_and_read_session_language(
         monkeypatch,
         metadata,
-        request=_resume_language_request(**param_overrides),
+        request=request,
     )
     assert seen == expected
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("metadata", "expected_session", "expected_envelope"),
+    ("metadata", "mode", "expected"),
     [
-        ({}, None, "zh"),
-        ({"session_language": "en"}, "en", "zh"),
+        ({}, "agent", "zh"),
+        ({"session_language": "en"}, "agent", "zh"),
+        ({"session_language": "en"}, "team.work.normal", "en"),
+        ({}, "team.work.normal", "zh"),
     ],
 )
-async def test_deliver_control_input_explicit_zh_does_not_create_or_replace_lock(
+async def test_deliver_control_input_model_zh_does_not_create_or_replace_lock(
     monkeypatch: pytest.MonkeyPatch,
     metadata: dict,
-    expected_session: str | None,
-    expected_envelope: str,
+    mode: str,
+    expected: str,
 ) -> None:
-    """Explicit zh on resume updates the envelope only; session lock is stored-only."""
-    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+    """A zh model preference on a non-team resume does not revive an old lock.
 
-    request = _resume_language_request(preferred_response_language="zh")
+    A team resume keeps a stored lock and does not mint one when none exists.
+    """
+    request = _resume_language_request()
+    request.params["mode"] = mode
     seen = await _deliver_and_read_session_language(
         monkeypatch,
         metadata,
         request=request,
+        model_language="zh",
     )
-    assert seen == expected_session
-    locked = metadata.get("session_language") if metadata else None
-    resolved = resolve_turn_language_state(request, "zh", session_language=locked)
-    assert resolved.envelope == expected_envelope
-    assert resolved.session == (locked or "zh")
-    if locked is None:
-        # Resume binds None even though resolve_turn_language_state.session is zh.
-        assert seen is None
-    else:
-        assert resolved.session == locked
+    assert seen == expected
 
 
 @pytest.mark.asyncio

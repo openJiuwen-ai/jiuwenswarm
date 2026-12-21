@@ -3,16 +3,42 @@
  * 补充目录声明的默认值并生成路径 key。返回新对象，不修改输入。
  */
 
-import type { WebUICatalog, WebUIComponentRule, WebUIPropRule } from '../catalog/types.ts';
+import type { WebUICatalog, WebUIComponentRule, WebUIPropRule, WebUISlotRule } from '../catalog/types.ts';
 import type { WebUINormalizedAction, WebUINormalizedNode } from '../contracts/normalized.ts';
 import { protocolOk, protocolReject, type WebUIProtocolResult } from '../contracts/results.ts';
 import type { WebUILimits } from './limits.ts';
 import { checkPropValue } from './checkPropValue.ts';
 import { isRecord, jsonByteLength, readNonEmptyString, utf8ByteLength } from './utils.ts';
-import { validateFormStructure } from './formStructure.ts';
+import { fieldBinding } from '../catalog/components/form.ts';
+import { resolveFormStructure } from './formStructure.ts';
 
 /** 只能作为整棵渲染树根、不能嵌套的组件。 */
 export const ROOT_ONLY_COMPONENTS: readonly string[] = ['Panel', 'Iframe', 'MediaSurface', 'ApplicationSurface'];
+
+/** Explain why a normalized tree cannot be rendered at this slot. */
+export function slotRootError(slot: WebUISlotRule | undefined, component: string): string | undefined {
+  if (slot?.declarationOnly) return `${slot.id} does not render content`;
+  const allowed = slot?.rootComponents ?? [];
+  if (allowed.includes(component)) return;
+  if (slot?.strictRoot) return `${slot.id} requires one of: ${allowed.join(', ')}`;
+  if (ROOT_ONLY_COMPONENTS.includes(component)) {
+    return `${component} is only allowed in slots that accept it as the render root`;
+  }
+}
+
+/** Apply the same tree and slot rules to a decoded WS frame and a page render request. */
+export function normalizeSlotTree(
+  root: unknown,
+  catalog: WebUICatalog,
+  limits: WebUILimits,
+  slotId: string,
+  validateRoot?: (tree: WebUINormalizedNode) => string | undefined,
+): { result: WebUIProtocolResult<NormalizedTreeResult>; rootRejected?: true } {
+  const result = normalizeTree(root, catalog, limits);
+  if (!result.ok) return { result };
+  const error = validateRoot?.(result.value.tree) ?? slotRootError(catalog.getSlot(slotId), result.value.tree.component);
+  return error ? { result: protocolReject('SCHEMA_ERROR', error), rootRejected: true } : { result };
+}
 
 const actionArgRule: WebUIPropRule = {
   kind: 'lazy',
@@ -33,6 +59,7 @@ interface WalkContext {
   catalog: WebUICatalog;
   limits: WebUILimits;
   nodes: number;
+  formProps?: Readonly<Record<string, unknown>>;
 }
 
 export function normalizeTree(
@@ -45,7 +72,7 @@ export function normalizeTree(
   if (!result.ok) {
     return result;
   }
-  const structureError = validateFormStructure(result.value);
+  const structureError = resolveFormStructure(result.value, catalog, limits);
   if (structureError) return protocolReject('SCHEMA_ERROR', structureError);
   return protocolOk({ tree: result.value, nodeCount: context.nodes });
 }
@@ -83,11 +110,14 @@ function normalizeNode(
     return protocolReject('SCHEMA_ERROR', `${component} is only allowed at the tree root`);
   }
 
-  const props = normalizeProps(raw.props, rule, limits);
+  const props = normalizeProps(raw.props, rule, context);
   if (!props.ok) {
     return props;
   }
+  const parentForm = context.formProps;
+  if (component === 'Form') context.formProps = props.value;
   const children = normalizeChildren(raw.children, rule, key, depth, context);
+  context.formProps = parentForm;
   if (!children.ok) {
     return children;
   }
@@ -124,6 +154,13 @@ function normalizeNode(
     if (!binding.ok) return binding;
     events[event] = binding.value;
   }
+  for (const [name, value] of Object.entries(props.value)) {
+    if (!Array.isArray(value) || !isNodeListProp(rule.props[name])) continue;
+    const group = normalizeNodeList(value, `${key}.${name}`, depth, context);
+    if (!group.ok) return group;
+    contentGroups[name] = group.value;
+    delete props.value[name];
+  }
   if (rule.content) {
     const { prop, children: field } = rule.content;
     const items = props.value[prop] as Record<string, unknown>[];
@@ -159,7 +196,7 @@ function normalizeNode(
 function normalizeProps(
   raw: unknown,
   rule: WebUIComponentRule,
-  limits: WebUILimits,
+  { limits, formProps }: WalkContext,
 ): WebUIProtocolResult<Record<string, unknown>> {
   if (raw === undefined) raw = {};
   if (!isRecord(raw)) {
@@ -167,6 +204,12 @@ function normalizeProps(
   }
 
   const normalized: Record<string, unknown> = { ...(rule.defaults ?? {}) };
+  if (formProps && (fieldBinding(rule.name) || rule.name === 'Button')) {
+    // Let AntD resolve presentation context. Keep effective disabled state visible to dispatch.
+    delete normalized.size;
+    delete normalized.variant;
+    if (formProps.disabled === true) normalized.disabled = true;
+  }
   for (const [name, value] of Object.entries(raw)) {
     if (value === undefined || (name === 'permissions' && rule.name === 'Iframe' && raw.src === undefined)) {
       continue;
@@ -209,6 +252,19 @@ function normalizeChildren(
     return protocolReject('SCHEMA_ERROR', 'too many children');
   }
 
+  return normalizeNodeList(raw, parentKey, depth, context);
+}
+
+function isNodeListProp(rule: WebUIPropRule): boolean {
+  return rule.kind === 'nodes' || (rule.kind === 'union' && rule.choices.some((choice) => choice.kind === 'nodes'));
+}
+
+function normalizeNodeList(
+  raw: readonly unknown[],
+  parentKey: string,
+  depth: number,
+  context: WalkContext,
+): WebUIProtocolResult<readonly WebUINormalizedNode[]> {
   const children: WebUINormalizedNode[] = [];
   for (let index = 0; index < raw.length; index += 1) {
     const child = normalizeNode(raw[index], `${parentKey}.${index}`, depth + 1, context);

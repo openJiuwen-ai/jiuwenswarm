@@ -21,6 +21,9 @@ export { WebUISchemaRenderer, assertCatalogMatchesRegistry, WebUIContentActivity
 export { WebUIBox, resolveBoxLayout } from '../../src/features/webui/renderer/adapters/webuiBox/WebUIBox.tsx';
 export { webUIInstanceKey } from '../../src/features/webui/contracts/normalized.ts';
 export { createWebUIRuntime } from '../../src/features/webui/runtime/index.ts';
+export { WebUIExtensionView } from '../../src/features/webuiExtensionsV2/WebUIExtensionView.tsx';
+export { WebUIRegistry } from '../../src/features/webuiExtensionsV2/webuiRegistry.ts';
+export { useChatStore } from '../../src/stores/chatStore.ts';
 export { createWebUIAppRuntime } from '../../src/features/webui/assembly/index.ts';
 export { createMockTransport } from '../../src/features/webui/transport/index.ts';
 export { WebUIHost } from '../../src/features/webui/react/WebUIHost.tsx';
@@ -32,7 +35,7 @@ export * as splashModule from '../../src/features/webui/splash/index.ts';
 export * as brandModule from '../../src/features/webui/react/appearanceBrand.tsx';
 export { WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION } from '../../src/components/ChatPanel/WelcomeBrand.tsx';
 export { SidebarBrandLogo } from '../../src/components/SessionSidebar/SidebarBrandLogo.tsx';
-export { WebUISplashGate } from '../../src/features/webui/react/WebUISplashGate.tsx';
+export { NeutralBrand, WebUISplashGate } from '../../src/features/webui/react/WebUISplashGate.tsx';
 export { SplashGateContext } from '../../src/features/webui/react/splashGateContext.ts';
 export { MediaSurfacePolicyContext } from '../../src/features/webui/renderer/adapters/webuiMediaSurface/hostPolicy.ts';
 export { WebUIProvider } from '../../src/features/webui/react/WebUIProvider.tsx';

@@ -16,6 +16,7 @@ from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
 )
 from jiuwenswarm.common.symphony_config import load_symphony_config
 from jiuwenswarm.runtime.symphony.skill_retrieval import SkillTaxonomyRuntime
+from jiuwenswarm.common import paths
 
 
 def config_for(tmp_path, *, context=200):
@@ -401,9 +402,12 @@ async def test_status_during_initial_binding_returns_queued_job(tmp_path, monkey
         await runtime.cancel()
 
 
-def test_status_rejects_unbound_populated_artifact_root(tmp_path):
+@pytest.mark.parametrize("stale_lock", [False, True])
+def test_status_rejects_unbound_populated_artifact_root(tmp_path, stale_lock):
     root = tmp_path / "runtime"
     root.mkdir()
+    if stale_lock:
+        (root / ".runtime.lock").touch()
     (root / "legacy.json").write_text("{}")
     runtime = SkillTaxonomyRuntime(config=load_symphony_config(config_for(tmp_path)))
 
@@ -577,11 +581,20 @@ async def test_immediate_queued_cancellation_never_starts_the_model(tmp_path):
 
 @pytest.mark.asyncio
 async def test_manager_build_status_and_search_use_configured_global_collection(tmp_path, monkeypatch):
+    from openjiuwen.symphony.tree_engine import TreeEngine
     from jiuwenswarm.common import config as common_config
     from jiuwenswarm.agents.harness.common.tools import skill_retrieval_toolkits as toolkits
     from jiuwenswarm.runtime.symphony import service
     from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 
+    bind = TreeEngine.bind_search
+
+    def check_thread(self, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return bind(self, **kwargs)
+
+    monkeypatch.setattr(TreeEngine, "bind_search", check_thread)
     config = config_for(tmp_path)
     config["symphony"]["orchestration"] = {"enabled": False}
     write_skill(tmp_path / "skills", "alpha", "Configured alpha")
@@ -663,6 +676,7 @@ async def test_adapter_disabled_tools_are_closed_and_joined_during_cleanup(tmp_p
     write_skill(root, "alpha")
     toolkit = SkillRetrievalToolkit(skill_directories=[str(root)], config_base=config)
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._idle_eviction_task = None
     adapter._skill_retrieval_toolkit = toolkit
     adapter._skill_retrieval_environment = toolkit.environment
     adapter._skill_retrieval_tools = toolkit.get_tools()
@@ -924,7 +938,7 @@ def test_explicit_library_state_is_read_only_and_default_install_semantics_are_p
         "skill_configs": {"configured-skill": {"enabled": False}, "unregistered-skill": {"enabled": False}},
     }))
     monkeypatch.setattr(state_utils, "get_state_file", lambda: default / "skills_state.json")
-    monkeypatch.setattr(state_utils, "get_agent_skills_dir", lambda: default)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: default)
     assert state_utils.load_execution_disabled_skills() == ["default-skill"]
     assert state_utils.load_execution_disabled_skills(skills_dir=configured) == ["configured-skill", "unregistered-skill"]
     assert skill_sources_from_directories([configured]) == {"configured-skill": "custom"}
@@ -1005,4 +1019,393 @@ async def test_auto_build_never_publishes_session_overlay_denials_or_provenance(
         assert len(model.calls) == 1
     finally:
         await toolkit.aclose()
+        await runtime.cancel()
+
+
+@pytest.mark.asyncio
+async def test_auto_check_is_shared_and_drained_before_cancellation(tmp_path, monkeypatch):
+    from openjiuwen.symphony.tree_engine import TreeEngine
+
+    config = load_symphony_config(config_for(tmp_path))
+    write_skill(tmp_path / "skills", "alpha")
+    model = Model()
+    runtime = SkillTaxonomyRuntime(config=config, model=model)
+    started, release, exited = Event(), Event(), Event()
+    checks = []
+
+    def slow_status(self, **kwargs):
+        checks.append(self)
+        started.set()
+        release.wait(3)
+        exited.set()
+        return {"fresh": False}
+
+    monkeypatch.setattr(TreeEngine, "status", slow_status)
+    first = runtime.start_build(only_if_stale=True)
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        assert not exited.is_set()
+        other = SkillTaxonomyRuntime(config=config, model=model)
+        assert other.start_build(only_if_stale=True)["data"] == first["data"]
+        assert runtime.status()["stage"] == "checking"
+        cancel = asyncio.create_task(runtime.cancel())
+        await asyncio.sleep(0.02)
+        assert not cancel.done()
+        assert other.start_build(force=True)["error"]["code"] == "build_cancelling"
+        assert len(checks) == 1
+    finally:
+        release.set()
+    assert (await cancel)["success"]
+    assert exited.is_set()
+    assert not model.calls
+
+
+@pytest.mark.asyncio
+async def test_auto_check_skips_fresh_index_and_keeps_manual_force(tmp_path, monkeypatch):
+    from openjiuwen.symphony.tree_engine import TreeEngine
+    from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import _JOBS
+
+    config = load_symphony_config(config_for(tmp_path))
+    write_skill(tmp_path / "skills", "alpha")
+    model = Model()
+    runtime = SkillTaxonomyRuntime(config=config, model=model)
+    original = TreeEngine.status
+
+    def status(self, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(TreeEngine, "status", status)
+    for auto, force, calls in ((True, False, 1), (True, False, 1), (False, True, 2)):
+        runtime.start_build(only_if_stale=auto, force=force)
+        result = await _JOBS[runtime.index_root].task
+        assert result["success"], result
+        assert len(model.calls) == calls
+    await runtime.cancel()
+
+
+@pytest.mark.asyncio
+async def test_member_async_build_shares_one_scan_and_refreshes_visibility(tmp_path, monkeypatch):
+    from openjiuwen.agent_teams.paths import configure_openjiuwen_home, reset_openjiuwen_home
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+    from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, DeepAgentSpec, RailSpec
+    from openjiuwen.symphony.inventory import DirectoryInventory
+    from jiuwenswarm.agents.harness.common.rails.skill_retrieval_prompt_rail import SkillRetrievalPromptRail
+    from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+    from jiuwenswarm.agents.swarm.providers.member_rails import SKILL_RETRIEVAL_PROMPT
+    from jiuwenswarm.agents.swarm.providers.tools import SKILL_RETRIEVAL
+    from jiuwenswarm.agents.swarm.registry import register_swarm_providers
+
+    register_swarm_providers()
+    root = tmp_path / "skills"
+    for index in range(32):
+        write_skill(root, f"installed-{index}")
+    config = config_for(tmp_path)
+    ctx = SwarmBuildContext(config=config, global_skills_dir=str(root), team_id="research-team")
+    spec = TeamAgentSpec(
+        agents={"leader": DeepAgentSpec(
+            rails=[RailSpec(type=SKILL_RETRIEVAL_PROMPT)],
+            tools=[BuiltinToolSpec(type=SKILL_RETRIEVAL)],
+        )},
+        team_name=ctx.team_id, build_context=ctx,
+    )
+    state_file = root / "skills_state.json"
+    monkeypatch.setattr("jiuwenswarm.server.runtime.skill.skilldev.state_utils.get_state_file", lambda: state_file)
+    monkeypatch.setattr(SkillRetrievalToolkit, "_start_background_index_build", lambda self, generation=None: None)
+    started, release = Event(), Event()
+    scans = []
+    original = DirectoryInventory._scan_source
+
+    def scan(self, source):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        scans.append(self)
+        started.set()
+        assert release.wait(3)
+        return original(self, source)
+
+    monkeypatch.setattr(DirectoryInventory, "_scan_source", scan)
+    configure_openjiuwen_home(tmp_path / "home")
+    toolkit = None
+    try:
+        build = asyncio.create_task(spec.build_async())
+        try:
+            assert await asyncio.to_thread(started.wait, 1)
+            await asyncio.sleep(0.01)
+            assert not build.done()
+        finally:
+            release.set()
+        agent = await build
+        native = agent.harness._native
+        rail, = [item for item in (*native._pending_rails, *native._registered_rails)
+                 if isinstance(item, SkillRetrievalPromptRail)]
+        toolkit = rail._source_toolkit
+        assert ctx.skill_retrieval_toolkit is None
+        assert toolkit.candidate_scale == "large"
+        assert toolkit.session_profile()["searchable_count"] == 32
+        assert len(scans) == 1
+        state_file.write_text(json.dumps({"skill_configs": {"installed-0": {"enabled": False}}}))
+        result = await toolkit.runtime.retrieval.search(type="skill", query="installed-0")
+        assert "installed-0" not in result.detailed_output["observed_skill_ids"]
+        assert len(scans) == 2
+    finally:
+        release.set()
+        if toolkit is not None:
+            await toolkit.aclose()
+        reset_openjiuwen_home()
+
+
+@pytest.mark.asyncio
+async def test_cancel_discovery_drains_binding_before_close(tmp_path, monkeypatch):
+    from openjiuwen.symphony.tree_engine import TreeEngine
+
+    started, release = Event(), Event()
+    closed = []
+    original = TreeEngine.bind_search
+    close = TreeEngine.aclose
+
+    def slow_bind(self, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        started.set()
+        assert release.wait(3)
+        return original(self, **kwargs)
+
+    async def track_close(self):
+        closed.append(self)
+        await close(self)
+
+    monkeypatch.setattr(TreeEngine, "bind_search", slow_bind)
+    monkeypatch.setattr(TreeEngine, "aclose", track_close)
+    creation = asyncio.create_task(SkillRetrievalToolkit.create_async(
+        lambda: SkillRetrievalToolkit(skill_directories=[str(tmp_path)], config_base=config_for(tmp_path)),
+    ))
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        creation.cancel()
+        await asyncio.sleep(0)
+        creation.cancel()
+        await asyncio.sleep(0.01)
+        assert not creation.done()
+        assert not closed
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await creation
+    assert len(closed) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_auto_check_does_not_break_discovery_or_start_build(tmp_path, monkeypatch):
+    from openjiuwen.symphony.tree_engine import TreeEngine
+    from jiuwenswarm.runtime.symphony import service
+    from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import _JOBS
+
+    root = tmp_path / "skills"
+    write_skill(root, "alpha")
+    config = config_for(tmp_path)
+    model = Model()
+    monkeypatch.setattr(service, "get_swarm_symphony_service", lambda: SimpleNamespace(
+        runtime=lambda: SimpleNamespace(model=model),
+    ))
+
+    def unavailable(self, **kwargs):
+        raise OSError("index unavailable")
+
+    monkeypatch.setattr(TreeEngine, "status", unavailable)
+    toolkit = await SkillRetrievalToolkit.create_async(
+        lambda: SkillRetrievalToolkit(skill_directories=[str(root)], config_base=config),
+        auto_build_index=True,
+    )
+    runtime = SkillTaxonomyRuntime(config=load_symphony_config(config))
+    try:
+        assert toolkit.auto_build_result["success"]
+        job = _JOBS[runtime.index_root]
+        assert not (await job.task)["success"]
+        state = await asyncio.to_thread(runtime.status, build_id=toolkit.auto_build_result["data"]["build_id"])
+        assert state["status"] == "failed" and "index unavailable" in state["error"]
+        result = await toolkit.runtime.retrieval.search(type="skill", operation="list")
+        assert result.detailed_output["observed_skill_ids"] == ["alpha"]
+        assert not model.calls
+    finally:
+        await runtime.cancel()
+        await toolkit.aclose()
+
+
+@pytest.mark.asyncio
+async def test_manual_force_during_freshness_check_runs_one_build(tmp_path, monkeypatch):
+    from openjiuwen.symphony.tree_engine import TreeEngine
+    from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import _JOBS
+
+    config = load_symphony_config(config_for(tmp_path))
+    write_skill(tmp_path / "skills", "alpha")
+    model = Model()
+    runtime = SkillTaxonomyRuntime(config=config, model=model)
+    started, release = Event(), Event()
+    original = TreeEngine.status
+
+    def slow_check(self, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert release.wait(3)
+            return {"fresh": True, "status": "success"}
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(TreeEngine, "status", slow_check)
+    first = runtime.start_build(only_if_stale=True)
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        assert runtime.start_build(force=True)["data"]["build_id"] == first["data"]["build_id"]
+        release.set()
+        assert (await _JOBS[runtime.index_root].task)["success"]
+        assert model.loops == [asyncio.get_running_loop()]
+    finally:
+        release.set()
+        await runtime.cancel()
+
+
+@pytest.mark.asyncio
+async def test_force_after_core_entry_is_not_silently_accepted(tmp_path, monkeypatch):
+    from openjiuwen.symphony.tree_engine import TreeEngine
+    from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import _JOBS
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = TreeEngine.build
+
+    async def delayed_build(self, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original(self, **kwargs)
+
+    monkeypatch.setattr(TreeEngine, "build", delayed_build)
+    write_skill(tmp_path / "skills", "alpha")
+    runtime = SkillTaxonomyRuntime(config=load_symphony_config(config_for(tmp_path)), model=Model())
+    first = runtime.start_build()
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        busy = runtime.start_build(force=True)
+        assert not busy["success"] and busy["error"]["code"] == "build_in_progress"
+        assert busy["data"]["build_id"] == first["data"]["build_id"]
+    finally:
+        release.set()
+        await _JOBS[runtime.index_root].task
+        await runtime.cancel()
+
+
+@pytest.mark.asyncio
+async def test_reload_during_discovery_invalidates_only_old_root(tmp_path, monkeypatch):
+    from jiuwenswarm.runtime.symphony import service
+    from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import _JOBS
+
+    started, release = Event(), Event()
+    config = config_for(tmp_path)
+    model = Model()
+    monkeypatch.setattr(service, "get_swarm_symphony_service", lambda: SimpleNamespace(
+        runtime=lambda: SimpleNamespace(model=model),
+    ))
+    root = tmp_path / "skills"
+    write_skill(root, "alpha")
+    runtime = SkillTaxonomyRuntime(config=load_symphony_config(config), model=model)
+
+    def discover():
+        started.set()
+        assert release.wait(3)
+        return SkillRetrievalToolkit(skill_directories=[str(root)], config_base=config)
+
+    task = asyncio.create_task(SkillRetrievalToolkit.create_async(discover, auto_build_index=True))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        await SkillTaxonomyRuntime.cancel_at(runtime.index_root)
+    finally:
+        release.set()
+    toolkit = await task
+    try:
+        assert toolkit.auto_build_result["error"]["code"] == "build_invalidated"
+        assert runtime.index_root not in _JOBS
+        assert not model.calls
+    finally:
+        await toolkit.aclose()
+
+
+@pytest.mark.asyncio
+async def test_adapter_drops_late_discovery_after_reload(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._skill_retrieval_toolkit = None
+    config = config_for(tmp_path)
+    previous = adapter._skill_retrieval_build_profile(config)
+    changed = deepcopy(config)
+    changed["symphony"]["retrieval"]["enabled"] = False
+    started, release = Event(), Event()
+    closed = asyncio.Event()
+    scheduled = []
+
+    async def close():
+        closed.set()
+
+    def discover(*, auto_build_index):
+        assert not auto_build_index
+        started.set()
+        assert release.wait(3)
+        return SimpleNamespace(aclose=close, schedule_auto_build=scheduled.append)
+
+    monkeypatch.setattr(adapter, "_new_skill_retrieval_toolkit", discover)
+    monkeypatch.setattr(adapter, "_skill_retrieval_tools_enabled_for_runtime", lambda cfg: True)
+    task = asyncio.create_task(adapter._prepare_skill_retrieval_toolkit(config))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        await adapter._cancel_skill_retrieval_build_after_reload(previous, changed)
+    finally:
+        release.set()
+    await task
+    assert closed.is_set() and not scheduled
+    assert adapter._skill_retrieval_toolkit is None
+
+
+@pytest.mark.asyncio
+async def test_status_waits_for_first_artifact_marker_before_validating(tmp_path, monkeypatch):
+    from openjiuwen.symphony.inventory import RuntimeStorage
+    from openjiuwen.symphony.shared.fingerprint import _io as artifact_io
+    from jiuwenswarm.common import config as common_config
+    from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+
+    config = config_for(tmp_path)
+    write_skill(tmp_path / "skills", "alpha")
+    monkeypatch.setattr(common_config, "get_config", lambda: config)
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    runtime = SkillTaxonomyRuntime(config=load_symphony_config(config), model=Model())
+    publishing, observed, release = Event(), Event(), Event()
+    replace, check = artifact_io.os.replace, RuntimeStorage.check
+
+    def pause_publication(source, target):
+        if Path(target) == tmp_path / "runtime" / "runtime.json":
+            publishing.set()
+            assert release.wait(5)
+        return replace(source, target)
+
+    def observe_check(self, *, write=False):
+        try:
+            return check(self, write=write)
+        except ValueError:
+            if not write:
+                observed.set()
+            raise
+
+    monkeypatch.setattr(artifact_io.os, "replace", pause_publication)
+    monkeypatch.setattr(RuntimeStorage, "check", observe_check)
+    runtime.start_build()
+    try:
+        assert await asyncio.to_thread(publishing.wait, 2)
+        poll = asyncio.create_task(manager.handle_skills_retrieval_status({}))
+        try:
+            assert await asyncio.to_thread(observed.wait, 2)
+        finally:
+            release.set()
+        status = await poll
+        assert status["installed_count"] == 1
+        assert (await finished(runtime))["status"] == "success"
+    finally:
+        release.set()
         await runtime.cancel()

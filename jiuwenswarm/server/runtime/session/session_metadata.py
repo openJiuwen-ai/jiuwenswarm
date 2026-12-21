@@ -33,7 +33,7 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_WEB_WORK_MODE,
@@ -75,6 +75,7 @@ class _MetadataWriteOptions:
     replace_harness_checkpoint: bool = False
     # Capture caller ContextVars (TenantContext / sessions dir) for async writer.
     context: contextvars.Context = dataclass_field(default_factory=contextvars.copy_context, compare=False, repr=False)
+    owns_tags: bool = False
 
 
 # ---------- 异步写入队列(与 session_history 保持一致的模式) ----------
@@ -174,7 +175,7 @@ def _merge_pending_fields(metadata: dict[str, Any], pending: dict, cached: dict 
     merged = metadata.copy()
     revision = _history_revision(metadata)
     for field, value in pending.items():
-        if field == "history_revision":
+        if field in {"history_revision", "tags"}:
             continue
         field_revision = value[2] if len(value) > 2 else 0
         if field in _HISTORY_PROJECTION_FIELDS and field_revision < revision:
@@ -512,6 +513,16 @@ def _atomic_replace(src: Path, dst: Path, max_attempts: int = 100) -> None:
                 raise
             time.sleep(min(0.001 * (attempt + 1), 0.01))
 
+
+def is_non_listable_session_id(sid: str) -> bool:
+    """True for internal directories (including .prewarm) and transient probe sessions.
+
+    Public form of the ``_NON_LISTABLE_SESSION_PREFIXES`` check for cross-module
+    projection readers (project_index).
+    """
+    return sid.startswith(_NON_LISTABLE_SESSION_PREFIXES)
+
+
 # 匹配所有小写 XML 块:
 # 如 <system-reminder>、<file-content>、<command-name> 等系统/工具注入内容
 _INJECTED_TAG_RE = re.compile(
@@ -545,6 +556,11 @@ _AT_PATH_RE = re.compile(r'@(?:"([^"]+)"|(\S+))')
 
 def _has_valid_work_mode(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() in SUPPORTED_WORK_MODES
+
+
+def has_valid_work_mode(value: Any) -> bool:
+    """Public work-mode validity check for cross-module projection readers."""
+    return _has_valid_work_mode(value)
 
 
 # ── 惰性迁移:读取时推断缺失字段并回写磁盘 ──────────────────────────────────
@@ -590,6 +606,15 @@ def _build_project_lookup() -> tuple[
         return {}, {}
 
 
+def build_project_lookup() -> tuple[dict[str, list[tuple[str, str]]], dict[str, str]]:
+    """Public project lookup for cross-module projection readers.
+
+    Returns the same ``(dir_to_projects, id_to_work_mode)`` mapping pair as
+    ``_build_project_lookup``; see that function for the contract.
+    """
+    return _build_project_lookup()
+
+
 def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
     """Keep an explicitly bound session's directory consistent with its project ID."""
     from agent_gateway.common.work_mode import is_default_project_id
@@ -624,6 +649,7 @@ def _apply_metadata_defaults_with_inference(
     id_to_work_mode: dict[str, str] | None = None,
     enable_writeback: bool = True,
     background_writeback: bool = False,
+    projection_only: bool = False,
 ) -> dict[str, Any]:
     """统一兜底 + 推断缺失字段,并在确定性推断时异步写盘。
 
@@ -688,7 +714,7 @@ def _apply_metadata_defaults_with_inference(
     changed_fields: set[str] = set()
 
     conversation_type = session_type_from_metadata(metadata)
-    if conversation_type == "chat":
+    if conversation_type == "chat" and not projection_only:
         directory = session_dir if session_dir is not None else get_agent_sessions_dir() / session_id
         if (directory / "group.json").is_file():
             conversation_type = "group_chat"
@@ -859,6 +885,30 @@ def _apply_metadata_defaults_with_inference(
             logger.warning("惰性迁移写回会话 %s 失败: %s", session_id, exc)
 
     return metadata
+
+
+def apply_metadata_defaults_with_inference(
+    session_id: str,
+    metadata: dict[str, Any],
+    session_dir: Path | None = None,
+    *,
+    dir_to_projects: dict[str, list[tuple[str, str]]] | None = None,
+    id_to_work_mode: dict[str, str] | None = None,
+    enable_writeback: bool = True,
+    background_writeback: bool = False,
+    projection_only: bool = False,
+) -> dict[str, Any]:
+    """Public defaults-plus-inference pass for cross-module projection readers.
+
+    Delegates to ``_apply_metadata_defaults_with_inference``; see that function
+    for the inference and writeback contract.
+    """
+    return _apply_metadata_defaults_with_inference(
+        session_id, metadata, session_dir,
+        dir_to_projects=dir_to_projects, id_to_work_mode=id_to_work_mode,
+        enable_writeback=enable_writeback, background_writeback=background_writeback,
+        projection_only=projection_only,
+    )
 
 
 def _normalize_path_for_match_safe(path: str) -> str:
@@ -1033,6 +1083,20 @@ def _read_metadata_with_status(
     return data, False
 
 
+def read_metadata_with_status(
+    session_id: str, cache_bust: bool = False, *,
+    lifecycle_state: dict | None = None, archived: bool | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Public metadata read for cross-module projection readers.
+
+    Delegates to ``_read_metadata_with_status``; returns ``(metadata, read_failed)``
+    so callers can distinguish a corrupt file from a legitimate empty session.
+    """
+    return _read_metadata_with_status(
+        session_id, cache_bust, lifecycle_state=lifecycle_state, archived=archived
+    )
+
+
 def _read_metadata_file_in(session_dir: Path) -> dict[str, Any]:
     """直接读指定会话目录下的 metadata.json,不走全局 sessions 目录单例。
 
@@ -1096,6 +1160,21 @@ def _write_metadata_sync(
     return written
 
 
+def _atomic_write_metadata(fpath: Path, metadata: dict[str, Any]) -> None:
+    """Publish under the caller's file lock using the existing replacement retry."""
+    payload = json.dumps(metadata, ensure_ascii=False, indent=2)
+    tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        from jiuwenswarm.server.runtime.session.project_index import mark_dirty
+
+        mark_dirty(fpath.parent.name)
+        _atomic_replace(tmp, fpath)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _write_metadata_unfenced(
     session_id: str,
     metadata: dict[str, Any],
@@ -1119,6 +1198,8 @@ def _write_metadata_unfenced(
     options.merge_fields: 惰性迁移等只修改部分字段的写回集合。传入时仅将这些字段
         合并到磁盘当前值,避免旧快照覆盖其他并发更新;会话文件不存在时仍写入
         完整 metadata。
+    options.owns_tags: 仅替换最终重读对象的 tags，不执行其他字段的修复或推断；
+        未得到非空 metadata 对象时拒绝写入。
     """
     options = options or _MetadataWriteOptions()
     # Read-triggered migration must never recreate a deleted/moved directory.
@@ -1155,6 +1236,17 @@ def _write_metadata_unfenced(
             if not fpath.exists():
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
             raise ValueError(f"invalid metadata before migration: {session_id}")
+        # A tags-only payload cannot create or repair a complete Session identity.
+        if options.owns_tags:
+            if not current:
+                raise ValueError("existing metadata required for tag update")
+            if options.merge_fields != frozenset({"tags"}) or set(metadata) != {"tags"}:
+                raise ValueError("tag update must only own tags")
+            # Use the locked disk version verbatim for every other field. A
+            # labels-only write must not migrate directories, type or NPC flags.
+            to_write = {**current, "tags": copy.deepcopy(metadata["tags"])}
+            _atomic_write_metadata(fpath, to_write)
+            return to_write
         if (options.permission_selection_write and options.expected_fields is not None
                 and any(expected != (key in current, current.get(key))
                         for key, expected in options.expected_fields.items())):
@@ -1256,6 +1348,14 @@ def _write_metadata_unfenced(
 
         if options.preserve_pin_fields and current is not None:
             to_write = _merge_pin_fields(current, to_write)
+        # Labels have their own fenced read-modify-write service. A queued chat
+        # snapshot, including one captured before the first label, never owns them.
+        if current is not None and not options.owns_tags:
+            to_write = dict(to_write)
+            if "tags" in current:
+                to_write["tags"] = copy.deepcopy(current["tags"])
+            else:
+                to_write.pop("tags", None)
         # Selection has its own authoritative field update. Queued history/title
         # snapshots must not roll a newer selection back (including a clear).
         owns_selection = options.merge_fields is not None and "model_selection" in options.merge_fields
@@ -1344,14 +1444,7 @@ def _write_metadata_unfenced(
         # Atomic write: write a temp file then rename, so that truncation by
         # write_text can never expose empty content to a concurrent reader
         # (precisely how session identity was being lost).
-        payload = json.dumps(to_write, ensure_ascii=False, indent=2)
-        tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
-        try:
-            tmp.write_text(payload, encoding="utf-8")
-            _atomic_replace(tmp, fpath)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        _atomic_write_metadata(fpath, to_write)
     return to_write
 
 
@@ -1629,7 +1722,15 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         for field in merge_fields if merge_fields is not None else metadata:
             if field in metadata:
                 pending[field] = (revision, copy.deepcopy(metadata[field]), _history_revision(metadata))
-        cached = _merge_pending_fields(metadata, pending, _METADATA_CACHE.get(cache_key))
+        previous = _METADATA_CACHE.get(cache_key)
+        cached = _merge_pending_fields(metadata, pending, previous)
+        # A queued full snapshot does not own tags even before it reaches disk.
+        # Keep the last observed labels; an unknown view is refreshed from disk
+        # via the absent/old stamp on the next normal metadata read.
+        if previous is not None and "tags" in previous:
+            cached["tags"] = copy.deepcopy(previous["tags"])
+        else:
+            cached.pop("tags", None)
         _METADATA_CACHE[cache_key] = cached
         # An externally supplied snapshot is not bound to a fresh disk stamp.
         _CACHE_DISK_STAMPS.setdefault(cache_key, None)
@@ -2623,6 +2724,12 @@ def get_session_equipment(
     }
 
 
+class SessionPinReadError(RuntimeError):
+    """Pin ordering cannot be established safely before writing."""
+
+    detail_key = "multiSession.project.pinMetadataUnreadable"
+
+
 class SessionPinRejection(RuntimeError):
     """置顶被拒绝：该会话置顶后将落入侧边栏可见性盲区。
 
@@ -2669,7 +2776,7 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
 
     整个操作在进程内全局锁内完成:
       1. 读取目标会话状态;
-      2. 扫描全部会话,收集 ``pinned=True`` 的会话;
+      2. 核实索引候选，索引不可用时扫描全部会话，收集 ``pinned=True`` 的会话;
       3. 按 ``pin_order`` 升序稳定排序,重新分配 1..N(消除间隙);
       4. 仅同步写回状态或排序发生变化的会话。
 
@@ -2689,6 +2796,7 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
         取消置顶时 ``pin_order`` 恒为 0。
 
     Raises:
+        SessionPinReadError: A candidate could not be read before reordering.
         SessionPinRejection: 置顶(``pinned=True``)一个置顶区不会接纳的会话
         (``pinned_session_admitted`` 为 False:非 ``web`` 渠道且不带 cron job
         身份,含 ``channel_id`` 落空的执行会话)。这类会话置顶后三个侧边栏
@@ -2732,7 +2840,14 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
             pinned_list: list[tuple[str, int]] = []
             if sessions_dir.is_dir():
                 from jiuwenswarm.server.runtime.session import lifecycle as lc
-                for session_dir in sessions_dir.iterdir():
+                from jiuwenswarm.server.runtime.session.project_index import pin_candidates
+
+                candidates = pin_candidates(sessions_dir)
+                directories = (
+                    sessions_dir.iterdir() if candidates is None
+                    else (sessions_dir / sid for sid in candidates)
+                )
+                for session_dir in directories:
                     if not session_dir.is_dir():
                         continue
                     sid = session_dir.name
@@ -2744,8 +2859,14 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
                         # the active pin ordering.
                         continue
                     scanned += 1
-                    m = meta if sid == session_id else _read_metadata(sid)
-                    if sid != session_id and m.get("pinned"):
+                    if sid == session_id:
+                        continue
+                    m, failed = _read_metadata_with_status(sid, cache_bust=True, lifecycle_state=state)
+                    if failed:
+                        # A missing pin can cause a duplicate order. No writes have started yet.
+                        outcome = "unreadable_candidate"
+                        raise SessionPinReadError("Cannot read session metadata to determine pin order")
+                    if m.get("pinned"):
                         pinned_list.append((sid, int(m.get("pin_order", 0))))
             if pinned:
                 pinned_list.append((session_id, int(meta.get("pin_order", 0))))
@@ -2886,6 +3007,14 @@ def rebind_session_project(
         }),
     )
     return metadata
+
+
+def invalidate_session_metadata_view(session_id: str) -> None:
+    """Force a fresh disk view while retaining pending changes and rebind fences."""
+    with _CACHE_LOCK:
+        key = _metadata_cache_key(session_id)
+        _METADATA_CACHE.pop(key, None)
+        _CACHE_DISK_STAMPS.pop(key, None)
 
 
 def remove_session_metadata_cache(session_id: str) -> None:
@@ -3139,9 +3268,18 @@ def _resolve_legacy_work_mode(
 def get_all_sessions_metadata(
     limit: int = 20,
     offset: int = 0,
+    *,
+    channel_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """
     获取所有会话的元数据。
+
+    Args:
+        limit: Page size.
+        offset: Page start.
+        channel_id: When given, keep only sessions whose metadata ``channel_id``
+            equals it. Filtering happens before pagination so ``total`` and
+            ``offset`` stay channel-local.
 
     Returns:
         (sessions, total): 当前页的会话列表 和 会话总数
@@ -3229,6 +3367,8 @@ def get_all_sessions_metadata(
 
         if metadata.get("ephemeral") is True or conversation_app(metadata) is not None:
             continue
+        if channel_id is not None and metadata.get("channel_id") != channel_id:
+            continue
         _apply_batch_projection(metadata, session_id, state, project_states,
                                 (dir_to_projects, id_to_work_mode))
         # history_path: 仅当会话确有历史文件时才填充，供 IDE 展示“复制历史链接”按钮。
@@ -3295,6 +3435,7 @@ def _collect_all_sessions_metadata(
     user_id: str | None = None,
     *,
     enable_writeback: bool = True,
+    session_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """收集全部会话元数据(不分页、不排序),供项目统计与置顶会话聚合使用。
 
@@ -3322,7 +3463,8 @@ def _collect_all_sessions_metadata(
     dir_to_projects, id_to_work_mode = _build_project_lookup()
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     project_states: dict[str, dict] = {}
-    for session_dir in sessions_dir.iterdir():
+    directories = sessions_dir.iterdir() if session_ids is None else (sessions_dir / sid for sid in session_ids)
+    for session_dir in directories:
         if not session_dir.is_dir():
             continue
         sid = session_dir.name
@@ -3389,6 +3531,20 @@ def _collect_all_sessions_metadata(
                                 (dir_to_projects, id_to_work_mode))
         result.append(meta)
     return result
+
+
+def collect_sessions_metadata_by_ids(
+    session_ids: list[str], *, enable_writeback: bool = False,
+) -> list[dict[str, Any]]:
+    """Collect metadata for explicit session IDs without scanning the directory.
+
+    Targeted variant of ``_collect_all_sessions_metadata`` for cross-module
+    projection readers verifying an indexed page. Not shared through the
+    inflight-scan cache: its key does not cover the requested ID set.
+    """
+    return _collect_all_sessions_metadata(
+        session_ids=session_ids, enable_writeback=enable_writeback,
+    )
 
 
 # --------------------------------------------------------------------------- #

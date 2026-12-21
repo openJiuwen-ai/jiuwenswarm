@@ -559,7 +559,6 @@ class JiuwenExpertTeamLauncher:
             return False
         activation = None
         ran_turn = False
-        finalized = False
         round_id = str(request_id or "").strip() or f"org-{uuid.uuid4().hex}"
         frame_sequence = 0
         summary_key = turn_inputs.get("_org_summary_key") if isinstance(turn_inputs, dict) else None
@@ -634,18 +633,7 @@ class JiuwenExpertTeamLauncher:
                         "team.idle",
                         "team.completed",
                     }:
-                        finalized = True
-                        logger.info(
-                            "[ExpertTeamLauncher] org turn finalize team=%s session=%s "
-                            "source=%s trigger=%s",
-                            team_id,
-                            session_id,
-                            source,
-                            payload.get("event_type"),
-                        )
-                        diagnostics.mark(f"{payload.get('event_type')}_received_finalize_begin")
-                        await runtime.finalize(team_name=team_id, session_id=session_id)
-                        diagnostics.mark("finalize_end")
+                        # Close the stream before cleanup makes the team resumable.
                         break
                     diagnostics.phase = "stream_relay"
                     relayed = await self._relay_expert_chunk(
@@ -774,17 +762,24 @@ class JiuwenExpertTeamLauncher:
                     diagnostics.mark("history_flush_end")
                 finally:
                     if ran_turn and activation is not None:
-                        if not finalized:
-                            logger.info(
-                                "[ExpertTeamLauncher] org turn finalize team=%s session=%s "
-                                "source=%s trigger=finally",
+                        logger.info(
+                            "[ExpertTeamLauncher] org turn finalize team=%s session=%s "
+                            "source=%s trigger=finally",
+                            team_id,
+                            session_id,
+                            source,
+                        )
+                        diagnostics.mark("cleanup_finalize_begin")
+                        try:
+                            await runtime.finalize(team_name=team_id, session_id=session_id)
+                        except Exception:
+                            logger.warning(
+                                "[ExpertTeamLauncher] org turn finalize failed team=%s session=%s",
                                 team_id,
                                 session_id,
-                                source,
+                                exc_info=True,
                             )
-                            diagnostics.mark("cleanup_finalize_begin")
-                            await runtime.finalize(team_name=team_id, session_id=session_id)
-                            diagnostics.mark("cleanup_finalize_end")
+                        diagnostics.mark("cleanup_finalize_end")
                         current = await runtime.pool.get(team_id)
                         interact_gate = getattr(current, "interact_gate", None)
                         close_and_drain = getattr(interact_gate, "close_and_drain", None)

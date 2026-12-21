@@ -70,12 +70,7 @@ def electron_browser_selected() -> bool:
 
 
 def electron_discovery_file_path() -> Path:
-    """Return the discovery file path under the workspace-root runtime_state.
-
-    发现态是本机 Electron 进程的心跳（pid/CDP endpoint 均为机器本地），
-    随工作空间根隔离（个人版 profile/runtime_state、企业版
-    profile/profile_{tk}/runtime_state），不跨 Pod 共享。
-    """
+    """Return the discovery file path under profile/runtime_state."""
     return get_runtime_state_dir() / DISCOVERY_FILE_NAME
 
 

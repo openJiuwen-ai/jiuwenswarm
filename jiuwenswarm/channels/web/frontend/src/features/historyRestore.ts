@@ -3,7 +3,7 @@ import type { OutputOrder } from '../types/message';
 import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot } from '../types';
 import { webClient } from '../services/webClient';
 import { normalizeFinalContent } from '../utils/finalContent';
-import { describeChatError } from './free-models/chatError';
+import { describeChatError, modelErrorText } from './free-models/chatError';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
 import { canMessageHostFileItems } from './chatFileAttachment';
 import { parseTimestampToMs, timestampMsToIso } from '../utils/timestamp';
@@ -1274,10 +1274,11 @@ function parseSessionHistoryTimelineEntry(
   if (eventType === 'chat.error') {
     // Use the same stable-code guidance as live delivery. Older records without
     // a known code keep their original diagnostic text.
-    const errContent =
+    const original =
       (typeof record.content === 'string' && record.content) ||
       (typeof payload.content === 'string' && payload.content) ||
       '';
+    const errContent = modelErrorText(payload, original);
     if (!errContent.trim()) {
       return null;
     }
@@ -1288,9 +1289,10 @@ function parseSessionHistoryTimelineEntry(
         code: record.code ?? payload.code,
         upstream: record.upstream ?? payload.upstream,
         detail_key: record.detail_key ?? payload.detail_key,
+        detail_params: record.detail_params ?? payload.detail_params,
       },
       errContent,
-      (key) => i18n.t(key),
+      (key, params) => i18n.t(key, params),
     );
     return {
       kind: 'message',
@@ -1804,11 +1806,26 @@ function sinkUnansweredQuestionsToTurnEnd(
   );
 }
 
+function planDecisionLabel(value: string): string {
+  switch (value) {
+    case 'approve':
+    case 'plan_execute':
+      return i18n.t('plan.approvalExecute');
+    case 'plan_skip':
+      return i18n.t('plan.approvalSkip');
+    case 'plan_revise':
+      return i18n.t('plan.approvalRevise');
+    default:
+      return value;
+  }
+}
+
 /** 已答问题合并成 qa.summary 回显卡消息（QaSummaryCard 渲染，带答案）。 */
 function buildAnsweredQaSummaryMessage(
   at: string,
   pending: AskUserQuestionPayload,
   answers: UserAnswer[],
+  planShown: boolean,
 ): Message | null {
   const answerByQuestion = new Map<string, UserAnswer>();
   for (const a of answers) {
@@ -1816,14 +1833,16 @@ function buildAnsweredQaSummaryMessage(
       answerByQuestion.set(a.question, a);
     }
   }
+  // Plan confirmations have one decision and may omit the question text in the answer.
+  const singleDecision = planShown && pending.questions.length === 1 && answers.length === 1;
   const items = (pending.questions ?? []).map((q) => {
-    const ans = answerByQuestion.get(q.question);
+    const ans = singleDecision ? answers[0] : answerByQuestion.get(q.question);
     const answerTexts: string[] = [];
     const answerSources: Array<'option' | 'input' | 'skipped'> = [];
     if (ans) {
       for (const opt of ans.selected_options ?? []) {
         if (opt.trim()) {
-          answerTexts.push(opt);
+          answerTexts.push(planShown ? planDecisionLabel(opt) : opt);
           answerSources.push('option');
         }
       }
@@ -1842,13 +1861,15 @@ function buildAnsweredQaSummaryMessage(
     const header = q.header && q.header.trim() ? q.header : undefined;
     return { header, question: q.question, answers: answerTexts, answerSources };
   });
-  if (items.length === 0) {
+  if (items.length === 0 || (planShown && !items.some((item) => item.answers.length))) {
     return null;
   }
   return {
     id: `qa-summary-hist-${pending.request_id || at}`,
     role: 'assistant',
-    content: buildQaSummaryContent({ title: i18n.t('qaSummary.title'), items }),
+    content: planShown
+      ? buildQaSummaryContent({ items }, i18n.t('plan.approvalDecision'))
+      : buildQaSummaryContent({ title: i18n.t('qaSummary.title'), items }),
     timestamp: at,
   };
 }
@@ -1917,20 +1938,20 @@ function materializeHistoryTimeline(
   // Inspect the original order, before unanswered summaries are moved to the turn's end.
   const resumableAskUserId = restorePendingAskUser ? findResumableAskUserRequest(sortedEntries) : undefined;
   // Rebuild live plan bubbles at the approval event's original time, before pending cards move.
-  const planBubbleIds = new Set<string>();
+  const planRequestIds = new Set<string>();
   const entriesWithPlanBubbles = sortedEntries.flatMap((entry): HistoryTimelineEntry[] => {
     if (
       entry.kind !== 'pending_question'
       || entry.payload.planApprovalKind !== 'plan_approval'
-      || !entry.payload.planContent
+      || !entry.payload.planContent?.trim()
     ) return [entry];
-    const id = 'plan-' + entry.payload.request_id;
-    if (planBubbleIds.has(id)) return [entry];
-    planBubbleIds.add(id);
+    const requestId = entry.payload.request_id;
+    if (planRequestIds.has(requestId)) return [entry];
+    planRequestIds.add(requestId);
     return [{
       kind: 'message',
       message: {
-        id,
+        id: 'plan-' + requestId,
         role: 'assistant',
         content: entry.payload.planContent,
         timestamp: entry.at,
@@ -1979,6 +2000,8 @@ function materializeHistoryTimeline(
         pendingQuestionReplay.push({ at: e.at, payload: e.payload });
         continue;
       }
+      // The plan bubble already shows the approval question's body.
+      if (planRequestIds.has(e.payload.request_id)) continue;
       const unansweredMessage = buildUnansweredQaSummaryMessage(e.at, e.payload);
       if (unansweredMessage) {
         messages.push(unansweredMessage);
@@ -1990,7 +2013,9 @@ function materializeHistoryTimeline(
       // 用 answered_question 的 at（chat.ask_user_answer 落盘时间），而非问题的 at。
       const pending = pendingQuestionByRequestId.get(e.payload.request_id);
       if (pending) {
-        const qaMessage = buildAnsweredQaSummaryMessage(e.at, pending, e.payload.answers);
+        const qaMessage = buildAnsweredQaSummaryMessage(
+          e.at, pending, e.payload.answers, planRequestIds.has(e.payload.request_id),
+        );
         if (qaMessage) {
           messages.push(qaMessage);
         }

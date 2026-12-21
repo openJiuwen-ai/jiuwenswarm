@@ -74,12 +74,12 @@ test('Divider title sources and vertical titles follow the shared props contract
 });
 
 const gatewayCases = JSON.parse(readFileSync(new URL('./fixtures/webuiGatewayCases.json', import.meta.url), 'utf8'));
-for (const { name, root, valid, slot } of gatewayCases) {
-  test(`Gateway component contract: ${name}`, () => {
+for (const { name, root, valid, webClientValid = valid, slot } of gatewayCases) {
+  test(`Web Client handling of Gateway fixture: ${name}`, () => {
     // Slot cases check root placement on an application slot as the Gateway does.
     const options = slot
       ? { target: { scope: 'application', slot_id: slot, package_id: 'pkg.contract', instance_key: 'main' } } : {};
-    assert.equal(pipeline.processRenderFrame(renderFrame(root, options)).ok, valid);
+    assert.equal(pipeline.processRenderFrame(renderFrame(root, options)).ok, webClientValid);
   });
 }
 
@@ -138,6 +138,162 @@ test('Form and Dropdown reject invalid structure and declarations before mountin
   assert.equal(typeof validateMenu('ui.select', { key: 'account' }, menu), 'string');
   assert.equal(typeof validateMenu('ui.select', { key: 'separator' }, menu), 'string');
   assert.equal(validateMenu('ui.select', { key: 'exit' }, menu), null);
+});
+
+test('Form resolves local references, control contracts and restricted styles before mounting', () => {
+  const field = (component, props = {}, item = {}) => ({
+    component: 'Form.Item',
+    props: { name: 'a', ...item },
+    children: [{ component, props }],
+  });
+  const form = (child, props = {}) => ({ component: 'Form', props, children: [child] });
+  const button = (props) => ({ component: 'Button', props });
+  const text = field('Input');
+  const toggle = field('Switch');
+  const link = (props) => ({ component: 'Box', children: [button(props), form(text, { id: 'edit', name: 'other' })] });
+  const invalid = [
+    form(text, { ariaLabel: 'unsupported' }),
+    form(text, { validateTrigger: true }),
+    form(field('Input', {}, { validateTrigger: true })),
+    form(field('Input', {}, { rules: [{ warningOnly: true }] })),
+    form(field('Input', {}, { rules: [{ required: true, message: { zh: ' ', en: 'required' } }] })),
+    form(text, { style: { position: 'absolute' } }),
+    form(text, { styles: { help: { width: 5000 } } }),
+    form(field('Input', {}, { style: { backgroundImage: 'https://example.com' } })),
+    form(text, { styles: { unknown: { width: 100 } } }),
+    form(text, { initialValues: { unknown: 'a' } }),
+    form(toggle, { initialValues: { a: 'true' } }),
+    form(field('Checkbox', {}, { initialValue: 1 })),
+    form(field('Select', { options: [] }, { initialValue: 'missing' })),
+    form(field('TreeSelect', { treeData: [], multiple: true }, { initialValue: null })),
+    form(field('Slider', { step: 2 }, { initialValue: 1 })),
+    form(field('Switch', { preference: { key: 'dark', default: true } })),
+    form(field('Box')),
+    form({ ...text, children: [...text.children, ...text.children] }),
+    form({ component: 'Box', children: [{ component: 'Form' }] }),
+    button({ htmlType: 'submit' }),
+    button({ htmlType: 'reset' }),
+    link({ form: 'other' }),
+    link({ form: 'edit', href: '/page' }),
+    button({ htmlType: 'button', href: '/page' }),
+  ];
+  for (const root of invalid)
+    assert.equal(pipeline.processRenderFrame(renderFrame(root)).ok, false, JSON.stringify(root));
+  processTree(link({ form: 'edit', htmlType: 'submit' }));
+  processTree(form(button({ htmlType: 'reset' })));
+  const group = (offset, count) => ({
+    component: 'Box',
+    children: Array.from({ length: count }, (_, index) => field('Input', {}, { name: String(index + offset) })),
+  });
+  processTree({ component: 'Form', children: [group(0, 50), group(50, 50)] });
+  assert.equal(
+    pipeline.processRenderFrame(renderFrame({ component: 'Form', children: [group(0, 50), group(50, 51)] })).ok,
+    false,
+  );
+  processTree({ component: 'Form.Item', children: [{ component: 'Text' }, button({})] });
+  processTree(
+    form(toggle, { initialValues: { a: false }, styles: { root: { width: '100%' } }, validateTrigger: false }),
+  );
+  assert.equal(processTree({ component: 'Input' }).tree.props.size, 'medium');
+  assert.equal(processTree(form(text, { size: 'large' })).tree.children[0].children[0].props.size, undefined);
+});
+
+test('Form dispatch checks changed and submitted values against the addressed fields', async () => {
+  const field = (name, component, props) => ({
+    component: 'Form.Item',
+    props: { name },
+    children: [{ component, props }],
+  });
+  const root = {
+    component: 'Form',
+    props: { initialValues: { tags: ['kept'] } },
+    events: { 'ui.values_change': { id: 'edit' } },
+    children: [
+      { component: 'Button', props: { htmlType: 'submit' }, events: { 'ui.click': { id: 'save' } } },
+      field('count', 'Slider', { step: 2 }),
+      field('fixed', 'Input', { readOnly: true }),
+      field('flag', 'Switch', { disabled: true }),
+      field('choice', 'Select', {
+        options: [
+          { value: 1, label: 'One' },
+          { value: 3, label: 'Disabled', disabled: true },
+        ],
+      }),
+      field('tags', 'Select', {
+        mode: 'multiple',
+        options: [
+          { value: 'kept', label: 'Initial', disabled: true },
+          { value: 'new', label: 'New' },
+        ],
+      }),
+      field('tree', 'TreeSelect', { treeData: [{ value: 'blocked', title: 'Blocked', disabled: true }] }),
+    ],
+  };
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  const { target, revision } = processTree(root);
+  const key = webUIInstanceKey(target);
+  runtime.start();
+  const owner = runtime.mountSlot(target.sessionId, target.slotId, { notifyReady: false });
+  try {
+    transport.injectRenderFrame(renderFrame(root));
+    const { localFrameId } = runtime.getInstance(key);
+    runtime.reportDisplayed(key, revision, localFrameId);
+    const form = runtime.bindNode(key, localFrameId, '0', owner.mountLeaseId);
+    const button = runtime.bindNode(key, localFrameId, '0.0', owner.mountLeaseId);
+    const change = (changedValues, allValues = changedValues) =>
+      form.emit('ui.values_change', { changedValues, allValues });
+    for (const values of [
+      { count: 1 },
+      { unknown: 0 },
+      { count: '0' },
+      { choice: 2 },
+      { choice: 3 },
+      { tree: 'blocked' },
+      { choice: [1] },
+      { flag: 0 },
+    ]) {
+      assert.equal((await button.emit('ui.click', values)).status, 'invalid_action');
+      assert.equal((await change(values)).status, 'invalid_action');
+    }
+    for (const values of [{}, { fixed: 'a' }, { flag: true }, { choice: null }])
+      assert.equal((await change(values)).status, 'invalid_action');
+    assert.equal((await change({ count: 0 }, { count: 2 })).status, 'invalid_action');
+    assert.equal(transport.dispatches.length, 0);
+    const values = { flag: false, count: 0, choice: null, fixed: 'a', tags: ['kept', 'new'] };
+    assert.equal((await change({ tree: null })).status, 'sent');
+    assert.equal((await change({ count: 0 }, values)).status, 'sent');
+    assert.equal((await button.emit('ui.click', values)).status, 'sent');
+    form.release();
+    button.release();
+  } finally {
+    owner.release();
+    runtime.dispose();
+  }
+});
+
+test('TreeSelect change retains unavailable initial choices without allowing new ones', () => {
+  const validate = componentCatalog.getComponent('TreeSelect').validateEvent;
+  for (const restriction of [
+    { disabled: true },
+    { selectable: false },
+    { disableCheckbox: true },
+    { checkable: false },
+  ]) {
+    const props = {
+      multiple: true,
+      treeCheckable: 'checkable' in restriction || 'disableCheckbox' in restriction,
+      defaultValue: ['kept'],
+      treeData: [
+        { value: 'kept', title: 'Kept', ...restriction },
+        { value: 'blocked', title: 'Blocked', ...restriction },
+        { value: 'new', title: 'New' },
+      ],
+    };
+    assert.equal(validate('ui.change', { value: ['kept', 'new'] }, props), null);
+    assert.ok(validate('ui.change', { value: ['blocked', 'new'] }, props));
+    assert.ok(validate('ui.select', { value: 'kept' }, props));
+  }
 });
 
 test('Dropdown image triggers require explicit preview=false throughout the trigger subtree', () => {
@@ -199,7 +355,7 @@ test('Box exposes bounded page layout and background properties without arbitrar
     backgroundImage: 'https://example.test/background.svg', backgroundFit: 'cover', visibleFrom: 'lg',
   } })).ok, true);
   for (const props of [{ width: 'calc(100% - 10px)' }, { height: -1 }, { maxWidth: 'auto' },
-    { backgroundImage: 'javascript:alert(1)' }, { visibleFrom: 'arbitrary' }, { style: { width: '100%' } },
+    { backgroundImage: 'javascript:alert(1)' }, { visibleFrom: 'arbitrary' }, { style: { position: 'fixed' } },
     { marginInline: -1 }, { marginInline: 'calc(100% - 20px)' }]) {
     assert.equal(pipeline.processRenderFrame(renderFrame({ component: 'Box', props })).ok, false);
   }
@@ -381,6 +537,7 @@ test('Box accepts children and receives catalog defaults', () => {
     align: 'stretch',
     justify: 'start',
     wrap: false,
+    backgroundFit: 'cover',
   });
   assert.equal(frame.tree.children.length, 1);
   assert.equal(frame.tree.children[0].key, '0.0');
@@ -399,8 +556,8 @@ test('Box rejects props that are not in the catalog rule', () => {
     [{ wrap: 'yes' }, /invalid wrap/],
     [{ flex: -1 }, /invalid flex/],
     [{ flex: '1' }, /invalid flex/],
-    [{ style: { color: 'red' } }, /props not allowed for Box: style/],
-    [{ className: 'x' }, /props not allowed for Box: className/],
+    [{ style: { zIndex: 5 } }, /invalid style: unknown field: zIndex/],
+    [{ className: 1 }, /invalid className/],
   ];
   for (const [props, pattern] of invalid) {
     const result = pipeline.processRenderFrame(renderFrame({ component: 'Box', props }));
@@ -610,4 +767,25 @@ test('normalized client frames retain their host activation stamp for the view l
   for (const activation_generation of [null, false, '', {}]) {
     assert.equal(pipeline.processRenderFrame({ ...renderFrame(root), activation_generation }).ok, false);
   }
+});
+
+test('TextArea works standalone and in a Form inside a Modal with a custom footer', () => {
+  const field = { component: 'TextArea' };
+  const item = (child) => ({ component: 'Form.Item', props: { name: 'description' }, children: [child] });
+  const modal = (child) => ({
+    component: 'Modal',
+    props: {
+      open: true,
+      footer: [
+        { component: 'Button', props: { form: 'space', value: 'Save' }, events: { 'ui.click': { id: 'save' } } },
+      ],
+    },
+    children: [{ component: 'Form', props: { name: 'space' }, children: [item(child)] }],
+  });
+  const valid = (root) => pipeline.processRenderFrame(renderFrame(root)).ok;
+  assert.equal(valid({ component: 'Modal', props: { open: true, footer: [] }, children: [field] }), true);
+  assert.equal(valid(modal({ component: 'Input' })), true);
+  assert.equal(valid(modal(field)), true);
+  assert.equal(valid({ ...field, children: [{ component: 'Text' }] }), false);
+  assert.equal(valid({ ...field, events: { 'ui.clear': { id: 'clear' } } }), false);
 });

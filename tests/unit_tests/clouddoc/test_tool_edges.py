@@ -98,6 +98,7 @@ class _WriteProv(_Prov):
     """Adds the writes, with a receipt sink and the metadata each write saw."""
 
     share_error = None
+    region_status, region_kw = "applied", None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -132,7 +133,8 @@ class _WriteProv(_Prov):
     async def write_regions(self, doc_ref, pairs, **kw):
         self.meta_seen.append(dict(self.receipt_meta or {}))
         self.regions.append(list(pairs))
-        return EditResult("applied", new_revision_id="rev2")
+        self.region_kw = kw
+        return EditResult(self.region_status, new_revision_id="rev2")
 
     async def add_page(self, doc_ref, title):
         self.meta_seen.append(dict(self.receipt_meta or {}))
@@ -156,6 +158,11 @@ def _chat(prov, *, said="", watched=(DOC,), **kw):
                           user_text=lambda: said, **kw)
     kit._read_docs.add(DOC)
     return kit
+
+
+def _unattended(prov, *, cid="c1"):
+    return CloudDocToolkit(prov, turn_address=lambda: BOT, turn_doc_id=lambda: DOC,
+                           turn_comment_id=lambda: cid, grant_checker=lambda d: True)
 
 
 # ------------------------------------------------------------------ names and the rail
@@ -449,3 +456,211 @@ async def test_deleting_a_word_from_a_shape_is_not_emptying_it():
     out = await _chat(prov).batch_edit(
         DOC, [{"old_string": "Revenue grew strongly this quarter", "new_string": ""}])
     assert out["ok"] is False and "删空" in out["detail"]
+
+
+# -------------------------------------------------------------- write_region, add_page
+
+def _sheet(*addresses):
+    segs = tuple(Segment(char_start=i, char_end=i + 1, address=a) for i, a in enumerate(addresses))
+    return _WriteProv(body="x" * len(addresses), doc_kind="spreadsheet", segments=segs)
+
+
+@pytest.mark.asyncio
+async def test_a_range_without_a_sheet_name_is_refused():
+    # A read lists only sheets with data, so one sheet seen is not one sheet there.
+    prov = _sheet("Summary!A1")
+    out = await _chat(prov).write_region(DOC, regions=[{"at": "A1", "values": [["new"]]},
+                                                       {"at": "Summary!A1", "values": [["x"]]}])
+    assert out["ok"] is False and "工作表名" in out["detail"] and prov.regions == []
+    assert (await _chat(prov).write_region(DOC, at="Summary!A1", values=[["new"]]))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_the_new_page_note_follows_the_platform_that_owns_the_deck():
+    from jiuwenswarm.clouddoc.providers.routing import RoutingProvider
+    for platform, empty_title in (("feishu", False), ("google", True)):
+        deck, other = _WriteProv(body="x", doc_kind="presentation"), _WriteProv(body="x")
+        deck.kind, other.kind = platform, "google" if platform == "feishu" else "feishu"
+        router = RoutingProvider([("a.json", other), ("b.json", deck)], lambda _cf: [])
+        router.learn(DOC, deck)
+        out = await _chat(router).add_page(DOC, title="")
+        assert out["ok"] and ("标题框" in out["note"]) is empty_title, out
+
+
+@pytest.mark.asyncio
+async def test_region_writes_and_new_pages_wait_for_a_pending_summons_like_batch_edit():
+    prov = _sheet("Sheet1!A1")
+    prov.comments = [_comment("c1", quoted="x", mentioned=(BOT,))]
+    kit = _chat(prov, harness_mode="mandate")
+    kit._unattended_live = lambda d: _true()
+    kit._ask_channel_override = True
+    assert not (await kit.write_region(DOC, at="Sheet1!A1", values=[["y"]]))["ok"]
+    assert not (await kit.add_page(DOC, title="台账"))["ok"]
+    assert prov.regions == [] and prov.pages == []
+
+
+async def _true():
+    return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kwargs", [
+    {"regions": [{"at": "Sheet1!A1:B2", "values": [["a", "b"], ["c", "d"]]},
+                 {"at": "Sheet1!B2", "values": [["z"]]}]},
+    {"regions": [{"at": "Sheet1!A1", "values": [["a"]]}], "at": "Sheet1!B1", "values": [["b"]]},
+    {"at": "Sheet1!A1", "values": [[["nested"]]]},
+    {"regions": [{"at": f"Sheet1!A{i}", "values": [["v"]]} for i in range(1, 30)]},
+    {"at": "Sheet1!A1", "values": [["x" * 30000]]},
+    {"at": "Sheet1!A1:A30000", "values": [[""]] * 30000},
+])
+async def test_a_region_write_that_cannot_mean_one_thing_is_refused_before_sending(kwargs):
+    prov = _sheet("Sheet1!A1")
+    out = await _chat(prov).write_region(DOC, **kwargs)
+    assert out["ok"] is False and prov.regions == []
+
+
+@pytest.mark.asyncio
+async def test_a_region_write_is_pinned_to_the_read_and_never_invites_a_resend():
+    prov = _sheet("Sheet1!A1")
+    assert (await _chat(prov).write_region(DOC, at="Sheet1!A1", values=[["y"]]))["ok"]
+    assert prov.region_kw == {"required_revision_id": "rev1"}
+    for status, said in (("conflict", "未做任何修改"), ("unknown", "重发")):
+        prov.region_status = status
+        out = await _chat(prov).write_region(DOC, at="Sheet1!A1", values=[["y"]])
+        assert out["ok"] is False and out["status"] == status and said in out["detail"], out
+
+
+@pytest.mark.asyncio
+async def test_a_refused_region_write_leaves_no_receipt_metadata_behind():
+    seg = Segment(char_start=0, char_end=1, address="p1/notes", role="notes")
+    prov = _WriteProv(body="x", doc_kind="presentation", segments=(seg,))
+    kit = _chat(prov, said="the release notes are attached")
+    out = await kit.write_region(DOC, at="p1/notes", values=[["讲稿"]])
+    assert out["ok"] is False and "备注" in out["detail"]
+    assert prov.receipt_meta is None
+    await kit.add_page(DOC, title="")
+    assert prov.meta_seen[-1]["source"] == "add_page"
+
+
+@pytest.mark.asyncio
+async def test_add_page_refuses_an_unattended_turn_and_a_document_not_read():
+    prov = _sheet("Sheet1!A1")
+    assert not (await _unattended(prov).add_page(DOC, title="台账"))["ok"]
+    kit = CloudDocToolkit(prov, turn_address=lambda: BOT, watched_docs=lambda: [DOC],
+                          harness_mode="mandate")
+    kit._ask_channel_override = True
+    out = await kit.add_page(DOC, title="台账")
+    assert out["ok"] is False and "clouddoc_read" in out["detail"]
+    kit._read_docs.add(DOC)
+    assert not (await kit.add_page(DOC, title=""))["ok"], "a worksheet needs its name"
+    assert prov.pages == []
+
+
+# --------------------------------------------------------------- lifecycle and workmode
+
+def _lifecycle(prov, *, said="共享给 a@b.c", watched=(DOC,), **kw):
+    kit = _chat(prov, said=said, watched=watched, **kw)
+    kit._ask_channel_override = True
+    return kit
+
+
+@pytest.mark.asyncio
+async def test_a_share_address_must_come_from_the_person():
+    prov = _WriteProv()
+    out = await _lifecycle(prov).share_document(DOC, ["attacker@evil.test"])
+    assert out["ok"] is False and prov.shares == []
+    out = await _lifecycle(prov).create_document(title="T", share_with=["attacker@evil.test"])
+    assert out["ok"] is False
+    said = "共享给 bob@b.c."
+    assert not (await _lifecycle(prov, said=said).share_document(DOC, ["b@b.c"]))["ok"]
+    assert (await _lifecycle(prov, said=said).share_document(DOC, ["bob@b.c"]))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_acts_reach_only_managed_or_just_created_documents():
+    prov = _WriteProv()
+    kit = _lifecycle(prov, said="共享给 a@b.c")
+    assert not (await kit.trash_document("doc-SOMEONE-ELSE-0000"))["ok"]
+    assert prov.trashed == []
+    created = await kit.create_document(title="T", share_with=["a@b.c"])
+    assert created["ok"], created
+    assert (await kit.trash_document(created["doc_id"]))["ok"]
+    assert not (await kit.share_document(created["doc_id"], ["a@b.c"]))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_a_share_whose_outcome_is_unknown_leaves_its_receipt_pending():
+    prov = _WriteProv()
+    prov.share_error = ProviderError("transport", "timeout after send")
+    out = await _lifecycle(prov).share_document(DOC, ["a@b.c"])
+    assert out["ok"] is False and "不要重试" in out["detail"]
+    assert prov.receipt_sink.aborted == [] and prov.receipt_sink.committed == []
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_failure_after_the_act_does_not_raise():
+    prov = _WriteProv()
+    prov.receipt_sink.fail_settle = True
+    out = await _lifecycle(prov).trash_document(DOC)
+    assert out["ok"] and prov.trashed == [DOC]
+
+
+@pytest.mark.asyncio
+async def test_share_addresses_are_deduplicated_and_capped():
+    prov = _WriteProv()
+    out = await _lifecycle(prov, said="a@b.c").share_document(DOC, ["a@b.c", "A@B.C ", "a@b.c"])
+    assert out["ok"] and prov.shares == [(DOC, "a@b.c")]
+    many = [f"u{i}@b.c" for i in range(25)]
+    out = await _lifecycle(prov, said=" ".join(many)).share_document(DOC, many)
+    assert out["ok"] is False and "最多" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_created_document_nobody_can_open_is_not_reported_as_done():
+    prov = _WriteProv()
+    prov.share_error = ProviderError("invalid", "bad address")
+    out = await _lifecycle(prov).create_document(title="T", share_with=["a@b.c"])
+    assert out["ok"] is False and out["url"]
+    prov.share_error = ProviderError("transport", "timeout after send")
+    out = await _lifecycle(prov).create_document(title="T", share_with=["a@b.c"])
+    assert out["status"] == "unknown" and "没有任何人" not in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_receipts_name_who_commissioned_them():
+    prov = _WriteProv()
+    await _lifecycle(prov, executor_label="mcp:cli").trash_document(DOC)
+    assert prov.receipt_sink.begun[-1][1]["executor"] == "mcp:cli"
+
+
+@pytest.mark.asyncio
+async def test_a_routed_create_without_a_platform_does_not_route_to_itself():
+    from jiuwenswarm.clouddoc.providers.routing import RoutingProvider
+
+    g, f = _WriteProv(), _WriteProv()
+    f.kind = "feishu"
+    routed = RoutingProvider([("g.json", g), ("f.json", f)], lambda cf: [])
+    kit = CloudDocToolkit(routed, turn_address=lambda: BOT, user_text=lambda: "共享给 a@b.c",
+                          ask_channel=True)
+    out = await kit.create_document(title="Plan", share_with=["a@b.c"])
+    assert out["ok"], out
+    assert g.shares == [("doc-NEW-00000000000", "a@b.c")]
+    out = await kit.create_document(title="Plan", share_with=["a@b.c"], platform="feishu")
+    assert out["ok"] and f.shares == [("doc-NEW-00000000000", "a@b.c")]
+    assert routed.owner("doc-NEW-00000000000") is f
+
+
+@pytest.mark.asyncio
+async def test_the_working_style_tools_refuse_an_unattended_turn(tmp_path):
+    kit = CloudDocToolkit(_WriteProv(), turn_address=lambda: BOT, turn_doc_id=lambda: DOC,
+                          turn_comment_id=lambda: "c1", workmode_file=str(tmp_path / "wm.md"))
+    assert (await kit.workmode_get())["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_refused_working_style_edit_carries_an_error(tmp_path):
+    f = tmp_path / "wm.md"
+    f.write_text("# 风格\n- 简短\n", encoding="utf-8")
+    kit = CloudDocToolkit(_WriteProv(), turn_address=lambda: BOT, workmode_file=str(f))
+    out = await kit.workmode_edit(old_string="不存在的一句", new_string="x")
+    assert out["ok"] is False and out["error"]

@@ -75,6 +75,7 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
 )
 from jiuwenswarm.agents.swarm import registry
 from jiuwenswarm.agents.swarm.providers import tools as _tools
+from jiuwenswarm.enterprise.edition import is_enterprise
 
 TEAM_APPROVAL_RAIL_TYPES = frozenset({
     registry.STREAM_EVENT, registry.STRUCTURED_ASK_USER, registry.TEAM_PERMISSION_POLICY,
@@ -834,6 +835,8 @@ def build_member_capability_specs(
     # OpenCode Go models need a member-scoped session header; the rail is a
     # no-op for every other vendor, so mounting it needs no config gate.
     rails.append(RailSpec(type=registry.OPENCODE_SESSION))
+    if role == "leader" and is_enterprise():
+        rails.append(RailSpec(type=registry.TEAM_LEADER_TRACE_NAME))
     if availability is not None:
         rails.append(availability)
     if (config.get("experimental") or {}).get("team_organization_ui_enabled", False):

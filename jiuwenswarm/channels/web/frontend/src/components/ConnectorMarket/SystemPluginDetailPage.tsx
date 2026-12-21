@@ -12,7 +12,7 @@ import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { toast } from '../ui/Toast/toastStore';
 import { localizedText } from '../../types/localized';
 import { formatUpdateTime } from '../../features/equipmentMarketplace';
-import type { SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
+import type { SystemPluginDetail, SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
@@ -55,6 +55,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const setEnabled = useSystemPluginStore((s) => s.setEnabled);
   const [loading, setLoading] = useState(!detail);
   const [failed, setFailed] = useState(false);
+  const [pendingDetail, setPendingDetail] = useState<SystemPluginDetail | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [uninstallFallback, setUninstallFallback] = useState<string | null>(null);
   const [fallbackVersion, setFallbackVersion] = useState('');
@@ -156,6 +157,12 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     requestDetail();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, loadDetail, resetPanes]);
+
+  useEffect(() => {
+    if (!pendingDetail || pendingDetail === detail) return;
+    setPendingDetail(null);
+    if (!detail) (onDeleted ?? onBack)();
+  }, [pendingDetail, detail, onDeleted, onBack]);
 
   useEffect(() => {
     if (selectedVersion !== null || !detail) return;
@@ -448,7 +455,8 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       // 详情页的开关跟随当前查看的版本：多版本下不指定版本会命中“最新安装版本”，
       // 出现切到老版本后开关却操作新版本的问题。
       const result = await setEnabled(packageId, enable, isBundle ? currentVersion : undefined);
-      if (result.ok) await loadDetail(id, currentVersion);
+      if (result.ok && result.pendingConflict) setPendingDetail(detail);
+      else if (result.ok) await loadDetail(id, currentVersion);
       return result;
     });
   }

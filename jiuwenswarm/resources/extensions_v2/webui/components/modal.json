@@ -1,0 +1,170 @@
+{
+  "name": "Modal",
+  "allowChildren": true,
+  "props": {
+    "open": { "kind": "boolean" },
+    "title": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "width": {
+      "kind": "union",
+      "choices": [
+        { "kind": "number" },
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": {
+            "xs": { "kind": "union", "choices": [{ "kind": "number" }, { "kind": "string" }] },
+            "sm": { "kind": "union", "choices": [{ "kind": "number" }, { "kind": "string" }] },
+            "md": { "kind": "union", "choices": [{ "kind": "number" }, { "kind": "string" }] },
+            "lg": { "kind": "union", "choices": [{ "kind": "number" }, { "kind": "string" }] },
+            "xl": { "kind": "union", "choices": [{ "kind": "number" }, { "kind": "string" }] },
+            "xxl": { "kind": "union", "choices": [{ "kind": "number" }, { "kind": "string" }] },
+            "xxxl": { "kind": "union", "choices": [{ "kind": "number" }, { "kind": "string" }] }
+          },
+          "required": []
+        }
+      ]
+    },
+    "centered": { "kind": "boolean" },
+    "closable": { "kind": "boolean" },
+    "keyboard": { "kind": "boolean" },
+    "mask": {
+      "kind": "union",
+      "choices": [
+        { "kind": "boolean" },
+        {
+          "kind": "object",
+          "fields": {
+            "enabled": { "kind": "boolean" },
+            "closable": { "kind": "boolean" },
+            "blur": { "kind": "boolean" }
+          },
+          "required": []
+        }
+      ]
+    },
+    "destroyOnHidden": { "kind": "boolean" },
+    "okText": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "cancelText": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "okType": { "kind": "token", "values": ["default", "primary", "dashed", "link", "text", "danger"] },
+    "confirmLoading": { "kind": "boolean" },
+    "okButtonProps": {
+      "kind": "object",
+      "fields": {
+        "disabled": { "kind": "boolean" },
+        "loading": {
+          "kind": "union",
+          "choices": [
+            { "kind": "boolean" },
+            { "kind": "object", "fields": { "delay": { "kind": "number" } }, "required": [] }
+          ]
+        },
+        "danger": { "kind": "boolean" },
+        "type": { "kind": "token", "values": ["default", "primary", "dashed", "link", "text"] },
+        "size": { "kind": "token", "values": ["small", "medium", "middle", "large"] },
+        "shape": { "kind": "token", "values": ["default", "circle", "round", "square"] },
+        "color": {
+          "kind": "token",
+          "values": [
+            "default",
+            "primary",
+            "danger",
+            "blue",
+            "purple",
+            "cyan",
+            "green",
+            "magenta",
+            "pink",
+            "red",
+            "orange",
+            "yellow",
+            "volcano",
+            "geekblue",
+            "lime",
+            "gold"
+          ]
+        },
+        "variant": { "kind": "token", "values": ["outlined", "dashed", "solid", "filled", "text", "link"] },
+        "ghost": { "kind": "boolean" },
+        "block": { "kind": "boolean" }
+      },
+      "required": []
+    },
+    "cancelButtonProps": {
+      "kind": "object",
+      "fields": {
+        "disabled": { "kind": "boolean" },
+        "loading": {
+          "kind": "union",
+          "choices": [
+            { "kind": "boolean" },
+            { "kind": "object", "fields": { "delay": { "kind": "number" } }, "required": [] }
+          ]
+        },
+        "danger": { "kind": "boolean" },
+        "type": { "kind": "token", "values": ["default", "primary", "dashed", "link", "text"] },
+        "size": { "kind": "token", "values": ["small", "medium", "middle", "large"] },
+        "shape": { "kind": "token", "values": ["default", "circle", "round", "square"] },
+        "color": {
+          "kind": "token",
+          "values": [
+            "default",
+            "primary",
+            "danger",
+            "blue",
+            "purple",
+            "cyan",
+            "green",
+            "magenta",
+            "pink",
+            "red",
+            "orange",
+            "yellow",
+            "volcano",
+            "geekblue",
+            "lime",
+            "gold"
+          ]
+        },
+        "variant": { "kind": "token", "values": ["outlined", "dashed", "solid", "filled", "text", "link"] },
+        "ghost": { "kind": "boolean" },
+        "block": { "kind": "boolean" }
+      },
+      "required": []
+    },
+    "footer": { "kind": "union", "choices": [{ "kind": "null" }, { "kind": "nodes" }] }
+  },
+  "events": {
+    "ui.ok": { "kind": "object", "fields": {}, "required": [] },
+    "ui.cancel": { "kind": "object", "fields": {}, "required": [] }
+  }
+}

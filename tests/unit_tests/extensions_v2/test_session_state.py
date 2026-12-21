@@ -18,7 +18,7 @@ import pytest
 import pytest_asyncio
 from openjiuwen.core.events import Event, HandlerLevel, SessionContext
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
@@ -55,7 +55,7 @@ def create_extension():
 
 
 def _metadata(session_id: str, *, channel_id="web", user_id="alice") -> Path:
-    directory = utils.get_agent_sessions_dir() / session_id
+    directory = paths.get_agent_sessions_dir() / session_id
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "metadata.json"
     path.write_text(json.dumps({
@@ -122,7 +122,7 @@ async def test_unloaded_missing_and_legacy_sessions_are_distinct(state_host):
                                     "generation": None, "state": None, "executions": []}
     assert fixture.runtime.get_session_snapshot("session-a") is None
     assert await _read(fixture, SessionContext("unknown")) is None
-    assert not (utils.get_agent_sessions_dir() / "unknown").exists()
+    assert not (paths.get_agent_sessions_dir() / "unknown").exists()
     fixture.path.unlink()
     assert await _read(fixture) == {"error": "STATE_ACCESS_DENIED"}
     assert (await _read(fixture, SessionContext("session-a")))["loaded"] is False
