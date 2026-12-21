@@ -25,7 +25,7 @@ export function WebUIPageHost({ target }: { target: WebUIPageTarget }) {
       scope={target.scope}
       packageId={target.packageId}
       instanceKey={target.instanceKey}
-      className="webui-page-host"
+      className={`webui-page-host${target.slotId === 'task.mode.main' ? ' webui-page-host--task-mode' : ''}`}
       instanceClassName="flex min-w-0 flex-1 flex-col"
     />
   );

@@ -4419,6 +4419,51 @@ test('footer errors do not hide delivered contributions and recovered errors upd
   } finally { await app.close(); }
 });
 
+test('conversation.input.model.before keeps three session contributions', async () => {
+  const scope = { session_id: 'chat-1', slot_id: 'conversation.input.model.before', package_id: 'pkg.one', instance_key: 'main' };
+  const app = await setup({ component: 'Text', props: { value: 'First' } }, scope);
+  try {
+    for (const [packageId, value] of [['pkg.two', 'Second'], ['pkg.three', 'Third']]) {
+      await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value } }, 1,
+        { ...scope, package_id: packageId })));
+    }
+    assert.match(app.container.textContent, /First/);
+    assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Fourth' } }, 1,
+      { ...scope, package_id: 'pkg.four' })));
+    assert.doesNotMatch(app.container.textContent, /Fourth/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+    assert.notEqual(app.transport.dispatches[0].target.scope, 'application');
+    assert.equal(app.transport.dispatches[0].target.sessionId, 'chat-1');
+    await act(async () => app.transport.injectClearFrame({ target: scope, revision: 2 }));
+    assert.doesNotMatch(app.container.textContent, /First/);
+    assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.match(app.container.textContent, /Fourth/, 'the next mounted contribution takes the freed slot');
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+  } finally { await app.close(); }
+});
+
+test('task.mode.menu accepts only ModeItem roots without a session', async () => {
+  const scope = { scope: 'application', slot_id: 'task.mode.menu', package_id: 'pkg.one', instance_key: 'main' };
+  const app = await setup({ component: 'ModeItem', props: { title: 'ModeOne', description: 'First mode', icon: 'database' } }, scope);
+  try {
+    await act(async () => app.transport.injectRenderFrame(frame(
+      { component: 'ModeItem', props: { title: 'ModeTwo' } }, 1,
+      { ...scope, package_id: 'pkg.two' },
+    )));
+    await act(async () => app.transport.injectRenderFrame(frame(
+      { component: 'Button', props: { value: 'RejectedButton' } }, 1,
+      { ...scope, package_id: 'pkg.rejected' },
+    )));
+    assert.equal(app.runtime.getScopeSnapshot('', 'task.mode.menu').instanceKeys.length, 2);
+    assert.equal(app.transport.dispatches[0].target.scope, 'application');
+    assert.equal(app.transport.dispatches[0].target.sessionId, '');
+  } finally { await app.close(); }
+});
+
 const backgroundScope = {
   scope: 'application', slot_id: 'application.background', package_id: 'pkg.theme', instance_key: 'main',
 };

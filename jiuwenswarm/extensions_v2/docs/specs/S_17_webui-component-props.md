@@ -122,6 +122,7 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | Form.Item | 见第 4.23 节 | 无名项用于布局；具名项在表单内绑定一个直接子控件 |
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
 | ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
+| ModeItem | 不允许 | 只能作为 task.mode.menu 的树根；由宿主模式菜单直接渲染标题、副标题、图标与勾选态 |
 | Tabs | 不允许 | 内容必须放在 items[].children |
 | 其余已实现组件 | 不允许 | 包括 Button、Text、Iframe、文件组件和媒体组件 |
 
@@ -131,10 +132,11 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 页内插件可在会话列表标题前后使用 `conversation.list.item.prefix` 和 `conversation.list.item.suffix`。
 每处显示一个 Icon 或关闭预览的 Image，禁止绑定交互。会话行上下文与布局见[页面组合](../../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md)。
 
-Panel / Iframe 只能作为允许其使用的槽位的树根。
+Panel / Iframe / ModeItem 只能作为允许其使用的槽位的树根。
 `conversation.panel.right` 的根白名单为 Panel / Iframe，二者的 title 同时作为右侧页签名称，可选的 icon 作为页签图标。
-`application.menu.main` 和 `task.function.main` 允许 Iframe 专用根，也允许普通组件树。
-`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
+`task.mode.menu` 只接受 ModeItem 根，点击后按同包同 `instanceKey` 打开 `task.mode.main` 并派发可选的 `ui.click`。
+`application.menu.main`、`task.function.main` 和 `task.mode.main` 允许 Iframe 专用根，也允许普通组件树。
+`application.menu`、`application.menu.main`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
 空对话也可挂载，切换会话不重新挂载入口、不改变实例归属或关闭已打开的页面。入口与页面共享包和实例标识。
 在应用作用域槽位的 Handler 中 `ops.session_context` 为 `None`，插件构造 `RenderTarget` 时应传 `session_id=""`（或直接复用 `request.target.session_id`）且不得声明 `scope="session"`；此前按会话作用域编写并强依赖 `ops.session_context` 或显式 `scope="session"` 的 `application.menu` 插件需移除会话依赖并重载/重装。
 切到聊天时，当前应用范围页面仅隐藏、保留实例与 iframe；返回同一入口不重建页面。
@@ -170,7 +172,7 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 
 ### 2.6 重渲染策略与本地状态
 
-`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件。其余槽位默认按新帧重建。非受控初始值通常在组件挂载时生效；Switch、Slider、TreeSelect 的默认值变化时重新初始化，默认值不变时保留本地编辑，新帧中的受控值会重新应用。Iframe 来源或权限变化时重新挂载文档。独立 Input 和 TextArea 的跨帧重置条件见 [Input](#44-input)。需要由服务端决定跨帧值时，使用受控属性（例如 Tabs.activeKey）并处理对应事件。
+`application.menu.main`、`task.function.main`、`task.mode.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件。其余槽位默认按新帧重建。非受控初始值通常在组件挂载时生效；Switch、Slider、TreeSelect 的默认值变化时重新初始化，默认值不变时保留本地编辑，新帧中的受控值会重新应用。Iframe 来源或权限变化时重新挂载文档。独立 Input 和 TextArea 的跨帧重置条件见 [Input](#44-input)。需要由服务端决定跨帧值时，使用受控属性（例如 Tabs.activeKey）并处理对应事件。
 
 ## 3. 嵌套数据结构
 
@@ -1016,11 +1018,11 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | --- | --- | --- |
 | 首次欢迎页：application.entry | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIEntryHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIEntryHost.tsx) | Avatar、Card、Button、首次显示与关闭 |
 | 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx) | 应用作用域、按钮、头像、Dropdown 触发区与菜单 |
-| 任务功能入口：task.function | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx) | 入口组件、导航及应用作用域 |
-| 菜单 / 任务主页面：application.menu.main、task.function.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
+| 任务功能与模式菜单入口：task.function、task.mode.menu | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx)、[useWebUIModeItems.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIModeItems.tsx) | ModeItem 标题/副标题/图标/禁用态、单选互斥、顶部标题联动、下拉菜单收起及应用作用域 |
+| 菜单 / 任务 / 模式主页面：application.menu.main、task.function.main、task.mode.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
 | 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
 | 聊天标题和操作：conversation.header.title.after、conversation.header.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 文案、图标、Button 与 Dropdown |
-| 聊天输入区：conversation.input.above、conversation.input.below、conversation.input.footer.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 输入、选择、禁用、草稿和局部布局 |
+| 聊天输入区：conversation.input.above、conversation.input.below、conversation.input.footer.actions、conversation.input.model.before | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx)、[InputArea.tsx](../../../channels/web/frontend/src/components/ChatPanel/InputArea.tsx) | 输入、选择、禁用、草稿、模型前窄态收起与局部布局 |
 | 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、状态与事件参数 |
 | 设置页：application.settings | [SettingsPageLayout.tsx](../../../channels/web/frontend/src/features/settings/SettingsPageLayout.tsx) | 表单组件、共享布局与滚动 |
 | 扩展设置（Gateway 包经共享目录，S_18） | [usePluginSettings.tsx](../../../channels/web/frontend/src/features/settings/registry/usePluginSettings.tsx) | 插件菜单按 location 合成，例如排在“扩展”之后；表单组件、FileImport、共享布局与滚动 |

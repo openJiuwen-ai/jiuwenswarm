@@ -90,6 +90,7 @@
     "test:browser-display": "esbuild tests/fixtures/browserDisplayExports.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/browser-display/exports.mjs --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} && node --test tests/browserDisplay.test.mjs",
     "test:browser-reopen": "esbuild tests/fixtures/browserReopenExports.ts --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/browser-reopen/exports.mjs --define:import.meta.env={} && node --test tests/browserReopen.test.mjs",
     "test:webui-contracts": "esbuild tests/fixtures/webuiContracts.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/webui-contracts/contracts.mjs && node --test tests/webuiContracts.test.mjs",
+    "test:webui-input-mode-slots": "node --test tests/webuiInputAndModeSlots.test.mjs",
     "test:webui-components": "node scripts/build-webui-components.mjs && node --test tests/webuiComponents.test.mjs tests/webuiComponentsReact.test.mjs",
     "test:plugin-settings": "node scripts/build-webui-components.mjs && node --test tests/pluginSettings.test.mjs tests/pluginSettingsCatalogCache.test.mjs tests/pluginSettingsPage.test.mjs",
     "test:webui-input": "node scripts/build-webui-components.mjs && node --test --test-name-pattern=Input tests/webuiComponentsReact.test.mjs",

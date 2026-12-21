@@ -51,7 +51,16 @@ import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
-import { WebUINavigationHost, useAppearancePart, type WebUIStyleOverrides } from '../../features/webui';
+import {
+  TASK_MODE_MAIN_SLOT,
+  WEBUI_ICONS,
+  WebUINavigationHost,
+  useAppearancePart,
+  useWebUIModeItems,
+  useWebUISlotContext,
+  type WebUIModeMenuItem,
+  type WebUIStyleOverrides,
+} from '../../features/webui';
 
 const pluginTaskStyles: WebUIStyleOverrides = {
   Button: {
@@ -64,6 +73,11 @@ const pluginTaskStyles: WebUIStyleOverrides = {
   },
   Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
 };
+
+function renderPluginModeIcon(name?: string) {
+  const Icon = name && Object.prototype.hasOwnProperty.call(WEBUI_ICONS, name) ? WEBUI_ICONS[name] : undefined;
+  return Icon ? <Icon size={17} aria-hidden="true" /> : <Workflow size={17} aria-hidden="true" />;
+}
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -134,6 +148,8 @@ interface ConversationSidebarProps {
   /** peek 保活/收起用：面板根的鼠标进出（进入取消排程收起，移出排程收起） */
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
+  /** 自定义模式主页面内点击“新建任务”：重载插件页面而不是离开当前模式 */
+  onRestartPluginPage?: () => void;
 }
 
 interface ConversationListItemProps {
@@ -729,6 +745,7 @@ export function ConversationSidebar({
   peek = false,
   onMouseEnter,
   onMouseLeave,
+  onRestartPluginPage,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
   const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
@@ -795,29 +812,106 @@ export function ConversationSidebar({
   const setAcpViewActive = useAcpSessionStore((s) => s.setActive);
   const loadAcpSessions = useAcpSessionStore((s) => s.load);
   const loadMoreAcpSessions = useAcpSessionStore((s) => s.loadMore);
+  const { activePage, onOpenPage, onClosePage } = useWebUISlotContext();
+  const {
+    items: pluginModeItems,
+    activateItem: activatePluginModeItem,
+    localViews: pluginModeLocalViews,
+  } = useWebUIModeItems({ enabled: !enterprise, workMode });
+
+  const activePluginModeItem = useMemo(
+    () => (
+      !enterprise && activePage?.slotId === TASK_MODE_MAIN_SLOT
+        ? pluginModeItems.find(
+          (item) =>
+            item.target.sessionId === activePage.sessionId &&
+            item.target.packageId === activePage.packageId &&
+            item.target.instanceKey === activePage.instanceKey,
+        ) ?? null
+        : null
+    ),
+    [enterprise, activePage, pluginModeItems],
+  );
+  const pluginModeActive = activePluginModeItem !== null;
+  const pluginPageActive = activePage?.slotId === TASK_MODE_MAIN_SLOT;
+  const pluginPageTargetKey = pluginPageActive
+    ? `${activePage.sessionId}|${activePage.packageId}|${activePage.instanceKey}`
+    : null;
+  const matchedPluginPageTargetRef = useRef<string | null>(null);
+
+  const handleNewTask = () => {
+    setSelectedProject(null);
+    if (pluginPageActive) {
+      onRestartPluginPage?.();
+      return;
+    }
+    onNew();
+  };
+
+  const handleOpenCron = () => {
+    if (pluginPageActive) {
+      onRestartPluginPage?.();
+      return;
+    }
+    onOpenCron();
+  };
+
+  useEffect(() => {
+    if (enterprise || peek || !pluginPageTargetKey) {
+      matchedPluginPageTargetRef.current = null;
+      return;
+    }
+    if (activePluginModeItem) {
+      matchedPluginPageTargetRef.current = pluginPageTargetKey;
+      return;
+    }
+    if (matchedPluginPageTargetRef.current !== pluginPageTargetKey) return;
+    matchedPluginPageTargetRef.current = null;
+    onClosePage?.();
+  }, [enterprise, peek, pluginPageTargetKey, activePluginModeItem, onClosePage]);
+
   // ACP 视图只在个人版提供：企业版没有模式切换菜单
   const showAcpEntry = !enterprise && acpEnabled;
   const acpView = showAcpEntry && acpViewActive;
-  // 菜单选中项：ACP 视图不改变 workMode，只替换侧边栏主体
-  const selectedMode: WorkMode | 'acp' = acpView ? 'acp' : workMode;
+  // 菜单选中项：插件自定义模式与内置模式 / ACP 互斥单选
+  const selectedMode: WorkMode | 'acp' | 'plugin' = pluginModeActive ? 'plugin' : acpView ? 'acp' : workMode;
 
   const switchWorkMode = async (nextMode: WorkMode) => {
     setWorkModeMenuOpen(false);
     if (enterprise && nextMode !== 'work') return;
     if (acpViewActive) setAcpViewActive(false);
-    if (nextMode === workMode) return;
+    if (nextMode === workMode) {
+      if (pluginPageActive) {
+        onClosePage?.();
+        onNew();
+      }
+      return;
+    }
     // setWorkMode applies the new mode synchronously and then refreshes the project list.
     // Entering the new conversation before that refresh resolves keeps a slow project.list
     // response from navigating the user back to the welcome page after they already started.
     const switching = setWorkMode(nextMode);
+    if (pluginPageActive) onClosePage?.();
     onNew();
     await switching;
   };
 
   const openAcpView = () => {
     setWorkModeMenuOpen(false);
-    if (!showAcpEntry || acpView) return;
-    setAcpViewActive(true);
+    if (!showAcpEntry) return;
+    if (!acpView) setAcpViewActive(true);
+    if (pluginPageActive) {
+      onClosePage?.();
+      onNew();
+    }
+  };
+
+  const selectPluginMode = (item: WebUIModeMenuItem) => {
+    if (item.disabled) return;
+    setWorkModeMenuOpen(false);
+    if (acpViewActive) setAcpViewActive(false);
+    activatePluginModeItem(item);
+    onOpenPage?.({ ...item.target, slotId: TASK_MODE_MAIN_SLOT });
   };
 
   useEffect(() => {
@@ -1308,17 +1402,31 @@ export function ConversationSidebar({
               style={enterprise ? { cursor: 'default' } : undefined}
               data-testid="multi-session-work-mode-trigger"
             >
-              <span data-testid="multi-session-work-mode-label" data-variant={enterprise ? 'work' : acpView ? 'acp' : workMode}>
-                {acpView
-                  ? t('multiSession.acp.label')
-                  : !enterprise && workMode === 'code'
-                    ? t('codeMode.code')
-                    : !enterprise && workMode === 'design'
-                      ? t('nav.design')
-                      : t('codeMode.work')}
+              <span
+                data-testid="multi-session-work-mode-label"
+                data-variant={
+                  enterprise
+                    ? 'work'
+                    : activePluginModeItem
+                      ? `plugin:${activePluginModeItem.target.packageId}:${activePluginModeItem.target.instanceKey}`
+                      : acpView
+                        ? 'acp'
+                        : workMode
+                }
+              >
+                {activePluginModeItem
+                  ? activePluginModeItem.title
+                  : acpView
+                    ? t('multiSession.acp.label')
+                    : !enterprise && workMode === 'code'
+                      ? t('codeMode.code')
+                      : !enterprise && workMode === 'design'
+                        ? t('nav.design')
+                        : t('codeMode.work')}
               </span>
               {!enterprise && <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />}
             </button>
+            {pluginModeLocalViews}
             {!enterprise && workModeMenuOpen ? (
               <div className="conversation-sidebar__mode-menu" role="menu" data-testid="multi-session-work-mode-menu">
                 <button
@@ -1383,6 +1491,29 @@ export function ConversationSidebar({
                     {selectedMode === 'acp' ? <Check size={16} /> : null}
                   </button>
                 )}
+                {pluginModeItems.map((item) => {
+                  const isActive = activePluginModeItem?.key === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={isActive ? 'is-active' : ''}
+                      disabled={item.disabled}
+                      onClick={() => selectPluginMode(item)}
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      data-testid="multi-session-work-mode-menu-plugin"
+                      data-variant={`${item.target.packageId}:${item.target.instanceKey}`}
+                    >
+                      {renderPluginModeIcon(item.icon)}
+                      <span>
+                        <strong>{item.title}</strong>
+                        {item.description ? <small>{item.description}</small> : null}
+                      </span>
+                      {isActive ? <Check size={16} /> : null}
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
             {onToggleCollapse && !hideCollapseButton && (
@@ -1402,10 +1533,7 @@ export function ConversationSidebar({
             <button
               type="button"
               className="conversation-sidebar__new"
-              onClick={() => {
-                setSelectedProject(null);
-                onNew();
-              }}
+              onClick={handleNewTask}
               data-testid="multi-session-new-conversation-button"
             >
               <NewTaskIcon aria-hidden />
@@ -1415,7 +1543,7 @@ export function ConversationSidebar({
               <button
                 type="button"
                 className={`conversation-sidebar__new${isCronActive ? ' is-active' : ''}`}
-                onClick={onOpenCron}
+                onClick={handleOpenCron}
                 data-testid="multi-session-open-cron-button"
               >
                 <CronIcon aria-hidden />
@@ -1512,10 +1640,7 @@ export function ConversationSidebar({
                 <button
                   type="button"
                   className="conversation-sidebar__section-new"
-                  onClick={() => {
-                    setSelectedProject(null);
-                    onNew();
-                  }}
+                  onClick={handleNewTask}
                   aria-label={t('multiSession.project.newConversation')}
                   data-tooltip={t('multiSession.project.newConversation')}
                   data-testid="multi-session-conversations-new-button"

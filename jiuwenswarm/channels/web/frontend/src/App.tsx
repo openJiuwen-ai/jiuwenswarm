@@ -753,6 +753,11 @@ function AppContent({
   const openInstalledExpertRef = useRef<(packageName: string) => void>(() => {});
   const newConversationStyle = useAppearancePart('colors')?.surfaces?.newConversation;
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
+  const [webUIPageRefreshKey, setWebUIPageRefreshKey] = useState(0);
+  const closeWebUIPage = useCallback(() => {
+    setWebUIPage(null);
+    setActiveNav((nav) => (nav === 'webui' ? 'chat' : nav));
+  }, []);
   const memoryEnabled = useMemoryEnabled();
   const masterEnabled = usePersonalContextStore(
     (s) => s.config.collection_enabled || s.config.agent_use_enabled,
@@ -859,7 +864,8 @@ function AppContent({
   const isRsiNarrowViewport = useMediaQuery('(max-width: 1250px)');
   const rsiHasExperiments = useRsiStore((s) => s.list.length > 0);
   const rsiListKnownEmpty = useRsiStore((s) => s.listLoadedOnce && s.list.length === 0);
-  const webUITaskPageVisible = activeNav === 'webui' && webUIPage?.slotId === 'task.function.main';
+  const webUITaskPageVisible = activeNav === 'webui'
+    && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main');
 
   const [modelSetupGuideStep, setModelSetupGuideStep] = useState<ModelSetupGuideStep | null>(null);
   // peek 内点击“新建实验”时递增：跳转实验页后自动打开创建对话框；handleNavigate 统一归零防重挂载误触发
@@ -6058,6 +6064,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   const webUIPageSection =
     webUIPage && (webUIPage.scope === 'application' || (activeNav === 'webui' && webUIPage.sessionId === sessionId)) ? (
       <div
+        key={webUIPageRefreshKey}
         className={`app-section flex min-h-0 min-w-0 flex-col overflow-y-auto${activeNav === 'webui' ? '' : ' is-hidden'}`}
         data-testid="app-webui-page"
       >
@@ -6072,6 +6079,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       onOpenPage={(target) => {
         if (handleNavigate('webui')) setWebUIPage(target);
       }}
+      onClosePage={closeWebUIPage}
     >
     {webUIPanels.localViews}
     <div
@@ -6168,6 +6176,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 revealSessionId={activeNav === 'chat' ? appEditSessionToReveal : null}
                 onSessionRevealed={handleAppEditSessionRevealed}
                 onNew={(options) => requestSessionNavigation('new', options)}
+                onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}
                 onSelectDesignSession={handleSelectDesignSession}
                 activeDesignSessionId={route.kind === 'design-project' ? route.sessionId : undefined}
@@ -6586,8 +6595,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <ApplicationPluginOutlet contribution={activeApplicationPlugin} />
           </div>
         )}
-        {/* 任务功能区的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
-        {webUIPageSection && webUIPage?.slotId === 'task.function.main' ? (
+        {/* 任务功能区与自定义模式的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
+        {webUIPageSection && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main') ? (
           <div
             className="chat-layout flex-1 flex min-h-0 overflow-hidden"
             style={{ display: activeNav === 'webui' ? undefined : 'none' }}
@@ -6595,8 +6604,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           >
             {activeNav === 'webui' && (
               <ConversationSidebar
-                activeSessionId={sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                activeSessionId={null}
                 onNew={(options) => requestSessionNavigation('new', options)}
+                onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}
                 onSelectDesignSession={handleSelectDesignSession}
                 activeDesignSessionId={route.kind === 'design-project' ? route.sessionId : undefined}

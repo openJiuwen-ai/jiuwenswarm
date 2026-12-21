@@ -193,7 +193,12 @@
   cursor: pointer;
 }
 
-.conversation-sidebar__mode-menu>button:hover {
+.conversation-sidebar__mode-menu>button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.conversation-sidebar__mode-menu>button:hover:not(:disabled) {
   background: var(--color-surface-hover);
 }
 
@@ -201,7 +206,7 @@
   background: transparent;
 }
 
-.conversation-sidebar__mode-menu>button.is-active:hover {
+.conversation-sidebar__mode-menu>button.is-active:hover:not(:disabled) {
   background: var(--color-surface-hover);
 }
 

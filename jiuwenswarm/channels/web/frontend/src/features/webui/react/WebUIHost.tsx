@@ -28,6 +28,8 @@ export interface WebUIHostProps {
   scope?: WebUISlotScope;
   workMode?: ExtensionContext['workMode'];
   setDraft?: (text: string) => void;
+  /** Keep the slot mounted (including page views) without rendering host DOM. */
+  mountOnly?: boolean;
   mountLocal?: boolean;
   /** 消息级槽位使用：只消费该 instanceKey 的实例，并以其身份上报 ready。 */
   instanceKey?: string;
@@ -58,6 +60,7 @@ export function WebUIHost({
   scope: scopeOverride,
   workMode,
   setDraft,
+  mountOnly = false,
   mountLocal = true,
   instanceKey,
   packageId,
@@ -149,7 +152,7 @@ export function WebUIHost({
     ) : null;
   }
 
-  if (!runtime || !registry || !hasTarget || sessionId === null || !scope || !scope.mounted || !selection) {
+  if (mountOnly || !runtime || !registry || !hasTarget || sessionId === null || !scope || !scope.mounted || !selection) {
     return <>{mounts()}</>;
   }
   const { shown } = selection;
