@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from e2a.wire_codec import encode_agent_chunk_for_wire
+from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.events import RuntimeEvent
@@ -807,3 +808,123 @@ async def test_stream_processing_claim_survives_empty_execution_ledger(isolated_
     commit_fact(request.session_id, "single-agent-execution", request.request_id, "succeeded")
 
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+
+
+@pytest.mark.asyncio
+async def test_member_reply_round_parks_persistent_execution_waiting_for_input(isolated_sessions):
+    """Issue #8510: a direct @member round ends on its team.idle close-up.
+
+    The user addresses a member with the leader silent: the member's reply to
+    the user is the round's only work evidence and the close-up attributed to
+    the previous round's record is its only terminal. The durable execution
+    must leave ``running`` and park on ``waiting_for_input`` exactly like a
+    leader-driven round."""
+    await _check_follow_up_parks(_send_direct_reply)
+
+
+@pytest.mark.asyncio
+async def test_leader_final_before_ready_parks_on_previous_round_idle(isolated_sessions):
+    """Replay the busy -> final -> ready -> old-id idle ordering from the Dec 17 log."""
+    await _check_follow_up_parks(_send_busy_leader_final)
+
+
+async def _send_busy_leader_final(manager, store):
+    async def status(value):
+        await manager.broadcast_event("team-session", {
+            "event_type": "team.member",
+            "event": {"type": "team.member.status_changed", "member_id": "team-leader", "new_status": value},
+        })
+
+    await status("busy")
+    await manager.broadcast_event("team-session", {
+        "event_type": "chat.final", "role": "leader", "content": "Use the project suffix.", "rid": 1,
+    })
+    assert store.get("team-session").is_processing is True
+    assert manager.is_round_active("team-session")
+    await status("ready")
+
+
+async def _send_direct_reply(manager, store):
+    # The user routes the message to the member, then the member replies
+    # to the user; both frames ride the monitor broadcast path in the
+    # monitor handler's envelope shape (outer category + inner payload).
+    await manager.broadcast_event("team-session", {
+        "event_type": "team.message", "session_id": "team-session",
+        "event": {"type": "team.message.p2p", "message_id": "m-1",
+                  "from_member": "user", "to_member": "solution-architect"},
+    })
+    await manager.broadcast_event("team-session", {
+        "event_type": "team.message", "session_id": "team-session",
+        "event": {"type": "team.message.p2p", "message_id": "m-2",
+                  "from_member": "solution-architect", "to_member": "user"},
+    })
+
+async def _check_follow_up_parks(send_reply):
+    coordinator = RuntimeSessionCoordinator()
+    session = await coordinator.register_session("team-session", "web")
+    store = SessionExecutionStateStore()
+    manager = TeamManager()
+    TeamSessionLifecycleAdapter(coordinator, manager)
+    dispatcher = WorkerDispatcher(WorkerGatewayBridge(ConnHolder()))
+    await dispatcher.bind_runtime(SimpleNamespace(_session_coordinator=coordinator))
+    round_queue: asyncio.Queue[dict] = asyncio.Queue()
+    manager.add_waiter("team-session", "rid-1", round_queue)
+
+    # A previous round was released: its record owns the next idle close-up.
+    manager.begin_round(
+        "team-session", "rid-1",
+        generation=session.generation, terminal_armed=True,
+    )
+    await manager.broadcast_event("team-session", {
+        "event_type": "chat.processing_status", "session_id": "team-session",
+        "request_id": "rid-1", "is_processing": False, "is_complete": True,
+    })
+    assert manager._active_rounds.get("team-session") is None
+    assert manager.last_terminal_broadcast("team-session") == "rid-1"
+
+    request = team_request("rid-2")
+    release = asyncio.Event()
+
+    async def operation(_context):
+        yield RuntimeEvent(
+            request_id=request.request_id, channel_id="web", session_id=request.session_id,
+            payload={"event_type": "chat.processing_status", "is_processing": True},
+        )
+        await release.wait()
+
+    stream = coordinator.run_team_stream(
+        request.session_id, request.request_id, SessionWorkKind.TEAM_REQUEST, operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        interaction_ids=interaction_ids, channel_id="web",
+    )
+    try:
+        await anext(stream)
+        manager.begin_round("team-session", "rid-2", generation=session.generation)
+
+        await send_reply(manager, store)
+        running = store.get("team-session")
+        assert running.state == "running"
+        assert running.is_processing is True
+
+        closeup_request_id = manager.last_terminal_broadcast("team-session")
+        assert closeup_request_id == "rid-1"
+        await manager.broadcast_event("team-session", {
+            "event_type": "chat.processing_status", "session_id": "team-session",
+            "request_id": closeup_request_id, "is_processing": False, "is_complete": True,
+        })
+        assert manager._active_rounds.get("team-session") is None
+        assert manager.last_terminal_broadcast("team-session") == "rid-2"
+
+        parked = store.get("team-session")
+        assert parked.state == "waiting_for_input"
+        assert parked.is_processing is False
+
+        state = coordinator.snapshot_session("team-session")
+        execution = next(
+            item for item in state.executions if item.request_id == "rid-2"
+        )
+        assert execution.state is SessionExecutionState.WAITING_FOR_INPUT
+    finally:
+        release.set()
+        await stream.aclose()
+        await coordinator.close()

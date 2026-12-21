@@ -21,9 +21,11 @@ import {
   FormEvent,
   Fragment,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
   type SVGProps,
 } from 'react';
+import { create } from 'zustand';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -111,6 +113,7 @@ import {
   materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
+  replaceComposerDraftText,
   splitComposerSlashChip,
 } from './composerDraftHydrate';
 import {
@@ -438,9 +441,11 @@ interface InputAreaProps {
    * 真的空闲，空闲才会真正发送，不会重复触发。
    */
   onDrainTaskQueueIfIdle?: (sessionId: string) => void;
+  workContextActions?: ReactNode;
 }
 
 export type InputAreaHandle = {
+  replaceDraft: (text: string) => void;
   appendLocalFilePicks: (picks: LocalFilePick[]) => void;
 };
 
@@ -856,6 +861,10 @@ function buildSubmitContent(
   );
 }
 
+// Switching to the welcome page unmounts InputArea, but the command keeps running.
+// A single timestamp per session tracks both the input lock and elapsed time.
+const useCompactStarts = create<ReadonlyMap<string, number>>(() => new Map());
+
 export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function InputArea(
   {
     onSubmit,
@@ -889,6 +898,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onRefreshGoal,
     onClearGoal,
     onDrainTaskQueueIfIdle,
+    workContextActions,
   },
   ref,
 ) {
@@ -984,7 +994,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [composerSuggestionNavigationMode, setComposerSuggestionNavigationMode] = useState<'keyboard' | 'pointer'>(
     'pointer',
   );
-  const [compactingSessionIds, setCompactingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [slashCommands, setSlashCommands] = useState<SlashCommandMeta[]>([]);
   const [slashSkills, setSlashSkills] = useState<InputAreaSkillItem[]>([]);
   const [slashCatalogLoading, setSlashCatalogLoading] = useState(false);
@@ -1016,10 +1025,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // Floating presentation launchers anchored to the bottom-right corner must
   // move before they cover the send button and model picker.
   usePresentationLauncherObstacle(composerFrameRef);
-  const compactingSessionIdsRef = useRef<Set<string>>(new Set());
   const designLandingGateRef = useRef(false);
   const [checkingDesignModels, setCheckingDesignModels] = useState(false);
-  const compactStartedAtRef = useRef<Map<string, number>>(new Map());
   const skillPanelRef = useRef<HTMLDivElement>(null);
   const swarmflowConfigBtnRef = useRef<HTMLButtonElement>(null);
   const swarmflowConfigPanelRef = useRef<HTMLDivElement>(null);
@@ -1037,9 +1044,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     (s) => s.runtimes[activeSessionId ?? '']?.agentGroupUnavailable ?? false,
   );
   const hasPendingQuestion = useChatStore((s) => Boolean(s.runtimes[activeSessionId ?? '']?.pendingQuestions[0]));
-  const isCompactRunning = Boolean(activeSessionId && compactingSessionIds.has(activeSessionId));
-  // 起始时刻按会话记录；这里按当前活跃会话取值，避免多会话并发压缩时读到别的会话的起点。
-  const compactStartedAt = resolveCompactStartedAt(compactStartedAtRef.current, activeSessionId);
+  const compactStartedAt = useCompactStarts((starts) => resolveCompactStartedAt(starts, activeSessionId));
+  const isCompactRunning = compactStartedAt !== undefined;
   const compactElapsedSeconds = useElapsedSeconds(compactStartedAt, isCompactRunning);
   // 并行场景：一个 agent 等人工、其它 agent 还在跑时开放输入以便 supplement，故要
   // pendingQuestion 且无 running agent 才锁（而不是有 pendingQuestion 即锁）。
@@ -1415,6 +1421,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hittOptionEnabled = useTeamSessionOptionEnabled('hitt');
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
+  // Metadata can count the first user message before team.runtime_ready binds the profile.
+  // Only a binding locks the editor, so keep this display fallback separate.
+  const firstTeamPermission = useSessionStore((s) => {
+    if (
+      !showTeamPermissionStatus || httpReadOnly || !isProcessing || teamDispatchScheduled || planActive ||
+      !activeSession || (activeSession.message_count !== 0 && activeSession.message_count !== 1) ||
+      activeSession.team_name || activeSession.cron_id || activeSession.agent_group_name
+    ) return null;
+    const selection = s.runtimes[activeSession.session_id]?.permissionSelection;
+    return selection && !selection.bound_team_name ? selection.profile : null;
+  });
   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
   // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁走入口隐藏（菜单项
   // 渲染条件），不通过置灰锁表达，也不外溢到这两个开关。
@@ -2632,8 +2649,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     ref,
     () => ({
       appendLocalFilePicks: acceptExternalLocalFilePicks,
+      replaceDraft(text) {
+        const editor = inputRef.current;
+        if (!editor) return;
+        replaceComposerDraftText(editor, text);
+        clearSelectedSkills(NEW_CONVERSATION_ID);
+        useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
+        setComposerSuggestion(null);
+        savedRangeRef.current = null;
+        editor.focus();
+        const selection = editor.ownerDocument.getSelection();
+        selection?.selectAllChildren(editor);
+        selection?.collapseToEnd();
+      },
     }),
-    [acceptExternalLocalFilePicks],
+    [acceptExternalLocalFilePicks, clearSelectedSkills],
   );
 
   useEffect(() => {
@@ -2999,17 +3029,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
 
       const sessionId = context.sessionId;
-      if (compactingSessionIdsRef.current.has(sessionId)) return;
+      if (useCompactStarts.getState().has(sessionId)) return;
 
-      compactingSessionIdsRef.current.add(sessionId);
-      compactStartedAtRef.current.set(sessionId, Date.now());
-      setCompactingSessionIds(new Set(compactingSessionIdsRef.current));
+      useCompactStarts.setState((starts) => new Map(starts).set(sessionId, Date.now()), true);
       try {
         await command.execute(context, args);
       } finally {
-        compactingSessionIdsRef.current.delete(sessionId);
-        compactStartedAtRef.current.delete(sessionId);
-        setCompactingSessionIds(new Set(compactingSessionIdsRef.current));
+        useCompactStarts.setState((starts) => {
+          const next = new Map(starts);
+          next.delete(sessionId);
+          return next;
+        }, true);
       }
     },
     [activeSessionId, planActive, pushAttachmentAlert, t],
@@ -5700,7 +5730,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     ))}
                     teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
-                    selectedTeamPermission={boundTeamPermission ?? null}
+                    selectedTeamPermission={boundTeamPermission ?? firstTeamPermission}
                     onSavePermission={onSavePermission}
                     controlPending={permissionControlPending}
                     retryNeeded={(activeSessionId === NEW_CONVERSATION_ID || pendingPermissionChange) && !permissionControlPending}
@@ -6233,6 +6263,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {workMode === 'code' ? (
                   <CodeBranchSelector project={displayedProject} disabled={isProcessing} compact />
                 ) : null}
+                {workContextActions}
                 {projectDirError && !workDialogOpen ? (
                   <div className="app-toast-wrapper app-toast-wrapper--top-center">
                     <div

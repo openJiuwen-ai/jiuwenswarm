@@ -6,6 +6,7 @@
  */
 
 import { useMemo, useSyncExternalStore, type CSSProperties } from 'react';
+import { clsx } from 'clsx';
 import { Flex, theme } from 'antd';
 import type { FlexProps } from 'antd';
 import boxDefinition from '@webui-resources/components/box.json';
@@ -79,7 +80,7 @@ export function resolveBoxLayout(props: Readonly<Record<string, unknown>>): WebU
   };
 }
 
-export function WebUIBox({ node, children, appearance }: WebUIAdapterProps) {
+export function WebUIBox({ node, children, hostStyle }: WebUIAdapterProps) {
   const layout = resolveBoxLayout(node.props);
   const { token } = theme.useToken();
   const p = node.props;
@@ -120,11 +121,16 @@ export function WebUIBox({ node, children, appearance }: WebUIAdapterProps) {
     gap: typeof gap === 'string' && Object.hasOwn(gapSizes, gap) ? gapSizes[gap as keyof typeof gapSizes] : gap,
     ...boxStyle,
     ...(!visible && { display: 'none' }),
-    ...appearance?.style,
+    ...hostStyle?.style,
   };
-  const className = ['webui-box', p.visibleFrom ? `webui-box--from-${p.visibleFrom}` : '', appearance?.className].filter(Boolean).join(' ');
+  const className = clsx(
+    'webui-box',
+    p.className as string | undefined,
+    !!p.visibleFrom && `webui-box--from-${p.visibleFrom}`,
+    hostStyle?.className,
+  );
   const content = <WebUIContentActivity active={visible}>{children}</WebUIContentActivity>;
-  if (appearance?.unstyled) {
+  if (hostStyle?.unstyled) {
     return <div className={className} style={style} data-testid="webui-box">{content}</div>;
   }
   return (

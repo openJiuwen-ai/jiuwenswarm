@@ -108,7 +108,11 @@ def read_json(path: Path) -> dict:
 
 def atomic_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    # Do not repeat the resource filename in the temporary path. Session IDs
+    # can already be long enough that the final resource path is close to
+    # Windows' legacy MAX_PATH limit; duplicating it here made the temporary
+    # path exceed the limit and surfaced as FileNotFoundError from Path.open.
+    temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("x", encoding="utf-8") as stream:
             json.dump(value, stream, ensure_ascii=False)
@@ -164,6 +168,10 @@ def save_locked(kind: str, resource_id: str, value: dict) -> None:
             / f"{operation['operation_id']}.json",
             operation,
         )
+    if kind == "session":
+        from jiuwenswarm.server.runtime.session.project_index import mark_dirty
+
+        mark_dirty(resource_id)
     atomic_json(resource_path(kind, resource_id), value)
 
 

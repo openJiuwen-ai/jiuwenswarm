@@ -1408,6 +1408,8 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             )
         )
     if "call_image_model" in wanted:
+        from jiuwenswarm.server.runtime.designer.media_generation import image_tool_timeout_seconds
+
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
                 image_prompt_limit_guidance,
@@ -1436,6 +1438,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["prompt"],
                 },
                 call_image_model,
+                call_timeout=image_tool_timeout_seconds(),
             )
         )
     if "call_video_model" in wanted:

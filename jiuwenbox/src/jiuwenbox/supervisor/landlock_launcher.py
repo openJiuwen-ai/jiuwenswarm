@@ -26,15 +26,10 @@ the daemon. That keeps per-sandbox cold-start overhead low.
 
 from __future__ import annotations
 
-import array
-import base64
+import binascii
 import ctypes
-import errno
-import json
-import logging
 import marshal
 import os
-import socket
 import sys
 import time
 import types
@@ -45,7 +40,22 @@ LANDLOCK_RESTRICT_SELF = 446
 LANDLOCK_RULE_PATH_BENEATH = 1
 PR_SET_NO_NEW_PRIVS = 38
 
-logger = logging.getLogger("jiuwenbox.landlock_launcher")
+
+def _log_error(message: str, *args: object) -> None:
+    """Write one error line without importing the logging package.
+
+    The launcher runs before the daemon is ready and ``logging`` pulls in
+    traceback/re (several milliseconds on the sandbox cold-start path).
+    """
+    text = message % args if args else message
+    try:
+        os.write(
+            sys.stderr.fileno(),
+            f"ERROR jiuwenbox.landlock_launcher: {text}\n".encode("utf-8", "replace"),
+        )
+    except OSError:
+        return
+
 
 # Kept in sync with ``server/runtime/process.py``. The launcher is copied
 # into the sandbox and must stay standard-library-only, so it cannot import
@@ -130,8 +140,69 @@ def _syscall(nr: int, *args: int) -> int:
     return syscall(nr, *[ctypes.c_long(arg) for arg in args])
 
 
+_LAUNCHER_PAYLOAD_MAGIC = b"JWL1"
+_B64_TRANSLATE = bytes.maketrans(b"-_", b"+/")
+
+
+def _b64decode(value: str) -> bytes:
+    """Decode URL-safe/standard base64 without importing the base64 package."""
+    data = value.encode("ascii").translate(_B64_TRANSLATE)
+    data += b"=" * (-len(data) % 4)
+    try:
+        return binascii.a2b_base64(data)
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _parse_compact_payload(raw: bytes) -> dict:
+    """Parse the length-prefixed binary payload from ``landlock.py``."""
+    offset = len(_LAUNCHER_PAYLOAD_MAGIC)
+    end = len(raw)
+
+    def read_u32() -> int:
+        nonlocal offset
+        if offset + 4 > end:
+            raise ValueError("truncated launcher payload")
+        value = int.from_bytes(raw[offset:offset + 4], "big")
+        offset += 4
+        return value
+
+    def read_str() -> str:
+        nonlocal offset
+        length = read_u32()
+        if offset + length > end:
+            raise ValueError("truncated launcher payload string")
+        value = raw[offset:offset + length].decode("utf-8", "surrogateescape")
+        offset += length
+        return value
+
+    compatibility = read_str()
+    read_only_count = read_u32()
+    if read_only_count > (end - offset) // 4:
+        raise ValueError("truncated launcher payload string")
+    read_only = [read_str() for _ in range(read_only_count)]
+    read_write_count = read_u32()
+    if read_write_count > (end - offset) // 4:
+        raise ValueError("truncated launcher payload string")
+    read_write = [read_str() for _ in range(read_write_count)]
+    if offset != end:
+        raise ValueError("trailing bytes in launcher payload")
+    return {
+        "compatibility": compatibility,
+        "read_only": read_only,
+        "read_write": read_write,
+    }
+
+
 def _decode_payload(value: str) -> dict:
-    return json.loads(base64.urlsafe_b64decode(value.encode()).decode())
+    raw = _b64decode(value)
+    if raw.startswith(_LAUNCHER_PAYLOAD_MAGIC):
+        return _parse_compact_payload(raw)
+    # Backwards compatibility for JSON/base64 payloads (warm-pool commits and
+    # older callers). Import json only on that slower path.
+    import json
+
+    return json.loads(raw.decode())
 
 
 def _detect_abi() -> int:
@@ -140,7 +211,7 @@ def _detect_abi() -> int:
 
 def _fail_or_continue(payload: dict, message: str) -> bool:
     if payload["compatibility"] == "hard_requirement":
-        logger.error("%s", message)
+        _log_error("%s", message)
         raise LandlockHardRequirementError(message)
     return False
 
@@ -263,7 +334,7 @@ def _drop_to(uid: int, gid: int) -> bool:
         os.setgid(gid)
         os.setuid(uid)
     except OSError as exc:
-        logger.error("Failed to drop privileges to uid %s gid %s: %s", uid, gid, exc)
+        _log_error("Failed to drop privileges to uid %s gid %s: %s", uid, gid, exc)
         return False
     return True
 
@@ -281,7 +352,7 @@ def _drop_privileges() -> bool:
     if uid_raw is None and gid_raw is None:
         return True
     if uid_raw is None or gid_raw is None:
-        logger.error(
+        _log_error(
             "Privilege drop requires both %s and %s",
             DROP_UID_ENV,
             DROP_GID_ENV,
@@ -291,7 +362,7 @@ def _drop_privileges() -> bool:
         uid = int(uid_raw)
         gid = int(gid_raw)
     except ValueError:
-        logger.error("Invalid privilege drop uid/gid: %r %r", uid_raw, gid_raw)
+        _log_error("Invalid privilege drop uid/gid: %r %r", uid_raw, gid_raw)
         return False
     return _drop_to(uid, gid)
 
@@ -312,22 +383,22 @@ def _load_daemon_code_from_fd() -> types.CodeType | None:
     try:
         fd = int(raw_fd)
     except ValueError:
-        logger.error("Invalid %s=%r", DAEMON_CODE_FD_ENV, raw_fd)
+        _log_error("Invalid %s=%r", DAEMON_CODE_FD_ENV, raw_fd)
         return None
     try:
         blob = _read_fd(fd)
     except OSError as exc:
-        logger.error("Failed to read daemon bytecode fd %s: %s", fd, exc)
+        _log_error("Failed to read daemon bytecode fd %s: %s", fd, exc)
         return None
     finally:
         os.close(fd)
     try:
         code = marshal.loads(blob)
     except (ValueError, EOFError, TypeError) as exc:
-        logger.error("Failed to unmarshal daemon bytecode: %s", exc)
+        _log_error("Failed to unmarshal daemon bytecode: %s", exc)
         return None
     if not isinstance(code, types.CodeType):
-        logger.error("Daemon bytecode fd did not contain a code object")
+        _log_error("Daemon bytecode fd did not contain a code object")
         return None
     return code
 
@@ -337,12 +408,12 @@ def _load_daemon_code_from_path(daemon_path: str) -> types.CodeType | None:
         with open(daemon_path, "rb") as fh:
             source = fh.read()
     except OSError as exc:
-        logger.error("Failed to read daemon script %s: %s", daemon_path, exc)
+        _log_error("Failed to read daemon script %s: %s", daemon_path, exc)
         return None
     try:
         compiled = compile(source, daemon_path, "exec")
     except SyntaxError as exc:
-        logger.error("Failed to compile daemon script %s: %s", daemon_path, exc)
+        _log_error("Failed to compile daemon script %s: %s", daemon_path, exc)
         return None
     if not isinstance(compiled, types.CodeType):
         return None
@@ -359,6 +430,9 @@ def _load_daemon_code(daemon_path: str) -> types.CodeType | None:
 
 def _received_fds(ancdata: list[tuple[int, int, bytes]]) -> list[int]:
     """File descriptors carried with one ``recvmsg`` ancillary payload."""
+    import array
+    import socket
+
     received: list[int] = []
     for level, kind, payload in ancdata:
         if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS and payload:
@@ -372,6 +446,9 @@ def _read_commit_blob(fd: int) -> tuple[bytes, list[int]]:
     A socket carries stdout/stderr descriptors. A plain pipe still carries
     the checkout JSON, which is what older park paths and tests write.
     """
+    import errno
+    import socket
+
     duplicated = os.dup(fd)
     try:
         client = socket.socket(fileno=duplicated)
@@ -401,7 +478,7 @@ def _bind_commit_stdio(message: dict, fds: list[int]) -> bool:
     """Point this process at the stdout/stderr files supplied at checkout."""
     names = message.get("stdio") or []
     if not isinstance(names, list) or len(names) != len(fds):
-        logger.error("Warm commit stdio descriptors do not match the message")
+        _log_error("Warm commit stdio descriptors do not match the message")
         for fd in fds:
             os.close(fd)
         return False
@@ -410,7 +487,7 @@ def _bind_commit_stdio(message: dict, fds: list[int]) -> bool:
         target = targets.get(name)
         fd = fds[index]
         if target is None:
-            logger.error("Warm commit stdio name %r is not stdout or stderr", name)
+            _log_error("Warm commit stdio name %r is not stdout or stderr", name)
             for extra in fds[index:]:
                 os.close(extra)
             return False
@@ -424,20 +501,22 @@ def _bind_commit_stdio(message: dict, fds: list[int]) -> bool:
 
 def _read_warm_commit() -> dict:
     """Read the checkout message, rebind stdio, and close the inherited fd."""
+    import json
+
     raw_fd = os.environ.pop(WARM_COMMIT_FD_ENV, None)
     if raw_fd is None:
-        logger.error("Warm launcher is missing %s", WARM_COMMIT_FD_ENV)
+        _log_error("Warm launcher is missing %s", WARM_COMMIT_FD_ENV)
         return {}
     try:
         fd = int(raw_fd)
     except ValueError:
-        logger.error("Invalid %s=%r", WARM_COMMIT_FD_ENV, raw_fd)
+        _log_error("Invalid %s=%r", WARM_COMMIT_FD_ENV, raw_fd)
         return {}
     received: list[int] = []
     try:
         blob, received = _read_commit_blob(fd)
     except OSError as exc:
-        logger.error("Failed to read warm commit: %s", exc)
+        _log_error("Failed to read warm commit: %s", exc)
         for extra in received:
             os.close(extra)
         return {}
@@ -446,12 +525,12 @@ def _read_warm_commit() -> dict:
     try:
         message = json.loads(blob.decode())
     except (UnicodeError, json.JSONDecodeError) as exc:
-        logger.error("Warm commit is not JSON: %s", exc)
+        _log_error("Warm commit is not JSON: %s", exc)
         for extra in received:
             os.close(extra)
         return {}
     if not isinstance(message, dict):
-        logger.error("Warm commit must be a JSON object")
+        _log_error("Warm commit must be a JSON object")
         for extra in received:
             os.close(extra)
         return {}
@@ -494,7 +573,7 @@ def _run_warm_daemon(daemon_path: str) -> int:
     started = time.perf_counter()
     if uid is not None or gid is not None:
         if not isinstance(uid, int) or not isinstance(gid, int):
-            logger.error("Warm commit uid/gid must both be ints")
+            _log_error("Warm commit uid/gid must both be ints")
             return 2
         if not _drop_to(uid, gid):
             return 2
@@ -503,7 +582,7 @@ def _run_warm_daemon(daemon_path: str) -> int:
     try:
         payload = _decode_payload(str(commit.get("landlock_b64") or ""))
     except (ValueError, TypeError) as exc:
-        logger.error("Warm commit Landlock payload is invalid: %s", exc)
+        _log_error("Warm commit Landlock payload is invalid: %s", exc)
         return 2
     try:
         started = time.perf_counter()
@@ -520,7 +599,7 @@ def _run_warm_daemon(daemon_path: str) -> int:
 
     daemon_main = daemon_globals.get("main")
     if not callable(daemon_main):
-        logger.error(
+        _log_error(
             "Daemon script %s does not expose a callable ``main`` symbol",
             daemon_path,
         )
@@ -581,7 +660,7 @@ def _run_daemon_in_process(daemon_path: str, payload: dict) -> int:
 
     daemon_main = daemon_globals.get("main")
     if not callable(daemon_main):
-        logger.error(
+        _log_error(
             "Daemon script %s does not expose a callable ``main`` symbol",
             daemon_path,
         )
@@ -600,7 +679,7 @@ def main() -> int:
       ``landlock_launcher.py PAYLOAD --daemon DAEMON_SCRIPT_PATH``
     """
     if len(sys.argv) != 4 or sys.argv[2] != "--daemon":
-        logger.error(
+        _log_error(
             "Usage: landlock_launcher.py <payload> --daemon <daemon_script>",
         )
         return 2
@@ -615,7 +694,7 @@ def main() -> int:
         payload = _decode_payload(payload_b64)
     except ValueError as exc:
         # ``ValueError`` already covers ``json.JSONDecodeError`` (G.ERR.09).
-        logger.error("Failed to decode landlock payload: %s", exc)
+        _log_error("Failed to decode landlock payload: %s", exc)
         return 2
 
     return _run_daemon_in_process(daemon_path, payload)

@@ -128,6 +128,52 @@ class ModelProvider(Protocol):
         """A selection that resolves now: ``selection`` itself, the same model at a new position, or the default."""
 
 
+def is_configured_model_client(client: Any) -> bool:
+    """A model entry whose client config can actually back a chat model."""
+    if not isinstance(client, dict) or is_placeholder_model_entry(client):
+        return False
+    if not all(isinstance(client.get(key), str) and client[key].strip()
+               for key in ("model_name", "api_base", "client_provider")):
+        return False
+    try:
+        # Reuse core's provider/authentication validation without making a model call.
+        ModelClientConfig(**client)
+    except (BaseError, ValueError, TypeError):
+        return False
+    return True
+
+
+def placeholder_model_records(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Configured-but-unusable model entries, with a stable reason_key for the UI.
+
+    These entries are dropped from the colleague model catalog (see
+    ConfiguredModelProvider._catalog); surfacing them lets the frontend explain
+    why a configured model does not show up in the model picker instead of
+    failing silently.
+    """
+    records: list[dict[str, Any]] = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        client = entry.get("model_client_config")
+        if is_configured_model_client(client):
+            continue
+        client = client if isinstance(client, dict) else {}
+        if is_placeholder_model_entry(client):
+            reason_key = "placeholder"
+        elif not all(isinstance(client.get(key), str) and str(client.get(key)).strip()
+                     for key in ("model_name", "api_base", "client_provider")):
+            reason_key = "incomplete"
+        else:
+            reason_key = "invalid"
+        records.append({
+            "alias": str(entry.get("alias") or client.get("model_name") or f"model#{index}"),
+            "index": index,
+            "reason_key": reason_key,
+        })
+    return records
+
+
 class ConfiguredModelProvider:
     """Reads the models configured in Swarm through the existing model catalog."""
 
@@ -151,17 +197,7 @@ class ConfiguredModelProvider:
 
     @staticmethod
     def _configured_client(client: Any) -> bool:
-        if not isinstance(client, dict) or is_placeholder_model_entry(client):
-            return False
-        if not all(isinstance(client.get(key), str) and client[key].strip()
-                   for key in ("model_name", "api_base", "client_provider")):
-            return False
-        try:
-            # Reuse core's provider/authentication validation without making a model call.
-            ModelClientConfig(**client)
-        except (BaseError, ValueError, TypeError):
-            return False
-        return True
+        return is_configured_model_client(client)
 
     def catalog(self):
         """Return the same credential-free choices used by model resolution."""

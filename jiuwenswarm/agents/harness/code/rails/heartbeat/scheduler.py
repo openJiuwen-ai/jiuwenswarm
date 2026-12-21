@@ -761,7 +761,11 @@ class HeartbeatSchedulerService:
 
     async def cancel_run(self, job_id: str, *, pause_schedule: bool = False) -> dict[str, Any]:
         """中断当前心跳触发的运行;可选同时停用后续调度。"""
-        job = await self._store.get_job(job_id)
+        # Pause and read the active run under one lock, preserving terminal jobs.
+        if pause_schedule:
+            job = await self._store.toggle_job(job_id, False)
+        else:
+            job = await self._store.get_job(job_id)
         if job is None:
             raise KeyError("job not found")
         run_id = job.run_state.current_run_id
@@ -773,7 +777,6 @@ class HeartbeatSchedulerService:
                 "paused": False,
                 "reason": "job_terminal",
             }
-        now = self._now_fn()
         cancelled_run_id: str | None = None
         cancel_status = "idle"
         if run_id:
@@ -793,9 +796,6 @@ class HeartbeatSchedulerService:
                         consume_queue=False,
                     )
                     self._active_runs.pop(run_id, None)
-                elif pause_schedule:
-                    # Stop future scheduling while preserving the still-live run.
-                    await self._store.disable(job.id, now)
             finally:
                 self._cancel_intents.pop(run_id, None)
             await self._store.record_cancel_result(
@@ -805,8 +805,6 @@ class HeartbeatSchedulerService:
                 now=self._now_fn(),
             )
             cancelled_run_id = run_id
-        elif pause_schedule:
-            await self._store.disable(job.id, now)
         return {
             "job_id": job.id,
             "cancelled_run_id": cancelled_run_id,
@@ -820,7 +818,11 @@ class HeartbeatSchedulerService:
         """Cancel only the AgentServer execution task for this Heartbeat run."""
         try:
             accepted = bool(await self._execution_service.cancel(run_id))
-            return ("cancelled", None) if accepted else (
+            if accepted:
+                return "cancelled", None
+            if self._execution_service.has_active_run(run_id):
+                return "failed", "heartbeat execution still active after cancellation timeout"
+            return (
                 "not_found",
                 "exact AgentServer heartbeat execution was not found",
             )

@@ -406,12 +406,13 @@ not enabled.
 
 #### Bundled Lite policy
 
-`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel: a
-full copy of `enterprise-policy.yaml` with `name: server-lite`, top-level
-`runtime: lite`, and `network.mode: host`. In host mode the sandbox shares the
-pod network and the Lite engine installs no egress/ingress firewall rules (see
-[Network modes](#network-policy)), so isolation relies on the container
-boundary. Keep `cgroup` empty. Deployment packages select this file with
+`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel.
+It is based on `enterprise-policy.yaml` and sets `name: server-lite`,
+`runtime: lite`, and `network.mode: isolated`. With `egress.default: allow`
+and empty block lists, the Lite proxy permits outbound TCP connections to
+destinations that pass its public-address checks. Deployments that require
+direct access to the pod network can set `network.mode: host`. Keep `cgroup`
+empty. Deployment packages select this file with
 `SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
 bwrap still require on-site validation.
 
@@ -721,10 +722,12 @@ create request takes precedence over the policy field. Accepted values are
 - Persistent files: the sandbox workspace is created on the host and reused
   across commands, so file changes made by one command are visible to the next.
   Files outside the authorized policy are not visible inside the sandbox.
-- Network: `network.mode` is passed through unchanged. `isolated` uses the
-  policy's egress allow-list; `host` shares the host network namespace, in which
-  case in-sandbox egress/ingress rules are not installed (as with the default
-  runtime). Use `isolated` when you need egress restrictions.
+- Network: `network.mode` is passed through unchanged. `isolated` uses
+  Process-compatible egress rules (default allow/deny + allow/block
+  IP/CIDR/domain/port lists) applied by the in-sandbox HTTP/SOCKS5 proxy; `host`
+  shares the host network namespace, in which case in-sandbox egress/ingress
+  rules are not installed (as with the default runtime). Use `isolated` when you
+  need egress restrictions.
 - Capabilities and LSM: the lite runtime does not ask for extra Linux
   capabilities. In container deployments you may need to relax seccomp,
   AppArmor, and system-path restrictions so that the nested isolation can start;

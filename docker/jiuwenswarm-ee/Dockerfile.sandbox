@@ -43,6 +43,20 @@ RUN if [ -z "$PIP_INDEX_URL" ]; then echo "PIP_INDEX_URL is empty" >&2; exit 1; 
 RUN mkdir -p /opt/jiuwenbox-pip && \
     chown app:app /opt/jiuwenbox-pip
 
+# sitecustomize.py: patch Python zipfile default permissions 0600 -> 0644 (issue #7553).
+# Installed into the user site-packages of the interpreter actually shipped in
+# the image (version detected at build time, not hardcoded); a stable `current`
+# symlink keeps policy-side PYTHONPATH independent of the Python version.
+# All directories are created and owned by app:app so the runtime `app` user
+# keeps write access to its user-site root.
+COPY deploy/sandbox/sitecustomize.py /tmp/sitecustomize.py
+RUN PYTHON_VER=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')") \
+    && mkdir -p /opt/jiuwenbox-pip/lib/python${PYTHON_VER}/site-packages \
+    && cp /tmp/sitecustomize.py /opt/jiuwenbox-pip/lib/python${PYTHON_VER}/site-packages/sitecustomize.py \
+    && rm -f /tmp/sitecustomize.py \
+    && ln -sfn /opt/jiuwenbox-pip/lib/python${PYTHON_VER} /opt/jiuwenbox-pip/current \
+    && chown -R app:app /opt/jiuwenbox-pip/lib /opt/jiuwenbox-pip/current
+
 EXPOSE 8321
 EXPOSE 8322
 

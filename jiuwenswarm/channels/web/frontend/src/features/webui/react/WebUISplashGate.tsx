@@ -129,7 +129,12 @@ export function NeutralBrand() {
     <div className="webui-splash__neutral" data-testid="webui-splash-neutral" aria-hidden="true">
       <img className="webui-splash__logo" data-testid="webui-splash-neutral-logo" src={logo.src} onError={logo.onError}
         alt="" draggable={false} />
-      <div className="webui-splash__name" data-testid="webui-splash-neutral-name">{identity?.name ?? DEFAULT_BRAND_NAME}</div>
+      {/* A name the package set but left empty shows none; without a name the host brand shows. */}
+      {identity?.name !== '' && (
+        <div className="webui-splash__name" data-testid="webui-splash-neutral-name">
+          {identity?.name ?? DEFAULT_BRAND_NAME}
+        </div>
+      )}
       <div className="webui-splash__spinner" />
     </div>
   );

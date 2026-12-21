@@ -176,6 +176,10 @@ class WebClient {
     this.dispatchEventNow(event);
   });
 
+  // Subscriptions survive reconnects. Frames and their handlers belong to one socket.
+  private frameLifetime?: AbortController;
+  readonly onSessionFrame = this.sessionEventGate.onSessionFrame;
+
   getState(): WebConnectionState {
     return this.state;
   }
@@ -235,6 +239,7 @@ class WebClient {
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
       this.ws = ws;
+      this.frameLifetime = new AbortController();
       // 连接尝试只允许结算一次：open / error / close 三者存在竞态（某些失败形态只有
       // close 没有 error），若 onclose 不结算 connectPromise，ensureReady 的调用方会
       // 永久挂起且不触发任何超时——表现为上传/请求“无成功也无失败”的静默卡死。
@@ -637,7 +642,7 @@ class WebClient {
 
     if (!this.runtimeResume.observe(message)) return;
     this.resolveRuntimeAcceptedPending(message);
-    this.dispatchEvent(message);
+    this.sessionEventGate.dispatch(message, this.frameLifetime?.signal);
   }
 
   private normalizeIncoming(input: unknown): WsResponse | WsEvent | null {
@@ -984,6 +989,10 @@ class WebClient {
 
   private updateState(state: WebConnectionState): void {
     this.state = state;
+    if (state !== 'ready') {
+      this.frameLifetime?.abort();
+      this.frameLifetime = undefined;
+    }
     // 重连成功后若始终收不到声明，由宿主在超时后整页刷新，避免导航请求永久被
     // CLIENT_DECLARATIONS_REQUIRED 拦截；断开期间不启动该计时。
     if (state === 'ready') browserClientCapabilities.armDeclarationTimeout();

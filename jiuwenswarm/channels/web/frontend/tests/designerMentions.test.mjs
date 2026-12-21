@@ -86,8 +86,9 @@ test('collectMentionedNodes prefers the longest label and keeps canvas order', (
   assert.deepEqual(collectMentionedNodes(graph, 'no mentions'), []);
   assert.deepEqual(
     collectMentionedNodes(graph, '@Brief: 肚皮滑行 @Character 1: 小企鹅').filter(isPreviewableMention).map((n) => n.nodeId),
-    ['n_character'],
-    'only image/video outputs get a thumbnail chip',
+    ['n_brief', 'n_character'],
+    // #8056: every node with a real output gets a reference chip, not just image/video --
+    // text/table/audio get a kind icon instead of a thumbnail, but still get a chip.
   );
 });
 
@@ -176,7 +177,7 @@ test('a music node referenced with @ keeps its canvas name and maps to its node 
   const text = '@BGM: 档案钥匙 换成钢琴版';
   const mentioned = collectMentionedNodes(musicGraph, text);
   assert.deepEqual(mentioned.map((n) => n.nodeId), ['n_music']);
-  assert.equal(isPreviewableMention(mentioned[0]), false, 'audio references have no thumbnail chip');
+  assert.equal(isPreviewableMention(mentioned[0]), true, '#8056: audio references still get a chip (icon, not a thumbnail)');
   const sent = withMentionAppendix(text, musicGraph);
   assert.ok(sent.includes('- @BGM: 档案钥匙 → node_id=n_music, type=audio, output=C:/w/designer_music_run_1_n_music.wav'));
   assert.equal(stripMentionAppendix(sent), text);

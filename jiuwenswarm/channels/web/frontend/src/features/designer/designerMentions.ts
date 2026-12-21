@@ -135,8 +135,15 @@ export function collectMentionedNodes(
     .map((node) => ({ nodeId: node.id, label: String(node.label).trim(), type: outputKind(node), uri: outputUri(node) }));
 }
 
+/**
+ * A mention worth showing as a reference chip above the composer: any node
+ * with a real (non-placeholder) output, whatever its type. Image and video
+ * get an actual thumbnail (``designerAssetPreviewUrl``); every other type
+ * (text, table, audio) still gets a chip, just with a kind icon instead of
+ * a thumbnail -- #8056 (only image/video used to get a chip at all).
+ */
 export function isPreviewableMention(item: DesignerMentionOption): boolean {
-  return Boolean(item.uri) && (item.type === 'image' || item.type === 'video');
+  return Boolean(item.uri);
 }
 
 function displayPath(uri: string): string {

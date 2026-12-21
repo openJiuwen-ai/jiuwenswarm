@@ -6,9 +6,10 @@ import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, Callable, TypeVar
 from uuid import uuid4
 
+from filelock import FileLock, Timeout
 from openjiuwen.symphony import SymphonyConfig, SymphonyRuntime
 
 from jiuwenswarm.runtime.symphony.capabilities import build_catalog_fingerprints
@@ -17,6 +18,11 @@ from jiuwenswarm.runtime.symphony.capabilities import build_catalog_fingerprints
 @dataclass
 class _BuildJob:
     runtime: SymphonyRuntime
+    only_if_stale: bool = False
+    force: bool = False
+    cancel_requested: bool = False
+    building: bool = False
+    cancellation: asyncio.Task | None = None
     job_id: str = field(default_factory=lambda: uuid4().hex)
     task: asyncio.Task | None = None
     state: dict[str, Any] = field(default_factory=lambda: {
@@ -29,8 +35,62 @@ _JOBS: dict[Path, _BuildJob] = {}
 _JOBS_LOCK = RLock()
 
 
+_Result = TypeVar("_Result")
+
+
+def _binding_published(root: Path) -> bool:
+    """Only worker threads may wait for an existing first-write lock."""
+    marker = root / "runtime.json"
+    if marker.is_file():
+        return True
+    lock = root / ".runtime.lock"
+    if not lock.is_file() or lock.is_symlink():
+        return False
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            with FileLock(str(lock), timeout=5):
+                return marker.is_file()
+        except Timeout as exc:
+            raise TimeoutError("Timed out waiting for the initial Skill catalog publication") from exc
+    return False
+
+
+def read_bound_catalog(index_root: Path, read: Callable[[], _Result]) -> _Result:
+    """Revalidate once if a reader saw Core's temporary first-write marker."""
+    try:
+        return read()
+    except ValueError as exc:
+        if not str(exc).startswith("Unsupported Symphony artifact layout") or not _binding_published(index_root.parent):
+            raise
+        # Core must verify collection identity after releasing the marker lock.
+        return read()
+
+
+async def drain_task(task: asyncio.Task) -> Any:
+    """Collect an owned worker even if its caller is cancelled repeatedly."""
+    pending = asyncio.gather(task, return_exceptions=True)
+    while not pending.done():
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            continue
+    return pending.result()[0]
+
+
 class SkillTaxonomyRuntime:
     """Schedule Core builds on the host loop and retain their cancellation owner."""
+
+    _generation = 0
+    _invalidated: dict[Path, int] = {}
+    _shutdown_generation = 0
+
+    @classmethod
+    def preparation_generation(cls) -> int:
+        """Capture the host generation before discovery starts in a thread."""
+        with _JOBS_LOCK:
+            return cls._generation
 
     def __init__(self, *, config: SymphonyConfig, model: Any = None,
                  disabled_capability_ids=None, source_by_id=None) -> None:
@@ -44,19 +104,43 @@ class SkillTaxonomyRuntime:
     def index_root(self) -> Path:
         return self._runtime.retrieval.artifact_root
 
-    def start_build(self, *, force: bool = False) -> dict[str, Any]:
+    def start_build(
+        self, *, force: bool = False, only_if_stale: bool = False, generation: int | None = None,
+    ) -> dict[str, Any]:
         """Start only on an existing host loop; no model or loop is created here."""
         loop = asyncio.get_running_loop()
         if not self.config.retrieval.enabled:
             raise RuntimeError("Symphony retrieval is disabled")
         with _JOBS_LOCK:
+            invalidated = max(self._shutdown_generation, self._invalidated.get(self.index_root, 0))
+            if generation is not None and generation < invalidated:
+                return {"success": False, "result": "Skill discovery was invalidated.",
+                        "data": {"state": "cancelled"}, "error": {"code": "build_invalidated"}}
             current = _JOBS.get(self.index_root)
+            if current is not None and current.cancellation is not None and not current.cancellation.done():
+                return self._busy(current, "build_cancelling", "Skill taxonomy cancellation is pending.")
             if current is not None and current.task is not None and not current.task.done():
+                if current.cancel_requested or current.task.cancelling():
+                    return self._busy(current, "build_cancelling", "Skill taxonomy cancellation is pending.")
+                if current.building and force and not current.force:
+                    return self._busy(current, "build_in_progress", "Retry force after the active build completes.")
+                if not current.building:
+                    # Before Core starts, manual wins over automatic and force wins over both.
+                    # Later automatic requests can join but never downgrade the job.
+                    current.only_if_stale = current.only_if_stale and only_if_stale and not force
+                    current.force = current.force or force
                 return self._started_result(current, "Skill taxonomy build is already running.")
-            job = _BuildJob(SymphonyRuntime(self._model, self.config))
-            job.task = loop.create_task(self._build(job, force, current), name="symphony-skill-taxonomy")
+            job = _BuildJob(
+                SymphonyRuntime(self._model, self.config), only_if_stale=only_if_stale and not force, force=force,
+            )
+            job.task = loop.create_task(self._build(job, current), name="symphony-skill-taxonomy")
             _JOBS[self.index_root] = job
         return self._started_result(job, "Skill taxonomy build queued.")
+
+    @staticmethod
+    def _busy(job: _BuildJob, code: str, message: str) -> dict[str, Any]:
+        return {"success": False, "result": message, "error": {"code": code},
+                "data": {"state": "running", "build_id": job.job_id}}
 
     @staticmethod
     def _started_result(job: _BuildJob, message: str) -> dict[str, Any]:
@@ -64,7 +148,22 @@ class SkillTaxonomyRuntime:
                 "data": {"state": job.state["status"], "build_id": job.job_id,
                          "core_build_id": str(job.state.get("build_id") or "")}}
 
-    async def _build(self, job: _BuildJob, force: bool, previous: _BuildJob | None) -> dict[str, Any]:
+    async def _read_status(self, job: _BuildJob, stage: str) -> dict[str, Any]:
+        job.state = {**job.state, "stage": stage, "status": "running"}
+        reader = asyncio.create_task(asyncio.to_thread(
+            read_bound_catalog, self.index_root,
+            lambda: job.runtime.retrieval.status(disabled_capability_ids=self._disabled, source_by_id=self._sources),
+        ))
+        try:
+            state = await asyncio.shield(reader)
+        except asyncio.CancelledError:
+            await drain_task(reader)
+            raise
+        if job.cancel_requested:
+            raise asyncio.CancelledError
+        return state
+
+    async def _build(self, job: _BuildJob, previous: _BuildJob | None) -> dict[str, Any]:
         def progress(state):
             job.state = dict(state)
             if job.state.get("status") == "success":
@@ -73,20 +172,34 @@ class SkillTaxonomyRuntime:
         try:
             if previous is not None:
                 await previous.runtime.aclose()
+            if job.cancel_requested:
+                raise asyncio.CancelledError
+            if job.only_if_stale:
+                state = await self._read_status(job, "checking")
+                with _JOBS_LOCK:
+                    if job.only_if_stale and state.get("fresh"):
+                        job.state = state
+                        job.result = {"success": True, "data": state}
+                        return job.result
+                    job.state = {**job.state, "stage": "queued"}
+            with _JOBS_LOCK:
+                if job.cancel_requested:
+                    raise asyncio.CancelledError
+                # Core consumes force before its first progress callback.
+                job.building = True
             # Only the configured collection is publishable. Session overlays
             # belong exclusively to the Runtime's search binding.
             result = await job.runtime.retrieval.build(
-                force=force, progress=progress, disabled_capability_ids=self._disabled,
+                force=job.force, progress=progress, disabled_capability_ids=self._disabled,
                 source_by_id=self._sources,
             )
+            if job.cancel_requested:
+                raise asyncio.CancelledError
             if result.get("success"):
                 job.state = {**job.state, "status": "running", "stage": "capability_fingerprints"}
-                await build_catalog_fingerprints(self.config, self._model, force=force)
+                await build_catalog_fingerprints(self.config, self._model, force=job.force)
             job.result = result
-            job.state = self._runtime.retrieval.status(
-                disabled_capability_ids=self._disabled,
-                source_by_id=self._sources,
-            )
+            job.state = await self._read_status(job, "finalizing")
             return result
         except asyncio.CancelledError:
             job.state = {**job.state, "status": "cancelled", "stage": "cancelled"}
@@ -104,14 +217,21 @@ class SkillTaxonomyRuntime:
         job_state = dict(job.state) if job is not None else {}
         core_build_id = str(job_state.get("build_id") or "")
         if job is not None and job.task is not None and not job.task.done():
-            if job_state.get("stage") == "queued":
-                # Core binds the artifact root before emitting build progress.
-                # Report the host queue until that initialization has completed.
+            if job_state.get("stage") in {"queued", "checking", "finalizing"}:
+                # Polling must not rescan a directory already being inspected.
                 return {**job_state, "enabled": self.config.retrieval.enabled,
                         "build_id": job.job_id, "core_build_id": core_build_id}
         requested_id = core_build_id if job is not None and build_id == job.job_id else build_id
-        state = self._runtime.retrieval.status(build_id=requested_id or None,
-                                               disabled_capability_ids=self._disabled, source_by_id=self._sources)
+        try:
+            state = read_bound_catalog(self.index_root, lambda: self._runtime.retrieval.status(
+                build_id=requested_id or None, disabled_capability_ids=self._disabled, source_by_id=self._sources,
+            ))
+        except Exception:
+            # A failed automatic probe must remain observable even when the
+            # underlying inventory is still unreadable.
+            if job is None or job_state.get("status") != "failed" or build_id not in (None, job.job_id):
+                raise
+            state = {}
         if job is not None and job.task is not None:
             if not job.task.done() or job_state.get("status") in {"failed", "cancelled"}:
                 state = {**state, **job_state, "enabled": self.config.retrieval.enabled}
@@ -127,6 +247,9 @@ class SkillTaxonomyRuntime:
     async def cancel_at(cls, index_root: str | Path, *, build_id: str | None = None) -> dict[str, Any]:
         root = Path(index_root).expanduser().resolve()
         with _JOBS_LOCK:
+            if not build_id:
+                cls._generation += 1
+                cls._invalidated[root] = cls._generation
             job = _JOBS.get(root)
         if job is None or job.task is None or job.task.done():
             if job is not None:
@@ -140,22 +263,32 @@ class SkillTaxonomyRuntime:
                     "error": {"code": "build_id_mismatch"}}
 
         async def cancel_owner():
-            if job.state.get("stage") in {"queued", "capability_fingerprints"}:
+            stage = job.state.get("stage")
+            if stage == "capability_fingerprints" or (stage == "queued" and not job.building):
                 job.task.cancel()
-            else:
-                await job.runtime.retrieval.cancel_build(build_id=active_id or None)
-            try:
-                await asyncio.shield(job.task)
-            except asyncio.CancelledError:
-                pass
+            elif stage not in {"checking", "finalizing"} and not job.task.done():
+                # The owner was already matched above. The Core ID may change during publication.
+                await job.runtime.retrieval.cancel_build()
+            await drain_task(job.task)
             job.state = {**job.state, "status": "cancelled", "stage": "cancelled"}
             await job.runtime.aclose()
 
+        async def join_cancellation():
+            if job.cancellation is None:
+                job.cancellation = asyncio.create_task(cancel_owner())
+            try:
+                await asyncio.shield(job.cancellation)
+            except asyncio.CancelledError:
+                await drain_task(job.cancellation)
+                raise
+
+        with _JOBS_LOCK:
+            job.cancel_requested = True
         loop = asyncio.get_running_loop()
         if job.task.get_loop() is loop:
-            await cancel_owner()
+            await join_cancellation()
         else:
-            future = asyncio.run_coroutine_threadsafe(cancel_owner(), job.task.get_loop())
+            future = asyncio.run_coroutine_threadsafe(join_cancellation(), job.task.get_loop())
             await asyncio.wrap_future(future)
         return {"success": True, "result": "Skill taxonomy build cancellation completed.",
                 "data": {"state": "cancelled", "build_id": job.job_id, "core_build_id": active_id}}
@@ -163,6 +296,9 @@ class SkillTaxonomyRuntime:
     @classmethod
     async def cancel_all(cls) -> None:
         with _JOBS_LOCK:
+            cls._generation += 1
+            cls._shutdown_generation = cls._generation
+            cls._invalidated.clear()
             roots = tuple(_JOBS)
         for root in roots:
             await cls.cancel_at(root)

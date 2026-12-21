@@ -9,7 +9,13 @@ import { projectRegistryClient } from '../../features/workspace/projectRegistryC
 import type { ProjectInfo } from '../../features/workspace/projectTypes';
 import type { Session } from '../../types';
 import type { CronJobDTO, CronTaskUI, CronTemplateUI } from '../../types/cron';
-import { CRON_TEMPLATES, KNOWN_TARGET_KEYS, SELECTABLE_TARGET_KEYS } from './constants';
+import {
+  CRON_DEFAULT_MAX_JOBS_PER_USER,
+  CRON_TEMPLATES,
+  KNOWN_TARGET_KEYS,
+  SELECTABLE_TARGET_KEYS,
+} from './constants';
+import { quotaBlocksEnable } from './cronQuota';
 import { isTeamCronModeValue } from './cronMode';
 import { cronModelPayloadFields } from './cronModelSelection';
 import { normalizeWakeOffsetSeconds } from './cronWakeOffset';
@@ -24,6 +30,7 @@ import { useClickOutside } from './useClickOutside';
 import SimpleSelect from './SimpleSelect';
 import { isCronTargetOptionDisabled } from './xiaoyiCronTarget';
 import emptyIllustration from '../../assets/cron-empty.svg';
+import { isEnterprise } from '../../edition';
 import { PageToolbarSearch, toast } from '../ui';
 import './CronPanel.css';
 
@@ -373,6 +380,9 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const [enabledChannels, setEnabledChannels] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [success, setSuccess] = useState<string | null>(null);
+  // Web 面板配额：来自 cron.job.meta；读失败兜底默认 5（与 Gateway 代码默认一致）
+  const [maxJobsPerUser, setMaxJobsPerUser] = useState(CRON_DEFAULT_MAX_JOBS_PER_USER);
+  const [quotaMetaFallback, setQuotaMetaFallback] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabKey>('list');
   const [search, setSearch] = useState('');
@@ -639,6 +649,29 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     }
   }, []);
 
+  const loadJobMeta = useCallback(async () => {
+    // 个人版不限制启用个数：不应用配额、不展示配额提示
+    if (!isEnterprise()) {
+      setMaxJobsPerUser(Number.POSITIVE_INFINITY);
+      setQuotaMetaFallback(false);
+      return;
+    }
+    try {
+      const meta = await webRequest<{ max_jobs_per_user?: number }>('cron.job.meta');
+      const raw = meta?.max_jobs_per_user;
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+        setMaxJobsPerUser(Math.floor(raw));
+        setQuotaMetaFallback(false);
+      } else {
+        setMaxJobsPerUser(CRON_DEFAULT_MAX_JOBS_PER_USER);
+        setQuotaMetaFallback(true);
+      }
+    } catch {
+      setMaxJobsPerUser(CRON_DEFAULT_MAX_JOBS_PER_USER);
+      setQuotaMetaFallback(true);
+    }
+  }, []);
+
   // 按已启用频道决定推送下拉可选项；小艺额外要求 api_id 已配置（Issue #2497）
   const loadChannels = useCallback(async () => {
     try {
@@ -681,11 +714,11 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     void (async () => {
       // 首开关键路径（issue #4885）：cron.job.list 请求不依赖 project.list 的
       // 结果（只有 loadJobs 里的本地映射需要），两者并行把关键路径从两个串行
-      // 往返压到一个；channel.get 只影响推送下拉选项，一并并行
+      // 往返压到一个；channel.get / cron.job.meta 一并并行
       const projectsPromise = loadProjects();
-      await Promise.all([loadJobs(projectsPromise), loadChannels()]);
+      await Promise.all([loadJobs(projectsPromise), loadChannels(), loadJobMeta()]);
     })();
-  }, [loadChannels, loadJobs, loadProjects]);
+  }, [loadChannels, loadJobMeta, loadJobs, loadProjects]);
 
   // 供轮询/可见性刷新的静默重拉使用：始终指向最新的 projects，避免定时器闭包拿到挂载时
   // 的旧值（projects 是异步加载的，轮询早于它变化时也不该被锁死在空数组上）
@@ -800,6 +833,14 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const runningCount = useMemo(() => jobs.filter((j) => jobStatusKey(j) === 'running').length, [jobs]);
   const pausedCount = useMemo(() => jobs.filter((j) => jobStatusKey(j) === 'paused').length, [jobs]);
   const expiredCount = useMemo(() => jobs.filter((j) => jobStatusKey(j) === 'expired').length, [jobs]);
+  // 配额按用户全量（跨 work/code）启用且未过期任务计数，不跟当前模式列表过滤口径混用
+  const quotaRunningCount = useMemo(
+    () => allJobs.filter((j) => jobStatusKey(j) === 'running').length,
+    [allJobs],
+  );
+  // 仅企业版启用配额；个人版 maxJobsPerUser=Infinity，quotaFull 恒为 false
+  const quotaEnforced = isEnterprise() && Number.isFinite(maxJobsPerUser);
+  const quotaFull = quotaEnforced && quotaRunningCount >= maxJobsPerUser;
 
   async function handleCreateSubmit(value: CronTaskFormValue) {
     if (!drawerSubmitGuard.tryBegin()) return;
@@ -813,6 +854,10 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   }
 
   async function submitCreate(value: CronTaskFormValue) {
+    if (quotaBlocksEnable(value.enabled, false, quotaFull)) {
+      showCronError(t('cron.errors.quotaReached', { max: maxJobsPerUser }));
+      return;
+    }
     // 选中真实项目时以项目自身模式为准；未选项目时用当前定时任务有效模式（work/code）。
     const submittingWorkMode = value.workMode ?? activeWorkMode;
     try {
@@ -883,6 +928,12 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   }
 
   async function submitEdit(jobId: string, value: CronTaskFormValue) {
+    const existing = jobs.find((j) => j.id === jobId);
+    const alreadyRunning = !!existing && jobStatusKey(existing) === 'running';
+    if (quotaBlocksEnable(value.enabled, alreadyRunning, quotaFull)) {
+      showCronError(t('cron.errors.quotaReached', { max: maxJobsPerUser }));
+      return;
+    }
     try {
       const patch = {
         name: value.name.trim(),
@@ -940,6 +991,10 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
 
   // "启动"（恢复已暂停任务）是低风险操作，不需要像"停止"那样二次确认弹窗
   async function handleStart(job: CronTaskUI) {
+    if (quotaBlocksEnable(true, false, quotaFull)) {
+      showCronError(t('cron.errors.quotaReached', { max: maxJobsPerUser }));
+      return;
+    }
     try {
       await webRequest<{ job: CronJobDTO }>('cron.job.toggle', { id: job.id, enabled: true });
       clearCronError();
@@ -1313,6 +1368,15 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                 >
                   {t('cron.table.stop')}
                 </button>
+              ) : quotaFull ? (
+                <span
+                  className="text-sm text-text-muted/50 cursor-not-allowed select-none"
+                  title={t('cron.errors.quotaReached', { max: maxJobsPerUser }) ?? undefined}
+                  data-testid="cron-job-start-btn"
+                  data-variant="disabled"
+                >
+                  {t('cron.table.start')}
+                </span>
               ) : (
                 <button
                   onClick={() => void handleStart(job)}
@@ -1755,47 +1819,55 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
           </div>
         </div>
 
-        {/* 任务总数统计行；任务列表/执行历史都显示，"任务总数"字号跟任务列表表格正文一致（text-sm），
-            不用 text-lg 那么突出。任务列表额外带运行中/已暂停/过期三个分类计数（StatPill，复刻自
-            阶段1 demo）——这是任务本身状态的完整三态，不依赖后端。"运行失败"属于执行历史维度
-            （某一次执行的结果），不属于任务列表，不会出现在这里，见 backend-requests.md #1。
-            执行历史目前没有真实执行记录数据（tab 本身也被 CRON_HISTORY_UI_ENABLED 隐藏），先只保留
-            总数展示，不编造假的分类计数。空状态页面不显示这一行 */}
-        {(activeTab === 'list' || activeTab === 'history') && jobs.length > 0 && (
-          <div className="mb-4 flex items-center gap-3" data-testid="cron-stats-row">
-            <span className="text-sm font-bold text-text-strong" data-testid="cron-stats-total">
-              {t('cron.stats.total', { count: jobs.length })}
-            </span>
-            {activeTab === 'list' && (
-              <>
-                <StatPill
-                  icon={
-                    <span className="text-cron-running">
-                      <RunningIcon size={15} />
-                    </span>
-                  }
-                  label={t('cron.status.running')}
-                  count={runningCount}
-                />
-                <StatPill
-                  icon={
-                    <span className="text-text-muted">
-                      <BoldRingIcon />
-                    </span>
-                  }
-                  label={t('cron.status.paused')}
-                  count={pausedCount}
-                />
-                <StatPill
-                  icon={
-                    <span className="text-warn">
-                      <BoldRingIcon />
-                    </span>
-                  }
-                  label={t('cron.status.expired')}
-                  count={expiredCount}
-                />
-              </>
+        {/* 任务总数统计行；有任务时展示总数与（列表 tab）状态计数。列表 tab 常驻配额提示，
+            即使空列表也显示，方便用户创建前知晓上限。执行历史无配额提示。 */}
+        {(activeTab === 'list' || (activeTab === 'history' && jobs.length > 0)) && (
+          <div className="mb-4 flex flex-col gap-2" data-testid="cron-stats-row">
+            {jobs.length > 0 && (
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-bold text-text-strong" data-testid="cron-stats-total">
+                  {t('cron.stats.total', { count: jobs.length })}
+                </span>
+                {activeTab === 'list' && (
+                  <>
+                    <StatPill
+                      icon={
+                        <span className="text-cron-running">
+                          <RunningIcon size={15} />
+                        </span>
+                      }
+                      label={t('cron.status.running')}
+                      count={runningCount}
+                    />
+                    <StatPill
+                      icon={
+                        <span className="text-text-muted">
+                          <BoldRingIcon />
+                        </span>
+                      }
+                      label={t('cron.status.paused')}
+                      count={pausedCount}
+                    />
+                    <StatPill
+                      icon={
+                        <span className="text-warn">
+                          <BoldRingIcon />
+                        </span>
+                      }
+                      label={t('cron.status.expired')}
+                      count={expiredCount}
+                    />
+                  </>
+                )}
+              </div>
+            )}
+            {activeTab === 'list' && quotaEnforced && (
+              <p className="text-xs text-text-muted" data-testid="cron-quota-hint">
+                {t('cron.stats.quotaHint', { max: maxJobsPerUser, running: quotaRunningCount })}
+                {quotaMetaFallback
+                  ? ` ${t('cron.stats.quotaMetaFallback', { default: maxJobsPerUser })}`
+                  : null}
+              </p>
             )}
           </div>
         )}

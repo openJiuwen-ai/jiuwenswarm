@@ -28,6 +28,11 @@ from typing import Any, TypeVar
 
 import portalocker
 
+# Relocated to the host-free tools layer (see kinds.py).
+from jiuwenswarm.clouddoc.providers.kinds import (
+    get_clouddoc_state_path,
+)
+
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
@@ -50,11 +55,6 @@ _SCHEMA_VERSION = 1
 # ``dispatched_at`` -- that no code reads. They are kept deliberately: the state file is
 # human-readable JSON, and after an incident the first question about any record is when
 # it was written. Do not add another unless it answers that question too.
-
-# Relocated to the host-free tools layer (see kinds.py).
-from jiuwenswarm.clouddoc.providers.kinds import (
-    get_clouddoc_state_path,
-)
 
 
 def _now() -> float:
@@ -243,6 +243,36 @@ class CloudDocStore:
 
         await self._mutate(run)
 
+    async def keep_alive(self, doc_id: str, comment_ids: set[str]) -> None:
+        """Restamp the keys of comments that are still open.
+
+        A key is forgotten after the time window, and a comment still open after it
+        would then look new and be answered again. Restamped on each poll that still
+        sees the comment, a key ages out only once its comment has gone or been
+        resolved. Written only when some key is past half its window.
+        """
+        prefix = f"clouddoc:{doc_id}:"
+
+        def stale(entry: dict, now: float) -> list[str]:
+            out = []
+            for key, t in entry["triggered_ids"].items():
+                if not key.startswith(prefix) or now - (_number(t) or now) <= TRIGGERED_TTL_SEC / 2:
+                    continue
+                if key[len(prefix):].rsplit(":", 1)[0] in comment_ids:
+                    out.append(key)
+            return out
+
+        if not await self._query(lambda data: stale(self._doc_unlocked(data, doc_id), self._now_fn())):
+            return
+
+        def run(data: dict) -> None:
+            entry = self._doc_unlocked(data, doc_id)
+            now = self._now_fn()
+            for key in stale(entry, now):
+                entry["triggered_ids"][key] = now
+
+        await self._mutate(run)
+
     async def unmark_triggered(self, doc_id: str, keys: list[str]) -> None:
         """Give dedup keys back. The dispatch order writes the key before the
         placeholder goes out; when the placeholder fails there is no turn behind
@@ -325,6 +355,18 @@ class CloudDocStore:
         def run(data: dict) -> None:
             entry = self._doc_unlocked(data, doc_id)
             entry["conventions"] = {"hash": content_hash, "acked_at": self._now_fn()}
+
+        await self._mutate(run)
+
+    async def forget_conventions(self, doc_id: str) -> None:
+        """Drop the acknowledgement once no conventions are live, so reinstated ones are
+        acknowledged afresh. Written only when there is something to drop.
+        """
+        if not await self.get_conventions(doc_id):
+            return
+
+        def run(data: dict) -> None:
+            self._doc_unlocked(data, doc_id)["conventions"] = None
 
         await self._mutate(run)
 

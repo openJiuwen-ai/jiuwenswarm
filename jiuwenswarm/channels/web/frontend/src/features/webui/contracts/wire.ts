@@ -75,6 +75,7 @@ export const WEBUI_COMPONENT_SCHEMA_VERSION = 1;
 export const WEBUI_COMPONENT_EVENTS = [
   'ui.click',
   'ui.change',
+  'ui.values_change',
   'ui.press_enter',
   'ui.search',
   'ui.clear',

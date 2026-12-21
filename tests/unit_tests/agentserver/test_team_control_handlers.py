@@ -217,3 +217,42 @@ async def test_team_control_rejects_missing_identity_before_access(
     ok, payload = await _call(getattr(handlers, handler_name), request)
     assert not ok
     assert payload["code"] == "FORBIDDEN"
+
+
+@pytest.mark.asyncio
+async def test_worker_dispatches_team_quota_for_requesting_user(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.enterprise.team import quota
+    from jiuwenswarm.server import dispatch
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(dispatch, "HANDLERS", dispatch.HANDLERS.copy())
+    dispatch._register_enterprise_team_handlers()
+    service = quota.TeamQuotaService(sqlite_path=tmp_path / "team_quota.db")
+    lease = service.reserve_team_create(MEMBER, "member-session")
+    service.commit_lease(lease, team_id="member-team")
+    monkeypatch.setattr(quota, "get_team_quota_service", lambda: service)
+
+    async def run_in_test_store(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr("jiuwenswarm.infrastructure.db.team_store_actor.run_team_store", run_in_test_store)
+
+    server = object.__new__(AgentWebSocketServer)
+    runtime = SimpleNamespace(resolve_manager=AsyncMock(return_value=object()))
+    server._execution_runtime = lambda: runtime
+    server._handle_unary = AsyncMock()
+    ws = _FakeWS()
+    request = _request(ReqMethod.TEAM_QUOTA_GET, MEMBER, {})
+
+    await server.dispatch_parsed_request(ws, request, asyncio.Lock())
+
+    server._handle_unary.assert_not_awaited()
+    assert len(ws.sent) == 1
+    response = parse_agent_server_wire_unary(json.loads(ws.sent[0]))
+    assert response.request_id == request.request_id
+    assert response.ok
+    assert response.payload["teams"]["used"] == 1
+    assert response.payload["teams"]["occupying_ids"] == ["member-team"]

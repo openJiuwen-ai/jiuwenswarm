@@ -16,6 +16,8 @@ from os import SEEK_END
 from pathlib import Path
 from typing import Any
 
+from agent_gateway.common.security.ws_origin import get_header_value
+
 from jiuwenswarm.common.process_identity import (
     ProcessIdentity,
     process_identity_matches,
@@ -782,6 +784,15 @@ class RuntimeSupervisor:
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         request_id = str(request.request_id or "")
         dispatch_id = uuid.uuid4().hex
+        # Connection-level identity forward (P1 gate, Front/Worker split): copy
+        # X-Jiuwen-Gateway-Internal from this protocol connection's handshake
+        # headers into the IPC envelope so the Worker-side gate can compare it
+        # against the shared secret. The value is not validated here — the gate
+        # stays the single decision point, so a forged handshake header cannot
+        # pass without knowing the secret itself.
+        internal_token = (get_header_value(
+            getattr(ws, "request_headers", None), "X-Jiuwen-Gateway-Internal"
+        ) or "").strip()
         logger.info(
             "[Supervisor] request_sending request_id=%s session_id=%s dispatch_id=%s worker_id=%s "
             "worker_instance=%s generation=%s",
@@ -806,6 +817,7 @@ class RuntimeSupervisor:
                         "session_id": request.session_id or "",
                         "worker_id": worker_id,
                         "payload": payload,
+                        **({"gateway_internal": internal_token} if internal_token else {}),
                     }
                 )
                 logger.info("[Supervisor] request_sent request_id=%s dispatch_id=%s generation=%s",
