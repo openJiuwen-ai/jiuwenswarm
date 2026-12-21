@@ -158,11 +158,11 @@ export function buildMemberToolExecutions(
     const result = event.tool_call_id ? results.get(event.tool_call_id) : undefined;
     const normalizedResult = result?.tool_result;
     const reviewer = memberToolReview(event, result);
-    const reviewerStatus = reviewer?.final_reviewer_status ?? reviewer?.reviewer_status;
-    // 无结果的工具调用只在成员仍在运行或审核进行中时显示执行中；成员已结束时按审核结果收尾。
+    // 无结果的工具调用只在成员仍在运行时显示执行中；成员已结束时按审核结果收尾，
+    // 历史上的 in_progress 审核状态不能把已停止成员的工具继续留在转圈状态。
     const status = normalizedResult ? resolveExecutionStatus(normalizedResult)
       : result ? result.tool_success === false ? 'error' : 'completed'
-        : memberRunning || reviewerStatus === 'in_progress' ? 'pending'
+        : memberRunning ? 'pending'
           : reviewerIndicatesFailure(reviewer) ? 'error' : 'completed';
     executions.push({
       toolCallId: callId,

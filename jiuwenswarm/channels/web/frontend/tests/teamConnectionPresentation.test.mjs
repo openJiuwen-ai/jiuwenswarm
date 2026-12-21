@@ -46,6 +46,8 @@ test('members presented idle after runtime loss count as stopped for conversatio
 
   // 运行时已不可用：卡片按空闲展示，对话里的无结果工具也按已结束收尾。
   assert.equal(isTeamMemberPresentedRunning(true, 'runner', 'running', unavailable), false);
+  assert.equal(isTeamMemberPresentedRunning(true, 'runner', 'busy', unavailable), false);
+  assert.equal(isTeamMemberPresentedRunning(true, 'runner', 'running', { memberIds: ['runner'] }), false);
   assert.equal(isTeamMemberPresentedRunning(true, 'runner', 'running', null), true);
   assert.equal(isTeamMemberPresentedRunning(false, 'runner', 'idle', unavailable), false);
   assert.equal(isTeamMemberPresentedRunning(true, 'other', 'running', unavailable), true);

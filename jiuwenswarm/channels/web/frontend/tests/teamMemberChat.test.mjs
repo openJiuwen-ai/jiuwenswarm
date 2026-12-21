@@ -182,7 +182,8 @@ test('reviewer state and update-only patches do not keep finished member tools r
     tool_update_only: true,
   });
   assert.equal(buildMemberToolExecutions('codex-dev', [call, patch], false).length, 1);
-  assert.equal(buildMemberToolExecutions('codex-dev', [call], false)[0].status, 'pending');
+  assert.equal(buildMemberToolExecutions('codex-dev', [call], true)[0].status, 'pending');
+  assert.equal(buildMemberToolExecutions('codex-dev', [call], false)[0].status, 'completed');
 
   const approved = { ...call, tool_reviewer: { final_reviewer_status: 'approved' } };
   assert.equal(buildMemberToolExecutions('codex-dev', [approved], false)[0].status, 'completed');
