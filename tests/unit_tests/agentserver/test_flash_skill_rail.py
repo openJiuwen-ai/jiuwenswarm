@@ -203,8 +203,22 @@ def test_730_acceleration_exception_clarifies_new_deliverable() -> None:
 
     assert "另起一份新交付物" in _EXECUTION_RULES_CN
     assert "不得沿用旧任务记录" in _EXECUTION_RULES_CN
+    assert "already_done" in _EXECUTION_RULES_CN
     assert "new deliverable" in _EXECUTION_RULES_EN
     assert "must not reuse the old task record" in _EXECUTION_RULES_EN
+    assert "already_done" in _EXECUTION_RULES_EN
+
+
+def test_730_and_750_todo_rules_align() -> None:
+    """P2 回归：730 与 750 拼装后待办规则不冲突——730 明确新交付物建 todo，750 有待办时更新。"""
+    from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import _EXECUTION_RULES_CN
+    from jiuwenswarm.agents.harness.flash.rails.flash_turbo_prompt_rail import FlashTurboPromptRail
+
+    assert "另起一份新交付物" in _EXECUTION_RULES_CN
+    assert "already_done" in _EXECUTION_RULES_CN
+    turbo = FlashTurboPromptRail()._build_guide_text("cn", ["docx-craft"])
+    assert "有待办时" in turbo
+    assert "todo" in turbo
 
 
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
