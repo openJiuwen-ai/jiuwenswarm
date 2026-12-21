@@ -266,7 +266,6 @@ def test_apply_provider_patches_includes_split_responses_client(monkeypatch):
         "_patch_openai_modelarts_tool_choice",
         "_patch_openai_tool_call_fragments",
         "_patch_openai_litellm_agent_id",
-        "_install_stream_reuse",
     ):
         monkeypatch.setattr(
             compat,

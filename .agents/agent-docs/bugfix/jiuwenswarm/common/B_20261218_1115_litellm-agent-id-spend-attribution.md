@@ -82,9 +82,7 @@ JiuwenSwarm 还是其他调用方，按产品线核算用量与成本缺少事�
   均不写入；`_uses_affinity_gateway` 缺失按非 affinity 处理；无任何请求体构造方法
   的类跳过安装并告警；两个构造方法分属不同类时分别包装各自生效；安装入口在
   `ResponsesModelClient` 可导入时一并包装；重复安装补丁保持幂等。全部通过，
-  该文件 23 项通过。
-- `tests/unit_tests/agentserver/test_agentserver_regressions.py` 59 项通过，
-  确认新增补丁不影响既有启动期运行时补丁安装顺序与容错。
+  该文件 21 项通过（develop 基线不含 0.2.10 分支独有的 2 项 stream 相关用例）。
 - 用真实 `OpenAIModelClient`（`api_base` 指向 LiteLLM 形态地址）在
   `JIUWENSWARM_RUNTIME_PROFILE=agentos` 下构造请求，`_build_request_params`
   返回 `metadata={'agent_id': 'jiuwenswarm'}`，`_build_responses_request_body`
