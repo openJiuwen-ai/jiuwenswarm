@@ -75,9 +75,9 @@ source_plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_02_02](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_02_colleague-connections.md) | 连接记录、连接归属查询和员工发布处理均已存在，另有三渠道共用身份的专门回归入口。 | 原第 11 节 canonical Agent 草稿不能代替第 12 节及当前连接实现；不按历史草稿新建绑定表。 |
-| [F_02](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_colleague-management.md) | PersistentAgentService、PersistentAgentRepository 与 ColleagueSettings 维护员工设置和发布配置。 | 保存设置、发布版本及任务执行完成是不同状态；真实用户入口验收仍看原记录。 |
-| [F_10](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_web-colleague-management.md) | JiuwenMateWebAdapter.handle 和员工服务提供 Web 管理 RPC 与配置操作。 | 管理 API 存在不证明原计划中所有浏览器交互已验收，也不复用静态 UI 设计作为真实后端完成证据。 |
+| [F_02_02](../../../feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md) | 连接记录、连接归属查询和员工发布处理均已存在，另有三渠道共用身份的专门回归入口。 | 原第 11 节 canonical Agent 草稿不能代替第 12 节及当前连接实现；不按历史草稿新建绑定表。 |
+| [F_02](../../../feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md) | PersistentAgentService、PersistentAgentRepository 与 ColleagueSettings 维护员工设置和发布配置。 | 保存设置、发布版本及任务执行完成是不同状态；真实用户入口验收仍看原记录。 |
+| [F_10](../../../feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md) | JiuwenMateWebAdapter.handle 和员工服务提供 Web 管理 RPC 与配置操作。 | 管理 API 存在不证明原计划中所有浏览器交互已验收，也不复用静态 UI 设计作为真实后端完成证据。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -167,9 +167,9 @@ WeLink 办公操作的运行契约与持久化回执由[《JiuwenMate WeLink 邮
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_02_02 | [F_02_02 JiuwenMate 同事配置与连接聚合：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_02_colleague-connections.md) | [test_colleague_connections.py](../../../../../tests/unit_tests/server/jiuwenmate/test_colleague_connections.py)、[test_three_channel_shared_agent.py](../../../../../tests/unit_tests/server/jiuwenmate/test_three_channel_shared_agent.py) |
-| F_02 | [F_02 JiuwenMate 同事定义与配置发布：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_colleague-management.md) | [test_core_contract.py](../../../../../tests/unit_tests/server/jiuwenmate/test_core_contract.py)、[test_web_adapter.py](../../../../../tests/unit_tests/server/jiuwenmate/test_web_adapter.py) |
-| F_10 | [F_10 JiuwenMate Web 同事管理接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_web-colleague-management.md) | [test_web_adapter.py](../../../../../tests/unit_tests/server/jiuwenmate/test_web_adapter.py) |
+| F_02_02 | [F_02_02 JiuwenMate 同事配置与连接聚合：实施与决策记录](../../../feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md) | [test_colleague_connections.py](../../../../../tests/unit_tests/server/jiuwenmate/test_colleague_connections.py)、[test_three_channel_shared_agent.py](../../../../../tests/unit_tests/server/jiuwenmate/test_three_channel_shared_agent.py) |
+| F_02 | [F_02 JiuwenMate 同事定义与配置发布：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md) | [test_core_contract.py](../../../../../tests/unit_tests/server/jiuwenmate/test_core_contract.py)、[test_web_adapter.py](../../../../../tests/unit_tests/server/jiuwenmate/test_web_adapter.py) |
+| F_10 | [F_10 JiuwenMate Web 同事管理接入：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md) | [test_web_adapter.py](../../../../../tests/unit_tests/server/jiuwenmate/test_web_adapter.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -211,7 +211,7 @@ WeLink 办公操作的运行契约与持久化回执由[《JiuwenMate WeLink 邮
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-02、JM-10 管理子范围 及 [F_02_02_colleague-connections](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_02_colleague-connections.md)、[F_02_colleague-management](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_colleague-management.md)、[F_10_web-colleague-management](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_web-colleague-management.md)，仅校准已有专题的管理阶段。配置服务、发布及连接管理已有组件和部分真实页面证据；F_02_02 的三渠道身份与连接联合验收、F_10 的管理入口完整验收仍未关闭，局部页面验证不替代专题交付确认。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-02、JM-10 管理子范围 及 [F_02_02_colleague-connections](../../../feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md)、[F_02_colleague-management](../../../feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md)、[F_10_web-colleague-management](../../../feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md)，仅校准已有专题的管理阶段。配置服务、发布及连接管理已有组件和部分真实页面证据；F_02_02 的三渠道身份与连接联合验收、F_10 的管理入口完整验收仍未关闭，局部页面验证不替代专题交付确认。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -225,9 +225,9 @@ WeLink 办公操作的运行契约与持久化回执由[《JiuwenMate WeLink 邮
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_02_02_colleague-connections | [F_02_02_colleague-connections.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_02_colleague-connections.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_02_02 JiuwenMate 同事配置与连接聚合：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_02_colleague-connections.md) |
-| F_02_colleague-management | [F_02_colleague-management.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_colleague-management.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_02 JiuwenMate 同事定义与配置发布：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_colleague-management.md) |
-| F_10_web-colleague-management | [F_10_web-colleague-management.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_web-colleague-management.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_10 JiuwenMate Web 同事管理接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_web-colleague-management.md) |
+| F_02_02_colleague-connections | [F_02_02_colleague-connections.md](../../../feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_02_02 JiuwenMate 同事配置与连接聚合：实施与决策记录](../../../feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md) |
+| F_02_colleague-management | [F_02_colleague-management.md](../../../feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_02 JiuwenMate 同事定义与配置发布：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md) |
+| F_10_web-colleague-management | [F_10_web-colleague-management.md](../../../feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_10 JiuwenMate Web 同事管理接入：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

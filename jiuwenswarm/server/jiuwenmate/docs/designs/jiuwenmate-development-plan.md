@@ -27,7 +27,7 @@
 - 特性是有明确责任和验收边界的开发单元；开工硬前置只列独立实现必需的直接前置（间接前置不重复列出）；交付节点 S0～S3 表示若干特性与真实依赖汇合后的可演示结果，不计入特性数。
 - 新增或调整特性时，同步第 2 节定义、第 3 节图和第 4 节表。认领、开发、验证或阻塞变化时，更新第 4 节的“状态”“负责人”“证据”“最近更新”，并在同一次更新中同步对应 feature 的管理字段。
 - 状态统一使用“待开始、进行中、阻塞、待验收、完成”。只通过宿主替身验证时，状态为“待验收”，并在证据中写明“宿主组件通过，联合验收待完成”。
-- 代码开发前在 [features/](../features/) 建立或更新对应 feature，契约变化同步 `specs/`。本计划遵循 [docs/AGENTS.md](../AGENTS.md)，结构参照 [特性开发计划模板](../templates/feature-development-plan-template.md)。按目录约定，第 4 节的证据列名为“证据”，对应模板中的“进展说明”。
+- 代码开发前在 [features/](../../../../../.agents/agent-docs/feature-impl/INDEX.md) 建立或更新对应 feature，契约变化同步 `specs/`。本计划遵循 [docs/AGENTS.md](../AGENTS.md)，结构参照 [特性开发计划模板](../templates/feature-development-plan-template.md)。按目录约定，第 4 节的证据列名为“证据”，对应模板中的“进展说明”。
 - 编号说明：JM 编号是本计划的条目编号，2026-10-13 前称 SW 编号，序号不变（`SW-01` 即 `JM-01`）。PA 编号表示 agent-core 的工作。验收编号使用 `JM-xx-V-xx`，由本计划定义，feature 沿用。
 
 **术语**
@@ -87,7 +87,7 @@
 - **来源验证点与共享场景：** 架构第 11.5 节“版本与调用隔离” → JM-01-V-03 → 主责 JM-01，协同 JM-03 → S0（组件）、S1（真实执行）。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S0；真实执行在 S1 与 PA-05、PA-10 联合验证。
-- **设计索引：** [F_01 核心契约适配](../features/F_01_core-contract.md)；架构第 4.1、4.3 节。
+- **设计索引：** [F_01 核心契约适配](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md)；架构第 4.1、4.3 节。
 
 ### JM-02 同事定义与配置发布
 
@@ -108,7 +108,7 @@
   - “权限与凭据”的查询脱敏部分 → JM-02-V-04 → 主责 JM-02，协同 JM-10 → S1。
 - **前端独立验证：** 同事页面入口在 JM-10；模型保存后台刷新反馈使用现有模型设置页，`test:model-refresh` 覆盖独立轮询、失败、超时、断连、保存关闭弹窗和初始状态，契约见 S_03，实际结果见 F_02。
 - **联合交付与开放条件：** 参与 S0；页面可见小九须待 JM-10 接入。
-- **设计索引：** [F_02 同事定义与配置发布](../features/F_02_colleague-management.md)；[S_03 模型后台刷新](../specs/S_03_model-refresh.md)；架构第 4.1、4.2、7.3 节。同事配置与连接聚合方案及实现记录见 [F_02_02](../features/F_02_02_colleague-connections.md)，契约见 [S_04](../specs/S_04_colleague-connections.md)：2026-10-30 新式 Web／飞书／钉钉绑定共用 canonical Agent，按平台隔离 Session，历史连接保留；当前实现与本地回归见 F_02_02 §12 和三渠道方案第 13 节。旧 §11 迁移草稿不作为当前契约；真实渠道联合验收待完成，不改变 JM-02 整项负责人、排期及验收状态。
+- **设计索引：** [F_02 同事定义与配置发布](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md)；[S_03 模型后台刷新](../specs/S_03_model-refresh.md)；架构第 4.1、4.2、7.3 节。同事配置与连接聚合方案及实现记录见 [F_02_02](../../../../../.agents/agent-docs/feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md)，契约见 [S_04](../specs/S_04_colleague-connections.md)：2026-10-30 新式 Web／飞书／钉钉绑定共用 canonical Agent，按平台隔离 Session，历史连接保留；当前实现与本地回归见 F_02_02 §12 和三渠道方案第 13 节。旧 §11 迁移草稿不作为当前契约；真实渠道联合验收待完成，不改变 JM-02 整项负责人、排期及验收状态。
 - **2026-11-04 子特性修正：** 团队版现有飞书／钉钉渠道 ID 唯一绑定已实现并通过本地回归；原子写入拒绝其他员工占用，同员工可重复保存，明确解除后才可换绑。后续补齐提交 ID 的有效值校验和重载失败后的持久绑定清理；个人版设置行为与 `feishu_enterprise` 不在本轮范围。两轮共新增 27 项后端用例，相关回归 348 项通过、12 项 WeLink 既有失败，前端 build 通过；详细证据见 F_02_02 §12。保持本条整项状态、负责人及联合验收范围不变。
 - **2026-11-09 拆仓迁移：** 独立 Gateway 与 Swarm 本地联合回归通过。打包交付等待 Gateway 提交发布和 Swarm 锁定版本升级。见 F_02_02 §12。
 
@@ -138,7 +138,7 @@
 - **来源验证点与共享场景：** 架构第 11.5 节“版本与调用隔离” → JM-03-V-03 → 协同 JM-03（主责 JM-01）→ S0、S1。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S0；调度与渠道接入后在 S1、S2a 联合验证。
-- **设计索引：** [F_03 会话定位与请求受理](../features/F_03_session-request.md)；架构第 2.1、6.1、9.2 节。
+- **设计索引：** [F_03 会话定位与请求受理](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md)；架构第 2.1、6.1、9.2 节。
 
 ### JM-04 事件提交端口
 
@@ -161,7 +161,7 @@
 - **来源验证点与共享场景：** “日志缺失被误判为工具未执行”场景的日志缺口语义 → JM-04-V-02 → 协同 JM-04（主责 JM-13）→ S2c。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S0；与真实执行的联调在 S1，对端为 PA-04、PA-08。
-- **设计索引：** [F_04 事件提交端口](../features/F_04_commit-port.md)；架构第 6.2、6.3、7.2 节。
+- **设计索引：** [F_04 事件提交端口](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md)；架构第 6.2、6.3、7.2 节。
 
 ### JM-05 窗口持久化后端
 
@@ -177,7 +177,7 @@
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S0；长上下文在 S2a 与 PA-10～PA-12 联合验证。
-- **设计索引：** [F_05 窗口持久化后端](../features/F_05_window-backend.md)；架构第 7.1、7.3 节。
+- **设计索引：** [F_05 窗口持久化后端](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md)；架构第 7.1、7.3 节。
 
 ### JM-06 模型预算端口
 
@@ -193,7 +193,7 @@
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S0；真实执行时与 PA-05、PA-07、PA-11 联合验证。
-- **设计索引：** [F_06 模型预算端口](../features/F_06_budget-port.md)；架构第 9.3 节。
+- **设计索引：** [F_06 模型预算端口](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md)；架构第 9.3 节。
 
 ### JM-07 同事管理器、Session 排队器与执行驱动
 
@@ -214,12 +214,12 @@
 - **来源验证点与共享场景：** 架构第 11.5 节“顺序、控制与关闭” → JM-07-V-02 → 主责 JM-07，协同 JM-12 → S1。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S1；正式执行联调依赖 JM-04～JM-06 及 PA-05、PA-06、PA-10；续做再联调 PA-17、PA-18。
-- **设计索引：** [F_07 同事管理器、Session 排队器与执行驱动](../features/F_07_execution-driver.md)；架构第 4.3、5.2 节。
+- **设计索引：** [F_07 同事管理器、Session 排队器与执行驱动](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md)；架构第 4.3、5.2 节。
 
 ### JM-08 飞书接入与群内分发
 
 - **目标与范围：** 为新版 AI 同事接入现有飞书连接能力，新建消息标准化和群内分发逻辑。个人版飞书路由保持原状。
-- **责任与契约：** 所有者本地 Feishu 应用配置的 `persistent_agent_id` 指向 JiuwenMate 同事的 canonical Agent ID，与 Web 相同；不创建 Feishu 专属 Persistent Agent（2026-10-28，见 [F_02_02](../features/F_02_02_colleague-connections.md) / [S_04](../specs/S_04_colleague-connections.md)）。Gateway 与 `server/jiuwenmate/feishu_group_fanout.py` 按接收通道 `app_id` 校验并路由到唯一 namespace / Agent。随后标准化 Feishu 事件、按平台事件身份生成稳定 `source_ref` 并交给 JM-03 受理。入口接入 `message_handler.py` 与 Feishu channel，个人版既有路由保持不变。新式钉钉绑定也使用相同 canonical Agent，历史独立连接在重绑前兼容；见 F_02_02 第 12 节。
+- **责任与契约：** 所有者本地 Feishu 应用配置的 `persistent_agent_id` 指向 JiuwenMate 同事的 canonical Agent ID，与 Web 相同；不创建 Feishu 专属 Persistent Agent（2026-10-28，见 [F_02_02](../../../../../.agents/agent-docs/feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md) / [S_04](../specs/S_04_colleague-connections.md)）。Gateway 与 `server/jiuwenmate/feishu_group_fanout.py` 按接收通道 `app_id` 校验并路由到唯一 namespace / Agent。随后标准化 Feishu 事件、按平台事件身份生成稳定 `source_ref` 并交给 JM-03 受理。入口接入 `message_handler.py` 与 Feishu channel，个人版既有路由保持不变。新式钉钉绑定也使用相同 canonical Agent，历史独立连接在重绑前兼容；见 F_02_02 第 12 节。
 - **开工硬前置：** JM-02 的同事定义；JM-03 的 Session 定位与受理。
 - **独立验证入口：** `tests/unit_tests/gateway/test_persistent_group_fanout.py`。
 - **独立验证条件：** 组件验证使用飞书事件样本；真机验证须使用测试应用、测试群，并具备应用接收权限。
@@ -230,7 +230,7 @@
 - **来源验证点与共享场景：** “多 Bot 收到同一消息时遗漏某个同事或重复执行” → JM-08-V-02 → 主责 JM-08，协同 JM-03 → S2a。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S2a；PA-07 就绪后才放行群执行。
-- **设计索引：** [F_08 飞书接入与群内分发](../features/F_08_feishu-group-fanout.md)；架构第 5.3、9.1 节及附录 A。
+- **设计索引：** [F_08 飞书接入与群内分发](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md)；架构第 5.3、9.1 节及附录 A。
 
 ### JM-09 结果投递服务
 
@@ -249,15 +249,15 @@
   - “结果投递失败导致业务任务重跑” → JM-09-V-03 → 主责 JM-09 → S2a。
   - 架构第 11.5 节“阶段完成与未知结果” → JM-09-V-03 → 主责 JM-09，协同 JM-13 → S2a、S2c。
 - **前端独立验证：** 不适用。
-- **联合交付与开放条件：** 文本 Web 投递参与 S1，文本飞书投递及消息媒介的群接力参与 S2a。真实 Agent 执行需对应 core 执行链集成；目标员工响应依赖 PA-07 与 JM-08 入站联调。文件子范围依赖 PA-08。详见 [F_09](../features/F_09_web-and-feishu-result-delivery.md) 的剩余闭环条件。
-- **设计索引：** [F_09 Web 与飞书结果投递](../features/F_09_web-and-feishu-result-delivery.md)；架构第 6.3、8.2 节。
+- **联合交付与开放条件：** 文本 Web 投递参与 S1，文本飞书投递及消息媒介的群接力参与 S2a。真实 Agent 执行需对应 core 执行链集成；目标员工响应依赖 PA-07 与 JM-08 入站联调。文件子范围依赖 PA-08。详见 [F_09](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md) 的剩余闭环条件。
+- **设计索引：** [F_09 Web 与飞书结果投递](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md)；架构第 6.3、8.2 节。
 
 ### JM-10 Web 接入与同事页面
 
 - **目标与范围：** 在 `agent_ws_server.py` 接入独立的后台消费，并让前端 `channels/web/frontend/src/features/jiuwenmate/` 和消息组件对接服务端。同事管理部分只依赖 JM-02，可以先行开发；群展示随 JM-08、JM-09 验收。
 - **责任与契约：** 把服务端事件转换为产品协议，不向前端暴露 core 运行对象。打开同事页时，先调用 JM-02 的 `ensure_default_colleague`，再加载同事列表。
 - **开工硬前置：** JM-02 的管理服务；JM-04 的事件存储；JM-07 的执行驱动。其中同事管理子范围只需 JM-02。
-- **独立验证入口：** 前端同事页；Web 断开与状态重查测试放在 `tests/integration_tests/jiuwenmate/`（已建立，见 [F_10_02](../features/F_10_02_web-private-chat.md)）。
+- **独立验证入口：** 前端同事页；Web 断开与状态重查测试放在 `tests/integration_tests/jiuwenmate/`（已建立，见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)）。
 - **独立验证条件：** 前端可依据接口契约和模拟数据独立验证；断线续跑须有真实后端。
 - **验收标准：**
   1. JM-10-V-01：创建、设置、发消息、查历史和查状态均可用；打开同事页后小九可见。
@@ -266,7 +266,7 @@
 - **来源验证点与共享场景：** “前端断线导致后台任务退出” → JM-10-V-02 → 主责 JM-10，协同 JM-07 → S1。
 - **前端独立验证：** 在同事页使用模拟接口，核对加载、空列表、成功、失败和重复操作等状态。同事管理子范围已改为调用后端；私聊、历史与状态已接入后端，并经 core 正式执行入口验证（模型为替身）；真实模型的浏览器验收待 S1。
 - **联合交付与开放条件：** 参与 S1；IM 记录展示参与 S2a。
-- **设计索引：** 同事管理子范围见 [F_10 Web 同事管理接入](../features/F_10_web-colleague-management.md)；其余子范围开工前建档；架构第 4.4 节。
+- **设计索引：** 同事管理子范围见 [F_10 Web 同事管理接入](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md)；其余子范围开工前建档；架构第 4.4 节。
 
 ### JM-11 群公共记录与搜索
 
@@ -287,7 +287,7 @@
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 当前群读取参与 S2a，直接对接 PA-07、PA-23；跨群搜索按 JM-21 子范围单独开放。PA-11、PA-12 参与后续长上下文联合场景，不是归档、当前群读取或跨群搜索的开工硬前置。真实执行需另核对最新 core 的容量配置与可靠计数支持。
-- **设计索引：** [F_11 群公共记录与搜索](../features/F_11_group-public-records.md)；[F_21 跨群搜索](../features/F_21_cross-group-search.md)；[F_11_02 群目录动态上下文](../features/F_11_02_group-directory-attachment.md)（2026-11-05：两渠道统一可信消息登记、active 目录、退出与分享授权事务失效；474 项定向回归通过，真实平台生命周期联调待验收）。
+- **设计索引：** [F_11 群公共记录与搜索](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md)；[F_21 跨群搜索](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md)；[F_11_02 群目录动态上下文](../../../../../.agents/agent-docs/feature-impl/F_20261104_jiuwenmate_group-directory-attachment.md)（2026-11-05：两渠道统一可信消息登记、active 目录、退出与分享授权事务失效；474 项定向回归通过，真实平台生命周期联调待验收）。
 
 ### JM-12 执行控制服务
 
@@ -307,7 +307,7 @@
   - 架构第 11.5 节“权限与凭据”的业务主体检查部分 → JM-12-V-01 → 主责 JM-12，协同 JM-10 → S1。
 - **前端独立验证：** 停止 / 取消按钮的交互随 JM-10 验证。
 - **联合交付与开放条件：** 参与 S1，对端为 PA-05。
-- **设计索引：** [F_12](../features/F_12_execution-control.md)；架构第 8.3、9.1 节。
+- **设计索引：** [F_12](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md)；架构第 8.3、9.1 节。
 
 ### JM-13 续做与恢复服务
 
@@ -326,7 +326,7 @@
 - **来源验证点与共享场景：** “日志缺失被误判为工具未执行” → JM-13-V-03 → 主责 JM-13，协同 JM-04 → S2c。
 - **前端独立验证：** 不适用。
 - **联合交付与开放条件：** 参与 S2c。中断后的续做重新排队并带上 `recovery_ref`；停止后继续和条件恢复后的重新排队仍未接入。确认恢复不走这条路径。
-- **设计索引：** [F_13](../features/F_13_recovery.md)；架构第 8.3 节。
+- **设计索引：** [F_13](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md)；架构第 8.3 节。
 
 ### JM-14 同事资源选择与隔离
 
@@ -344,8 +344,8 @@
   3. JM-14-V-03：只开放无需人工确认、且已接入意图记账的写操作；清理一个实例不卸载其他实例的工具。
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 资源选择交互随 JM-10 的同事设置页验证。
-- **联合交付与开放条件：** 最小只读配置参与 S1，完整范围参与 S2b；读取依赖 PA-14，写入依赖 PA-15、PA-16（已在 core `9eb336b4` 接入，见 [F_14](../features/F_14_workspace-read.md)）。
-- **设计索引：** [F_14](../features/F_14_workspace-read.md)。办公目录读写见第 2–9 节；Skill / MCP / 插件发布装配见第 11 节（2026-10-16）。已发布个人上下文页面的选择与复制见 [JM-22](#jm-22-员工知识选择)。架构第 4.2、9.2 节。
+- **联合交付与开放条件：** 最小只读配置参与 S1，完整范围参与 S2b；读取依赖 PA-14，写入依赖 PA-15、PA-16（已在 core `9eb336b4` 接入，见 [F_14](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md)）。
+- **设计索引：** [F_14](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md)。办公目录读写见第 2–9 节；Skill / MCP / 插件发布装配见第 11 节（2026-10-16）。已发布个人上下文页面的选择与复制见 [JM-22](#jm-22-员工知识选择)。架构第 4.2、9.2 节。
 
 ### JM-16 管理查询
 
@@ -361,7 +361,7 @@
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 办公室「活跃数据」页签使用构造数据验证。任务中心不接入。
 - **联合交付与开放条件：** 参与 S2b。
-- **设计索引：** [F_16 管理查询](../features/F_16_management-query.md)；架构第 4.4 节。
+- **设计索引：** [F_16 管理查询](../../../../../.agents/agent-docs/feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md)；架构第 4.4 节。
 
 ### JM-18 新版联合验收
 
@@ -396,7 +396,7 @@
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 计划管理交互随 JM-10 验证。
 - **联合交付与开放条件：** 参与 S2b。
-- **设计索引：** [F_19](../features/F_19_scheduled-requests.md)；架构第 10.4 节。
+- **设计索引：** [F_19](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md)；架构第 10.4 节。
 
 ### JM-21 跨群搜索与 IM 扩展（扩展）
 
@@ -410,11 +410,11 @@
   2. JM-21-V-02：新增平台沿用绑定 / Request / 投递模型。
   3. JM-21-V-03：跨群候选先由配置所有者在 Web 私聊一次批准、永久批准或拒绝；提问者不能通过 IM 或普通工具接口自批，完全访问不绕过。
   4. JM-21-V-04：永久授权绑定来源→固定接收方且可撤销；一次批准只覆盖冻结结果；同查询并行调用、到期及重启可恢复，异常后结清现场，后续请求能继续。
-- **2026-10-28 分享审批子范围：** [F_21_03](../features/F_21_03_group-sharing-approval.md) 已在目标新仓实现；保留渠道认领、WeLink job_json 和新 native owner／carried_answers 协议。功能相关 182 项、Core PA 1003 项、前端 129 项通过，生产构建通过；本次审批对话／权限页更新后，前端 sharing 26 项、profile 26 项通过，生产构建退出 0。较宽宿主回归仍有 17 项缺 a4p 和 1 项现有 WeLink Gateway 断言失败，详情统一记在 F_21_03。尚未完成真实平台和浏览器验收，整项负责人、排期及进行中状态不变。
+- **2026-10-28 分享审批子范围：** [F_21_03](../../../../../.agents/agent-docs/feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md) 已在目标新仓实现；保留渠道认领、WeLink job_json 和新 native owner／carried_answers 协议。功能相关 182 项、Core PA 1003 项、前端 129 项通过，生产构建通过；本次审批对话／权限页更新后，前端 sharing 26 项、profile 26 项通过，生产构建退出 0。较宽宿主回归仍有 17 项缺 a4p 和 1 项现有 WeLink Gateway 断言失败，详情统一记在 F_21_03。尚未完成真实平台和浏览器验收，整项负责人、排期及进行中状态不变。
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 跨群检索首期复用现有对话入口，不新增搜索页面；新平台扩展另行评估。
 - **联合交付与开放条件：** JM-21 整项仍不参与本期节点、单独交付；已实现的跨群搜索子范围参与 JM-24 公开结果的 S2a 验证。
-- **设计索引：** [F_21 跨群搜索子范围](../features/F_21_cross-group-search.md)；存储和关系定义见 [F_11](../features/F_11_group-public-records.md)。 钉钉单聊初版的本地实施范围、独立 Agent 约束及验证记录见 [F_21_02](../features/F_21_02_dingtalk-direct-message.md)；不据此改变 JM-21 整项负责人、排期、状态或验收结论。
+- **设计索引：** [F_21 跨群搜索子范围](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md)；存储和关系定义见 [F_11](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md)。 钉钉单聊初版的本地实施范围、独立 Agent 约束及验证记录见 [F_21_02](../../../../../.agents/agent-docs/feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md)；不据此改变 JM-21 整项负责人、排期、状态或验收结论。
 
 ### JM-22 员工知识选择
 
@@ -430,7 +430,7 @@
 - **来源验证点与共享场景：** 无。
 - **前端独立验证：** 员工详情「知识」分区使用构造的页面列表验证增删入口，并继续显示办公目录路径。
 - **联合交付与开放条件：** 参与 S2b。真实模型读取副本待联合验收。
-- **设计索引：** [F_22 员工知识选择](../features/F_22_employee-knowledge.md)。
+- **设计索引：** [F_22 员工知识选择](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md)。
 
 ### JM-23 员工群聊回复模式
 
@@ -450,14 +450,14 @@
 - **来源验证点与共享场景：** 多 Bot 收到同一消息时的受理仍由 JM-08 主责；本条目只增加每位员工自己的回复模式。
 - **前端独立验证：** 员工详情「群聊回复模式」保存被动或自适应，并显示对应说明。
 - **联合交付与开放条件：** 参与 S2a。真实飞书群中的模型判断待联合验收。
-- **设计索引：** [F_23 员工群聊回复模式](../features/F_23_group-reply-mode.md)。
+- **设计索引：** [F_23 员工群聊回复模式](../../../../../.agents/agent-docs/feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md)。
 
 ### JM-24 Agent 级飞书用户授权与个人日历查询
 
 - **目标与范围：** 使用该 Agent 私有 Lark CLI profile 中登录的用户身份，只读查询个人日历。私聊在原私聊回复；群聊不按提问者隔离、不先私聊确认，直接在原群回复且群成员可见。群消息归档与跨群可检索范围继续遵循 JM-11/JM-21。
 - **责任与契约：** 复用 JM-14 的 Agent 独立 CLI 配置、Bash 和已装配 Feishu Skills；应用操作默认 Bot，读取个人日历按 Skill 显式使用 `--as user`。登录态由对应 Agent profile 管理，所有会话共享；不新增 Gateway OAuth/Token vault、专用日历工具或 personal-data E2A。个人版与 agent-core 不修改。
 - **开工硬前置：** JM-08 的 Feishu App—Agent 绑定；JM-14 的 Agent 独立 Lark CLI profile、Bash 和 Feishu Skill 装配；JM-09 当前会话结果投递。JM-11 / JM-21 仅用于验证公开结果归档和既有授权范围内的搜索，不改变其权限规则。
-- **独立验证入口：** `test_lark_cli_runtime.py`、`test_bash_runtime.py`、`test_resource_assembly.py`、`test_persistent_agent_service.py` 及 JM-08/JM-09 生产接线回归；完整命令和结果见 [F_24 §8](../features/F_24_personal-data-access.md)。
+- **独立验证入口：** `test_lark_cli_runtime.py`、`test_bash_runtime.py`、`test_resource_assembly.py`、`test_persistent_agent_service.py` 及 JM-08/JM-09 生产接线回归；完整命令和结果见 [F_24 §8](../../../../../.agents/agent-docs/feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md)。
 - **独立验证条件：** 用真实 CLI profile 与受控 CLI/Skill 验证用户登录记录可持久保留、显式 `--as user` 可用、缺少授权时明确提示且不回退 Bot 身份；真实日历调用和群聊公开回复需要已发布且具有用户日历只读权限的 Feishu 测试应用与测试账号。
 - **验收标准：**
   1. JM-24-V-01：一个 Agent 的配置默认仍为 Bot，但不强制 Bot-only；用户登录记录写入后，profile 仍为 ready，其他 Agent 的 CLI profile 不受影响。
@@ -467,7 +467,7 @@
 - **来源验证点与共享场景：** JM-24 公开群结果遵循 JM-11/JM-21 普通消息行为 → JM-24-V-01～V-06 → 主责 JM-24，协同 JM-08、JM-09、JM-11 与 JM-21 → S2a。
 - **前端独立验证：** 无授权管理页；通过当前对话中的 CLI 验证链接、登录后查询结果及群聊可见性验证。
 - **联合交付与开放条件：** 参与 S2a。真实 Agent CLI 用户授权、私聊和群聊日历读取、群内公开回复、JM-11 归档及既有 JM-21 授权搜索共同验证后，才认为该功能闭环。
-- **设计索引：** [F_24 飞书 Agent 级用户授权与个人日历读取](../features/F_24_personal-data-access.md)、[S_02 Agent 级用户身份与个人数据访问规约](../specs/S_02_agent-user-identity.md)。
+- **设计索引：** [F_24 飞书 Agent 级用户授权与个人日历读取](../../../../../.agents/agent-docs/feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md)、[S_02 Agent 级用户身份与个人数据访问规约](../specs/S_02_agent-user-identity.md)。
 
 ### JM-25 员工 Agent Mail 配置与本地运行时（扩展）
 
@@ -486,7 +486,7 @@
 - **来源验证点与共享场景：** Agent 级身份隔离与敏感状态生命周期 → JM-25-V-01～05 → 主责 JM-25；与 JM-14 员工 Execution 装配协同；暂不参与本期交付节点。
 - **前端独立验证：** 员工详情“邮箱”页面通过 RPC 显示状态、启动 OAuth、轮询和断开；核对加载、不可用、授权中、成功、过期及失败状态。
 - **联合交付与开放条件：** 单独交付；部署 provider、真实腾讯 OAuth、读写邮件及官方写确认路径完成验证后，方可验收闭环。
-- **设计索引：** [F_25 员工 Agent Mail 配置与隔离运行时](../features/F_25_agent-mail.md)。
+- **设计索引：** [F_25 员工 Agent Mail 配置与隔离运行时](../../../../../.agents/agent-docs/feature-impl/F_20261023_jiuwenmate-agent-mail_agent-mail.md)。
 
 ### JM-26 员工权限模式与审批闭环（扩展）
 
@@ -505,7 +505,7 @@
 - **来源验证点与共享场景：** PA-09 中断/恢复 → JM-26-V-02～04 → 主责 JM-26，协同 PA-09；员工快照 → JM-26-V-01 → 主责 JM-26、协同 JM-02；host-wide workspace scope → JM-26-V-05 → 主责 JM-26、协同 PA-09。
 - **前端独立验证：** 员工管理 → 选择员工 → 权限区；使用 JiuwenMate API 契约测试，覆盖加载、保存、full 确认和失败回滚。
 - **联合交付与开放条件：** 独立扩展交付；PA-09、JM-02 与 Web / Feishu 审批路径的身份绑定、重启恢复和宿主权限边界均通过后才验收。
-- **设计索引：** [F_26 员工权限模式与审批闭环](../features/F_26_employee-permission-profiles.md)、对端 agent-core [F_24 权限与确认恢复](../../../../../../agent-core/openjiuwen/harness/persistent_agent/docs/features/F_24_permission-confirmation.md)。
+- **设计索引：** [F_26 员工权限模式与审批闭环](../../../../../.agents/agent-docs/feature-impl/F_20261024_jiuwenmate-permissions-and-approvals_employee-permission-profiles.md)、对端 agent-core [F_24 权限与确认恢复](https://gitcode.com/openJiuwen/agent-core/blob/179dfeabd77309d2638b378fadb207d22ece03ac/openjiuwen/harness/persistent_agent/docs/features/F_24_permission-confirmation.md)。
 
 ### JM-27 员工钉钉 DWS CLI 接入（扩展）
 
@@ -524,7 +524,7 @@
 - **来源验证点与共享场景：** 钉钉应用配置、员工 App Token 隔离与可信群成员 App Token 查询 → JM-27-V-01～06 → 主责 JM-27，不参与本期交付节点。
 - **前端独立验证：** 无 DWS 员工设置页面；核对原有飞书 CLI 页面与钉钉渠道配置页不回归。
 - **联合交付与开放条件：** 真实验收需验证当前 App Token 可读取可信群成员，并验证成员映射与日历写入；不要求员工或服务级 DWS 用户 OAuth。
-- **设计索引：** [F_27 钉钉 DWS CLI 应用身份接入](../features/F_27_employee-dingtalk-cli.md)、[S_06 钉钉 DWS CLI 应用身份规约](../specs/S_06_employee-dingtalk-cli.md)。
+- **设计索引：** [F_27 钉钉 DWS CLI 应用身份接入](../../../../../.agents/agent-docs/feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md)、[S_06 钉钉 DWS CLI 应用身份规约](../specs/S_06_employee-dingtalk-cli.md)。
 
 ## 3. 特性依赖关系与并行开发
 
@@ -694,30 +694,30 @@ flowchart LR
 
 | ID / 名称 | 类型 / 交付分类 | 本轮安排 | 当前实现或交付范围 | 优先级 / 开发批次 | 工作线 / 关联节点 | 计划时间 | 状态 | 负责人 | 关联 PR | 证据 | 最近更新 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| JM-01 核心契约适配 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | — / S0 | 未排期 | 待验收 | 常钰聪 | — | JM-01-V-01～V-05 → 真实 core 类型与宿主端口替身，agent-core `12cf92bd` → 提交 `7a78a10f`，2026-10-13 于 `12b619ad` 复核 32 passed，记录见 [F_01](../features/F_01_core-contract.md) → 宿主组件通过，联合验收待完成；正式执行已在 core `9eb336b4` 经 JM-10 跑通，续做待 PA-18 | 2026-10-15；同步执行入口 |
-| JM-02 同事定义与配置发布 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | A / S0 | 未排期 | 待验收 | 常钰聪（整项）；Song Haoran（F_02_02 聚合层） | [PR 2 !77](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/77)（F_02_02） | JM-02-V-01～V-05 → 真实 SQLite 与 Template 文件，模型目录替身；本机模型配置冒烟发布 v1 → 提交 `5f12ea8a`，2026-10-13 复核 22 passed，记录见 [F_02](../features/F_02_colleague-management.md)；2026-10-23 保存改为后台串行刷新、发布不准备 tokenizer，后端聚焦回归 266 passed、1 skipped、2 deselected，详见 [F_02 第 8.2 节](../features/F_02_colleague-management.md#82-实际执行与证据) → 宿主组件通过，联合验收待完成；页面入口已由 JM-10 同事管理子范围接入（提交 `d934f611`）；资源装配待 JM-14；[F_02_02 同事配置与连接聚合](../features/F_02_02_colleague-connections.md) 已实现并完成本地组件与接线验证，待 PR 检视及联合验收 | 2026-10-26；登记聚合层子范围负责人
-| JM-03 会话定位与请求受理 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | A / S0 | 未排期 | 待验收 | 常钰聪 | — | JM-03-V-01～V-05 → 真实 SQLite 与真实 core 类型，与 JM-02 配置快照联调 → 提交 `952726c1`，2026-10-13 复核 16 passed，记录见 [F_03](../features/F_03_session-request.md) → 宿主组件通过，联合验收待完成；串行调度与删除同事时的排队处理已由 JM-07 承接 | 2026-10-14；同步 JM-07 |
-| JM-04 事件提交端口 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | B / S0 | 未排期 | 待验收 | 常钰聪 | — | JM-04-V-01～V-06 → 真实 SQLite、故障注入替身、真实 core 事件类型 → 提交 `d0a6999c`，2026-10-13 复核 16 passed，记录见 [F_04](../features/F_04_commit-port.md) → 宿主组件通过，联合验收待完成；队列已由 JM-07 持有，AgentServer 接线已由 JM-10 完成（见 [F_10_02](../features/F_10_02_web-private-chat.md)），正式执行已在 core `9eb336b4` 经 JM-10 写入事件；文本投递账本由 JM-09 实现，文件投递待 PA-08 | 2026-10-15；同步执行入口及 JM-09 |
-| JM-05 窗口持久化后端 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | B / S0 | 未排期 | 待验收 | 常钰聪 | — | 宿主组件 18 项测试通过，全目录 104 项，见 [F_05](../features/F_05_window-backend.md)；执行入口注入与定时清理已由 JM-07 完成，AgentServer 接线已由 JM-10 完成（见 [F_10_02](../features/F_10_02_web-private-chat.md)）；联合验证待 PA-10～PA-12 | 2026-10-14；同步 JM-07 |
-| JM-06 模型预算端口 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | B / S0 | 未排期 | 待验收 | 常钰聪 | — | 宿主组件 15 项测试通过，全目录 119 项，见 [F_06](../features/F_06_budget-port.md)；执行入口注入与悬挂预留回收已由 JM-07 完成，AgentServer 接线已由 JM-10 完成（见 [F_10_02](../features/F_10_02_web-private-chat.md)）；联合验证待 PA-05、PA-07、PA-11 | 2026-10-14；同步 JM-07 |
-| JM-07 管理器、排队器与执行驱动 | 特性 / 本期 | 纳入 | 第 2 节全部范围；AgentServer 启停接线已由 JM-10 完成 | 未评估 / 随 S1 | A / S1 | 未排期 | 待验收 | 常钰聪 | — | JM-07-V-01～V-04 → 真实 SQLite 与真实宿主端口，core 执行与中断入口为替身 → 27 项测试通过，全目录 146 项，记录见 [F_07](../features/F_07_execution-driver.md) → 宿主组件通过，联合验收待完成；AgentServer 接线已由 JM-10 完成（见 [F_10_02](../features/F_10_02_web-private-chat.md)）；正式执行入口已在 core `9eb336b4` 下经 JM-10 验收测试跑通（模型为替身，见 [F_10_02](../features/F_10_02_web-private-chat.md)）；`resume` 仍拒绝续做，重启扫描在 JM-13 工作区，续做执行待 PA-17、PA-18 | 2026-10-15 |
-| JM-08 飞书接入与群内分发 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2a | C / S2a | 未排期 | 待验收 | 闫祉君 | — | 历史宿主验证见此前记录。2026-10-28 按用户确认将 Web 与 Feishu 收敛为同一 canonical Agent ID；绑定不再建新 Persistent Agent，钉钉路径不变。该修订尚未运行测试或真实 Feishu 联调，见 [F_02_02](../features/F_02_02_colleague-connections.md) D-10 与 [F_08](../features/F_08_feishu-group-fanout.md) | 2026-10-28；Web/Feishu 共享身份修订 |
-| JM-09 结果投递服务 | 特性 / 本期 | 纳入 | Web 投递、飞书投递与群消息接力 | 未评估 / Web 随 S1，飞书随 S2a | C / S1、S2a | 未排期 | 进行中 | 闫祉君 | — | 文本子范围已实现；群接力宿主实现已接通动态群成员上下文、当前群 app 绑定校验和飞书原生 Bot @，目标仍经自身 JM-08 / PA-07 入站处理。2026-10-20 定向 167 项通过、1 项既有 handled / rejected 断言差异排除，记录见 [F_09](../features/F_09_web-and-feishu-result-delivery.md)。真实 Feishu / Agent 联调待验；文件需 PA-08 | 2026-10-20；动态群接力实现与替身验证 |
-| JM-10 Web 接入与同事页面 | 特性 / 本期 | 纳入 | 同事管理、私聊、历史、状态、流式回复、多会话及会话重命名 / 置顶 / 删除已接入；回复仍只读候选输出，投递记录留给 JM-09；群记录与执行轨迹已读取 JM-11 公共记录和本员工的执行日志 | 未评估 / 随 S1 | A / S1、S2a | 未排期 | 进行中 | 常钰聪 | — | 同事管理 → 提交 `d934f611`，见 [F_10](../features/F_10_web-colleague-management.md)；私聊、历史、状态与流式 → 提交 `ceae1203`，多会话 → 提交 `c978f512`；会话管理与侧栏稿件对齐 → 2026-10-22，见 [F_10_02](../features/F_10_02_web-private-chat.md)。宿主组件与 core `9eb336b4` 正式执行入口已验证（模型为替身）。真实模型浏览器验收待 S1；群记录与执行轨迹已接查询，真实飞书记录待 S2a | 2026-10-22 |
-| JM-11 群公共记录与搜索 | 特性 / 本期 | 纳入 | 每群消息库、宿主访问关系、归档前置、当前群扫描与底层单群搜索 | 未评估 / 随 S2a | C / S2a | 未排期 | 进行中 | 闫祉君 | — | 已实现共享归档、成员与消息实时核验、当前群端口注入及确认出站的只补归档重试；[F_11](../features/F_11_group-public-records.md) 记录验证，[S_01](../specs/S_01_group-public-records.md) 维护宿主契约。真实 core 已用模型替身验证背景进入窗口；真实飞书及生产 PA-18 配置联合验证待完成，JM-21 跨群未开放 | 2026-10-17；实现与本地验证 |
-| JM-12 执行控制服务 | 特性 / 本期 | 纳入 | 第 2 节全部范围；经负责人确认先接 Web 入口，只有发起人可以控制，管理者授权与飞书入口随 JM-08 | 未评估 / 随 S1 | A / S1 | 未排期 | 待验收 | 常钰聪 | — | JM-12-V-01～V-05 → 真实 SQLite 与调度器，core 入口替身；另经 core `9eb336b4` 正式中止入口（模型为替身）→ 单测 10 项、Web 4 项、真实 core 2 项通过，jiuwenmate 单测与集成测试共 210 项；前端 `test:jiuwenmate-api` 16 项通过；记录见 [F_12](../features/F_12_execution-control.md) → 提交 `7ae2ea86`；浏览器验收待 S1；有控制事实的遗留请求由 JM-13 工作区结束，续做执行待 PA-18 | 2026-10-15 |
-| JM-13 续做与恢复服务 | 特性 / 本期 | 纳入 | 第 2 节全部范围；经负责人确认先交付重启扫描与执行异常核对，中断的 Request 结束为 `paused` 并记为待续做；续做执行、停止后继续与条件恢复后重新排队待 PA-17、PA-18 | 未评估 / 随 S2c | E / S2c | 未排期 | 进行中 | 常钰聪 | — | 重启扫描与异常核对：JM-13-V-01～V-03 的宿主部分 → 真实 SQLite 与调度器，core 入口替身，日志按上一进程写入 → 8 项测试通过，jiuwenmate 单测与集成测试共 218 项；前端 `test:jiuwenmate-api` 17 项通过；记录见 [F_13](../features/F_13_recovery.md) → 未提交；续做执行待 PA-18 | 2026-10-15 |
-| JM-14 同事资源选择与隔离 | 特性 / 本期 | 纳入 | 最小只读配置、办公目录写入、资源装配；补充 Bash 与绑定飞书 CLI | 未评估 / 只读随 S1，完整随 S2b | D / S1、S2b | 未排期 | 进行中 | 常钰聪 | — | 办公目录读写和资源装配历史证据见 [F_14](../features/F_14_workspace-read.md)。补充 JM-14-V-01～03：复用 core Bash、Invocation 独立 CLI 环境；E2A 后台准备私有固定版本 CLI、文件 SecretRef 和自动 Skill，避免共享凭据库；换绑 / 解绑 / 重启核对，发布更新保留草稿和 Request 快照 → 真实 core、受控子进程与 SQLite，模型 / 市场 / 飞书 API 替身 → 新增 41 项通过，相关回归 686 passed、11 failed（Windows 限制和既有测试夹具，明细见 F_14 §12.6）；独立审查发现已按回归修复，未提交。系统提示不是强隔离；个人版默认逻辑未改。真实 Hub / npm 安装、飞书认证、文档创建 / 可见性与终态投递未验证，不计整项完成 | 2026-10-21；补齐凭据隔离与生命周期，记录回归及遗留 |
-| JM-16 管理查询 | 特性 / 本期 | 纳入 | 活跃数据子范围；任务中心不在本轮 | 未评估 / 活跃数据随 S2b | D / S2b | 未排期 | 进行中 | 常钰聪 | — | 活跃数据：JM-16-V-02、V-03 → 真实 SQLite 只读汇总 → `test_management_query.py` 10 passed；渠道数改为按 IM 平台归并，同平台群聊 / 私聊合并，Web 排除；前端办公室与接口旧验证见 [F_16](../features/F_16_management-query.md)。任务中心保持样例，JM-16-V-01 本轮不验收 | 2026-10-26；修正渠道统计口径 |
+| JM-01 核心契约适配 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | — / S0 | 未排期 | 待验收 | 常钰聪 | — | JM-01-V-01～V-05 → 真实 core 类型与宿主端口替身，agent-core `12cf92bd` → 提交 `7a78a10f`，2026-10-13 于 `12b619ad` 复核 32 passed，记录见 [F_01](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md) → 宿主组件通过，联合验收待完成；正式执行已在 core `9eb336b4` 经 JM-10 跑通，续做待 PA-18 | 2026-10-15；同步执行入口 |
+| JM-02 同事定义与配置发布 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | A / S0 | 未排期 | 待验收 | 常钰聪（整项）；Song Haoran（F_02_02 聚合层） | [PR 2 !77](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/77)（F_02_02） | JM-02-V-01～V-05 → 真实 SQLite 与 Template 文件，模型目录替身；本机模型配置冒烟发布 v1 → 提交 `5f12ea8a`，2026-10-13 复核 22 passed，记录见 [F_02](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md)；2026-10-23 保存改为后台串行刷新、发布不准备 tokenizer，后端聚焦回归 266 passed、1 skipped、2 deselected，详见 [F_02 第 8.2 节](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md#82-实际执行与证据) → 宿主组件通过，联合验收待完成；页面入口已由 JM-10 同事管理子范围接入（提交 `d934f611`）；资源装配待 JM-14；[F_02_02 同事配置与连接聚合](../../../../../.agents/agent-docs/feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md) 已实现并完成本地组件与接线验证，待 PR 检视及联合验收 | 2026-10-26；登记聚合层子范围负责人
+| JM-03 会话定位与请求受理 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | A / S0 | 未排期 | 待验收 | 常钰聪 | — | JM-03-V-01～V-05 → 真实 SQLite 与真实 core 类型，与 JM-02 配置快照联调 → 提交 `952726c1`，2026-10-13 复核 16 passed，记录见 [F_03](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md) → 宿主组件通过，联合验收待完成；串行调度与删除同事时的排队处理已由 JM-07 承接 | 2026-10-14；同步 JM-07 |
+| JM-04 事件提交端口 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | B / S0 | 未排期 | 待验收 | 常钰聪 | — | JM-04-V-01～V-06 → 真实 SQLite、故障注入替身、真实 core 事件类型 → 提交 `d0a6999c`，2026-10-13 复核 16 passed，记录见 [F_04](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md) → 宿主组件通过，联合验收待完成；队列已由 JM-07 持有，AgentServer 接线已由 JM-10 完成（见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)），正式执行已在 core `9eb336b4` 经 JM-10 写入事件；文本投递账本由 JM-09 实现，文件投递待 PA-08 | 2026-10-15；同步执行入口及 JM-09 |
+| JM-05 窗口持久化后端 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | B / S0 | 未排期 | 待验收 | 常钰聪 | — | 宿主组件 18 项测试通过，全目录 104 项，见 [F_05](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md)；执行入口注入与定时清理已由 JM-07 完成，AgentServer 接线已由 JM-10 完成（见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)）；联合验证待 PA-10～PA-12 | 2026-10-14；同步 JM-07 |
+| JM-06 模型预算端口 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S0 | B / S0 | 未排期 | 待验收 | 常钰聪 | — | 宿主组件 15 项测试通过，全目录 119 项，见 [F_06](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md)；执行入口注入与悬挂预留回收已由 JM-07 完成，AgentServer 接线已由 JM-10 完成（见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)）；联合验证待 PA-05、PA-07、PA-11 | 2026-10-14；同步 JM-07 |
+| JM-07 管理器、排队器与执行驱动 | 特性 / 本期 | 纳入 | 第 2 节全部范围；AgentServer 启停接线已由 JM-10 完成 | 未评估 / 随 S1 | A / S1 | 未排期 | 待验收 | 常钰聪 | — | JM-07-V-01～V-04 → 真实 SQLite 与真实宿主端口，core 执行与中断入口为替身 → 27 项测试通过，全目录 146 项，记录见 [F_07](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md) → 宿主组件通过，联合验收待完成；AgentServer 接线已由 JM-10 完成（见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)）；正式执行入口已在 core `9eb336b4` 下经 JM-10 验收测试跑通（模型为替身，见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)）；`resume` 仍拒绝续做，重启扫描在 JM-13 工作区，续做执行待 PA-17、PA-18 | 2026-10-15 |
+| JM-08 飞书接入与群内分发 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2a | C / S2a | 未排期 | 待验收 | 闫祉君 | — | 历史宿主验证见此前记录。2026-10-28 按用户确认将 Web 与 Feishu 收敛为同一 canonical Agent ID；绑定不再建新 Persistent Agent，钉钉路径不变。该修订尚未运行测试或真实 Feishu 联调，见 [F_02_02](../../../../../.agents/agent-docs/feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md) D-10 与 [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) | 2026-10-28；Web/Feishu 共享身份修订 |
+| JM-09 结果投递服务 | 特性 / 本期 | 纳入 | Web 投递、飞书投递与群消息接力 | 未评估 / Web 随 S1，飞书随 S2a | C / S1、S2a | 未排期 | 进行中 | 闫祉君 | — | 文本子范围已实现；群接力宿主实现已接通动态群成员上下文、当前群 app 绑定校验和飞书原生 Bot @，目标仍经自身 JM-08 / PA-07 入站处理。2026-10-20 定向 167 项通过、1 项既有 handled / rejected 断言差异排除，记录见 [F_09](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md)。真实 Feishu / Agent 联调待验；文件需 PA-08 | 2026-10-20；动态群接力实现与替身验证 |
+| JM-10 Web 接入与同事页面 | 特性 / 本期 | 纳入 | 同事管理、私聊、历史、状态、流式回复、多会话及会话重命名 / 置顶 / 删除已接入；回复仍只读候选输出，投递记录留给 JM-09；群记录与执行轨迹已读取 JM-11 公共记录和本员工的执行日志 | 未评估 / 随 S1 | A / S1、S2a | 未排期 | 进行中 | 常钰聪 | — | 同事管理 → 提交 `d934f611`，见 [F_10](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md)；私聊、历史、状态与流式 → 提交 `ceae1203`，多会话 → 提交 `c978f512`；会话管理与侧栏稿件对齐 → 2026-10-22，见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)。宿主组件与 core `9eb336b4` 正式执行入口已验证（模型为替身）。真实模型浏览器验收待 S1；群记录与执行轨迹已接查询，真实飞书记录待 S2a | 2026-10-22 |
+| JM-11 群公共记录与搜索 | 特性 / 本期 | 纳入 | 每群消息库、宿主访问关系、归档前置、当前群扫描与底层单群搜索 | 未评估 / 随 S2a | C / S2a | 未排期 | 进行中 | 闫祉君 | — | 已实现共享归档、成员与消息实时核验、当前群端口注入及确认出站的只补归档重试；[F_11](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md) 记录验证，[S_01](../specs/S_01_group-public-records.md) 维护宿主契约。真实 core 已用模型替身验证背景进入窗口；真实飞书及生产 PA-18 配置联合验证待完成，JM-21 跨群未开放 | 2026-10-17；实现与本地验证 |
+| JM-12 执行控制服务 | 特性 / 本期 | 纳入 | 第 2 节全部范围；经负责人确认先接 Web 入口，只有发起人可以控制，管理者授权与飞书入口随 JM-08 | 未评估 / 随 S1 | A / S1 | 未排期 | 待验收 | 常钰聪 | — | JM-12-V-01～V-05 → 真实 SQLite 与调度器，core 入口替身；另经 core `9eb336b4` 正式中止入口（模型为替身）→ 单测 10 项、Web 4 项、真实 core 2 项通过，jiuwenmate 单测与集成测试共 210 项；前端 `test:jiuwenmate-api` 16 项通过；记录见 [F_12](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md) → 提交 `7ae2ea86`；浏览器验收待 S1；有控制事实的遗留请求由 JM-13 工作区结束，续做执行待 PA-18 | 2026-10-15 |
+| JM-13 续做与恢复服务 | 特性 / 本期 | 纳入 | 第 2 节全部范围；经负责人确认先交付重启扫描与执行异常核对，中断的 Request 结束为 `paused` 并记为待续做；续做执行、停止后继续与条件恢复后重新排队待 PA-17、PA-18 | 未评估 / 随 S2c | E / S2c | 未排期 | 进行中 | 常钰聪 | — | 重启扫描与异常核对：JM-13-V-01～V-03 的宿主部分 → 真实 SQLite 与调度器，core 入口替身，日志按上一进程写入 → 8 项测试通过，jiuwenmate 单测与集成测试共 218 项；前端 `test:jiuwenmate-api` 17 项通过；记录见 [F_13](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md) → 未提交；续做执行待 PA-18 | 2026-10-15 |
+| JM-14 同事资源选择与隔离 | 特性 / 本期 | 纳入 | 最小只读配置、办公目录写入、资源装配；补充 Bash 与绑定飞书 CLI | 未评估 / 只读随 S1，完整随 S2b | D / S1、S2b | 未排期 | 进行中 | 常钰聪 | — | 办公目录读写和资源装配历史证据见 [F_14](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md)。补充 JM-14-V-01～03：复用 core Bash、Invocation 独立 CLI 环境；E2A 后台准备私有固定版本 CLI、文件 SecretRef 和自动 Skill，避免共享凭据库；换绑 / 解绑 / 重启核对，发布更新保留草稿和 Request 快照 → 真实 core、受控子进程与 SQLite，模型 / 市场 / 飞书 API 替身 → 新增 41 项通过，相关回归 686 passed、11 failed（Windows 限制和既有测试夹具，明细见 F_14 §12.6）；独立审查发现已按回归修复，未提交。系统提示不是强隔离；个人版默认逻辑未改。真实 Hub / npm 安装、飞书认证、文档创建 / 可见性与终态投递未验证，不计整项完成 | 2026-10-21；补齐凭据隔离与生命周期，记录回归及遗留 |
+| JM-16 管理查询 | 特性 / 本期 | 纳入 | 活跃数据子范围；任务中心不在本轮 | 未评估 / 活跃数据随 S2b | D / S2b | 未排期 | 进行中 | 常钰聪 | — | 活跃数据：JM-16-V-02、V-03 → 真实 SQLite 只读汇总 → `test_management_query.py` 10 passed；渠道数改为按 IM 平台归并，同平台群聊 / 私聊合并，Web 排除；前端办公室与接口旧验证见 [F_16](../../../../../.agents/agent-docs/feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md)。任务中心保持样例，JM-16-V-01 本轮不验收 | 2026-10-26；修正渠道统计口径 |
 | JM-18 新版联合验收 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S3 | E / S3 | 未排期 | 待开始 | 常钰聪 | — | 未执行；开工限制为 S2a、S2b、S2c 通过 | 2026-10-13；编号更名 |
-| JM-19 定时任务 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2b | D / S2b | 未排期 | 进行中 | 常钰聪 | — | JM-19-V-01、V-03 → 可控时钟与真实 SQLite → `test_scheduled_requests.py` 4 passed；前端详情页可保存计划。浏览器与真实模型未执行。见 [F_19](../features/F_19_scheduled-requests.md) | 2026-10-17；接入计划与扫描 |
-| JM-22 员工知识选择 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2b | D / S2b | 未排期 | 进行中 | 常钰聪 | — | 所选页面复制到员工办公目录，未选页面和越界路径不进入；飞书私聊仅能读取所接受版本选定的知识副本，群聊及其他办公文件不可读；兼容旧发布 Spec 与既有私聊请求。6 个回归测试文件排除 2 项既有失败用例后 167 项通过；真实飞书与模型未执行。见 [F_22](../features/F_22_employee-knowledge.md)、[F_14](../features/F_14_workspace-read.md) | 2026-10-20；修复 Feishu DM 知识只读范围兼容 |
-| JM-23 员工群聊回复模式 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2a | C / S2a | 未排期 | 待验收 | 常钰聪 | — | JM-23-V-01～V-07 的宿主部分 → 真实 SQLite 与可控入站，参与判断使用替身 → 15 项提及门闩、`@all`、自适应与寒暄回归通过；正文登记名等待已移除，见 [F_23](../features/F_23_group-reply-mode.md)；真实飞书与其他渠道未验收 | 2026-10-30；去掉正文登记名宿主静默 |
-| JM-24 Agent 级用户授权与个人日历查询 | 特性 / 本期 | 纳入 | Feishu Agent CLI 用户身份日历只读；群聊直接原群公开回复；按 JM-11/JM-21 既有规则归档与授权搜索 | 未评估 / 随 S2a | C / S2a | 未排期 | 进行中 | 闫祉君 | — | 已改为 JM-14 Agent CLI profile + Feishu Skill/Bash 路径；Gateway OAuth、专用日历工具及 personal-data E2A 方案已撤销。定向 CLI profile、Bash 装配和 Agent / Skill 提示测试 16 项通过；真实 Feishu 用户授权、日历 API、JM-11→JM-21 闭环与个人版回归待验证，详见 [F_24](../features/F_24_personal-data-access.md) §8 | 2026-10-22；按用户确认改为 Agent 级共享登录态 |
-| JM-25 员工 Agent Mail 配置与本地运行时 | 特性 / 扩展 | 未排期 | 每员工独立 HOME/XDG/npm cache 目录中的固定版本官方 Agent Mail CLI 授权和读写调用 | 未评估 / — | 扩展 / — | 未排期 | 进行中 | 常钰聪 | — | 本地 provider、Web RPC、授权生命周期和读写命令转发已实现；定向后端及 Web RPC 测试通过。真实 OAuth、邮箱读写及跨员工隔离待验收，详见 [F_25](../features/F_25_agent-mail.md) | 2026-10-23；改为无 Docker 的本地 CLI 运行时 |
-| JM-26 员工权限模式与审批闭环 | 特性 / 扩展 | 纳入 | 每名员工独立发布权限；Smart Approval、可信 Web / Feishu 确认、主机级文件和联网命令 | 未评估 / — | 扩展 / — | 未排期 | 待验收 | 常钰聪 | — | 员工配置、审批持久化与原 Request 恢复、权限 UI 和 core 精确调用适配已实现；JiuwenMate 服务端 270 项、core 定向 291 项、前端 49 项通过，Vite 生产构建通过。真实飞书消息、身份及重启场景待验收，见 [F_26](../features/F_26_employee-permission-profiles.md) 与 PA-09 / [F_24](../../../../../../agent-core/openjiuwen/harness/persistent_agent/docs/features/F_24_permission-confirmation.md) | 2026-10-24；代码与组件验证完成 |
-| JM-27 员工钉钉 DWS CLI 接入 | 特性 / 扩展 | 未排期 | 所有员工共用钉钉默认应用，自动提供 DWS App Token 工具；当前群创建文档和共享日程；不新增用户登录授权页，不改变钉钉 Stream Bot | 未评估 / — | 扩展 / — | 未排期 | 进行中 | 常钰聪 | — | `create_group_document` 使用可信群事件解析 unionId 并上传到群文件区；根节点 UUID 可用时请求转换为在线 DOC，否则创建 DOCX 群文件。`create_calendar_event` 支持显式员工参与者；全群邀请使用 App Token 调用 `im/innerGroups/members/query`，按 `list[].userId`、`hasMore` 和整数 `nextToken` 读取完整名单后创建共享日程。群成员查询失败时由宿主代码覆盖候选最终消息，避免模型复述历史中的授权建议。定向替身覆盖分页、上游失败和畸形名单；真实群成员读取和日历写入待验收。详见 [F_27](../features/F_27_employee-dingtalk-cli.md) | 2026-10-29；群成员查询移除 DWS 用户登录依赖 |
-| JM-21 跨群搜索与 IM 扩展 | 特性 / 扩展 | 未排期 | 跨群搜索宿主子范围已实现；钉钉单聊已实现、群聊接入本地开发与回归完成，真实钉钉群聊待联合验收；其余 IM 扩展另行设计 | 未评估 / — | 扩展 / — | 未排期 | 进行中 | 闫祉君（整项及跨群搜索）；Song Haoran（F_21_02 钉钉接入） | [钉钉接入 !76](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/76)（F_21_02，配套 [同事配置聚合 !77](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/77)） | 跨群授权、群名精确解析、稳定合并／分页、逐页重授权及 direct-message／group-message PA-23 接线 → 真实 SQLite、真实 core 与模型／成员服务替身；跨群、3 个执行链测试和真实 core 集成共 26 passed，JM-11 `test_group_chat_port.py` 回归 17 passed；JiuwenMate 全目录回归 345 passed、14 failed（5 项既有 Windows／本地 core 基线失败，9 项本地 agent-core PA-18 capacity 配置缺口），详见 [F_21](../features/F_21_cross-group-search.md) §8。2026-10-28 新增 owner 私聊审批时间线和对应智能体权限页长期授权管理，sharing/profile 前端测试各 26 passed、生产构建通过，详见 [F_21_03](../features/F_21_03_group-sharing-approval.md) §8.5。真实飞书成员核验／Gateway 联调、真实审批浏览器验收待验证；[F_21_02 钉钉接入](../features/F_21_02_dingtalk-direct-message.md) 已提交子仓，钉钉单聊与群聊定向回归完成，真实平台与原生 PA 执行待验收；其余 IM 扩展另行设计。扩展分类和纳入本期节点状态不变 | 2026-10-29；原 Bash CLI 审批本地验证通过，证据见 F_21_03 第 12 节
+| JM-19 定时任务 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2b | D / S2b | 未排期 | 进行中 | 常钰聪 | — | JM-19-V-01、V-03 → 可控时钟与真实 SQLite → `test_scheduled_requests.py` 4 passed；前端详情页可保存计划。浏览器与真实模型未执行。见 [F_19](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md) | 2026-10-17；接入计划与扫描 |
+| JM-22 员工知识选择 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2b | D / S2b | 未排期 | 进行中 | 常钰聪 | — | 所选页面复制到员工办公目录，未选页面和越界路径不进入；飞书私聊仅能读取所接受版本选定的知识副本，群聊及其他办公文件不可读；兼容旧发布 Spec 与既有私聊请求。6 个回归测试文件排除 2 项既有失败用例后 167 项通过；真实飞书与模型未执行。见 [F_22](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md)、[F_14](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md) | 2026-10-20；修复 Feishu DM 知识只读范围兼容 |
+| JM-23 员工群聊回复模式 | 特性 / 本期 | 纳入 | 第 2 节全部范围 | 未评估 / 随 S2a | C / S2a | 未排期 | 待验收 | 常钰聪 | — | JM-23-V-01～V-07 的宿主部分 → 真实 SQLite 与可控入站，参与判断使用替身 → 15 项提及门闩、`@all`、自适应与寒暄回归通过；正文登记名等待已移除，见 [F_23](../../../../../.agents/agent-docs/feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md)；真实飞书与其他渠道未验收 | 2026-10-30；去掉正文登记名宿主静默 |
+| JM-24 Agent 级用户授权与个人日历查询 | 特性 / 本期 | 纳入 | Feishu Agent CLI 用户身份日历只读；群聊直接原群公开回复；按 JM-11/JM-21 既有规则归档与授权搜索 | 未评估 / 随 S2a | C / S2a | 未排期 | 进行中 | 闫祉君 | — | 已改为 JM-14 Agent CLI profile + Feishu Skill/Bash 路径；Gateway OAuth、专用日历工具及 personal-data E2A 方案已撤销。定向 CLI profile、Bash 装配和 Agent / Skill 提示测试 16 项通过；真实 Feishu 用户授权、日历 API、JM-11→JM-21 闭环与个人版回归待验证，详见 [F_24](../../../../../.agents/agent-docs/feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md) §8 | 2026-10-22；按用户确认改为 Agent 级共享登录态 |
+| JM-25 员工 Agent Mail 配置与本地运行时 | 特性 / 扩展 | 未排期 | 每员工独立 HOME/XDG/npm cache 目录中的固定版本官方 Agent Mail CLI 授权和读写调用 | 未评估 / — | 扩展 / — | 未排期 | 进行中 | 常钰聪 | — | 本地 provider、Web RPC、授权生命周期和读写命令转发已实现；定向后端及 Web RPC 测试通过。真实 OAuth、邮箱读写及跨员工隔离待验收，详见 [F_25](../../../../../.agents/agent-docs/feature-impl/F_20261023_jiuwenmate-agent-mail_agent-mail.md) | 2026-10-23；改为无 Docker 的本地 CLI 运行时 |
+| JM-26 员工权限模式与审批闭环 | 特性 / 扩展 | 纳入 | 每名员工独立发布权限；Smart Approval、可信 Web / Feishu 确认、主机级文件和联网命令 | 未评估 / — | 扩展 / — | 未排期 | 待验收 | 常钰聪 | — | 员工配置、审批持久化与原 Request 恢复、权限 UI 和 core 精确调用适配已实现；JiuwenMate 服务端 270 项、core 定向 291 项、前端 49 项通过，Vite 生产构建通过。真实飞书消息、身份及重启场景待验收，见 [F_26](../../../../../.agents/agent-docs/feature-impl/F_20261024_jiuwenmate-permissions-and-approvals_employee-permission-profiles.md) 与 PA-09 / [F_24](https://gitcode.com/openJiuwen/agent-core/blob/179dfeabd77309d2638b378fadb207d22ece03ac/openjiuwen/harness/persistent_agent/docs/features/F_24_permission-confirmation.md) | 2026-10-24；代码与组件验证完成 |
+| JM-27 员工钉钉 DWS CLI 接入 | 特性 / 扩展 | 未排期 | 所有员工共用钉钉默认应用，自动提供 DWS App Token 工具；当前群创建文档和共享日程；不新增用户登录授权页，不改变钉钉 Stream Bot | 未评估 / — | 扩展 / — | 未排期 | 进行中 | 常钰聪 | — | `create_group_document` 使用可信群事件解析 unionId 并上传到群文件区；根节点 UUID 可用时请求转换为在线 DOC，否则创建 DOCX 群文件。`create_calendar_event` 支持显式员工参与者；全群邀请使用 App Token 调用 `im/innerGroups/members/query`，按 `list[].userId`、`hasMore` 和整数 `nextToken` 读取完整名单后创建共享日程。群成员查询失败时由宿主代码覆盖候选最终消息，避免模型复述历史中的授权建议。定向替身覆盖分页、上游失败和畸形名单；真实群成员读取和日历写入待验收。详见 [F_27](../../../../../.agents/agent-docs/feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md) | 2026-10-29；群成员查询移除 DWS 用户登录依赖 |
+| JM-21 跨群搜索与 IM 扩展 | 特性 / 扩展 | 未排期 | 跨群搜索宿主子范围已实现；钉钉单聊已实现、群聊接入本地开发与回归完成，真实钉钉群聊待联合验收；其余 IM 扩展另行设计 | 未评估 / — | 扩展 / — | 未排期 | 进行中 | 闫祉君（整项及跨群搜索）；Song Haoran（F_21_02 钉钉接入） | [钉钉接入 !76](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/76)（F_21_02，配套 [同事配置聚合 !77](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/77)） | 跨群授权、群名精确解析、稳定合并／分页、逐页重授权及 direct-message／group-message PA-23 接线 → 真实 SQLite、真实 core 与模型／成员服务替身；跨群、3 个执行链测试和真实 core 集成共 26 passed，JM-11 `test_group_chat_port.py` 回归 17 passed；JiuwenMate 全目录回归 345 passed、14 failed（5 项既有 Windows／本地 core 基线失败，9 项本地 agent-core PA-18 capacity 配置缺口），详见 [F_21](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md) §8。2026-10-28 新增 owner 私聊审批时间线和对应智能体权限页长期授权管理，sharing/profile 前端测试各 26 passed、生产构建通过，详见 [F_21_03](../../../../../.agents/agent-docs/feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md) §8.5。真实飞书成员核验／Gateway 联调、真实审批浏览器验收待验证；[F_21_02 钉钉接入](../../../../../.agents/agent-docs/feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md) 已提交子仓，钉钉单聊与群聊定向回归完成，真实平台与原生 PA 执行待验收；其余 IM 扩展另行设计。扩展分类和纳入本期节点状态不变 | 2026-10-29；原 Bash CLI 审批本地验证通过，证据见 F_21_03 第 12 节
 | S0 契约与宿主基线 | 节点 / 本期 | 纳入 | JM-01～JM-06 组件验证；对端 PA-04 当前契约 | 顺序 1 | A、B / — | 未排期 | 进行中 | 常钰聪 | — | JM-01～JM-06 宿主组件均已通过，见各行证据 → 节点验收待核对替身清单与 PA-04 当前契约 | 2026-10-13 |
 | S1 私聊闭环 | 节点 / 本期 | 纳入 | JM-07、JM-10、JM-12；JM-09 Web 投递；JM-14 最小只读配置 | 顺序 2 | A、B、C、D / — | 未排期 | 待开始 | 常钰聪 | — | JM-07、JM-10、JM-12 已接入，并在 core `9eb336b4` 下以模型替身跑通收消息、回复、停止与取消；JM-14 最小只读配置已在工作区实现，Web 请求可读取同事办公目录；JM-09 Web 投递未开始；浏览器验收与节点联合验收未完成 | 2026-10-15 |
 | S1 私聊闭环 | 节点 / 本期 | 纳入 | JM-07、JM-10、JM-12；JM-09 Web 投递；JM-14 最小只读配置 | 顺序 2 | A、B、C、D / — | 未排期 | 待开始 | 常钰聪 | — | JM-07、JM-10、JM-12 已接入，并在 core `9eb336b4` 下以模型替身跑通收消息、回复、停止与取消；JM-14 最小只读配置已接入，Web 请求可读取同事办公目录；JM-09 Web 文本投递已实现并可查询；真实模型浏览器验收与节点联合验收待完成 | 2026-10-15 |
@@ -852,27 +852,27 @@ python -m pytest tests/integration_tests/jiuwenmate -q
 
 本附录保留当时的编号与结论；当前状态以第 4 节为准。2026-10-13 起，`SW-xx` 改称 `JM-xx`，序号不变。
 
-2026-10-21 / JM-09 跟进：结果文件不再复制到 JiuwenSwarm 内部 `outputs/`，而是按 `namespace_id/agent_id/output/<文件名>` 直接从 Agent 工作空间校验、下载和投递。已有 `outputs/` 内容保留，不迁移、不删除；验证和限制见 [F_09 §8.2](../features/F_09_web-and-feishu-result-delivery.md)。
+2026-10-21 / JM-09 跟进：结果文件不再复制到 JiuwenSwarm 内部 `outputs/`，而是按 `namespace_id/agent_id/output/<文件名>` 直接从 Agent 工作空间校验、下载和投递。已有 `outputs/` 内容保留，不迁移、不删除；验证和限制见 [F_09 §8.2](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md)。
 
 | 日期 | 条目 / 当时编号 | 变更或阶段产物 | 适用架构 / 验证范围 | 证据、当时遗留及当前替代关系 |
 | --- | --- | --- | --- | --- |
-| 2026-10-30 | JM-21 本群文件可见性澄清 | 按用户确认撤回最早来源追溯，当前群已共享文件免重复跨群审批；首次跨群、对象指纹、群 ID 与 CLI 时间修复保留 | 宿主替身单测与真实 Core／SQLite 集成 | 定向单元 45 passed；集成原矩阵其余 25 项通过，本群搜索 4 项补齐路径返回后复跑通过。见 [F_21_03 §14](../features/F_21_03_group-sharing-approval.md#14-2026-10-30-已共享文件的本群可见性修订)；不删除数据、不重启服务、不改变整体交付状态 |
-| 2026-10-30 | JM-21 分享审批修复 | 修复平台群 ID 与仅群过滤，CLI 显示时间按原始消息复核；文件缓存按原来源审批，读／登记／Bash 与内置搜索保持门禁，审批绑定具体文件集合 | 真实 SQLite、真实 Core，模型和平台替身；默认／完全访问的批准／拒绝矩阵 | 宿主合计 288 passed、Core 360 passed；24 个新组合及原恢复用例共 29 passed。详见 [F_21_03 §13](../features/F_21_03_group-sharing-approval.md#13-2026-10-30-真实-cli-结构平台群-id-与旧缓存绕过修复)。未重启服务，真实平台仍待复测，整体状态不变 |
-| 2026-10-29 | JM-21 分享审批子范围 | 增加敏感 CLI 命令匹配和宿主私有预览，原 Bash 按来源群审批后恢复；类型化长期授权、拒绝不重弹、源内容复核及 Session imports | 真实本地 SQLite、Core 与模型／CLI／成员服务替身 | 宿主 248 passed、Core 236 passed、Web owner RPC 到原 Bash 集成 5 passed；见 [F_21_03 §12](../features/F_21_03_group-sharing-approval.md#12-2026-10-29-命令匹配与原-bash-直接审批)。未引入沙箱、未进行真实平台验收，整体状态和完成数不变 |
-| 2026-10-26 | JM-23 | 自适应仅判断未明确指向其他对象的人类群消息；具体对象原生 @ 在宿主层过滤，`@all` 保持广播 | 可控 Feishu 入站与真实本地 SQLite；未调用真实模型或真实飞书 | 15 项提及路由与现有行为回归通过；fanout 全文件 69 passed、1 项既有未发布配置预期差异失败，详见 [F_23](../features/F_23_group-reply-mode.md)；未重启生产服务或真实群复测 |
-| 2026-10-22 | JM-23 | 明确 @ 与其他群消息都由 core 参与判断给出 `effort`；只有需要回复且为 `extended` 时写入 `notice`。宿主只投递已有 `notice` | 宿主投递与 core 参与判断单测；真实渠道未执行 | `test_thinking_notice.py` 与 core `test_entries.py` 的参与判断用例，见 [F_23](../features/F_23_group-reply-mode.md)；状态仍为待验收；未提交 |
-| 2026-10-22 | JM-24 | 初版方案与组件：按 Feishu 真人 `app_id + open_id` 绑定用户 OAuth；群聊先私聊确认、确认后公开回原群 | JiuwenSwarm 组件及 SDK/E2A 替身；真实 Feishu 与 JM-09→JM-11→JM-21 未执行 | 初版定向测试曾通过；该方案和实现已于同日按用户确认改为 Agent 级 CLI 共享登录态，不作为当前实现或验收证据；当前方案见下一条和 [F_24](../features/F_24_personal-data-access.md) |
-| 2026-10-22 | JM-24 | 收敛为每个 Agent 一份 Lark CLI 用户登录态；移除按提问者隔离、Gateway OAuth 和群内私聊确认；日历结果回到当前会话，群结果公开 | JiuwenSwarm Agent profile / Bash / Skills；真实 Feishu 日历和群归档搜索闭环未执行 | profile 持久性和工具装配测试按当前设计重写，详细结果见 [F_24](../features/F_24_personal-data-access.md) §8；仍未提交 |
-| 2026-10-21 | JM-23 | 新增员工群聊回复模式：被动仅在被 @ 时受理，自适应按职责判断并放宽轻量交流，纯寒暄只由一位自适应员工受理；切换模式不重放旧消息 | 宿主组件；真实飞书与浏览器未执行 | 定向测试通过，见 [F_23](../features/F_23_group-reply-mode.md)；状态待验收；未提交 |
-| 2026-10-20 | JM-14 | 用户确认开放本地 Bash，以提示词约定工作范围；新增私有 lark-cli 运行资料、绑定后后台准备、独立认证、自动 Skill 发布和重启恢复，保留未发布草稿 | 不改个人版、agent-core 或总体架构；真实 core 与 SQLite，外部平台替身 | 新增 27 项测试通过；尚未真实安装 / 认证或创建飞书文档；详细边界及回归记录见 [F_14 §12](../features/F_14_workspace-read.md#12-bash-与飞书-cli-自动装配2026-10-20方案已确认)，未提交 |
-| 2026-10-21 | JM-14 | 独立审查后采用私有文件 SecretRef，避免 CLI 共享凭据库；补齐换绑重跑、配置变更新旧 Agent 通知、解绑启动核对、二进制版本核验和旧 Spec 保留草稿升级 | 真实本地 core / SQLite / Windows 受控 CLI，外部市场与飞书 API 替身 | 新增 41 passed；相关回归 686 passed、11 failed，失败分类及完整命令见 [F_14 §12.6](../features/F_14_workspace-read.md#126-验证与遗留)；真实安装 / 认证、文档权限与投递未验收，未提交 |
+| 2026-10-30 | JM-21 本群文件可见性澄清 | 按用户确认撤回最早来源追溯，当前群已共享文件免重复跨群审批；首次跨群、对象指纹、群 ID 与 CLI 时间修复保留 | 宿主替身单测与真实 Core／SQLite 集成 | 定向单元 45 passed；集成原矩阵其余 25 项通过，本群搜索 4 项补齐路径返回后复跑通过。见 [F_21_03 §14](../../../../../.agents/agent-docs/feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md#14-2026-10-30-已共享文件的本群可见性修订)；不删除数据、不重启服务、不改变整体交付状态 |
+| 2026-10-30 | JM-21 分享审批修复 | 修复平台群 ID 与仅群过滤，CLI 显示时间按原始消息复核；文件缓存按原来源审批，读／登记／Bash 与内置搜索保持门禁，审批绑定具体文件集合 | 真实 SQLite、真实 Core，模型和平台替身；默认／完全访问的批准／拒绝矩阵 | 宿主合计 288 passed、Core 360 passed；24 个新组合及原恢复用例共 29 passed。详见 [F_21_03 §13](../../../../../.agents/agent-docs/feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md#13-2026-10-30-真实-cli-结构平台群-id-与旧缓存绕过修复)。未重启服务，真实平台仍待复测，整体状态不变 |
+| 2026-10-29 | JM-21 分享审批子范围 | 增加敏感 CLI 命令匹配和宿主私有预览，原 Bash 按来源群审批后恢复；类型化长期授权、拒绝不重弹、源内容复核及 Session imports | 真实本地 SQLite、Core 与模型／CLI／成员服务替身 | 宿主 248 passed、Core 236 passed、Web owner RPC 到原 Bash 集成 5 passed；见 [F_21_03 §12](../../../../../.agents/agent-docs/feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md#12-2026-10-29-命令匹配与原-bash-直接审批)。未引入沙箱、未进行真实平台验收，整体状态和完成数不变 |
+| 2026-10-26 | JM-23 | 自适应仅判断未明确指向其他对象的人类群消息；具体对象原生 @ 在宿主层过滤，`@all` 保持广播 | 可控 Feishu 入站与真实本地 SQLite；未调用真实模型或真实飞书 | 15 项提及路由与现有行为回归通过；fanout 全文件 69 passed、1 项既有未发布配置预期差异失败，详见 [F_23](../../../../../.agents/agent-docs/feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md)；未重启生产服务或真实群复测 |
+| 2026-10-22 | JM-23 | 明确 @ 与其他群消息都由 core 参与判断给出 `effort`；只有需要回复且为 `extended` 时写入 `notice`。宿主只投递已有 `notice` | 宿主投递与 core 参与判断单测；真实渠道未执行 | `test_thinking_notice.py` 与 core `test_entries.py` 的参与判断用例，见 [F_23](../../../../../.agents/agent-docs/feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md)；状态仍为待验收；未提交 |
+| 2026-10-22 | JM-24 | 初版方案与组件：按 Feishu 真人 `app_id + open_id` 绑定用户 OAuth；群聊先私聊确认、确认后公开回原群 | JiuwenSwarm 组件及 SDK/E2A 替身；真实 Feishu 与 JM-09→JM-11→JM-21 未执行 | 初版定向测试曾通过；该方案和实现已于同日按用户确认改为 Agent 级 CLI 共享登录态，不作为当前实现或验收证据；当前方案见下一条和 [F_24](../../../../../.agents/agent-docs/feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md) |
+| 2026-10-22 | JM-24 | 收敛为每个 Agent 一份 Lark CLI 用户登录态；移除按提问者隔离、Gateway OAuth 和群内私聊确认；日历结果回到当前会话，群结果公开 | JiuwenSwarm Agent profile / Bash / Skills；真实 Feishu 日历和群归档搜索闭环未执行 | profile 持久性和工具装配测试按当前设计重写，详细结果见 [F_24](../../../../../.agents/agent-docs/feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md) §8；仍未提交 |
+| 2026-10-21 | JM-23 | 新增员工群聊回复模式：被动仅在被 @ 时受理，自适应按职责判断并放宽轻量交流，纯寒暄只由一位自适应员工受理；切换模式不重放旧消息 | 宿主组件；真实飞书与浏览器未执行 | 定向测试通过，见 [F_23](../../../../../.agents/agent-docs/feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md)；状态待验收；未提交 |
+| 2026-10-20 | JM-14 | 用户确认开放本地 Bash，以提示词约定工作范围；新增私有 lark-cli 运行资料、绑定后后台准备、独立认证、自动 Skill 发布和重启恢复，保留未发布草稿 | 不改个人版、agent-core 或总体架构；真实 core 与 SQLite，外部平台替身 | 新增 27 项测试通过；尚未真实安装 / 认证或创建飞书文档；详细边界及回归记录见 [F_14 §12](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md#12-bash-与飞书-cli-自动装配2026-10-20方案已确认)，未提交 |
+| 2026-10-21 | JM-14 | 独立审查后采用私有文件 SecretRef，避免 CLI 共享凭据库；补齐换绑重跑、配置变更新旧 Agent 通知、解绑启动核对、二进制版本核验和旧 Spec 保留草稿升级 | 真实本地 core / SQLite / Windows 受控 CLI，外部市场与飞书 API 替身 | 新增 41 passed；相关回归 686 passed、11 failed，失败分类及完整命令见 [F_14 §12.6](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md#126-验证与遗留)；真实安装 / 认证、文档权限与投递未验收，未提交 |
 | 2026-10-21 | JM-08、JM-09、JM-14 | Feishu 私聊 / 群聊均授予 `workspace_read` 且不授予 `workspace_write`；初始化共享 `output/` 与 `sessions/<session_id>/`；Bash 默认使用当前 Session 并通过 `JIUWENMATE_OUTPUT_DIR` 指向共享最终目录；文档区分 Agent 的 `output/` 与宿主留存 `outputs/` | JiuwenMate 宿主逻辑与路径策略单测；不改 agent-core、不改个人版路由 / 附件、不迁移旧文件 | 相关定向测试 26 passed；较大回归 459 passed、58 failed，失败含本地 agent-core `system_prompt_addendum` 构造不兼容及 Windows 符号链接权限问题，其余失败未逐一归因；个人版消息 / 附件测试文件通过；真实飞书产物投递未验收；F_08/F_09/F_14 记录详见各自 §8；未提交 |
-| 2026-10-19 | JM-08 | Feishu 应用配置采用 `app_id` + `persistent_agent_id` 一对一绑定；创建弹窗保存应用凭据，重复绑定时替换同事旧应用，解析后仍使用运行时 `agent_id`；不兼容旧配置键 | Gateway 配置保存与绑定解析、同事列表状态、前端授权弹窗 | 3 项后端定向测试、32 项前端测试和生产构建通过；真实 Feishu 入站复测待执行，见 [F_08](../features/F_08_feishu-group-fanout.md) |
+| 2026-10-19 | JM-08 | Feishu 应用配置采用 `app_id` + `persistent_agent_id` 一对一绑定；创建弹窗保存应用凭据，重复绑定时替换同事旧应用，解析后仍使用运行时 `agent_id`；不兼容旧配置键 | Gateway 配置保存与绑定解析、同事列表状态、前端授权弹窗 | 3 项后端定向测试、32 项前端测试和生产构建通过；真实 Feishu 入站复测待执行，见 [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) |
 | 2026-10-28 | JM-08 / JM-02 | Web 与飞书使用同一 canonical Agent ID；Feishu 绑定跳过独立 Agent 创建，钉钉维持连接隔离；旧飞书绑定须重新绑定，旧数据保留 | 用户对身份归属的确认；实现见 F_02_02 D-10、F_08 与 S_04 | 本地修改，尚未执行测试或平台联调 |
 | 2026-10-29 | JM-02 子特性（提案） | 提出让 Web、飞书、钉钉共用 canonical Agent；Session 上下文和群产物按会话隔离，跨群消息 / 文件逐来源群审批；渠道凭据和专属工具保持隔离，并明确旧钉钉绑定迁移方案 | F_02_02 §11、F_14 §13 草稿；Bash 按用户选择仅以提示词约束，不构成强隔离；详细设计待评审，当前 S_04 与代码仍按 D-10 | 仅更新设计文档，未改代码、未运行测试或渠道联调；不计入进度或验收状态 |
 | 2026-10-17 | JM-11、JM-21 | 按用户确认编写 F_11、F_21：每群独立消息库与附件目录，无 local 路径层；权限关系在 agents.sqlite3。对齐本地 PA-23 跨群契约，区分当前群扫描与 Agent 级跨群搜索；原负责人和交付分类不变 | 方案设计与只读代码核对；非运行验证 | 两项按“已启动设计”记进行中；代码、测试和真实飞书／跨仓联调未开始。整项完成仍为本期 0/17、扩展 0/1；整体架构文件未修改 |
 | 2026-10-17 | JM-11 | 按 F_11 实现每群共享归档、访问关系、撤回与读取前刷新、内部平台核验、出站补归档重试及 GroupChatPort 注入；定稿契约同步 S_01。审查后补齐撤回触发拦截、换绑关系退休及可见下界重设、补归档分页轮转。JM-21 不实施 | 真实 SQLite、真实 core／模型替身、Gateway 与 SDK 替身，含个人版聚焦回归 | 最终合并回归 412 项通过、4 项既有容量配置／Windows 环境断言排除，详情见 F_11 第 8 节；真实飞书和生产 PA-18 配置验证仍待完成，JM-11 保持进行中；未提交 |
-| 2026-10-17 | JM-21 | 按 F_21 完成跨群宿主子范围：实时授权集合内群名解析、每群固定归档快照、稳定合并与不透明 15 分钟游标、续页重授权／修订复核，以及 private/group 执行中的真实 PA-23 搜索工具接入；同步 S_01 | 本地真实 SQLite、真实 agent-core PA-23 执行与模型／成员服务替身 | JM-21 跨群单测、3 项 ExecutionDriver 接线测试及真实 core 集成共 26 项通过，JM-11 单群端口回归 17 项通过；JiuwenMate 全回归 345 项通过、14 项失败（5 项既有 Windows／本地 core 基线失败，9 项本地 agent-core PA-18 capacity 配置缺口），详见 [F_21](../features/F_21_cross-group-search.md) §8；真实飞书成员核验与 Gateway 联调待完成，JM-21 其他 IM 扩展仍未设计；整项状态保持进行中、扩展 0/1；未提交 |
+| 2026-10-17 | JM-21 | 按 F_21 完成跨群宿主子范围：实时授权集合内群名解析、每群固定归档快照、稳定合并与不透明 15 分钟游标、续页重授权／修订复核，以及 private/group 执行中的真实 PA-23 搜索工具接入；同步 S_01 | 本地真实 SQLite、真实 agent-core PA-23 执行与模型／成员服务替身 | JM-21 跨群单测、3 项 ExecutionDriver 接线测试及真实 core 集成共 26 项通过，JM-11 单群端口回归 17 项通过；JiuwenMate 全回归 345 项通过、14 项失败（5 项既有 Windows／本地 core 基线失败，9 项本地 agent-core PA-18 capacity 配置缺口），详见 [F_21](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md) §8；真实飞书成员核验与 Gateway 联调待完成，JM-21 其他 IM 扩展仍未设计；整项状态保持进行中、扩展 0/1；未提交 |
 | 2026-10-08 | 全部 / SW | 建立 Swarm 跨仓开发计划 | agent-core `d016f8d7` 的 PA 契约；静态核对 | 未实施开发 |
 | 2026-10-08 | 全部 / SW | 按 core 开发计划重整为特性清单、工作线、交付节点和进度跟踪 | 文档结构调整 | 开发完成数不变；2026-10-13 已改为本模板四节结构 |
 | 2026-10-09 | SW-12、SW-15、SW-20 | 收窄本轮范围，移出确认恢复、授权知识版本、跨来源失效、主动学习和扩展执行模式；保留停止 / 取消 | 范围调整 | SW-12（现 JM-12）改为控制服务；SW-15、SW-20 不纳入本轮且编号不复用；主链路 17 项、扩展 2 项，完成数仍为 0 |
@@ -885,36 +885,36 @@ python -m pytest tests/integration_tests/jiuwenmate -q
 | 2026-10-13 | SW-04（现 JM-04） | 新增 `ports/commit.py` 与事件、候选输出存储 | 宿主组件；替身预算端口 | 16 项测试通过，全目录 86 项；队列尚未接入 AgentServer；状态待验收；提交 `d0a6999c` |
 | 2026-10-13 | 全部 | 代码与文档迁入 `jiuwenswarm/server/jiuwenmate/`，测试迁入 `tests/unit_tests/server/jiuwenmate/` | 目录迁移 | 迁移后全目录 86 项测试通过；行为与完成数不变；提交 `12b619ad` |
 | 2026-10-13 | SW-01～SW-21 → JM-01～JM-21 | 按 [docs/AGENTS.md](../AGENTS.md) 与 [特性开发计划模板](../templates/feature-development-plan-template.md) 调整：编号改为 JM；重写为四节结构，并建立单一进度表、完整依赖图和验收编号 `JM-xx-V-xx`；补写 F_01～F_04 并互链；前端目录更正为 `features/jiuwenmate/`；JM-04 与 JM-02 遗留的接线和删除处理明确纳入 JM-07 | 文档调整 | 状态、负责人、完成数不变；原第 2 节分组表、第 3 节工作线与节点表、第 4 节节点表由当前第 2～4 节替代；原第 5、6 节移入附录 A |
-| 2026-10-13 | JM-05 | 先建 [F_05](../features/F_05_window-backend.md)，再新增 `ports/window_backend.py`（按 namespace / Agent / Session 作用域存储的 SQLite 后端）；`build_invocation` 拒绝非宿主或未绑定本 Session 的后端；删除同事时清理其窗口数据；执行入口注入与定时清理并入 JM-07 | 宿主组件；core WindowStore 未接入 | 18 项测试通过，全目录 104 项；状态待验收 |
-| 2026-10-13 | JM-06 | 先建 [F_06](../features/F_06_budget-port.md)，再新增 `budget_repository.py` 与 `ports/budget.py`：群会话共享群账户，其余按同事计账；准入单事务检查并预留；按 `model_call_id` 幂等结算；未知用量按预留量扣减并标记待对账；额度调整写修订记录；额度规则经负责人确认（未设上限不限额、只经管理调整恢复）；注入与悬挂预留回收并入 JM-07 | 宿主组件；core 调用方未联调 | 15 项测试通过，全目录 119 项；状态待验收 |
-| 2026-10-14 | JM-07 | 按变更闸门先提交分析与改动方案，经负责人确认（暂不接入 AgentServer、续做只预留入口）后建 [F_07](../features/F_07_execution-driver.md)，再新增 `execution_driver.py`、`session_scheduler.py`、`agent_manager.py`，并在 `budget_repository.py` 增加 `settle_unreported`：Session 内串行、两级并发上限与排队上限；控制只作用于目标，流结束后才释放 Session；无终态记为 `failed`；收尾释放候选副本并结算悬挂预留；删除同事先结束其工作；定时清理窗口归档 | 宿主组件；core 入口为替身 | 27 项测试通过，全目录 146 项；状态待验收；AgentServer 接线推迟到 S1 |
-| 2026-10-14 | JM-08 | 按最新计划、文档规范和 F_07 接口建 [F_08](../features/F_08_feishu-group-fanout.md) 草稿；明确按接收 `app_id` 路由、逐 Agent 幂等及新旧入口互斥，并记录 Bot 消息过滤、群访问依据、授权快照、附件引用和 Scheduler 容量顺序等待确认点 | 设计草稿；未改代码 | 实现与验证未执行；JM-08 状态仍为待开始 |
+| 2026-10-13 | JM-05 | 先建 [F_05](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md)，再新增 `ports/window_backend.py`（按 namespace / Agent / Session 作用域存储的 SQLite 后端）；`build_invocation` 拒绝非宿主或未绑定本 Session 的后端；删除同事时清理其窗口数据；执行入口注入与定时清理并入 JM-07 | 宿主组件；core WindowStore 未接入 | 18 项测试通过，全目录 104 项；状态待验收 |
+| 2026-10-13 | JM-06 | 先建 [F_06](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md)，再新增 `budget_repository.py` 与 `ports/budget.py`：群会话共享群账户，其余按同事计账；准入单事务检查并预留；按 `model_call_id` 幂等结算；未知用量按预留量扣减并标记待对账；额度调整写修订记录；额度规则经负责人确认（未设上限不限额、只经管理调整恢复）；注入与悬挂预留回收并入 JM-07 | 宿主组件；core 调用方未联调 | 15 项测试通过，全目录 119 项；状态待验收 |
+| 2026-10-14 | JM-07 | 按变更闸门先提交分析与改动方案，经负责人确认（暂不接入 AgentServer、续做只预留入口）后建 [F_07](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md)，再新增 `execution_driver.py`、`session_scheduler.py`、`agent_manager.py`，并在 `budget_repository.py` 增加 `settle_unreported`：Session 内串行、两级并发上限与排队上限；控制只作用于目标，流结束后才释放 Session；无终态记为 `failed`；收尾释放候选副本并结算悬挂预留；删除同事先结束其工作；定时清理窗口归档 | 宿主组件；core 入口为替身 | 27 项测试通过，全目录 146 项；状态待验收；AgentServer 接线推迟到 S1 |
+| 2026-10-14 | JM-08 | 按最新计划、文档规范和 F_07 接口建 [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) 草稿；明确按接收 `app_id` 路由、逐 Agent 幂等及新旧入口互斥，并记录 Bot 消息过滤、群访问依据、授权快照、附件引用和 Scheduler 容量顺序等待确认点 | 设计草稿；未改代码 | 实现与验证未执行；JM-08 状态仍为待开始 |
 | 2026-10-14 | JM-08 | 按负责人安排将 JM-08 及 F_08 的负责人由常钰聪调整为闫祉君 | 责任人调整；范围、状态与验收标准不变 | 已同步计划进展表和特性方案元信息 |
-| 2026-10-14 | JM-08 | 实现可注入分发组件与飞书入口互斥分流；真实 SQLite / JM-02 / JM-03 / AgentManager-Scheduler 集成验证，core 执行入口使用替身；不新增生产绑定 / 授权存储或 AgentServer 生命周期接线 | 组件与个人版回归范围 | 新增 JM-08 测试 24 项通过；聚焦回归 130 项通过，Ruff 通过；整体状态进行中，生产装配、真机和 PA-07 验收未完成，见 [F_08](../features/F_08_feishu-group-fanout.md) |
-| 2026-10-14 | JM-08 | 根据只读审查补充同一 Agent 并发重投验证；JM-07 队列已满时幂等重放限制继续作为生产启用前置项，不在 JM-08 改 Scheduler | 组件与个人版聚焦回归补充 | 新增 JM-08 测试 25 项通过；聚焦回归共 131 项通过，Ruff 通过；生产装配、真机、PA-07 及 JM-07 队列容量语义仍待验收，见 [F_08](../features/F_08_feishu-group-fanout.md) |
-| 2026-10-14 | JM-08 | 修正文档范围：群准入按“绑定 Bot 收到经校验的群事件即允许”处理，不新增群白名单或工作空间权限；纠正组件文件路径及验证入口，并记录生产绑定源、Gateway→AgentServer 请求交接、请求上下文及 AgentManager 启动装配缺口 | 对当前 Feishu 配置、`app_gateway`、WebSocket `ReqMethod` 和 JM-08 代码的检查 | 组件与入口隔离已实现；生产群—Agent 绑定源与跨进程请求入口尚未在仓库中找到，生产启动接线未完成，见 [F_08](../features/F_08_feishu-group-fanout.md) |
-| 2026-10-14 | JM-08 | 按负责人确认的一对一关系，将 `agent_id` 加入现有 Feishu 应用配置；Gateway 仅为绑定通道发送标准化 E2A 入站请求；AgentServer 按接收 `app_id` 复核配置，并条件装配 / 关闭 JM-07 | 真实 SQLite、E2A→AgentRequest 转换、AgentServer dispatch 与运行时启停测试；个人版消息 / 附件及 JM-03/07 回归 | 聚焦回归 142 项通过；真实 Feishu 测试应用 / 群联调待执行；状态进行中，见 [F_08](../features/F_08_feishu-group-fanout.md) |
-| 2026-10-14 | JM-10（同事管理子范围） | 按变更闸门先提交分析与改动方案，经负责人确认（只做同事管理、固定 namespace `local`、模板只提交设置内容、新增不含密钥的 `jiuwenmate.models.list`）后建 [F_10](../features/F_10_web-colleague-management.md)，再新增 `web_adapter.py` 与九个 `jiuwenmate.*` 方法并接入 AgentServer 与 Gateway 转发；前端新增 `jiuwenmateApi.ts`，同事页改为加载服务端同事（含小九），创建与删除调用后端，模型列表来自服务端 | 宿主组件；浏览器端到端未执行 | 后端 15 项新增测试通过，全目录 161 项；前端 13 项相关测试通过；状态进行中；未提交 |
+| 2026-10-14 | JM-08 | 实现可注入分发组件与飞书入口互斥分流；真实 SQLite / JM-02 / JM-03 / AgentManager-Scheduler 集成验证，core 执行入口使用替身；不新增生产绑定 / 授权存储或 AgentServer 生命周期接线 | 组件与个人版回归范围 | 新增 JM-08 测试 24 项通过；聚焦回归 130 项通过，Ruff 通过；整体状态进行中，生产装配、真机和 PA-07 验收未完成，见 [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) |
+| 2026-10-14 | JM-08 | 根据只读审查补充同一 Agent 并发重投验证；JM-07 队列已满时幂等重放限制继续作为生产启用前置项，不在 JM-08 改 Scheduler | 组件与个人版聚焦回归补充 | 新增 JM-08 测试 25 项通过；聚焦回归共 131 项通过，Ruff 通过；生产装配、真机、PA-07 及 JM-07 队列容量语义仍待验收，见 [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) |
+| 2026-10-14 | JM-08 | 修正文档范围：群准入按“绑定 Bot 收到经校验的群事件即允许”处理，不新增群白名单或工作空间权限；纠正组件文件路径及验证入口，并记录生产绑定源、Gateway→AgentServer 请求交接、请求上下文及 AgentManager 启动装配缺口 | 对当前 Feishu 配置、`app_gateway`、WebSocket `ReqMethod` 和 JM-08 代码的检查 | 组件与入口隔离已实现；生产群—Agent 绑定源与跨进程请求入口尚未在仓库中找到，生产启动接线未完成，见 [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) |
+| 2026-10-14 | JM-08 | 按负责人确认的一对一关系，将 `agent_id` 加入现有 Feishu 应用配置；Gateway 仅为绑定通道发送标准化 E2A 入站请求；AgentServer 按接收 `app_id` 复核配置，并条件装配 / 关闭 JM-07 | 真实 SQLite、E2A→AgentRequest 转换、AgentServer dispatch 与运行时启停测试；个人版消息 / 附件及 JM-03/07 回归 | 聚焦回归 142 项通过；真实 Feishu 测试应用 / 群联调待执行；状态进行中，见 [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) |
+| 2026-10-14 | JM-10（同事管理子范围） | 按变更闸门先提交分析与改动方案，经负责人确认（只做同事管理、固定 namespace `local`、模板只提交设置内容、新增不含密钥的 `jiuwenmate.models.list`）后建 [F_10](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-employee-config-and-connections_web-colleague-management.md)，再新增 `web_adapter.py` 与九个 `jiuwenmate.*` 方法并接入 AgentServer 与 Gateway 转发；前端新增 `jiuwenmateApi.ts`，同事页改为加载服务端同事（含小九），创建与删除调用后端，模型列表来自服务端 | 宿主组件；浏览器端到端未执行 | 后端 15 项新增测试通过，全目录 161 项；前端 13 项相关测试通过；状态进行中；未提交 |
 | 2026-10-15 | 进度台账 | 按已提交实现重计第 4 节：待验收增加 JM-12；JM-10 记入流式与多会话提交；S1 改为记录已接入部分，节点仍待联合验收；开发验证 core 改为 `9eb336b4` | 文档调整 | 完成数仍为 0/17；进行中为 JM-08、JM-10、JM-13 |
 | 2026-10-15 | JM-08 | 按本分支提交 `496b04d9` 将状态由进行中改为待验收；S2a 改为记录 JM-08 已接入，节点仍待联合验收 | 文档调整；未改实现 | 宿主组件通过，真实飞书联调未完成；完成数仍为 0/17 |
-| 2026-10-15 | JM-13（重启扫描与执行异常核对子范围） | 按变更闸门先提交分析与改动方案，经负责人确认（依赖未完成的 PA 项暂不实施；中断的 Request 结束为 `paused` 并记为待续做）后建 [F_13](../features/F_13_recovery.md)；新增 `recovery_service.py` 与 `request_recoveries` 表：重启后按最近一次 Execution 的终止事件或控制事实结束遗留 Request，不重跑；无终止事件时记为待续做，并列出结果未确认的工具调用；`SessionScheduler.wake` 放行其 Session；新增 `RequestView.recovery` 与页面提示 | 宿主组件；core 续做未接入 | 8 项测试通过，jiuwenmate 共 218 项；前端 17 项；状态进行中；未提交 |
-| 2026-10-15 | JM-14（最小只读配置子范围） | 经负责人确认（目录只建立不导入文件；只开放 Web 请求；系统提示补充相对路径说明）后建 [F_14](../features/F_14_workspace-read.md)；新增 `ports/workspace_access.py`：每个同事一个办公目录，请求的启动与来源范围都含 `workspace_read` 时读取范围为该目录；`HOST_OPEN_FEATURES` 开放 `workspace_read`，`build_invocation` 核对端口归属；发布时开启只读工具、关闭图片能力探测；Web 运行时启动前重新发布无未发布修改的同事；视图与详情页显示 `workspace_dir` | 宿主组件 + core `9eb336b4` 只读工具；模型为替身 | 单测 18 项、集成测试 2 项通过，jiuwenmate 共 274 项；前端 17 项；状态由待开始改为进行中；未提交 |
-| 2026-10-14 | JM-12 | 按变更闸门先提交分析与改动方案，经负责人确认（只有发起人可控制；执行中发送按钮变为“停止”，排队消息显示“取消”）后建 [F_12](../features/F_12_execution-control.md)；新增 `execution_control_service.py` 与 `request_controls` 表，先写控制事实再中断，每个 Request 只接受一次控制；`SessionScheduler.abort` 对上一进程遗留的 Request 改为直接结束并继续该 Session 的排队；新增 `jiuwenmate.request.abort` 与 `RequestView.control`；前端接入停止与取消 | 宿主组件；core 正式中止入口，模型为替身 | 新增 16 项测试通过，jiuwenmate 共 210 项；前端 16 项；状态待验收；未提交 |
-| 2026-10-14 | JM-10（私聊、历史与状态子范围） | 按变更闸门先提交分析与改动方案，经负责人确认（现在接线并以替身验证、回复只读候选输出、轮询更新）后建 [F_10_02](../features/F_10_02_web-private-chat.md)；`AgentManager` 随首次调用启动并恢复排队消息，随 AgentServer 停止关闭；新增 `jiuwenmate.chat.send`、`jiuwenmate.chat.history`、`jiuwenmate.request.get`；删除同事改为经由 `AgentManager`；前端私聊区可发送并显示历史与状态；建立 `tests/integration_tests/jiuwenmate/` | 宿主组件；真实执行未接通 | 单测 15 项、集成测试 2 项、前端 9 项通过；状态进行中；未提交 |
+| 2026-10-15 | JM-13（重启扫描与执行异常核对子范围） | 按变更闸门先提交分析与改动方案，经负责人确认（依赖未完成的 PA 项暂不实施；中断的 Request 结束为 `paused` 并记为待续做）后建 [F_13](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md)；新增 `recovery_service.py` 与 `request_recoveries` 表：重启后按最近一次 Execution 的终止事件或控制事实结束遗留 Request，不重跑；无终止事件时记为待续做，并列出结果未确认的工具调用；`SessionScheduler.wake` 放行其 Session；新增 `RequestView.recovery` 与页面提示 | 宿主组件；core 续做未接入 | 8 项测试通过，jiuwenmate 共 218 项；前端 17 项；状态进行中；未提交 |
+| 2026-10-15 | JM-14（最小只读配置子范围） | 经负责人确认（目录只建立不导入文件；只开放 Web 请求；系统提示补充相对路径说明）后建 [F_14](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md)；新增 `ports/workspace_access.py`：每个同事一个办公目录，请求的启动与来源范围都含 `workspace_read` 时读取范围为该目录；`HOST_OPEN_FEATURES` 开放 `workspace_read`，`build_invocation` 核对端口归属；发布时开启只读工具、关闭图片能力探测；Web 运行时启动前重新发布无未发布修改的同事；视图与详情页显示 `workspace_dir` | 宿主组件 + core `9eb336b4` 只读工具；模型为替身 | 单测 18 项、集成测试 2 项通过，jiuwenmate 共 274 项；前端 17 项；状态由待开始改为进行中；未提交 |
+| 2026-10-14 | JM-12 | 按变更闸门先提交分析与改动方案，经负责人确认（只有发起人可控制；执行中发送按钮变为“停止”，排队消息显示“取消”）后建 [F_12](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md)；新增 `execution_control_service.py` 与 `request_controls` 表，先写控制事实再中断，每个 Request 只接受一次控制；`SessionScheduler.abort` 对上一进程遗留的 Request 改为直接结束并继续该 Session 的排队；新增 `jiuwenmate.request.abort` 与 `RequestView.control`；前端接入停止与取消 | 宿主组件；core 正式中止入口，模型为替身 | 新增 16 项测试通过，jiuwenmate 共 210 项；前端 16 项；状态待验收；未提交 |
+| 2026-10-14 | JM-10（私聊、历史与状态子范围） | 按变更闸门先提交分析与改动方案，经负责人确认（现在接线并以替身验证、回复只读候选输出、轮询更新）后建 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)；`AgentManager` 随首次调用启动并恢复排队消息，随 AgentServer 停止关闭；新增 `jiuwenmate.chat.send`、`jiuwenmate.chat.history`、`jiuwenmate.request.get`；删除同事改为经由 `AgentManager`；前端私聊区可发送并显示历史与状态；建立 `tests/integration_tests/jiuwenmate/` | 宿主组件；真实执行未接通 | 单测 15 项、集成测试 2 项、前端 9 项通过；状态进行中；未提交 |
 | 2026-10-14 | JM-10（core 接通后补验） | core `jiuwenmate` 分支 `9eb336b4` 接通 PA-10、PA-06；本地依赖升级后，宿主代码无需修改；新增 `test_web_real_core.py` 正式执行验收，删除已失效的 canary，并按 core 新包结构调整两处测试导入 | 宿主组件 + core 正式执行入口；模型为替身 | 集成测试 4 项、jiuwenmate 共 179 项、server 与 gateway 单测 2527 项通过；未提交 |
-| 2026-10-14 | JM-10（流式输出与 Markdown） | 浏览器试用后负责人要求回复流式输出、渲染 Markdown；按变更闸门提交分析与方案并经确认后，`HostCommitPort` 增加事件观察者，适配器把 `reply.delta` 等事件经 `send_push` 推送为 `jiuwenmate.chat.stream`，Gateway 保留其完整 payload，`RequestView` 增加查询补齐用的 `draft`；前端订阅推送、按 `seq` 合并，回复与草稿以 `MarkdownRenderer` 渲染（[F_10_02](../features/F_10_02_web-private-chat.md) D-05、D-06） | 跨 AgentServer、Gateway、前端；core 未改 | jiuwenmate 186 项、server/gateway/channel 2741 项、前端 13 项通过；浏览器验收待执行；未提交 |
-| 2026-10-15 | JM-09 | 新建 [F_09](../features/F_09_web-and-feishu-result-delivery.md) 草稿：明确 Web 以持久且可查询为成功、飞书采用 SQLite 投递账本与 Gateway 回执；提出 JM-08 持久化接收 Bot / 消息路由快照及出站 E2A ACK 的必要适配，并将 PA-08 文件、PA-15 中途协作设为门控 | 方案与现状源码核对；未改代码 | 未执行 JM-09 测试或真实飞书联调；方案待评审 |
+| 2026-10-14 | JM-10（流式输出与 Markdown） | 浏览器试用后负责人要求回复流式输出、渲染 Markdown；按变更闸门提交分析与方案并经确认后，`HostCommitPort` 增加事件观察者，适配器把 `reply.delta` 等事件经 `send_push` 推送为 `jiuwenmate.chat.stream`，Gateway 保留其完整 payload，`RequestView` 增加查询补齐用的 `draft`；前端订阅推送、按 `seq` 合并，回复与草稿以 `MarkdownRenderer` 渲染（[F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md) D-05、D-06） | 跨 AgentServer、Gateway、前端；core 未改 | jiuwenmate 186 项、server/gateway/channel 2741 项、前端 13 项通过；浏览器验收待执行；未提交 |
+| 2026-10-15 | JM-09 | 新建 [F_09](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md) 草稿：明确 Web 以持久且可查询为成功、飞书采用 SQLite 投递账本与 Gateway 回执；提出 JM-08 持久化接收 Bot / 消息路由快照及出站 E2A ACK 的必要适配，并将 PA-08 文件、PA-15 中途协作设为门控 | 方案与现状源码核对；未改代码 | 未执行 JM-09 测试或真实飞书联调；方案待评审 |
 | 2026-10-15 | JM-08、JM-09 | JM-09 负责人调整为闫祉君；将其需要的入站 `RequestRouteSnapshot`、出站 ACK 与专用文本发送边界并入 F_08；实现 JM-04 持久投递账本 / Web 查询状态 / Feishu 文本 E2A 投递与回执，不改变个人版通用 Feishu 路径 | SQLite、AgentServer / Gateway 与 SDK 替身；个人版消息、附件、JM-03/07 聚焦回归 | JM-09 聚焦 101 项、联合回归 207 项通过；真实 Feishu 与真实 Agent 执行验收未完成；文件依赖 PA-08，群执行依赖 PA-07 联调；PA-15 不是发送接口，详见 F_09 |
-| 2026-10-15 | JM-09 | 修复取消 / 重启时未发送 outbox 项误转 unknown；支持 Gateway 明确未发送时的 pending ACK 与同轮去重；无活动 Feishu app 留在 pending 等待下一轮 | ACK / 断连 / 取消恢复故障用例；JM-08/JM-09、个人版消息和附件、JM-03/07 聚焦回归 | 249 项通过；1 项 Windows SQLite 权限位断言因平台差异排除。真实 Agent / Feishu 联调、PA-08 文件仍未闭环；详见 [F_09](../features/F_09_web-and-feishu-result-delivery.md) |
+| 2026-10-15 | JM-09 | 修复取消 / 重启时未发送 outbox 项误转 unknown；支持 Gateway 明确未发送时的 pending ACK 与同轮去重；无活动 Feishu app 留在 pending 等待下一轮 | ACK / 断连 / 取消恢复故障用例；JM-08/JM-09、个人版消息和附件、JM-03/07 聚焦回归 | 249 项通过；1 项 Windows SQLite 权限位断言因平台差异排除。真实 Agent / Feishu 联调、PA-08 文件仍未闭环；详见 [F_09](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md) |
 | 2026-10-15 | JM-08、JM-09 | 按投递状态复核结果，将 JM-08/JM-09 联合聚焦测试更新为 105 项；补充断连和取消恢复验证 | Gateway ACK、outbox 重启恢复、Personal Web / 附件及 JM-03/07 相关测试 | JM-08/JM-09 联合聚焦 105 项、较宽回归 249 项通过；1 项 Windows SQLite 权限断言排除；真实 Feishu 与 Agent 联调仍待执行 |
-| 2026-10-15 | JM-14 | 增加办公目录写入子范围：开放 `workspace_write`，整个办公目录可写，`sessions/<session_id>/` 为本会话私有草稿；只开放 Web 请求；写入不经人工确认，依赖 PA-15 意图记账与 PA-16 条件写入 | 真实 core `9eb336b4` 写入与意图 Rail、真实 `HostCommitPort` 与 SQLite，模型为替身 | jiuwenmate 单测 271 项、集成测试 12 项，server / gateway / channel 回归 2867 项通过、1 项跳过；模型尚无法使用私有草稿区；详见 [F_14](../features/F_14_workspace-read.md) |
+| 2026-10-15 | JM-14 | 增加办公目录写入子范围：开放 `workspace_write`，整个办公目录可写，`sessions/<session_id>/` 为本会话私有草稿；只开放 Web 请求；写入不经人工确认，依赖 PA-15 意图记账与 PA-16 条件写入 | 真实 core `9eb336b4` 写入与意图 Rail、真实 `HostCommitPort` 与 SQLite，模型为替身 | jiuwenmate 单测 271 项、集成测试 12 项，server / gateway / channel 回归 2867 项通过、1 项跳过；模型尚无法使用私有草稿区；详见 [F_14](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md) |
 | 2026-10-16 | JM-16 | 经负责人确认，本轮只接办公室「活跃数据」（数据概览、热力图、排行榜、工作记录、群聊表）；「任务中心」保持样例页面，JM-16-V-01 本轮不验收 | 文档调整；未改实现 | 状态仍为待开始；完成数仍为 0/17 |
 | 2026-10-16 | JM-16 | 新增 `activity_query.py` 与 `jiuwenmate.activity.get`：已开始且非 ignored 的 Request 计入任务，已结算调用计入次数和 Token，文件投递计入群产物；活跃数据页签改为读取该查询 | 真实 SQLite；前端接口映射 | `test_management_query.py` 4 passed；前端办公室 7 项、接口 19 项通过；任务中心未接入；状态改为进行中 |
-| 2026-10-22 | JM-10（会话管理与聊天侧栏） | 为会话增加持久置顶状态及旧数据库迁移；前端按置顶分组，行尾三点菜单提供重命名、置顶切换和删除；修复选中背景宽度受 Grid 隐式最小尺寸影响的问题 | SQLite 置顶与迁移测试、前端 API / workspace / 设计稿测试、生产构建与临时浏览器核对 | 3 项后端定向测试、25 项 API、7 项 workspace、5 项设计稿测试通过；生产构建通过；见 [F_10_02](../features/F_10_02_web-private-chat.md) |
-| 2026-10-17 | JM-19 | 新增 `scheduled_requests.py` 与四个 `jiuwenmate.schedule.*` 方法：计划写入同事库，到期后转为一条 `kind=scheduled` 的 Request，固定会话并去重；详情页可保存、启停和删除 | 可控时钟与真实 SQLite；前端静态渲染 | `test_scheduled_requests.py` 4 passed；浏览器与真实模型未执行；状态改为进行中，见 [F_19](../features/F_19_scheduled-requests.md) |
-| 2026-10-22 | JM-08（普通 Bot 群消息防循环） | 群消息先归档，普通 Bot 未明确 @ 当前接收者时不创建 Session / Request；明确 @ 或有效目标交接继续；同步 F_08、F_09、F_23，不改人类消息、私聊和个人版路径 | 真实 SQLite 与平台事件 / 执行替身；明确 @、交接去重及个人版回归 | 聚焦回归 161 passed、1 deselected（既有未发布同事断言差异）；个人版模式与附件 63 passed；真实飞书待验，状态不变；见 [F_08 第 8.2 节](../features/F_08_feishu-group-fanout.md#82-实际执行与证据) |
-| 2026-10-22 | JM-02（模型热更新通知） | 模型保存代理回调与显式 reload 通知 Persistent Agent 刷新发布配置，保留通知中的模型来源；新请求使用新版本，旧请求不变；并发草稿保护、单个失败继续，部分未应用不重启；无 JM 数据的个人版不初始化 | 真实 SQLite、模型与渠道替身，含双线程并发、E2A 编解码、个人版模式与附件回归 | 最终 239 passed、1 skipped、2 deselected；排除的 Windows 权限位与既有内部接口清单断言单独重跑仍失败；未重启用户服务或调用真实模型，状态不变；详见 [F_02 第 8.2 节](../features/F_02_colleague-management.md#82-实际执行与证据) |
-| 2026-10-21 | JM-14（Session 路径安全复核） | 工作空间目录创建逐级检查真实目录与规范路径；拒绝符号链接 / Windows reparse point；读写 scope 暴露当前 Session 根前重复核验，防止草稿目录重定向到工作空间外 | reparse-point 回归；JM-08/09/14 聚焦测试；个人版消息 / 附件回归 | 新增安全回归 2 项通过；聚焦文件组 135 passed、1 skipped（Windows symlink 权限）；较大回归 512 passed、6 failed、1 skipped（Windows 文件模式、3 项旧 symlink 创建、1 项知识页断言）；个人版 63 passed；未提交，真实 Feishu 文件交付仍待验收，详见 [F_14](../features/F_14_workspace-read.md) |
-| 2026-10-26 | JM-16（输送渠道统计口径） | 按 IM 平台统计活跃输送渠道：私聊读平台字段，群聊解析 `group_chats.platform`，同平台合并，Web 排除 | SQLite 聚合逻辑回归，覆盖 Feishu 私聊、群聊和 Web | `test_management_query.py` 10 passed；未改前端显示组件，实时页面需服务重载后核实；详见 [F_16](../features/F_16_management-query.md) |
+| 2026-10-22 | JM-10（会话管理与聊天侧栏） | 为会话增加持久置顶状态及旧数据库迁移；前端按置顶分组，行尾三点菜单提供重命名、置顶切换和删除；修复选中背景宽度受 Grid 隐式最小尺寸影响的问题 | SQLite 置顶与迁移测试、前端 API / workspace / 设计稿测试、生产构建与临时浏览器核对 | 3 项后端定向测试、25 项 API、7 项 workspace、5 项设计稿测试通过；生产构建通过；见 [F_10_02](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md) |
+| 2026-10-17 | JM-19 | 新增 `scheduled_requests.py` 与四个 `jiuwenmate.schedule.*` 方法：计划写入同事库，到期后转为一条 `kind=scheduled` 的 Request，固定会话并去重；详情页可保存、启停和删除 | 可控时钟与真实 SQLite；前端静态渲染 | `test_scheduled_requests.py` 4 passed；浏览器与真实模型未执行；状态改为进行中，见 [F_19](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md) |
+| 2026-10-22 | JM-08（普通 Bot 群消息防循环） | 群消息先归档，普通 Bot 未明确 @ 当前接收者时不创建 Session / Request；明确 @ 或有效目标交接继续；同步 F_08、F_09、F_23，不改人类消息、私聊和个人版路径 | 真实 SQLite 与平台事件 / 执行替身；明确 @、交接去重及个人版回归 | 聚焦回归 161 passed、1 deselected（既有未发布同事断言差异）；个人版模式与附件 63 passed；真实飞书待验，状态不变；见 [F_08 第 8.2 节](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md#82-实际执行与证据) |
+| 2026-10-22 | JM-02（模型热更新通知） | 模型保存代理回调与显式 reload 通知 Persistent Agent 刷新发布配置，保留通知中的模型来源；新请求使用新版本，旧请求不变；并发草稿保护、单个失败继续，部分未应用不重启；无 JM 数据的个人版不初始化 | 真实 SQLite、模型与渠道替身，含双线程并发、E2A 编解码、个人版模式与附件回归 | 最终 239 passed、1 skipped、2 deselected；排除的 Windows 权限位与既有内部接口清单断言单独重跑仍失败；未重启用户服务或调用真实模型，状态不变；详见 [F_02 第 8.2 节](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md#82-实际执行与证据) |
+| 2026-10-21 | JM-14（Session 路径安全复核） | 工作空间目录创建逐级检查真实目录与规范路径；拒绝符号链接 / Windows reparse point；读写 scope 暴露当前 Session 根前重复核验，防止草稿目录重定向到工作空间外 | reparse-point 回归；JM-08/09/14 聚焦测试；个人版消息 / 附件回归 | 新增安全回归 2 项通过；聚焦文件组 135 passed、1 skipped（Windows symlink 权限）；较大回归 512 passed、6 failed、1 skipped（Windows 文件模式、3 项旧 symlink 创建、1 项知识页断言）；个人版 63 passed；未提交，真实 Feishu 文件交付仍待验收，详见 [F_14](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md) |
+| 2026-10-26 | JM-16（输送渠道统计口径） | 按 IM 平台统计活跃输送渠道：私聊读平台字段，群聊解析 `group_chats.platform`，同平台合并，Web 排除 | SQLite 聚合逻辑回归，覆盖 Feishu 私聊、群聊和 Web | `test_management_query.py` 10 passed；未改前端显示组件，实时页面需服务重载后核实；详见 [F_16](../../../../../.agents/agent-docs/feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md) |
 
-| 2026-10-30 | JM-02／JM-08／JM-21（三渠道身份子范围） | Web／飞书／钉钉 canonical 绑定、平台过滤与来源展示、可信 DWS 应用选择及审批兼容；保留 Session 产物与已分享副本规则 | 真实 SQLite／Core、渠道和模型替身、Node 测试；独立审阅修复旧审批恢复及重绑入队竞争 | 本地证据及真实平台待验范围见 [F_02_02 §12](../features/F_02_02_colleague-connections.md#12-三渠道共用身份实现2026-10-30) 与三渠道方案第 13 节；整项负责人、排期及待验收状态不变 |
+| 2026-10-30 | JM-02／JM-08／JM-21（三渠道身份子范围） | Web／飞书／钉钉 canonical 绑定、平台过滤与来源展示、可信 DWS 应用选择及审批兼容；保留 Session 产物与已分享副本规则 | 真实 SQLite／Core、渠道和模型替身、Node 测试；独立审阅修复旧审批恢复及重绑入队竞争 | 本地证据及真实平台待验范围见 [F_02_02 §12](../../../../../.agents/agent-docs/feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md#12-三渠道共用身份实现2026-10-30) 与三渠道方案第 13 节；整项负责人、排期及待验收状态不变 |

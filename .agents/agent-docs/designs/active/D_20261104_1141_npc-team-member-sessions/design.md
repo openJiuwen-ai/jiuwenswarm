@@ -202,3 +202,7 @@ leader 流上新增 `npc.member {"member", "member_session_id", "phase": started
 - 前置设计：`D-20261103-1444-app-role-session`（最小输入与隔离不变量继续有效）。
 - 现行契约：`S_01_app-session-project`；本方案落地后新增 `S_02_app-role-npc-team`。
 - 实施交接：按第 6 节清单开发，以第 8 节为验收依据；第 9 节风险点为开发阶段首要取证对象。
+
+## 关联导航（文档迁移补充）
+
+- [F_20261104_1225_npc-team-member-sessions](../../../feature-impl/F_20261104_1225_npc-team-member-sessions.md)

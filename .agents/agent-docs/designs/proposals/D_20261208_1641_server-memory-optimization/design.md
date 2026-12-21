@@ -99,3 +99,9 @@ legacy_blob: 342d1c33d0da58a0c20e4b7fb114582cf33c963a
 独立导入量不能相加推算组合收益。历史试验是合成单请求的 Python 分配量，未证明持续 RSS 降幅。代码扫描覆盖 Server 主要入口、数据面及生命周期。企业部署、长期增长曲线、实际任务吞吐和第三方能力仍需要运行数据。候选项的收益排序随平台和负载调整。
 
 本设计新增的是内存优化顺序和内部机制。现行 IPC、已有会话分页和数据兼容义务继续作为验收依据。当前为草稿，尚无评审记录或实施归档。
+
+## 关联导航（文档迁移补充）
+
+- [F_20261208_1650_server-memory-equivalent-changes](../../../feature-impl/F_20261208_1650_server-memory-optimization_server-memory-equivalent-changes.md)
+
+- [F_20261209_0920_committed-history-memory](../../../feature-impl/F_20261209_0920_server-memory-optimization_committed-history-memory.md)

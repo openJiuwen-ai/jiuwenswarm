@@ -6,8 +6,8 @@
 | 编号 / slug | S_02 / agent-user-identity |
 | 关联模块 | `jiuwenswarm/server/jiuwenmate/lark_cli_runtime.py`、`bash_runtime.py`、`resource_assembly.py` |
 | 最近一次修订日期 | 2026-10-22 |
-| 关联 feature | [F_24 飞书 Agent 级用户授权与个人日历读取](../features/F_24_personal-data-access.md) |
-| 设计依据 | [JM-14 Lark CLI 运行时与 Skill 装配](../features/F_14_workspace-read.md) |
+| 关联 feature | [F_24 飞书 Agent 级用户授权与个人日历读取](../../../../../.agents/agent-docs/feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md) |
+| 设计依据 | [JM-14 Lark CLI 运行时与 Skill 装配](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md) |
 
 本规约定义 JiuwenMate Persistent Agent 如何使用其 Lark CLI profile 中的 Feishu 用户登录态读取个人资源。该身份属于 Agent 配置，不从当前消息提问者推导。
 
@@ -80,7 +80,7 @@ Agent CLI 配置中不设置 root 或 app 级 Bot-only `strictMode`。`apps[0].u
 
 ## 7. 关联规约与验证索引
 
-- 设计和验证： [F_24 飞书 Agent 级用户授权与个人日历读取](../features/F_24_personal-data-access.md)。
-- Agent / CLI 准备和 Feishu Skill 装配： [F_14 同事工作空间读写与 CLI](../features/F_14_workspace-read.md)。
-- Feishu 入站绑定及群消息分发： [F_08](../features/F_08_feishu-group-fanout.md)；结果投递： [F_09](../features/F_09_web-and-feishu-result-delivery.md)。
+- 设计和验证： [F_24 飞书 Agent 级用户授权与个人日历读取](../../../../../.agents/agent-docs/feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md)。
+- Agent / CLI 准备和 Feishu Skill 装配： [F_14 同事工作空间读写与 CLI](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md)。
+- Feishu 入站绑定及群消息分发： [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md)；结果投递： [F_09](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md)。
 - JM-24 的验收及真实飞书验证以开发计划对应条目和 F_24 §8 为准。

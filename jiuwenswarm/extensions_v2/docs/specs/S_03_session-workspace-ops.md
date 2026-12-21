@@ -1,6 +1,6 @@
 # session.cwd / session.root 与会话工作区 Ops 规约
 
-最近修订 2026-10-31。七项查询公共机制见 [S_08](S_08_session-query-events.md)，cwd 使用说明见 [F_13](../features/F_13_session-cwd.md)，root 使用说明见 [F_19](../features/F_19_session-root.md)。本规约维护字段和默认语义，特性文档解释填写方式。
+最近修订 2026-10-31。七项查询公共机制见 [S_08](S_08_session-query-events.md)，cwd 使用说明见 [F_13](../../../../.agents/agent-docs/feature-impl/F_20261026_extensions-v2_session-cwd.md)，root 使用说明见 [F_19](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-root.md)。本规约维护字段和默认语义，特性文档解释填写方式。
 
 ## 1. 能力与默认来源
 

@@ -150,3 +150,7 @@ classDiagram
 ## 2026-12-03 评审修订
 
 Qwen 与 vLLM-Omni 共用服务端工具适配和执行接口。共用的边界止于单次调用的运行与清理。Qwen 继续使用浏览器驱动的工具回执与任务通知；vLLM-Omni 等待最终任务结果和上游播放回执。当已接纳的结果因缺少播放确认而无法显式续答，网关在配置的工具超时后结束会话并报告错误。
+
+## 关联导航（文档迁移补充）
+
+- [F_20261202_2305_vllm-omni-duplex-protocol](../../../feature-impl/F_20261202_2305_vllm-omni-duplex-protocol.md)

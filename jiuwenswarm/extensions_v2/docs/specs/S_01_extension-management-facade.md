@@ -6,7 +6,7 @@
 | --- | --- |
 | 类型 | spec |
 | 编号 / slug | `S_01 / extension-management-facade` |
-| 关联特性 | [F_03](../features/F_03_registry-facade.md)、[F_34](../features/F_34_system-plugin-enable.md) |
+| 关联特性 | [F_03](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_registry-facade.md)、[F_34](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-enable.md) |
 | 所属模块 | `jiuwenswarm/extensions_v2/management/registry.py` |
 | 最近一次修订日期 | 2026-12-17 |
 | 方案状态 | 当前实现契约 |
@@ -215,7 +215,7 @@ async def shutdown() -> None
 - 仍有失败包时抛出 `ExtensionFailure` 并保留门面及上下文，允许查询和再次关闭。
 - 全部成功后 Registry.close 释放报告运行锁，再解除 Core 上下文；重新装配使用新 Bus。
 
-store 宿主集成说明与验证见 [F_03](../features/F_03_registry-facade.md#91-store-宿主集成)。
+store 宿主集成说明与验证见 [F_03](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_registry-facade.md#91-store-宿主集成)。
 
 ### 5.11 当前 Handler 调用校验
 

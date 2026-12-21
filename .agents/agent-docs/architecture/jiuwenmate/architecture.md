@@ -16,7 +16,7 @@ files: []
 | 项 | 内容 |
 | --- | --- |
 | 文档类型 | 逻辑架构设计；以实际能力为边界，未贯通的交接单独标明 |
-| 最近一次修订日期 | 2026-10-28（Web 与飞书共用 Agent 身份；钉钉仍按连接隔离，依据 [F_02_02](../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_02_02_colleague-connections.md)） |
+| 最近一次修订日期 | 2026-10-28（Web 与飞书共用 Agent 身份；钉钉仍按连接隔离，依据 [F_02_02](../../feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md)） |
 | 责任人 | henry hu |
 | 所属模块 | JiuwenMate 数字同事服务 |
 | 编写依据 | [架构模板](../../../../jiuwenswarm/server/jiuwenmate/docs/templates/architecture-template.md)、[文档约定](../../../../jiuwenswarm/server/jiuwenmate/docs/AGENTS.md)，以及实际能力与组件验证结论 |

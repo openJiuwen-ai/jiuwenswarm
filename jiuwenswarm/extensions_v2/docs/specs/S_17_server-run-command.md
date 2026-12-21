@@ -1,6 +1,6 @@
 # server.run_command 规约
 
-最近修订：2026-12-02。字段、示例、触发覆盖及证据维护在 [F_30](../features/F_30_server-run-command.md)。
+最近修订：2026-12-02。字段、示例、触发覆盖及证据维护在 [F_30](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_server-run-command.md)。
 
 ## 1. 范围和契约
 

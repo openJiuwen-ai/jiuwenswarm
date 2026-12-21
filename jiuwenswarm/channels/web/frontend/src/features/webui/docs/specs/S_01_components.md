@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-12-19。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-19。关联实现：[F_01](../../../../../../../../../.agents/agent-docs/feature-impl/F_webui_antd-components.md)、[F_02](../../../../../../../../../.agents/agent-docs/feature-impl/F_webui_client-capabilities.md)。
 
 ## 范围与适用条件
 

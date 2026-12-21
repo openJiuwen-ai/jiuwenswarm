@@ -7,11 +7,13 @@ author_email: null  # Use the creator Git email on creation.
 author_pending: true
 modules: []
 files: []
-designs: null
-design_note: null # Explain an explicit empty designs list or an unresolved legacy relationship.
+designs: ["<唯一所属本仓 D 的稳定标识>"]
+design_note: null # Historical empty or unknown ownership is retained only with source evidence.
 ---
 
 # 〈特性名称〉实施与决策归档
+
+<!-- 新 F 直接放在 .agents/agent-docs/feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md；填写唯一所属本仓 D，正文与 D 双向链接。历史迁移保留原始时间精度和原关联，不套用本模板补造事实。 -->
 
 ## 关联依据
 

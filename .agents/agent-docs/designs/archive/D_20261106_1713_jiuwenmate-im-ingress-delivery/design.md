@@ -84,9 +84,9 @@ source_plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_08](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_08_feishu-group-fanout.md) | PersistentGroupFanout 处理已配置绑定的群入站及后续宿主交接，AgentManager 负责执行调度接线。 | 真实飞书身份、应用权限和消息投递需平台验收；组件接线不等于真实渠道闭环。 |
-| [F_09](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_09_web-and-feishu-result-delivery.md) | ResultDeliveryService 处理候选观察、投递与回执；WorkspaceOutputFiles 负责输出文件核验。 | 宿主候选、平台回执及用户实际可见结果分开判断；保留原执行计划缺失说明。 |
-| [F_21_02](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_02_dingtalk-direct-message.md) | DingTalkInboundHandler 与 AgentManager 提供钉钉消息的宿主接线；当前代码还包含后续群聊处理。 | 保留原私聊阶段边界及后续群聊演进，不能把早期私聊范围表当作当前全部支持范围。 |
+| [F_08](../../../feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) | PersistentGroupFanout 处理已配置绑定的群入站及后续宿主交接，AgentManager 负责执行调度接线。 | 真实飞书身份、应用权限和消息投递需平台验收；组件接线不等于真实渠道闭环。 |
+| [F_09](../../../feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md) | ResultDeliveryService 处理候选观察、投递与回执；WorkspaceOutputFiles 负责输出文件核验。 | 宿主候选、平台回执及用户实际可见结果分开判断；保留原执行计划缺失说明。 |
+| [F_21_02](../../../feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md) | DingTalkInboundHandler 与 AgentManager 提供钉钉消息的宿主接线；当前代码还包含后续群聊处理。 | 保留原私聊阶段边界及后续群聊演进，不能把早期私聊范围表当作当前全部支持范围。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -142,7 +142,7 @@ source_plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106
 
 附件按原 F 的来源保存历史目标、约束、备选和预期场景，可能包含已被后续修订替代的决定。与当前接口不符时先读本专题的代码输入和相应 F 的演进记录；不能因文件在 proposals 中就重新采用旧草案。
 
-补充历史证据：[F_27 的 §23](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_27_employee-dingtalk-cli.md) 保留机器人发送回执和群回读重复归档修复；来源与记录留在原 F，此处只引用其投递验证边界。
+补充历史证据：[F_27 的 §23](../../../feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md) 保留机器人发送回执和群回读重复归档修复；来源与记录留在原 F，此处只引用其投递验证边界。
 
 <a id="welink-ingress-and-delivery"></a>
 
@@ -172,9 +172,9 @@ WeLink 办公操作的工具注入、邮件/日历/会议参数、写回执与�
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_08 | [F_08 JiuwenMate 飞书接入与群内分发：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_08_feishu-group-fanout.md) | [test_feishu_group_production_wiring.py](../../../../../tests/unit_tests/server/jiuwenmate/test_feishu_group_production_wiring.py) |
-| F_09 | [F_09 JiuwenMate Web 与飞书结果投递：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_09_web-and-feishu-result-delivery.md) | [test_delivery_sharing_redaction.py](../../../../../tests/unit_tests/server/jiuwenmate/test_delivery_sharing_redaction.py)、[test_output_files.py](../../../../../tests/unit_tests/server/jiuwenmate/test_output_files.py) |
-| F_21_02 | [F_21_02 JiuwenMate 钉钉 JiuwenMate 单聊接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_02_dingtalk-direct-message.md) | [test_dingtalk_production_wiring.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_production_wiring.py)、[test_dingtalk_group_runtime.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_group_runtime.py) |
+| F_08 | [F_08 JiuwenMate 飞书接入与群内分发：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) | [test_feishu_group_production_wiring.py](../../../../../tests/unit_tests/server/jiuwenmate/test_feishu_group_production_wiring.py) |
+| F_09 | [F_09 JiuwenMate Web 与飞书结果投递：实施与决策记录](../../../feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md) | [test_delivery_sharing_redaction.py](../../../../../tests/unit_tests/server/jiuwenmate/test_delivery_sharing_redaction.py)、[test_output_files.py](../../../../../tests/unit_tests/server/jiuwenmate/test_output_files.py) |
+| F_21_02 | [F_21_02 JiuwenMate 钉钉 JiuwenMate 单聊接入：实施与决策记录](../../../feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md) | [test_dingtalk_production_wiring.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_production_wiring.py)、[test_dingtalk_group_runtime.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_group_runtime.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -216,7 +216,7 @@ WeLink 办公操作的工具注入、邮件/日历/会议参数、写回执与�
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-08、JM-09、JM-21_02 及 [F_08_feishu-group-fanout](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_08_feishu-group-fanout.md)、[F_09_web-and-feishu-result-delivery](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_09_web-and-feishu-result-delivery.md)、[F_21_02_dingtalk-direct-message](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_02_dingtalk-direct-message.md)，仅校准已有专题的管理阶段。入站、候选投递、文件核验与回执已有本地及部分真实操作证据；飞书完整投递、钉钉群回调及绑定联合验收仍未关闭。F_27 的真实授权或只读群历史验收不能替代本专题入站到送达的整体确认。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-08、JM-09、JM-21_02 及 [F_08_feishu-group-fanout](../../../feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md)、[F_09_web-and-feishu-result-delivery](../../../feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md)、[F_21_02_dingtalk-direct-message](../../../feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md)，仅校准已有专题的管理阶段。入站、候选投递、文件核验与回执已有本地及部分真实操作证据；飞书完整投递、钉钉群回调及绑定联合验收仍未关闭。F_27 的真实授权或只读群历史验收不能替代本专题入站到送达的整体确认。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -230,9 +230,9 @@ WeLink 办公操作的工具注入、邮件/日历/会议参数、写回执与�
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_08_feishu-group-fanout | [F_08_feishu-group-fanout.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_08_feishu-group-fanout.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_08 JiuwenMate 飞书接入与群内分发：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_08_feishu-group-fanout.md) |
-| F_09_web-and-feishu-result-delivery | [F_09_web-and-feishu-result-delivery.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_09_web-and-feishu-result-delivery.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_09 JiuwenMate Web 与飞书结果投递：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_09_web-and-feishu-result-delivery.md) |
-| F_21_02_dingtalk-direct-message | [F_21_02_dingtalk-direct-message.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_02_dingtalk-direct-message.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_21_02 JiuwenMate 钉钉 JiuwenMate 单聊接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_02_dingtalk-direct-message.md) |
+| F_08_feishu-group-fanout | [F_08_feishu-group-fanout.md](../../../feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_08 JiuwenMate 飞书接入与群内分发：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md) |
+| F_09_web-and-feishu-result-delivery | [F_09_web-and-feishu-result-delivery.md](../../../feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_09 JiuwenMate Web 与飞书结果投递：实施与决策记录](../../../feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md) |
+| F_21_02_dingtalk-direct-message | [F_21_02_dingtalk-direct-message.md](../../../feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_21_02 JiuwenMate 钉钉 JiuwenMate 单聊接入：实施与决策记录](../../../feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

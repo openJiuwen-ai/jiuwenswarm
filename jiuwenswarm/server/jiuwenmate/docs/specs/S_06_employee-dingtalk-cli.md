@@ -8,7 +8,7 @@
 | 编号 / slug | S_06 / employee-dingtalk-cli |
 | 关联模块 | `dingtalk_cli_runtime.py`、`dingtalk_cli_local_provider.py`、`dingtalk_cli_distribution.py`、`dingtalk_cli_tool.py`、`agent_manager.py`、`execution_driver.py` 与钉钉渠道绑定 |
 | 最近一次修订日期 | 2026-11-11 |
-| 关联 feature | [F_27 钉钉 DWS CLI 应用身份接入](../features/F_27_employee-dingtalk-cli.md) |
+| 关联 feature | [F_27 钉钉 DWS CLI 应用身份接入](../../../../../.agents/agent-docs/feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md) |
 | 设计依据 | DWS CLI `dws api` 的 App Token 模式及 DingTalk InnerGroup 成员查询 SDK 契约 |
 
 状态：默认 App Token 工具、员工连接级 DWS 用户授权、在线群文档创建、DOCX 更新、群日历创建和日程标题更新已实现。在线文档搜索、读取及追加/文本替换/覆盖已通过临时文档真实联调。用户命令只使用对应员工的独立 OAuth profile，不读取主机共享用户登录态。验证范围与已知限制见 F_27。

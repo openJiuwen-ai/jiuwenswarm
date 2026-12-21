@@ -8,7 +8,7 @@
 | 编号 / slug | S_01 / group-public-records |
 | 关联模块 | `jiuwenswarm.server.jiuwenmate` 群归档、访问关系与 `ports.group_chat` |
 | 最近一次修订日期 | 2026-11-17 |
-| 关联 feature | [F_11](../features/F_11_group-public-records.md)、[F_21](../features/F_21_cross-group-search.md)、[F_21_03](../features/F_21_03_group-sharing-approval.md) |
+| 关联 feature | [F_11](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md)、[F_21](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md)、[F_21_03](../../../../../.agents/agent-docs/feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md) |
 
 本规约维护 JM-11 已实现的宿主契约；验证证据、未完成的生产验证及交付状态见 F_11 和开发计划。
 
@@ -166,15 +166,15 @@ Core 以 `GroupContentApprovalRequired` 发出安全中断，旧 `GroupMessageAp
 
 每次执行只读取一次本地目录；每个 Session 首次写入完整有界快照，后续由已有 PromptAttachmentManager 根据内容 hash 判断是否追加。改名记录旧名／新名；可访问快照只含 active，退群、解散或访问失效后从快照移除，并对此前可见条目提示一次“已移出”。内部仍保留 left／dissolved／unknown 用于核验与审计。active_count 不包含失效或歧义关系；长目录提供省略数量，不能将省略视为退群。没有目录快照的新窗口重新注入。进程重建从窗口内带标记且 hash 匹配的 attachment 恢复，不依赖内存去重。
 
-飞书的 `im.chat.disbanded_v1` 事件使该群所有既有关系失效；解散事实单独留存，以免后到的 Bot 移除事件丢失原因。迟到的入群事件及普通重推消息不能重开已解散关系。飞书生命周期在 SDK 独立线程有界等待宿主确认后 ACK，失败／超时抛错交由平台重试，并记录事件与处理结果。钉钉通过已绑定渠道的 Stream EventHandler 接入 `chat_add_member`、`chat_remove_member`、`chat_quit`、`chat_update_title`、`chat_disband`，不创建聊天任务。人员进出事件必须经当前应用的只读 Bot 名单核验，不直接代表 Bot 进出；查询不可用不覆盖既有可信关系、不授予新关系，并返回失败 ACK 待平台重试。改名按事件时间排序，未知群解散也仅留存 tombstone、不授予访问关系。目录只反映已登记事实，不承诺发现平台所有群；尚未到达的生命周期事件无法即时反映。详细设计、配置前提与验证见 [F_11_02](../features/F_11_02_group-directory-attachment.md)。
+飞书的 `im.chat.disbanded_v1` 事件使该群所有既有关系失效；解散事实单独留存，以免后到的 Bot 移除事件丢失原因。迟到的入群事件及普通重推消息不能重开已解散关系。飞书生命周期在 SDK 独立线程有界等待宿主确认后 ACK，失败／超时抛错交由平台重试，并记录事件与处理结果。钉钉通过已绑定渠道的 Stream EventHandler 接入 `chat_add_member`、`chat_remove_member`、`chat_quit`、`chat_update_title`、`chat_disband`，不创建聊天任务。人员进出事件必须经当前应用的只读 Bot 名单核验，不直接代表 Bot 进出；查询不可用不覆盖既有可信关系、不授予新关系，并返回失败 ACK 待平台重试。改名按事件时间排序，未知群解散也仅留存 tombstone、不授予访问关系。目录只反映已登记事实，不承诺发现平台所有群；尚未到达的生命周期事件无法即时反映。详细设计、配置前提与验证见 [F_11_02](../../../../../.agents/agent-docs/feature-impl/F_20261104_jiuwenmate_group-directory-attachment.md)。
 
 钉钉已知群关系还由独立后台在群核验维护，不受 passive／adaptive 回复模式影响。启动即执行首轮，每轮最多 8 个绑定并公平轮转，轮次结束后默认等待 60 秒；仅检查已知 active／unknown 绑定，不扫描未知群或读取正文。确认机器人缺席则 left；无法核实时保留最后可信关系，未确认关系仍保持 unknown。正向核验不能创建或恢复活动关系；两渠道均由可信新群消息登记，不要求模型回复。退出后的新消息必须有晚于失效事实的平台时间；已解散群不可恢复。后台检查不经 npx 安装 CLI；缺少现成程序即报告不可用。内容读取依然即时核验，不能用目录登记代替授权。状态不变不修改授权 revision，写回用可选 expected_revision 防止覆盖并发变更。Web 和模型目录仅展示 active，下一次 attachment 提示移除此前可见但已失效的群。完整群发现、真实平台事件送达及 OAuth 权限仍须分别验证。
 
 2026-11-05 统一退出处理：入群事件／正向核验不登记，仅可信消息登记。确认退群注销本 Agent，确认解散注销该平台群全部绑定；同库事务撤销来源或目标相关的长期授权、缩短待审批期限，并为已批准／未生成审批的在途请求记录持久失效屏障。旧快照保留用于文件溯源，不能重新授权；缓存、宿主搜索、受管 CLI 和投递均检查请求失效，后续 Session 使用新窗口代次。重新入群不会恢复旧 grant；历史公共库和审计记录不物理删除。待审批仍由已有过期后台结清。474 项定向回归通过；真实平台事件和身份权限待验收，配置与限制见 F_11_02。
 
-- [F_11](../features/F_11_group-public-records.md)：设计决策、实现影响和验证证据；[开发计划 JM-11](../designs/jiuwenmate-development-plan.md#jm-11-群公共记录与搜索) 维护唯一交付状态。
-- [F_21](../features/F_21_cross-group-search.md)：跨群搜索实现选择、验证与遗留；开发计划 JM-21 维护该扩展特性的整项状态。
-- [F_08](../features/F_08_feishu-group-fanout.md)、[F_09](../features/F_09_web-and-feishu-result-delivery.md)：入站绑定与出站 ACK 的原有契约。
+- [F_11](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md)：设计决策、实现影响和验证证据；[开发计划 JM-11](../designs/jiuwenmate-development-plan.md#jm-11-群公共记录与搜索) 维护唯一交付状态。
+- [F_21](../../../../../.agents/agent-docs/feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md)：跨群搜索实现选择、验证与遗留；开发计划 JM-21 维护该扩展特性的整项状态。
+- [F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md)、[F_09](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md)：入站绑定与出站 ACK 的原有契约。
 - `tests/unit_tests/server/jiuwenmate/test_group_chat_port.py`：I-1、I-3、I-4、I-6 与分页、字面查询。
 - `test_feishu_group_production_wiring.py`、Gateway `test_persistent_group_fanout.py`：平台协议、生命周期与 I-2。
 - `test_commit_port.py`：I-5 的真实 SQLite 归档重试。

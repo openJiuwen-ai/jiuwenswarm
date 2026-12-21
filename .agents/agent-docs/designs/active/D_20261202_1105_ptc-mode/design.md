@@ -1570,3 +1570,7 @@ declare namespace tools {
   - **待核实/协同事项**：`OP-01`（三端 `packages/ptc-v8-native` `maturin` `abi3-py311` wheel 构建与 `librusty_v8` 预编译缓存镜像、PyInstaller `COLLECT` 与 `upx_exclude`、macOS 主 App `allow-jit` 公证或 `--jitless` 评估与 `rusty_v8`+`pyo3` SCA 合规冒烟，受阻时沿 `PTCScriptRuntime` 接缝切换 `PyO3 + rquickjs` 或归档子进程版）、`OP-02`（`openjiuwen-e2a` 枚举发版节奏与 `protocol_compat` 临时兜底）。
   - **验收基线**：第 8 章 `PTC-V-01` ～ `PTC-V-19`（按 P0 / P1 / P2 分层验收）。
 - **关联实施归档**：尚无。
+
+## 关联导航（文档迁移补充）
+
+- [F_20261202_1605_ptc-mode-p0](../../../feature-impl/F_20261202_1605_ptc-mode_ptc-mode-p0.md)

@@ -8,7 +8,7 @@
 | 编号 / slug | S_20 / prompt-context |
 | 关联模块 | `jiuwenswarm/extensions_v2/`；`server/runtime/agent_adapter/` |
 | 最近一次修订日期 | 2026-11-05 |
-| 关联 feature | [F_34_prompt-context.md](../features/F_34_prompt-context.md) |
+| 关联 feature | [F_34_prompt-context.md](../../../../.agents/agent-docs/feature-impl/F_20261104_extensions-v2_prompt-context.md) |
 | 设计依据 | `D:/wiki/extension/2026-11-03-jiuwenswarm-prompt-context-event-design.md`、[内置事件开发指南](../designs/builtin-event-development-guide.md) |
 
 本规约定义 JiuwenSwarm 在适用 UserTurn 提交前触发的 `prompt.context` 事件、输入输出模型、
@@ -210,7 +210,7 @@ skill rebuild 和其它专用入口即使经过异步 helper，也会在 prepara
 
 ### 7.1 关联规约
 
-- [F_34 prompt.context 特性设计](../features/F_34_prompt-context.md)：背景、取舍、实施影响和实际验证记录。
+- [F_34 prompt.context 特性设计](../../../../.agents/agent-docs/feature-impl/F_20261104_extensions-v2_prompt-context.md)：背景、取舍、实施影响和实际验证记录。
 - [Extensions V2 内置事件开发指南](../designs/builtin-event-development-guide.md)：登记、Handler、真实业务接入和验证职责。
 - openjiuwen Events 公共契约：以当前环境加载的 `openjiuwen.core.events` 公共 API 为准；本次不修改 Core。
 

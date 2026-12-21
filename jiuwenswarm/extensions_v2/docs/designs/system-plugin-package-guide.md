@@ -6,7 +6,7 @@
 | 最近修订 | 2026-11-10 |
 | 所属模块 | `jiuwenswarm/extensions_v2/` |
 | 字段契约 | [S_02 §1.2、§1.3](../specs/S_02_backend-package-management.md) |
-| 界面项 | [F_07](../features/F_07_ui-contributions.md)、[S_17](../specs/S_17_webui-component-props.md) |
+| 界面项 | [F_07](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md)、[S_17](../specs/S_17_webui-component-props.md) |
 | Gateway 请求绑定 | [S_06](../../../gateway/extensions_v2/docs/specs/S_06_local-browser-bridge.md) |
 | 示例包 | [token_weather_glass](../../examples/token_weather_glass)、[auth_login_demo](../../examples/auth_login_demo) |
 
@@ -118,7 +118,7 @@ example.fs-probe/
 ### 2.4 ui
 
 - `items[].type` 只接受 `web.slot.contribution`，`renderer.kind` 只接受 `webui-tree`。
-- `slot` 取 [F_07 §3.3](../features/F_07_ui-contributions.md) 的白名单，常用位置：`conversation.panel.right`、`conversation.input.above`、`conversation.input.below`、`message.assistant.meta`、`application.entry`、`application.sidebar.footer`。
+- `slot` 取 [F_07 §3.3](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md) 的白名单，常用位置：`conversation.panel.right`、`conversation.input.above`、`conversation.input.below`、`message.assistant.meta`、`application.entry`、`application.sidebar.footer`。
 - 一个包只要有一项声明非法，整包界面项都不发布；新增或改动界面内容后需重载验证。
 - 组件属性、嵌套与事件以 [S_17](../specs/S_17_webui-component-props.md) 为准。
 
