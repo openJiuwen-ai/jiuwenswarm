@@ -214,20 +214,19 @@ def _transition_steps(
         "scanning": "enhanced_scan" if job.get("kind") == "enhanced" else "final_scan",
     }
     step_id = aliases.get(stage, stage)
-    component_id = ""
+    component_steps = []
     component_phase = ""
     if stage.startswith("component_"):
-        parts = stage.split("_", 2)
-        if len(parts) == 3:
-            component_id = parts[1]
-            component_phase = parts[2]
-
-    if component_id and component_phase in {"cached", "complete"}:
+        component_prefix, _, component_phase = stage.rpartition("_")
         component_steps = [
             step
             for step in steps
-            if str(step.get("id") or "").startswith(f"component_{component_id}_")
+            if str(step.get("id") or "").rpartition("_")[0] == component_prefix
         ]
+        if not component_steps:
+            return
+
+    if component_phase in {"cached", "complete"}:
         for step in component_steps:
             if step.get("status") in {"pending", "running"}:
                 phase = str(step.get("id") or "").rsplit("_", 1)[-1]
@@ -241,51 +240,48 @@ def _transition_steps(
         job["current_step_id"] = None
         return
 
-    if component_id and component_phase in {"failed", "skipped"}:
-        target = next(
-            (
-                step
-                for step in steps
-                if step.get("id") == f"component_{component_id}_{component_phase}"
-            ),
-            None,
-        )
-        if target is None:
+    if component_phase in {"failed", "skipped"}:
+        target = None
+        if component_phase == "failed":
+            # Both the worker and the result collector can report a failure.
+            if any(step["status"] == "failed" for step in component_steps):
+                return
             target = next(
-                (
-                    step
-                    for step in steps
-                    if step.get("id") == f"component_{component_id}_verified"
-                ),
+                (step for step in component_steps if step["status"] == "running"),
+                None,
+            )
+            if target is not None:
+                for step in component_steps:
+                    if step["status"] == "pending":
+                        step["status"] = "skipped"
+                        step["finished_at"] = now
+        if target is None:
+            # The capability probe can fail after installation has completed.
+            target = next(
+                (step for step in component_steps if step["id"].endswith("_verified")),
                 None,
             )
         if target is not None:
-            target["status"] = "failed" if component_phase == "failed" else "skipped"
+            target["status"] = component_phase
             target["detail"] = message
             target["finished_at"] = now
             job["current_step_id"] = str(target["id"])
         return
 
-    if component_id and component_phase == "verified":
-        step_id = f"component_{component_id}_verified"
-    elif component_id and component_phase == "planning":
-        step_id = f"component_{component_id}_planning"
-
     target = next((step for step in steps if step.get("id") == step_id), None)
-    if target is None and component_id:
-        step_id = f"component_{component_id}_{component_phase}"
-        target = next((step for step in steps if step.get("id") == step_id), None)
-    if target is not None and component_id:
-        target_index = steps.index(target)
-        for step in steps[:target_index]:
-            if (
-                str(step.get("id") or "").startswith(f"component_{component_id}_")
-                and step.get("status") in {"pending", "running"}
-            ):
+    if target is not None:
+        for step in component_steps:
+            if step is target:
+                break
+            if step.get("status") in {"pending", "running"}:
                 step["status"] = "succeeded"
                 step["finished_at"] = now
     for step in steps:
         if step is not target and step.get("status") == "running":
+            # Component callbacks only advance their own phases above. Job
+            # stages (e.g. enhanced_scan) still close outstanding work.
+            if component_steps and step["id"].startswith("component_"):
+                continue
             step["status"] = "succeeded"
             step["finished_at"] = now
     if target is not None:

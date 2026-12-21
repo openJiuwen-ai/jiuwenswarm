@@ -124,6 +124,86 @@ def test_transition_steps_marks_running_and_completed_phases() -> None:
     assert job["current_step_id"] == "component_jadx_download"
 
 
+def test_parallel_component_failure_survives_final_scan(monkeypatch) -> None:
+    plan = [
+        {"id": name, "auto_install": True, "install_mode": "managed"}
+        for name in ("java", "adb")
+    ]
+    job = {"kind": "enhanced", "steps": rea_setup_handlers._enhanced_steps(plan)}
+    monkeypatch.setitem(rea_setup_handlers._JOBS, "parallel", job)
+    steps = {step["id"]: step for step in job["steps"]}
+
+    def progress(stage: str) -> None:
+        rea_setup_handlers._update_progress("parallel", stage, 50, stage)
+
+    progress("enhanced_plan")
+    progress("component_java_download")
+    progress("component_adb_connect")
+    download = steps["component_java_download"]
+    assert download["status"] == "running"
+    assert download["finished_at"] is None
+    assert steps["component_adb_planning"]["status"] == "succeeded"
+
+    progress("component_java_download")
+    progress("component_java_failed")
+    assert download["status"] == "failed"
+    assert download["finished_at"] is not None
+    assert job["current_step_id"] == download["id"]
+    assert steps["component_java_connect"]["status"] == "succeeded"
+    for phase in ("verify", "install", "verified"):
+        assert steps[f"component_java_{phase}"]["status"] == "skipped"
+    assert steps["component_adb_connect"]["status"] == "running"
+
+    # The worker and the collector can both report the same failure.
+    failed = download.copy()
+    progress("component_java_failed")
+    progress("component_adb_download")
+    progress("component_adb_complete")
+    progress("enhanced_scan")
+    progress("verifying_mcp")
+    rea_setup_handlers._finish_steps("parallel", ok=True)
+    assert download == failed
+    assert steps["component_java_verified"]["status"] == "skipped"
+    assert steps["component_adb_download"]["status"] == "succeeded"
+    assert steps["enhanced_scan"]["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("phase", ["cached", "complete", "skipped"])
+def test_component_terminal_event_preserves_parallel_verification(phase: str) -> None:
+    plan = [
+        {"id": name, "auto_install": True, "install_mode": "managed"}
+        for name in ("java", "adb")
+    ]
+    job = {"kind": "enhanced", "steps": rea_setup_handlers._enhanced_steps(plan)}
+    steps = {step["id"]: step for step in job["steps"]}
+    rea_setup_handlers._transition_steps(job, "component_java_verified", "probe", None)
+    rea_setup_handlers._transition_steps(job, f"component_adb_{phase}", phase, None)
+
+    assert steps["component_java_verified"]["status"] == "running"
+    if phase == "skipped":
+        assert steps["component_adb_verified"]["status"] == "skipped"
+    else:
+        expected = "skipped" if phase == "cached" else "succeeded"
+        assert steps["component_adb_download"]["status"] == expected
+        assert steps["component_adb_verified"]["status"] == "succeeded"
+
+    rea_setup_handlers._transition_steps(job, "enhanced_scan", "scan", None)
+    assert steps["component_java_verified"]["status"] == "succeeded"
+    assert steps["enhanced_scan"]["status"] == "running"
+
+
+def test_component_probe_failure_after_install_preserves_download() -> None:
+    plan = [{"id": "java", "auto_install": True, "install_mode": "managed"}]
+    job = {"kind": "enhanced", "steps": rea_setup_handlers._enhanced_steps(plan)}
+    for phase in ("download", "install", "complete", "failed"):
+        rea_setup_handlers._transition_steps(job, f"component_java_{phase}", phase, None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["component_java_download"]["status"] == "succeeded"
+    assert steps["component_java_install"]["status"] == "succeeded"
+    assert steps["component_java_verified"]["status"] == "failed"
+
+
 def test_parallel_component_progress_never_moves_backwards() -> None:
     job = {
         "job_id": "job-1",
