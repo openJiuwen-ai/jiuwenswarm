@@ -174,6 +174,93 @@ async def test_skills_files_get_binary_returns_download_url(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("versioned", [False, True])
+async def test_evolution_save_refreshes_generated_files(manager: SkillManager, versioned: bool) -> None:
+    from openjiuwen.agent_evolving.checkpointing.evolution_store import EvolutionStore
+
+    name = "document-review"
+    skill = manager._skills_dir / name
+    _write_skill(skill, name=name, body="# Workspace")
+    roots = [skill]
+    if versioned:
+        roots.append(_write_version_bundle(skill, name=name, body="# Published"))
+    manager._add_local_skill({"name": name, "source": "teamskillshub" if versioned else "local"})
+    log = _pending_evolution(name, "Old rule")
+    other = _pending_evolution(name, "Keep this example")["entries"][0]
+    other["id"] = "exp-002"
+    other["change"]["section"] = "Examples"
+    log["entries"].append(other)
+    for root in roots:
+        (root / "evolutions.json").write_text(json.dumps(log), encoding="utf-8")
+        await EvolutionStore(str(root.parent)).render_evolution_markdown(root.name)
+        (root / "evolution" / "notes.md").write_text("Manual notes", encoding="utf-8")
+
+    log["entries"][0]["change"]["content"] = "New rule"
+    await manager.handle_skills_evolution_save({"name": name, "entries": log["entries"]})
+    preview = await manager.handle_skills_files_get({"name": name, "path": "evolution/troubleshooting.md"})
+    assert "New rule" in preview["content"]
+    for root in roots:
+        for path in (root / "SKILL.md", root / "evolution" / "troubleshooting.md"):
+            text = path.read_text(encoding="utf-8")
+            assert "New rule" in text and "Old rule" not in text
+
+    await manager.handle_skills_evolution_save({"name": name, "entries": [other]})
+    for root in roots:
+        assert not (root / "evolution" / "troubleshooting.md").exists()
+        assert "Keep this example" in (root / "evolution" / "examples.md").read_text(encoding="utf-8")
+
+    await manager.handle_skills_evolution_save({"name": name, "entries": []})
+    for root in roots:
+        index = (root / "SKILL.md").read_text(encoding="utf-8")
+        assert "evolution-index-start" not in index
+        assert ("# Workspace" if root == skill else "# Published") in index
+        assert not (root / "evolution" / "examples.md").exists()
+        assert (root / "evolution" / "notes.md").read_text(encoding="utf-8") == "Manual notes"
+
+
+@pytest.mark.asyncio
+async def test_evolution_save_rolls_back_generated_files(manager: SkillManager, monkeypatch) -> None:
+    name = "document-review"
+    skill = manager._skills_dir / name
+    _write_skill(skill, name=name)
+    _write_version_bundle(skill, name=name)
+    manager._add_local_skill({"name": name, "source": "teamskillshub"})
+    entries = _pending_evolution(name)["entries"]
+    await manager.handle_skills_evolution_save({"name": name, "entries": entries})
+
+    def snapshot():
+        return {p: p.read_bytes() for p in skill.rglob("*") if p.is_file()}
+
+    def fail_update(*args):
+        raise OSError("version update failed")
+
+    original = snapshot()
+    assert sum(path.name == "troubleshooting.md" for path in original) == 2
+    monkeypatch.setattr("jiuwenswarm.server.runtime.skill.skill_manager.touch_version_metadata", fail_update)
+    with pytest.raises(RuntimeError, match="version update failed"):
+        await manager.handle_skills_evolution_save({"name": name, "entries": []})
+    assert snapshot() == original
+
+
+@pytest.mark.asyncio
+async def test_evolution_save_preserves_manual_file_on_name_collision(manager: SkillManager) -> None:
+    name = "document-review"
+    skill = manager._skills_dir / name
+    _write_skill(skill, name=name)
+    manager._add_local_skill({"name": name, "source": "local"})
+    manual = skill / "evolution" / "troubleshooting.md"
+    manual.parent.mkdir()
+    manual.write_text("My checklist", encoding="utf-8")
+    entries = _pending_evolution(name)["entries"]
+
+    with pytest.raises(RuntimeError, match="troubleshooting.md"):
+        await manager.handle_skills_evolution_save({"name": name, "entries": entries})
+    assert manual.read_text(encoding="utf-8") == "My checklist"
+    assert not (skill / "evolutions.json").exists()
+    assert "evolution-index-start" not in (skill / "SKILL.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 async def test_evolution_save_syncs_default_version_copy(manager: SkillManager) -> None:
     skill_dir = manager._skills_dir / "document-review"
     _write_skill(skill_dir, name="document-review", body="# workspace")

@@ -1380,6 +1380,7 @@ generated: true
 | [B_20261201_1627_skill-description-scalar-coercion](jiuwenswarm/server/B_20261201_1627_skill-description-scalar-coercion.md) | B | 技能 description 为 YAML 对象时前端渲染崩溃 | gunner_beat | 无独立 D：对 SKILL.md frontmatter 解析契约的坏数据防御补齐，无跨模块契约变化，无独立设计。 |
 | [B_20261207_1111_batch-shared-origin](jiuwenswarm/server/runtime/skill/B_20261207_1111_batch-shared-origin.md) | B | 批量卸载把共享 local 来源当成唯一身份 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md) |
 | [B_20261207_1715_teamskills-force-remove-failure](jiuwenswarm/server/runtime/skill/B_20261207_1715_teamskills-force-remove-failure.md) | B | Team Skills Hub force 初始化删除失败仍返回成功 | liujiayu75 | 无独立 D：无独立 D；在既有 Team Skills Hub init 返回契约内补齐删除失败语义，不改变成功路径。 |
+| [B_20261221_1045_skill-evolution-preview](jiuwenswarm/server/runtime/skill/B_20261221_1045_skill-evolution-preview.md) | B | 保存技能经验后文件预览与索引仍显示旧内容 | xiaoxd16 | 无独立 D：沿用 EvolutionStore 的经验文件生成规则和现有默认版本保存流程。 |
 
 <a id="module-jiuwenswarm-server-supervisor"></a>
 

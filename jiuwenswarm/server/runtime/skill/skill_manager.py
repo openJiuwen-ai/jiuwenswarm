@@ -864,6 +864,81 @@ def _has_effective_evolutions(skill_dir: Path | None) -> bool:
     return isinstance(entries, list) and len(entries) > 0
 
 
+_EVOLUTION_INDEX = re.compile(rb"<!-- evolution-index-start -->.*?<!-- evolution-index-end -->", re.DOTALL)
+_GENERATED_NOTICE = b"> Auto-generated from evolutions.json. Do not edit directly."
+
+
+async def _render_evolution_files(payload: str, entries: list[EvolutionEntry]) -> tuple[bytes, dict[Path, bytes]]:
+    """Render once, away from the live skill and any hand-written assets."""
+    from openjiuwen.agent_evolving.checkpointing.evolution_store import EvolutionStore
+    from openjiuwen.agent_evolving.signal.base import EvolutionTarget
+
+    active = [entry for entry in entries if not entry.change.skip_reason]
+    if not active:
+        return b"", {}
+    with tempfile.TemporaryDirectory(prefix="skill-evolution-") as tmp:
+        staged = Path(tmp) / "preview"
+        staged.mkdir()
+        (staged / _EVOLUTION_FILENAME).write_text(payload, encoding="utf-8")
+        skill_md = staged / "SKILL.md"
+        skill_md.write_text("# Preview\n", encoding="utf-8")
+        await EvolutionStore(tmp).render_evolution_markdown(staged.name)
+        index = _EVOLUTION_INDEX.search(skill_md.read_bytes())
+        files = {p.relative_to(staged): p.read_bytes() for p in (staged / "evolution").rglob("*.md")}
+        expected = {
+            Path("evolution/scripts/_index.md") if entry.change.target == EvolutionTarget.SCRIPT
+            else Path("evolution") / (entry.change.section.lower().replace(" ", "_") + ".md")
+            for entry in active
+        }
+        if not index or files.keys() != expected:
+            raise RuntimeError("Incomplete evolution Markdown")
+        return index.group(), files
+
+
+def _evolution_updates(
+    root: Path, payload: str, index: bytes, files: dict[Path, bytes],
+) -> dict[Path, bytes | None]:
+    """Only replace the managed index and generated Markdown, leaving other assets alone."""
+    from openjiuwen.agent_evolving.protocols import VALID_SECTIONS
+
+    changes: dict[Path, bytes | None] = {root / _EVOLUTION_FILENAME: payload.encode("utf-8")}
+    skill_md = root / "SKILL.md"
+    if _is_file_long(skill_md):
+        if skill_md.resolve() != root.resolve() / skill_md.name:
+            raise ValueError("技能索引路径无效")
+        content = _long_path(skill_md).read_bytes()
+        if _EVOLUTION_INDEX.search(content):
+            changes[skill_md] = _EVOLUTION_INDEX.sub(lambda _: index, content)
+        elif index:
+            changes[skill_md] = content.rstrip(b"\r\n") + b"\n\n" + index + b"\n"
+
+    sections = {Path("evolution") / (s.lower().replace(" ", "_") + ".md") for s in VALID_SECTIONS}
+    sections.add(Path("evolution/scripts/_index.md"))
+    for relative in sorted(sections | files.keys()):
+        path = root / relative
+        data = files.get(relative)
+        if data is None and not _is_file_long(path):
+            continue
+        if path.resolve() != root.resolve() / relative:
+            raise ValueError(f"经验文件路径无效: {relative}")
+        if _is_file_long(path):
+            if _GENERATED_NOTICE not in _long_path(path).read_bytes().splitlines()[:3]:
+                if data is not None:
+                    raise FileExistsError(f"同名文件并非自动生成: {relative}")
+                continue
+        changes[path] = data
+    return changes
+
+
+def _write_evolution_file(path: Path, data: bytes | None) -> None:
+    if data is None:
+        if _is_file_long(path):
+            _unlink_long(path)
+    else:
+        _mkdir_long(path.parent)
+        _write_bytes_long(path, data)
+
+
 def _clear_evolutions_file(skill_dir: Path | None) -> None:
     """删除目录下的 evolutions.json（rebuild 消耗经验后隐藏经验入口）."""
     if skill_dir is None or not _is_dir_long(skill_dir):
@@ -3323,7 +3398,7 @@ class SkillManager:
         """保存某个 skill 的 evolutions.json 条目列表.
 
         无版本 Skill 只写 workspace；存在默认版本时，同一可回滚流程中同步
-        更新默认版本副本中的 ``evolutions.json``，不改变产品版本号。
+        更新经验记录、生成的 Markdown 和技能索引，不改变产品版本号。
         """
         name = str(params.get("name") or "").strip()
         if not name:
@@ -3379,42 +3454,27 @@ class SkillManager:
         except SkillArchiveError as exc:
             raise SkillRpcError(exc.code, exc.message) from exc
 
-        workspace_backup: str | None = None
-        version_evo_path: Path | None = None
-        version_backup: str | None = None
-        version_existed = False
-
+        backups: dict[Path, bytes | None] = {}
         try:
-            if _is_file_long(evo_path):
-                workspace_backup = _read_text_long(evo_path)
-            _mkdir_long(evo_path.parent)
-            _write_text_long(evo_path, payload_text)
-
+            index, files = await _render_evolution_files(payload_text, normalized_entries)
+            roots = [skill_dir]
             if default_version:
-                content_root = resolve_version_content_root(skill_dir, default_version)
-                version_evo_path = content_root / _EVOLUTION_FILENAME
-                version_existed = _is_file_long(version_evo_path)
-                if version_existed:
-                    version_backup = _read_text_long(version_evo_path)
-                _mkdir_long(version_evo_path.parent)
-                _write_text_long(version_evo_path, payload_text)
+                roots.append(resolve_version_content_root(skill_dir, default_version))
+            for root in roots:
+                changes = _evolution_updates(root, payload_text, index, files)
+                for path, data in changes.items():
+                    previous = _long_path(path).read_bytes() if _is_file_long(path) else None
+                    if previous != data:
+                        backups[path] = previous
+                        _write_evolution_file(path, data)
+            if default_version:
                 touch_version_metadata(skill_dir, default_version)
         except Exception as exc:
-            # 可回滚：恢复 workspace 与默认版本副本
-            try:
-                if workspace_backup is None:
-                    if _exists_long(evo_path):
-                        _unlink_long(evo_path)
-                else:
-                    _write_text_long(evo_path, workspace_backup)
-                if version_evo_path is not None:
-                    if not version_existed:
-                        if _exists_long(version_evo_path):
-                            _unlink_long(version_evo_path)
-                    elif version_backup is not None:
-                        _write_text_long(version_evo_path, version_backup)
-            except Exception:
-                logger.warning("evolution.save 回滚失败: skill=%s", name, exc_info=True)
+            for path, previous in reversed(backups.items()):
+                try:
+                    _write_evolution_file(path, previous)
+                except Exception:
+                    logger.warning("evolution.save 回滚失败: path=%s", path, exc_info=True)
             if isinstance(exc, SkillArchiveError):
                 raise SkillRpcError(exc.code, exc.message) from exc
             raise RuntimeError(f"保存经验失败: {exc}") from exc
