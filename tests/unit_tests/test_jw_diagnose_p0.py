@@ -14,7 +14,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from tests.unit_tests.test_jw_diagnose import PRIVATE, ROOT, SCRIPTS, data, invoke
+from tests.unit_tests.test_jw_diagnose import PRIVATE, ROOT, SCRIPTS, clean_probe_startup, data, invoke
 
 
 @pytest.fixture(autouse=True)
@@ -202,6 +202,7 @@ def test_competition_uses_deltas_and_birth():
     assert "cpu_pct" not in rows[1]
 
 
+@pytest.mark.usefixtures("clean_probe_startup")
 def test_fault_injection_blocked_loop_starved_pool_and_deadlock(data: Path):
     """Use a real interpreter, event loop, executor and two contended locks."""
     from probe_launch import environment
@@ -455,6 +456,7 @@ def test_busy_gateway_lock_not_misdiagnosed_as_worker(data: Path):
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("clean_probe_startup")
 def test_prelaunch_probe_captures_cpu_allocations_tasks_and_sockets(data: Path):
     from probe_launch import environment
 

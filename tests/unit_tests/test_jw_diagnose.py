@@ -21,6 +21,27 @@ PRIVATE = "should-never-appear-in-output"
 
 
 @pytest.fixture
+def clean_probe_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model a clean target interpreter even when pytest started with a CI sitecustomize."""
+    # Only affect module discovery in this test. Worker subprocesses load the real probe bootstrap.
+    monkeypatch.setitem(sys.modules, "sitecustomize", None)
+
+
+def test_probe_launch_refuses_existing_sitecustomize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from probe_launch import environment
+
+    startup = tmp_path / "sitecustomize.py"
+    startup.write_text("raise AssertionError('The launcher must not execute the existing hook')\n")
+    monkeypatch.delitem(sys.modules, "sitecustomize", raising=False)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    target = tmp_path / "probes"
+    with pytest.raises(ValueError, match="^sitecustomize$"):
+        environment(target, 30, False, 0)
+    assert not target.exists()
+
+
+@pytest.fixture
 def data(tmp_path: Path) -> Path:
     root = tmp_path / "data"
     for child in ("config", "logs/agent", "profile/agent/sessions", "profile/.agent_teams"):
