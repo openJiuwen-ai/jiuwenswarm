@@ -46,16 +46,32 @@ def _check(command: str = _COMMAND) -> str | None:
     _COMMAND, "saps fixture -Verb RunAs", "runas.exe /user:admin fixture",
     "Set-Service fixture", "sc.exe config fixture", "REG ADD fixture",
     "Set-ItemProperty fixture", "schtasks.exe /create", "Register-ScheduledTask fixture",
+    'powershell -Command "reg add fixture"',
+    'cmd /c "schtasks /create fixture"',
+    'powershell -Command "sc config fixture"',
+    "pwsh -Command 'Set-Service fixture'",
+    'cmd /c "runas.exe /user:fixture fixture"',
 ])
 def test_repeated_prompt_or_alternate_write_is_stopped(command):
     assert _check() is None
-    assert "already requested" in _check(command)
-    for read in ("Get-Service fixture", "reg query fixture", "sc.exe qc fixture", "schtasks /query", "echo ok"):
-        assert _check(read) is None
+    assert "already requested" in (_check(command) or "")
+
+
+@pytest.mark.parametrize("command", [
+    "Get-Service fixture", "reg query fixture", "sc.exe qc fixture", "schtasks /query", "echo ok",
+    'powershell -Command "reg query fixture"', 'cmd /c "schtasks /query"',
+    "pwsh -Command 'Get-Service fixture'", 'cmd /c "sc.exe qc fixture"',
+])
+def test_read_only_commands_remain_available_after_rejection(command):
+    assert windows_elevation.elevation_approval_block("bash", {"command": _COMMAND}, rejected=True)
+    assert windows_elevation.elevation_approval_block("powershell", {"command": command}) is None
+    assert _check(command) is None
 
 
 def test_no_attempt_charged_for_ordinary_error_or_invalid_launch():
     assert _check("Set-Service fixture") is None
+    assert _check('powershell -Command "reg add fixture"') is None
+    assert "Not started" in _check("runas.exe /user:fixture fixture")
     assert "Not started" in _check("Start-Process fixture -Verb RunAs")
     assert "Not started" in _check(_COMMAND + "; Write-Output 0")
     assert "Not started" in windows_elevation.check_elevation(_COMMAND)

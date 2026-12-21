@@ -539,7 +539,13 @@ async def test_engine_fail_closed_has_zero_reviewer_or_base_effect(tmp_path) -> 
     assert base.calls == []
 
 
-async def test_rejected_windows_launch_stops_alternate_approval(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("alternate_command", [
+    "Set-Service fixture",
+    'powershell -Command "reg add fixture"',
+    'cmd /c "schtasks /create fixture"',
+    "pwsh -Command 'sc.exe config fixture'",
+])
+async def test_rejected_windows_launch_stops_alternate_approval(tmp_path, monkeypatch, alternate_command) -> None:
     from jiuwenswarm.agents.harness.common.tools import windows_elevation
 
     monkeypatch.setattr(windows_elevation, "sys", SimpleNamespace(platform="win32"))
@@ -563,7 +569,7 @@ async def test_rejected_windows_launch_stops_alternate_approval(tmp_path, monkey
     assert not policy.calls
     monkeypatch.setattr(before_tool_module, "root_permission_resume_from_context", lambda _ctx: None)
     alternate = await rail.before_tool_call(
-        tool_name="powershell", tool_args={"command": "Set-Service fixture"},
+        tool_name="powershell", tool_args={"command": alternate_command},
         session_id="session-a", tool_call_id="second", request_id="original-request",
     )
     assert classify_permission_result(alternate) == "denied"
