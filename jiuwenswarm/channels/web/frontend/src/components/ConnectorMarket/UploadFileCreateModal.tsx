@@ -54,9 +54,9 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
   const [invalid, setInvalid] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [browsing, setBrowsing] = useState(false);
-  const [submitPhase, setSubmitPhase] = useState<'checking' | 'importing' | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [pendingConflictPath, setPendingConflictPath] = useState<string | null>(null);
-  const locked = submitPhase !== null || pendingConflictPath !== null;
+  const locked = submitting || pendingConflictPath !== null;
   const desktopReady = useDesktopLocalFilePickerReady();
   const dropAcceptUntilRef = useRef(0);
   const lastDropIdRef = useRef<string | null>(null);
@@ -136,15 +136,15 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
   }
 
   async function submit(confirmedPath?: string) {
-    if (submitPhase || !filePick) return;
-    setSubmitPhase('checking');
+    if (submitting || !filePick) return;
+    setSubmitting(true);
     setUploadError(null);
     let filePath: string;
     try {
       filePath = confirmedPath ?? ('file' in filePick ? await uploadAssetPackage(filePick.file) : filePick.path);
     } catch (cause) {
       setUploadError(t(assetIssueKey(cause)));
-      setSubmitPhase(null);
+      setSubmitting(false);
       return;
     }
 
@@ -159,11 +159,10 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
           return;
         }
       }
-      setSubmitPhase('importing');
       await onConfirm(filePath);
     } finally {
       if (!awaitingConfirmation) discardBrowserUpload(filePath);
-      setSubmitPhase(null);
+      setSubmitting(false);
     }
   }
 
@@ -196,6 +195,7 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
         <input
           hidden
           ref={inputRef}
+          data-testid="connector-market-upload-browser-file-input"
           type="file"
           accept=".zip"
           onChange={(event) => {
