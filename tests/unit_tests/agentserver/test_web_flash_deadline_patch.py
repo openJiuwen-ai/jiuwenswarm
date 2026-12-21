@@ -187,6 +187,26 @@ def test_patch_reports_skip_when_runtime_has_no_resolver(
     assert not hasattr(AbilityManager, "_timeout_seconds_from_args")
 
 
+def test_patch_skips_runtime_whose_resolver_has_no_tool_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # agent-core before 83d128a5f: ``_timeout_seconds_from_args(tool_args)``.
+    # Forwarding tool_name to it would raise TypeError on every tool call,
+    # so the patch must refuse to install and leave the class untouched.
+    def _old_resolver(tool_args: Any) -> float | None:
+        return None
+
+    monkeypatch.setattr(
+        AbilityManager, "_timeout_seconds_from_args", staticmethod(_old_resolver)
+    )
+
+    assert apply_web_flash_deadline_patch() is False
+    assert _resolver() is _old_resolver
+    # that runtime calls its resolver with a single argument and keeps working
+    assert _resolver()(NESTED_600) is None
+    assert not hasattr(_resolver(), "_jws_web_flash_nested_timeout")
+
+
 def test_without_patch_nested_declaration_is_invisible() -> None:
     # Baseline pin: documents the bug the patch fixes (and keeps the guard
     # meaningful if agent-core ever starts reading nested keys itself).

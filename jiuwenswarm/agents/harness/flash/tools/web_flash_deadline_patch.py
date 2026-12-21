@@ -32,6 +32,7 @@ Contract sources:
 from __future__ import annotations
 
 import functools
+import inspect
 import math
 from collections.abc import Callable
 from typing import Any
@@ -48,7 +49,6 @@ TIMEOUT_ARG_KEYS = (
 )
 
 _PATCH_FLAG = "_jws_web_flash_nested_timeout"
-_original_resolver: Callable[..., Any] | None = None
 
 __all__ = [
     "TIMEOUT_ARG_KEYS",
@@ -109,11 +109,14 @@ def apply_web_flash_deadline_patch() -> bool:
     """Install the resolver wrap once per process.
 
     Returns ``True`` when the wrap is (or already was) installed. When the
-    runtime has no ``AbilityManager._timeout_seconds_from_args`` the patch is
-    skipped and ``False`` is returned: behaviour stays at the status quo
-    (300s outer deadline) and startup is never blocked.
+    runtime has no ``AbilityManager._timeout_seconds_from_args``, or that
+    function does not accept a ``tool_name`` parameter (agent-core before
+    83d128a5f), the patch is skipped and ``False`` is returned: the class is
+    left untouched, behaviour stays at the status quo (300s outer deadline)
+    and startup is never blocked. The signature check matters: the wrap
+    forwards ``tool_name`` to the original, so installing it on an older
+    runtime would raise ``TypeError`` on *every* tool call.
     """
-    global _original_resolver
     try:
         from openjiuwen.core.single_agent.ability_manager import AbilityManager
     except ImportError:
@@ -123,8 +126,8 @@ def apply_web_flash_deadline_patch() -> bool:
         return False
     if getattr(original, _PATCH_FLAG, False):
         return True
-    if _original_resolver is None:
-        _original_resolver = original
+    if not _accepts_tool_name(original):
+        return False
 
     @functools.wraps(original)
     def _timeout_seconds_from_args(tool_args: Any, tool_name: str = "") -> float | None:
@@ -137,14 +140,33 @@ def apply_web_flash_deadline_patch() -> bool:
     return True
 
 
+def _accepts_tool_name(func: Callable[..., Any]) -> bool:
+    """True when ``func`` can be called as ``func(tool_args, tool_name)``."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):  # builtins / C-callables without a signature
+        return False
+    for name, parameter in parameters.items():
+        if name == "tool_name" and parameter.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
 def remove_web_flash_deadline_patch() -> None:
     """Undo the wrap (test isolation only); never raises if not installed."""
-    global _original_resolver
-    if _original_resolver is None:
-        return
     try:
         from openjiuwen.core.single_agent.ability_manager import AbilityManager
     except ImportError:
         return
-    AbilityManager._timeout_seconds_from_args = staticmethod(_original_resolver)
-    _original_resolver = None
+    # Restore exactly what the installed wrap replaced (its ``__wrapped__``).
+    # Reading the original back from the module global would instead restore
+    # whatever function happened to be on the class when the wrap was applied,
+    # which may since have been superseded.
+    current = getattr(AbilityManager, "_timeout_seconds_from_args", None)
+    if current is None or not getattr(current, _PATCH_FLAG, False):
+        return
+    AbilityManager._timeout_seconds_from_args = staticmethod(current.__wrapped__)
