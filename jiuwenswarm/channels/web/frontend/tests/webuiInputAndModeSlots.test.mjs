@@ -554,6 +554,7 @@ test('ConversationSidebar restarts the plugin page from both main and peek new-t
       };
       let newCalls = 0;
       let restartCalls = 0;
+      let openCronCalls = 0;
       const sidebarProps = {
         activeSessionId: null,
         onNew: () => {
@@ -563,7 +564,9 @@ test('ConversationSidebar restarts the plugin page from both main and peek new-t
           restartCalls += 1;
         },
         onSelect: noop,
-        onOpenCron: noop,
+        onOpenCron: () => {
+          openCronCalls += 1;
+        },
         isCronActive: false,
       };
 
@@ -623,6 +626,14 @@ test('ConversationSidebar restarts the plugin page from both main and peek new-t
 
       assert.equal(restartCalls, 2, 'new task in a custom mode must reload the plugin page');
       assert.equal(newCalls, 0, 'new task in a custom mode must not navigate away to chat');
+
+      const cronButtons = [...document.querySelectorAll('[data-testid="multi-session-open-cron-button"]')];
+      assert.equal(cronButtons.length, 2);
+      await act(async () => cronButtons[0].click());
+      await act(async () => cronButtons[1].click());
+
+      assert.equal(restartCalls, 4, 'cron action in a custom mode must reload the plugin page');
+      assert.equal(openCronCalls, 0, 'cron action in a custom mode must not navigate to the cron module');
     });
   } finally {
     useWorkspaceStore.setState(previousWorkspace, true);

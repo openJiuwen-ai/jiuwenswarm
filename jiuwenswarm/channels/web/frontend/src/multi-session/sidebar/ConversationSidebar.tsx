@@ -848,6 +848,14 @@ export function ConversationSidebar({
     onNew();
   };
 
+  const handleOpenCron = () => {
+    if (pluginPageActive) {
+      onRestartPluginPage?.();
+      return;
+    }
+    onOpenCron();
+  };
+
   useEffect(() => {
     if (enterprise || peek || !pluginPageTargetKey) {
       matchedPluginPageTargetRef.current = null;
@@ -1535,7 +1543,7 @@ export function ConversationSidebar({
               <button
                 type="button"
                 className={`conversation-sidebar__new${isCronActive ? ' is-active' : ''}`}
-                onClick={onOpenCron}
+                onClick={handleOpenCron}
                 data-testid="multi-session-open-cron-button"
               >
                 <CronIcon aria-hidden />
