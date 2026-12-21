@@ -104,6 +104,7 @@ generated: true
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
+| [team-agent](#module-team-agent) |
 | [tenant-management](#module-tenant-management) |
 | [tests](#module-tests) |
 | [web-ui](#module-web-ui) |
@@ -1020,6 +1021,14 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | [D-20261211-1305-multica-acp-code](../designs/proposals/D_20261211_1305_multica-acp-code/design.md) |
+
+<a id="module-team-agent"></a>
+
+## team-agent
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261221_1025_meeting-publication](F_20261221_1025_meeting-publication.md) | F | Team meeting publication and speech grant driver | unknown | 无独立 D：Component extracted from the existing meeting implementation; no separate D document. |
 
 <a id="module-tenant-management"></a>
 
