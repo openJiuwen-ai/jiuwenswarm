@@ -1260,6 +1260,51 @@ async def test_background_chat_error_propagates_without_current_task(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("action", ["list", "get", "create", "update", "toggle", "delete", "preview", "run_now"])
+async def test_front_http_cron_command_uses_push_hub_instead_of_chat_stream(monkeypatch, action, legacy):
+    from e2a.constants import E2A_RESPONSE_KIND_CRON
+    from e2a.wire_codec import parse_agent_server_wire_chunk
+    from jiuwenswarm.server.front.http import HTTPReply
+    from jiuwenswarm.server.gateway_push.http_hub import HttpPushHub
+    from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+    hub = HttpPushHub()
+    monkeypatch.setattr("jiuwenswarm.server.front.http.get_http_push_hub", lambda: hub)
+    request = AgentRequest(
+        request_id="chat-request", channel_id="web", session_id="web_abc", req_method=ReqMethod.CHAT_SEND, is_stream=True,
+    )
+    sink = SSESink(defer_terminal=True)
+    reply = HTTPReply(request, sink)
+    command = {"action": action, "command_id": "cmd-1", "data": {"job_id": "job-1"}}
+    if legacy:
+        fields = {"payload": {"event_type": "cron.response", **command}}
+    else:
+        fields = {"response_kind": E2A_RESPONSE_KIND_CRON, "body": command}
+    wire = build_server_push_wire({
+        "request_id": request.request_id, "session_id": request.session_id, "channel_id": request.channel_id,
+        "metadata": {"_jiuwenswarm_cron_owner_user_id": "alice"}, **fields,
+    })
+
+    assert await reply.send_e2a_frame(wire) is False
+    queue = hub.subscribe()
+    try:
+        assert await reply.send_e2a_frame(wire) is True
+        pushed = queue.get_nowait()
+        assert queue.empty()
+        assert pushed["metadata"]["_jiuwenswarm_cron_owner_user_id"] == "alice"
+        payload = parse_agent_server_wire_chunk(pushed).payload
+        assert payload["event_type"] == "cron.response"
+        assert payload["command_id"] == "cmd-1"
+        assert payload["action"] == action
+        assert reply.response is None
+        await sink.close()
+        assert [frame async for frame in sink.frames()] == []
+    finally:
+        hub.unsubscribe(queue)
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("isolated_tenant_plane")
 @pytest.mark.parametrize("path", ["/api/v1/chat", "/api/v1/chat/completions"])
 async def test_front_http_sends_committed_state_before_deferred_worker_eof(monkeypatch, path: str) -> None:
