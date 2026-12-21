@@ -48,6 +48,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/i18n/locales](#module-jiuwenswarm-channels-web-frontend-src-i18n-locales) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
+| [jiuwenswarm/common/i18n](#module-jiuwenswarm-common-i18n) |
 | [jiuwenswarm/debug_launcher.py](#module-jiuwenswarm-debug_launcher-py) |
 | [jiuwenswarm/enterprise/config](#module-jiuwenswarm-enterprise-config) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
@@ -78,6 +79,7 @@ generated: true
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
+| [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [scripts](#module-scripts) |
@@ -457,6 +459,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261117_1727_model-output-token-limit](jiuwenswarm/channels/web/frontend/B_20261117_1727_model-output-token-limit.md) | B | 模型单次最大输出配置修复 | lizhiyuan | 无独立 D：用户在本轮会话确认的模型设置范围调整，未形成独立设计文档。 |
 
+<a id="module-jiuwenswarm-common-i18n"></a>
+
+## jiuwenswarm/common/i18n
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261221_1458_cron-retry-model-failure-answer-leak](jiuwenswarm/server/runtime/agent_adapter/B_20261221_1458_cron-retry-model-failure-answer-leak.md) | B | 定时任务模型不可用时重试诊断泄漏到助手回答与前端报错 | liangfuqi | 无独立 D：移植 0.2.11 同源修复（#6790）并适配 0.2.10 现有接口；不涉及新协议，无独立设计文档。 |
+
 <a id="module-jiuwenswarm-debug_launcher-py"></a>
 
 ## jiuwenswarm/debug_launcher.py
@@ -707,6 +717,7 @@ generated: true
 | [B_20261201_2001_code-capability-search](jiuwenswarm/server/runtime/agent_adapter/B_20261201_2001_code-capability-search.md) | B | Code 会话能力检索的恢复与热重载 | lin-xiaoyu | 无独立 D：依据对话中确认的修复方案与现有 Symphony 会话冻结约定，无独立设计文档。 |
 | [B_20261203_0854_team-reply-history](jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
 | [B_20261209_1932_session_startup_latency](jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+| [B_20261221_1458_cron-retry-model-failure-answer-leak](jiuwenswarm/server/runtime/agent_adapter/B_20261221_1458_cron-retry-model-failure-answer-leak.md) | B | 定时任务模型不可用时重试诊断泄漏到助手回答与前端报错 | liangfuqi | 无独立 D：移植 0.2.11 同源修复（#6790）并适配 0.2.10 现有接口；不涉及新协议，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
@@ -781,6 +792,14 @@ generated: true
 | [B_20261204_1057_control-thread-isolation](jiuwenswarm/server/ipc/B_20261204_1057_control-thread-isolation.md) | B | 业务阻塞下 ACK 积压和 IPC 心跳隔离补全 | 刘瑜 | 无独立 D：用户明确要求补全 !9604 的 IPC 独立线程隔离；沿既有线程和跨平台传输实现修复，没有独立 D。 |
 | [B_20261204_1102_stream-completion-retention](jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md) | B | Issue 7768 已结束流恢复记录提前回收 | 刘瑜 | 无独立 D：在已接纳流不重复派发的现有契约内补齐完成确认与回收，无独立设计。 |
 | [B_20261209_1932_session_startup_latency](jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+
+<a id="module-jiuwenswarm-server-utils"></a>
+
+## jiuwenswarm/server/utils
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261221_1458_cron-retry-model-failure-answer-leak](jiuwenswarm/server/runtime/agent_adapter/B_20261221_1458_cron-retry-model-failure-answer-leak.md) | B | 定时任务模型不可用时重试诊断泄漏到助手回答与前端报错 | liangfuqi | 无独立 D：移植 0.2.11 同源修复（#6790）并适配 0.2.10 现有接口；不涉及新协议，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-server-worker"></a>
 
