@@ -7,7 +7,7 @@ import { IconAvatar } from './Buttons';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DefinitionFilePreview, findDefaultDefinitionFile } from '../AgentManagementPanel/DefinitionFilePreview';
 import type { AgentFileContent, DefinitionFileEntry, RequestStatus } from '../../features/agentManagement';
-import { systemPluginApi } from '../../services/extensionsV2Api';
+import { CONFLICT_INSTALL_CANCELLED, systemPluginApi } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { toast } from '../ui/Toast/toastStore';
 import { localizedText } from '../../types/localized';
@@ -368,13 +368,47 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     void handleUninstall(version);
   }
 
+  async function activateVersion(target: string, previous: string) {
+    setVersionLoading(true);
+    try {
+      const result = await install(id, target, { reportError: false });
+      if (!result.ok && result.code !== CONFLICT_INSTALL_CANCELLED) return result;
+
+      // Installing a disabled copy is a success, but it cannot take over from a running version.
+      // Query the local package ID because the Hub asset may omit the installed version states.
+      const local = result.ok ? await systemPluginApi.show(packageId).catch(() => null) : null;
+      const status = local?.versionStates?.find((item) => item.version === target)?.status;
+      const selected = local?.active && local.installedVersion === target;
+      if (selected && (status === 'active' || status === 'partial')) {
+        return result;
+      }
+
+      setSelectedVersion(null);
+      versionRef.current = undefined;
+      resetPanes();
+      await loadDetail(id);
+      const unconfirmed = result.ok && status !== 'disabled' && status !== 'standby';
+      toast.open({
+        id: 'system-plugin-version-unchanged',
+        content: t(unconfirmed
+          ? 'connectorMarket.systemPlugin.versionNotConfirmed'
+          : 'connectorMarket.systemPlugin.versionNotSwitched', { version: target, previous }),
+        variant: unconfirmed ? 'warning' : 'info',
+      });
+      return null;
+    } finally {
+      setVersionLoading(false);
+    }
+  }
+
   async function handleUninstall(version?: string, fallback?: string) {
     setConfirmUninstall(false);
     setUninstallFallback(null);
     setActionError(null);
     if (fallback && version) {
       // 先切换用户选择的版本；切换失败时保持现状，不卸载当前生效版本。
-      const switched = await install(id, fallback, { reportError: false });
+      const switched = await activateVersion(fallback, version);
+      if (!switched) return;
       if (!switched.ok) {
         setActionError(failureText(switched));
         return;
@@ -428,7 +462,8 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     resetPanes();
     setActionError(null);
     // 失败由下面的专用提示统一说明，不再让全局错误 Toast 重复弹一次。
-    const result = await install(id, version, { reportError: false });
+    const result = await activateVersion(version, previous);
+    if (!result) return;
     if (result.ok) {
       await loadDetail(id, version);
       return;

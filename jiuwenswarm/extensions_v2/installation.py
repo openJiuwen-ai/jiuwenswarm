@@ -25,8 +25,11 @@ from openjiuwen.core.extension.schema.manifest import Manifest
 from openjiuwen.core.extension.versions import parse_version
 
 from jiuwenswarm.common import extension_config, paths
-from jiuwenswarm.common.system_plugin_recovery import index_bundle_members, index_install_records
+from jiuwenswarm.common.edition import is_enterprise
+from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery, index_bundle_members, index_install_records
+from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.builtin_packages import sync_builtins
+from jiuwenswarm.extensions_v2.management.webui_conflicts import prepare_startup
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY, DOMAIN_WEBUI
 
 logger = logging.getLogger(__name__)
@@ -130,7 +133,9 @@ def _select_version(rows: list[dict], previous: list[dict], last: str) -> str:
         if not row["enabled"]:
             row["status"] = "disabled"
         elif not row["active"]:
-            row["status"] = "standby"
+            # An older host may have left an unfinished WebUI upgrade beside a live copy.
+            if row.get("domain") != DOMAIN_WEBUI or row.get("status") != "pending":
+                row["status"] = "standby"
         elif row.get("status") != "active":
             row["status"] = "pending"
     return selected["version"]
@@ -250,6 +255,8 @@ def _prepare_once(install_dir: Path, report: Path, state: InstallState, startup_
         install_dir, exclude=extension_config.builtin_exclusions(),
     )
     _refresh_conflicts(data, install_dir, report, legacy=legacy)
+    if not is_enterprise():
+        prepare_startup(install_dir, data, get_runtime_version())
     data.update(schema_version=STATE_VERSION, startup_id=startup_id)
 
     def persist(snapshot: dict[str, Any]) -> bool:
@@ -310,6 +317,32 @@ def _prepare() -> dict:
 async def prepare_packages() -> dict[str, Any]:
     """Prepare once per application launch or reuse the live processes' installation."""
     return await asyncio.to_thread(_prepare)
+
+
+async def prepare_agentserver_packages() -> None:
+    """Refresh a restored WebUI selection before clients can reconnect to AgentServer."""
+    data = await prepare_packages()
+    session_id = os.environ.get("JIUWENSWARM_RECOVERY_SESSION_ID", "").strip()
+    if not session_id or is_enterprise():
+        return
+    if not any(row.get("domain") == DOMAIN_WEBUI for row in data.get("packages", ())):
+        return
+
+    def restored() -> bool:
+        recovery = SystemPluginRecovery(
+            extension_config.resolve_install_dir(), extension_config.resolve_extension_data_dir(),
+        )
+        return recovery.restored_in_session(session_id)
+
+    # A restore restarts only the backends. The still-running Web service
+    # will not rerun its startup publication, even when every switch is off.
+    try:
+        if await asyncio.to_thread(restored):
+            from jiuwenswarm.extensions_v2.webui_loading import publish_webui_packages
+
+            await publish_webui_packages(data)
+    except Exception:  # noqa: BLE001 - a WebUI error must not block the backend services
+        logger.exception("Could not publish the restored WebUI package selection")
 
 
 def prepare_for_launch() -> None:
