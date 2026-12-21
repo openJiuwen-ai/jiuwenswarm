@@ -79,6 +79,7 @@ from jiuwenswarm.common.config_panel.models_handlers import (
     _redact_probe_error,
     build_probe_model_client_config,
     resolve_persisted_mcc_for_validate,
+    resolve_validate_api_key,
 )
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.common.utils import get_user_workspace_dir
@@ -953,17 +954,17 @@ async def config_validate_model_handler(
     # what runtime chat would do with the same broken reference.
     # to_thread: the resolve may run a subprocess for up to 30s — that must
     # never sit on the event loop with every WebSocket connection waiting.
-    from jiuwenswarm.common.credentials.resolver import is_reference as _is_ref
-    from jiuwenswarm.common.credentials.resolver import resolve_credential_ref as _resolve_ref
+    from jiuwenswarm.common.security.security_gateway import is_secret_reference as _is_sg_ref
 
-    original_api_key = api_key
-    if _is_ref(api_key):
-        api_key = await asyncio.to_thread(
-            _resolve_ref, api_key,
-            field_path="models.*.model_client_config.api_key", probe=True,
-        )
     model = str(params.get("model") or "").strip()
     model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
+    original_api_key = api_key
+    api_key = await resolve_validate_api_key(
+        api_key,
+        api_base=api_base,
+        model=model,
+        params=params,
+    )
     verify_ssl: bool | None = None
     if "verify_ssl" in params:
         verify_ssl = bool(params.get("verify_ssl"))
@@ -980,11 +981,18 @@ async def config_validate_model_handler(
     if not all([api_base, api_key, model, model_provider]):
         # A reference that resolved to empty is a *broken reference*, not a
         # missing field — say so, or the user thinks their api_key vanished.
+        from jiuwenswarm.common.credentials.resolver import is_reference as _is_ref
+
         if _is_ref(original_api_key) and not api_key:
             error = (
                 f"the exec: reference in api_key failed to resolve "
                 f"(command: {original_api_key[len('exec:'):].strip() or '<empty>'}); "
                 f"check the secret-manager command"
+            )
+        elif _is_sg_ref(original_api_key) and not api_key:
+            error = (
+                "the sg:// reference in api_key failed to resolve; "
+                "check the security-gateway vault record and its model_id/api_base binding"
             )
         else:
             error = "api_base, api_key, model, and model_provider are required"

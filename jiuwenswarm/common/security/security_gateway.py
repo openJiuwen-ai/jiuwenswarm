@@ -497,7 +497,12 @@ def put_secret(
     """Store ``plaintext`` in the vault and return its ``sg://`` reference."""
     if not record_id:
         record_id = f"{RECORD_NAMESPACE}/{uuid.uuid4().hex}"
-    from security_gateway.vault import Record, Value
+    try:
+        from security_gateway.vault import Record, Value
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        raise SecretStoreUnavailableError(
+            f"openjiuwen-security is not importable ({type(exc).__name__})"
+        ) from exc
 
     vault = _open_vault(force=True)
     if vault is None:
