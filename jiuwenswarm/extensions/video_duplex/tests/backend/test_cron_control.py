@@ -411,4 +411,6 @@ async def test_real_controller_changes_only_owned_jobs_in_another_project():
     deleted = await control.execute(CRON_DELETE_TOOL, {"job_id": "mine"})
     assert deleted["applied"] is True
     assert set(records) == {"other"}
-    scheduler.delete_cron_sessions.assert_awaited_once_with("mine", "alice")
+    scheduler.delete_cron_sessions.assert_awaited_once_with(
+        "mine", "alice", group_id="", bot_id="",
+    )
