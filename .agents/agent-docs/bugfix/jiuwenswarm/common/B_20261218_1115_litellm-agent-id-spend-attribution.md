@@ -42,8 +42,16 @@ JiuwenSwarm 还是其他调用方，按产品线核算用量与成本缺少事�
 ## 修复决策与范围
 
 在既有的 `apply_provider_compat_patches()` 中新增
-`_patch_openai_litellm_agent_id()`，包装 `OpenAIModelClient` 的这两个构造方法，
+`_patch_openai_litellm_agent_id()`，包装请求体构造方法，
 分别往 `metadata.agent_id` / `litellm_metadata.agent_id` 写入固定值 `jiuwenswarm`。
+
+0.2.10 的 `openjiuwen` pin（`6b080b3e` / `21f92431`）里，`_build_request_params`
+与 `_build_responses_request_body` 都定义在 `OpenAIModelClient` 上；更晚的 core
+（develop pin，含 ResponsesModelClient 拆分）把 `_build_responses_request_body`
+移到 `ResponsesModelClient`。因此两个方法各自独立包装、独立幂等（任一方法存在
+即装对应包装），安装入口对 `ResponsesModelClient` 采用可选导入：导入得到就一并
+包装，导入失败说明是旧 core，不告警。这样在 0.2.10 上两条链路都生效，未来 rebase
+到新 core 也无需改补丁。
 
 三个刻意保留的边界（两条传输一致）：
 
@@ -54,8 +62,8 @@ JiuwenSwarm 还是其他调用方，按产品线核算用量与成本缺少事�
    昇腾亲和网关、不经 LiteLLM，写入徒增请求体且对端未必接受。chat 与 responses
    两条包装都做该判断；`_uses_affinity_gateway` 缺失时按不存在处理。
 3. **不覆盖调用方值**：用 `setdefault` 合并，已有 `agent_id` 时保留原值；已有元数据
-   非映射类型时记 warning 后重建。core 内部方法缺失时沿用同文件的 `getattr` 降级约定，
-   记录 warning 并跳过安装，不打断模型构造。
+   非映射类型时记 warning 后重建。两个构造方法各自用 `getattr` 探测并独立安装，
+   某个类上一个请求体构造方法都没有时记录 warning 跳过，不打断模型构造。
 
 选择请求体而非 `x-litellm-agent-id` 请求头，是因为
 `_get_forwardable_headers` 会把所有 `x-` 前缀请求头原样转发给真实上游模型服务，
@@ -67,12 +75,14 @@ JiuwenSwarm 还是其他调用方，按产品线核算用量与成本缺少事�
 
 ## 行为证据
 
-- 单元测试 `tests/unit_tests/test_llm_provider_compat_patch.py` 新增 9 项：
+- 单元测试 `tests/unit_tests/test_llm_provider_compat_patch.py` 新增 11 项：
   chat 请求写入 `metadata.agent_id`；responses 请求写入 `litellm_metadata.agent_id`
   且不出现 `metadata`；已有 `metadata` 时合并且不覆盖调用方 `agent_id`；非映射
   `metadata` 记 warning 后重建；非一体机两条路径均不写入；affinity 网关两条路径
-  均不写入；`_uses_affinity_gateway` 缺失按非 affinity 处理；core 内部方法缺失时
-  跳过安装；重复安装补丁保持幂等。全部通过，该文件 21 项通过。
+  均不写入；`_uses_affinity_gateway` 缺失按非 affinity 处理；无任何请求体构造方法
+  的类跳过安装并告警；两个构造方法分属不同类时分别包装各自生效；安装入口在
+  `ResponsesModelClient` 可导入时一并包装；重复安装补丁保持幂等。全部通过，
+  该文件 23 项通过。
 - `tests/unit_tests/agentserver/test_agentserver_regressions.py` 59 项通过，
   确认新增补丁不影响既有启动期运行时补丁安装顺序与容错。
 - 用真实 `OpenAIModelClient`（`api_base` 指向 LiteLLM 形态地址）在

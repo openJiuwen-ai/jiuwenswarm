@@ -224,15 +224,75 @@ def test_agent_id_treats_missing_affinity_check_as_inactive(agentos_runtime):
 
 def test_agent_id_is_left_unpatched_when_core_internals_are_missing(agentos_runtime, caplog):
     class _IncompleteClient:
-        def _build_request_params(self, *args, **kwargs):
-            del args, kwargs
-            return {"model": "glm-5.2"}
+        pass
 
     with caplog.at_level("WARNING"):
         _patch_openai_litellm_agent_id(_IncompleteClient)
 
-    assert _IncompleteClient()._build_request_params() == {"model": "glm-5.2"}
+    assert not hasattr(_IncompleteClient, "_build_request_params")
     assert any("agent_id patch NOT applied" in record.message for record in caplog.records)
+
+
+def test_agent_id_patches_builders_split_across_core_classes(agentos_runtime):
+    class _ChatClient:
+        def _build_request_params(self, *args, **kwargs):
+            del args, kwargs
+            return {"model": "glm-5.2", "messages": [{"role": "user", "content": "hi"}]}
+
+    class _ResponsesClient:
+        def _build_responses_request_body(self, *args, **kwargs):
+            del args, kwargs
+            return {"model": "glm-5.2", "input": [{"role": "user", "content": "hi"}]}
+
+    _patch_openai_litellm_agent_id(_ChatClient)
+    _patch_openai_litellm_agent_id(_ResponsesClient)
+
+    assert _ChatClient()._build_request_params()["metadata"] == {"agent_id": "jiuwenswarm"}
+    assert _ResponsesClient()._build_responses_request_body()["litellm_metadata"] == {
+        "agent_id": "jiuwenswarm"
+    }
+
+
+def test_apply_provider_patches_includes_split_responses_client(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    from jiuwenswarm.common import llm_provider_compat_patch as compat
+
+    calls = []
+    monkeypatch.setattr(compat, "_PROVIDER_PATCHES_APPLIED", False)
+    for name in (
+        "_patch_anthropic_modelarts",
+        "_patch_openai_modelarts_tool_choice",
+        "_patch_openai_tool_call_fragments",
+        "_patch_openai_litellm_agent_id",
+        "_install_stream_reuse",
+    ):
+        monkeypatch.setattr(
+            compat,
+            name,
+            lambda client_class, *args, _n=name, **kwargs: calls.append((_n, client_class)),
+        )
+
+    responses_module = ModuleType("openjiuwen.core.foundation.llm.model_clients.responses_model_client")
+
+    class _FakeResponsesModelClient:
+        pass
+
+    responses_module.ResponsesModelClient = _FakeResponsesModelClient
+    monkeypatch.setitem(
+        sys.modules,
+        "openjiuwen.core.foundation.llm.model_clients.responses_model_client",
+        responses_module,
+    )
+
+    compat.apply_provider_compat_patches()
+
+    patched_classes = [
+        cls for name, cls in calls if name == "_patch_openai_litellm_agent_id"
+    ]
+    assert _FakeResponsesModelClient in patched_classes
+    assert len(patched_classes) == 2
 
 
 def test_agent_id_patch_is_idempotent(agentos_runtime):
