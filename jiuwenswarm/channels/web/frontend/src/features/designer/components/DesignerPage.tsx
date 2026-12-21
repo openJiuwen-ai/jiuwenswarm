@@ -88,13 +88,13 @@ export function DesignerPage({
 
   const loadStatus = useDesignerStore((state) => state.loadStatus);
   const loadError = useDesignerStore((state) => state.loadError);
+  const saveConflict = useDesignerStore((state) => state.saveStatus === 'referenceConflict');
   const domainGraph = useDesignerStore((state) => state.domainGraph);
   const graphId = useDesignerStore((state) => state.graphId);
   const bootstrapInProgress = useDesignerStore((state) => state.bootstrapInProgress);
   const resetForGraph = useDesignerRunStore((state) => state.resetForGraph);
   const boundGraphId = useDesignerRunStore((state) => state.boundGraphId);
   const run = useDesignerRunStore((state) => state.run);
-  const saveConflict = useDesignerStore((state) => state.saveStatus === 'referenceConflict');
   const runError = useDesignerRunStore((state) => state.runError);
   const runWarning = useDesignerRunStore((state) => state.runWarning);
   const selectedMaterialId = useDesignerUiStore((state) => state.selectedMaterialId);
