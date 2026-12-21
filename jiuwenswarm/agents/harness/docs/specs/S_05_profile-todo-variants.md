@@ -112,7 +112,7 @@ Flash 主会话从已提交结果的 todo_snapshot 取得计划与版本。显�
 
 **N14 持久提醒双视图**
 
-FlashTodoRail 在 `before_invoke` 从普通输入或首次交互输入中提取应用信封正文，保存本轮用户原话。空正文覆盖上一轮内容，卡片应答沿用原请求。创建时按 [[S_01]] 的规则识别个人提醒，写入 `pending` 与 `meta_data.persistent=true`。提醒不参加执行段、催办与未完成汇总。见 [[B_29]]。
+Flash 的统一 todo 工具仅管理执行计划。FlashTodoRail 从普通输入或首次交互输入提取用户原话，供本轮收尾使用。Flash 按工具参数管理计划，不依据用户原话中的提醒关键词拦截或改写任务。Flash 不挂载九问个人待办与定时工具，OfficeAce 的定时任务由宿主调度工具处理。已有 persistent 行在事务内对执行引擎不可见，写回时按原记录保留，不进入新计划、步骤编号、催办或任务事件。下述个人提醒规则适用于仍启用该功能的模式。
 
 `filter_todos_for_execution`（执行地图视图，TaskExecutionRail 绑定用）**排除** persistent 标记条目；`filter_todos_for_display`（list/read 视图）**保留**（persistent 无条件保留，非 persistent 按代际 token 过滤）。"记一条待办"永远不进执行地图，但 todo_list 可见。快照面（`snapshot_includes_persistent_todos`）：list/get 恒展示；create 仅当产物含 persistent 条目；modify 仅当目标 id 命中 persistent——技能计划自身的快照留在执行地图上。
 
@@ -186,7 +186,7 @@ FlashTodoRail 在 `before_invoke` 从普通输入或首次交互输入中提取�
 `interface_deep` import → `install_todo_modify_compat_patch()`（幂等）→ openjiuwen 命名空间 `TodoModifyTool = CompatibleTodoModifyTool` → flash 的 modify 引擎实例化时即兼容类（deleted/canceled 容忍）。细节归 [[S_01]]。
 
 **P5 持久提醒生命周期**
-用户说「添加一个待办」→ FlashTodoRail 或原 prepare hook `remember_turn_user_query` 存轮次 query → `TodoCreateTool.invoke`（被 patch）读 turn query → `is_backlog_todo_query`：命中 backlog 标记（添加待办/记个待办/提醒我…）且**无** execute-now 标记（现在就做/马上做/开始执行…）→ `persist_backlog_create`：状态改 pending + `mark_persistent_todo` + 去 execute-now 提示 → 后续轮：prepare hook bump token，旧代条目被代际过滤，但 `filter_todos_for_display` 保留 persistent / `filter_todos_for_execution` 排除 → 新计划 `todo_create` 整文件替换时 `restore_persistent_reminders` 回填活跃提醒 / `todo_list` 的 `merge_persistent_list_items` 合并被 generation 过滤掉的提醒 → 用户点名删除或清全部（N15 判定）→ `_delete_todos` / `_cancel_todos` 解除豁免。
+启用个人提醒的模式下，用户说「添加一个待办」→ prepare hook `remember_turn_user_query` 存轮次 query → `TodoCreateTool.invoke`（被 patch）读 turn query → `is_backlog_todo_query`：命中 backlog 标记（添加待办/记个待办/提醒我…）且**无** execute-now 标记（现在就做/马上做/开始执行…）→ `persist_backlog_create`：状态改 pending + `mark_persistent_todo` + 去 execute-now 提示 → 后续轮：prepare hook bump token，旧代条目被代际过滤，但 `filter_todos_for_display` 保留 persistent / `filter_todos_for_execution` 排除 → 新计划 `todo_create` 整文件替换时 `restore_persistent_reminders` 回填活跃提醒 / `todo_list` 的 `merge_persistent_list_items` 合并被 generation 过滤掉的提醒 → 用户点名删除或清全部（N15 判定）→ `_delete_todos` / `_cancel_todos` 解除豁免。
 
 **P6 user_todos 流**
 adapter 构建时 `set_global_workspace_dir` + `set_global_channel_id`（cron 上下文）→ 请求级 ContextVar set → 模型调 `user_todos`（六动作）→ YAML frontmatter markdown 读写 → 返回 dict。ImportError 时工具整体 skip（不阻断 agent）。
@@ -230,7 +230,7 @@ adapter 构建时 `set_global_workspace_dir` + `set_global_channel_id`（cron �
 7. **user_todos 新增动作** → `UserTodosParams` + `_handle_user_todos` 分发 + 工具描述同步（域界声明勿删，N20）
 8. **调 code 提醒阈值** → 三个构造参数（`task_reminder_turns_since_management` / `task_reminder_turns_between_reminders` / `max_tracked_task_reminder_sessions`）有默认值，改默认需评估附件注入频率对上下文占用的影响
 9. **改规则 1 声明格式或守卫判定** → 同步 `FlashTodoRail` 的 `parse_step_declaration` 正则（中英）与 `resolve_step_declaration` 文案，并跑 `test_flash_todo_step_guard.py`；自动纠正必须与拒答取消共用同一修改引擎和 `_apply_rows`，不得绕过引擎直接写 todo.json；调阈值只动构造参数默认值（`step_warning_rounds` / `stale_work_tool_threshold`，不进配置），评估提醒频率对上下文占用的影响（N22）
-10. **改 flash 的任务段事件** → 同步核对 relay-claw 的消费条件：`task.start` / `task.complete` 必须带 `task_id`，正文归属还依赖 `task.update` 快照里的进行中项；转换顺序保持先关后开，create 与续跑的首个 start 保持懒启动（N23），懒加载只在续跑类请求里进行（改续跑判定口径时同步 `_is_resume_turn` 的用例）、懒启动打开的任务段在拒答路径也要收口，跑 `test_flash_todo_task_segments.py` 与 `test_flash_todo_close_nudge.py`
+10. **改 flash 的任务段事件** → 同步核对 relay-claw 的消费条件：`task.start` / `task.complete` 必须带 `task_id`，Flash 正文归属跟随实际打开的任务段；转换顺序保持先关后开，create 与续跑的首个 start 保持懒启动（N23），懒加载只在续跑类请求里进行（改续跑判定口径时同步 `_is_resume_turn` 的用例）、懒启动打开的任务段在拒答路径也要收口，跑 `test_flash_todo_task_segments.py` 与 `test_flash_todo_close_nudge.py`
 
 ## 9. 与其它 spec 的关系
 
