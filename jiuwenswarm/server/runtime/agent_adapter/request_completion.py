@@ -9,6 +9,7 @@ from concurrent.futures import Future
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 
+from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.runtime.session.session_history import (
     enqueue_history_request_completion, SESSION_REQUEST_COMPLETED_EVENT,
@@ -140,10 +141,13 @@ class RequestCompletion:
         self.receipt = None
         self.scheduled = ports.session_message_owns_completion(request)
         self.forks = prompt_suggestion.forks
+        self.is_team_mode = is_team_mode
+        if not is_team_mode and is_single_use_evaluation((request.params or {}).get("mode")):
+            self.scheduled = True
+            return
         self.forks.request_started(
             session_id, person_turn=ports.person_drove_turn(request, is_team_mode=is_team_mode),
         )
-        self.is_team_mode = is_team_mode
 
     def observe(self, chunk):
         from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import USER_INTERACTION_EVENTS

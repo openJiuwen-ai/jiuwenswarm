@@ -561,26 +561,39 @@ def projection(
 
 
 def guard(session_id: str = "", project_id: str = "") -> None:
-    if session_id:
-        value = state("session", session_id)
-        if value.get("blocked"):
-            operation = value.get("operation", {})
-            if operation.get("status") != "completed":
-                raise LifecycleError(
-                    "OPERATION_IN_PROGRESS",
-                    "session lifecycle operation in progress",
-                )
-            if value.get("deleted"):
-                raise LifecycleError(
-                    "NOT_FOUND",
-                    "session was permanently deleted",
-                )
+    _guard_resources(session_id, project_id)
+
+
+def checked_session_path(session_id: str) -> tuple[Path, dict]:
+    """Return the active path and lifecycle version for one admission check."""
+    session_state = state("session", session_id)
+    if session_state.get("blocked"):
+        operation = session_state.get("operation", {})
+        if operation.get("status") != "completed":
             raise LifecycleError(
-                "SESSION_ARCHIVED",
-                "session is archived",
+                "OPERATION_IN_PROGRESS",
+                "session lifecycle operation in progress",
             )
-        if session_paths(session_id)[1].exists():
-            raise LifecycleError("SESSION_ARCHIVED", "session is archived")
+        if session_state.get("deleted"):
+            raise LifecycleError(
+                "NOT_FOUND",
+                "session was permanently deleted",
+            )
+        raise LifecycleError(
+            "SESSION_ARCHIVED",
+            "session is archived",
+        )
+    active, archived = session_paths(session_id)
+    if archived.exists():
+        raise LifecycleError("SESSION_ARCHIVED", "session is archived")
+    return active, session_state
+
+
+def _guard_resources(session_id: str, project_id: str) -> dict:
+    """Return the checked session state for reuse under the caller's session lock."""
+    session_state = {}
+    if session_id:
+        _, session_state = checked_session_path(session_id)
         project_id = project_id or project_id_for(raw_metadata(session_id))
     if project_id:
         value = state("project", project_id)
@@ -591,6 +604,7 @@ def guard(session_id: str = "", project_id: str = "") -> None:
                     "project lifecycle operation in progress",
                 )
             raise LifecycleError("NOT_FOUND", "project was permanently deleted")
+    return session_state
 
 
 def fence_writes(kind: str, resource_id: str) -> None:
@@ -729,7 +743,11 @@ def runtime_owner_alive(owner: dict) -> bool:
 
 def assert_runtime_owner(session_id: str) -> None:
     """Never move files while another live process owns untracked writers."""
-    owner = state("session", session_id).get("runtime_owner")
+    _check_runtime_owner(state("session", session_id))
+
+
+def _check_runtime_owner(session_state: dict) -> None:
+    owner = session_state.get("runtime_owner")
     if not owner or owner["pid"] == os.getpid():
         return
     if runtime_owner_alive(owner):
@@ -738,9 +756,8 @@ def assert_runtime_owner(session_id: str) -> None:
 
 def claim_runtime(session_id: str) -> None:
     with resource_lock("session", session_id):
-        guard(session_id)
-        assert_runtime_owner(session_id)
-        value = state("session", session_id)
+        value = _guard_resources(session_id, "")
+        _check_runtime_owner(value)
         value["runtime_owner"] = current_runtime_owner()
         save_locked("session", session_id, value)
 

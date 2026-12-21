@@ -169,10 +169,34 @@ def _ensure_agent_checkpointer() -> None:
     CheckpointerFactory.set_default_checkpointer(InMemoryCheckpointer())
 
 
+def _close_leftover_persistent_checkpointer(_checkpointer) -> None:
+    """Dispose a process-owned persistent checkpointer a test left initialized.
+
+    Its SQLite pool keeps aiosqlite worker threads bound to the test's event
+    loop. After that loop closes, a pending worker future raises
+    ``RuntimeError: Event loop is closed`` in the worker thread, which a later
+    test surfaces as ``PytestUnhandledThreadExceptionWarning``.
+    """
+    if not _checkpointer._PERSISTENT_CHECKPOINTER_READY and _checkpointer._shared_engine is None:
+        return
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+    if _checkpointer._shared_checkpointer is not None:
+        CheckpointerFactory.set_default_checkpointer(_checkpointer._shared_checkpointer)
+    try:
+        asyncio.run(_checkpointer.close_persistent_checkpointer())
+    except Exception:  # noqa: BLE001 - best-effort cleanup must not fail the test teardown
+        pass
+
+
 @pytest.fixture(autouse=True)
 def _restore_inmemory_checkpointer():
+    from jiuwenswarm.runtime import checkpointer as _checkpointer
+
     _ensure_agent_checkpointer()
     yield
+    _close_leftover_persistent_checkpointer(_checkpointer)
+    _ensure_agent_checkpointer()
 
 
 @pytest.fixture(autouse=True)

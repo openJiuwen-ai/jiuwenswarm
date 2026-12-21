@@ -22,6 +22,8 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
 
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation
 from jiuwenswarm.runtime.app_role import (
     APP_ROLE_PROFILE,
     app_role_team_mode,
@@ -46,6 +48,8 @@ from jiuwenswarm.runtime.session_lifecycle import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from agent_gateway.common.model_selection import ModelSelection
 
     from jiuwenswarm.runtime.plan import PlanModeController
     from jiuwenswarm.server.runtime.agent_manager import AgentManager
@@ -670,6 +674,7 @@ class RuntimeSessionProvisioner:
         external_lock: asyncio.Lock | None = None
         external_lock_acquired = False
         claimed_session_id: str | None = None
+        created_id: str | None = None
         try:
             try:
                 execution_profile, role_instructions = normalize_execution_profile(
@@ -698,9 +703,9 @@ class RuntimeSessionProvisioner:
                 is_valid_session_id,
             )
             from jiuwenswarm.server.runtime.session.session_metadata import (
-                get_session_equipment,
                 get_session_metadata,
                 init_session_metadata,
+                session_equipment_from_metadata,
             )
 
             if explicit_tui_session:
@@ -817,10 +822,7 @@ class RuntimeSessionProvisioner:
             )
             workspace_snapshot = None
             if not is_default_project_id(project_id):
-                project = project_store.get_project_by_id(
-                    project_id,
-                    cache_bust=True,
-                )
+                project = project_store.get_binding_project(project_id)
                 if project is None or project.hidden:
                     raise SessionProvisionError(
                         f"project not found: {project_id}",
@@ -844,8 +846,7 @@ class RuntimeSessionProvisioner:
             else:
                 final_work_mode = binding.work_mode
 
-            from agent_gateway.common.mode_matrix import resolve_request_mode
-            from jiuwenswarm.runtime.request import resolve_agent_request_mode
+            from jiuwenswarm.runtime.request import resolve_runtime_mode
 
             params.update(
                 {
@@ -856,9 +857,8 @@ class RuntimeSessionProvisioner:
             )
             if npc_team is not None and params["mode"] == "team":
                 params["mode"] = app_role_team_mode(final_work_mode)
-            resolved = resolve_request_mode(
+            resolved = resolve_runtime_mode(
                 params,
-                resolve_agent_request_mode,
                 work_mode=final_work_mode,
             )
             canonical_mode = resolved.canonical_mode
@@ -909,7 +909,7 @@ class RuntimeSessionProvisioner:
                 raise SessionProvisionError(str(exc), code=getattr(exc, "code", "BAD_REQUEST")) from exc
             prewarm_eligible = (
                 not is_swarm
-                and not (provision_input.cron_id and channel_id == "web")
+                and not provision_input.cron_id
                 and not npc_session
                 and not moa_enabled
                 # A pooled agent is built before its conversation exists;
@@ -922,8 +922,11 @@ class RuntimeSessionProvisioner:
                     "code.normal",
                     "agent.work.normal",
                     "agent.code.normal",
+                    NORMAL_MODE,
                 }
-                and self._is_prewarm_model_eligible(provision_input.model_name)
+                and resolved.manager_mode in {NORMAL_MODE, "code" if final_work_mode == "code" else "agent"}
+                and (canonical_mode != NORMAL_MODE or bool(project_dir))
+                and self._is_prewarm_model_eligible(provision_input.model_name, selection, config_snapshot)
             )
 
             if explicit_tui_session:
@@ -961,6 +964,7 @@ class RuntimeSessionProvisioner:
                     role_instructions=role_instructions,
                     npc_team=npc_team,
                     npc_session=npc_session,
+                    **({"mode": NORMAL_MODE} if canonical_mode == NORMAL_MODE else {}),
                     **({"moa_enabled": True} if moa_enabled else {}),
                     **profile_claim,
                 )
@@ -971,7 +975,7 @@ class RuntimeSessionProvisioner:
 
             from jiuwenswarm.common.paths import get_agent_sessions_dir
 
-            metadata_exists = (
+            metadata_exists = eval_sessions.read(session_id) is not None or (
                 get_agent_sessions_dir() / session_id / "metadata.json"
             ).is_file()
             if metadata_exists and explicit_tui_session:
@@ -1002,7 +1006,7 @@ class RuntimeSessionProvisioner:
                     execution_profile=execution_profile,
                     npc_session=npc_session,
                     permission_selection=stored.get("permission_selection"),
-                    session_equipment=get_session_equipment(session_id) or None,
+                    session_equipment=session_equipment_from_metadata(stored) or None,
                 )
                 return self._stage_create_result(
                     result,
@@ -1012,6 +1016,7 @@ class RuntimeSessionProvisioner:
 
             session_created = not metadata_exists
             if session_created:
+                created_id = session_id
                 from jiuwenswarm.agents.harness.common.memory.plugin import (
                     MEMORY_PLUGIN_ID,
                     memory_plugin_selected_by_default,
@@ -1020,7 +1025,8 @@ class RuntimeSessionProvisioner:
                 memory_params = {**params, "mode": canonical_mode}
                 initial_equipment = (
                     {"session_equipment": {"plugin_names": [MEMORY_PLUGIN_ID]}}
-                    if execution_profile == "default" and (not is_swarm or resolved.is_team)
+                    if not is_single_use_evaluation(canonical_mode)
+                    and execution_profile == "default" and (not is_swarm or resolved.is_team)
                     and memory_plugin_selected_by_default(memory_params) else {}
                 )
                 permission_selection = None
@@ -1135,6 +1141,7 @@ class RuntimeSessionProvisioner:
                 previous_session_id=previous_session_id,
                 params={**params, "mode": canonical_mode},
             )
+            metadata = get_session_metadata(session_id)
             result = SessionCreateResult(
                 channel_id=channel_id,
                 session_id=session_id,
@@ -1146,12 +1153,12 @@ class RuntimeSessionProvisioner:
                 prewarm_status=prewarm_status,
                 created=session_created,
                 canonical_mode=canonical_mode,
-                permission_selection=get_session_metadata(session_id).get("permission_selection"),
+                permission_selection=metadata.get("permission_selection"),
                 explicit_id_compatibility=explicit_tui_session,
                 moa_enabled=moa_enabled,
                 execution_profile=execution_profile,
                 npc_session=npc_session,
-                session_equipment=get_session_equipment(session_id) or None,
+                session_equipment=session_equipment_from_metadata(metadata) or None,
             )
             return self._stage_create_result(
                 result,
@@ -1162,6 +1169,8 @@ class RuntimeSessionProvisioner:
                 previous_session_id=previous_session_id,
             )
         except BaseException as primary_error:
+            if created_id is not None:
+                eval_sessions.release(created_id)
             try:
                 if claimed_session_id is not None:
                     await self._agent_manager.release_session_prewarm_claim(
@@ -1201,6 +1210,8 @@ class RuntimeSessionProvisioner:
             nonlocal finalized
             if finalized:
                 return
+            if result.created:
+                eval_sessions.release(result.session_id)
             if claimed_session_id is not None:
                 await self._agent_manager.release_session_prewarm_claim(
                     claimed_session_id
@@ -1408,18 +1419,25 @@ class RuntimeSessionProvisioner:
         return manager_mode in {"agent", "code"}
 
     @staticmethod
-    def _is_prewarm_model_eligible(model_name: str) -> bool:
+    def _is_prewarm_model_eligible(model_name: str, selection: ModelSelection | None, config: dict) -> bool:
+        if selection is not None:
+            from jiuwenswarm.common.model_catalog import ModelCatalog
+            from jiuwenswarm.common.model_errors import ModelSelectionError
+            from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
+
+            try:
+                default = ModelSelectionResolver(ModelCatalog(config)).choose(None, ModelExecutionContext())
+            except ModelSelectionError:
+                return False
+            return selection == default
         requested = str(model_name or "").strip()
         if not requested:
             return True
-        from jiuwenswarm.common.config import get_config, get_default_models
-        from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
-            is_skill_retrieval_enabled,
-        )
+        from jiuwenswarm.common.config import get_default_models
 
-        config = get_config()
-        if not is_skill_retrieval_enabled(config):
-            return True
+        groups = config.get("models", {}).get("groups") or []
+        if any(isinstance(group, dict) and group.get("enabled", True) and group.get("is_default") for group in groups):
+            return False
         first_identifiers: set[str] | None = None
         selected_identifiers: set[str] | None = None
         name_counts: dict[str, int] = {}

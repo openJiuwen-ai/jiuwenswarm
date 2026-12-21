@@ -33,6 +33,32 @@ def _isolate_user_and_managed_memory(monkeypatch):
     _files_mod.clear_project_memory_cache()
 
 
+def test_worktree_discovery_uses_one_git_query(tmp_path, monkeypatch):
+    root = tmp_path / "linked checkout"
+    canonical = tmp_path / "main checkout"
+    probe = MagicMock(return_value=f"{root}\n{canonical / '.git'}\n")
+    monkeypatch.setattr(_files_mod, "_git_output", probe)
+
+    info = _files_mod._detect_git_worktree(root)
+    assert info == _files_mod.GitWorktreeInfo(root.resolve(), canonical.resolve())
+    probe.assert_called_once_with(root, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir")
+
+
+def test_worktree_discovery_retries_ambiguous_output(tmp_path, monkeypatch):
+    common = tmp_path / ".git"
+    probe = MagicMock(side_effect=["ambiguous\npath\n.git\n", str(tmp_path), str(common)])
+    monkeypatch.setattr(_files_mod, "_git_output", probe)
+    info = _files_mod._detect_git_worktree(tmp_path)
+    assert info == _files_mod.GitWorktreeInfo(tmp_path.resolve(), tmp_path.resolve())
+
+
+def test_worktree_discovery_stops_on_failed_probe(tmp_path, monkeypatch):
+    probe = MagicMock(return_value=None)
+    monkeypatch.setattr(_files_mod, "_git_output", probe)
+    assert _files_mod._detect_git_worktree(tmp_path) is None
+    assert probe.call_count == 1
+
+
 def _touch(root: Path, rel: str, content: str) -> None:
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)

@@ -343,3 +343,52 @@ def test_history_tool_calls_without_id_and_name_are_dropped_before_sending():
     assert sent[0]["tool_calls"] == [good]
     assert history[0]["tool_calls"] == [good, orphan]
     assert _drop_orphan_tool_calls(sent) is sent
+
+
+async def test_openai_fixed_length_sse_finishes_framing_before_done():
+    import httpx
+
+    from jiuwenswarm.common.llm_provider_compat_patch import _install_stream_reuse
+
+    frames = [b"data: first\n\n", b"data: [DONE]\n\n"]
+    events = []
+
+    class Source(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for part in frames:
+                events.append("received")
+                yield part
+            events.append("end")
+
+        async def aclose(self):
+            events.append("closed")
+
+    class Provider:
+        def _build_async_openai_client(self, timeout=None):
+            return SimpleNamespace(_client=transport)
+
+    _install_stream_reuse(Provider)
+    _install_stream_reuse(Provider)
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        Provider()._build_async_openai_client()
+        hook, = transport.event_hooks["response"]
+        for framing in ("fixed", "chunked", "cancelled"):
+            events.clear()
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+            if framing == "chunked":
+                headers["Transfer-Encoding"] = "chunked"
+            else:
+                headers["Content-Length"] = str(sum(map(len, frames)))
+            response = httpx.Response(
+                200, headers=headers, stream=Source(),
+                request=httpx.Request("POST", "https://local.test/v1/chat/completions"),
+            )
+            await hook(response)
+            iterator = response.aiter_bytes()
+            assert await anext(iterator) == frames[0]
+            assert events == ["received"]
+            if framing != "cancelled":
+                assert await anext(iterator) == frames[1]
+            await response.aclose()
+            assert events[-1] == "closed"
+            assert ("end" in events) == (framing == "fixed")

@@ -13,18 +13,18 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from datetime import datetime
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 
-from jiuwenswarm.common.stage_timer import async_stage
 from jiuwenswarm.common.paths import (
     get_agent_sessions_dir,
     get_agent_workspace_dir,
 )
+from jiuwenswarm.common.stage_timer import async_stage
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import (
@@ -33,15 +33,18 @@ from jiuwenswarm.server.runtime.session.history_replay import (
     read_history_replay,
     try_prefetch_history_prefix,
 )
-from jiuwenswarm.server.runtime.session.recovery_budget import LegacyGroupLimit, LegacyLimitSource
+from jiuwenswarm.server.runtime.session.recovery_budget import (
+    LegacyGroupLimit,
+    LegacyLimitSource,
+)
 from jiuwenswarm.server.runtime.session.session_history import (
+    _write_records_to_path,
     flush_history_writes,
     flush_pending_writes,
     get_read_history_path,
     history_exists,
     load_history_records,
     write_history_records,
-    _write_records_to_path,
 )
 from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata
 
@@ -168,15 +171,37 @@ def _legacy_limit_source_is_current(source: LegacyLimitSource) -> bool:
 
 def _has_recovery_prefix(session_id: str, boundary: str) -> bool:
     """Check if a restore might be needed without materializing history payloads."""
+    from jiuwenswarm.server.runtime.session.session_history import (
+        pending_history_records,
+    )
+
     try:
         # This speculative check runs before recovery admission. A busy lock
         # must defer to the admitted reader, never occupy the shared executor.
         with lc.resource_lock("session", session_id, blocking=False):
-            if not history_exists(session_id):
-                return False
             lc.guard(session_id)
+            pending = pending_history_records(session_id)
+            if pending:
+                if len(pending) != 1 or not boundary:
+                    return True
+                first = pending[0]
+                if first.get("role") not in {"user", "human"}:
+                    return True
+                if str(first.get("request_id") or "").strip() != boundary:
+                    return True
             path = get_read_history_path(session_id)
-            return _path_has_recovery_prefix(path, session_id, boundary, path.stat().st_size)
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                return False
+            if boundary and path.suffix == ".jsonl":
+                from jiuwenswarm.server.runtime.session.history_replay import (
+                    is_only_user_turn,
+                )
+
+                if is_only_user_turn(path, stat, boundary):
+                    return False
+            return _path_has_recovery_prefix(path, session_id, boundary, stat.st_size)
     except (OSError, ValueError, lc.LifecycleError):
         return True
 
@@ -209,18 +234,9 @@ def _path_has_recovery_prefix(path: Path, session_id: str, boundary: str, size: 
                 # Verify the closing array and any trailing whitespace. Leave
                 # longer tails to the admitted reader.
                 return size - first.end > _MAX_HISTORY_PREFETCH_BYTES or next(rows, None) is not None
-            if first.end != size:
-                return True
-            # The migration scanner accepts multiline objects. Only bypass for
-            # one complete physical JSONL record, including any leading BOM.
-            with path.open("rb") as source:
-                remaining = first.value_end
-                while remaining:
-                    chunk = source.read(min(65536, remaining))
-                    if not chunk or b"\n" in chunk:
-                        return True
-                    remaining -= len(chunk)
-            return False
+            # The scanner also accepts multiline migration rows. Bypass only
+            # when it verified a complete physical line for the current turn.
+            return first.end != size or not first.value_on_first_line
     except (HistoryReplayError, ValueError, TypeError, RecursionError):
         return True
 
@@ -509,7 +525,10 @@ def fork_session(
 ) -> dict[str, Any]:
     lc.validate_id(source_session_id)
     lc.validate_id(target_session_id)
-    from jiuwenswarm.server.runtime.session.history_artifacts import ArtifactCopyError, copy_history_artifacts
+    from jiuwenswarm.server.runtime.session.history_artifacts import (
+        ArtifactCopyError,
+        copy_history_artifacts,
+    )
 
     sessions_dir = get_agent_sessions_dir()
     source_dir = sessions_dir / source_session_id
@@ -584,7 +603,9 @@ def fork_session(
         source_store = source_dir / "ptc_store" / "store.jsonl"
         if source_store.exists():
             try:
-                from jiuwenswarm.agents.harness.ptc.store.file_backend import copy_store_for_fork
+                from jiuwenswarm.agents.harness.ptc.store.file_backend import (
+                    copy_store_for_fork,
+                )
 
                 copy_store_for_fork(source_store, target_dir / "ptc_store" / "store.jsonl")
             except Exception:
@@ -594,9 +615,9 @@ def fork_session(
 
     from jiuwenswarm.server.client_attachments.registry import conversation_app
     from jiuwenswarm.server.runtime.session.session_metadata import (
-        _normalize_session_equipment_names,
         _current_timestamp,
         _enqueue_write,
+        _normalize_session_equipment_names,
         collect_all_sessions_metadata,
         get_session_metadata,
     )
@@ -658,7 +679,11 @@ def fork_session(
     # NPC 主从 fork：leader 会话透传 roster 定义，并为 fork 级联
     # 创建全新 member 会话（空历史，成员历史属于原会话资产）；member 被单独
     # fork 时剥离从属标记，成为独立的单 NPC 会话。运行时绑定不随 fork 复制。
-    from jiuwenswarm.runtime.app_role import APP_ROLE_PROFILE, is_app_role_team, is_npc_session
+    from jiuwenswarm.runtime.app_role import (
+        APP_ROLE_PROFILE,
+        is_app_role_team,
+        is_npc_session,
+    )
 
     if is_npc_session(source_meta):
         metadata["npc_session"] = True
@@ -753,7 +778,9 @@ def rewind_session(
     if not history_path.exists():
         raise ValueError("session history not found")
 
-    from jiuwenswarm.server.runtime.session.session_history import truncate_history_records
+    from jiuwenswarm.server.runtime.session.session_history import (
+        truncate_history_records,
+    )
 
     history = load_history_records(session_id)
     if not isinstance(history, list):
@@ -798,7 +825,9 @@ def rewind_session(
 
     result = truncate_history_records(session_id=session_id, cut_index=cut_index)
 
-    from jiuwenswarm.server.runtime.session.session_metadata import update_session_metadata
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        update_session_metadata,
+    )
 
     update_session_metadata(
         session_id=session_id,
@@ -868,7 +897,9 @@ def compact_partial_session(
         WRITE_QUEUE,
         truncate_history_records,
     )
-    from jiuwenswarm.server.runtime.session.session_metadata import update_session_metadata
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        update_session_metadata,
+    )
 
     removed_turn_content = ""
     if 0 <= target_user_index < len(history):
@@ -1434,9 +1465,9 @@ def _build_context_messages_from_history(
         OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER,
         OPENJIUWEN_MESSAGE_ORIGIN_METADATA,
         OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA,
-        UserMessage,
         AssistantMessage,
         ToolMessage,
+        UserMessage,
     )
 
     context_messages: list[Any] = []
@@ -1711,7 +1742,7 @@ def _build_context_messages_from_history(
 @async_stage("context_warmup")
 async def warmup_session_context(
     *,
-    deep_agent: "DeepAgent",
+    deep_agent: DeepAgent,
     session_id: str,
     history_before_request_id: str | None = None,
     history_snapshot: SessionHistorySnapshot | None = None,
@@ -1761,8 +1792,13 @@ async def warmup_session_context(
             code="HISTORY_RESTORE_WRITE_TIMEOUT",
         )
 
-    from jiuwenswarm.server.runtime.session.context_snapshot import has_checkpoint_reference, restore_checkpoint_context
-    from jiuwenswarm.server.runtime.session.recovery_budget import admit_context_recovery
+    from jiuwenswarm.server.runtime.session.context_snapshot import (
+        has_checkpoint_reference,
+        restore_checkpoint_context,
+    )
+    from jiuwenswarm.server.runtime.session.recovery_budget import (
+        admit_context_recovery,
+    )
 
     session = live_session
     get_state = getattr(session, "get_state", None)
@@ -1777,10 +1813,7 @@ async def warmup_session_context(
     if same_failed_prefix and not has_snapshot:
         logger.info("Reused overlapping legacy group limit: session=%s", session_id)
         raise LegacyGroupLimit(prior_limit)
-    from jiuwenswarm.server.runtime.session.session_history import pending_history_records
-
-    if (not has_snapshot and not pending_history_records(session_id)
-            and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id)):
+    if not has_snapshot and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id):
         return False
 
     async with admit_context_recovery(session_id):
@@ -1808,12 +1841,13 @@ async def warmup_session_context(
 
 
 async def _restore_history_prefix(
-    deep_agent: "DeepAgent", session_id: str, react_agent: Any, context_engine: Any,
+    deep_agent: DeepAgent, session_id: str, react_agent: Any, context_engine: Any,
     session: Any, existing_context: Any, boundary_request_id: str,
     history_snapshot: SessionHistorySnapshot | None, refresh_existing: bool,
 ) -> bool:
     from jiuwenswarm.server.runtime.session.session_history import (
-        pending_history_records, read_session_history_replay,
+        pending_history_records,
+        read_session_history_replay,
     )
 
     replay_cursor = None
@@ -1830,7 +1864,9 @@ async def _restore_history_prefix(
         except HistoryReplayError as exc:
             if exc.code != "HISTORY_RESTORE_LIMIT" or session is None:
                 raise
-            from jiuwenswarm.server.runtime.session.context_migration import migrate_history_context
+            from jiuwenswarm.server.runtime.session.context_migration import (
+                migrate_history_context,
+            )
 
             return await migrate_history_context(
                 context_engine=context_engine, session=session, processors=_get_context_processors(react_agent),
@@ -1849,7 +1885,9 @@ async def _restore_history_prefix(
         and (record.get("compact_metadata") or {}).get("trigger") != "manual_rewind"
         for record in history_records
     ):
-        from jiuwenswarm.server.runtime.session.context_migration import migrate_history_context
+        from jiuwenswarm.server.runtime.session.context_migration import (
+            migrate_history_context,
+        )
 
         return await migrate_history_context(
             context_engine=context_engine, session=session, processors=_get_context_processors(react_agent),
@@ -1934,7 +1972,9 @@ async def _restore_history_prefix(
                 replay_cursor if replay_cursor is not None and replay_cursor.path.suffix.lower() == ".jsonl" else None
             )
             if replay_cursor is not None:
-                from jiuwenswarm.server.runtime.session.context_snapshot import bind_recovery_boundary
+                from jiuwenswarm.server.runtime.session.context_snapshot import (
+                    bind_recovery_boundary,
+                )
 
                 restored_ids = set()
                 if replay_cursor.path.suffix.lower() != ".jsonl":
@@ -1968,7 +2008,7 @@ async def _restore_history_prefix(
 
 async def rewind_session_context(
     *,
-    deep_agent: "DeepAgent",
+    deep_agent: DeepAgent,
     session_id: str,
     turn_index: int,
 ) -> bool:
@@ -1985,8 +2025,8 @@ async def rewind_session_context(
     chat round does not reload stale pre-rewind messages from memory.
     """
     from openjiuwen.core.foundation.llm.schema.message import (
-        UserMessage,
         AssistantMessage,
+        UserMessage,
     )
 
     react_agent = deep_agent.react_agent
@@ -2046,7 +2086,7 @@ async def rewind_session_context(
     )
 
 
-def resolve_live_agent_session(deep_agent: "DeepAgent", session_id: str) -> Any | None:
+def resolve_live_agent_session(deep_agent: DeepAgent, session_id: str) -> Any | None:
     """Return DeepAgent's long-lived Session if it matches ``session_id``.
 
     Chat rounds reuse ``_interaction_session`` (pre_run once). Writing through a
@@ -2092,8 +2132,8 @@ async def _wipe_session_runtime_state(
         session.update_state({_SESSION_STATE_KEY: None})
         try:
             from openjiuwen.core.single_agent.interrupt.state import (
-                INTERRUPTION_KEY,
                 INTERRUPT_AUTO_CONFIRM_KEY,
+                INTERRUPTION_KEY,
             )
             session.update_state({INTERRUPTION_KEY: None})
             session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: None})
@@ -2118,7 +2158,7 @@ async def _wipe_session_runtime_state(
 async def _persist_rewound_session(
     *,
     session: Any,
-    deep_agent: "DeepAgent",
+    deep_agent: DeepAgent,
     context_engine: Any,
     session_id: str,
     is_live_session: bool,
@@ -2154,7 +2194,7 @@ async def _persist_rewound_session(
 
 async def _apply_rewound_context(
     *,
-    deep_agent: "DeepAgent",
+    deep_agent: DeepAgent,
     react_agent: Any,
     session_id: str,
     turn_index: int,
@@ -2227,7 +2267,7 @@ async def _apply_rewound_context(
     return True
 
 
-def _flush_source_state(deep_agent: "DeepAgent", session_id: str) -> None:
+def _flush_source_state(deep_agent: DeepAgent, session_id: str) -> None:
     react = deep_agent.react_agent
     if react is None:
         return
@@ -2241,7 +2281,7 @@ async def copy_session_state(
     source_session_id: str,
     target_session_id: str,
     card: Any,
-    deep_agent: "DeepAgent | None" = None,
+    deep_agent: DeepAgent | None = None,
 ) -> bool:
     """Copy DeepAgentState and unfinished Goal config via Checkpointer.
 
@@ -2381,7 +2421,7 @@ async def copy_session_state(
 
 
 async def copy_session_context(
-    deep_agent: "DeepAgent",
+    deep_agent: DeepAgent,
     source_session_id: str,
     target_session_id: str,
     *,

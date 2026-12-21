@@ -13,10 +13,14 @@ from openjiuwen.core.common.run_context import RunContext, RunContextInput
 from jiuwenswarm.common.memory_config import get_builtin_memory_provider
 
 
-def uses_jiuwen_team_memory(config: dict, mode: str) -> bool:
+def supports_team_memory_binding(mode: str) -> bool:
+    """Return whether the mode can have a Team memory binding."""
     normalized = deprecate_mode(mode)
-    return (get_builtin_memory_provider(config) == "jiuwen" and is_team_mode(normalized)
-            and not normalized.startswith("team.design"))
+    return is_team_mode(normalized) and not normalized.startswith("team.design")
+
+
+def uses_jiuwen_team_memory(config: dict, mode: str) -> bool:
+    return supports_team_memory_binding(mode) and get_builtin_memory_provider(config) == "jiuwen"
 
 
 def team_memory_key(org: str, space: str, user: str, expert_group: str = "") -> str:
