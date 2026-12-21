@@ -1062,7 +1062,10 @@ def _compose_design_session(
         graph["description"] = prompt
     try:
         graph = _attach_design_references(graph, references)
-        graph = _store.save_graph(graph, reference_upload=bool(references))
+        if references:
+            _store.save_graph(graph, reference_upload=True)
+        else:
+            _store.save_graph(graph)
     except UserReferenceError as exc:
         return None, str(exc), exc.code
     except Exception as exc:  # noqa: BLE001
