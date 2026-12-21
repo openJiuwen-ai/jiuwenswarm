@@ -189,7 +189,10 @@ def start(role: str, directory: Path) -> None:
                         stream.write(raw)
                     temp.replace(destination)
                     if heap_interval and now >= next_heap and heap_count < 12:
-                        snapshot(directory / f"heap-{pid}-{heap_count}.json")
+                        snapshot(
+                            directory / f"heap-{pid}-{heap_count}.json",
+                            retained_type=os.environ.get("JW_DIAGNOSE_RETAINED_TYPE") or None,
+                        )
                         heap_count += 1
                         next_heap = time.monotonic() + heap_interval
                 except (OSError, RuntimeError, ValueError, TypeError, AttributeError, NotImplementedError):

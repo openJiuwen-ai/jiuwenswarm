@@ -21,7 +21,7 @@ from jwdiag.cases import test_evidence
 from jwdiag.charts import diagram
 from jwdiag.evidence import label, timestamp
 from jwdiag.host import capabilities, discover, preferred_worker
-from jwdiag.memory import native_summary, series
+from jwdiag.memory import native_summary, periodic, series
 from jwdiag.profiles import cpu_profile
 from jwdiag.readiness import prepare
 from jwdiag.related import related
@@ -49,7 +49,9 @@ def arguments() -> argparse.Namespace:
     memory = add("memory", "Inspect a controlled experiment or Memray recording")
     inputs = memory.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--experiment", type=Path)
+    inputs.add_argument("--snapshots", type=Path, help="Analyze numbered heap snapshots grouped by Worker birth")
     inputs.add_argument("--native", type=Path)
+    memory.add_argument("--native-baseline", type=Path, help="Comparable Memray recording for --native")
     profile = add("profile", "Analyze folded CPU stacks or explicitly profile a target by identity")
     source = profile.add_mutually_exclusive_group(required=True)
     source.add_argument("--input", type=Path)
@@ -119,7 +121,11 @@ def summarize(data: dict, limit: int = 12) -> dict:
 def execute(args: argparse.Namespace, root: Path) -> dict:
     name = args.command
     if name == "memory":
-        return series(args.experiment) if args.experiment else native_summary(args.native)
+        if args.native_baseline and not args.native:
+            raise ValueError("native")
+        if args.snapshots:
+            return periodic(args.snapshots)
+        return series(args.experiment) if args.experiment else native_summary(args.native, args.native_baseline)
     if name == "profile":
         if args.resume:
             if args.gil or args.svg:

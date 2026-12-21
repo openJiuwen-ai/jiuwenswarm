@@ -46,6 +46,24 @@ MESSAGES = {
                 "连续三次观测到队列增长，请核对消费进度。"),
     "credits": ("Credit pressure observed. Check receive and release rates at the peer.",
                 "观测到流控额度紧张，请核对对端接收和释放速率。"),
+    "unbounded_growth": ("An LRU cache without a size bound kept growing. Verify key cardinality and lifetime.",
+                         "无容量上限的 LRU 缓存持续增长，请核对键的种类数量和生命周期。"),
+    "bounded_growth": ("A bounded LRU cache grew. Check whether it stabilizes at capacity.",
+                       "有容量上限的 LRU 缓存正在增长，请核对达到上限后是否趋稳。"),
+    "at_capacity": ("A bounded LRU cache stabilized at its limit. Check reuse before attributing a leak.",
+                    "有界 LRU 缓存达到上限后趋稳，请先核对复用情况。"),
+    "retaining_path": ("Object counts grew and a sampled owner path recurred. Verify when the owner releases it.",
+                       "对象数量持续增长且重复观测到同一类持有路径，请核实持有者的释放时机。"),
+    "surviving_task": ("New tasks survived multiple samples. Check completion, cancellation and subscriptions.",
+                       "新增异步任务在多次采样中持续存活，请核对完成、取消和订阅清理。"),
+    "growing_stack": ("Tracked memory and a matched allocation site grew repeatedly. Inspect the release path.",
+                      "跟踪堆和同一分配位置持续增长，请检查对应释放路径。"),
+    "tracer_growth": ("The tracer's own memory grew. Repeat without tracing to estimate its impact.",
+                      "跟踪器自身内存持续增长，请关闭跟踪后复测以估计影响。"),
+    "periodic_growth": ("Growth during sampling. Verify comparable work and idle recovery before diagnosing a leak.",
+                        "定时采样期间出现增长，请在等量负载下核对空闲回收情况后再判断泄漏。"),
+    "heap_incomplete": ("Insufficient or inconsistent Worker snapshots. Trend analysis omitted for this identity.",
+                        "Worker 堆快照不足或记录不一致，已跳过该身份的趋势推断。"),
     "heap_gap": ("Missing readings. Only compare complete idle series.", "部分读数缺失，仅比较完整的空闲期序列。"),
     "post_idle": ("Retained growth after equal batches. Inspect owner lifetime and cache bounds.",
                   "等量负载空闲后仍持续增长，请核实持有者生命周期和缓存上限。"),
@@ -220,6 +238,15 @@ def markdown(result: dict, lang: str) -> str:
                       tr("Native frames", "原生栈") + " " + switch(result["native_traces"]),
                       tr("Peak / live", "峰值 / 存活") + f" {size(result['peak_bytes'])} / {size(result['live_bytes'])}"])
         lines.extend(f"- {size(value)}  {stack}" for stack, value in result["live_stacks"])
+        comparison = result.get("native_comparison")
+        if comparison:
+            lines.append("## " + tr("Changes from the Memray baseline", "相对 Memray 基线的变化"))
+            lines.append(tr("Peak / live change", "峰值变化 / 存活量变化") +
+                         f"  {size(comparison['peak_delta'])} / {size(comparison['live_delta'])}")
+            for row in comparison["changes"]:
+                lines.append(f"- {row['stack']}  {size(row['before'])} → {size(row['after'])}  Δ {row['delta']:+} B")
+            lines.append(tr("Verify equal work and cleanup. End-of-capture allocations may still be in use.",
+                            "请核对等量负载和清理时机。采集结束时仍存活的分配可能还在使用。"))
         return "\n".join(lines)
     if "stack_samples" in result:
         if result.get("profile_id"):
@@ -317,6 +344,41 @@ def markdown(result: dict, lang: str) -> str:
         for key, title in (("baseline", tr("Baseline", "基线")), ("target", tr("Target", "目标"))):
             lines.extend(["", "## " + title, markdown(result[key], lang).split("\n", 1)[1]])
         return "\n".join(lines)
+    if "heap_runs" in result or "retention" in result:
+        runs = result["heap_runs"] if "heap_runs" in result else [result["retention"]]
+        for run in runs:
+            heading = (tr("After idle", "空闲后") if run["basis"] == "equal_idle"
+                       else tr("Periodic heap samples", "定时堆采样"))
+            lines.append("## " + heading + " · " + run["identity"])
+            lines.append(" → ".join(run["refs"]))
+            if run["basis"] == "periodic":
+                for key, series in run["counters"].items():
+                    lines.append(f"- {key}  " + " → ".join("?" if v is None else str(v) for v in series))
+            for group, sites in run["sites"].items():
+                if sites:
+                    lines.append("### " + tr("Consistently growing entries", "持续增长的条目") + f" · {group}")
+                for site in sites[:5]:
+                    unit = f" · {site['per_unit']:+.2f}" + tr(" per unit", " / 单位负载") if "per_unit" in site else ""
+                    lines.append(f"- {site['site']}  Δ {site['delta']:+}{unit}")
+            owner = run["owner"]
+            if owner:
+                lines.append("- " + owner["type"] + "  " + " → ".join(map(str, owner["counts"])))
+                for path in owner["paths"]:
+                    lines.append("  - " + tr("Repeated owner path", "重复持有路径") +
+                                 f" × {path['samples']}  " + " ← ".join(path["chain"]))
+                if owner.get("cache_site"):
+                    lines.append("  - " + tr("Observed holding cache", "观测到的持有缓存") + "  " + owner["cache_site"])
+            for cache in run["caches"]:
+                limit = cache["limit"] if cache["limit"] is not None else tr("unbounded", "无限制")
+                lines.append(f"- LRU {cache['site']}  " + " → ".join(map(str, cache["entries"])) +
+                             " · " + tr("Capacity", "容量") + f" {limit}")
+            for task in run["surviving_tasks"]:
+                lines.append("- " + tr("Still pending since", "持续等待起点") +
+                             f" {run['refs'][task['first_index']]} · {task['site']} × {task['count']}")
+        if "heap_runs" in result:
+            lines.extend(f"- {item['message']} {item['subject']} · " + " · ".join(item["refs"])
+                         for item in result["observations"])
+            return "\n".join(lines)
     if "matched_delta" in result:
         lines.extend([tr("Matched heap sites and counts", "两次快照共有的分配位置和计数"),
                       f"- RSS Δ {size(result['rss_delta'])}",
