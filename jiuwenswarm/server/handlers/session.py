@@ -384,6 +384,32 @@ async def handle_project_sessions_lifecycle(ctx: RequestContext) -> None:
     )
 
 
+async def purge_team_occupancy_after_session_delete(session_id: str) -> None:
+    """Drop enterprise team occupancy after a Session delete is accepted."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return
+    try:
+        from jiuwenswarm.enterprise.team.session_cleanup import (
+            purge_team_for_deleted_session,
+        )
+        from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
+
+        await run_team_store(purge_team_for_deleted_session, session_id=sid)
+    except Exception:
+        logger.exception("team quota purge after session.delete failed")
+
+
+async def purge_team_occupancy_for_delete_results(results: Any) -> None:
+    """Purge occupancy for Sessions whose delete result is successful."""
+    if not isinstance(results, list):
+        return
+    for item in results:
+        if not isinstance(item, dict) or not item.get("ok"):
+            continue
+        await purge_team_occupancy_after_session_delete(item.get("session_id"))
+
+
 async def handle_cron_sessions_delete(ctx: RequestContext) -> None:
     """删除某个定时任务的执行会话。企业版 HTTP 与 WS lifecycle 共用归档服务。"""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
@@ -397,6 +423,7 @@ async def handle_cron_sessions_delete(ctx: RequestContext) -> None:
             params.get("cron_id"), request.channel_id or ""
         )
         ok = True
+        await purge_team_occupancy_for_delete_results(payload.get("results"))
     except lc.LifecycleError as exc:
         ok = False
         payload = {"code": exc.code, "error": str(exc), **exc.details}
@@ -436,16 +463,7 @@ async def _handle_session_lifecycle_action(
                     and isinstance(result, dict)
                     and result.get("ok", True)
                 ):
-                    try:
-                        from jiuwenswarm.enterprise.team.session_cleanup import (
-                            purge_team_for_deleted_session,
-                        )
-
-                        from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
-
-                        await run_team_store(purge_team_for_deleted_session, session_id=sid)
-                    except Exception:
-                        logger.exception("team quota purge after session.delete failed")
+                    await purge_team_occupancy_after_session_delete(sid)
                 results.append(result)
             except lc.LifecycleError as exc:
                 results.append(

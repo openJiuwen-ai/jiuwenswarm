@@ -3652,6 +3652,11 @@ class ExecutionRequests:
                 payload = await service.delete_cron_sessions(
                     params.get("cron_id"), request.channel_id or ""
                 )
+                from jiuwenswarm.server.handlers.session import (
+                    purge_team_occupancy_for_delete_results,
+                )
+
+                await purge_team_occupancy_for_delete_results(payload.get("results"))
             elif method.startswith("project.sessions."):
                 payload = await service.project_batch(
                     params.get("project_id"),
