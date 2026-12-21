@@ -237,7 +237,8 @@ def register_session_ops(
     """Register session capabilities before Registry initializes Ops once."""
 
     host_version = {"version": get_runtime_version(), "base": VERSION}
-    if build_date := get_runtime_build_date():
+    build_date = get_runtime_build_date()
+    if build_date:
         host_version["builtAt"] = build_date
 
     async def session_id(ops: EventHandlerOps) -> str:
