@@ -11,7 +11,10 @@ Keeps imports narrow so the suite does not depend on interface_deep / RSI.
 
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -422,6 +425,65 @@ def test_thread_id_forwarded_only_for_officeace(
 # ---------------------------------------------------------------------------
 
 
+async def test_team_rail_passes_recorder_through_facade(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openjiuwen.harness import rails
+
+    class RecordingRail:
+        def __init__(self, provider, *, recorder, **kwargs):
+            self.provider = provider
+            self.recorder = recorder
+
+    recorder = object()
+    monkeypatch.setitem(
+        sys.modules, "jiuwenswarm.telemetry.recorder", SimpleNamespace(TraceRecorder=lambda: recorder)
+    )
+    monkeypatch.setattr(rails, "ExternalMemoryRail", RecordingRail)
+    fake = _FakeProvider()
+    fake.supports_memory_observability = True
+    fake.initialize = AsyncMock()
+    _patch_gates(monkeypatch)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="teammate"))
+    assert rail.recorder is recorder
+    assert rail.provider.supports_memory_observability is True
+    await rail.provider.initialize(recorder=rail.recorder)
+    fake.initialize.assert_awaited_once_with(recorder=recorder)
+
+
+@pytest.mark.parametrize("declared", [True, False, "true", 1, None])
+def test_facade_only_forwards_explicit_observability_opt_in(declared: Any) -> None:
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    fake.supports_memory_observability = declared
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
+    assert facade.supports_memory_observability is (declared is True)
+
+
+async def test_policy_skip_reports_why_without_calling_the_plugin() -> None:
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    fake.prefetch = AsyncMock()
+    fake.sync_turn = AsyncMock()
+    recorder = Mock()
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False, recorder=recorder)
+    assert await facade.prefetch("private query") == ""
+    await facade.sync_turn("private query", "private response")
+    assert recorder.add_event.call_args_list == [
+        call("jiuwen.memory.skipped", {"jiuwen.memory.prefetch_disabled": True}),
+        call("jiuwen.memory.skipped", {"jiuwen.memory.sync_disabled": True}),
+    ]
+    recorder.add_event.side_effect = RuntimeError("disabled")
+    assert await facade.prefetch("<team-inbound>") == ""
+    fake.prefetch.assert_not_called()
+    fake.sync_turn.assert_not_called()
+
+
 async def test_facade_delegates_tool_face_and_lifecycle() -> None:
     from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
         TeamScopedProviderFacade,
@@ -431,6 +493,7 @@ async def test_facade_delegates_tool_face_and_lifecycle() -> None:
     facade = TeamScopedProviderFacade(fake, allow_prefetch=True, allow_sync=True)
 
     assert facade.name == "fake"
+    assert facade.supports_memory_observability is False
     assert facade.is_available() is True
     assert facade.get_tool_schemas() == fake.get_tool_schemas()
     assert facade.system_prompt_block() == fake.system_prompt_block()
