@@ -4197,6 +4197,131 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
     seed_tenant_agent_workspace,
 )
 
+
+def _normalize_zip_perms_enabled() -> bool:
+    """Whether zipfile permission normalization is enabled.
+
+    Controlled by ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` env var.
+    Default is off (empty/0/false/no/off). Set to 1/true/yes/on to enable.
+    """
+    return os.environ.get(
+        "JIUWENSWARM_NORMALIZE_ZIP_PERMS", ""
+    ).strip().lower() in ("1", "true", "yes", "on")
+
+
+def normalize_extracted_perms(root: str, members=None) -> int:
+    """Normalize restrictive permissions after zipfile extraction.
+
+    Fixes files with mode 0600 to 0644 and directories with mode 0700 to 0755.
+    No-op when ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is not set (default off).
+
+    Args:
+        root: Directory the archive was extracted into.
+        members: Archive member names that were just extracted. When given,
+            only those extracted paths (and their parent directories) are
+            inspected, so pre-existing private files elsewhere under ``root``
+            are never touched. ``None`` keeps the legacy whole-tree scan.
+
+    Returns:
+        Number of items fixed (0 if disabled or nothing to fix).
+    """
+    if not _normalize_zip_perms_enabled():
+        return 0
+    import stat as _stat
+    root_abs = os.path.abspath(root)
+    if members is not None:
+        # Rebuild the exact on-disk paths zipfile wrote for these members
+        # (it strips drive/leading separators and drops "."/".." components),
+        # then keep only the ones that stayed inside root.
+        candidates = set()
+        for name in members:
+            # 镜像 CPython zipfile._extract_member 的路径规整：'/' 转 os.sep
+            # （POSIX 不把 '\' 当分隔符——反斜杠保留在文件名内）、去盘符、
+            # 丢弃 "."/".." 段，保证候选路径与实际落盘一致。
+            arcname = str(name).replace("/", os.sep)
+            if os.path.altsep:
+                arcname = arcname.replace(os.path.altsep, os.sep)
+            arcname = os.path.splitdrive(arcname)[1]
+            parts = [p for p in arcname.split(os.sep) if p and p not in (".", "..")]
+            if not parts:
+                continue
+            path = root_abs
+            for part in parts:
+                path = os.path.join(path, part)
+                candidates.add(path)
+        candidates = {
+            p for p in candidates
+            if os.path.abspath(p).startswith(root_abs + os.sep)
+        }
+    else:
+        candidates = None
+    fixed = 0
+    if candidates is not None:
+        for path in candidates:
+            try:
+                mode = _stat.S_IMODE(os.stat(path).st_mode)
+            except OSError:
+                continue
+            if os.path.isdir(path) and mode == 0o700:
+                target_mode = 0o755
+            elif not os.path.isdir(path) and mode == 0o600:
+                target_mode = 0o644
+            else:
+                continue
+            try:
+                os.chmod(path, target_mode)
+                fixed += 1
+            except OSError:
+                continue
+        return fixed
+    for dirpath, dirnames, filenames in os.walk(root_abs):
+        for dname in dirnames:
+            dpath = os.path.join(dirpath, dname)
+            try:
+                mode = _stat.S_IMODE(os.stat(dpath).st_mode)
+                if mode == 0o700:
+                    os.chmod(dpath, 0o755)
+                    fixed += 1
+            except OSError:
+                continue
+        for fname in filenames:
+            fpath = os.path.join(dirpath, fname)
+            try:
+                mode = _stat.S_IMODE(os.stat(fpath).st_mode)
+                if mode == 0o600:
+                    os.chmod(fpath, 0o644)
+                    fixed += 1
+            except OSError:
+                continue
+    return fixed
+
+
+def safe_extractall(zf, target) -> int:
+    """Extractall wrapper with optional permission normalization.
+
+    Calls ``zf.extractall(target)`` then normalizes permissions if
+    ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is enabled (default off).
+    Normalization is scoped to the members of this archive only, so unrelated
+    pre-existing files under ``target`` keep their permissions.
+    Adopted at platform zip-extraction sites covered by this fix
+    (auto_harness service); other ``extractall`` sites may adopt it
+    incrementally as needed.
+
+    Args:
+        zf: A ``zipfile.ZipFile`` instance (already opened).
+        target: Extraction target path (str or Path).
+
+    Returns:
+        Number of permission fixes applied (0 if disabled).
+    """
+    zf.extractall(target)
+    try:
+        members = zf.namelist()
+    except Exception:
+        members = None
+    return normalize_extracted_perms(str(target), members=members)
+
+
 # Setup reports restore failures itself. Application logs may live behind
 # a Windows junction that the installer process is not permitted to traverse —
 # so the installer's restore helper never runs setup_logger (0.2.11 semantics).
