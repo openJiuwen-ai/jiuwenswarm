@@ -535,6 +535,18 @@ def test_session_delete_is_registered_for_rpc() -> None:
     assert "ReqMethod.SESSION_DELETE: handle_session_delete" in text
 
 
+def test_cron_sessions_delete_uses_dedicated_url() -> None:
+    envelope = _envelope("cron.sessions.delete")
+    envelope.params = {"cron_id": "job-1"}
+    request = assemble_rest_request(envelope, base_url="http://10.0.0.8:8766")
+    assert request.verb == "DELETE"
+    assert request.url == "http://10.0.0.8:8766/api/v1/cron/job-1/sessions"
+    assert request.json_body == {}
+    dispatch = Path(__file__).resolve().parents[3] / "jiuwenswarm" / "server" / "dispatch.py"
+    text = dispatch.read_text(encoding="utf-8")
+    assert "ReqMethod.CRON_SESSIONS_DELETE: handle_cron_sessions_delete" in text
+
+
 @pytest.mark.parametrize(
     "params",
     [

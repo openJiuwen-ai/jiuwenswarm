@@ -339,6 +339,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("cron.command.ack", "POST", "/cron/command-ack"),
     ("cron.run_now.ack", "POST", "/cron/run-now-ack"),
     ("cron.jobs.sync", "POST", "/cron/jobs-sync"),
+    # 删除定时任务时级联清执行会话。个人版走 WebSocket，企业版 Gateway→Pod 走 HTTP。
+    ("cron.sessions.delete", "DELETE", "/cron/{cron_id}/sessions"),
     # 语言配置在 AgentServer 的 ConfigAdapter。个人版 WebSocket 客户端仍由 Gateway 本地读写。
     ("locale.get_conf", "GET", "/locale"),
     ("locale.set_conf", "PUT", "/locale"),
