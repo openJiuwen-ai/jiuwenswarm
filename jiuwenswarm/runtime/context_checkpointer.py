@@ -219,8 +219,10 @@ class ContextCheckpointer(Checkpointer):
             return await self.delegate.post_agent_execute(_CheckpointSession(session))
 
     async def interrupt_agent_execute(self, session: Any) -> Any:
-        async with self._prepare(session):
-            return await self.delegate.interrupt_agent_execute(session)
+        async with self._prepare(session) as binding:
+            if binding is None:
+                return await self.delegate.interrupt_agent_execute(session)
+            return await self.delegate.interrupt_agent_execute(_CheckpointSession(session))
 
     async def pre_agent_team_execute(self, session: Any, inputs: Any) -> Any:
         return await self.delegate.pre_agent_team_execute(session, inputs)

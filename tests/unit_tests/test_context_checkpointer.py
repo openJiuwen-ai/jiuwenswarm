@@ -516,6 +516,50 @@ async def test_warmup_replaces_native_only_state_before_dispatch(stored, open_ch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("install_second", [False, True])
+async def test_commit_interrupt_freezes_state_before_core_waits_for_writer(
+    stored, open_checkpoint, monkeypatch, install_second,
+):
+    stored.write([user("a", "first"), user("b", "second")])
+    async with open_checkpoint() as (session, backend):
+        engine = ContextEngine()
+        context = await engine.create_context(session=session, history_messages=[UserMessage(content="first")])
+        context.history_recovery_covered = {"a"}
+        bind_context_checkpoint(engine, session)
+        session.update_state({"approval": {"pending": "first"}})
+        await engine.save_contexts(session)
+        session.begin_agent_steps()
+        original = backend.interrupt_agent_execute
+
+        async def delayed_interrupt(native):
+            # Another input arrives after Swarm prepares the boundary but before Core reads the state.
+            context.history_recovery_covered.add("b")
+            snapshots.stage_history_inputs(session, {"b"})
+            session.update_state({"approval": {"pending": "second"}})
+            if install_second:
+                await context.add_messages([UserMessage(content="second")])
+                await engine.save_contexts(session)
+            return await original(native)
+
+        monkeypatch.setattr(backend, "interrupt_agent_execute", delayed_interrupt)
+        await session.commit_interrupt()
+        assert session.get_state("approval")["pending"] == "second"
+        assert "b" in session.get_state(snapshots.SNAPSHOT_KEY)["covered_requests"]
+
+    async with open_checkpoint() as (session, _):
+        saved = session.get_state("context")["default_context_id"]["messages"]
+        assert [message.content for message in saved] == ["first"]
+        assert "b" not in session.get_state(snapshots.SNAPSHOT_KEY)["covered_requests"]
+        restored = ContextEngine()
+        assert await snapshots.restore_checkpoint_context(
+            context_engine=restored, session=session, processors=[], before_request_id=None,
+        )
+        messages = restored.get_context(session_id=stored.sid).get_messages()
+        assert [message.content for message in messages] == ["first", "second"]
+        assert session.get_state("approval")["pending"] == "first"
+
+
+@pytest.mark.asyncio
 async def test_interrupt_blob_and_step_use_same_state_during_concurrent_input(stored, open_checkpoint, monkeypatch):
     stored.write([user("a", "first")])
     async with open_checkpoint() as (session, backend):
