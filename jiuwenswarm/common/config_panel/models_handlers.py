@@ -47,9 +47,12 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
 from jiuwenswarm.common.security.security_gateway import (
+    MEDIA_MODEL_SECTIONS,
     encrypt_model_api_key,
     get_security_gateway_crypto_provider,
+    is_media_model_api_key_reference,
     is_secret_reference,
+    resolve_secret_reference,
 )
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -277,6 +280,95 @@ def resolve_persisted_mcc_for_validate(model_name: str) -> dict[str, Any]:
             exc,
         )
     return {}
+
+
+def resolve_persisted_model_id_for_validate(
+    model_name: str, params: dict[str, Any] | None = None
+) -> str:
+    """Return the stable ``model_id`` for a config.validate_model probe."""
+    explicit = str((params or {}).get("model_id") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        _cfg = get_config()
+        for entry in get_default_models(_cfg):
+            if not isinstance(entry, dict):
+                continue
+            mcc = entry.get("model_client_config")
+            if not isinstance(mcc, dict):
+                continue
+            entry_model_name = str(mcc.get("model_name", "")).strip()
+            entry_alias = str(entry.get("alias", "")).strip()
+            if entry_model_name == model_name or entry_alias == model_name:
+                return str(entry.get("model_id") or "").strip()
+    except Exception as exc:  # noqa: BLE001 - fall back to a broken-reference error
+        logger.warning(
+            "[config.validate_model] failed to resolve persisted model_id for '%s': %s",
+            model_name,
+            exc,
+        )
+    return ""
+
+
+def resolve_validate_media_section(api_key: str, params: dict[str, Any]) -> str:
+    """Identify the media section bound to a canonical sg:// reference."""
+    explicit = str((params or {}).get("media_section") or "").strip()
+    if explicit:
+        return explicit
+    for section in MEDIA_MODEL_SECTIONS:
+        if is_media_model_api_key_reference(api_key, section):
+            return section
+    return ""
+
+
+async def resolve_validate_api_key(
+    api_key: str,
+    *,
+    api_base: str,
+    model: str,
+    params: dict[str, Any],
+) -> str:
+    """Resolve echoed api_key references before a connection probe."""
+    if is_secret_reference(api_key):
+        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+        media_section = resolve_validate_media_section(api_key, params)
+        if media_section:
+            if not is_media_model_api_key_reference(api_key, media_section):
+                # Match the config read path: hand-written non-canonical
+                # references in media sections use generic resolution.
+                return await asyncio.to_thread(
+                    resolve_secret_reference,
+                    api_key,
+                    field_path=f"models.{media_section}.model_client_config.api_key",
+                )
+            return await asyncio.to_thread(
+                resolve_secret_reference,
+                api_key,
+                field_path=f"models.{media_section}.model_client_config.api_key",
+                media_section=media_section,
+                expected_api_base=resolved_api_base,
+            )
+        model_id = resolve_persisted_model_id_for_validate(model, params)
+        if not model_id:
+            logger.warning(
+                "[config.validate_model] cannot resolve an sg:// reference without model_id"
+            )
+            return ""
+        return await asyncio.to_thread(
+            resolve_secret_reference,
+            api_key,
+            field_path="models.*.model_client_config.api_key",
+            expected_model_id=model_id,
+            expected_api_base=resolved_api_base,
+        )
+    if is_reference(api_key):
+        return await asyncio.to_thread(
+            resolve_credential_ref,
+            api_key,
+            field_path="models.*.model_client_config.api_key",
+            probe=True,
+        )
+    return api_key
 
 
 def resolve_validate_endpoint_profile(
@@ -858,14 +950,15 @@ async def config_validate_model_handler(
     # what runtime chat would do with the same broken reference.
     # to_thread: the resolve may run a subprocess for up to 30s — that must
     # never sit on the event loop with every WebSocket connection waiting.
-    original_api_key = api_key
-    if is_reference(api_key):
-        api_key = await asyncio.to_thread(
-            resolve_credential_ref,
-            api_key, field_path="models.*.model_client_config.api_key", probe=True,
-        )
     model = str(params.get("model") or "").strip()
     model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
+    original_api_key = api_key
+    api_key = await resolve_validate_api_key(
+        api_key,
+        api_base=api_base,
+        model=model,
+        params=params,
+    )
     needs_api_key = not is_openai_account_provider(model_provider)
     if not all([api_base, model, model_provider]) or (needs_api_key and not api_key):
         # A reference that resolved to empty is a *broken reference*, not a
@@ -875,6 +968,11 @@ async def config_validate_model_handler(
                 f"the exec: reference in api_key failed to resolve "
                 f"(command: {original_api_key[len('exec:'):].strip() or '<empty>'}); "
                 f"check the secret-manager command"
+            )
+        elif is_secret_reference(original_api_key) and not api_key:
+            error = (
+                "the sg:// reference in api_key failed to resolve; "
+                "check the security-gateway vault record and its model_id/api_base binding"
             )
         else:
             error = "api_base, model, model_provider, and api_key for non-OAuth providers are required"

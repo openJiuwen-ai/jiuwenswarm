@@ -32,6 +32,8 @@ export type ModelValidationPayload = {
   model: string;
   model_provider: string;
   reasoning_level: string | undefined;
+  /** Stable persisted model ID so sg:// references can be binding-checked. */
+  model_id?: string;
   /** Output limit from the unsaved draft; null explicitly tests the unlimited setting. */
   max_tokens?: number | null;
   endpoint_profile?: string;
@@ -409,6 +411,7 @@ export function buildModelValidationPayload(model: ModelEntry): ModelValidationP
     model_provider: model.model_provider,
     reasoning_level: model.reasoning_level,
   };
+  if (model.model_id) payload.model_id = model.model_id;
   if (model.max_tokens !== undefined) payload.max_tokens = model.max_tokens;
   if (model.endpoint_profile) payload.endpoint_profile = model.endpoint_profile;
   if (model.vendor_key) payload.vendor_key = model.vendor_key;

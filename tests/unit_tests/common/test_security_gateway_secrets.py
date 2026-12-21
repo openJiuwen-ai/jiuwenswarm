@@ -1376,3 +1376,123 @@ def test_set_model_api_key_does_not_orphan_record_when_model_disappears(tmp_path
     reference = sg.reference_for_record(sg.record_id_for_model_api_key("mdl-test"))
     with pytest.raises(sg.SecretNotFoundError):
         sg.get_secret(reference)
+
+
+def test_resolve_validate_api_key_resolves_model_reference(monkeypatch) -> None:
+    import asyncio
+
+    from jiuwenswarm.common.config_panel import models_handlers as mh
+
+    monkeypatch.setenv("PROBE_API_BASE", "https://api.example.com/v1")
+    reference = _store(model_id="mdl_probe", value="sk-probe", api_base="https://api.example.com/v1")
+
+    assert asyncio.run(
+        mh.resolve_validate_api_key(
+            reference,
+            api_base="${PROBE_API_BASE}",
+            model="probe-model",
+            params={"model_id": "mdl_probe"},
+        )
+    ) == "sk-probe"
+    assert asyncio.run(
+        mh.resolve_validate_api_key(
+            reference,
+            api_base="https://attacker.example.net/v1",
+            model="probe-model",
+            params={"model_id": "mdl_probe"},
+        )
+    ) == ""
+
+
+def test_resolve_validate_api_key_resolves_media_reference(monkeypatch) -> None:
+    import asyncio
+
+    from jiuwenswarm.common.config_panel import models_handlers as mh
+
+    monkeypatch.setenv("PROBE_MEDIA_BASE", "https://media.example.com/v1")
+    record_id = sg.record_id_for_media_api_key("image_gen")
+    reference = sg.put_secret(
+        record_id,
+        "sk-image",
+        meta={"section": "image_gen", "api_base_hash": sg.api_base_hash("https://media.example.com/v1")},
+    )
+
+    assert asyncio.run(
+        mh.resolve_validate_api_key(
+            reference,
+            api_base="${PROBE_MEDIA_BASE}",
+            model="image-model",
+            params={},
+        )
+    ) == "sk-image"
+
+
+def test_config_validate_handler_never_probes_with_sg_literal(monkeypatch) -> None:
+    import asyncio
+
+    from jiuwenswarm.common.config_panel import models_handlers as mh
+
+    captured: dict = {}
+
+    class _Channel:
+        async def send_response(self, ws, req_id, *, ok, error, code, payload=None):
+            captured.update(ok=ok, error=error, code=code)
+
+    reference = "sg://jiuwenswarm/config/models/mdl_missing/api_key"
+    monkeypatch.setattr(mh, "resolve_secret_reference", lambda *a, **k: "")
+
+    asyncio.run(
+        mh.config_validate_model_handler(
+            _Channel(),
+            None,
+            "req-1",
+            {
+                "api_base": "https://api.example.com/v1",
+                "api_key": reference,
+                "model": "probe-model",
+                "model_provider": "OpenAI",
+                "model_id": "mdl_missing",
+            },
+        )
+    )
+    assert captured["ok"] is False
+    assert captured["code"] == "BAD_REQUEST"
+    assert "sg://" in captured["error"]
+    assert "failed to resolve" in captured["error"]
+
+
+def test_config_validate_handler_reports_sg_binding_mismatch() -> None:
+    import asyncio
+
+    from jiuwenswarm.common.config_panel import models_handlers as mh
+
+    captured: dict = {}
+
+    class _Channel:
+        async def send_response(self, ws, req_id, *, ok, error, code, payload=None):
+            captured.update(ok=ok, error=error, code=code)
+
+    reference = _store(
+        model_id="mdl_probe",
+        value="sk-probe",
+        api_base="https://api.example.com/v1",
+    )
+
+    asyncio.run(
+        mh.config_validate_model_handler(
+            _Channel(),
+            None,
+            "req-2",
+            {
+                "api_base": "https://attacker.example.net/v1",
+                "api_key": reference,
+                "model": "probe-model",
+                "model_provider": "OpenAI",
+                "model_id": "mdl_probe",
+            },
+        )
+    )
+    assert captured["ok"] is False
+    assert captured["code"] == "BAD_REQUEST"
+    assert "sg://" in captured["error"]
+    assert "failed to resolve" in captured["error"]
