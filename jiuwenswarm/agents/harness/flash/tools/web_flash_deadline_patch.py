@@ -1,0 +1,150 @@
+"""Let agent-core's argument-timeout resolver see web_flash's nested ``fetch`` timeout.
+
+``web_flash`` accepts its fetch timeout either nested or flattened:
+``{"fetch": {"url": ..., "timeout_seconds": 600}}`` and
+``{"url": ..., "timeout_seconds": 600}`` are the same call to the tool
+(``normalize_web_action``: nested wins, flattened shortcuts fill gaps).
+
+agent-core's ``AbilityManager._timeout_seconds_from_args`` reads only
+*top-level* timeout keys. The nested declaration is invisible to it, so the
+outer tool-call deadline falls back to ``DEFAULT_TOOL_CALL_TIMEOUT`` (300s)
+and kills a long fetch before the tool's own timeout fires. The log then
+claims "the arguments declared no timeout", which misleads the model into
+retrying with the same arguments.
+
+Flash mode calls ``web_flash`` directly (the card is eager), so the deadline
+is resolved inside agent-core's ``AbilityManager`` - no jiuwenswarm rail sits
+between the model's arguments and that resolver. This module therefore wraps
+``_timeout_seconds_from_args`` itself (same upstream-patch pattern as
+``common/mcp_call_timeout_patch``): for ``web_flash`` only, the nested
+declaration is projected onto a shallow copy before the original function
+reads it. Both callers - ``_resolve_call_timeout_for_args`` (the deadline) and
+``_describe_timeout_layer`` (the timeout message) - go through this function,
+so one wrap fixes both. The arguments handed to the tool are never touched.
+
+Contract sources:
+- nested / flattened semantics: ``agents/harness/flash/tools/web_flash.py``
+  ``normalize_web_action``
+- key order (ms > seconds > bare) and the ``min(declared, 3600) + grace``
+  deadline: agent-core ``openjiuwen/core.single_agent.ability_manager``
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+from collections.abc import Callable
+from typing import Any
+
+WEB_FLASH_TOOL_NAME = "web_flash"
+_WEB_FLASH_NESTED_TIMEOUT_ACTION = "fetch"
+# Same order agent-core reads them in: ms keys first, then seconds keys.
+TIMEOUT_ARG_KEYS = (
+    "timeout_ms",
+    "timeoutMs",
+    "timeout_seconds",
+    "timeout_sec",
+    "timeout",
+)
+
+_PATCH_FLAG = "_jws_web_flash_nested_timeout"
+_original_resolver: Callable[..., Any] | None = None
+
+__all__ = [
+    "TIMEOUT_ARG_KEYS",
+    "WEB_FLASH_TOOL_NAME",
+    "apply_web_flash_deadline_patch",
+    "project_web_flash_nested_timeout",
+    "remove_web_flash_deadline_patch",
+]
+
+
+def _is_valid_timeout(raw: Any) -> bool:
+    """True for a positive, finite number or numeric string (``bool`` excluded)."""
+    # bool is an int subclass; ``True`` must not become 1 second.
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return False
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(value) and value > 0
+
+
+def project_web_flash_nested_timeout(tool_name: Any, arguments: Any) -> Any:
+    """Return the arguments agent-core's timeout resolver should see.
+
+    Only ``web_flash`` is affected. When its nested ``fetch`` object carries a
+    usable timeout key (first hit in agent-core's ms > seconds > bare order),
+    a shallow copy is returned with that value lifted to the top level under
+    the same key. Every top-level timeout key is dropped from the copy first:
+    agent-core reads ms keys before seconds keys, so a stale top-level
+    ``timeout_ms`` would otherwise shadow the nested declaration.
+
+    In every other case the input is returned unchanged and agent-core reads
+    the top-level keys itself (flattened declarations keep working as before).
+    """
+    if (
+        not isinstance(tool_name, str)
+        or tool_name.strip().lower() != WEB_FLASH_TOOL_NAME
+    ):
+        return arguments
+    if not isinstance(arguments, dict):
+        return arguments
+    action = arguments.get(_WEB_FLASH_NESTED_TIMEOUT_ACTION)
+    if not isinstance(action, dict):
+        return arguments
+    for key in TIMEOUT_ARG_KEYS:
+        raw = action.get(key)
+        if not _is_valid_timeout(raw):
+            continue
+        without_timeout = {
+            k: v for k, v in arguments.items() if k not in TIMEOUT_ARG_KEYS
+        }
+        return {**without_timeout, key: raw}
+    return arguments
+
+
+def apply_web_flash_deadline_patch() -> bool:
+    """Install the resolver wrap once per process.
+
+    Returns ``True`` when the wrap is (or already was) installed. When the
+    runtime has no ``AbilityManager._timeout_seconds_from_args`` the patch is
+    skipped and ``False`` is returned: behaviour stays at the status quo
+    (300s outer deadline) and startup is never blocked.
+    """
+    global _original_resolver
+    try:
+        from openjiuwen.core.single_agent.ability_manager import AbilityManager
+    except ImportError:
+        return False
+    original = getattr(AbilityManager, "_timeout_seconds_from_args", None)
+    if original is None:
+        return False
+    if getattr(original, _PATCH_FLAG, False):
+        return True
+    if _original_resolver is None:
+        _original_resolver = original
+
+    @functools.wraps(original)
+    def _timeout_seconds_from_args(tool_args: Any, tool_name: str = "") -> float | None:
+        return original(
+            project_web_flash_nested_timeout(tool_name, tool_args), tool_name
+        )
+
+    setattr(_timeout_seconds_from_args, _PATCH_FLAG, True)
+    AbilityManager._timeout_seconds_from_args = staticmethod(_timeout_seconds_from_args)
+    return True
+
+
+def remove_web_flash_deadline_patch() -> None:
+    """Undo the wrap (test isolation only); never raises if not installed."""
+    global _original_resolver
+    if _original_resolver is None:
+        return
+    try:
+        from openjiuwen.core.single_agent.ability_manager import AbilityManager
+    except ImportError:
+        return
+    AbilityManager._timeout_seconds_from_args = staticmethod(_original_resolver)
+    _original_resolver = None
