@@ -22,6 +22,7 @@ export interface EventScope {
 /** Bound by the bus to one invocation. This is used by the host Ops factory. */
 export interface EventTaskOps {
   readonly signal?: AbortSignal;
+  readonly isActive?: () => boolean;
   trigger(event: WebUIEvent, scope: EventScope): EventContinuation<unknown>;
 }
 
@@ -307,6 +308,7 @@ export class ExtensionEventBus {
       const lifetime = definition.cancelOnUnload ? new AbortController() : undefined;
       const ops = event.type === OPS_BUILD_EVENT ? null : scope.ops(owner, entered.ancestors, {
         signal: lifetime?.signal,
+        isActive: () => invocation.active,
         trigger: (nested, nestedScope) => this.eventNext.create(invocation,
           (current) => this.triggerOnTask(nested, nestedScope, current)),
       });
@@ -329,17 +331,24 @@ export class ExtensionEventBus {
         let handlerFailure: { error: unknown } | undefined;
         try {
           if ('target' in record) {
-            result = lifetime
-              ? await callUntilCancelled(scope.signal, async () => {
-                  try {
-                    const outcome = record.handler(candidate, ops);
-                    // Synchronous handlers lose write access before their first queued microtask.
-                    if (outcome !== undefined) return await outcome;
-                  } finally {
-                    lifetime.abort();
-                  }
-                })
-              : await record.handler(candidate, ops);
+            if (lifetime) {
+              result = await callUntilCancelled(scope.signal, async () => {
+                try {
+                  const outcome = record.handler(candidate, ops);
+                  // Synchronous handlers lose write access before their first queued microtask.
+                  if (outcome !== undefined) return await outcome;
+                } finally {
+                  lifetime.abort();
+                }
+              });
+            } else {
+              const outcome = record.handler(candidate, ops);
+              // Revoke access even for invalid synchronous results, without releasing the package early.
+              const pending = outcome !== null && (typeof outcome === 'object' || typeof outcome === 'function')
+                && 'then' in outcome && typeof outcome.then === 'function';
+              if (!pending) invocation.active = false;
+              result = await outcome;
+            }
           } else {
             const outcome = record.handler(candidate, ops, next);
             result = isHandlerGenerator(outcome) ? await this.eventNext.drive(outcome, entered, invocation) : await outcome;

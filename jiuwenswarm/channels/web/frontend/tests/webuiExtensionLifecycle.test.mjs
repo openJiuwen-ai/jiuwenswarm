@@ -436,3 +436,236 @@ test('lifecycle events reject extension subscriptions at both handler levels and
   }
   assert.throws(() => bus.registerTarget(owner, 'extension.plan', 'sample', () => null), /Unknown private WebUI event/);
 });
+
+const demoHttp = { http: { transport: 'http', port: 8090, routes: ['/api/'] } };
+const probe = { host: '127.0.0.1', method: 'GET', path: '/api/check', auth: {} };
+
+function deviceResponse(status, body) {
+  return new Response(body, { status: 200, headers: { 'X-WebUI-Service-Response': String(status) } });
+}
+
+async function servicePage(t, { run, reply }) {
+  const { pageCaller, pageInvocation } = await import('../node_modules/.cache/webui-events/events.mjs');
+  const startup = { schemaVersion: 1, indexUrl: '/portal/webui/releases/' + '4'.repeat(64) + '/index.json' };
+  const pkg = {
+    ...descriptor('requester'),
+    services: { iam: demoHttp },
+    views: [{ id: 'sample', scope: 'application', order: 0, slot: 'application.sidebar.footer' }],
+  };
+  const calls = [];
+  const registry = new WebUIRegistry(async () => ({
+    register(r) {
+      r.registerEventHandler('ui.ready', (_, ops) => run(ops), { viewId: 'sample' });
+      r.registerEventHandler('ui.click', (_, ops) => run(ops), { actionId: 'send' });
+      r.registerEventHandler(
+        'extension.message',
+        async (_, ops) => {
+          await assert.rejects(ops.services.request('iam', probe), /unavailable/);
+          return 'no service binding';
+        },
+        { sourcePackageId: 'requester', name: 'public' },
+      );
+    },
+  }));
+  t.after(() => registry.dispose());
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === startup.indexUrl) return Response.json({ schemaVersion: 1, packages: [pkg] });
+    calls.push([url, init]);
+    return reply(init.signal);
+  });
+  const mount = new AbortController();
+  await registry.loadInstalled(startup);
+  const view = registry.getSnapshot().views[0];
+  const caller = pageCaller(
+    { registry, view },
+    { slotId: pkg.views[0].slot, scope: 'application', sessionId: '', instanceKey: 'sample', packageId: pkg.id },
+  );
+  return {
+    ready: () => registry.ready(view, pageInvocation(caller, mount.signal)),
+    click: () =>
+      registry.emitViewEvent(
+        view,
+        { kind: 'component', revision: 1, action: { type: 'ui.click', actionId: 'send', args: {}, data: {} } },
+        pageInvocation(caller, mount.signal),
+        () => !mount.signal.aborted,
+      ),
+    calls,
+    mount,
+  };
+}
+
+test('a mounted application view can use its own HTTP declaration without an entry or a workbench connection', async (t) => {
+  let retained;
+  const page = await servicePage(t, {
+    async run(ops) {
+      retained = ops;
+      assert.equal(await ops.messages.send('public', null), 'no service binding');
+      for (const id of ['unknown', 'local']) await assert.rejects(ops.services.request(id, probe), TypeError);
+      await assert.rejects(ops.services.request('iam', { ...probe, path: 'https://example.invalid/' }), TypeError);
+      const response = await ops.services.request('iam', {
+        ...probe,
+        method: 'POST',
+        body: { input: 1 },
+        packageId: 'other',
+        activation: 'other',
+      });
+      assert.deepEqual(response, { status: 401, body: { accepted: false } });
+    },
+    reply: () => deviceResponse(401, '{"accepted":false}'),
+  });
+  await page.ready();
+  await assert.rejects(retained.services.request('iam', probe), /unavailable/);
+  assert.equal(page.calls.length, 1);
+  const [[url, init]] = page.calls;
+  assert.equal(url, '/portal/ws/webui-service/requests');
+  assert.equal(init.method, 'POST');
+  assert.deepEqual(JSON.parse(init.body), {
+    ...probe,
+    method: 'POST',
+    packageId: 'requester',
+    version: '1.1.0',
+    activation: '1'.repeat(32),
+    serviceId: 'iam',
+    body: { input: 1 },
+  });
+});
+
+test('a mounted view receives upstream text, empty responses and typed host errors without retries', async (t) => {
+  const replies = [
+    deviceResponse(404, 'not found'),
+    deviceResponse(204, null),
+    new Response('', { status: 403, headers: { 'X-WebUI-Service-Error': 'NATIVE_SERVICE_DENIED' } }),
+    new Response('', { status: 502, headers: { 'X-WebUI-Service-Error': 'NATIVE_SERVICE_UNAVAILABLE' } }),
+    new Response('wrong server', { status: 503 }),
+  ];
+  const page = await servicePage(t, {
+    reply: () => replies.shift(),
+    async run(ops) {
+      const send = () => ops.services.request('iam', probe);
+      assert.deepEqual(await send(), { status: 404, body: 'not found' });
+      assert.deepEqual(await send(), { status: 204, body: null });
+      await assert.rejects(send(), { code: 'NATIVE_SERVICE_DENIED' });
+      await assert.rejects(send(), { code: 'NATIVE_SERVICE_UNAVAILABLE' });
+      await assert.rejects(send(), { code: 'NATIVE_SERVICE_UNAVAILABLE' });
+    },
+  });
+  await page.ready();
+  assert.equal(page.calls.length, 5);
+});
+
+test('ordinary async handlers receive each device HTTP status without repeating a POST', async (t) => {
+  const statuses = [421, 200, 301, 302, 401, 403, 404, 407, 500, 502, 599];
+  const replies = statuses.map((status) => deviceResponse(status, '{"ok":false}'));
+  const received = [];
+  const page = await servicePage(t, {
+    async run(ops) {
+      await Promise.resolve();
+      received.push(await ops.services.request('iam', { ...probe, method: 'POST', body: { action: 'once' } }));
+    },
+    reply: () => replies.shift(),
+  });
+  await page.ready();
+  assert.equal(page.calls.length, 1);
+  for (const status of statuses.slice(1)) {
+    await page.click();
+    assert.equal(received.at(-1).status, status);
+  }
+  assert.deepEqual(received, statuses.map((status) => ({ status, body: { ok: false } })));
+  assert.equal(page.calls.length, statuses.length);
+});
+
+test('an absent or invalid HTTP status header cannot turn a host response into a device result', async (t) => {
+  const replies = [
+    new Response('unmarked'),
+    ...['1', '199', '600', '2e2', '200, 421'].map((status) => deviceResponse(status, 'invalid')),
+    new Response('not delivered', { status: 503, headers: { 'X-WebUI-Service-Response': '200' } }),
+  ];
+  const count = replies.length;
+  const page = await servicePage(t, {
+    async run(ops) {
+      for (let i = 0; i < count; i++) {
+        await assert.rejects(ops.services.request('iam', probe), { code: 'NATIVE_SERVICE_UNAVAILABLE' });
+      }
+    },
+    reply: () => replies.shift(),
+  });
+  await page.ready();
+  assert.equal(page.calls.length, count);
+});
+
+test('microtasks after synchronous ready and click handlers cannot start an HTTP request', async (t) => {
+  const attempts = [];
+  const page = await servicePage(t, {
+    run(ops) {
+      queueMicrotask(() => attempts.push(ops.services.request('iam', probe)));
+    },
+    reply: () => deviceResponse(200, 'too late'),
+  });
+  await page.ready();
+  await page.click();
+  const outcomes = await Promise.allSettled(attempts);
+  assert.equal(page.calls.length, 0);
+  assert.equal(outcomes.length, 2);
+  for (const outcome of outcomes) {
+    assert.equal(outcome.status, 'rejected');
+    assert.match(outcome.reason.message, /unavailable/);
+  }
+  assert.equal(page.mount.signal.aborted, false);
+});
+
+test('invalid synchronous output does not keep HTTP access alive until output validation', async (t) => {
+  let attempt;
+  const page = await servicePage(t, {
+    run(ops) {
+      queueMicrotask(() => {
+        attempt = ops.services.request('iam', probe);
+      });
+      return false;
+    },
+    reply: () => deviceResponse(200, 'too late'),
+  });
+  await assert.rejects(page.click(), /Invalid output for WebUI event/);
+  await assert.rejects(attempt, /unavailable/);
+  assert.equal(page.calls.length, 0);
+});
+
+for (const cancel of ['caller', 'mount'])
+  test('late HTTP result is rejected after cancellation by ' + cancel, async (t) => {
+    const started = deferred(),
+      finished = deferred();
+    const controller = new AbortController();
+    let accepted = false;
+    const page = await servicePage(t, {
+      reply: (signal) => {
+        started.resolve(signal);
+        return finished.promise;
+      },
+      async run(ops) {
+        await ops.services.request('iam', { ...probe, signal: controller.signal });
+        accepted = true;
+      },
+    });
+    const pending = page.ready();
+    const signal = await started.promise;
+    (cancel === 'caller' ? controller : page.mount).abort();
+    assert.equal(signal.aborted, true);
+    finished.resolve(deviceResponse(200, '{"late":true}'));
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(accepted, false);
+  });
+
+test('an unfinished HTTP request cannot deliver its result after an ordinary view handler returns', async (t) => {
+  const finished = deferred();
+  let request;
+  const page = await servicePage(t, {
+    run(ops) {
+      request = ops.services.request('iam', probe);
+    },
+    reply: () => finished.promise,
+  });
+  await page.ready();
+  assert.equal(page.calls.length, 1);
+  assert.equal(page.mount.signal.aborted, false);
+  finished.resolve(deviceResponse(200, '{"late":true}'));
+  await assert.rejects(request, { name: 'AbortError' });
+});

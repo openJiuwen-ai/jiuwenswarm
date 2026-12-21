@@ -556,7 +556,7 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 | `package_type must be 'extension'`、`schemaVersion must be 1` | 示例使用 `package_type: "extension"` 和数字 `schemaVersion: 1`。 |
 | `package.domain must be a nonempty string` | 将 `package.domain` 设置为 `webui`。 |
 | `WebUI packages may contain browser modules only` | 清单省略 `extensions`，浏览器入口通过 `frontend.entry` 声明。 |
-| `Unknown WebUI frontend field` | `frontend` 中只写 `entry`。 |
+| `Unknown WebUI frontend field` | `frontend` 中只写 `entry` 和可选的 `services`。 |
 | `WebUI asset is missing or has an unsupported format` | 入口确实存在于 `assets/`，后缀是 `.js` 或 `.mjs`，路径与大小写一致。 |
 | `Unsupported WebUI contributions` | 使用数字 `ui.apiVersion: 1`，`ui.items` 为数组。 |
 | `Invalid WebUI slot contribution`、`Invalid WebUI slot scope` | 核对 `type: "web.slot.contribution"`、槽位 ID 及 `scope`。 |
@@ -706,6 +706,38 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 插件自己的记录只保存在当前页面内存中，刷新页面后需要重新添加。删除会话或停用所属包时，宿主释放对应的实例。
 
 页内插件应自行展示业务错误。除取消操作外，未捕获的处理器异常由事件总线记录到浏览器控制台。组件操作失败时保留当前画面，宿主不追加通用错误提示。`ui.ready` 失败时，宿主移除该视图在当前挂载位置绘制的内容，不保留错误占位。
+
+### 单次 HTTP 服务请求
+
+个人版桌面窗口和本机浏览器中的页内插件可在 `frontend.services` 声明服务。插件决定设备地址、凭据和调用时机，宿主只按本包当前发布的声明发送请求。
+
+以下是 `manifest.json` 的 `frontend` 部分。旧清单请将 `nativeServices` 改名为 `services` 后重新打包，不要同时填写两个字段。只支持 HTTP 服务声明。
+
+```json
+{
+  "entry": "assets/index.js",
+  "services": {
+    "device": {
+      "http": { "transport": "https", "port": 443, "routes": ["/health", "/api/"] },
+      "requestBindings": [
+        { "phase": "http", "in": "header", "name": "Authorization", "auth": "token", "path": "/api/" }
+      ]
+    }
+  }
+}
+```
+
+```js
+const probe = await ops.services.request('device', { host, method: 'GET', path: '/health', auth: {} });
+const result = await ops.services.request('device', {
+  host, method: 'POST', path: '/api/action', auth: { token }, body: { action }, signal,
+});
+```
+
+- 声明需要 ESM 入口，每包最多 16 个服务。协议为 `http` 或 `https`，端口为 1–65535，`routes` 为 1–32 个路径前缀。每个服务最多 32 条绑定。每个服务只接受 `http` 和可选的 `requestBindings`，绑定的 `phase` 必须为 `"http"`。
+- `host` 只传主机名或 IP。`method` 支持 GET、HEAD、POST、PUT、PATCH、DELETE。`path` 可含查询串，按解码后的路径前缀匹配。请求体可选，按 JSON 编码。`auth` 必须恰好包含本次命中绑定的键，无绑定时传 `{}`。宿主将非空字符串写入指定的 `header`、`query` 或 JSON 对象的顶层 `body` 字段，覆盖同名值。同一位置的同名字段不得绑定到重叠路径，请求头名称不区分大小写。不可绑定 Host、Cookie、传输控制或代理请求头。凭据不得写入日志或错误文案。
+- 在已挂载视图的处理器内等待结果。公共消息不继承此权限。可传 `AbortSignal` 取消等待。处理器返回、视图卸载或发布代次失效时，旧结果不再交付。已送达服务的操作无法撤回，宿主不重试。
+- 返回 `{status, body}`，包括上游的 401、404 等状态。正文按 JSON 解析，非 JSON 返回文本，空正文返回 `null`。宿主不跟随重定向，不转发浏览器 Cookie 或上游响应头。Web 接入层拒绝声明外的请求时抛出 `NATIVE_SERVICE_DENIED`，服务不可达时抛出 `NATIVE_SERVICE_UNAVAILABLE`。同源插件共享页面的信任边界，包身份和激活代次用于校验发布状态。
 
 ### 页内插件的生效时机
 

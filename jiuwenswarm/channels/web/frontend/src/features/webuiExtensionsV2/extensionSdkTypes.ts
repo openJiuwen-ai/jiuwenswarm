@@ -96,12 +96,27 @@ export interface WebUIActionInput {
   readonly data: Readonly<Record<string, unknown>>;
 }
 
+export interface ServiceRequest {
+  readonly host: string;
+  readonly method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /** Path with an optional query, inside a declared route. */
+  readonly path: string;
+  /** The keys the bindings of this request name; the web server writes them on the request. */
+  readonly auth: Readonly<Record<string, string>>;
+  readonly body?: JsonValue;
+  readonly signal?: AbortSignal;
+}
 
-
-
-
+export interface ServiceResponse {
+  readonly status: number;
+  /** The parsed JSON body, the text when it is not JSON, or null when it is empty. */
+  readonly body: JsonValue;
+}
 
 export interface WebUIOps {
+  readonly services: {
+    request(serviceId: string, request: ServiceRequest): Promise<ServiceResponse>;
+  };
   readonly page: {
     readonly locale: Locale;
     readonly workMode?: ExtensionContext['workMode'];

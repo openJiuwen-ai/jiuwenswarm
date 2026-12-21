@@ -4,13 +4,18 @@ import { encodeStorageValue, validStorageKey, validStorageValue } from '../webui
 import { executeBrowserOperation } from '../webui/host/browserOperations';
 import type { EventScope, EventTaskOps, HandlerOwner, ExtensionEventBus } from './extensionEventBus';
 import type {
-  EventContinuation, JsonValue, Locale, ExtensionContext,
+  EventContinuation, JsonValue, Locale, ExtensionContext, ServiceRequest, ServiceResponse,
   WebUIEvent, WebUIOps, WebUIRenderRequest,
 } from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
 import { OPS_BUILD_EVENT } from './webuiEvents';
 
 export interface Invocation {
+  readonly serviceRequest?: (
+    id: string,
+    request: ServiceRequest,
+    lifetime: AbortSignal,
+  ) => Promise<ServiceResponse>;
   readonly locale: Locale;
   readonly signal: AbortSignal;
   readonly workMode?: ExtensionContext['workMode'];
@@ -33,6 +38,7 @@ interface OpsCall {
   owner: ExtensionActivation | null;
   invocation: Invocation;
   signal: AbortSignal;
+  taskActive(): boolean;
   perform<T>(method: (() => T) | undefined): T;
   run<T>(method: (() => T) | undefined): Promise<Awaited<T>>;
   trigger(event: WebUIEvent, publicEvent?: boolean): Promise<unknown>;
@@ -105,6 +111,14 @@ function packageStorageKey(call: OpsCall, key: string): string {
 }
 
 const platformMethods: PlatformMethods = {
+  services: {
+    request: async (call, id, request) => {
+      const send = call.taskActive() ? call.invocation.serviceRequest : undefined;
+      const result = await call.run(send && (() => send(id, request, call.signal)));
+      if (!call.taskActive()) throw new DOMException('WebUI handler has finished', 'AbortError');
+      return result;
+    },
+  },
   ui: {
     render: async (call, request) => {
       if (!call.invocation.render) throw new Error('WebUI rendering requires a mounted view');
@@ -208,10 +222,17 @@ export class WebUIOpsFactory {
         this.create((current as ExtensionActivation | null) ?? owner, invocation, currentPath, currentTask),
     };
     const publicScope = this.scope({
-      ...invocation, signal, render: undefined, applyAppearance: undefined, setDraft: undefined,
+      locale: invocation.locale,
+      signal,
+      workMode: invocation.workMode,
+      sessionId: invocation.sessionId,
+      scope: invocation.scope,
+      instanceKey: invocation.instanceKey,
+      viewId: invocation.viewId,
     });
     const call: OpsCall = {
       owner, invocation, signal, perform, run,
+      taskActive: () => task.isActive?.() === true,
       trigger: (event, publicEvent = false) => run(() => this.bus.trigger(event, publicEvent ? publicScope : boundScope, path)),
       triggerInTask: (event) => perform(() => task.trigger(event, publicScope)),
     };

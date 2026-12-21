@@ -37,6 +37,7 @@ export interface InstalledWebUIExtension {
   activation: string;
   deploymentPath: string;
   entryUrl: string;
+  readonly httpServices?: readonly string[];
   resources: readonly string[];
   dependencies: readonly { id: string; version: string }[];
   views: readonly ViewDeclaration[];
@@ -138,10 +139,25 @@ function parseWebUIStartup(value: unknown): WebUIStartup {
 }
 
 
+/** Only expose the names of HTTP services. The publisher owns routes and bindings. */
+function httpServiceIds(services: unknown): readonly string[] {
+  if (!isRecord(services)) throw new Error('Invalid WebUI services');
+  const entries = Object.entries(services);
+  if (!entries.length || entries.length > 16) throw new Error('Invalid WebUI services');
+  const ids: string[] = [];
+  for (const [id, service] of entries) {
+    if (!entryId(id) || !isRecord(service)) throw new Error('Invalid WebUI service');
+    if (!isRecord(service.http)) throw new Error('Invalid WebUI HTTP declaration');
+    ids.push(id);
+  }
+  return Object.freeze(ids);
+}
+
 function readExtension(value: unknown, indexUrl: string): InstalledWebUIExtension {
   if (!isRecord(value) || value.domain !== 'webui' || !entryId(value.id)
     || typeof value.version !== 'string' || !versionPattern.test(value.version)
     || (value.activation !== undefined && (typeof value.activation !== 'string' || !activationPattern.test(value.activation)))
+    || (value.services !== undefined && !value.activation)
     || typeof value.entry !== 'string' || !/\.(mjs|js)$/.test(value.entry)
     || !Array.isArray(value.resources) || !value.resources.every(validPackagePath)
     || new Set(value.resources).size !== value.resources.length
@@ -179,6 +195,7 @@ function readExtension(value: unknown, indexUrl: string): InstalledWebUIExtensio
     version: extension.version,
     activation: extension.activation ?? revision,
     deploymentPath: prefix,
+    ...(value.services !== undefined && { httpServices: httpServiceIds(value.services) }),
     entryUrl: packageResourceUrl(indexUrl, extension, value.entry),
     resources: Object.freeze([...extension.resources]),
     dependencies: Object.freeze(extension.dependencies.map((dependency) => Object.freeze(dependency))),

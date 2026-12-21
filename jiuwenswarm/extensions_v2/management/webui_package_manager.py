@@ -38,7 +38,13 @@ from jiuwenswarm.extensions_v2.webui.settings import SETTINGS_SLOT, parse_settin
 PUBLIC_PREFIX = "/webui/releases/"
 _IDENTITY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 _PATH_PART = re.compile(r"[a-zA-Z0-9._-]+")
-
+_BINDING_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+_BINDING_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
+_BINDING_PATH = re.compile(r"/[A-Za-z0-9._~!$&'()*+,=:@/-]{0,511}")
+_RESERVED_HTTP_HEADERS = frozenset({
+    "connection", "content-length", "content-type", "cookie", "expect", "forwarded", "host", "keep-alive",
+    "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade",
+})
 
 
 class WebUIPackageError(ValueError):
@@ -99,6 +105,72 @@ def _ids(value: object) -> list[str]:
     return items
 
 
+def _services(value: object) -> dict:
+    services = _mapping(value, "frontend.services")
+    if not 1 <= len(services) <= 16:
+        raise WebUIPackageError("Expected 1 to 16 WebUI services")
+    result = {}
+    for key, declaration in services.items():
+        service_id = _identity(key)
+        rule = _mapping(declaration, "WebUI service")
+        if set(rule) - {"http", "requestBindings"}:
+            raise WebUIPackageError("Unknown WebUI service field")
+        target = _http_target(rule.get("http"))
+        service = {"http": target}
+        if "requestBindings" in rule:
+            service["requestBindings"] = _request_bindings(rule["requestBindings"], target["routes"])
+        result[service_id] = service
+    return result
+
+
+def _valid_service_route(value: object) -> bool:
+    return bool(isinstance(value, str) and _BINDING_PATH.fullmatch(value)
+                and "//" not in value and not {".", ".."}.intersection(value.split("/")))
+
+
+def _http_target(value: object) -> dict:
+    """Validate the HTTP target and its allowed path prefixes."""
+    rule = _mapping(value, "WebUI service HTTP target")
+    routes = rule.get("routes")
+    if (set(rule) != {"transport", "port", "routes"} or rule["transport"] not in ("http", "https")
+            or type(rule["port"]) is not int or not 1 <= rule["port"] <= 65535
+            or not isinstance(routes, list) or not 1 <= len(routes) <= 32
+            or any(not _valid_service_route(route) for route in routes)
+            or len(set(routes)) != len(routes)):
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
+    return dict(rule)
+
+
+def _request_bindings(value: object, routes: list[str]) -> list[dict]:
+    """Reject ambiguous credential destinations before publishing the service."""
+    if not isinstance(value, list) or len(value) > 32:
+        raise WebUIPackageError("Invalid WebUI request bindings")
+    destinations: dict[tuple[str, str], set[str]] = {}
+    for item in value:
+        rule = _mapping(item, "WebUI request binding")
+        if set(rule) != {"phase", "in", "auth", "name", "path"} or rule["phase"] != "http":
+            raise WebUIPackageError("Invalid WebUI request binding fields")
+        position = rule["in"]
+        if position not in ("header", "query", "body"):
+            raise WebUIPackageError("Invalid WebUI request binding position")
+        key, name = rule["auth"], rule["name"]
+        if (not isinstance(key, str) or not _BINDING_KEY.fullmatch(key)
+                or not isinstance(name, str) or not _BINDING_NAME.fullmatch(name)):
+            raise WebUIPackageError("Invalid WebUI request binding key or name")
+        target = rule["path"]
+        if not _valid_service_route(target) or not any(target.startswith(route) for route in routes):
+            raise WebUIPackageError("WebUI request binding path is outside the HTTP routes")
+        if position == "header":
+            name = name.lower()
+            if name in _RESERVED_HTTP_HEADERS or name.startswith(("proxy-", "sec-", "x-forwarded-")):
+                raise WebUIPackageError("Reserved WebUI service header")
+        previous = destinations.setdefault((position, name), set())
+        if any(target.startswith(path) or path.startswith(target) for path in previous):
+            raise WebUIPackageError("Overlapping WebUI request bindings")
+        previous.add(target)
+    return [dict(rule) for rule in value]
+
+
 def read_webui_package(root: Path) -> WebUIPackage:
     """Read one manifest and validate it for both Core and WebUI."""
     root = root.expanduser().resolve()
@@ -112,9 +184,11 @@ def read_webui_package(root: Path) -> WebUIPackage:
                                                              for part in path.split("/")) for path in resources):
         raise WebUIPackageError("Invalid WebUI package resource paths")
     frontend = _mapping(raw.get("frontend"), "frontend")
-    if set(frontend) - {"entry"}:
+    if set(frontend) - {"entry", "services"}:
         raise WebUIPackageError("Unknown WebUI frontend field")
     declared = {"entry": _asset(frontend.get("entry"), resources, {".js", ".mjs"})}
+    if "services" in frontend:
+        declared["services"] = _services(frontend["services"])
     raw_ui = _mapping(raw.get("ui", {"apiVersion": 1, "items": []}), "ui")
     if raw_ui.get("apiVersion") != 1 or not isinstance(raw_ui.get("items"), list):
         raise WebUIPackageError("Unsupported WebUI contributions")
@@ -183,14 +257,21 @@ def _json(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def published_package(publication: Path, package_id: str, package_version: str) -> dict | None:
+def published_package(
+    publication: Path, package_id: str, package_version: str, *, activation: str | None = None,
+) -> dict | None:
     """Return the package version's entry in the committed WebUI release."""
     if not publication.is_dir():
         return None
     with publication_lock(publication):
         current = read_current_publication(publication)
+        if activation is not None:
+            session = desktop_publication_session()
+            if session and current.get("_desktopSession") != session:
+                return None
         return next((pkg for pkg in _published_entries(publication, current)
-                     if pkg["id"] == package_id and pkg["version"] == package_version), None)
+                     if pkg["id"] == package_id and pkg["version"] == package_version
+                     and (activation is None or pkg["activation"] == activation)), None)
 
 
 def _published_entries(publication: Path, current: dict) -> list[dict]:

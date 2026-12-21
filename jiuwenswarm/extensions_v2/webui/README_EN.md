@@ -554,7 +554,7 @@ Installation details may include the English validation reason. Use these phrase
 | `package_type must be 'extension'`, `schemaVersion must be 1` | Use `package_type: "extension"` and the number `1` for `schemaVersion`. |
 | `package.domain must be a nonempty string` | Set `package.domain` to `webui`. |
 | `WebUI packages may contain browser modules only` | Omit `extensions` and declare the browser entry under `frontend.entry`. |
-| `Unknown WebUI frontend field` | Use only `entry` under `frontend`. |
+| `Unknown WebUI frontend field` | Use `entry` and optional `services` under `frontend`. |
 | `WebUI asset is missing or has an unsupported format` | Confirm that the entry exists under `assets/`, ends in `.js` or `.mjs`, and matches the exact path and case. |
 | `Unsupported WebUI contributions` | Use the number `1` for `ui.apiVersion` and an array for `ui.items`. |
 | `Invalid WebUI slot contribution`, `Invalid WebUI slot scope` | Check `type: "web.slot.contribution"`, the slot ID and its `scope`. |
@@ -704,6 +704,38 @@ An instance leaves with its place, as a backend instance does. When the host of 
 The records a plugin keeps live in the memory of the current page only, so its instances have to be added again after a reload. The host releases them when their conversation is deleted or their package is deactivated.
 
 Page plugins handle their own business error messages. The event bus logs uncaught handler errors to the browser console, except for cancellations. A failed component action leaves the current view in place without a generic alert. If `ui.ready` fails, the host removes any content drawn at that view’s mounted address and leaves no error placeholder.
+
+### One-shot HTTP service requests
+
+In the personal edition, an in-page plugin in the desktop window or a local browser can declare services under `frontend.services`. The plugin chooses the device host, credentials and timing. The host applies the package's current published declaration.
+
+The following example shows the `frontend` section of `manifest.json`. For older manifests, rename `nativeServices` to `services` and rebuild the package. Do not specify both fields. Only HTTP services are supported.
+
+```json
+{
+  "entry": "assets/index.js",
+  "services": {
+    "device": {
+      "http": { "transport": "https", "port": 443, "routes": ["/health", "/api/"] },
+      "requestBindings": [
+        { "phase": "http", "in": "header", "name": "Authorization", "auth": "token", "path": "/api/" }
+      ]
+    }
+  }
+}
+```
+
+```js
+const probe = await ops.services.request('device', { host, method: 'GET', path: '/health', auth: {} });
+const result = await ops.services.request('device', {
+  host, method: 'POST', path: '/api/action', auth: { token }, body: { action }, signal,
+});
+```
+
+- An ESM entry is required. A package declares up to 16 services. Each HTTP target has an `http` or `https` transport, a port from 1 to 65535, and 1–32 path prefixes in `routes`. Each service can have up to 32 bindings. Only `http` and optional `requestBindings` are accepted per service. Bindings use `phase: "http"`.
+- Supply a hostname or IP in `host`. Supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. The path may include a query string. Prefix matching uses the decoded path. The optional body is JSON. Supply exactly the matching binding keys in `auth`, or `{}` if none match. Each nonempty string replaces the named `header`, `query` parameter or top-level field in a JSON object `body`. Bindings for the same destination field must use disjoint paths. Header names are case-insensitive. Host, Cookie, transport and proxy headers are reserved. Keep credentials out of logs and error messages.
+- Await the result inside a mounted view handler. Public messages do not inherit this permission. Pass an optional `AbortSignal` to cancel the wait. Returning from the handler, unmounting the view or retiring the activation invalidates outstanding results. Cancellation cannot undo an operation already received by the service. The host never retries it.
+- The result is `{status, body}`, including upstream statuses such as 401 and 404. The body is parsed JSON, plain text for non-JSON content, or `null` for an empty response. The host does not follow redirects or relay browser cookies or upstream response headers. The Web access layer reports policy violations as `NATIVE_SERVICE_DENIED` and unreachable services as `NATIVE_SERVICE_UNAVAILABLE`. Same-origin plugins share the page's trust boundary. Package identity and activation identify the current publication.
 
 ### When page plugin changes appear
 

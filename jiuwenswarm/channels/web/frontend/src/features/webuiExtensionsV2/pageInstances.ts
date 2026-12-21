@@ -21,10 +21,15 @@ import {
 import type { WebUIInteractionResult } from '../webui/contracts/interaction';
 import type { WebUIComponentAction } from '../webui/runtime/createWebUIInstance';
 import type { WebUIPageBinding, WebUIPageSource, WebUIRuntime } from '../webui/runtime/types';
-import type { ExtensionContext, WebUIRenderRequest, WebUIRenderTarget } from './extensionSdkTypes';
+import type {
+  ExtensionContext,
+  ServiceRequest,
+  WebUIRenderRequest,
+  WebUIRenderTarget,
+} from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
-import type { Invocation } from './webuiOps';
-import type { ExtensionActivation } from './webuiOps';
+import { requestService } from './serviceRequest';
+import type { ExtensionActivation, Invocation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
 
 /** Slots whose instance key is the request id of an assistant reply the conversation shows. */
@@ -237,6 +242,14 @@ export function pageInvocation(caller: PageCaller, signal: AbortSignal, isRunnin
     if (!isRunning()) throw new DOMException('WebUI action is no longer current', 'AbortError');
   };
   return {
+    ...(self.view.activation.extension.httpServices?.length
+      ? {
+          serviceRequest: (id: string, request: ServiceRequest, lifetime: AbortSignal) => {
+            assertCurrent();
+            return requestService(self.view.activation.extension, id, request, lifetime);
+          },
+        }
+      : {}),
     ...(host?.workMode !== undefined ? { workMode: host.workMode } : {}),
     ...(setDraft
       ? {

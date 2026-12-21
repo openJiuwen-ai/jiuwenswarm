@@ -146,6 +146,7 @@ def _profile_data_root() -> Path:
 #: Startup gate hint: splash candidates and appearance providers (Gateway S_09 section 4);
 #: answered locally because the page may load before the Gateway is up.
 SPLASH_HINT_PATH = "/extension-splash/hint"
+SERVICE_REQUESTS_PATH = "/ws/webui-service/requests"
 
 
 def _splash_candidates() -> bool:
@@ -1558,6 +1559,13 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return None
         return http_target, ws_target
 
+    def _dispatch_web_access(self) -> bool:
+        """Reserve page service requests before either edition's general /ws dispatch."""
+        if self._is_service_request():
+            self._serve_service_request()
+            return True
+        return self._dispatch_enterprise()
+
     def _dispatch_enterprise(self) -> bool:
         if self.vite_managed:
             # User routing stays with Vite's existing backend proxies.
@@ -1634,6 +1642,52 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def portal_access_denied(self) -> bool:
         """Apply the desktop access policy before forwarding a Portal request."""
         return self._check_desktop_access()
+
+    def _is_service_request(self) -> bool:
+        """Resolve only the reserved request endpoint, including a configured deployment prefix."""
+        path = urlparse(self.path).path
+        if not path.endswith(SERVICE_REQUESTS_PATH):
+            return False
+        from jiuwenswarm.channels.web.webui_startup import webui_deployment_path
+
+        return path in (SERVICE_REQUESTS_PATH, webui_deployment_path() + SERVICE_REQUESTS_PATH)
+
+    def _serve_service_request(self) -> None:
+        """Serve a single declared HTTP operation independently of the Gateway connection."""
+        from jiuwenswarm.enterprise import is_enterprise
+
+        self.close_connection = True
+        if is_enterprise() or self.command != "POST" or self._is_websocket_upgrade():
+            self.send_error(404)
+            return
+        trusted_https = _is_loopback_address(self.client_address[0]) and (
+            self.headers.get_all("X-Forwarded-Proto", []) == ["https"]
+        )
+        if (not self._is_same_origin_request("https" if trusted_https else "http")
+                or not self._is_this_machines_page()):
+            self.send_error(403)
+            return
+        from jiuwenswarm.channels.web.service_requests import forward_request
+
+        error = None
+        try:
+            status, data = forward_request(self, _get_user_workspace_dir() / "webui")
+        except (ValueError, RecursionError):
+            status, data, error = 403, b"", "NATIVE_SERVICE_DENIED"
+        except (OSError, http.client.HTTPException):
+            status, data, error = 502, b"", "NATIVE_SERVICE_UNAVAILABLE"
+        # Fetch may retry a POST on 421 or reject 407 before the plugin sees the device response.
+        self.send_response(status if error else 200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        if error:
+            self.send_header("X-WebUI-Service-Error", error)
+        else:
+            self.send_header("X-WebUI-Service-Response", str(status))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _dispatch_proxy(self) -> bool:
         from jiuwenswarm.channels.web.memory_portal_proxy import dispatch_portal_proxy
@@ -3494,6 +3548,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def parse_request(self) -> bool:
         if not super().parse_request():
             return False
+        if self._is_service_request():
+            return True
         if not self.vite_managed:
             return True
         # Keep the internal listener scoped to the routes delegated by Vite.
@@ -3510,7 +3566,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         return False
 
     def do_GET(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3561,7 +3617,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3612,35 +3668,35 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self.send_error(405, "method not allowed")
 
     def do_PUT(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_PATCH(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_DELETE(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_HEAD(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
