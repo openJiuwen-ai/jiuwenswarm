@@ -984,6 +984,43 @@ async def test_deep_adapter_in_band_self_check_round_splits_tracks_cleanly(monke
         and p.get("content") == "本次排查步骤较复杂，是否沉淀为一个新 Skill？"
         for p in payloads_b
     )
+    # Main round OTel answer must NOT be overwritten by the follow-up suggestion!
+    assert otel_outputs == ["部署脚本已修复。"]
+
+    # Case C: Self-check calls a NON-SILENT tool (e.g. ttse_consult) after filler text, then emits sentinel.
+    otel_outputs.clear()
+    chunks_nonsilent_tool = [
+        SimpleNamespace(type="llm_output", payload={"content": "任务完成。"}),
+        SimpleNamespace(type="answer", payload={"output": "任务完成。", "result_type": "answer"}),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "start", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+        SimpleNamespace(type="llm_output", payload={"content": "先查一下历史规则"}),
+        SimpleNamespace(
+            type="tool_call",
+            payload={"tool_call": {"id": "sc-consult", "name": "ttse_consult", "arguments": "{}"}},
+        ),
+        SimpleNamespace(type="llm_output", payload={"content": "<NO_USER_OUTPUT/>"}),
+        SimpleNamespace(type="llm_output", payload={"content": "\n"}),
+        SimpleNamespace(type="answer", payload={"output": "<NO_USER_OUTPUT/>\n", "result_type": "answer"}),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "end", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+    ]
+    monkeypatch.setattr(
+        adapter,
+        "_attach_and_send_inputs",
+        AsyncMock(return_value=(_FakeStream(chunks_nonsilent_tool), False)),
+    )
+    payloads_c = [
+        c.payload
+        async for c in adapter.process_message_stream_impl(req, {"query": "运行检查"})
+        if isinstance(c.payload, dict)
+    ]
+    assert all("<NO_USER_OUTPUT/>" not in str(p) for p in payloads_c)
+    assert otel_outputs == ["任务完成。"]
 
 
 @pytest.mark.asyncio
@@ -1052,7 +1089,21 @@ async def test_deep_adapter_syncs_model_language_and_respects_ttse_review_interv
     assert manager.language == "en"
     assert manager.interrupt_rail.language == "en"
 
-    await adapter._unconfigure_active_evolution_rails()
+    # 3) _cleanup_evolution_background_tasks passes 600s timeout, unregisters UnifiedEvolutionRail, and clears refs.
+    aclose_calls: list[dict[str, Any]] = []
+    orig_aclose = manager.aclose
+
+    async def _track_aclose(*, timeout=30.0, grace_timeout=5.0, agent=None):
+        aclose_calls.append({"timeout": timeout, "agent": agent})
+        await orig_aclose(timeout=timeout, grace_timeout=grace_timeout, agent=agent)
+
+    monkeypatch.setattr(manager, "aclose", _track_aclose)
+    await adapter._cleanup_evolution_background_tasks()
+    assert len(aclose_calls) == 1
+    assert aclose_calls[0]["timeout"] == mod._TTSE_CLEANUP_WAIT_SECS
+    assert adapter.evolution_manager is None
+    assert adapter._unified_evolution_rail is None
+    assert adapter._ttse_evolution_module is None
 
 
 

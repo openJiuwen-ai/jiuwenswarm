@@ -663,6 +663,11 @@ class StreamResponsePipeline:
                         updated_payload = dict(data.payload)
                         updated_payload["content"] = resolved_final
                         data = replace(data, payload=updated_payload)
+                elif is_no_user_output_sentinel(payload_content):
+                    self.history_committer.reset_durable_pending_final()
+                    self.history_committer.consume_durable_reasoning_content()
+                    self.history_committer.pending_reasoning_order = None
+                    return
                 if isinstance(data.payload, dict):
                     ensure_final_mode_inplace(data.payload)
                 if self.projector.suppress_a2ui_stream or a2ui_split is not None:
@@ -1021,6 +1026,11 @@ class StreamResponsePipeline:
                     payload_content = resolved_final
                     data = dict(data)
                     data["content"] = resolved_final
+            elif is_no_user_output_sentinel(payload_content):
+                self.history_committer.reset_durable_pending_final()
+                self.history_committer.consume_durable_reasoning_content()
+                self.history_committer.pending_reasoning_order = None
+                return
             if self.projector.suppress_a2ui_stream or a2ui_split is not None:
                 first_a2ui_suppression = not self.projector.suppress_a2ui_stream
                 if first_a2ui_suppression:

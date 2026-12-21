@@ -239,15 +239,18 @@ async def trigger_ttse_induction(
     if jobs:
         dispatch_silent = getattr(manager, "dispatch_silent", None) if manager is not None else None
         if callable(dispatch_silent):
-            receipt = dispatch_silent(
-                "ttse",
-                lambda: _run_induction(rail, jobs),
-                session_id=session_id,
-                task_label="diagnosis",
-            )
-            if not getattr(receipt, "accepted", False):
-                reason = str(getattr(receipt, "reason", "") or "rejected")
-                for job in jobs:
+            for job in jobs:
+                # Pass session_id=None so out-of-band diagnosis tasks never mark
+                # an active user conversation turn as already TTSE-dispatched, and
+                # dispatch per-signal so each job keeps its own full 300s budget.
+                receipt = dispatch_silent(
+                    "ttse",
+                    lambda j=job: _run_induction(rail, [j]),
+                    session_id=None,
+                    task_label="diagnosis",
+                )
+                if not getattr(receipt, "accepted", False):
+                    reason = str(getattr(receipt, "reason", "") or "rejected")
                     results[job["id"]] = _result("failed", reason)
         else:
             task = asyncio.create_task(_run_induction(rail, jobs), name=f"diagnosis-ttse-{session_id}")

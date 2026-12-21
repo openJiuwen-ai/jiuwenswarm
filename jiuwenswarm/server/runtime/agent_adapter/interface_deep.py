@@ -11956,10 +11956,13 @@ class JiuWenSwarmDeepAdapter:
         if self._ttse_rail is not None:
             await self._unconfigure_ttse_rail()
 
-        model_name = (
-            self._default_model_name
-            or self._config_cache.get("model_name", "gpt-4")
-        )
+        try:
+            model_name = self._resolve_model_name()
+        except AttributeError:
+            model_name = (
+                getattr(self, "_default_model_name", None)
+                or (self._config_cache or {}).get("model_name", "gpt-4")
+            )
         skills_dirs: str | list[str]
         try:
             scanned_dirs = self._skill_scan_dirs()
@@ -17821,7 +17824,6 @@ class JiuWenSwarmDeepAdapter:
         runtime_manager = getattr(self, "_plugin_runtime_manager", None)
         if runtime_manager is not None:
             await runtime_manager.close()
-        await self._cleanup_evolution_background_tasks()
         eternal_conversation_rail = getattr(self, "_eternal_conversation_rail", None)
         if eternal_conversation_rail is not None:
             try:
@@ -17868,6 +17870,9 @@ class JiuWenSwarmDeepAdapter:
                 )
             self._trusted_search_urls.dispose()
             self._session_artifact_paths.dispose()
+        # Drain and close evolution manager ONLY after stop_interaction() has
+        # halted all active rounds, preventing teardown races against live callbacks.
+        await self._cleanup_evolution_background_tasks()
         await self._finalize_external_memory_session()
         try:
             await self._sync_personal_context_rail("cleanup")
@@ -17913,8 +17918,23 @@ class JiuWenSwarmDeepAdapter:
         """Drain detached evolution work before adapter-owned state is released."""
         manager = getattr(self, "_evolution_manager", None)
         if manager is not None:
+            agent_instance = getattr(self, "_instance", None)
+            if agent_instance is not None:
+                unregister = getattr(agent_instance, "unregister_rail", None)
+                if callable(unregister):
+                    for rail in list(agent_instance.find_rails_by_type((UnifiedEvolutionRail,))):
+                        try:
+                            await unregister(rail)
+                        except Exception:
+                            logger.debug(
+                                "[JiuWenSwarmDeepAdapter] unregister UnifiedEvolutionRail failed during teardown",
+                                exc_info=True,
+                            )
             try:
-                await manager.aclose()
+                await manager.aclose(
+                    timeout=_TTSE_CLEANUP_WAIT_SECS,
+                    agent=agent_instance,
+                )
             except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] unified evolution manager cleanup failed during "
@@ -17922,6 +17942,9 @@ class JiuWenSwarmDeepAdapter:
                     exc,
                 )
                 raise
+            self._evolution_manager = None
+            self._unified_evolution_rail = None
+            self._ttse_evolution_module = None
         rail = getattr(self, "_skill_evolution_rail", None)
         cleanup = getattr(rail, "cleanup_background_tasks", None)
         if callable(cleanup):
@@ -22659,7 +22682,10 @@ class JiuWenSwarmDeepAdapter:
             return False
 
         async def note_chat_payload(
-            payload: dict[str, Any], *, stream_end: bool = False,
+            payload: dict[str, Any],
+            *,
+            stream_end: bool = False,
+            preserve_run_answer: bool = False,
         ) -> dict[str, Any]:
             nonlocal had_assistant_output, had_tool_output, emitted_terminal_chat_final
             nonlocal run_answer_final, output_sequence
@@ -22730,7 +22756,10 @@ class JiuWenSwarmDeepAdapter:
                         if not payload.get("output_suppressed"):
                             visible_answer_deltas.append(text)
                     else:
-                        run_answer_final = text
+                        if not preserve_run_answer or (
+                            not run_answer_final and not run_answer_deltas
+                        ):
+                            run_answer_final = text
             # Persist goal-completed cards at the stream yield choke point so
             # every goal.updated path (typed chunk / dict chunk) is covered once
             # without touching the pure payload parser.
@@ -23389,7 +23418,8 @@ class JiuWenSwarmDeepAdapter:
                                         {
                                             "event_type": "chat.final",
                                             "content": resolved_self_check,
-                                        }
+                                        },
+                                        preserve_run_answer=True,
                                     ),
                                     is_complete=False,
                                 )
@@ -23401,6 +23431,17 @@ class JiuWenSwarmDeepAdapter:
                         first_seen=first_chunk_seen,
                         failure=run_failure,
                     )
+                    if snapshot_projection:
+                        raw_ct = getattr(chunk, "type", None)
+                        if raw_ct == "__interaction__" and not (
+                            isinstance(getattr(chunk, "payload", None), dict)
+                            and chunk.payload.get("interaction_type") == "activate_confirm"
+                        ) and client_tool_request_event(getattr(chunk, "payload", None)) is None:
+                            continue
+                        if raw_ct == "controller_output":
+                            question = parse_common_stream_chunk(chunk)
+                            if isinstance(question, dict) and question.get("event_type") == "chat.ask_user_question":
+                                continue
                     if chunk_type in ("llm_reasoning", "chat.reasoning"):
                         continue
                     if chunk_type in ("llm_call_start", "llm_call_end"):
@@ -23470,6 +23511,8 @@ class JiuWenSwarmDeepAdapter:
                             self_check_buffer.on_tool_boundary()
                         continue
                     parsed_et = parsed.get("event_type")
+                    if parsed_et in ("chat.tool_call", "chat.tool_update", "chat.tool_result"):
+                        self_check_buffer.on_tool_boundary()
                     if parsed_et == "chat.reasoning":
                         continue
                     if parsed_et == "chat.delta":
@@ -23852,7 +23895,8 @@ class JiuWenSwarmDeepAdapter:
                             {
                                 "event_type": "chat.final",
                                 "content": resolved_self_check,
-                            }
+                            },
+                            preserve_run_answer=True,
                         ),
                         is_complete=False,
                     )

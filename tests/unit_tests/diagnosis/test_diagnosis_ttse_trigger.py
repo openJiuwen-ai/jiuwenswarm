@@ -256,7 +256,7 @@ async def test_trigger_dispatches_through_evolution_manager_silent_runner(
     scheduled_tasks: list[asyncio.Task[Any]] = []
 
     def _dispatch_silent(module_id: str, coro_factory: Any, *, session_id: str | None = None, task_label: str = ""):
-        dispatched.append((module_id, str(session_id or ""), task_label))
+        dispatched.append((module_id, session_id, task_label))
         scheduled_tasks.append(asyncio.create_task(coro_factory()))
         return SimpleNamespace(accepted=True, status="accepted", reason="")
 
@@ -271,13 +271,31 @@ async def test_trigger_dispatches_through_evolution_manager_silent_runner(
         agent_manager=SimpleNamespace(get_agent_for_session_nowait=lambda **_kwargs: _channel_agent(child)),
         channel_id="web",
         session_id="session-managed",
-        signals=[_signal("tt-m1", outcome="fail", score=0.0, query="managed diagnosis")],
+        signals=[
+            _signal("tt-m1", outcome="fail", score=0.0, query="managed diagnosis 1"),
+            _signal("tt-m2", outcome="success", score=1.0, query="managed diagnosis 2"),
+        ],
     )
     assert ttse_trigger._background_tasks == set()
-    assert dispatched == [("ttse", "session-managed", "diagnosis")]
-    assert response == {"ok": True, "payload": {"results": {"tt-m1": {"result": "triggered"}}}}
+    # Each signal dispatches independently with session_id=None so active user turns are not marked dispatched.
+    assert dispatched == [
+        ("ttse", None, "diagnosis"),
+        ("ttse", None, "diagnosis"),
+    ]
+    assert response == {
+        "ok": True,
+        "payload": {
+            "results": {
+                "tt-m1": {"result": "triggered"},
+                "tt-m2": {"result": "triggered"},
+            }
+        },
+    }
 
     await asyncio.gather(*scheduled_tasks)
-    assert len(ttse_module.snapshots) == 1
-    assert ttse_module.snapshots[0]["ttse_task_query"] == "managed diagnosis"
+    assert len(ttse_module.snapshots) == 2
+    assert [s["ttse_task_query"] for s in ttse_module.snapshots] == [
+        "managed diagnosis 1",
+        "managed diagnosis 2",
+    ]
 
