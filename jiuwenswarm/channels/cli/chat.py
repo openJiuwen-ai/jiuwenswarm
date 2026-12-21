@@ -857,17 +857,32 @@ async def _run_interactive_loop(
                         if is_swarmflow_human_source(source):
                             # SwarmFlow human turns listen on the run's thin
                             # reply route rather than chat.user_answer.
-                            await client.send_request({
-                                "type": "req",
-                                "id": f"answer-{uuid_module.uuid4().hex[:12]}",
-                                "method": "chat.swarmflow_reply",
-                                "is_stream": False,
-                                "params": build_swarmflow_reply_params(
-                                    request["params"]["session_id"],
-                                    payload,
-                                    answers,
-                                ),
-                            })
+                            reply_params = build_swarmflow_reply_params(
+                                request["params"]["session_id"],
+                                payload,
+                                answers,
+                            )
+                            if not reply_params.get("correlation_id"):
+                                logger.warning(
+                                    "swarmflow_human interaction missing correlation_id; "
+                                    "cannot deliver reply (request_id=%s)",
+                                    request_id,
+                                )
+                                write_stderr(
+                                    "Warning: missing SwarmFlow correlation_id; "
+                                    "human reply could not be delivered.\n"
+                                )
+                            else:
+                                await client.send_request({
+                                    "type": "req",
+                                    "id": f"answer-{uuid_module.uuid4().hex[:12]}",
+                                    "method": "chat.swarmflow_reply",
+                                    "is_stream": False,
+                                    "params": {
+                                        "mode": request["params"].get("mode"),
+                                        **reply_params,
+                                    },
+                                })
                         elif source in INTERRUPT_RESUME_SOURCES and request_id:
                             # Interrupt resume: send via chat.send (streaming)
                             # to resume the paused agent task. Using

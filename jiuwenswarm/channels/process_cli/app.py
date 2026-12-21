@@ -548,6 +548,20 @@ def _answer_request(
     payload = interaction.payload or {}
     source = str(payload.get("source") or "")
     if is_swarmflow_human_source(source):
+        swarmflow_params = {
+            "mode": original.params.get("mode"),
+            "work_mode": original.params.get("work_mode"),
+            "project_dir": original.params.get("project_dir"),
+            "cwd": original.params.get("cwd"),
+            "trusted_dirs": original.params.get("trusted_dirs", []),
+            "supports_user_interaction": original.params.get("supports_user_interaction", True),
+            "supports_permission_approval": original.params.get("supports_permission_approval", True),
+            **build_swarmflow_reply_params(
+                original.session_id,
+                payload,
+                answers,
+            ),
+        }
         return (
             AgentRequest(
                 request_id=_new_request_id("answer"),
@@ -556,11 +570,7 @@ def _answer_request(
                 req_method=ReqMethod.CHAT_SWARMFLOW_REPLY,
                 is_stream=False,
                 timestamp=time.time(),
-                params=build_swarmflow_reply_params(
-                    original.session_id,
-                    payload,
-                    answers,
-                ),
+                params=swarmflow_params,
             ),
             False,
         )

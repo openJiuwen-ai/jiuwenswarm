@@ -272,6 +272,7 @@ async def test_cli_chat_routes_swarmflow_human_to_swarmflow_reply(
     reply_req = client.sent[1]
     assert reply_req["is_stream"] is False
     assert reply_req["params"] == {
+        "mode": "team.work.normal",
         "session_id": "sess-team-1",
         "run_id": "wf_run_42",
         "correlation_id": "Human Gate:hitl:gate:0",
@@ -312,6 +313,7 @@ async def test_cli_chat_swarmflow_human_empty_input_sends_skip_and_fallback_targ
     assert [req["method"] for req in client.sent] == ["chat.send", "chat.swarmflow_reply"]
     assert client.sent[1]["is_stream"] is False
     assert client.sent[1]["params"] == {
+        "mode": "team.work.normal",
         "session_id": "sess-team-1",
         "run_id": "wf_fallback",
         "correlation_id": "review:host:0",
@@ -329,7 +331,15 @@ async def test_process_cli_answer_request_and_consume_dispatch_swarmflow_reply(
         session_id="sess-repl-1",
         req_method=ReqMethod.CHAT_SEND,
         is_stream=True,
-        params={"mode": "team.work.normal", "supports_user_interaction": True},
+        params={
+            "mode": "team.work.normal",
+            "work_mode": "work",
+            "project_dir": "/tmp/project",
+            "cwd": "/tmp/project",
+            "trusted_dirs": ["/tmp/project"],
+            "supports_user_interaction": True,
+            "supports_permission_approval": False,
+        },
     )
     interaction = RuntimeEvent(
         request_id="req-team-1",
@@ -346,12 +356,20 @@ async def test_process_cli_answer_request_and_consume_dispatch_swarmflow_reply(
     assert resumes_stream is False
     assert answer_req.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY
     assert answer_req.is_stream is False
-    assert answer_req.params == {
+    expected_params = {
+        "mode": "team.work.normal",
+        "work_mode": "work",
+        "project_dir": "/tmp/project",
+        "cwd": "/tmp/project",
+        "trusted_dirs": ["/tmp/project"],
+        "supports_user_interaction": True,
+        "supports_permission_approval": False,
         "session_id": "sess-repl-1",
         "run_id": "wf_run_42",
         "correlation_id": "Human Gate:hitl:gate:0",
         "answer": "approve_v2",
     }
+    assert answer_req.params == expected_params
 
     monkeypatch.setattr(
         process_cli_app,
@@ -418,12 +436,7 @@ async def test_process_cli_answer_request_and_consume_dispatch_swarmflow_reply(
     assert client.answered == []
     assert len(client.invoked) == 1
     assert client.invoked[0].req_method == ReqMethod.CHAT_SWARMFLOW_REPLY
-    assert client.invoked[0].params == {
-        "session_id": "sess-repl-1",
-        "run_id": "wf_run_42",
-        "correlation_id": "Human Gate:hitl:gate:0",
-        "answer": "approve_v2",
-    }
+    assert client.invoked[0].params == expected_params
     assert any(ev.event_type == "chat.delta" for ev in renderer.rendered)
 
 
@@ -517,3 +530,37 @@ async def test_process_cli_consume_surfaces_failed_swarmflow_reply_and_preserves
     assert renderer.failed is True
     assert len(client.invoked) == 1
     assert client.invoked[0].params["skip"] is True
+
+
+@pytest.mark.asyncio
+async def test_cli_chat_warns_instead_of_sending_when_correlation_id_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_tty_env(monkeypatch)
+    inputs = iter(["approve", ""])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+
+    events = [
+        {
+            "type": "event",
+            "event": "chat.ask_user_question",
+            "payload": {
+                "event_type": "chat.ask_user_question",
+                "request_id": "",
+                "source": SWARMFLOW_HUMAN_SOURCE,
+                "questions": [{"question": "Continue?"}],
+            },
+        },
+        {
+            "type": "event",
+            "event": "chat.processing_status",
+            "payload": {"is_processing": False},
+        },
+    ]
+    client = _FakeGatewayClient(events)
+    renderer = _StubGatewayRenderer()
+
+    code = await _run_interactive_loop(client, renderer, _team_chat_request())
+
+    assert code == 0
+    assert [req["method"] for req in client.sent] == ["chat.send"]
