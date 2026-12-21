@@ -1219,6 +1219,7 @@
       "noSupportingModel": "目前没有支持算力亲和的模型，请先在“模型”中配置。"
     },
     "voice": {
+      "playback": "语音播放",
       "connectionFailed": "连接失败，请检查接口地址、API Key 和模型后重试。",
       "connectionSuccess": "模型连接验证成功",
       "testConnection": "测试模型连接",
@@ -1856,6 +1857,10 @@
       "task_asr_enabled": {
         "title": "语音转写",
         "description": "开启后，任务对话可以使用麦克风进行语音转写。"
+      },
+      "automatic_tts_enabled": {
+        "title": "自动朗读回复",
+        "description": "在此浏览器中使用已配置的语音合成模型自动朗读聊天回复。"
       },
       "skill_evolution": {
         "title": "本地技能自动演进与沉淀",

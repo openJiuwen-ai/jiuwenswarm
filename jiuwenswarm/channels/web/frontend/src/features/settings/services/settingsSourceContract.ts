@@ -16,7 +16,8 @@ const MODEL_RESPONSE_LANGUAGE_COMPONENTS = new Map<string, SimpleSettingComponen
 ]);
 
 export function isSettingsSource(value: unknown): value is SettingsSource {
-  return value === 'config' || value === 'browser' || value === 'locale' || value === 'multimodal' || value === 'personalContext' || value === 'modelResponseLanguage';
+  return value === 'config' || value === 'browser' || value === 'locale' || value === 'multimodal'
+    || value === 'personalContext' || value === 'modelResponseLanguage' || value === 'voicePlayback';
 }
 
 export function isSettingsSourceKey(source: SettingsSource, key: string): boolean {
@@ -26,6 +27,7 @@ export function isSettingsSourceKey(source: SettingsSource, key: string): boolea
   if (source === 'browser') return BROWSER_SETTING_COMPONENTS.has(key);
   if (source === 'locale') return LOCALE_SETTING_COMPONENTS.has(key);
   if (source === 'modelResponseLanguage') return MODEL_RESPONSE_LANGUAGE_COMPONENTS.has(key);
+  if (source === 'voicePlayback') return key === 'automatic_tts_enabled';
   return false;
 }
 
@@ -41,6 +43,7 @@ export function isSettingsSourceComponent(
   if (source === 'browser') return BROWSER_SETTING_COMPONENTS.get(key) === component;
   if (source === 'locale') return LOCALE_SETTING_COMPONENTS.get(key) === component;
   if (source === 'modelResponseLanguage') return MODEL_RESPONSE_LANGUAGE_COMPONENTS.get(key) === component;
+  if (source === 'voicePlayback') return key === 'automatic_tts_enabled' && component === 'switch';
   const field = SETTINGS_CONFIG_FIELD_BY_KEY.get(key);
   if (!field) return false;
   if (component === 'switch') return field.kind === 'boolean';
