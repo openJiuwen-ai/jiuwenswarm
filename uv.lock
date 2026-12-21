@@ -1814,19 +1814,19 @@ wheels = [
 
 [[package]]
 name = "fastmcp"
-version = "3.4.0"
+version = "3.4.17"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastmcp-slim", extra = ["client", "server"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/64/24/519739e98daf92ebc64580e9d3320649bf9a1612c029a913dd88c3474d73/fastmcp-3.4.0.tar.gz", hash = "sha256:29055fb6816f4862c615aabaf0112ae8feb8b469740db13403a0ce5b799ec1dc", size = 28754939, upload-time = "2026-06-03T02:32:40.206Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/de/b318af3288e00622fe5a26c0d32c778e3ee596a2a82c7d6da7b98411aa40/fastmcp-3.4.17.tar.gz", hash = "sha256:9281ce5ec0182d27f4f20bfe98f1d4819ead800a97b1594419dd8ba8942ba9d9", size = 28900023, upload-time = "2026-12-22T05:11:26.173Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e9/72/9f9bbfc3a8d26870dbdbbd633cd1c6f42b8d3bec379426c760676d936e86/fastmcp-3.4.0-py3-none-any.whl", hash = "sha256:34523083d6149400a0655a8aa769eb34f85b1ce6dac6d66efb07503ebbe5f44b", size = 8017, upload-time = "2026-06-03T02:32:38.05Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/4c/051ea8a54da95732353e32938e7c818a029759e3c2e52e35fbac5fad1ebf/fastmcp-3.4.17-py3-none-any.whl", hash = "sha256:2291b9ee2d7cb8cd01c33bfe04350ca9588143f386a01394313c13906871750d", size = 8028, upload-time = "2026-12-22T05:11:24.393Z" },
 ]
 
 [[package]]
 name = "fastmcp-slim"
-version = "3.4.0"
+version = "3.4.17"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "platformdirs" },
@@ -1836,22 +1836,25 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e7/b0/4da6078c2d6aa0a38a8b1ae0271e1ed400f9e2cd1b3b46e6453fb1fe2b75/fastmcp_slim-3.4.0.tar.gz", hash = "sha256:faa0ccf16e85ec4b9f79c006fed3546b866d7e6dba3f60cd32cd98e84753a496", size = 575895, upload-time = "2026-06-03T02:32:18.744Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/b5/e05b746d9282e213d8633266a469af11b8eb693400250842275b5043c341/fastmcp_slim-3.4.17.tar.gz", hash = "sha256:273c109759acce307df75ef31f6e3ccd221c602acee4b68ae52d5a312fa81977", size = 623718, upload-time = "2026-12-22T05:10:46.612Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/66/cc283d4efd3faf325c26f51cfb43a118270ea732e70dda509f49d80ea625/fastmcp_slim-3.4.0-py3-none-any.whl", hash = "sha256:17cd0a1535972d3748d8c2416f0826dfc86c18df7a6cbc38602373277d44baa6", size = 748849, upload-time = "2026-06-03T02:32:17.435Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/af/24f90c3e28dadf34ff343d91611428024ef0cac4fc808e33555531d4dbf7/fastmcp_slim-3.4.17-py3-none-any.whl", hash = "sha256:ce9b7df030d2bc8d920ce49529e40483a7ef19879f5e21040b951f874be5ac94", size = 798334, upload-time = "2026-12-22T05:10:45.169Z" },
 ]
 
 [package.optional-dependencies]
 client = [
     { name = "authlib" },
+    { name = "certifi" },
     { name = "exceptiongroup" },
     { name = "httpx" },
     { name = "mcp" },
     { name = "opentelemetry-api" },
     { name = "py-key-value-aio", extra = ["filetree", "keyring", "memory"] },
+    { name = "starlette" },
 ]
 server = [
     { name = "authlib" },
+    { name = "certifi" },
     { name = "cyclopts" },
     { name = "exceptiongroup" },
     { name = "griffelib" },
@@ -1867,6 +1870,7 @@ server = [
     { name = "pyperclip" },
     { name = "python-multipart" },
     { name = "pyyaml" },
+    { name = "starlette" },
     { name = "uncalled-for" },
     { name = "uvicorn" },
     { name = "watchfiles" },
@@ -7722,7 +7726,7 @@ requires-dist = [
     { name = "discord-py", marker = "extra == 'harmony'", specifier = ">=2.4.0" },
     { name = "fastapi", specifier = ">=0.115,<1.0" },
     { name = "fastapi", marker = "extra == 'harmony'", specifier = ">=0.115" },
-    { name = "fastmcp", specifier = ">=2.14.2,<3.4.1" },
+    { name = "fastmcp", specifier = ">=3.4.9,<3.5" },
     { name = "filelock", specifier = ">=3.25.0,<4" },
     { name = "filelock", marker = "extra == 'harmony'", specifier = ">=3.25.0,<4" },
     { name = "gitcode-api", specifier = ">=1.2.20,<2" },
