@@ -94,6 +94,45 @@ def test_success_clears_stale_error():
     assert "error" not in state
 
 
+def test_node_warning_is_lifted_to_the_run_record():
+    bridge, store, _pushed = _bridge()
+    warning = "BGM generation failed: HTTP 429 - using a silent track"
+
+    bridge.on_node_result("n_music", {"text": "silent", "warning": warning})
+
+    saved = store.saved[-1]
+    assert saved["warning"] == warning
+    assert saved["warnings"] == [warning]
+    assert saved["node_states"]["n_music"]["status"] == "completed"
+
+    # A plain successful result must not erase the recorded fallback.
+    bridge.on_node_result("n_compose", {"text": "composed"})
+    saved = store.saved[-1]
+    assert saved["warning"] == warning
+
+
+def test_node_result_without_warning_leaves_no_run_warning():
+    bridge, store, _pushed = _bridge()
+
+    bridge.on_node_result("n_brief", {"text": "v2"})
+
+    saved = store.saved[-1]
+    assert "warning" not in saved
+    assert "warnings" not in saved
+
+
+def test_warnings_are_deduped_after_truncation():
+    bridge, store, _pushed = _bridge()
+    head = "BGM generation failed: " + "x" * 480
+
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " one"})
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " two"})
+
+    saved = store.saved[-1]
+    assert len(saved["warnings"]) == 1
+    assert len(saved["warnings"][0]) == 500
+
+
 def test_restart_clears_stale_error():
     bridge, store, _pushed = _bridge()
 

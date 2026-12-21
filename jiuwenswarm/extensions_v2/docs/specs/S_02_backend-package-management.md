@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-12-16 |
+| 最近修订 | 2026-12-21 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -23,9 +23,9 @@
 | `extensions.v2.install` | `paths: list[str]`，非空，每项为现有 ZIP 文件的绝对路径 | 安装 ZIP 扩展包，拒绝目录；同标识的新版本保留旧版本并切换生效，已存在的同版本（含组合包）以 FAILED Report 返回 `PACKAGE_EXISTS` |
 | `extensions.v2.install` | `package_ids: list[str]`，可选 `version: str` | 按包 ID 从本地预设或 Hub 安装；目标版本已生效时幂等，换版本时保留旧副本并切换生效；Gateway 域包等待宿主加载结果，加载失败以 FAILED Report 返回并保持原版本生效 |
 | `extensions.v2.import` | `path: str`，现有 ZIP 的绝对路径，可选 `inspect: bool` | 由 AgentServer 受理并按 `package.domain` 处理。设置 `inspect: true` 只检查并返回包 ID |
-| `extensions.v2.uninstall` | `package_id: str`，可选 `version: str`；接口 2.0 另支持 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 不带 `version` 时卸载所有版本；带 `version` 时只删除该独立副本，其他版本与同名同版本的组合包成员不受影响 |
+| `extensions.v2.uninstall` | `package_id: str`，可选 `version: str` 和 `locale`。批量传 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 不带 `version` 时卸载所有版本。带 `version` 时只删除该独立副本，其他版本与同名同版本的组合包成员不受影响 |
 | `extensions.v2.reload` | `package_id: str`，可选 `version: str`（仅组合包） | 从安装副本热重载，不先卸载；指定版本时只处理该版本，未生效版本为空操作；独立插件携带 `version` 返回 `INVALID_PARAMS` |
-| `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str`；支持批量 `package_ids`，见 [S_21](S_21_system-plugin-list-api.md)；处理冲突时增加 `issue_id`、`locale`、`conflict_action: disable \| uninstall` 且 `enable=false` | 保留副本，启用或禁用插件；冲突选择经稳定 ID 复核后关闭或卸载所选版本并重新检测 |
+| `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str` 和 `locale`。批量传 `package_ids`，见 [S_21](S_21_system-plugin-list-api.md)。处理冲突时增加 `issue_id`、`conflict_action: disable \| uninstall` 且 `enable=false` | 保留副本，启用或禁用插件。冲突选择经稳定 ID 复核后关闭或卸载所选版本并重新检测 |
 | `extensions.v2.file.list` | `package_id: str`，可选 `version: str` | 列出包内可预览文件树；已安装版本读本地副本，指定版本时读该版本副本 |
 | `extensions.v2.file.read` | `package_id: str`、`path: str`，可选 `version: str` | 读取一个可预览文件；已安装版本读本地副本，指定版本时读该版本副本 |
 
@@ -40,6 +40,10 @@ Plan 或修改安装目录的参数。
 
 待处理安装同时返回 `pending_packages: [{package_id, version, operation_id}]`，操作 ID 与本批暂存副本一一对应。用户卸载暂存候选后，快照的 `cancelled_operations` 保留最近 1024 个取消标识，让其他客户端结束等待。
 
+按 ID 批量安装时，先去掉完全相同的请求 ID，再按请求位置关联每项的来源和结果。WebUI 依赖可以改变安装顺序，返回的 `reports` 和 `bundles` 仍按原请求顺序排列。同一安装目录的不同别名保留各自的结果。如果它们请求开启同一副本且存在冲突，`pending_packages` 中对应的项共享同一个 `operation_id`。
+
+企业版不发布 WebUI 界面扩展。启动检查和后台恢复保留 WebUI 安装记录、暂存副本和待开启请求，不设置 WebUI 启动阻塞标记。切回个人版后再检查和恢复。AgentServer 和 Gateway 的冲突检测仍生效。
+
 前端先检查本次操作是否取消，再逐个核对安装目标。仍在 `options` 中的独立插件或 `bundles` 中 ID 和版本均匹配的组合包继续等待。仅在 `packages` 中作为依赖出现的插件不受此限制。其余目标通过本机 `show` 返回的 `versionStates` 检查指定版本。所有目标均为 `active`、`standby`、`disabled` 或 `partial` 时完成，任一目标为 `failed` 或 `uninstalling` 时报告失败。其他冲突不影响本次结果，旧版本卡片也不能证明目标版本已安装。
 
 冲突快照可携带 `package_names` 展示名称。选项缺失、为空或不属于涉及包时拒绝该次快照并重试。较旧查询响应不得覆盖处理后的状态，断线或处理期间禁止重复提交。启动暂停期间不执行组合包恢复，不把尚未加载的成员标成失败；重放取消或异常时保留暂存，只清理本轮已处理的候选。运行期检测优先使用实际生效版本，跨宿主新增依赖从共享安装记录获取，不重新扫描目录。
@@ -48,7 +52,7 @@ Plan 或修改安装目录的参数。
 
 组合包先在临时副本中预检所有成员。弹窗根据 `bundles[成员 ID]` 的 `name`、`id`、`version` 和 `staged` 说明本次操作的范围。关闭只影响选中成员，其余成员重新检查。卸载会删除所示版本的整个组合包。若正在安装新包，则只取消该版本的本次安装。用户在同一个弹窗中做选择，点击卸载后直接执行。新用户复制工作区的状态准备规则见[冲突检测设计](../designs/system-plugin-conflict-detection.md#4-复制用户目录后如何恢复插件状态)。
 
-`install`（路径和包 ID 两种形式）及 `import` 接受可选 `locale: "zh" | "en"`，默认中文。任一宿主的共享 `startup_pending` 为 true 时，拒绝实际安装，返回“请先处理启动时发现的插件冲突。”或对应英文，不附 `code`。参数校验后即拒绝，不下载、不改安装记录、不添加候选；上传信息预览 `inspect=true` 不执行安装。管理器和暂存提交继续复核共享状态。启动扫描不使用旧暂存候选满足依赖，处理选择也不修改同 ID 的旧候选；两域启动完成后，候选独立重新检测再恢复。启动失败或中断保留状态；普通运行期安装冲突不阻止新的合法安装。完整顺序见[冲突检测设计](../designs/system-plugin-conflict-detection.md#22-启动与新安装的先后顺序)。Web 命令收到 `pending_conflict` 时提示先在弹窗处理，不将空安装报告解释为安装失败。
+`install`（路径和包 ID 两种形式）及 `import` 接受可选 `locale: "zh" | "en"`，默认中文。任一宿主的共享 `startup_pending` 为 true 时，拒绝实际安装，返回“请先处理启动时发现的插件冲突。”或对应英文，不附 `code`。参数校验后即拒绝，不下载、不改安装记录、不添加候选；上传信息预览 `inspect=true` 不执行安装。管理器和暂存提交继续复核共享状态。启动扫描不使用旧暂存候选满足依赖，处理选择也不修改同 ID 的旧候选；三域启动完成后，候选独立重新检测再恢复。启动失败或中断保留状态；普通运行期安装冲突不阻止新的合法安装。完整顺序见[冲突检测设计](../designs/system-plugin-conflict-detection.md#22-启动与新安装的先后顺序)。Web 命令收到 `pending_conflict` 时提示先在弹窗处理，不将空安装报告解释为安装失败。
 
 选择已安装版本时，直接重新启用该版本目录，不重新导入文件。已迁移的工作区只更新安装记录中的开关，不改写 `manifest.json`。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。
 切换时保留目标版本的来源和市场资源 ID。
@@ -69,9 +73,11 @@ Web 服务在发布锁内核对请求索引与当前已提交索引的包版本�
 Gateway 将 V2 管理请求转发给 AgentServer，并据共享安装记录同步自己的插件运行时。独立插件支持
 `agentserver`、`gateway` 和 `webui` 三个域。组合包成员支持 `agentserver` 和 `gateway`。
 
-WebUI 独立包沿用受管安装目录和启停请求。安装记录决定选中版本和启停状态。包缺少兼容依赖时可处于
-`pending`，启动后继续检查；升级中的旧活动版本在新版本发布成功前继续生效。补齐依赖后，后台提交等待中包的发布。
-禁用一个 WebUI 包也会停用它的待升级版本，保留安装副本，需显式启用才可再次发布。
+普通 WebUI 独立包由安装记录决定选中版本和开关。首次安装默认开启，清单中的旧 `enable` 不覆盖用户的选择。操作和恢复都不改清单。WebUI 只能依赖本域的有效版本，可以依赖只读的内置 WebUI 插件。启动、路径或 ID 安装、上传和重新开启都调用 Core 检查宿主版本、缺少依赖、依赖未开启、依赖版本不符和循环依赖。无效清单或入口按安装或加载失败处理。
+
+启动时，WebUI 冲突和受影响的依赖者不进入发布清单，其他插件正常发布。运行时先用选中版本检查，再提交开关。冲突选择由 AgentServer 按版本处理，Gateway 汇总查询结果。混合批次统一暂存，WebUI 按依赖顺序发布。升级冲突时，旧版继续使用。卸载待安装版本取消本次安装，卸载已安装版本删除指定副本。
+
+仅当依赖已被选中、版本满足且正在发布时，才在后台等发布结果。旧版程序留下的等待记录在下次启动时重新检查。主动关闭插件也会关闭待升级版本，冲突弹窗只关闭选中的版本。用户选择关闭后，补齐依赖不会自动开启该插件。
 对仍有安装副本且已禁用的 WebUI 包执行 `reload` 时，返回成功并保持禁用，不写安装记录或重新发布。等待依赖和加载失败的包不适用此规则。
 发布失败时沿用此前已提交的索引。重载、发布声明或资源内容改变时更新受影响包及其依赖者的激活代次。
 工作台在首次连接、重连、本地管理操作结束或进入其他栏目时检查当前清单。浏览器加载索引中的页内包。
@@ -80,9 +86,9 @@ WebUI 独立包沿用受管安装目录和启停请求。安装记录决定选�
 
 工作台读取 `webui/current.json` 时可用 `Prefer: wait=15` 等待首次发布。Python Web 发现尚未发布时监听发布文件变更，并在发布锁内读取已提交的清单。桌面读取还须满足本轮启动标识。等待窗口结束仍未发布时返回 204，工作台可继续等待。已提交的空清单有独立的索引地址。
 
-等待依赖的 WebUI 域包在后台提交发布并释放锁后，AgentServer 通过已有推送通道向曾上报 `ui.ready` 的 WebSocket 连接发送
+直接操作、处理冲突和后台重试共用发布通知。WebUI 域包提交发布并释放锁后，AgentServer 通过已有推送通道向曾上报 `ui.ready` 的 WebSocket 连接发送
 `webui.publication.changed`，同一连接只发一次。浏览器收到事件后重新读取 `webui/current.json`，以已提交的清单决定挂载内容。
-等待依赖或发布失败时不发送该事件。浏览器晚连接或重连时，以重新查询到的清单同步状态。
+仅暂存、等待依赖、重载已禁用的副本或发布失败时不发送该事件。浏览器晚连接或重连时，以重新查询到的清单同步状态。
 
 插件作者可从[页内 WebUI 插件入门](../../webui/README.md#编写页内-webui-插件)开始。
 
@@ -108,7 +114,7 @@ Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentSer
 | `extensions[]` | 后端域 | Core | `id`、`runtime=backend`、`module`；模块文件须位于包内。WebUI 独立包省略此字段 |
 | `package.domain` | 是 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer，`webui` 由 WebUI 发布器处理 |
 | `frontend` | WebUI 域 | WebUI 发布器 | `entry` 指向包内 `assets/` 下的 `.js` 或 `.mjs` |
-| `enable` | 否 | Core / 宿主 | 是否登记该包 Handler。缺失按 `true`；受管副本会补写为 `true`，`false` 时保留文件但不生效 |
+| `enable` | 否 | 宿主兼容旧清单 | 仅在首次迁移旧工作区时作为开关来源。新包不需要此字段，安装和切换不补写。用户开关保存在安装记录的 `enabled` |
 | `expose` | 否 | 宿主 | 本地预设扫描用；为 `true` 才出现在本地插件广场 |
 | `display` | 否 | 宿主 | 展示信息，字段见 1.3 |
 | `ui` | 否 | 宿主 | 槽位贡献，见 [F_07](../features/F_07_ui-contributions.md) |
@@ -154,6 +160,8 @@ Report 字段沿用 Core，`error` 编码为 `{code, message, params}`，不发�
 核对成功附 `state`，核对失败附 `query_error`，原始 `code` 和 `error` 保留。
 查询到当前状态不表示原操作成功，不补发 Report。查询请求失败不递归核对，取消继续传播。
 
+关闭或卸载前已确认存在运行中的依赖方时，操作直接被拒绝。单项请求按 `locale`（默认 `zh`，可选 `en`）提示用户先关闭哪个插件，省略错误码。普通操作附带当前状态或查询失败原因，不标为 `outcome=unknown`。弹窗处理请求只返回提示，保留待处理问题。
+
 安装响应另含 `installed_packages` 数组，各项为
 AgentServer 的运行记录为 `{package_id: str, version: str, install_path: str, generation: int}`。
 只收录本次成功 Report 对应的生效记录，包 ID 和 generation 均须匹配。WebUI 安装成功时返回安装记录中的
@@ -174,15 +182,14 @@ Gateway 下发该事件时保留完整结构，包括 `package_ids` 和 `session
 失败包不加入通知；全部失败时不发送通知。通知送达不等于插件自身渲染或业务验收通过。
 
 查询的 `state` 另含 `installed_packages`，各项为 `{package_id, version, domain, install_path}`。
+按 ID 查询只展示已接纳的副本。Core 按 ID 检查目录时可能先遇到运行中手工复制的异域包。此时 Swarm 核对安装记录和共享报告，保留实际归属错误。对未接纳的目录，从已过滤的全量结果中只取目标 ID 的状态、目录、在途调用和已发布处理函数。该规则仅用于查询。
 `domain` 从安装副本读取，清单不可读时为 `null`。WebUI 的 `query` 将选中副本的依赖编码到 `requires`，
 以包 ID 为键，以版本范围为值。`{}` 表示没有依赖，`null` 表示选中副本的清单无法读取，该行带有错误原因。
 ID 和版本从安装副本的 `manifest.json` 读取，路径取实际安装根，不执行包代码；因此未生效的副本也可以展示 ID。
 组合包成员位于 `<store>/<bundle_id>/<version>/plugins/<member>`，没有独立的版本段，只能按 manifest 取得身份。
 generation 保留为内部校验字段，不出现在命令结果中。目录和详情投影还提供 `enabled: bool`：
 已安装但禁用的系统插件仍出现在“我的扩展”，并显示开关；只对系统插件展示该开关。
-AgentServer Python 独立包的 `enabled` 以受管副本清单的 `enable` 为准，`active` 反映运行时是否激活。
-WebUI 独立包的 `enabled` 和 `active` 来自 V2 安装记录。
-安装来源记录中的历史 `enabled`、`active` 不得覆盖这两个投影字段；还原后无需依赖来源记录同步才能正确展示开关。
+已迁移工作区用安装记录的 `enabled` 表示用户选择。后端的 `active` 反映运行时是否激活，WebUI 的状态由发布流程写回安装记录。安装来源中的历史值不能覆盖当前选择。
 
 ### 2.1 系统插件还原记录
 
@@ -211,6 +218,8 @@ Web 服务故障时，持有启动器登记的本机恢复地址的管理员可�
 
 恢复进程不导入插件模块，只监听 `127.0.0.1`。恢复后写入一次性重启请求。父启动器重启 AgentServer 和 Gateway，正在处理的任务会中断。
 
+Web 服务不会随这次还原重启。个人版 AgentServer 在对外服务前核对恢复历史中的启动标识，仅当本次启动后有还原记录且存在普通 WebUI 安装记录时，才重新检查并发布还原后的选择。关闭最后一个插件也要更新清单。页面在重连时获取最新内容。复制来的历史和上次启动的还原记录不会触发额外发布。
+
 ### 2.2 安装来源与版本
 
 **持久化数据优先复用已有文件，同一项数据只在一处维护。** 确需新增文件时，说明现有文件为什么不适合、谁负责读写，以及旧用户怎样升级。
@@ -233,7 +242,7 @@ Web 服务故障时，持有启动器登记的本机恢复地址的管理员可�
 
 按外层包 ID 排除自带插件后，检查所有包和成员 ID。内置插件固定开启，不出现在管理查询中。重复 ID 会阻止页面操作，服务仍可启动。用户已有的同 ID 普通副本可单独卸载。安装和配置示例见[内置系统插件](../../../../docs/zh/extension/内置系统插件.md)。
 
-Python Web 启动时先调用 `await prepare_packages()`，再将返回的安装记录交给 `await publish_webui_packages(data)`，独立发布 WebUI 清单。关闭的普通插件、与内置 ID 冲突的副本不能进入清单。两个后端各自加载本域插件，后端之间的依赖以运行报告为准。
+Python Web 启动时先调用 `await prepare_packages()`。准备阶段把 WebUI 问题和 `startup_pending.webui` 随首次启动选择保存。`await publish_webui_packages(data)` 发布前重新读取当前安装记录，提交时复核版本和开关。关闭的普通插件、与内置 ID 冲突的副本不能进入清单。两个后端各自加载本域插件，后端之间的依赖以运行报告为准。
 
 目录卡片与详情页字段：
 
@@ -249,6 +258,8 @@ Python Web 启动时先调用 `await prepare_packages()`，再将返回的安装
 按包 ID 安装时：目标版本已生效直接返回成功；目标版本尚未安装时从 Hub 下载或使用本地副本，
 先停用当前版本再启用目标版本，旧版本文件保留在工作区。用户上传与预设包记录 `origin=user` / `origin=preset`，
 Hub 下载记录 `origin=hub` 与 `asset_id`。用户上传的包可在详情页发布，发布类型为 `system_plugin`。
+
+按 ID 安装时，下载包的外层清单必须与市场返回的包 ID、版本一致。复用已安装副本时，外层清单必须与所选副本的 ID、版本一致。指定版本时还须与请求的版本一致。身份不符按 `EXTENSION_MANIFEST_INVALID` 返回中英文错误提示，整批在修改开关、暂存或安装前结束。
 
 Gateway 域的独立包由 Gateway 进程加载，AgentServer 在界面请求（带 `extensions_v2_require_all_members`）
 下等待该副本的加载结果，最多 30 秒：加载失败返回 FAILED Report，切换前生效的版本恢复生效；
@@ -281,6 +292,8 @@ Gateway 保留失败 payload。Web 按 Report.status 判断成功或失败；超
 安装、查询、卸载和重载结果明确标注 `package_id`。安装成功展示版本和安装目录，
 提示修改安装副本后执行热重载；无参数查询按包 ID 升序显示共享报告中的 package_id、domain 和生效版本，
 并将当前进程所属包的运行状态和目录合并在同一包下；指定 ID 的查询显示该包详情，不向用户显示 generation 或内部进程 ID。
+
+WebUI 的安装结果在 `installed_packages` 中标明 `domain=webui`，不生成后端运行编号。网页命令仅在同一插件 ID 对应唯一的 WebUI 安装结果时显示该目录。查询时按共享记录的域、插件 ID 和 `active_version` 标明生效副本。
 
 ## 4. 不变量与边界
 

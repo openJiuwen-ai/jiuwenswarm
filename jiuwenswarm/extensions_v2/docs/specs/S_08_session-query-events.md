@@ -1,6 +1,6 @@
 # 会话查询事件公共协议
 
-最近修订 2026-12-07。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。
+最近修订 2026-12-21。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。session.metadata 沿用公共查询链，字段见 S_27。
 
 ## 1. 能力、粒度与调用位置
 
@@ -16,10 +16,11 @@
 | session.turns | {}（无参数） | int 或 None |
 | session.usage | 可选 breakdown/columns | dict |
 | session.state | {}（无参数） | SessionStateView 或 None；当前宿主运行快照 |
+| session.metadata | {}（无参数） | dict 或 None，当前会话已保存的公开资料 |
 
 ## 2. 事件参数与可信上下文
 
-除 usage 外的七个无参数事件输入必须为空 Mapping，不能添加 session_id/cwd/model/origin。usage 仅接受 breakdown/columns：breakdown 为 summary/full；columns 为正整数且不是 bool。初始参数为只读映射；USER 改写 usage 参数应复制成新对象并传 next，所有参数在 next 边界重新验证。Matcher 只在 trigger 初始匹配，参数改写不重新匹配。
+除 usage 外的无参数事件输入必须为空 Mapping，不能添加 session_id/cwd/model/origin。usage 仅接受 breakdown/columns：breakdown 为 summary/full；columns 为正整数且不是 bool。初始参数为只读映射；USER 改写 usage 参数应复制成新对象并传 next，所有参数在 next 边界重新验证。Matcher 只在 trigger 初始匹配，参数改写不重新匹配。
 
 | 字段 / 对象 | 类型 / 默认 | 谁提供 | 准确含义 | 怎么填写或消费 |
 | --- | --- | --- | --- | --- |
@@ -57,6 +58,7 @@ USER 可在 next 前后增加操作、返回合法替代值或明确拒绝；BUI
 - messages：[S_06](S_06_session-history-ops.md)，无参数数组；产品分页服务保留在内部
 - turns/usage：[S_07](S_07_session-usage-ops.md)，usage 对齐 context/rateLimits/可选 cost
 - state：[S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md)，已有会话当前宿主运行快照；不是状态变更通知
+- metadata 见 [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md)，仅暴露公开字段的独立副本。
 
 Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，口径见 [S_07](S_07_session-usage-ops.md)。其他查询、`append` 和 `files/read_file` 沿用其现有宿主范围。
 
@@ -95,6 +97,7 @@ Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，
 | session.turns | [F_20](../features/F_20_session-turns.md) | [S_07](S_07_session-usage-ops.md) |
 | session.usage | [F_17](../features/F_17_session-usage.md) | [S_07](S_07_session-usage-ops.md) |
 | session.state | [F_20261207_1540_session-state](../../../../.agents/agent-docs/features/F_20261207_1540_session-state.md) | [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md) |
+| session.metadata | [F_20261214_1744_session-metadata](../../../../.agents/agent-docs/features/F_20261214_1744_session-metadata.md) | [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
 
 逐项字段、用户案例和独立验收在各 feature 维护；共享历史实施记录见[EXTV2-22 历史验证记录](../designs/extensions-v2-development-plan.md#extv2-22-七项查询事件化历史验证记录)，编号沿革见[文档编号映射](../designs/extensions-v2-development-plan.md#extv2-22-文档编号映射)。历史验证保留原日期和范围，本次文档整理不构成业务、模型或浏览器测试的新结果。
 

@@ -282,6 +282,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261130_2109_worker-failure-history](jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
+| [B_20261218_1152_windows-elevation-retry](jiuwenswarm/agents/harness/common/B_20261218_1152_windows-elevation-retry.md) | B | Windows 管理员授权后重复请求与结果误判 | ShowHsiang | 无独立 D：用户确认直接修复现有命令执行与审批行为，不新增权限模式。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-memory"></a>
 
@@ -578,6 +579,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
+| [B_20261214_1525_calendar-modal-month-reset](jiuwenswarm/channels/web/frontend/B_20261214_1525_calendar-modal-month-reset.md) | B | 日期范围日历翻月后关闭再打开不回当前月，翻页状态跨开关残留 | gunner_heart | 无独立 D：按既定缺陷修复队列（第二轮盲区检视批7 B-L9④）执行，无新增设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
@@ -860,6 +862,7 @@ generated: true
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
 | [B_20261217_1524_mixed-root-archive-reject](jiuwenswarm/common/B_20261217_1524_mixed-root-archive-reject.md) | B | 混合根资产包被当作单根包接受，顶层散落文件被静默忽略 | owen_20251203 | 无独立 D：无独立设计文档；属既有单根包判定契约的小范围修复，只补全判定口径，不改变解包流程与产物结构。 |
 | [B_20261215_1433_mcp-env-resolver-empty-store](jiuwenswarm/common/B_20261215_1433_mcp-env-resolver-empty-store.md) | B | 凭证库为空时 ${VAR} 占位符不回退系统环境变量，连接器把字面量发出去 | joker320 | 无独立 D：对齐 build_mcp_credential_resolver 与 connect_mcp 预检既有口径的一致性局部修复。 |
+| [B_20261218_1600_login-models-block-model-list](jiuwenswarm/common/B_20261218_1600_login-models-block-model-list.md) | B | 登录服务卡住时自定义模型列表超时 | zhangfuzhi | 无独立 D：局部修复，方案由用户确认后直接实施，没有独立设计；主要改动见 agent-gateway 仓同名记录。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import httpx
@@ -470,6 +471,9 @@ async def test_render_bgm_failure_leaves_silence_with_warning(
     assert result.output_ref is not None
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: OpenRouter google/lyria-3-pro-preview: HTTP 429 rate limited" in result.message
+    assert result.warning.startswith("BGM generation failed:")
+    assert "HTTP 429" in result.warning
+    assert result.warning.endswith("- using a silent track")
     assert len(events) == 1 and "HTTP 429" in events[0]
 
 
@@ -490,6 +494,7 @@ async def test_render_bgm_backend_exception_leaves_silence_with_warning(
     result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: music backend failed: KeyError" in result.message
+    assert result.warning.startswith("BGM generation failed: music backend failed: KeyError")
     assert len(events) == 1
 
 
@@ -509,7 +514,7 @@ async def test_render_bgm_lets_cancellation_through(tmp_path: Path, monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_unconfigured_handler_keeps_quiet_placeholder(
+async def test_enabled_incomplete_slot_warns_during_composition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from jiuwenswarm.server.runtime.designer.handlers import audio_nodes
@@ -518,9 +523,74 @@ async def test_unconfigured_handler_keeps_quiet_placeholder(
     events: list[str] = []
     ctx = _music_ctx(tmp_path, monkeypatch, events)
     result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
+    assert "not configured" in result.warning
+    assert "using a silent track" in result.warning
+    assert len(events) == 1
+
+
+@pytest.mark.asyncio
+async def test_disabled_optional_music_keeps_quiet_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime.designer.handlers import audio_nodes
+
+    monkeypatch.setattr(audio_nodes, "_synthesize_bed", lambda dest, **_k: False)
+    _configure(monkeypatch, enabled="false")
+    events: list[str] = []
+    ctx = _music_ctx(tmp_path, monkeypatch, events)
+    result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
     assert "no music API" in result.message
     assert "WARNING" not in result.message
+    assert result.warning == ""
     assert events == []
+
+
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [
+        ({"enabled": "false", "protocol": "openrouter", "api_key": "k"}, "Enable Music Generation in Settings"),
+        ({}, "not configured"),
+        ({"protocol": "openrouter"}, "MUSIC_GEN_API_KEY"),
+        ({"protocol": "vllm-omni"}, "MUSIC_GEN_API_BASE"),
+    ],
+)
+@pytest.mark.parametrize("cascade", [False, True])
+def test_canvas_music_rerun_refuses_invalid_settings_before_dispatch(monkeypatch, settings, reason, cascade):
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter
+
+    _configure(monkeypatch, **settings)
+    node = {"id": "bed", "type": "audio", "config": {"role": "music"}}
+    graph = {"graph_id": "film", "nodes": [node], "edges": [], "metadata": {}}
+    monkeypatch.setattr(designer_adapter, "_store", SimpleNamespace(get_graph=lambda _id: graph))
+    payload, error, code = designer_adapter._start_run(
+        {"graph_id": "film", "node_id": "bed", "cascade": cascade}
+    )
+    assert payload is None
+    assert code == "BAD_REQUEST"
+    assert reason in error
+
+
+def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter
+
+    _configure(monkeypatch, enabled="false")
+    check = designer_adapter._music_rerun_problem
+    audio = {"id": "bed", "type": "audio", "config": {}}
+    assert "switched off" in check({}, audio)
+    assert check({}, {**audio, "config": {"interaction_mode": "upload"}}) is None
+    assert check({}, {**audio, "config": {"pipeline": "speech"}}) is None
+    assert check({}, {"id": "scene", "type": "image"}) is None
+    track = tmp_path / "track.mp3"
+    track.write_bytes(b"audio")
+    graph = {"metadata": {"user_references": [{"id": "ref_01", "kind": "audio", "uri": track.as_uri()}]}}
+    assert check(graph, audio) is None
+    assert check(graph, {**audio, "config": {"prompt": "  "}}) is None
+    requested = {**audio, "config": {"pipeline": "music", "prompt": "new piano theme"}}
+    assert "switched off" in check(graph, requested)
+    track.unlink()
+    assert "switched off" in check(graph, audio)
+    _configure(monkeypatch, enabled="true", protocol="openrouter", api_key="k")
+    assert check({}, audio) is None
 
 
 class _DummySpawner:

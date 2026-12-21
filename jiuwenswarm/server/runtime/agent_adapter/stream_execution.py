@@ -274,11 +274,12 @@ class StreamExecutionService:
                 )
             return
 
-        # 无状态 RPC（skills / plugins / Skill Graph）不需要 adapter，
+        # 无状态 RPC（skills / MCP 市场与连接管理 / plugins / Skill Graph）不需要 adapter，
         # 委托给非流式 handler 并包装为单个 chunk，避免触发 adapter 懒初始化。
         # skilldev 已由上面的流式分支处理，这里不会再命中。
         for stateless_handler in (
             facade._handle_skills_request,
+            facade._handle_mcp_request,
             facade._handle_session_asset_request,
             facade._handle_plugins_request,
             facade._handle_package_catalog_request,

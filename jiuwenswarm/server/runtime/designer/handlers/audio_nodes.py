@@ -195,7 +195,9 @@ def _node_label(node: DesignerGraphNode | None) -> str:
     return str((node or {}).get("label") or "").strip()
 
 
-def _audio_result(path: Path, message: str, *, node_label: str = "") -> NodeResult:
+def _audio_result(
+    path: Path, message: str, *, warning: str = "", node_label: str = ""
+) -> NodeResult:
     mime = _AUDIO_MIME.get(path.suffix.lower(), "audio/mpeg")
     ref = file_output_ref(path, kind=NODE_TYPE_AUDIO, mime_type=mime)
     # The material library lists generated audio by output_ref.label; keep it on the
@@ -206,6 +208,7 @@ def _audio_result(path: Path, message: str, *, node_label: str = "") -> NodeResu
     return NodeResult(
         output_ref=ref,
         message=message,
+        warning=warning,
     )
 
 
@@ -213,11 +216,24 @@ async def _silent_placeholder(
     ctx: NodeExecutionContext, *, duration: float, warning: str = "", node_label: str = ""
 ) -> NodeResult:
     reason = f"WARNING: {warning}" if warning else "no music API"
+    # A failed backend is a non-fatal fallback, not a completed generation:
+    # carry it on NodeResult.warning so the run record and canvas report it.
+    caveat = f"BGM generation failed: {warning} - using a silent track" if warning else ""
     dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{SILENT_MUSIC_PLACEHOLDER_TOKEN}.m4a"
     if await run_off_loop(partial(_synthesize_bed, dest, duration=duration, kind="music")):
-        return _audio_result(dest, f"music placeholder silent {duration:.0f}s ({reason})", node_label=node_label)
+        return _audio_result(
+            dest,
+            f"music placeholder silent {duration:.0f}s ({reason})",
+            warning=caveat,
+            node_label=node_label,
+        )
     _write_empty_music_placeholder(dest)
-    return _audio_result(dest, f"music placeholder empty file ({reason}; no ffmpeg)", node_label=node_label)
+    return _audio_result(
+        dest,
+        f"music placeholder empty file ({reason}; no ffmpeg)",
+        warning=caveat,
+        node_label=node_label,
+    )
 
 
 async def render_bgm(
@@ -248,9 +264,7 @@ async def render_bgm(
 
 def reusable_music_path(graph: dict, node: DesignerGraphNode) -> Path | None:
     """Only reuse an uploaded soundtrack when the node has no new generation prompt."""
-    from jiuwenswarm.server.runtime.designer.user_references import (
-        user_reference_audio_path,
-    )
+    from jiuwenswarm.server.runtime.designer.user_references import user_reference_audio_path
 
     cfg = node.get("config") or {}
     if str(cfg.get("prompt") or "").strip():
@@ -280,14 +294,16 @@ async def _try_music_api(
     duration_sec: float,
     instructions: str = "",
 ) -> tuple[NodeResult | None, str]:
-    """(generated bed, "") or (None, warning); no warning when no backend is configured."""
+    """An intentionally disabled optional soundtrack can stay silent in a full run."""
     from jiuwenswarm.server.runtime.designer.music_generation import (
         MusicRequest,
         generate_music,
-        music_problem,
+        music_slot,
     )
 
-    if music_problem():
+    # Explicit canvas requests are checked before dispatch. For an enabled
+    # slot let generate_music report missing configuration just like a provider failure.
+    if not music_slot().enabled:
         return None, ""
     caption = bgm_caption(node, ctx, instructions)
     result = await generate_music(
