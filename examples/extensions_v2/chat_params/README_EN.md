@@ -29,6 +29,21 @@ model API arguments and do not override the session, content, model or permissio
 If another USER removes individual report fields after next returns, the prompt consumer
 uses the defaults above for missing fields. A removed or empty namespace adds no report block.
 
+### Try `ops.request.params()` with `/report_preview`
+
+Install version 1.1.0 on a Server that provides the new Ops method. Change `query` in
+the example above to `/report_preview` and keep `extension_params` in that request.
+The `server.run_command` handler calls `await ops.request.params()` before model execution
+and prints only the three supported report options.
+
+```json
+{"style": "brief", "max_items": 3, "include_summary": false}
+```
+
+Send `/report_preview` again without the extension field. The current request receives the
+defaults `brief / 5 / true`. Any plugin handler within the live, confirmed request may use
+the same Ops method independently of `prompt.context`. Completed requests are unavailable.
+
 `CHAT_PARAMS_READY session=... request=...` logs the USER invocation. Verify the final
 Adapter input as well: a log line alone does not prove the prompt was consumed.
 `max_items=0` produces CHAT_PARAMS_DENIED / EXAMPLE_REPORT_INVALID_COUNT before Adapter or
