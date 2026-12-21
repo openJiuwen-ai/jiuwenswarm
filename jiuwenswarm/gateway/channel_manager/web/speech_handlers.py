@@ -1,17 +1,31 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Speech RPCs for the existing chat, with no Agent execution or duplex dependency."""
 
 import asyncio
 import base64
 import logging
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
-from jiuwenswarm.common import speech
-from jiuwenswarm.common.service_errors import service_failure
+from jiuwenswarm.common import speech, voice_matching
 from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.service_errors import service_failure
 from jiuwenswarm.common.utils import append_jsonl_log
 
 logger = logging.getLogger(__name__)
+
+
+def _voice_summaries(catalog: Any) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": voice.name,
+            "voice_id": voice.provider_voice_id,
+            "languages": list(voice.languages),
+        }
+        for voice in catalog.voices
+    ]
 
 
 def _log_speech(event):
@@ -38,32 +52,48 @@ def create_voice_handlers(
 
     async def tts_synthesize(ws, req_id, params, session_id):
         started_at = time.perf_counter()
-        text = str(params.get("text") or "").strip() if isinstance(params, dict) else ""
+        params = params if isinstance(params, dict) else {}
+        text = str(params.get("text") or "").strip()
+        voice_error = ""
+        try:
+            voice = speech.resolve_tts_voice(params.get("voice"), "")
+        except (TypeError, ValueError) as exc:
+            voice = ""
+            voice_error = str(exc)
         request_log = {
             "stage": "tts_requested",
             "request_id": str(req_id),
             "session_id": str(session_id or ""),
             "text_chars": len(text),
             "text_preview": text[:300],
+            "voice": voice,
         }
         await asyncio.to_thread(log_event, request_log)
+        error = ""
         if not text or len(text) > speech.MAX_TTS_TEXT_CHARS:
+            error = f"text must contain 1-{speech.MAX_TTS_TEXT_CHARS} characters"
+        elif voice_error:
+            error = voice_error
+        if error:
             await asyncio.to_thread(log_event, {
                 **request_log,
                 "stage": "tts_failed",
                 "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
-                "error": f"text must contain 1-{speech.MAX_TTS_TEXT_CHARS} characters",
+                "error": error,
             })
             await channel.send_response(
                 ws,
                 req_id,
                 ok=False,
-                error=f"text must contain 1-{speech.MAX_TTS_TEXT_CHARS} characters",
+                error=error,
                 code="BAD_REQUEST",
             )
             return
         try:
-            audio, mime, model = await speech.synthesize_speech(text)
+            if voice:
+                audio, mime, model = await speech.synthesize_speech(text, voice=voice)
+            else:
+                audio, mime, model = await speech.synthesize_speech(text)
         except Exception as exc:  # noqa: BLE001
             error = service_failure(exc, stage="TTS 合成", request_id=req_id)
             await asyncio.to_thread(log_event, {
@@ -100,6 +130,85 @@ def create_voice_handlers(
                 "model": model,
             },
         )
+
+
+    async def voice_catalog_upload(ws, req_id, params, session_id):
+        started_at = time.perf_counter()
+        content = params.get("content") if isinstance(params, dict) else None
+        request_log = {
+            "stage": "tts_voice_catalog_upload_requested",
+            "request_id": str(req_id),
+            "session_id": str(session_id or ""),
+            "content_chars": len(content) if isinstance(content, str) else 0,
+        }
+        await asyncio.to_thread(log_event, request_log)
+        if not isinstance(content, str) or not content.strip():
+            error = "content must contain a YAML voice catalog"
+            await asyncio.to_thread(log_event, {
+                **request_log,
+                "stage": "tts_voice_catalog_upload_failed",
+                "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
+                "error": error,
+            })
+            await channel.send_response(ws, req_id, ok=False, error=error, code="BAD_REQUEST")
+            return
+        try:
+            catalog = await asyncio.to_thread(voice_matching.save_voice_catalog, content)
+        except (TypeError, ValueError) as exc:
+            error = str(exc)
+            await asyncio.to_thread(log_event, {
+                **request_log,
+                "stage": "tts_voice_catalog_upload_failed",
+                "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
+                "error": error,
+            })
+            await channel.send_response(ws, req_id, ok=False, error=error, code="BAD_REQUEST")
+            return
+        except Exception as exc:  # noqa: BLE001
+            error = service_failure(exc, stage="TTS voice catalog", request_id=req_id)
+            await asyncio.to_thread(log_event, {
+                **request_log,
+                "stage": "tts_voice_catalog_upload_failed",
+                "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
+                "error": error,
+                "error_type": type(exc).__name__,
+            })
+            await channel.send_response(ws, req_id, ok=False, error=error, code="TTS_ERROR")
+            return
+        await asyncio.to_thread(log_event, {
+            **request_log,
+            "stage": "tts_voice_catalog_uploaded",
+            "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
+            "voice_count": len(catalog.voices),
+        })
+        await channel.send_response(
+            ws,
+            req_id,
+            ok=True,
+            payload={
+                "success": True,
+                "path": str(voice_matching.user_voice_catalog_path()),
+                "configured": True,
+                "voices": _voice_summaries(catalog),
+            },
+        )
+
+
+    async def voice_catalog_get(ws, req_id, params, session_id):
+        path = voice_matching.user_voice_catalog_path()
+        payload: dict[str, Any] = {
+            "success": True,
+            "path": str(path),
+            "configured": path.is_file(),
+        }
+        if path.is_file():
+            try:
+                catalog = await asyncio.to_thread(voice_matching.load_voice_catalog_file, path)
+            except (TypeError, ValueError, OSError) as exc:
+                payload["error"] = str(exc)
+            else:
+                payload["voices"] = _voice_summaries(catalog)
+        await channel.send_response(ws, req_id, ok=True, payload=payload)
 
 
     async def video_transcribe(ws, req_id, params, session_id):
@@ -185,4 +294,6 @@ def create_voice_handlers(
     return {
         "video.transcribe": video_transcribe,
         "tts.synthesize": tts_synthesize,
+        "tts.voice_catalog.get": voice_catalog_get,
+        "tts.voice_catalog.upload": voice_catalog_upload,
     }

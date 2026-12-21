@@ -1707,6 +1707,16 @@ def test_task_chat_uses_general_asr_config_independent_from_joyai():
         assert change_set.reload_scopes == {"web_ui"}
 
 
+def test_tts_config_mapping_and_reload_scope():
+    assert config_set_handlers.CONFIG_SET_ENV_MAP["tts_api_base"] == "TTS_API_BASE"
+    assert config_set_handlers.CONFIG_SET_ENV_MAP["tts_api_key"] == "TTS_API_KEY"
+    assert config_set_handlers.CONFIG_SET_ENV_MAP["tts_model"] == "TTS_MODEL_NAME"
+    assert config_set_handlers.CONFIG_SET_ENV_MAP["tts_voice"] == "TTS_VOICE"
+    for env_key in config_set_handlers.TTS_ENV_KEYS:
+        change_set = config_set_handlers.ConfigChangeSet({env_key: "value"}, [])
+        assert change_set.reload_scopes == {"web_ui"}
+
+
 @pytest.mark.asyncio
 async def test_task_asr_rpc_returns_transcript(monkeypatch):
     channel = FakeWebChannel()
