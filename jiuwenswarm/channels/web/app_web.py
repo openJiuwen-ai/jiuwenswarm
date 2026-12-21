@@ -963,7 +963,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def _proxy_http(
         self, *, target: str | None = None, path: str | None = None,
-        stream_sse: bool = False, login_surface: str | None = None,
+        stream_sse: bool = False,
         stream_body: bool = False, upstream_host: str | None = None,
         omit_request_headers: frozenset[str] = frozenset(),
         stream_response: bool = False,
@@ -1006,14 +1006,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     continue
                 if normalized_key in omit_request_headers:
                     continue
-                if login_surface and normalized_key == "x-jiuwen-web-surface":
-                    continue
                 if normalized_key in self._UNTRUSTED_FORWARDED_HOST_HEADERS:
                     continue
                 forward_headers[key] = value
             forward_headers["Host"] = upstream_host or outer_host
-            if login_surface:
-                forward_headers["X-Jiuwen-Web-Surface"] = login_surface
 
             if stream_body:
                 # Large imports go through in chunks instead of being held in memory.
@@ -1592,7 +1588,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if path.startswith("/idp/"):
             target = os.getenv("USER_WEB_IDP_TARGET", "")
             if target:
-                self._proxy_http(target=target, path=self.path.removeprefix("/idp"), login_surface="user")
+                self._proxy_http(target=target, path=self.path.removeprefix("/idp"))
             else:
                 self._write_proxy_error(503, "identity service is unavailable")
             return True
