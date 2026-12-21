@@ -1,4 +1,4 @@
-"""Authenticated browser media bridge with server-owned vLLM-Omni tool execution."""
+"""Authenticated vLLM media bridge; business tools use the shared task RPC."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import websockets
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from jiuwenswarm.runtime.tool_calls import ToolCall, ToolCallCoordinator, ToolExecutionContext
-from .duplex_task_executor import JiuwenTaskExecutor
+from jiuwenswarm.runtime.tool_calls import ToolCall, ToolCallCoordinator, ToolExecutionContext, ToolResult
 from .realtime_tools import qwen_omni_tools
+from .realtime_gateway import realtime_upstream_error
 from .tool_adapters.vllm_omni import VllmOmniConfig, VllmOmniToolAdapter
 
 if TYPE_CHECKING:
@@ -61,8 +61,9 @@ async def check_connection() -> None:
         await adapter.configure(tools(), config)
         async for raw in socket:
             event = json.loads(raw)
-            if event.get("type") == "error":
-                raise ValueError("The upstream rejected the duplex configuration")
+            error = realtime_upstream_error(event, config.api_key)
+            if error:
+                raise ValueError(f"The provider rejected the session: {error[1]}")
             if event.get("type") in {"session.created", "session.updated"}:
                 adapter.adopt(event.get("session") or {}, tool_count=len(tools()))
                 await send({"type": "session.close"})
@@ -70,10 +71,57 @@ async def check_connection() -> None:
         raise ValueError("The upstream closed before confirming the duplex session")
 
 
+async def close(manager) -> None:
+    """Release this provider's tickets and await active bridge shutdown."""
+    registry = getattr(manager, "duplex_bridges", None)
+    if registry is not None:
+        del manager.duplex_bridges
+        await registry.close()
+
+
 def tools() -> tuple[dict, ...]:
     return tuple({"type": "function", **item["function"]}
-                 for item in qwen_omni_tools(queue_manager=True)
-                 if item["function"]["name"] in {"jiuwen_delegate", "jiuwen_queue_manage"})
+                 for item in qwen_omni_tools(queue_manager=True))
+
+
+class ForwardedToolExecution:
+    """Wait for a browser RPC receipt without owning its durable business task."""
+
+    def __init__(self, future: asyncio.Future, close: Callable[[], None]) -> None:
+        self.future, self.close = future, close
+
+    async def wait(self) -> ToolResult:
+        return await self.future
+
+    async def cancel(self, _reason: str) -> None:
+        self.close()
+        if not self.future.done():
+            self.future.cancel()
+
+
+class ForwardedToolExecutor:
+    def __init__(self) -> None:
+        self.pending: dict[str, asyncio.Future] = {}
+
+    def expect(self, call: ToolCall) -> None:
+        if call.call_id not in self.pending:
+            self.pending[call.call_id] = asyncio.get_running_loop().create_future()
+
+    async def start(self, call: ToolCall, _context: ToolExecutionContext) -> ForwardedToolExecution:
+        return ForwardedToolExecution(
+            self.pending[call.call_id], lambda: self.pending.pop(call.call_id, None),
+        )
+
+    def resolve(self, call_id: str, output: str) -> None:
+        future = self.pending.get(call_id)
+        if future is not None and not future.done():
+            future.set_result(ToolResult(True, output))
+
+    def close(self) -> None:
+        for future in self.pending.values():
+            if not future.done():
+                future.cancel()
+        self.pending.clear()
 
 
 class DuplexBridgeRegistry:
@@ -92,12 +140,7 @@ class DuplexBridgeRegistry:
             raise ValueError("Too many pending duplex sessions")
         token = uuid.uuid4().hex
 
-        async def credential_resolver(target: dict) -> str:
-            from .task_adapter import task_login_credential_ref
-
-            return await task_login_credential_ref(ws, target)
-
-        self.tickets[token] = (now + 30, owner, scope, instructions, credential_resolver)
+        self.tickets[token] = (now + 30, owner, scope, instructions)
         return VLLM_OMNI_PROXY_PATH + "?ticket=" + token
 
     async def serve(self, websocket: WebSocket) -> None:
@@ -111,16 +154,35 @@ class DuplexBridgeRegistry:
         try:
             await serve_session(
                 websocket, self.manager, ToolExecutionContext(ticket[1], ticket[2]), ticket[3],
-                credential_resolver=ticket[4],
             )
+        except (websockets.InvalidStatus, TimeoutError, OSError) as error:
+            if isinstance(error, websockets.InvalidStatus):
+                status = error.response.status_code
+                logger.warning("vLLM rejected the upstream WebSocket handshake: HTTP %s", status)
+                detail = {"code": status, "message": f"vLLM WebSocket handshake rejected (HTTP {status})"}
+            elif isinstance(error, TimeoutError):
+                detail = {"code": "timeout", "message": "vLLM WebSocket connection timed out"}
+            else:
+                detail = {"code": "connection_error", "message": "Could not connect to vLLM WebSocket"}
+                logger.warning("vLLM WebSocket setup failed: %s (errno=%s)", type(error).__name__, error.errno)
+            try:
+                async with asyncio.timeout(5):
+                    await websocket.send_text(json.dumps({"type": "error", "error": detail}))
+            except (TimeoutError, RuntimeError, WebSocketDisconnect):
+                logger.debug("Browser unavailable for vLLM setup error")
+            await self._close_failed_setup(websocket)
         except Exception:
             logger.exception("Could not establish managed duplex session")
-            try:
-                await websocket.close(code=1011, reason="Duplex backend connection failed")
-            except (RuntimeError, WebSocketDisconnect):
-                logger.debug("Browser disconnected during setup")
+            await self._close_failed_setup(websocket)
         finally:
             self.active.discard(task)
+
+    @staticmethod
+    async def _close_failed_setup(websocket: WebSocket) -> None:
+        try:
+            await websocket.close(code=1011, reason="Duplex backend connection failed")
+        except (RuntimeError, WebSocketDisconnect):
+            logger.debug("Browser disconnected during setup")
 
     async def close(self) -> None:
         self.tickets.clear()
@@ -135,8 +197,6 @@ async def serve_session(
     manager: VideoSearchManager,
     context: ToolExecutionContext,
     instructions: str = "",
-    *,
-    credential_resolver: Callable[[dict], Awaitable[str]] | None = None,
 ) -> None:
     config = VllmOmniConfig.from_environment()
     endpoint = config.endpoint()
@@ -152,29 +212,20 @@ async def serve_session(
                     await upstream.send(json.dumps(event, allow_nan=False))
 
         adapter = VllmOmniToolAdapter(send)
-        latest_frame = ""
-
-        def frame_lookup(_call: ToolCall) -> str:
-            return latest_frame
-
-        def map_media(event: dict) -> tuple[dict, ...]:
-            nonlocal latest_frame
-            commands = adapter.media_commands(event)
-            frames = event.get("video_frames") or []
-            if frames:
-                latest_frame = frames[0]
-            return commands
-
-        executor = JiuwenTaskExecutor(manager, frame_lookup=frame_lookup, credential_resolver=credential_resolver)
-        coordinator = ToolCallCoordinator(adapter, executor, context, timeout_s=config.timeout_s)
+        # Only protocol waits live here. Durable tasks belong to the normal RPC.
+        executor = ForwardedToolExecutor()
+        coordinator = ToolCallCoordinator(adapter, executor, context, timeout_s=None)
         ready = asyncio.Event()
         outgoing = asyncio.Queue(maxsize=128)
 
         async def browser_writer() -> None:
             while True:
                 event = await outgoing.get()
-                async with asyncio.timeout(5):
-                    await websocket.send_text(json.dumps(event))
+                try:
+                    async with asyncio.timeout(5):
+                        await websocket.send_text(json.dumps(event))
+                finally:
+                    outgoing.task_done()
 
         async def upstream_reader() -> None:
             configured = False
@@ -182,23 +233,56 @@ async def serve_session(
                 event = json.loads(raw)
                 kind = event.get("type")
                 if kind in {"session.created", "session.updated"}:
-                    adapter.adopt(event.get("session") or {}, tool_count=len(tools()))
                     if not configured:
+                        adapter.adopt(event.get("session") or {}, tool_count=len(tools()))
                         adapter.ready = configured = True
                         ready.set()
                         await outgoing.put({"type": "duplex.ready", "session": {
-                            "capabilities": adapter.capabilities,
+                            "capabilities": adapter.capabilities, "generation": adapter.generation,
                         }})
-                elif kind == "error" and not configured:
-                    raise ValueError("Backend rejected duplex configuration")
                 elif kind in {"session.closed", "session.expired", "session.resync_required"}:
+                    reason = event.get("reason")
+                    if not isinstance(reason, str) or not reason:
+                        reason = kind
+                    if config.api_key:
+                        reason = reason.replace(config.api_key, "[redacted]")
+                    await outgoing.put({"type": "session.closed", "reason": reason[:1500]})
+                    await outgoing.join()
                     return
+                elif kind == "error" and not configured:
+                    error = event.get("error")
+                    error = error if isinstance(error, dict) else {"message": error}
+                    detail: dict[str, str | int] = {"message": "Backend rejected duplex configuration"}
+                    for key in ("message", "code", "type", "status"):
+                        value = error.get(key)
+                        if isinstance(value, str) and value:
+                            if config.api_key:
+                                value = value.replace(config.api_key, "[redacted]")
+                            detail[key] = value[:1500]
+                        elif isinstance(value, int):
+                            detail[key] = value
+                    await outgoing.put({"type": "error", "error": detail})
+                    await outgoing.join()
+                    return
+                forward_call = False
                 for normalized in adapter.normalize(event):
+                    new_call = (normalized.kind == "call" and normalized.call is not None
+                                and normalized.call_id not in coordinator.entries
+                                and normalized.call_id not in coordinator.retired)
+                    if new_call:
+                        executor.expect(normalized.call)
                     await coordinator.handle(normalized)
+                    if new_call:
+                        entry = coordinator.entries[normalized.call_id]
+                        forward_call = entry.task is not None
+                        if not forward_call:
+                            executor.pending.pop(normalized.call_id, None)
                     if normalized.kind in {"response_done", "playback_done", "settled"}:
                         await adapter.flush_continuations()
-                # The browser never owns protocol configuration, tool output or continuation.
-                if configured and kind not in {"session.created", "session.updated"}:
+                # The shared browser session forwards business calls through authenticated task RPC.
+                is_call = (kind == "response.output_item.done"
+                           and event.get("item", {}).get("type") == "function_call")
+                if configured and kind not in {"session.created", "session.updated"} and (not is_call or forward_call):
                     await outgoing.put(event)
 
         async def browser_reader() -> None:
@@ -221,7 +305,7 @@ async def serve_session(
                     text = event.get("text")
                     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 16000:
                         raise ValueError("Invalid user text")
-                    for command in map_media({
+                    for command in adapter.media_commands({
                         "type": "input_audio_buffer.append", "audio": "",
                         "video_frames": event.get("video_frames", []),
                     }):
@@ -231,7 +315,28 @@ async def serve_session(
                         "type": "message", "role": "user",
                         "content": [{"type": "input_text", "text": text.strip()}],
                     }})
-                    await send({"type": "response.create"})
+                    continue
+                if kind == "duplex.tool_output":
+                    output = event.get("output")
+                    if not isinstance(output, str) or len(output) > 1 << 20:
+                        raise ValueError("Invalid tool receipt")
+                    executor.resolve(str(event.get("call_id") or ""), output)
+                    continue
+                if kind in {"duplex.context", "duplex.configure"}:
+                    text = event.get("text" if kind == "duplex.context" else "instructions")
+                    if not isinstance(text, str) or len(text) > 256000:
+                        raise ValueError("Invalid conversation context")
+                    if kind == "duplex.configure":
+                        await send({"type": "session.update", "session": {"instructions": text}})
+                    else:
+                        await send({"type": "conversation.item.create", "item": {
+                            "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}],
+                        }})
+                    continue
+                if kind == "duplex.response":
+                    # Tool-result continuation is already owned by the wire adapter.
+                    if not event.get("operation"):
+                        await adapter.request_response()
                     continue
                 if kind == "response.cancel" and adapter.capabilities.get("supports_barge_in"):
                     await send({"type": "response.cancel"})
@@ -243,29 +348,12 @@ async def serve_session(
                     event = {key: event[key] for key in _MEDIA_FIELDS if key in event}
                 elif kind == "input_audio_buffer.commit":
                     event = {"type": kind, "final": True, "create_response": True}
-                for command in map_media(event):
+                for command in adapter.media_commands(event):
                     await send(command)
-
-        async def session_watcher() -> None:
-            if not context.scope.startswith("task-duplex:"):
-                await asyncio.Future()
-            from jiuwenswarm.common.schema.message import ReqMethod
-            from .task_adapter import task_agent_query
-
-            session = context.scope.removeprefix("task-duplex:")
-            while True:
-                await asyncio.sleep(1)
-                metadata = await task_agent_query(
-                    manager.client, ReqMethod.SESSION_GET_METADATA,
-                    {"session_id": session}, session, context.owner_id,
-                )
-                if (not metadata or metadata.get("archived")
-                        or str(metadata.get("user_id") or "").strip() != context.owner_id):
-                    return
 
         await adapter.configure(tools(), config, instructions)
         operations = (
-            browser_writer(), upstream_reader(), browser_reader(), session_watcher(),
+            browser_writer(), upstream_reader(), browser_reader(),
             adapter.monitor_playback(config.timeout_s),
         )
         tasks = [asyncio.create_task(operation) for operation in operations]
@@ -296,6 +384,7 @@ async def serve_session(
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 await coordinator.close()
+                executor.close()
                 try:
                     await websocket.close(code=1000)
                 except (RuntimeError, WebSocketDisconnect):

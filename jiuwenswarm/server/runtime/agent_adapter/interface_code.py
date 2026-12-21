@@ -126,9 +126,7 @@ from jiuwenswarm.common.tool_ownership import (
     register_tool,
     unregister_tool,
 )
-from jiuwenswarm.common.utils import (
-    get_agent_workspace_dir,
-)
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.agent_adapter.code_agent_rail import CodeAgentRail
 from jiuwenswarm.server.runtime.agent_adapter.code_graph_flags import (
     CodeGraphFlags,
@@ -1198,6 +1196,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 model_client_config=model.model_client_config,
                 model_request_config=model.model_config,
             )})
+        await self._prepare_skill_retrieval_toolkit(config_base)
         self._instance = self._code_agent_spec.build(self._code_build_context)
         if self._moa_runtime is not None:
             self._apply_model_to_react_agent(model, session_id=self._parent_session_id)
@@ -1604,6 +1603,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 )
                 return
 
+        previous_profile = self._skill_retrieval_build_profile(getattr(self, "_config_base_cache", None))
         if self._custom_code_spec_active:
             # A caller-supplied Spec is the agent definition. Persisted config
             # may still refresh runtime caches, but it must not silently
@@ -1613,6 +1613,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 config_base,
                 env_overrides,
             )
+            await self._cancel_skill_retrieval_build_after_reload(previous_profile, config_base)
             await self._fan_out_reload_to_session_adapters(
                 config_base,
                 env_overrides,
@@ -1715,6 +1716,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             )
             if self._moa_runtime is not None:
                 new_context.moa = self._moa_runtime.config
+            await self._prepare_skill_retrieval_toolkit(config_base)
             parts = new_spec.resolve_parts(new_context)
             candidate_rails = list(parts.rails)
             parts.config.tool_owner_id = new_context.tool_owner_id
@@ -1837,6 +1839,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "[JiuwenSwarmCodeAdapter] reload produced a None spec or context"
             )
         self._commit_reload_fingerprints(reload_fingerprints)
+        await self._cancel_skill_retrieval_build_after_reload(previous_profile, config_base)
         self._code_agent_spec = new_spec
         self._code_build_context = new_context
         self._set_multimodal_runtime_state(new_context.artifacts.tools)
@@ -3045,11 +3048,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         resolved_language = self._resolve_runtime_language()
         resolved_channel = str(runtime_config.channel_id or
                                self._resolve_prompt_channel(runtime_config.session_id) or "web").strip() or "web"
-        a4p_config_base = (
-            self._config_base_cache
-            if isinstance(self._config_base_cache, dict)
-            else get_config()
-        )
+        a4p_config_base = self._a4p_runtime_config()
         self._sync_a4p_tools_for_runtime(
             a4p_config_base,
             resolved_channel,
@@ -3207,6 +3206,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     # ─── Tools 构建 ──────────────────────────
 
     async def _get_tool_cards(self, agent_id: str) -> list[Any]:
+        await self._prepare_skill_retrieval_toolkit(self._active_code_config())
         return self.build_code_tool_cards(agent_id)
 
     def build_code_tool_cards(self, agent_id: str) -> list[Any]:

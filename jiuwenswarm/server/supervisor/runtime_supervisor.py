@@ -1839,7 +1839,7 @@ class RuntimeSupervisor:
             if stderr_path is not None:
                 directory = stderr_path.parent
             else:
-                from jiuwenswarm.common.utils import get_logs_dir
+                from jiuwenswarm.common.paths import get_logs_dir
 
                 directory = get_logs_dir() / "runtime_diagnostics"
             self._last_dump_path = dump_runtime_state(directory, snapshot)

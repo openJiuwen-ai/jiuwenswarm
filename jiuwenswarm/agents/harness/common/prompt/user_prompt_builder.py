@@ -31,6 +31,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from openjiuwen.core.context_engine.processor.forked.compressor.support.util import INTERNAL_USER_PREFIXES
@@ -609,11 +610,45 @@ def _xml_text(text: str) -> str:
 
 
 def _xml_record(parent: ElementTree.Element, tag: str, values: dict[str, Any]) -> None:
+    attributes = ("url", "filename") if tag == "image" and "url" in values else _USER_FILE_ATTRIBUTES
     fields = {
         key: _xml_text(str(values[key]))
-        for key in _USER_FILE_ATTRIBUTES if isinstance(values.get(key), (str, int))
+        for key in attributes if isinstance(values.get(key), (str, int))
     }
     ElementTree.SubElement(parent, tag, fields)
+
+
+def _image_references(files: dict[str, Any], local_images: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project remote references in upload order without passing URLs to local image readers."""
+    items = files.get("uploaded_images")
+    if not isinstance(items, list) or not any(isinstance(item, dict) and item.get("url") for item in items):
+        return local_images
+    remaining = {image["path"]: image for image in local_images}
+    references = []
+    seen_urls: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") not in (None, "image"):
+            continue
+        path = str(item.get("path") or "").strip()
+        if path in remaining:
+            references.append(remaining.pop(path))
+            continue
+        value = item.get("url")
+        if not isinstance(value, str):
+            continue
+        url = value.strip()
+        if url in seen_urls or any(char.isspace() for char in url):
+            continue
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                continue
+        except ValueError:
+            continue
+        seen_urls.add(url)
+        references.append({"url": url, "filename": item.get("filename")})
+    references.extend(remaining.values())
+    return references
 
 
 def _render_user_message_with_context(
@@ -653,7 +688,8 @@ def _render_user_message_with_context(
         {"path": item.get("mediaPath"), "filename": item.get("filename"), "mime_type": item.get("mimeType")}
         for item in tool_context.get("mediaItems", []) if isinstance(item, dict)
     ]
-    images = _normalize_image_files([*native_images, *uploaded_images, *tool_images])
+    local_images = _normalize_image_files([*native_images, *uploaded_images, *tool_images])
+    images = _image_references(files, local_images)
     if images:
         block = ElementTree.SubElement(root, "images")
         for item in images:

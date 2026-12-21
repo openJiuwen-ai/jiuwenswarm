@@ -38,6 +38,7 @@ def test_global_default_selection_and_explicit_memory_options(monkeypatch):
     assert not managed._inherits_default_model({})
 
 
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 def test_local_model_update_uses_current_installation(tmp_path, monkeypatch):
     from jiuwen_memory_entry.local import client, discovery, home
     from jiuwenswarm.agents.harness.common.memory import plugin
@@ -68,6 +69,7 @@ def test_local_model_update_uses_current_installation(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scene", ["agent", "code", "team"])
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_local_capture_does_not_resolve_or_send_session_model(monkeypatch, scene):
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
     from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as builder
@@ -101,6 +103,7 @@ async def test_local_capture_does_not_resolve_or_send_session_model(monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_local_defaults_update_on_initialization_and_model_reload(tmp_path, monkeypatch):
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
     from jiuwen_memory_entry.local import client, discovery, home

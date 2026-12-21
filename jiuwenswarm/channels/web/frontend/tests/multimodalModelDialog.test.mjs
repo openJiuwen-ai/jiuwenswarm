@@ -13,6 +13,7 @@ const previousGlobals = new Map();
 let dom;
 let createRoot;
 let MultimodalModelDialog;
+let MultimodalModelsSettings;
 let MultimodalSettingsFeedback;
 let SettingsServicesProvider;
 let I18nextProvider;
@@ -36,6 +37,7 @@ before(async () => {
     stdin: {
       contents: `
         export { MultimodalModelDialog } from './src/features/settings/modules/models/MultimodalModelDialog';
+        export { MultimodalModelsSettings } from './src/features/settings/modules/models/MultimodalModelsSettings';
         export { MultimodalSettingsFeedback } from './src/features/settings/modules/models/MultimodalSettingsFeedback';
         export { SettingsServicesProvider } from './src/features/settings/services/SettingsServicesProvider';
         export { MultimodalSettingsStore } from './src/features/settings/services/multimodalSettings';
@@ -46,13 +48,20 @@ before(async () => {
     },
     bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external',
     loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
+    plugins: [{
+      name: 'svg-react-stub',
+      setup(plugin) {
+        plugin.onResolve({ filter: /\.svg\?react$/ }, () => ({ path: 'svg-icon', namespace: 'svg-react-stub' }));
+        plugin.onLoad({ filter: /.*/, namespace: 'svg-react-stub' }, () => ({ contents: 'export default () => null;' }));
+      },
+    }],
     define: { 'import.meta.glob': 'testAssetGlob', 'import.meta.env': '{}' },
     banner: { js: 'const testAssetGlob = () => ({});' },
   });
   const compiled = { exports: {} };
   const require = createRequire(import.meta.url);
   new Function('require', 'module', 'exports', result.outputFiles[0].text)(require, compiled, compiled.exports);
-  ({ MultimodalModelDialog, MultimodalSettingsFeedback, SettingsServicesProvider,
+  ({ MultimodalModelDialog, MultimodalModelsSettings, MultimodalSettingsFeedback, SettingsServicesProvider,
     MultimodalSettingsStore, SettingsSaveQueue, useRpcSettingsSource } = compiled.exports);
   ({ I18nextProvider } = require('react-i18next'));
   await i18n.init({
@@ -255,6 +264,15 @@ for (const purpose of ['understanding', 'generation']) {
     assert.equal(state.closed(), 0);
   });
 }
+
+test('generation saves a custom connection as the OpenAI connector, the only value the list must read as custom', async (t) => {
+  const state = await mountDialog(t, 'generation', 'zh', { add: true });
+  await fillConnection('generation', 'custom');
+  await act(async () => saveButton('generation').click());
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.writes[0].model.connection.provider, 'OpenAI');
+  assert.equal(state.writes[0].model.connection.protocol, 'openai');
+});
 
 function fieldNode(name) {
   return document.querySelector(`[data-testid$="-field"][data-variant="${name}"]`);
@@ -631,13 +649,13 @@ for (const language of ['zh', 'en']) {
     assert.equal(state.closed(),0);
   });
   for (const imageEnabled of [true, false]) {
-    test(`realtime uses shared fields and saves optional image capability (${language}, ${imageEnabled})`, async (t) => {
+    test(`realtime defaults to audio only and saves explicit image capability (${language}, ${imageEnabled})`, async (t) => {
       const state = await mountDialog(t, 'understanding', language, { add: true });
       await selectPurpose('realtime');
       assert.equal(document.querySelectorAll('.setting-row').length, 0);
       assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime')));
-      assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
-      if (!imageEnabled) await selectCapability('realtime_vision');
+      assert.ok(!get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
+      if (imageEnabled) await selectCapability('realtime_vision');
       await inputField('api_key', 'realtime-key');
       await act(async () => fieldNode('api_key').querySelector('input').dispatchEvent(
         new dom.window.FocusEvent('focusout', { bubbles: true }),
@@ -650,6 +668,31 @@ for (const language of ['zh', 'en']) {
       assert.equal(state.closed(), 1);
     });
   }
+
+  test(`Doubao 1.2.6.1 keeps image capability selected, reports the error and blocks save (${language})`, async (t) => {
+    const state = await mountDialog(t, 'understanding', language, { add: true });
+    await selectPurpose('realtime');
+    await act(async () => fieldNode('provider').querySelector('button').click());
+    await act(async () => document.querySelector('[role="option"][data-variant="doubao"]').click());
+    await inputField('model_name', '1.2.6.1');
+    await selectCapability('realtime_vision');
+
+    const capabilityField = fieldNode('capabilities');
+    assert.equal(capabilityField.querySelector('[role="alert"]')?.textContent,
+      i18n.t('settingsPanel.multimodal.realtimeImageUnsupported'));
+    assert.ok(capabilityField.textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
+    await inputField('api_key', 'realtime-key');
+    await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+    assert.equal(state.writes.length, 0);
+    assert.equal(state.closed(), 0);
+
+    await inputField('model_name', '1.3.0.0');
+    assert.equal(capabilityField.querySelector('[role="alert"]'), null);
+    await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+    assert.equal(state.writes.length, 1);
+    assert.deepEqual(state.writes[0].model.capabilities, ['realtime', 'realtime_vision']);
+    assert.equal(state.closed(), 1);
+  });
 }
 
 
@@ -874,3 +917,43 @@ test('a shared reader cannot confirm an old snapshot while another consumer is s
   await act(async()=>{finishWrite({});await saving;});
   assert.equal(sources.writer.values.selection,'newer-draft');
 });
+
+for (const language of ['zh', 'en']) {
+  test(`multimodal model card action buttons expose localized hover tooltips (${language})`, async (t) => {
+    await i18n.changeLanguage(language);
+    const request = async (method) => {
+      if (method === 'multimodal.models.list') {
+        return {
+          schema_version: 1,
+          models: [{
+            model_id: 'mm_qwen_vl',
+            display_name: 'Qwen3-VL-235B',
+            purpose: 'understanding',
+            capabilities: ['vision'],
+            provider: 'OpenAI',
+            protocol: 'openai',
+            model_name: 'qwen3-vl-235b',
+            references: [],
+          }],
+          tools: {},
+        };
+      }
+      return {};
+    };
+    const root = createRoot(document.getElementById('root'));
+    t.after(async () => { await act(async () => root.unmount()); });
+    await act(async () => root.render(
+      createElement(I18nextProvider, { i18n },
+        createElement(SettingsServicesProvider, { isConnected: true, connectionState: 'connected', request },
+          createElement(MultimodalModelsSettings),
+        ),
+      ),
+    ));
+    const editButton = get('settings-multimodal-edit-btn');
+    const deleteButton = get('settings-multimodal-delete-btn');
+    assert.equal(editButton.getAttribute('aria-label'), i18n.t('common.modify'));
+    assert.equal(editButton.getAttribute('title'), i18n.t('common.modify'));
+    assert.equal(deleteButton.getAttribute('aria-label'), i18n.t('common.delete'));
+    assert.equal(deleteButton.getAttribute('title'), i18n.t('common.delete'));
+  });
+}

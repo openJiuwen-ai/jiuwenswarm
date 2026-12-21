@@ -33,7 +33,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 
 from jiuwenswarm.server.runtime.mcp.paths import load_json
 from jiuwenswarm.server.runtime.mcp.package_manifest import (

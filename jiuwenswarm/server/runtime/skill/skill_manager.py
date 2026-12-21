@@ -45,12 +45,12 @@ from jiuwenswarm.common.builtin_skills import (
     builtin_catalog_member_conflict,
     builtin_catalog_name_conflict,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_skills_dir,
     get_builtin_skills_dir,
-    is_package_installation,
 )
+from jiuwenswarm.common.utils import is_package_installation
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,
@@ -87,6 +87,21 @@ from jiuwenswarm.server.runtime.skill.archive_store import (
     update_publish_remote_metadata,
     version_content_dir,
     write_skillhub_first_install_index,
+)
+from jiuwenswarm.server.runtime.skill.skilldev.state_utils import (
+    get_registered_skill_names,
+    get_skill_enabled,
+    get_state_file,
+    list_disabled_skills,
+    list_execution_disabled_skills,
+    normalize_local_skills,
+    normalize_skill_configs,
+    remove_skill_config,
+    set_skill_enabled,
+)
+from jiuwenswarm.server.runtime.skill.source_registry import (
+    SourceRegistry,
+    SourceRegistryError,
 )
 from jiuwenswarm.server.runtime.skill.skill_files import (
     DEFAULT_TEXT_PREVIEW_MAX_BYTES,
@@ -884,19 +899,6 @@ _KNOWLEDGE_SKILL_MISSING_SKILL_MD = {
 }
 
 
-from jiuwenswarm.server.runtime.skill.skilldev.state_utils import (
-    get_registered_skill_names,
-    get_skill_enabled,
-    get_state_file,
-    list_disabled_skills,
-    list_execution_disabled_skills,
-    normalize_local_skills,
-    normalize_skill_configs,
-    remove_skill_config,
-    set_skill_enabled,
-)
-
-
 class SkillNetEmptyDownloadError(Exception):
     """skillnet-ai ``download()`` returned None; 前端用 detail_key 做多语言。"""
 
@@ -1534,12 +1536,6 @@ def _handle_copy_error(
     }
 
 
-from jiuwenswarm.server.runtime.skill.source_registry import (
-    SourceRegistry,
-    SourceRegistryError,
-)
-
-
 def _state_transactional(method: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a synchronous SkillManager mutation in the workspace lock.
 
@@ -1587,7 +1583,7 @@ def _parse_list_page_int(
     if key not in params:
         return default
     value = params[key]
-    if type(value) is int:
+    if isinstance(value, int) and not isinstance(value, bool):
         number = value
     elif isinstance(value, str) and _LIST_PAGE_INT_TEXT.fullmatch(value.strip()):
         digits = value.strip()
@@ -2727,6 +2723,7 @@ class SkillManager:
         params = params if isinstance(params, dict) else {}
         session_profile = params.get("_session_profile")
         session_profile = session_profile if isinstance(session_profile, dict) else None
+        from contextlib import nullcontext
         from types import SimpleNamespace
 
         from openjiuwen.symphony import SymphonyRuntime
@@ -2742,7 +2739,6 @@ class SkillManager:
 
         policy = load_symphony_config(config)
         roots = configured_skill_roots(policy)
-        has_expert_sources = any(source.type == "expert" for source in policy.capability.sources)
         configured_enabled = policy.retrieval.enabled
         enabled = configured_enabled
         settings = policy.retrieval
@@ -2755,45 +2751,58 @@ class SkillManager:
         artifact = SimpleNamespace(layout="flat", index_state="missing")
         candidate_scale = "small"
         if enabled:
+            from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import read_bound_catalog
+            from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
             runtime = SymphonyRuntime(None, policy)
-            try:
-                flat_config = settings.model_copy(update={"use_existing_index": False})
-                all_count = len(runtime.retrieval.bind_search(config=flat_config).records())
-                directory = runtime.retrieval.bind_search(
-                    config=flat_config,
-                    disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
-                    source_by_id=lambda: skill_sources_from_directories(roots),
-                )
-                visible_documents = directory.records()
-                installed_enabled_count = len(visible_documents)
-                snapshot = directory.prompt_snapshot(refresh=False)
-                candidate_scale = "small" if snapshot.all_candidates_included else "large"
-                if candidate_scale == "large" and settings.use_existing_index:
+
+            def read_directory():
+                with getattr(runtime.retrieval, "search_initialization", nullcontext)():
+                    flat_config = settings.model_copy(update={"use_existing_index": False})
+                    complete = runtime.retrieval.bind_search(config=flat_config)
+                    total = len(complete.artifact.inventory.items)
                     directory = runtime.retrieval.bind_search(
-                        config=settings,
+                        config=flat_config,
                         disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
                         source_by_id=lambda: skill_sources_from_directories(roots),
                     )
-                artifact = directory.artifact
+                    documents = directory.artifact.inventory.items
+                    prompt = directory.prompt_snapshot(refresh=False)
+                    scale = "small" if prompt.all_candidates_included else "large"
+                    if scale == "large" and settings.use_existing_index:
+                        directory = runtime.retrieval.bind_search(
+                            config=settings,
+                            disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
+                            source_by_id=lambda: skill_sources_from_directories(roots),
+                        )
+                return total, documents, prompt, scale, directory.artifact
+
+            try:
+                all_count, visible_documents, snapshot, candidate_scale, artifact = await run_history_io(
+                    read_bound_catalog, runtime.retrieval.artifact_root, read_directory,
+                )
+                installed_enabled_count = len(visible_documents)
             finally:
                 await runtime.aclose()
         else:
             from jiuwenswarm.server.runtime.skill.skilldev.state_utils import load_skill_state
 
-            identifiers = set()
-            for root in roots:
-                state = load_skill_state(skills_dir=root)
-                for key in ("local_skills", "installed_plugins"):
-                    items = state.get(key)
-                    for item in items if isinstance(items, list) else []:
-                        if isinstance(item, dict):
-                            identifier = str(
-                                item.get("worker_id") or item.get("dir_name") or item.get("name") or "",
-                            ).strip()
-                            if identifier:
-                                identifiers.add(identifier)
-            all_count = len(identifiers)
-            installed_enabled_count = len(identifiers - set(disabled_skills_from_directories(roots)))
+            def count_disabled_directory() -> tuple[int, int]:
+                identifiers = set()
+                for root in roots:
+                    state = load_skill_state(skills_dir=root)
+                    for key in ("local_skills", "installed_plugins"):
+                        items = state.get(key)
+                        for item in items if isinstance(items, list) else []:
+                            if isinstance(item, dict):
+                                identifier = str(
+                                    item.get("worker_id") or item.get("dir_name") or item.get("name") or "",
+                                ).strip()
+                                if identifier:
+                                    identifiers.add(identifier)
+                return len(identifiers), len(identifiers - set(disabled_skills_from_directories(roots)))
+
+            all_count, installed_enabled_count = await asyncio.to_thread(count_disabled_directory)
         build = await asyncio.to_thread(self._skill_taxonomy_runtime().status,
                                         build_id=str(params.get("build_id") or "") or None)
         profile_scope = "default"
@@ -2882,7 +2891,6 @@ class SkillManager:
                     index_state=public_index_state,
                 )
             )
-        build_supported = configured_enabled and (candidate_scale == "large" or has_expert_sources)
         logs = build.get("logs") if isinstance(build.get("logs"), list) else []
         return {
             "enabled": enabled,
@@ -2896,7 +2904,7 @@ class SkillManager:
             "index_state": public_index_state,
             "index_required": False,
             "index_recommended": False,
-            "build_supported": build_supported,
+            "build_supported": bool(build.get("build_supported")),
             "build_status": str(build.get("status") or "idle"),
             "build_stage": str(build.get("stage") or ""),
             "build_progress": float(build.get("progress") or 0.0),
@@ -2938,24 +2946,33 @@ class SkillManager:
                 "build_status": status["build_status"],
                 "detail": "Enable Skill retrieval before building its taxonomy.",
             }
-        if not status["build_supported"]:
-            return {
-                "success": False,
-                "error_code": "skill_index_not_needed",
-                "effective_strategy": "small_full",
-                "build_status": status["build_status"],
-                "detail": (
-                    "The complete Skill metadata snapshot fits below the configured "
-                    "threshold; no taxonomy build is needed."
-                ),
-            }
-
         raw_force = (params or {}).get("force", False)
         force = (
             raw_force.strip().lower() in {"1", "true", "yes", "on"}
             if isinstance(raw_force, str)
             else bool(raw_force)
         )
+        if status["build_status"] == "running" and status["build_stage"] in {"queued", "checking"}:
+            joined = self._skill_taxonomy_runtime().join_build(status["build_id"], force=force)
+            if joined is not None:
+                return {
+                    "success": joined["success"], "background": joined["success"],
+                    "mode": self._skill_retrieval_mode(), "effective_strategy": status["effective_strategy"],
+                    "build_status": "running", "build_id": status["build_id"], "detail": joined["result"],
+                }
+            status = await self.handle_skills_retrieval_status(params)
+        if not status["build_supported"]:
+            return {
+                "success": False,
+                "error_code": "skill_index_not_needed",
+                "effective_strategy": status["effective_strategy"],
+                "build_status": status["build_status"],
+                "detail": (
+                    "The combined Skill and expert metadata fits below the configured "
+                    "threshold; no taxonomy build is needed."
+                ),
+            }
+
         try:
             from jiuwenswarm.common.symphony_config import load_symphony_config
             from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
@@ -3041,10 +3058,12 @@ class SkillManager:
                     "error_code": "skill_retrieval_disabled", "matches": [],
                     "detail": "Enable Skill retrieval before searching its directory."}
         roots = configured_skill_roots(policy)
-        toolkit = SkillRetrievalToolkit(
-            skill_directories=roots, config_base=config,
-            disabled_skills=lambda: disabled_skills_from_directories(roots),
-            source_by_name=lambda: skill_sources_from_directories(roots),
+        toolkit = await SkillRetrievalToolkit.create_async(
+            lambda: SkillRetrievalToolkit(
+                skill_directories=roots, config_base=config,
+                disabled_skills=lambda: disabled_skills_from_directories(roots),
+                source_by_name=lambda: skill_sources_from_directories(roots),
+            )
         )
         try:
             result = await toolkit.runtime.retrieval.search(query=query, type="skill", top_k=10)
@@ -3072,7 +3091,8 @@ class SkillManager:
             "detail": 'Browse the Skill taxonomy with capability_search, type=["skill"] and operation=list.',
         }
 
-    async def handle_skills_graph_build(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_build(params: dict) -> dict:
         """Start a background Skill Graph build."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
@@ -3084,35 +3104,40 @@ class SkillManager:
         )
         return await get_swarm_symphony_service().start_refresh_graph(force=force)
 
-    async def handle_skills_graph_status(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_status(params: dict) -> dict:
         """Return Skill Graph build and freshness status."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().graph_status()
 
-    async def handle_skills_graph_get(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_get(params: dict) -> dict:
         """Return the current published Skill Graph."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().graph()
 
-    async def handle_skills_graph_cancel(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_cancel(params: dict) -> dict:
         """Cancel the active Skill Graph build while retaining checkpoints."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().cancel_build()
 
-    async def handle_skills_experience_list(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_experience_list(params: dict) -> dict:
         """List retained Symphony experience candidates."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return get_swarm_symphony_service().list_experience_candidates()
 
-    async def handle_skills_experience_request(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_experience_request(params: dict) -> dict:
         """Re-open one retained candidate through the normal approval prompt."""
         from jiuwenswarm.runtime.symphony.experience import _parse_recipe_reference
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
@@ -4103,7 +4128,8 @@ class SkillManager:
             "skill": job.get("skill"),
         }
 
-    async def handle_skills_skillnet_evaluate(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_skillnet_evaluate(params: dict) -> dict:
         """使用 skillnet-ai 的 evaluate，LLM 配置复用 react.model_client_config + model_name."""
         skill_url = str(params.get("url", "")).strip()
         if not skill_url:
@@ -10436,11 +10462,13 @@ class SkillManager:
 
         dl = SkillDownloader(api_token=SkillManager._get_github_token())
         _configure_skillnet_requests_session(dl.session)
-        parsed = dl._parse_github_url(skill_url)
-        if not parsed:
+        # Match SkillNet's owner/repo/tree-or-blob/ref/path layout for diagnostics.
+        segments = skill_url.rstrip("/").split("/")
+        if len(segments) < 7:
             return ""
 
-        owner, repo, ref, dir_path, _ = parsed
+        owner, repo, ref = segments[3], segments[4], segments[6]
+        dir_path = "/".join(segments[7:])
         api = f"https://api.github.com/repos/{owner}/{repo}/contents/{dir_path}?ref={ref}"
         try:
             with _skillnet_network_context():
@@ -10565,7 +10593,8 @@ class SkillManager:
             logger.warning("git pull 异常: %s", exc)
             return None
 
-    async def _git_get_commit(self, repo_path: Path) -> str | None:
+    @staticmethod
+    async def _git_get_commit(repo_path: Path) -> str | None:
         """获取当前 HEAD commit hash."""
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -12026,7 +12055,8 @@ class SkillManager:
                 "failed": failed,
             }
 
-    async def handle_skill_sync_reload(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skill_sync_reload(params: dict) -> dict:
         """WS ``skills.sync.reload``：HTTP apply 落盘后的进程间通知.
 
         web server 进程执行 ``/skill-sync/apply`` 落盘后经 AgentServer WS

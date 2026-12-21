@@ -13,7 +13,10 @@ import os
 from typing import Any
 from urllib.parse import quote_plus
 
-from openjiuwen_runtime.foundation.db.utils import is_mysql, is_postgresql
+from openjiuwen_runtime.foundation.db.utils import (
+    is_mysql,
+    is_postgresql,
+)
 
 from jiuwenswarm.enterprise.edition import is_enterprise
 

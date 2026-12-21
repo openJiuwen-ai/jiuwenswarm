@@ -24,7 +24,7 @@ from jiuwenswarm.common.config import (
     update_config,
 )
 from jiuwenswarm.common.context_window import parse_positive_int
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 

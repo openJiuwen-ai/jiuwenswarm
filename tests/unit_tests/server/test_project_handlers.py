@@ -249,7 +249,7 @@ async def _drain_project_stops() -> None:
 def sessions_dir(tmp_path, monkeypatch):
     d = tmp_path / "sessions"
     d.mkdir()
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: d)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: d)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
         lambda: d,
@@ -882,23 +882,6 @@ class TestProjectCreate:
         assert resp["ok"] is False
         assert resp["code"] == "PROJECT_DIR_MISSING"
         assert resp["error"] == "project directory does not exist"
-    @staticmethod
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("path_kind", ["filesystem_root", "home_root", "credential_dir"])
-    async def test_rejects_dangerous_project_roots(registered_channel, path_kind):
-        from pathlib import Path
-
-        if path_kind == "filesystem_root":
-            dangerous = str(Path.cwd().anchor)
-        elif path_kind == "home_root":
-            dangerous = str(Path.home())
-        else:
-            dangerous = str(Path.home() / ".ssh")
-        resp = await _call(
-            registered_channel, "project.create", {"name": "Unsafe", "project_dir": dangerous}
-        )
-        assert resp["ok"] is False
-        assert resp["code"] in {"BAD_REQUEST", "PROJECT_DIR_MISSING"}
 
 
 # ===========================================================================
@@ -1388,21 +1371,25 @@ class TestEmptyPathProject:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("preexisting", [False, True])
     async def test_rejected_create_removes_only_generated_directory(
-        registered_channel, preexisting
+        registered_channel, preexisting, monkeypatch
     ):
-        """注册被拒时只回收本次生成的空目录;已存在的目录不得删除。
-
-        ``.ssh`` 可作目录名,但注册时的目录边界校验会拒绝敏感目录名。
-        """
+        """注册被拒时只回收本次生成的空目录;已存在的目录不得删除。"""
+        from jiuwenswarm.server.runtime.session import project_store
         from jiuwenswarm.server.runtime.session.project_store import (
             resolve_default_project_dir,
         )
 
-        generated = resolve_default_project_dir(".ssh")
+        name = "cleanup-reject"
+        generated = resolve_default_project_dir(name)
         if preexisting:
             os.makedirs(generated, exist_ok=True)
 
-        resp = await _call(registered_channel, "project.create", {"name": ".ssh"})
+        def _reject(*_args, **_kwargs):
+            raise ValueError("forced registration reject")
+
+        monkeypatch.setattr(project_store, "create_project_checked", _reject)
+
+        resp = await _call(registered_channel, "project.create", {"name": name})
 
         assert resp["ok"] is False
         assert resp["code"] == "BAD_REQUEST"

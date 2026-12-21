@@ -23,7 +23,7 @@ from jiuwenswarm.runtime.cron.models import (
     normalize_target_channel_id,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-from jiuwenswarm.common.utils import get_cron_jobs_path
+from jiuwenswarm.common.paths import get_cron_jobs_path
 from jiuwenswarm.common.host_services import send_runtime_push
 from jiuwenswarm.enterprise import is_enterprise
 

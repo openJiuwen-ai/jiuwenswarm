@@ -39,11 +39,14 @@ export function useOrganizationSnapshot<T>(sessionId: string | null) {
       error: previous.key === key ? previous.error : null,
     }));
     try {
-      const snapshot = await webClient.request<T>(
-        'org.snapshot',
-        { session_id: sessionId, team_id: teamId },
-        { timeoutMs: 8000 },
-      );
+      const requestSnapshot = () =>
+        webClient.request<T>('org.snapshot', { session_id: sessionId, team_id: teamId }, { timeoutMs: 8000 });
+      // Retry this read once within the same refresh so polling cannot overlap it.
+      const snapshot = await requestSnapshot().catch((error: unknown) => {
+        const timedOut = error instanceof Error && 'code' in error && error.code === 'REQUEST_TIMEOUT';
+        if (!timedOut || sequence.current !== requestSequence) throw error;
+        return requestSnapshot();
+      });
       if (sequence.current !== requestSequence) return;
       setState({ key, snapshot: snapshot ?? null, loading: false, error: null });
     } catch (error) {

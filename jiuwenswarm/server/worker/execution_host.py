@@ -18,7 +18,7 @@ from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
 from jiuwenswarm.server.worker.execution_support import _AppField
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.client_attachments import close_client_attachments
 from jiuwenswarm.server.client_attachments import set_conversation_access
@@ -46,7 +46,7 @@ from jiuwenswarm.server.runtime.session.session_message_store import SessionMess
 from jiuwenswarm.agents.harness.common.tools.acp_output_tools import (
     get_acp_output_manager,
 )
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_sandbox_endpoint
 from jiuwenswarm.common.config import get_sandbox_startup_mode_explicit
@@ -295,6 +295,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             self._answer_calls_no_client_runs,
             self.send_push,
         )
+
+    def heartbeat_start(self, run_id: str) -> dict[str, Any] | None:
+        return self._heartbeat_runtime.execution.heartbeat_start(run_id)
 
     def spawn_background(self, coroutine: Any, *, name: str) -> asyncio.Task:
         """Keep finite management/notification work with this resource owner."""
@@ -744,12 +747,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # 登录模型的 id_token 一小时过期：在用且快过期的，请Gateway续期后推回来
 
         async def _start_login_refresh() -> None:
-            from jiuwenswarm.common.auth.login_credentials import run_refresh_requests
             from jiuwenswarm.common.auth.remote_config import warm_up_in_background
 
             warm_up_in_background()
             self._login_credential_refresh_task = asyncio.create_task(
-                run_refresh_requests(self.send_push),
+                self._run_login_refresh(),
                 name="login-credential-refresh",
             )
 
@@ -758,6 +760,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             _start_login_refresh,
             imports=(
                 "jiuwenswarm.common.auth.login_credentials",
+                "jiuwenswarm.common.auth.model_catalog",
                 "jiuwenswarm.common.auth.remote_config",
             ),
         )
@@ -766,6 +769,39 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # 启动 (用户依然可以在 TUI 里跑 /sandbox enable 重试)。
         preparation.register("sandbox", self._bootstrap_internal_jiuwenbox)
         self._sandbox_start_task = preparation.start("sandbox")
+
+    async def _run_login_refresh(self) -> None:
+        """Keep login credentials fresh and announce login model changes until cancelled.
+
+        ``models.list`` answers from the local catalog and refreshes it in a
+        background thread, so clients must be told to list again when it changes.
+        """
+        from jiuwenswarm.common.auth.login_credentials import run_refresh_requests
+        from jiuwenswarm.common.auth.model_catalog import register_updated_listener
+
+        loop = asyncio.get_running_loop()
+
+        def push_models_updated() -> None:
+            if getattr(self, "_background_stopping", False):
+                return
+            self.spawn_background(
+                self.send_push(
+                    {
+                        "request_id": "login-models-updated",
+                        "channel_id": "web",
+                        "payload": {"event_type": "models.updated"},
+                    }
+                ),
+                name="login-models-updated-push",
+            )
+
+        unregister = register_updated_listener(
+            lambda: loop.call_soon_threadsafe(push_models_updated)
+        )
+        try:
+            await run_refresh_requests(self.send_push)
+        finally:
+            unregister()
 
     def schedule_image_modality_warmup(
         self, *, reason: str, reset_cache: bool = False

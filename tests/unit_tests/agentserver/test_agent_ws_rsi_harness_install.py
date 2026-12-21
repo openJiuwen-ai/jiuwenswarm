@@ -108,7 +108,7 @@ def test_rsi_initial_refs_are_a_trusted_input_fallback(monkeypatch, tmp_path):
         lambda: tmp_path,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir",
+        "jiuwenswarm.common.paths.get_user_workspace_dir",
         lambda: tmp_path,
     )
 

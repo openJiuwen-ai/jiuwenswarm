@@ -14,7 +14,10 @@ from typing import Any, ClassVar
 
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.infrastructure.config import settings
-from jiuwenswarm.infrastructure.utils import is_already_masked, masked_with_fp
+from jiuwenswarm.infrastructure.utils import (
+    is_already_masked,
+    masked_with_fp,
+)
 
 _logger = logging.getLogger(__name__)
 

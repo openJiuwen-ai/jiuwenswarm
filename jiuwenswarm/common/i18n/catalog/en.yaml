@@ -64,3 +64,6 @@ permission.subagent.cancelled: "[PERMISSION_DENIED] The approval was cancelled."
 permission.subagent.busy: "[PERMISSION_DENIED] The approval queue is full."
 permission.subagent.rejected: "[PERMISSION_REJECTED] This tool call was declined."
 tools.memory.channel_access_denied: "This operation is not allowed by the current group chat memory permissions"
+
+model_retry.notice: "Model call failed; retrying{counter}. Reason: {reason}"
+task.failure: "Task failed"

@@ -30,7 +30,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     storage_component,
     utc_now_ms,
 )
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 
 logger = logging.getLogger(__name__)
 

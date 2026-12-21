@@ -19,15 +19,15 @@ from typing import Any, Iterator
 
 from agent_gateway.common.work_mode import SUPPORTED_WORK_MODES
 from jiuwenswarm.server.runtime.session.project_store import file_lock
+from jiuwenswarm.common import paths
 
 _HELD_LOCKS = threading.local()
 logger = logging.getLogger(__name__)
 
 
 def get_agent_sessions_dir() -> Path:
-    from jiuwenswarm.common import utils
 
-    return utils.get_agent_sessions_dir()
+    return paths.get_agent_sessions_dir()
 
 
 def get_agent_root_dir() -> Path:
@@ -97,6 +97,22 @@ def _read_text_ride_out_sharing(path: Path) -> str:
             time.sleep(min(0.001 * attempt, 0.01))
 
 
+def _replace_ride_out_sharing(source: Path, destination: Path) -> None:
+    """Retry a transient Windows sharing violation during atomic publication."""
+    for attempt in range(_SHARING_RETRY_ATTEMPTS):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if (
+                os.name != "nt"
+                or getattr(exc, "winerror", None) not in {5, 32, 33}
+                or attempt == _SHARING_RETRY_ATTEMPTS - 1
+            ):
+                raise
+            time.sleep(min(0.001 * (attempt + 1), 0.01))
+
+
 def read_json(path: Path) -> dict:
     if not path.exists():
         return {}
@@ -114,7 +130,7 @@ def atomic_json(path: Path, value: dict) -> None:
             json.dump(value, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace_ride_out_sharing(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

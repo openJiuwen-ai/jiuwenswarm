@@ -867,6 +867,9 @@
         "persist_history": "保存历史",
         "vad_error": "检测人声",
         "parse_event": "解析模型事件",
+        "send_response": "发送模型回应请求",
+        "send_tool_receipt": "发送工具回执",
+        "update_context": "更新模型背景",
         "getDisplayMedia": "申请屏幕共享",
         "videoTrack": "读取视频轨道",
         "attachStream": "挂载画面",
@@ -976,6 +979,9 @@
           "mute_speaker": "未能切换语音播放开关，请确认当前播放状态后重试。",
           "provider_event": "实时模型处理本轮对话时返回错误，具体原因请查看详情。",
           "parse_event": "收到的模型消息无法解析，本条消息未能正常处理。",
+          "send_response": "模型回应请求未能发送完成，部分内容可能已提交。",
+          "send_tool_receipt": "工具回执未能发送完成。可在任务列表或原聊天中核对执行结果。",
+          "update_context": "模型背景未能更新。可以在界面中处理卡片。",
           "response_failed": "本轮模型回应已失败，请重新提问；具体原因请查看详情。",
           "execute_task": "本次任务调用未能提交，请查看详情并调整要求后重试。",
           "cancel": "未能确认停止任务是否成功，正在核对该任务的状态。",
@@ -1014,7 +1020,7 @@
           "realtime_session_create": "创建实时语音会话时，{{reason}}",
           "realtime_session_start": "启动实时语音会话时，{{reason}}",
           "connect": "建立实时语音连接时，{{reason}}",
-          "socket_closed": "实时语音连接已断开。{{reason}}",
+          "socket_closed": "实时语音连接已断开。{{reason}} 请重新开启语音对话。",
           "socket_error": "实时语音通信时，{{reason}}",
           "gateway_closed": "应用服务连接已中断。{{reason}}",
           "load_vad": "加载人声检测组件时，{{reason}}",
@@ -1028,6 +1034,9 @@
           "mute_speaker": "切换语音播放开关时，{{reason}}",
           "provider_event": "实时模型处理本轮对话时，{{reason}}",
           "parse_event": "解析模型返回的消息时，{{reason}}",
+          "send_response": "发送模型回应请求时，{{reason}}",
+          "send_tool_receipt": "向模型发送工具回执时，{{reason}}",
+          "update_context": "更新模型背景时，{{reason}}",
           "response_failed": "生成本轮模型回应时，{{reason}}",
           "execute_task": "提交任务调用时，{{reason}}",
           "cancel": "请求停止任务时，{{reason}}",
@@ -1074,6 +1083,7 @@
           "screen_permission": "浏览器未能获得屏幕共享许可，请检查浏览器和系统的屏幕共享权限后重新选择。",
           "browser_audio_unsupported": "当前浏览器缺少实时语音所需的音频能力，请使用支持该能力的浏览器。",
           "model_image_unsupported": "所选实时模型不支持共享画面输入，请选择支持图像输入的实时模型。",
+          "model_image_disabled": "当前实时模型未启用图像理解，请在模型设置中启用后再共享屏幕。",
           "missing_address": "尚未配置实时语音服务地址，请在实时模型设置中填写 WebSocket 地址。",
           "missing_key": "尚未配置实时语音服务密钥，请在实时模型设置中填写服务密钥。",
           "missing_model": "尚未配置实时语音模型，请在设置中选择或填写实时模型。",
@@ -1144,6 +1154,7 @@
       "generation": "多模态生成",
       "selectCapabilities": "请选择模型能力",
       "capabilityHint": "请仅勾选该模型实际支持的能力。",
+      "realtimeImageUnsupported": "豆包实时模型 1.2.6.1 不支持图像理解，请取消勾选该能力或选择其他模型版本。",
       "displayName": "模型展示名称",
       "displayNamePlaceholder": "默认使用模型名称，可自行修改",
       "nameInvalid": "请输入 1–100 个字符的模型展示名称",
@@ -1695,11 +1706,6 @@
       "vllmEndpoint": "WebSocket 地址",
       "vllmModel": "部署模型",
       "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
-      "replyLanguageLabel": "回复语言",
-      "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",
-      "replyLanguageMatch": "跟随对话",
-      "replyLanguageZhCN": "简体中文",
-      "replyLanguageEn": "英语",
       "deleteTitle": "删除全双工模型配置",
       "deleteConfirm": "删除后将清除已保存的全双工模型地址、模型和密钥。",
       "requiredFields": "只需填写 API Key。其余字段留空时使用灰色显示的默认值。已保存的密钥无需重新输入。"
@@ -1709,11 +1715,6 @@
         "title": "实时模型",
         "description": "",
         "placeholder": "选择实时模型"
-      },
-      "realtime_reply_language": {
-        "title": "回复语言",
-        "description": "",
-        "placeholder": ""
       },
       "vision_model_ref": {
         "title": "辅助视觉模型",
@@ -1999,7 +2000,7 @@
       },
       "team_message_delivery_enabled": {
         "title": "启用团队消息投递模式",
-        "description": "统一启用私信 steer / follow_up / abort、广播与群聊的 Jev 路由，以及 steer 合并待处理消息上下文。默认关闭，关闭时使用原有交互规则。对新建团队会话生效。"
+        "description": "启用团内私信 steer / follow_up / abort、广播与群聊 @ 提及的 Jev 路由，以及 steer 合并待处理消息上下文。默认关闭，仅对新建团队会话生效。本版本暂不支持将这些规则用于专家团之间的消息或组织级任务。"
       },
       "team_organization_ui_enabled": {
         "title": "启用 Swarm Organization 界面",
@@ -2498,20 +2499,26 @@
   },
   "team": {
     "delivery": {
+      "system": "系统通知（system）",
+      "default": "默认投递",
+      "noExplicitMode": "普通私信（未标注来源和模式）",
+      "loading": "正在获取",
+      "refreshFailed": "更新失败，已有值为上次记录",
+      "missingRecord": "本次未获取到投递状态，已有值为上次记录",
       "requested": "发送模式",
       "receipt": "接收处理",
       "receiverDecision": "接收方决策",
       "handled": "已处理",
       "pending": "待处理",
-      "unrecorded": "未记录",
-      "unavailable": "尚未获取",
-      "evidenceTip": "模式来自原生消息元数据。已处理仅表示消息已消费，不保证任务完成；旧广播可能缺少具体模式。",
+      "unrecorded": "暂无接收方决策记录",
+      "unavailable": "暂无接收回执",
+      "evidenceTip": "系统通知由框架生成。默认投递表示发送者没有指定模式。私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
       "modes": {
         "steer": "steer：在工具调用边界通知",
         "follow_up": "follow_up：当前任务结束后处理",
         "abort": "abort：立即停止",
         "drop": "drop：丢弃",
-        "legacy": "legacy：Jev未配置或失败，回退原机制"
+        "legacy": "未获得 Jev 决策，已回退到原投递规则。请检查 Jev 配置和可用额度。"
       }
     },
     "members": "团队成员",
@@ -5685,8 +5692,10 @@
         "memberUnavailable": "所选专家不可用或不兼容团队。",
         "packageValidationError": "专家团包校验失败：{{reason}}",
         "createSuccess": "专家团「{{name}}」已创建。",
+        "createdPending": "专家团「{{name}}」已创建，尚未安装。请在「扩展」中连接 {{connectors}}，再到专家团详情页安装。",
         "installSuccess": "专家团「{{name}}」已安装。",
         "uploadSuccess": "专家团包 {{id}} 已导入，请在我的专家团中查看。",
+        "connectorsPending": "安装失败。请在「扩展」中连接 {{connectors}}，再到专家团详情页重试。",
         "uploadError": "专家团包导入失败，请检查文件后重试。",
         "catalogEmpty": "暂无可展示的专家团",
         "mineEmpty": "还没有我的专家团",
@@ -6744,6 +6753,8 @@
       "connectTimeout": "连接超时，请检查服务是否可用后重试",
       "unreachable": "无法连接到服务器，请检查地址与网络",
       "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "notFoundNamed": "连接器「{{name}}」在本机不存在或已被移除",
+      "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
       "connectFailed": "连接失败，请检查配置后重试"

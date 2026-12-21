@@ -105,3 +105,27 @@ tests/unit_tests/agentserver/test_agent_reload_model_scope.py -q -o log_cli=fals
 新增覆盖 Work/Code/Team Local 写入不解析或附加会话模型、首次初始化后更新默认值、重复初始化
 不重复安排、无会话时模型配置变更更新默认值、权限配置变化不触发更新。
 Local provider 的底层初始化与服务通信使用替身，未启动用户 Local 服务，未验证安装包或真实模型写入。
+
+## 2026-12-18：恢复 HTTP 0.2.2 接入
+
+按用户更正后的要求，恢复 `312be587c81871de5f78d335f53bfe71302d5880` 引入 Local 前的托管 HTTP 接入；没有新增 SDK 接入适配。`JiuwenMemory` 精确固定为 PyPI 的 `0.2.2`，同时重建依赖锁文件，移除 agent-memory Git 源依赖。当前虚拟环境的 agent-memory editable 安装已替换为该发行包。
+
+保留 Local 实现，但统一模式解析不再返回 Local。遗留 Local 配置回到旧宿主配置语义，插件沿用原来的托管 HTTP 解析，获取动态回环地址及令牌。Local 首次初始化、连接修复、任务 Hook、Operator Portal 与模型同步均不进入。桌面冻结验证不再收集或调用 Local 服务探测；既有 HTTP 和 SDK 工具包探测保持原逻辑。Local 业务数据不自动迁移或删除。
+
+回归入口为 `test_http_memory_connection.py`，使用真实 0.2.2 托管 HTTP 服务覆盖 Work、Code、Team，并将 Local 连接及模型同步入口替换为失败哨兵。保留 Local 专用测试并标记停用；HTTP 召回回写、Portal、模型更新及桌面工具验证继续回归。以下为来源分支验证记录：使用 Windows / Python 3.13.9、真实 PyPI JiuwenMemory 0.2.2，以及来源分支锁定的 core、gateway、security 版本。首组 HTTP/场景/插件/Portal/打包回归为 192 passed、36 skipped；补充文档 RPC、团队归属、Portal 代理、配置及 Local 停用检查修复后共 105 passed、27 skipped（文档 RPC 定向复验 16 passed、21 skipped）。合计 297 项相关测试通过。`uv lock --check --offline`、发行依赖校验及差异空白检查通过。未执行真实模型联调或桌面冻结构建；全仓文档检查存在既有断链和索引问题，不扩大本次修复范围。
+
+TUI 文档管理额外去掉了 Local 新版 `collective_document_path` 的 `project` 参数，匹配 0.2.2 的团队平铺目录；团队键不变时切换项目保留团队文档，切换团队仍隔离。相关回归已覆盖列举、状态、编辑、打开和目录越界。
+
+
+### releases/0.2.11 冲突合并与复验
+
+保留 release 已删除 `local_connection.py` 及其测试的状态，不引入来源分支的 Local 初始化实现；HTTP 回归改用 release 现有的 builder/plugin 连接入口和模型同步方法作为失败哨兵。保留 release 的任务关闭及 `host_turn_id` 传递逻辑，更新旧测试断言；Local 专用测试保留并标记停用。文档只并入本次 HTTP 回退，不导入来源分支独有的自动初始化或外接 HTTP 功能说明。
+
+使用 `uv sync --locked --group test` 成功同步本分支依赖，JiuwenMemory 为 0.2.2，core 为 `871fd15a95c45fd2ddfd42f82f87f60cda52f22d`。Windows / Python 3.13.9 下，HTTP/插件/Rail/模型更新/TUI 文档/Portal/配置重载/打包验证共 305 项：首轮 224 passed、80 skipped，发现旧 Local 任务测试遗漏 release 新增的轮次参数；修订后 Rail 文件 78 项全部通过，合计 225 项相关用例通过、80 项 Local 场景跳过。未执行真实模型联调及完整桌面构建。文档全仓检查存在 28 项既有断链或索引问题，本次变更文件没有新增检查项。
+
+
+### HTTP 0.2.2 冻结资源兼容修复
+
+检视发现 `scripts/jiuwenswarm.spec` 仍强制收集 Local 的 `service_template.yaml`。真实 0.2.2 包缺少 Local 模块，资源收集返回空列表；该校验会中止桌面构建。使用实际 PyInstaller 收集函数复现时，还发现前置的 `skills/jiuwen-memory/SKILL.md` 强制校验先行失败：0.2.2 同样不提供该新版接入资源。
+
+删除 Local 模板收集及强制校验；共享接入 skill 保留可选收集，缺失时不阻断 HTTP 0.2.2。Portal 页面、HTTP core Python 源文件和原提示词兼容规则保留。新增回归执行 spec 的记忆资源收集片段，使用真实 PyInstaller hook 和已安装的 0.2.2，校验不收集 Local、资源文件实际存在，且仍包含 Portal `index.html` 和 HTTP `config_loader.py`。修改前复现资源校验失败，修改后 `python -m pytest tests/unit_tests/scripts/test_memory_bundle.py --no-cov -q --tb=short -o log_cli=false` 为 18 passed、12 skipped（Local 专用测试）。环境为 Windows / Python 3.13.9 / PyInstaller 6.22.3；未执行完整桌面冻结构建。

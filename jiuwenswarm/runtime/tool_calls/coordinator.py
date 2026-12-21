@@ -36,7 +36,7 @@ class ToolCallCoordinator:
         executor: ToolExecutor[ToolCall, ToolResult],
         context: ToolExecutionContext,
         *,
-        timeout_s: float = 120.0,
+        timeout_s: float | None = 120.0,
         max_calls: int = 4096,
     ) -> None:
         self.adapter, self.executor, self.context = adapter, executor, context

@@ -37,6 +37,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
 )
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
+from jiuwenswarm.common import paths
 
 
 class _FakeAgent:
@@ -117,7 +118,7 @@ def test_projectless_task_workspace_uses_session_creation_date_on_first_use(
     monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tasks_dir))
     monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(registry_dir))
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_dir,
     )
 
@@ -219,7 +220,6 @@ def test_macos_documents_dir_defaults_to_home_documents(tmp_path, monkeypatch):
 def test_unwritable_documents_dir_falls_back_to_default_project_workspace(
     tmp_path, monkeypatch
 ):
-    from jiuwenswarm.common import utils
 
     monkeypatch.delenv("JIUWENSWARM_TASKS_DIR", raising=False)
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
@@ -228,7 +228,7 @@ def test_unwritable_documents_dir_falls_back_to_default_project_workspace(
 
     monkeypatch.setattr(projectless_workspace, "_get_documents_dir", lambda: blocked_docs)
     monkeypatch.setattr(projectless_workspace, "_is_writable_tasks_dir", lambda _p: False)
-    monkeypatch.setattr(utils, "get_default_project_workspace_dir", lambda: fallback_dir)
+    monkeypatch.setattr(paths, "get_default_project_workspace_dir", lambda: fallback_dir)
 
     assert projectless_workspace.get_projectless_tasks_dir() == fallback_dir.resolve()
 

@@ -70,14 +70,14 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
               <h3 data-testid="settings-multimodal-model-name">{model.display_name}</h3>
               <Tag variant="neutral" data-testid="settings-multimodal-model-purpose">{t(`settingsPanel.multimodal.${model.purpose}`)}</Tag>
             </div>
-            <p data-testid="settings-multimodal-model-metadata">{[multimodalProviderLabel(model), model.model_name].filter(Boolean).join(' · ')}</p>
+            <p data-testid="settings-multimodal-model-metadata">{[multimodalProviderLabel(model, t), model.model_name].filter(Boolean).join(' · ')}</p>
             <p data-testid="settings-multimodal-model-capabilities">{model.capabilities.map((tool) => t(`settingsPanel.multimodal.tools.${tool}`)).join(t('settingsPanel.multimodal.separator'))}</p>
           </div>
           <div className="settings-model-card__actions">
             <Button icon={<settingsActionIcons.edit aria-hidden />} disabled={blocked} aria-label={t('common.modify')}
-              onClick={() => void edit(model.model_id)} data-testid="settings-multimodal-edit-btn" />
+              title={t('common.modify')} onClick={() => void edit(model.model_id)} data-testid="settings-multimodal-edit-btn" />
             <Button icon={<settingsActionIcons.delete aria-hidden />} disabled={blocked} aria-label={t('common.delete')}
-              onClick={() => { setError(''); setDeletion({ model, tools: model.references }); }}
+              title={t('common.delete')} onClick={() => { setError(''); setDeletion({ model, tools: model.references }); }}
               data-testid="settings-multimodal-delete-btn" />
           </div>
         </article>)}

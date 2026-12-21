@@ -34,7 +34,10 @@ from jiuwenswarm.common.schema.designer_graph import (
     utc_now_ms,
 )
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
-from jiuwenswarm.common.utils import get_agent_root_dir, get_agent_sessions_dir
+from jiuwenswarm.common.paths import (
+    get_agent_root_dir,
+    get_agent_sessions_dir,
+)
 from jiuwenswarm.server.runtime.design import RunCoordinator
 from jiuwenswarm.server.runtime.design.context import get_graph_coordinator
 from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore

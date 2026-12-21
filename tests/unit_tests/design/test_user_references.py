@@ -995,6 +995,15 @@ async def test_music_handler_copies_user_audio(
     assert produced.read_bytes() == b"user-audio-bytes"
     assert "user audio" in result.message
 
+    graph["nodes"][0]["label"] = "BGM: 用户曲目"
+    labeled = await MusicNodeHandler().execute(
+        graph["nodes"][0],
+        NodeExecutionContext(graph=graph, run_id="run_audio", node_id="n_music", run={}),
+    )
+    assert labeled.output_ref is not None
+    assert labeled.output_ref["label"] == "BGM: 用户曲目"
+    assert "_user_ref" in Path(str(labeled.output_ref["uri"])).name
+
 
 def test_analysis_prompt_reference_roster_is_not_a_shot() -> None:
     from jiuwenswarm.server.runtime.designer.script_analysis import heuristic_analysis

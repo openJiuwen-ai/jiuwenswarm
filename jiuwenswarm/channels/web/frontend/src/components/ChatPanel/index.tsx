@@ -124,13 +124,12 @@ import {
   buildSessionBoundEvent,
   buildTopicClickEvent,
   buildTopicStarterRequest,
-  topicStarterShowsStatus,
-  topicStarterStatusMessageKey,
   type TopicStarterEvent,
   type TopicStarterResponse,
   type TopicStarterTopic,
   type TopicStarterVisibleSlate,
 } from '../../features/topicStarterVisibility';
+import { TopicSuggestions } from './TopicSuggestions';
 
 const pluginHeaderActionStyles: WebUIStyleOverrides = {
   Button: { className: 'chat-panel-header__plugin-action shrink-0' },
@@ -270,110 +269,6 @@ interface ChatPanelProps {
 // mode === 'human' 闸门），所以这两处直接断言身份，不依赖成员名册是否已到齐。
 const HUMAN_SHARE_IDENTITY: TeamMemberIdentity = { role: 'human_agent' };
 
-function SuggestionCard({
-  topic,
-  onClick,
-  onMouseEnter,
-  onMouseLeave,
-  disabled = false,
-}: {
-  topic: TopicStarterTopic;
-  onClick: () => void;
-  onMouseEnter?: () => void;
-  onMouseLeave?: () => void;
-  disabled?: boolean;
-}) {
-  const { t } = useTranslation();
-  // Reports open their original page; hot-list entries preview the frozen source and offer news search.
-  const source = topic.evidence?.[0];
-  // Only absolute http(s) URLs may reach an href: a javascript:/data: value from the
-  // backend must not become a clickable script.
-  const safeHttpUrl = (value: string) => (/^https?:\/\//i.test(value) ? value : '');
-  const sourceUrl = safeHttpUrl(typeof source?.source_url === 'string' ? source.source_url : '');
-  const datePageUrl = typeof source?.date_page_url === 'string' ? source.date_page_url : '';
-  const separateDatePage = /^https?:\/\//i.test(datePageUrl) && datePageUrl !== sourceUrl;
-  const sourceSite = /^https?:\/\/(?:www\.)?([^/?#:]+)/i.exec(sourceUrl)?.[1];
-  const hotList = source?.source_kind === 'hot_list_entry' && typeof source.hot_list_rank === 'number';
-  const sourceText = typeof source?.source_text === 'string' ? source.source_text : '';
-  const searchUrl = safeHttpUrl(typeof source?.search_url === 'string' ? source.search_url : sourceUrl);
-  const listedAt = typeof source?.listed_at === 'string' ? new Date(source.listed_at) : null;
-  const listedAtLabel =
-    listedAt && !Number.isNaN(listedAt.getTime())
-      ? [
-          listedAt.getFullYear(),
-          String(listedAt.getMonth() + 1).padStart(2, '0'),
-          String(listedAt.getDate()).padStart(2, '0'),
-        ].join('-') +
-        ` ${String(listedAt.getHours()).padStart(2, '0')}:${String(listedAt.getMinutes()).padStart(2, '0')}`
-      : '';
-  const sourceBadge = !sourceSite
-    ? null
-    : hotList
-      ? [
-          t(source?.publisher === 'weibo.com' ? 'chat.topicStarter.weiboHotList' : 'chat.topicStarter.baiduHotList'),
-          t('chat.topicStarter.hotListRank', { rank: source?.hot_list_rank }),
-          listedAtLabel ? t('chat.topicStarter.hotListListedAt', { time: listedAtLabel }) : '',
-        ].filter(Boolean).join(' · ')
-      : [
-          source?.source_kind === 'news_report' ? t('chat.topicStarter.newsReport') : t('chat.topicStarter.recent'),
-          sourceSite,
-          typeof source?.published_at === 'string' ? source.published_at.slice(5, 10).replace('-', '/') : '',
-        ].filter(Boolean).join(' · ');
-  return (
-    <div
-      className={`chat-suggestion-card${sourceBadge ? ' chat-suggestion-card--sourced' : ''}${hotList ? ' chat-suggestion-card--hot-list' : ''}`}
-      data-testid="chat-panel-welcome-suggestion"
-      data-variant={topic.title}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
-    >
-      {sourceBadge && (
-        <div data-testid="chat-panel-topic-sources" data-variant={topic.title} className="chat-suggestion-card__sources">
-          {hotList ? (
-            <details data-testid="chat-panel-topic-source-preview" data-variant={topic.title}>
-              <summary
-                data-testid="chat-panel-topic-source"
-                data-variant={topic.title}
-                className="chat-suggestion-card__source"
-                aria-label={t('chat.topicStarter.viewHotListEntry', { source: sourceBadge })}
-              >
-                {sourceBadge}
-              </summary>
-              <div className="chat-suggestion-card__source-preview">
-                <span data-testid="chat-panel-topic-source-label">{t('chat.topicStarter.hotListEntry')}</span>
-                <p data-testid="chat-panel-topic-source-text">{sourceText}</p>
-                <a
-                  data-testid="chat-panel-topic-news-search"
-                  data-variant={topic.title}
-                  className="chat-suggestion-card__source"
-                  href={searchUrl || '#'}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={t('chat.topicStarter.openNewsSearch')}
-                >
-                  {t('chat.topicStarter.searchRelatedNews')} <span aria-hidden="true">↗</span>
-                </a>
-              </div>
-            </details>
-          ) : (
-            <a data-testid="chat-panel-topic-source" data-variant={topic.title} className="chat-suggestion-card__source" href={sourceUrl} target="_blank" rel="noreferrer" aria-label={t('chat.topicStarter.openOriginal', { source: sourceBadge })}>
-              {sourceBadge} <span aria-hidden="true">↗</span>
-            </a>
-          )}
-          {separateDatePage && (
-            <a data-testid="chat-panel-topic-date-source" data-variant={topic.title} className="chat-suggestion-card__source chat-suggestion-card__date-source" href={datePageUrl} target="_blank" rel="noreferrer" aria-label={t('chat.topicStarter.openDateAndVersion')}>
-              {t('chat.topicStarter.dateAndVersion')} <span aria-hidden="true">↗</span>
-            </a>
-          )}
-        </div>
-      )}
-      <button data-testid="chat-panel-topic-open" data-variant={topic.title} className="chat-suggestion-card__main" type="button" onClick={onClick} disabled={disabled}>
-        <span className="chat-suggestion-card__text">{topic.title}</span>
-      </button>
-    </div>
-  );
-}
-
 let topicStarterVisitSequence = 0;
 
 function newTopicStarterVisitId(): string {
@@ -412,21 +307,26 @@ function ActiveTeamGroupEntry({
   const messages = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.messages ?? []);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const teamHistoryMessages = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamHistoryMessages ?? []);
-  const teamMemberExecutionEvents = useSessionStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionEvents ?? [],
+  const teamMemberExecutionStore = useSessionStore(
+    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionStore,
   );
   const teamTaskEvents = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
   const teamTasks = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTasks ?? []);
   const teamMembers = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamMembers ?? []);
   const todos = useTodoStore((s) => s.runtimes[activeSessionId ?? '']?.todos ?? []);
+  const hasHumanMembers = useMemo(
+    () => teamMembers.some((m) => m.mode === 'human' || m.role === 'human_agent' || m.role === 'passive_human'),
+    [teamMembers],
+  );
   useEffect(() => {
-    if (!activeSessionId || mode !== 'team') return;
+    if (!activeSessionId || mode !== 'team' || !hasHumanMembers || !teamMemberExecutionStore) return;
     const chat = useChatStore.getState();
     const existing = new Set(chat.runtimes[activeSessionId]?.messages.map(m => m.id));
-    for (const message of humanMemberDeliveries(teamMemberExecutionEvents, teamMembers)) {
+    const events = useSessionStore.getState().runtimes[activeSessionId]?.teamMemberExecutionEvents ?? [];
+    for (const message of humanMemberDeliveries(events, teamMembers)) {
       if (!existing.has(message.id)) chat.addMessage(activeSessionId, message);
     }
-  }, [activeSessionId, mode, teamMemberExecutionEvents, teamMembers]);
+  }, [activeSessionId, mode, hasHumanMembers, teamMemberExecutionStore, teamMembers]);
   const activeTeamMessages = useMemo(
     () => getActiveTeamMessages(teamHistoryMessages, messages),
     [teamHistoryMessages, messages],
@@ -454,7 +354,7 @@ function ActiveTeamGroupEntry({
       tasks={teamTasks}
       taskEvents={teamTaskEvents}
       todos={todos}
-      executionEvents={teamMemberExecutionEvents}
+      executionStore={teamMemberExecutionStore}
     />
   );
 }
@@ -1456,6 +1356,21 @@ export const ChatPanel = React.memo(function ChatPanel({
       setTopicBubbleActive(false);
     }, WELCOME_BUBBLE_HIDE_DELAY);
   }, []);
+  const handleTopicCardHoverChange = useCallback(
+    (hovering: boolean) => {
+      if (hovering) {
+        if (bubbleHideTimerRef.current) {
+          clearTimeout(bubbleHideTimerRef.current);
+          bubbleHideTimerRef.current = null;
+        }
+        setTopicBubbleActive(true);
+        setBubbleVisible(true);
+        return;
+      }
+      handleBubbleLeave();
+    },
+    [handleBubbleLeave],
+  );
   const handleFreeModelsPromptClose = useCallback(() => {
     if (bubbleHideTimerRef.current) {
       clearTimeout(bubbleHideTimerRef.current);
@@ -2694,50 +2609,19 @@ export const ChatPanel = React.memo(function ChatPanel({
                 />
                 <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
               </div>
-              {topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
-                {recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
-                  <div
-                    className="chat-suggestions__title"
-                    role="status"
-                    data-testid={
-                      recommendationState === 'missing_configuration'
-                        ? 'chat-panel-topic-configuration-hint'
-                        : 'chat-panel-recommendation-preparation-state'
-                    }
-                  >
-                    {t(topicStarterStatusMessageKey(recommendationState, Boolean(visibleTopicSlate)))}
-                  </div>
-                ) : null}
-                {recommendationState !== 'disabled' && topicStarterErrorKey && topicStarterErrorKey !== 'network.requestFailed' && (
-                  <p role="alert" data-testid="chat-panel-welcome-topic-starter-error">
-                    {t(topicStarterErrorKey)}
-                  </p>
-                )}
-                {Boolean(visibleTopicSlate?.topics.length) && (
-                  <h2 className="chat-suggestions__title" data-testid="chat-panel-topic-heading">
-                    {t('chat.topicStarter.recommendedForYou')}
-                  </h2>
-                )}
-                {(visibleTopicSlate?.topics ?? []).map(topic => {
-                  return (
-                    <SuggestionCard
-                      key={topic.id}
-                      topic={topic}
-                      onClick={() => handleSuggestion(topic)}
-                      disabled={topicStarterSuggestionsDisabled}
-                      onMouseEnter={recommendationState === 'disabled' ? () => {
-                        if (bubbleHideTimerRef.current) {
-                          clearTimeout(bubbleHideTimerRef.current);
-                          bubbleHideTimerRef.current = null;
-                        }
-                        setTopicBubbleActive(true);
-                        setBubbleVisible(true);
-                      } : undefined}
-                      onMouseLeave={recommendationState === 'disabled' ? handleBubbleLeave : undefined}
-                    />
-                  );
-                })}
-              </div>}
+              {topicStartersEnabled && (
+                <TopicSuggestions
+                  className="chat-welcome__suggestions"
+                  reserveSpace={!isGroupCreateWelcome}
+                  recommendationState={recommendationState}
+                  visibleTopicSlate={visibleTopicSlate}
+                  topicStarterErrorKey={topicStarterErrorKey}
+                  showStatusHints={!isEnterprise() && recommendationState !== 'disabled'}
+                  disabled={topicStarterSuggestionsDisabled}
+                  onSelectTopic={handleSuggestion}
+                  onCardHoverChange={recommendationState === 'disabled' ? handleTopicCardHoverChange : undefined}
+                />
+              )}
               {isGroupCreateWelcome && (
                 <div className="chat-welcome__capabilities" data-testid="chat-panel-welcome-capabilities">
                   <span className="chat-welcome__capability">

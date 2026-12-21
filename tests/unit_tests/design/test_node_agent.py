@@ -119,6 +119,59 @@ class _DummySpawner:
         return {}
 
 
+def test_media_round_timeouts_follow_the_model_per_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openjiuwen.agent_teams.schema.deep_agent_spec import DeepAgentSpec
+    from openjiuwen.agent_teams.workflow.backends.expert_specs import SwarmflowExpertEntry
+
+    from jiuwenswarm.server.runtime.design.team_worker import build_worker_backend
+    from jiuwenswarm.server.runtime.designer import media_generation
+
+    base = DeepAgentSpec(completion_timeout=123.0)
+    cached = {
+        name: SwarmflowExpertEntry(name, name, "", base, None)
+        for name in ("clip", "compose", "character", "scene", "brief", "storyboard")
+    }
+
+    def build(protocol: str):
+        monkeypatch.setenv("VIDEO_GEN_PROTOCOL", protocol)
+        return build_worker_backend(
+            team_name="design", worker_base_spec=base, build_context=None, run_id="run",
+            expert_specs=cached,
+        )
+
+    cloud = build("dashscope")
+    assert media_generation.video_tool_timeout_seconds() == 1800.0
+    omni = build("vllm-omni")
+    assert media_generation.video_tool_timeout_seconds() == 7200.0
+    for backend, seconds in ((cloud, 1800.0), (omni, 7200.0)):
+        specs = backend._expert_specs
+        for name in ("clip", "compose"):
+            assert specs[name].spec.completion_timeout == seconds
+        for name in ("character", "scene"):
+            assert specs[name].spec.completion_timeout == 600.0
+        for name in ("brief", "storyboard"):
+            assert specs[name] is cached[name]
+    assert all(entry.spec.completion_timeout == 123.0 for entry in cached.values())
+
+
+def test_image_tool_and_handler_use_the_same_timeout() -> None:
+    from openjiuwen.core.single_agent.ability_manager import AbilityManager
+
+    from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
+    from jiuwenswarm.server.runtime.designer.media_generation import image_tool_timeout_seconds
+    from jiuwenswarm.server.runtime.designer.node_agent import build_designer_tools
+
+    node = {"id": "n_scene", "type": "image", "config": {"pipeline": "scene", "tools": ["call_image_model"]}}
+    ctx = NodeExecutionContext(graph={"nodes": [node], "edges": []}, run_id="r1", node_id="n_scene")
+    tools = build_designer_tools(DesignerGraphToolkit(_DummySpawner(), ctx))
+    image = next(tool for tool in tools if tool.card.name == "call_image_model")
+    assert AbilityManager._resolve_call_timeout(image.card) == image_tool_timeout_seconds() == 600.0
+
+    from jiuwenswarm.server.runtime.designer.node_agent import _node_execute_timeout_sec
+
+    assert _node_execute_timeout_sec(node) == 600.0
+
+
 def test_clip_video_tool_timeout_overrides_ability_manager_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -145,14 +198,14 @@ def test_clip_video_tool_timeout_overrides_ability_manager_default(
     tools = build_designer_tools(DesignerGraphToolkit(_DummySpawner(), ctx))
     video = next(tool for tool in tools if tool.card.name == "call_video_model")
     timeout = AbilityManager._resolve_call_timeout(video.card)
-    assert timeout == 1500.0
+    assert timeout == 1800.0
     assert timeout > DEFAULT_TOOL_CALL_TIMEOUT
-    assert _node_execute_timeout_sec(node) >= timeout
+    assert _node_execute_timeout_sec(node) == timeout
 
     mgr = AbilityManager(owner_id="designer:r1:n_clip_1")
     mgr.add_ability(video.card, video)
     registered = mgr._tools["call_video_model"]
-    assert AbilityManager._resolve_call_timeout(registered) == 1500.0
+    assert AbilityManager._resolve_call_timeout(registered) == 1800.0
 
 
 def test_vllm_omni_clip_waits_as_long_as_the_video_poll(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,7 +236,7 @@ def test_vllm_omni_clip_waits_as_long_as_the_video_poll(monkeypatch: pytest.Monk
     video = next(tool for tool in tools if tool.card.name == "call_video_model")
     assert AbilityManager._resolve_call_timeout(video.card) == 7200.0
     assert _node_execute_timeout_sec(node) == 7200.0
-    assert _node_execute_timeout_sec(compose) == 1800.0
+    assert _node_execute_timeout_sec(compose) == 7200.0
 
 
 @pytest.mark.asyncio

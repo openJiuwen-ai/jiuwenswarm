@@ -36,6 +36,7 @@ from tests.unit_tests.server.extensions.conftest import (
     point_resources_shelf,
     seed_package,
 )
+from jiuwenswarm.common import paths
 
 _KINDS = (AGENT_TEMPLATES, PLUGIN_PACKAGES)
 
@@ -661,6 +662,81 @@ class TestAgentGroupResolution:
             catalog.list_agent_groups()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual_install", [False, True])
+async def test_builtin_shelf_defers_pending_connectors_and_respects_uninstall(
+    monkeypatch: pytest.MonkeyPatch,
+    extension_workspace: Path,
+    tmp_path: Path,
+    manual_install: bool,
+) -> None:
+    workspace = tmp_path / "resource-home" / "agent" / "workspace"
+    group = _seed_valid_agent_group(workspace, "review", under="resources")
+    _seed_valid_agent_group(workspace, "designer", under="resources")
+    monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: group.parent)
+    manifest = group / "agents" / "reviewer" / "manifest.json"
+    member = json.loads(manifest.read_text(encoding="utf-8"))
+    member["mcps"] = [{"connector": "demo-crm"}]
+    manifest.write_text(json.dumps(member), encoding="utf-8")
+    records = {"demo-crm": {"state": "disconnected"}}
+    monkeypatch.setattr(catalog, "get_mcp_record", records.get)
+
+    assert catalog.ensure_builtin_agent_groups_installed() == ["designer"]
+    assert not catalog.is_agent_group_installed("review")
+    assert not catalog.builtin_package_seeded(AGENT_GROUPS, "review")
+
+    records["demo-crm"]["state"] = "connected"
+    if manual_install:
+        await catalog.install_agent_group_with_hub({"id": "review"})
+    else:
+        assert catalog.ensure_builtin_agent_groups_installed() == ["review"]
+    assert catalog.is_agent_group_installed("review")
+    assert catalog.builtin_package_seeded(AGENT_GROUPS, "review")
+    catalog.uninstall_agent_group({"id": "review"})
+    assert catalog.ensure_builtin_agent_groups_installed() == []
+    assert not catalog.is_agent_group_installed("review")
+
+
+@pytest.mark.asyncio
+async def test_created_group_can_retry_install_after_member_reconnects(
+    monkeypatch: pytest.MonkeyPatch,
+    extension_workspace: Path,
+) -> None:
+    records = {"demo-crm": {"state": "connected"}}
+    monkeypatch.setattr(catalog, "get_mcp_record", records.get)
+    for name in ("lead", "worker"):
+        catalog.create_agent_template({
+            "id": name,
+            "name": name,
+            "description": "Review expert",
+            "persona": "Review the proposal.",
+            "skills": [],
+            "mcps": ["demo-crm"] if name == "worker" else [],
+        })
+        assert catalog.install_equipment_gated(AGENT_TEMPLATES, {"id": name})[0]
+
+    records["demo-crm"]["state"] = "disconnected"
+    group = catalog.create_agent_group({
+        "id": "review-team",
+        "name": "Review team",
+        "description": "Proposal review",
+        "persona": "Review the proposal together.",
+        "leaderId": "lead",
+        "memberIds": ["worker"],
+        "skills": [],
+    })
+    with pytest.raises(catalog.AgentGroupConnectorsPending) as error:
+        await catalog.install_agent_group_with_hub(group)
+    assert error.value.pending_connectors == ["demo-crm"]
+    local = catalog.list_agent_groups({"filter": "local"})
+    assert [(item["id"], item["installed"]) for item in local] == [(group["id"], False)]
+
+    records["demo-crm"]["state"] = "connected"
+    await catalog.install_agent_group_with_hub(group)
+    assert catalog.is_agent_group_installed(group["id"])
+    assert not catalog.builtin_package_seeded(AGENT_GROUPS, group["id"])
+
+
 class TestAgentGroupLifecycle:
     def _create_expert(self, package_id: str) -> None:
         catalog.create_agent_template(
@@ -863,7 +939,7 @@ class TestAgentGroupLifecycle:
 
         catalog.uninstall_agent_group({"id": "delivery-review-team"})
 
-        sessions = utils.get_agent_sessions_dir()
+        sessions = paths.get_agent_sessions_dir()
         def read(sid):
             return json.loads((sessions / sid / "metadata.json").read_text())
         assert read("legacy-bound") == {**original, "team_group_identity": identity}

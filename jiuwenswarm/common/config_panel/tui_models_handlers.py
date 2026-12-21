@@ -81,7 +81,7 @@ from jiuwenswarm.common.config_panel.models_handlers import (
     resolve_persisted_mcc_for_validate,
 )
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.common.version import get_runtime_version
 
 logger = logging.getLogger(__name__)
@@ -346,7 +346,7 @@ def persist_env_updates(updates: dict[str, str]) -> None:
     """Persist settings atomically; callers must observe disk failures."""
     from jiuwenswarm.common.config import config_write_lock
     from jiuwenswarm.common.config_persistence import atomic_write, env_content
-    from jiuwenswarm.common.utils import get_env_file
+    from jiuwenswarm.common.paths import get_env_file
 
     env_path = get_env_file()
     if not updates:

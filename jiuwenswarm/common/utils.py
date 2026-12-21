@@ -61,41 +61,8 @@ from jiuwenswarm.common.windows_upgrade_config import (
     is_windows_uninstall_helper,
 )
 from jiuwenswarm.enterprise import is_enterprise
-from jiuwenswarm.common.paths import (
-    logger,
-    migrate_profile_data_root_layout,
-    _find_config_template_path,
-    _find_package_root,
-    _is_migration_link,
-    get_agent_home_dir,
-    get_agent_root_dir,
-    get_agent_sessions_dir,
-    get_agent_skills_dir,
-    get_agent_teams_dir,
-    get_agent_workspace_dir,
-    get_builtin_skills_dir,
-    get_checkpoint_dir,
-    get_config_dir,
-    get_config_file,
-    get_cron_jobs_path,
-    get_deepagent_todo_dir,
-    get_deepagent_user_md_path,
-    get_default_project_session_workspace_dir,
-    get_default_project_workspace_dir,
-    get_env_file,
-    get_gateway_config_file,
-    get_gateway_config_template,
-    get_heartbeat_jobs_path,
-    get_logs_dir,
-    get_package_avatar_cache_dir,
-    get_project_skills_dirs,
-    get_root_dir,
-    get_runtime_state_path,
-    get_user_home,
-    get_user_workspace_dir,
-    get_workspace_dir,
-    reset_path_caches,
-)
+from jiuwenswarm.common import paths as _paths
+from jiuwenswarm.common.paths import logger
 
 _LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
 _LOG_FILE_BACKUP_COUNT = 20
@@ -380,7 +347,7 @@ def _load_logging_config_from_yaml() -> dict[str, Any]:
     from ruamel.yaml import YAML
 
     try:
-        cf = get_config_file()
+        cf = _paths.get_config_file()
         if not cf.exists():
             return {}
         # Logging reads values only. Round-trip comment preservation makes
@@ -468,7 +435,7 @@ def get_infra_data_dir() -> Path:
     Develop keeps one data root. Sockets, update files, and team-control
     paths stay under the user workspace instead of an ``infra/`` partition.
     """
-    return get_user_workspace_dir()
+    return _paths.get_user_workspace_dir()
 
 
 
@@ -696,8 +663,8 @@ def _install_default_builtin_skills(
 def ensure_default_builtin_skills() -> None:
     """Install the builtin catalog on startup without replacing user edits."""
     _install_default_builtin_skills(
-        builtin_dir=get_builtin_skills_dir(),
-        user_skills_dir=get_agent_skills_dir(),
+        builtin_dir=_paths.get_builtin_skills_dir(),
+        user_skills_dir=_paths.get_agent_skills_dir(),
         overwrite=False,
         cumulative_diff=CopyDiffResult([], [], []),
     )
@@ -727,11 +694,11 @@ def ensure_config_migrated_from_template(
     from jiuwenswarm.common.config import migrate_config_from_template
     from jiuwenswarm.common.version import get_runtime_version_label
 
-    root = Path(workspace_dir) if workspace_dir else get_user_workspace_dir()
+    root = Path(workspace_dir) if workspace_dir else _paths.get_user_workspace_dir()
     config_path = root / "config" / "config.yaml"
 
     try:
-        template_path = _find_config_template_path()
+        template_path = _paths.find_config_template_path()
     except RuntimeError as e:
         logger.warning(f"跳过配置迁移: {e}")
         return False
@@ -771,7 +738,7 @@ def cleanup_team_files(workspace_dir: Path) -> None:
     # 数据根级 workspace 可能是迁移兼容链接（Windows Junction/符号链接，
     # 指向 profile 新数据）：绝不能 rmtree 链接目标，跳过链接本身
     legacy_workspace = workspace_dir / "workspace"
-    if legacy_workspace.exists() and not _is_migration_link(legacy_workspace):
+    if legacy_workspace.exists() and not _paths.is_migration_link(legacy_workspace):
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
@@ -1251,8 +1218,8 @@ def _install_gateway_config(
     if is_agentos_runtime():
         return
 
-    gateway_dest = get_gateway_config_file(workspace_dir)
-    template_path = get_gateway_config_template()
+    gateway_dest = _paths.get_gateway_config_file(workspace_dir)
+    template_path = _paths.get_gateway_config_template()
     if gateway_dest.exists() and not overwrite:
         _merge_existing_gateway_config(gateway_dest, template_path)
         _migrate_legacy_updater_config(legacy_config, gateway_dest, template_path)
@@ -1291,7 +1258,7 @@ def ensure_gateway_config(workspace_dir: Path | None = None) -> bool:
     if is_agentos_runtime():
         return False
 
-    workspace = Path(workspace_dir) if workspace_dir is not None else get_user_workspace_dir()
+    workspace = Path(workspace_dir) if workspace_dir is not None else _paths.get_user_workspace_dir()
     legacy = workspace / "config" / "config.yaml"
     try:
         _install_gateway_config(
@@ -1472,21 +1439,21 @@ def prepare_workspace(
     workspace_dir: Optional[Path] = None,
     migrate_config: bool = True,
 ) -> CopyDiffResult:
-    package_root = _find_package_root()
+    package_root = _paths.find_package_root()
     if not package_root:
         raise RuntimeError("package root not found")
 
     if workspace_dir is None:
-        workspace_dir = get_user_workspace_dir()
+        workspace_dir = _paths.get_user_workspace_dir()
     else:
         workspace_dir = Path(workspace_dir)
 
     # agent 子树落点：初始化数据根（缺省或显式传入数据根）时走租户感知 agent 根
     # （个人= profile/agent，企业未绑定= 默认租户根），与运行期读取同源，config/.env
     # 等系统态仍落数据根；显式独立工作区（CLI init 指定目录）沿用该目录下的 agent 根。
-    if workspace_dir.resolve() == get_user_workspace_dir().resolve():
-        agent_root = get_agent_root_dir()
-        agent_group_root = get_agent_teams_dir() / "agent_groups"
+    if workspace_dir.resolve() == _paths.get_user_workspace_dir().resolve():
+        agent_root = _paths.get_agent_root_dir()
+        agent_group_root = _paths.get_agent_teams_dir() / "agent_groups"
     else:
         agent_root = workspace_dir / "agent"
         agent_group_root = workspace_dir / ".agent_teams" / "agent_groups"
@@ -1500,7 +1467,7 @@ def prepare_workspace(
 
     # ----- config: copy config.yaml -----
     resources_dir = package_root / "resources"
-    config_yaml_src = _find_config_template_path()
+    config_yaml_src = _paths.find_config_template_path()
 
     config_dest_dir = workspace_dir / "config"
     config_dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1688,7 +1655,7 @@ def prepare_workspace(
 
     # ----- 默认安装内置技能: skill-creator 和 swarmskill-creator -----
     _install_default_builtin_skills(
-        builtin_dir=get_builtin_skills_dir(),
+        builtin_dir=_paths.get_builtin_skills_dir(),
         user_skills_dir=agent_skills,
         overwrite=overwrite,
         cumulative_diff=cumulative_diff,
@@ -1747,7 +1714,7 @@ def _read_mcp_builtins_seed_version(zip_path: Path) -> str | None:
 
 def mcp_builtins_seed_update_needed(agent_workspace: Path | None = None) -> bool:
     """Return whether the bundled MCP seed must be installed or upgraded."""
-    package_root = _find_package_root()
+    package_root = _paths.find_package_root()
     if package_root is None:
         return False
 
@@ -1761,7 +1728,7 @@ def mcp_builtins_seed_update_needed(agent_workspace: Path | None = None) -> bool
         return False
 
     if agent_workspace is None:
-        agent_workspace = get_agent_workspace_dir()
+        agent_workspace = _paths.get_agent_workspace_dir()
     installed_dir = agent_workspace / "mcp" / "mcp_builtins"
     try:
         installed_version = (
@@ -1946,7 +1913,7 @@ def _migrate_local_gateway_extension_dirs(config_path: Path) -> None:
 def prepare_local_gateway_config(env: dict[str, str]) -> None:
     """Prepare the effective Gateway config for a local Swarm launcher."""
     key = _GATEWAY_CONFIG_DIR_ENV
-    gateway_config = get_gateway_config_file(env=env)
+    gateway_config = _paths.get_gateway_config_file(env=env)
     if env.get(key, "").strip():
         env[key] = str(gateway_config.parent)
         if not is_agentos_runtime():
@@ -1960,12 +1927,12 @@ def prepare_local_gateway_config(env: dict[str, str]) -> None:
         _migrate_local_gateway_extension_dirs(gateway_config)
         env[key] = str(gateway_config.parent)
         return
-    env[key] = str(get_config_dir())
+    env[key] = str(_paths.get_config_dir())
 
     # Gateway reads its own dotenv file even when using the instance's YAML.
     from dotenv import dotenv_values
 
-    extension_dirs = dotenv_values(get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
+    extension_dirs = dotenv_values(_paths.get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
     if extension_dirs is not None:
         env["EXTENSION_DIRS"] = extension_dirs
 
@@ -1990,11 +1957,11 @@ def prepare_runtime_workspace(
         cleanup_stale_openjiuwen_descs()
 
     # 分区布局迁移先于任何路径读取（幂等）
-    migrate_profile_data_root_layout()
+    _paths.migrate_profile_data_root_layout()
 
-    workspace_dir = get_user_workspace_dir()
+    workspace_dir = _paths.get_user_workspace_dir()
     config_file = workspace_dir / "config" / "config.yaml"
-    agent_workspace = get_agent_workspace_dir()
+    agent_workspace = _paths.get_agent_workspace_dir()
     mcp_builtins_dir = agent_workspace / "mcp" / "mcp_builtins"
 
     cleanup_team_files(workspace_dir)
@@ -2012,7 +1979,7 @@ def prepare_runtime_workspace(
     if workspace_preparation_needed:
         prepare_workspace(overwrite=False, workspace_dir=workspace_dir, migrate_config=False)
         if config_missing and config_file.is_file():
-            reset_path_caches()
+            _paths.reset_path_caches()
 
     if migrate_config:
         ensure_config_migrated_from_template(workspace_dir)
@@ -2089,10 +2056,10 @@ def init_user_workspace(
     Args:
         overwrite: True 时强制清理整个工作空间目录后初始化；
                    False 时保留原有数据，仅增量补齐缺失文件。
-        workspace_dir: 工作空间目录路径，若不指定则使用 get_user_workspace_dir() 获取。
+        workspace_dir: 工作空间目录路径，若不指定则使用 _paths.get_user_workspace_dir() 获取。
     """
     if workspace_dir is None:
-        workspace_dir = get_user_workspace_dir()
+        workspace_dir = _paths.get_user_workspace_dir()
     else:
         workspace_dir = Path(workspace_dir)
     if workspace_dir.exists():
@@ -2174,7 +2141,7 @@ def configure_skill_library() -> Path:
         Path of the single Skill library.
     """
     global _openjiuwen_skill_library
-    skills_dir = get_agent_skills_dir()
+    skills_dir = _paths.get_agent_skills_dir()
     if _openjiuwen_skill_library == skills_dir:
         return skills_dir
     try:
@@ -2664,7 +2631,7 @@ def migrate_team_skill_views(library_dir: Path | None = None, *, strict: bool = 
     Returns:
         Number of workspaces that still carried a legacy view directory.
     """
-    library = Path(library_dir) if library_dir is not None else get_agent_skills_dir()
+    library = Path(library_dir) if library_dir is not None else _paths.get_agent_skills_dir()
     try:
         from openjiuwen.agent_teams.paths import (
             get_agent_teams_home,
@@ -2751,7 +2718,7 @@ def get_interactions_dir() -> Path:
     Returns:
         Path to interactions directory: {workspace}/agent/workspace/interactions
     """
-    return get_agent_workspace_dir() / "interactions"
+    return _paths.get_agent_workspace_dir() / "interactions"
 
 
 
@@ -2766,7 +2733,7 @@ def get_deepagent_messages_dir() -> Path:
     Returns:
         Path to messages directory: ~/.jiuwenswarm/agent/workspace/messages
     """
-    return get_agent_workspace_dir() / "messages"
+    return _paths.get_agent_workspace_dir() / "messages"
 
 
 def get_deepagent_agents_dir() -> Path:
@@ -2775,7 +2742,7 @@ def get_deepagent_agents_dir() -> Path:
     Returns:
         Path to agents directory: ~/.jiuwenswarm/agent/workspace/agents
     """
-    return get_agent_workspace_dir() / "agents"
+    return _paths.get_agent_workspace_dir() / "agents"
 
 
 def get_deepagent_agent_md_path() -> Path:
@@ -2784,7 +2751,7 @@ def get_deepagent_agent_md_path() -> Path:
     Returns:
         Path to AGENT.md: ~/.jiuwenswarm/agent/workspace/AGENT.md
     """
-    return get_agent_workspace_dir() / "AGENT.md"
+    return _paths.get_agent_workspace_dir() / "AGENT.md"
 
 
 def get_deepagent_soul_md_path() -> Path:
@@ -2793,7 +2760,7 @@ def get_deepagent_soul_md_path() -> Path:
     Returns:
         Path to SOUL.md: ~/.jiuwenswarm/agent/workspace/SOUL.md
     """
-    return get_agent_workspace_dir() / "SOUL.md"
+    return _paths.get_agent_workspace_dir() / "SOUL.md"
 
 
 def get_deepagent_identity_md_path() -> Path:
@@ -2802,7 +2769,7 @@ def get_deepagent_identity_md_path() -> Path:
     Returns:
         Path to IDENTITY.md: ~/.jiuwenswarm/agent/workspace/IDENTITY.md
     """
-    return get_agent_workspace_dir() / "IDENTITY.md"
+    return _paths.get_agent_workspace_dir() / "IDENTITY.md"
 
 
 
@@ -2901,7 +2868,7 @@ def configure_openjiuwen_runtime_logging() -> None:
         from openjiuwen_runtime.foundation.log import setup_logging
 
         setup_logging(
-            log_file=str(get_logs_dir() / "runtime" / "openjiuwen_runtime.log")
+            log_file=str(_paths.get_logs_dir() / "runtime" / "openjiuwen_runtime.log")
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)
@@ -2922,7 +2889,7 @@ def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> b
         True when the user's ``logging.yaml`` was applied.
     """
     user_managed = False
-    logging_yaml = get_config_dir() / "logging.yaml"
+    logging_yaml = _paths.get_config_dir() / "logging.yaml"
     if logging_yaml.exists():
         try:
             from openjiuwen.core.common.logging.log_config import configure_log
@@ -2942,7 +2909,7 @@ def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> b
             configure_log_config({
                 "backend": "default",
                 "level": "INFO",
-                "log_path": f"{get_logs_dir() / 'core'}/",
+                "log_path": f"{_paths.get_logs_dir() / 'core'}/",
                 "log_file": "jiuwen.log",
                 "output": ["console", "file"],
                 "structured_output_format": "json",
@@ -2975,7 +2942,7 @@ def get_gateway_log_dir() -> Optional[Path]:
 
 
 def get_xy_tmp_dir() -> Path:
-    workspace_dir = get_user_workspace_dir()
+    workspace_dir = _paths.get_user_workspace_dir()
     xy_tmp_dir = workspace_dir / "tmp" / "xiaoyi"
     xy_tmp_dir.mkdir(parents=True, exist_ok=True)
     return xy_tmp_dir
@@ -3527,7 +3494,7 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
     install_runtime_log_filter()
     # 必须在创建 StreamHandler 之前完成：cp1252 → UTF-8，否则中文日志会触发 UnicodeEncodeError。
     _reconfigure_stdio_utf8()
-    logs_root = get_logs_dir()
+    logs_root = _paths.get_logs_dir()
     logs_root.mkdir(parents=True, exist_ok=True)
 
     levels = _resolve_logging_levels(log_level)
@@ -3820,5 +3787,5 @@ if not (is_windows_installer_restore() or is_windows_uninstall_helper()):
     # 抛出 WorkspaceMigrationError：本次导入失败，入口进程以非零退出终止
     # （数据零丢失：迁移不成功绝不带病启动）。
     if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
-        migrate_profile_data_root_layout()
+        _paths.migrate_profile_data_root_layout()
     setup_logger()

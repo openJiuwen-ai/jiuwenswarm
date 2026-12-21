@@ -51,6 +51,25 @@ test('mentionOptions lists labelled nodes newest first, without placeholder outp
   assert.equal(filterMentionOptions(options, '').length, 5);
 });
 
+test('filterMentionOptions offers every labelled node, not just the first eight', () => {
+  // GitCode #8125 / GitHub #15141: a canvas with 9 assets only offered 8 "@"
+  // candidates. The menu already scrolls (CSS max-height + overflow-y: auto,
+  // plus revealMentionOption keeping the highlighted row in view), so there
+  // is no reason to drop matches past an arbitrary count.
+  const manyNodesGraph = {
+    ...graph,
+    nodes: Array.from({ length: 9 }, (_, i) => ({
+      id: `n_asset_${i}`,
+      type: 'image',
+      label: `Asset ${i}`,
+      output_ref: { kind: 'image', uri: `file:///C:/w/asset_${i}.png` },
+    })),
+  };
+  const options = mentionOptions(manyNodesGraph);
+  assert.equal(options.length, 9);
+  assert.equal(filterMentionOptions(options, '').length, 9);
+});
+
 test('insertMention replaces the typed token and places the caret after it', () => {
   const value = '把 @cha 表情改开心';
   const token = detectAtToken(value, 6);
@@ -98,4 +117,37 @@ test('detectMentionQuery keeps the menu open across spaces inside a label', () =
   assert.equal(detectMentionQuery(justChosen, justChosen.length, options), null, 'closed right after insertion');
   assert.equal(detectMentionQuery('@Nothing here', 13, options), null, 'no label starts with it');
   assert.equal(detectMentionQuery('mail a@b c', 10, options), null, '@ inside a word');
+});
+
+test('a music node referenced with @ keeps its canvas name and maps to its node id', () => {
+  const musicGraph = {
+    ...graph,
+    nodes: [
+      ...graph.nodes.filter((n) => n.id === 'n_brief'),
+      {
+        id: 'n_music',
+        type: 'audio',
+        label: 'BGM: 档案钥匙',
+        output_ref: {
+          kind: 'audio',
+          uri: 'file:///C:/w/designer_music_run_1_n_music.wav',
+          mime_type: 'audio/wav',
+          // Legacy runs stored the internal file name in the output label.
+          label: 'designer_music_run_1_n_music.wav',
+        },
+      },
+    ],
+  };
+  const options = mentionOptions(musicGraph);
+  const music = options.find((o) => o.nodeId === 'n_music');
+  assert.equal(music?.label, 'BGM: 档案钥匙');
+  assert.deepEqual(filterMentionOptions(options, 'bgm').map((o) => o.nodeId), ['n_music']);
+
+  const text = '@BGM: 档案钥匙 换成钢琴版';
+  const mentioned = collectMentionedNodes(musicGraph, text);
+  assert.deepEqual(mentioned.map((n) => n.nodeId), ['n_music']);
+  assert.equal(isPreviewableMention(mentioned[0]), false, 'audio references have no thumbnail chip');
+  const sent = withMentionAppendix(text, musicGraph);
+  assert.ok(sent.includes('- @BGM: 档案钥匙 → node_id=n_music, type=audio, output=C:/w/designer_music_run_1_n_music.wav'));
+  assert.equal(stripMentionAppendix(sent), text);
 });

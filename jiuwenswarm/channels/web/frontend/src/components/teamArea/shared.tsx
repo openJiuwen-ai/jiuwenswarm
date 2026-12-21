@@ -466,7 +466,7 @@ export function buildTaskMap(
   teamTasks: SessionTeamTask[] = [],
 ): MemberTask[] {
   const taskMap = new Map<string, MemberTask>();
-  const progressByTaskId = new Map(teamTasks.map(task => [task.task_id, task.progress_frozen]));
+  const boardById = new Map(teamTasks.map(task => [task.task_id, task]));
 
   todos.forEach(todo => {
     if (todo.claimedBy !== memberId) return;
@@ -503,6 +503,8 @@ export function buildTaskMap(
 
   teamTaskEvents.forEach(event => {
     if (!event.task_id) return;
+    // The live board already includes task edits. History only fills gaps in ownership.
+    if (boardById.get(event.task_id)?.assignee) return;
     const owner = event.assignee || event.member_id;
     const existing = taskMap.get(event.task_id);
     if (owner !== memberId && !existing) return;
@@ -520,10 +522,9 @@ export function buildTaskMap(
     });
   });
 
-  // Events supply historical ownership/status; the current task owns its presentation freeze.
   return Array.from(taskMap.values()).map(task => ({
     ...task,
-    progressFrozen: progressByTaskId.get(task.id),
+    progressFrozen: boardById.get(task.id)?.progress_frozen,
   })).sort((a, b) => {
     const statusOrder: Record<TaskStatus, number> = {
       in_progress: 0,
@@ -560,7 +561,9 @@ export function buildProcessItems(
         timestamp,
         title: getTaskEventTitle(event),
         subtitle: relatedTask?.title || event.title || event.content || event.task_id,
-        status: normalizeTaskStatus(event.status, event.type),
+        status: relatedTask?.source === 'snapshot'
+          ? relatedTask.status
+          : normalizeTaskStatus(event.status, event.type),
         progressFrozen: relatedTask?.progressFrozen,
         raw: event,
       };

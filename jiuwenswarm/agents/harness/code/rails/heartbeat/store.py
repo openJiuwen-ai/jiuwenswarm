@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 
 import portalocker
 
-from jiuwenswarm.common.utils import get_heartbeat_jobs_path
+from jiuwenswarm.common.paths import get_heartbeat_jobs_path
 from jiuwenswarm.agents.harness.code.rails.heartbeat.models import (
     DEFAULT_CONCURRENCY_POLICY,
     DEFAULT_MAX_RUNS,
