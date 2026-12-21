@@ -124,6 +124,7 @@ team.meeting.group_queued: "Group message queued for meeting speech: {request_id
 team.meeting.addressed_description: "Replace the meeting's addressed-member speaking-priority list. Leader only. Use current roster member names; pass member_names=[] to clear it. Set it for a human-addressed exchange, replace it when the focus changes, and clear it when the exchange finishes or is abandoned. The list persists until you change it; forwarding and playback do not change it automatically. This does not send a message, speak, or interrupt the current speaker."
 team.meeting.addressed_arguments: "Provide only member_names; use [] to clear"
 team.meeting.addressed_names: "member_names must be a list of at most 100 member names"
+team.meeting.addressed_member_invalid: "Member '{member}' is not an active meeting participant"
 team.meeting.addressed_leader: "Only the active meeting Leader may change addressed members"
 team.meeting.ended: "Meeting has ended"
 team.meeting.scope_ended: "This meeting publication scope has ended"

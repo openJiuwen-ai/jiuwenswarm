@@ -58,3 +58,9 @@ The same four targeted test modules listed above passed before and after the imp
 ## Replacement PR (2026-12-21)
 
 The complete component and review follow-up were carried onto upstream develop `21109669476d1295aa37c0e4d0667ae43de442d9` to obtain a fresh CI run after the original PR's result aggregation failed. The new base pins Core `22d431aa305966a8c6366185986198e8f4e1cf12`, which matches the locally installed Core. The four targeted test modules passed again with **85 passed** on the replacement candidate. Meeting lifecycle integration and the independent CI infrastructure investigation remain outside this component.
+
+## Replacement PR review follow-up (2026-12-21)
+
+PR #16475 suggested validating every addressed-member state after trimming and deduplicating the names, and simplifying the nested interruption condition in consumer detachment. The tool now rejects unavailable, disabled, out-of-scope, or invalid member state with a bilingual error before changing the priority list or notifying the consumer. The detachment predicate retains its original short-circuit and acknowledgement order.
+
+Five additional test cases verify normalized names, deduplication, input validation, and rejection without side effects for unavailable, unknown, mismatched, and disabled member states. The four targeted test modules passed with **90 tests** using the exact pinned Core `22d431aa305966a8c6366185986198e8f4e1cf12`. A short Windows pytest temporary root (`--basetemp` set to a short directory under the repository root) accommodated the existing group-history fixture paths.

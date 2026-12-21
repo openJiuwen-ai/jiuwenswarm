@@ -124,6 +124,7 @@ team.meeting.group_queued: "群聊消息已加入会议发言队列：{request_i
 team.meeting.addressed_description: "更新会议中特定成员的发言优先列表。仅 Leader 可用。使用当前名册中的成员名称，member_names=[] 清空列表。用户指名交流时设置，焦点变化时更新，交流结束或放弃时清空。列表会持续生效，转发和播放不会自动改变列表。此调用不会发送消息、发言或打断当前发言者。"
 team.meeting.addressed_arguments: "仅提供 member_names，使用 [] 清空"
 team.meeting.addressed_names: "member_names 必须是最多包含 100 个成员名称的列表"
+team.meeting.addressed_member_invalid: "成员 {member} 不是当前会议的有效参与者"
 team.meeting.addressed_leader: "只有正在进行的会议的 Leader 可以改变特定发言成员"
 team.meeting.ended: "会议已结束"
 team.meeting.scope_ended: "当前会议发布范围已结束"

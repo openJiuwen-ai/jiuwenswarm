@@ -212,9 +212,10 @@ class MeetingGrantDriver:
                     request = None
                 if request is not None and self._state.phase != "publication_failed" and request.lease_token:
                     interruption = await self.coordinator.interrupt_speech(expected_token=request.lease_token)
-                    if interruption is not None:
-                        if not await self.coordinator.resume_after_interruption(interruption.interruption_id):
-                            raise RuntimeError("Stopped speech interruption could not be released")
+                    if interruption is not None and not await self.coordinator.resume_after_interruption(
+                        interruption.interruption_id,
+                    ):
+                        raise RuntimeError("Stopped speech interruption could not be released")
                     self._state = GrantDriverState()
                     self._interruption = None
                 self.consumer = None

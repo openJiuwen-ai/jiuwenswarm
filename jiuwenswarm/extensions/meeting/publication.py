@@ -93,8 +93,11 @@ class MeetingSetAddressedMembersTool(TeamTool):
         names = inputs["member_names"]
         if (
             not isinstance(names, list) or len(names) > 100
-            or any(not isinstance(name, str) or not name.strip() or len(name) > 255 for name in names)
+            or any(not isinstance(name, str) for name in names)
         ):
+            return ToolOutput(success=False, error=t("team.meeting.addressed_names", language=self.language))
+        names = [name.strip() for name in names]
+        if any(not name or len(name) > 255 for name in names):
             return ToolOutput(success=False, error=t("team.meeting.addressed_names", language=self.language))
         try:
             state = await self.client.get_state()
@@ -102,7 +105,14 @@ class MeetingSetAddressedMembersTool(TeamTool):
                 raise ValueError(t("team.meeting.addressed_leader", language=self.language))
             names = sorted(set(names))
             for name in names:
-                await self.coordinator.for_member(name).get_state()
+                try:
+                    member_state = await self.coordinator.for_member(name).get_state()
+                except ValueError as exc:
+                    raise ValueError(
+                        t("team.meeting.addressed_member_invalid", language=self.language, member=name),
+                    ) from exc
+                if member_state is None or member_state.scope != state.scope or not member_state.enabled:
+                    raise ValueError(t("team.meeting.addressed_member_invalid", language=self.language, member=name))
             if not await self.coordinator.set_addressed_members(names):
                 raise ValueError(t("team.meeting.ended", language=self.language))
             if self.on_addressed_members is not None:

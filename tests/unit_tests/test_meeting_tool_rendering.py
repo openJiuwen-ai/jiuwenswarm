@@ -16,13 +16,18 @@ from openjiuwen.agent_teams.tools.tool_message import MAX_CONTENT_CHARS
 from openjiuwen.agent_teams.schema.meeting import (
     MeetingScope,
     MeetingState,
+    MeetingStatus,
     SpeechInterruption,
     SpeechRequest,
     SpeechRequestStatus,
 )
 
 from jiuwenswarm.extensions.meeting.messages import GroupMeetingSendMessageTool, MeetingSendMessageTool, MeetingSpeakTool
-from jiuwenswarm.extensions.meeting.publication import MeetingPublicationRail, create_meeting_publication_rail
+from jiuwenswarm.extensions.meeting.publication import (
+    MeetingPublicationRail,
+    MeetingSetAddressedMembersTool,
+    create_meeting_publication_rail,
+)
 
 
 @pytest.mark.asyncio
@@ -215,3 +220,52 @@ async def test_meeting_rail_final_text_and_queue_wakeup(leader, queued):
     else:
         assert ctx.has_force_finish_request
         assert ctx.consume_force_finish().result == {"output": "", "result_type": "answer", "meeting_queued": queued}
+
+
+@pytest.mark.asyncio
+async def test_addressed_members_normalize_names_before_validation_and_update():
+    scope = MeetingScope("session", "team", "meeting")
+    state = MeetingState(scope, "leader", (), None, None, None, 1)
+    coordinator = Mock(spec=MeetingCoordinator)
+    coordinator.for_member.side_effect = lambda name: MeetingMemberClient(coordinator, name)
+    coordinator.get_state.return_value = state
+    coordinator.set_addressed_members.return_value = True
+    notify = AsyncMock()
+    tool = MeetingSetAddressedMembersTool(coordinator, "leader", notify)
+
+    result = await tool.invoke({"member_names": [" bob ", "alice", " alice "]})
+    assert result.success
+    assert result.data == {"addressed_members": ["alice", "bob"]}
+    assert [call.args[0] for call in coordinator.require_member.await_args_list] == ["leader", "alice", "bob"]
+    coordinator.set_addressed_members.assert_awaited_once_with(["alice", "bob"])
+    notify.assert_awaited_once_with(["alice", "bob"])
+
+    for invalid in (["   "], [1], ["x" * 256]):
+        assert not (await tool.invoke({"member_names": invalid})).success
+    coordinator.set_addressed_members.assert_awaited_once()
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_member", ["missing", "unknown", "wrong-meeting", "disabled"])
+async def test_addressed_members_reject_invalid_member_state_without_update(invalid_member):
+    scope = MeetingScope("session", "team", "meeting")
+    active = MeetingState(scope, "leader", (), None, None, None, 1)
+    coordinator = Mock(spec=MeetingCoordinator)
+    coordinator.for_member.side_effect = lambda name: MeetingMemberClient(coordinator, name)
+    member_state = None
+    if invalid_member == "wrong-meeting":
+        member_state = MeetingState(MeetingScope("other", "team", "meeting"), "leader", (), None, None, None, 1)
+    elif invalid_member == "disabled":
+        member_state = MeetingState(scope, "leader", (), None, None, None, 1, status=MeetingStatus.DISABLED)
+    elif invalid_member == "unknown":
+        coordinator.require_member.side_effect = ["leader", ValueError("Member has departed")]
+    coordinator.get_state.side_effect = [active, member_state]
+    notify = AsyncMock()
+    tool = MeetingSetAddressedMembersTool(coordinator, "leader", notify, language="cn")
+
+    result = await tool.invoke({"member_names": [" alice "]})
+    assert not result.success
+    assert result.error == "成员 alice 不是当前会议的有效参与者"
+    coordinator.set_addressed_members.assert_not_awaited()
+    notify.assert_not_awaited()
