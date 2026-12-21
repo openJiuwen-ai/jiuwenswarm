@@ -309,6 +309,7 @@ async def test_heartbeat_adopts_original_session_and_records_execution(
         assert execution.state.value == "succeeded"
         (request,) = chain.agent.requests
         assert execution.request_id == request.request_id
+        assert execution.channel_id == request.channel_id == "web"
         assert request.session_id == SESSION
         assert request.metadata["automation"]["job_id"] == chain.job.id
         chain.manager.begin_foreground_chat.assert_not_awaited()
@@ -348,6 +349,23 @@ async def test_managed_user_preempts_heartbeat_without_waiting_in_its_lane(
         }
         assert not chain.heartbeat.admission.is_user_active(SESSION)
         assert not chain.heartbeat.execution.active_session_ids()
+    finally:
+        await _finish(chain)
+
+
+async def test_active_heartbeat_recovers_dispatched_prompt_after_edit(make_chain):
+    chain = await make_chain(behavior="block")
+    try:
+        await chain.heartbeat.scheduler._tick_once()
+        await asyncio.wait_for(chain.agent.entered.wait(), 2)
+        (execution,) = _executions(chain)
+        await chain.heartbeat.store.update_job(chain.job.id, {"prompt": "next run"})
+        service = chain.heartbeat.execution
+        start = service.heartbeat_start(execution.request_id)
+        assert start["content"] == chain.job.prompt
+        assert start["automation"]["run_id"] == execution.request_id
+        await service.cancel(execution.request_id)
+        assert service.heartbeat_start(execution.request_id) is None
     finally:
         await _finish(chain)
 
@@ -1600,10 +1618,16 @@ async def test_late_cancel_does_not_interrupt_durable_finalization(make_chain):
         run_id = current.run_state.current_run_id
         assert run_id is not None
         assert not await chain.heartbeat.execution.cancel(run_id)
+        response = await chain.heartbeat.scheduler.cancel_run(chain.job.id)
+        assert response["cancel_status"] == "failed"
         assert chain.heartbeat.execution.has_active_run(run_id)
         assert (await chain.heartbeat.store.get_job(chain.job.id)).run_state.current_run_id == run_id
 
-        release_finalization.set()
+        # Let natural completion win while cancel waits for cleanup.
+        chain.heartbeat.execution._cancel_timeout_seconds = 2
+        asyncio.get_running_loop().call_soon(release_finalization.set)
+        assert not await chain.heartbeat.execution.cancel(run_id)
+        assert not chain.heartbeat.execution.has_active_run(run_id)
         result = await _settle(chain)
         assert result.run_state.last_run_status == "succeeded"
     finally:

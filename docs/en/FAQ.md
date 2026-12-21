@@ -169,6 +169,10 @@ For major version upgrades, re-run `jiuwenswarm-init` to reinitialize the config
 | Performance Mode | Simple tasks, fast response |
 | Swarm Mode | Large complex tasks requiring multi-Agent specialization and coordination (default) |
 
+### Q: What if I get no reply in Swarm Mode?
+
+For repeated `WinError 5` errors on Windows, check that the app can write to its data directory and note the send time and session ID for troubleshooting. You do not need to clear the session first.
+
 ### Q: When should I clear a session?
 
 | Scenario | Description |
@@ -183,6 +187,14 @@ For major version upgrades, re-run `jiuwenswarm-init` to reinitialize the config
 When an execution error occurs or the user expresses dissatisfaction, the system automatically detects the signal and optimizes the Skill definition — making capabilities stronger with use. No manual intervention needed.
 
 ---
+
+### Q: What does HISTORY_RESTORE_WRITE_TIMEOUT mean?
+
+Before restoring context, the service waits for previously queued history writes to finish processing. If they do not finish within 10 seconds, restoration stops rather than continuing with history that may be outdated. Check the service logs for history write errors and check disk health, then retry after the writer recovers. Normal conversations with an existing in-memory context skip this wait.
+
+### Q: What should I do when file preview fails in the expert marketplace?
+
+Previewing an uninstalled expert downloads its package from Hub. Transient connection failures are retried up to three attempts within one download timeout budget. If the error persists, check connectivity to Hub and the download host, then click **Retry** in the file list after connectivity recovers. Installing the expert is not required. Both expert details and file preview requests use a 90-second frontend timeout.
 
 ## More Help
 

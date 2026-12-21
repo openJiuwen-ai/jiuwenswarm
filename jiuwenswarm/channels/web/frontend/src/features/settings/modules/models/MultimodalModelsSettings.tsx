@@ -75,9 +75,9 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
           </div>
           <div className="settings-model-card__actions">
             <Button icon={<settingsActionIcons.edit aria-hidden />} disabled={blocked} aria-label={t('common.modify')}
-              onClick={() => void edit(model.model_id)} data-testid="settings-multimodal-edit-btn" />
+              title={t('common.modify')} onClick={() => void edit(model.model_id)} data-testid="settings-multimodal-edit-btn" />
             <Button icon={<settingsActionIcons.delete aria-hidden />} disabled={blocked} aria-label={t('common.delete')}
-              onClick={() => { setError(''); setDeletion({ model, tools: model.references }); }}
+              title={t('common.delete')} onClick={() => { setError(''); setDeletion({ model, tools: model.references }); }}
               data-testid="settings-multimodal-delete-btn" />
           </div>
         </article>)}

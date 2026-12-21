@@ -155,6 +155,10 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     expanded = expand_shot_nodes(graph, 3)
     clip_ids = [node["id"] for node in expanded["nodes"] if node_pipeline(node) == NODE_ROLE_CLIP]
     assert clip_ids == ["n_clip_1", "n_clip_2", "n_clip_3"]
+    assert not any(e["source"] in clip_ids and e["target"] in clip_ids for e in expanded["edges"])
+    for node in expanded["nodes"]:
+        if node["id"] in clip_ids:
+            assert set(clip_ids).isdisjoint(node["config"]["inputs"])
     compose = next(node for node in expanded["nodes"] if node["id"] == "n_compose")
     assert node_pipeline(compose) == NODE_ROLE_COMPOSE
     assert (compose.get("config") or {}).get("inputs") == ["n_clip_1", "n_clip_2", "n_clip_3"]

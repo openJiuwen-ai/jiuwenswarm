@@ -64,3 +64,6 @@ permission.subagent.cancelled: "[PERMISSION_DENIED] 此次审批已取消。"
 permission.subagent.busy: "[PERMISSION_DENIED] 审批队列已满。"
 permission.subagent.rejected: "[PERMISSION_REJECTED] 此次工具调用已被拒绝。"
 tools.memory.channel_access_denied: "当前群聊记忆权限不允许此操作"
+
+model_retry.notice: "模型调用失败，正在重试{counter}。原因：{reason}"
+task.failure: "任务执行失败"

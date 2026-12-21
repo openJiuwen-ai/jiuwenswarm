@@ -20,15 +20,15 @@ dependencies = [
     "ruamel.yaml>=0.18.0,<0.20",
     "lark-oapi>=1.5.3,<2",
     "loguru>=0.7.3,<0.8",
-    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@b402b716273a49a23b332759c93e9f30bed9cb36",
+    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@871fd15a95c45fd2ddfd42f82f87f60cda52f22d",
     "openjiuwen-computeruse @ git+https://gitcode.com/openJiuwen/computer-use.git@c0e29a0fa0e1026934589b68564ac67c38a4c4e3",
-    "JiuwenMemory @ git+https://gitcode.com/openJiuwen/agent-memory.git@release/0.2.3",
+    "JiuwenMemory==0.2.2",
     # openjiuwen's FS read-write lock acquires and releases on different tasks;
     # filelock>=4.0.2 binds async locks to their acquiring task, stranding them.
     "filelock>=3.25.0,<4",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
     # Gateway 传输层已拆分为独立仓 agent-gateway
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@edacebbe2041d05107b55317246bcb661d5809cf",
+    "openjiuwen-agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@6fe2da3698c08dc5301d15bdf2a1b6e98fd754a0",
     "pgvector>=0.4.2,<0.5",
     "portalocker>=3.2.0,<4",
     "prompt-toolkit>=3.0,<4.0",
@@ -87,8 +87,8 @@ dependencies = [
     "openjiuwen-security==0.0.1b2",
     "gitcode-cli==0.12.0",
     "imageio-ffmpeg>=0.5.1,<1",
-    # Enterprise / link-mtls / manager-config.
-    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@70548ece15a0080da705237ae5900883678f1940#subdirectory=foundation",
+    # Enterprise / link-mtls / manager-config. PyPI pre-release — must pin ==.
+    "openjiuwen-runtime-foundation==0.1.2b3",
 ]
 
 [project.optional-dependencies]
@@ -99,7 +99,7 @@ dependencies = [
 harmony = [
     "a4p==0.1.0",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@edacebbe2041d05107b55317246bcb661d5809cf",
+    "openjiuwen-agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@6fe2da3698c08dc5301d15bdf2a1b6e98fd754a0",
     "a2ui-agent-sdk==0.2.1",
     "ruamel.yaml>=0.18.0",
     "lark-oapi>=1.5.3",
@@ -251,20 +251,19 @@ default-groups = ['dev']
 # 该 core 要求 opentelemetry>=1.45.1，只有 google-adk>=2.14 放开到该版本，它又要求
 # google-genai>=2.30 与 starlette>=1.3.1（agent-gateway 放开 starlette<2，并改用 openjiuwen-e2a）。
 override-dependencies = [
-    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@b402b716273a49a23b332759c93e9f30bed9cb36",
-    "openjiuwen[cua] @ git+https://gitcode.com/openJiuwen/agent-core.git@b402b716273a49a23b332759c93e9f30bed9cb36 ; extra == 'cua'",
-    "openjiuwen[claude] @ git+https://gitcode.com/openJiuwen/agent-core.git@b402b716273a49a23b332759c93e9f30bed9cb36 ; extra == 'claude'",
-    "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@b402b716273a49a23b332759c93e9f30bed9cb36 ; extra == 'codex'",
-    "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@b402b716273a49a23b332759c93e9f30bed9cb36 ; extra == 'distribute'",
+    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@871fd15a95c45fd2ddfd42f82f87f60cda52f22d",
+    "openjiuwen[cua] @ git+https://gitcode.com/openJiuwen/agent-core.git@871fd15a95c45fd2ddfd42f82f87f60cda52f22d ; extra == 'cua'",
+    "openjiuwen[claude] @ git+https://gitcode.com/openJiuwen/agent-core.git@871fd15a95c45fd2ddfd42f82f87f60cda52f22d ; extra == 'claude'",
+    "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@871fd15a95c45fd2ddfd42f82f87f60cda52f22d ; extra == 'codex'",
+    "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@871fd15a95c45fd2ddfd42f82f87f60cda52f22d ; extra == 'distribute'",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
-    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@70548ece15a0080da705237ae5900883678f1940#subdirectory=foundation",
+    "openjiuwen-runtime-foundation==0.1.2b3",
 ]
 
 [tool.uv.sources]
-openjiuwen-runtime-foundation = { git = "https://gitcode.com/openJiuwen/agent-runtime.git", rev = "70548ece15a0080da705237ae5900883678f1940", subdirectory = "foundation" }
 workswarm-tui = { path = "./packages/jiuwenswarm-tui" }  # build-config: tui-source
-agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "edacebbe2041d05107b55317246bcb661d5809cf" }
-openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "b402b716273a49a23b332759c93e9f30bed9cb36" }
+openjiuwen-agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "6fe2da3698c08dc5301d15bdf2a1b6e98fd754a0" }
+openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "871fd15a95c45fd2ddfd42f82f87f60cda52f22d" }
 openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "15146004031aa4b8328b944491d6c3b8473bcfea", subdirectory = "openjiuwen-e2a" }
 
 [dependency-groups]

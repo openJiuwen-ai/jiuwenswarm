@@ -392,12 +392,14 @@ def _graph_patch_summary(graph: DesignerExecutionGraph) -> dict[str, Any]:
     }
     problems = clip_order_problems(graph)
     if problems:
-        summary["clip_order_warning"] = (
-            "Each clip films the storyboard row at its config.clip_index and the final "
-            "film follows that order, so patch the clip nodes again: number them 1..N "
-            "in shot order (keep their ids) and wire each clip after the previous one. "
-            "Problems: " + "; ".join(problems)
+        from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
+
+        guidance = (
+            "按分镜顺序将 config.clip_index 修正为 1..N，保留镜头 ID 和连线。"
+            if resolve_preferred_language() == "zh"
+            else "Correct config.clip_index to 1..N in storyboard order. Keep clip IDs and edges unchanged."
         )
+        summary["clip_order_warning"] = guidance + " " + "; ".join(problems)
     return summary
 
 
@@ -1767,6 +1769,8 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             )
         )
     if "call_image_model" in wanted:
+        from jiuwenswarm.server.runtime.designer.media_generation import image_tool_timeout_seconds
+
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
                 image_prompt_limit_guidance,
@@ -1795,6 +1799,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["prompt"],
                 },
                 call_image_model,
+                call_timeout=image_tool_timeout_seconds(),
             )
         )
     if "call_video_model" in wanted:
@@ -1967,12 +1972,12 @@ def _agent_failure_message(result: Any) -> str | None:
 def _node_execute_timeout_sec(node: DesignerGraphNode) -> float:
     """Hard cap on one node's agent turn plus its media generation."""
     pipeline = node_pipeline(node)
-    if pipeline == NODE_ROLE_CLIP:
+    if pipeline in {NODE_ROLE_CLIP, NODE_ROLE_COMPOSE}:
         from jiuwenswarm.server.runtime.designer.media_generation import video_tool_timeout_seconds
 
-        return max(1800.0, video_tool_timeout_seconds())
-    if pipeline == NODE_ROLE_COMPOSE:
-        return 1800.0
+        return video_tool_timeout_seconds()
+    if node.get("type") != "image":
+        return 1200.0
     from jiuwenswarm.server.runtime.designer.media_generation import image_tool_timeout_seconds
 
     return image_tool_timeout_seconds()

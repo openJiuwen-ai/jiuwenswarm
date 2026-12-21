@@ -216,7 +216,7 @@ def resolve_memory_plugin_options(
 
 
 def plugin_uses_local_memory(settings: Mapping[str, Any]) -> bool:
-    """A connected Local installation takes precedence over legacy transport settings."""
+    """Local settings are inactive while the bundled plugin uses HTTP 0.2.2."""
     return resolve_jiuwen_memory_mode(settings) == "local"
 
 

@@ -259,16 +259,17 @@ if not memory_prompt_datas:
         raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
 datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
-# Local initialization reads this template from disk beside the frozen module.
-local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
-if not local_memory_datas:
-    raise SystemExit("PyInstaller could not collect the JiuwenMemory Local service template")
-datas += local_memory_datas
+# Newer Memory packages ship an optional onboarding skill; HTTP 0.2.2 does not require it.
+memory_skill_datas = collect_data_files(
+    "jiuwen_memory_adapter.continuity", includes=["skills/jiuwen-memory/SKILL.md"],
+)
+datas += memory_skill_datas
 # The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
 datas += copy_metadata("workswarm")
-datas += copy_metadata("agent-gateway", recursive=True)
+gateway_bundle = runpy.run_path(os.path.join(SPEC_DIR, "verify_gateway_adapter_bundle.py"))
+datas += copy_metadata(gateway_bundle["gateway_distribution_name"](), recursive=True)
 datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
@@ -724,6 +725,11 @@ if os.name == "nt":
                     item for item in _analysis.binaries
                     if os.path.normcase(item[0]) != os.path.normcase(_ssl_dll)
                 ] + [(_ssl_dll, str(_ssl_source), "BINARY")]
+
+try:
+    build_config_module["sync_gateway_build_config"](a, mcp_a, runtime_config_path)
+except build_config_module["BuildConfigError"] as exc:
+    raise SystemExit(str(exc)) from exc
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 mcp_pyz = PYZ(mcp_a.pure, mcp_a.zipped_data, cipher=block_cipher)
