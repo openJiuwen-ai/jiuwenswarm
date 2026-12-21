@@ -248,7 +248,9 @@ async def render_bgm(
 
 def reusable_music_path(graph: dict, node: DesignerGraphNode) -> Path | None:
     """Only reuse an uploaded soundtrack when the node has no new generation prompt."""
-    from jiuwenswarm.server.runtime.designer.user_references import user_reference_audio_path
+    from jiuwenswarm.server.runtime.designer.user_references import (
+        user_reference_audio_path,
+    )
 
     cfg = node.get("config") or {}
     if str(cfg.get("prompt") or "").strip():
