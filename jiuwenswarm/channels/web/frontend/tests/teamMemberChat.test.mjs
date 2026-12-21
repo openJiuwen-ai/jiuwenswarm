@@ -12,6 +12,9 @@ const {
   readMemberDetailViewMode,
   writeMemberDetailViewMode,
 } = await import('../node_modules/.cache/team-member-chat/memberDetailViewMode.js');
+const {
+  memberToolCallFields,
+} = await import('../node_modules/.cache/team-member-chat/teamMemberExecutionMerge.js');
 
 const t = (key, options) => (options && Object.keys(options).length ? `${key}:${JSON.stringify(options)}` : key);
 
@@ -149,6 +152,42 @@ test('tool calls without results are pending only while the member runs', () => 
   ];
   assert.equal(buildMemberToolExecutions('codex-dev', failed, true)[0].status, 'error');
   assert.equal(buildMemberToolExecutions('other', failed, true).length, 0);
+});
+
+test('real member tool calls from memberToolCallFields finish after the member stops', () => {
+  const call = execution('c1', 'tool_call', 1_000, {
+    tool_name: 'bash',
+    tool_call_id: 'call-1',
+    content: 'ls',
+    ...memberToolCallFields({}, { id: 'call-1', name: 'bash', arguments: '{}' }),
+  });
+  assert.equal(call.tool_update_only, false);
+  assert.equal(buildMemberToolExecutions('codex-dev', [call], true)[0].status, 'pending');
+  assert.equal(buildMemberToolExecutions('codex-dev', [call], false)[0].status, 'completed');
+});
+
+test('reviewer state and update-only patches do not keep finished member tools running', () => {
+  const call = execution('c1', 'tool_call', 1_000, {
+    tool_name: 'bash',
+    tool_call_id: 'call-1',
+    content: 'ls',
+    ...memberToolCallFields(
+      {},
+      { id: 'call-1', name: 'bash', arguments: '{}', reviewer: { reviewer_status: 'in_progress' } },
+    ),
+  });
+  const patch = execution('u1', 'tool_call', 1_100, {
+    tool_call_id: 'call-1',
+    tool_reviewer: { final_reviewer_status: 'approved' },
+    tool_update_only: true,
+  });
+  assert.equal(buildMemberToolExecutions('codex-dev', [call, patch], false).length, 1);
+  assert.equal(buildMemberToolExecutions('codex-dev', [call], false)[0].status, 'pending');
+
+  const approved = { ...call, tool_reviewer: { final_reviewer_status: 'approved' } };
+  assert.equal(buildMemberToolExecutions('codex-dev', [approved], false)[0].status, 'completed');
+  const denied = { ...call, tool_reviewer: { final_reviewer_status: 'denied' } };
+  assert.equal(buildMemberToolExecutions('codex-dev', [denied], false)[0].status, 'error');
 });
 
 test('mention query addresses the member as the user', () => {
