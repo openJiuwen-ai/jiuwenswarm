@@ -405,7 +405,7 @@ def test_set_model_api_key_rejects_unknown_model(tmp_path, monkeypatch) -> None:
         sg.set_model_api_key("mdl-missing", "sk-new")
 
 
-def test_migrate_rebinds_existing_reference(tmp_path, monkeypatch) -> None:
+def test_migrate_skips_already_bound_reference(tmp_path, monkeypatch) -> None:
     reference = sg.put_secret(
         sg.record_id_for_model_api_key("mdl-test"),
         "sk-old",
@@ -438,9 +438,12 @@ def test_migrate_rebinds_existing_reference(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(config_module, "get_config_file", lambda: config_path)
     monkeypatch.setattr(config_module, "refresh_external_cli_state_sidecar", lambda *_a, **_k: None)
 
+    before = config_path.read_text(encoding="utf-8")
+
     result = sg.migrate_model_api_keys()
 
-    assert result == {"migrated": 0, "rebound": 1, "dry_run": False}
+    assert result == {"migrated": 0, "rebound": 0, "dry_run": False}
+    assert config_path.read_text(encoding="utf-8") == before
     assert sg.get_secret(
         reference,
         expected_model_id="mdl-test",
@@ -552,6 +555,8 @@ def test_migrate_rebinds_record_without_api_base_hash(tmp_path, monkeypatch) -> 
         expected_model_id="mdl-test",
         expected_api_base="https://new.example.com/v1",
     ) == "sk-old"
+    assert sg.migrate_model_api_keys(dry_run=True) == {"migrated": 0, "rebound": 0, "dry_run": True}
+    assert sg.migrate_model_api_keys() == {"migrated": 0, "rebound": 0, "dry_run": False}
 
 def test_migrate_rewrites_legacy_reference_to_hashed_record(tmp_path, monkeypatch) -> None:
     legacy_id = sg.legacy_record_id_for_model_api_key("team/a")
@@ -1268,3 +1273,106 @@ def test_disabled_gateway_legacy_save_path_falls_back(tmp_path, monkeypatch) -> 
 
     assert update["model_client_config"]["api_key"] == "legacy:sk-new"
     assert not (tmp_path / "vault").exists()
+
+def test_migrate_is_idempotent_for_bound_reference(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-plain",
+                        "api_base": "https://api.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+
+    assert sg.migrate_model_api_keys() == {"migrated": 1, "rebound": 0, "dry_run": False}
+    after_first = config_path.read_text(encoding="utf-8")
+    assert sg.migrate_model_api_keys(dry_run=True) == {"migrated": 0, "rebound": 0, "dry_run": True}
+    assert sg.migrate_model_api_keys() == {"migrated": 0, "rebound": 0, "dry_run": False}
+    assert config_path.read_text(encoding="utf-8") == after_first
+
+
+def test_set_model_api_key_rechecks_api_base_inside_config_lock(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-old",
+                        "api_base": "https://old.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+    real_update = config_module.update_config
+
+    def _race_update(mutator, **kwargs):
+        stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        stored["models"]["defaults"][0]["model_client_config"]["api_base"] = "https://new.example.com/v1"
+        config_path.write_text(yaml.safe_dump(stored, sort_keys=False), encoding="utf-8")
+        config_module._YAML_PARSE_CACHE.clear()
+        return real_update(mutator, **kwargs)
+
+    monkeypatch.setattr(config_module, "update_config", _race_update)
+
+    reference = sg.set_model_api_key("mdl-test", "sk-new")
+
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert stored["models"]["defaults"][0]["model_client_config"]["api_base"] == "https://new.example.com/v1"
+    assert sg.get_secret(
+        reference,
+        expected_model_id="mdl-test",
+        expected_api_base="https://new.example.com/v1",
+    ) == "sk-new"
+    with pytest.raises(sg.SecretBindingError):
+        sg.get_secret(
+            reference,
+            expected_model_id="mdl-test",
+            expected_api_base="https://old.example.com/v1",
+        )
+
+
+def test_set_model_api_key_does_not_orphan_record_when_model_disappears(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-old",
+                        "api_base": "https://api.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+    real_update = config_module.update_config
+
+    def _race_update(mutator, **kwargs):
+        config_path.write_text(
+            yaml.safe_dump({"models": {"defaults": []}}, sort_keys=False),
+            encoding="utf-8",
+        )
+        config_module._YAML_PARSE_CACHE.clear()
+        return real_update(mutator, **kwargs)
+
+    monkeypatch.setattr(config_module, "update_config", _race_update)
+
+    with pytest.raises(ValueError, match="model_id not found"):
+        sg.set_model_api_key("mdl-test", "sk-new")
+
+    reference = sg.reference_for_record(sg.record_id_for_model_api_key("mdl-test"))
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(reference)
