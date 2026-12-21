@@ -28,7 +28,7 @@ dependencies = [
     "filelock>=3.25.0,<4",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d#subdirectory=e2a-python-sdk",
     # Gateway 传输层已拆分为独立仓 agent-gateway
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@4b9db84946a9c96106a877a4d5947d524bff1c27",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@6710d4a021e57344103b7004d7dfef72467ee71b",
     "pgvector>=0.4.2,<0.5",
     "portalocker>=3.2.0,<4",
     "prompt-toolkit>=3.0,<4.0",
@@ -101,7 +101,7 @@ dependencies = [
 harmony = [
     "a4p==0.1.0",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d#subdirectory=e2a-python-sdk",
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@4b9db84946a9c96106a877a4d5947d524bff1c27",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@6710d4a021e57344103b7004d7dfef72467ee71b",
     "a2ui-agent-sdk==0.2.1",
     "ruamel.yaml>=0.18.0",
     "lark-oapi>=1.5.3",
@@ -258,7 +258,7 @@ override-dependencies = [
 [tool.uv.sources]
 openjiuwen-runtime-foundation = { git = "https://gitcode.com/openJiuwen/agent-runtime.git", rev = "a359e1eacacd7de75f229040c43ddc59d006e266", subdirectory = "foundation" }
 workswarm-tui = { path = "./packages/jiuwenswarm-tui" }  # build-config: tui-source
-agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "4b9db84946a9c96106a877a4d5947d524bff1c27" }
+agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "6710d4a021e57344103b7004d7dfef72467ee71b" }
 openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "e6a3ba71c96318babaa9cf34a52434a6bf7febe1" }
 openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d", subdirectory = "e2a-python-sdk" }
 openjiuwen-security = { git = "https://gitcode.com/openJiuwen/agent-security.git", rev = "e6a70fbf7fd56bd9b72d400271ce34d97201389d" }
