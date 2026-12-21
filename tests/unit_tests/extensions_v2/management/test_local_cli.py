@@ -22,13 +22,15 @@ from openjiuwen.core.events import Event
 
 from jiuwenswarm.channels.cli import extension as cli
 from jiuwenswarm.common import extension_cli as transport
-from jiuwenswarm.common.schema.agent import AgentRef, AgentRequest
+from jiuwenswarm.common.schema.agent import AgentRef, AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.management import adapter as adapter_module
+from jiuwenswarm.extensions_v2.management import containers
 from jiuwenswarm.extensions_v2.management.local_cli import handle
 from jiuwenswarm.extensions_v2.management.registry import ExtensionManager
+from jiuwenswarm.extensions_v2.management.webui_package_manager import WebUIPackageManager, published_package
 
-from .support import METADATA_EXTENSION, archive_package, make_bus, write_package
+from .support import METADATA_EXTENSION, archive_package, browser_zip, make_bus, write_package
 
 ROOT = Path(__file__).resolve().parents[4]
 PACKAGE_ID = "test.pkg"
@@ -110,6 +112,194 @@ async def version_manager(
     finally:
         await service.close()
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cli_installs_published_webui_without_backend_generation(
+    tmp_path: Path, version_manager: ExtensionManager, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    publisher = WebUIPackageManager(tmp_path, host_version="1.0.0")
+    monkeypatch.setattr(containers, "_webui_publisher", lambda: publisher)
+    source = browser_zip(tmp_path, "demo.panel")
+    result, code = await invoke("install", str(source), "--json")
+    assert code == 0, result
+    assert result["domain"] == "webui"
+    assert result["active"] and result["verification_status"] == "SUCCESS"
+    assert result["business_verification"] == "not_run"
+    assert result["state"]["active"] == []
+    assert Path(result["install_path"]) == version_manager.install_dir / "demo.panel" / "1.0.0"
+    assert published_package(publisher.publication, "demo.panel", "1.0.0") is not None
+    again, code = await invoke("install", str(source), "--domain", "webui")
+    assert code == 2 and again["error"]["code"] == "PACKAGE_ALREADY_PRESENT"
+
+
+def bundle_zip(tmp_path: Path, *, gateway: bool = False, second_source: str | None = None) -> Path:
+    root = tmp_path / "bundle"
+    first = write_package(root / "plugins", "demo.one")
+    second = write_package(root / "plugins", "demo.two", version="1.2.0", module_source=second_source)
+    if gateway:
+        path = second / "manifest.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["package"]["domain"] = "gateway"
+        path.write_text(json.dumps(document), encoding="utf-8")
+    manifest = {
+        "schemaVersion": 1, "package_type": "extension", "is_bundle": True,
+        "package": {"id": "demo.bundle", "version": "2.0.0"},
+        "members": [{"path": item.relative_to(root).as_posix()} for item in (first, second)],
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return archive_package(root)
+
+
+@pytest.mark.asyncio
+async def test_cli_installs_one_bundle_and_verifies_each_member(
+    tmp_path: Path, version_manager: ExtensionManager,
+) -> None:
+    source = bundle_zip(tmp_path)
+    result, code = await invoke("install", str(source))
+    assert code == 0, result
+    assert result["package_id"] == "demo.bundle" and result["version"] == "2.0.0"
+    assert result["bundle"]["overallStatus"] == "enabled"
+    assert result["active"] and result["verification_status"] == "SUCCESS"
+    assert Path(result["install_path"]) == version_manager.install_dir / "demo.bundle" / "2.0.0"
+    assert {record["package_id"] for record in result["state"]["active"]} == {"demo.one", "demo.two"}
+    again, code = await invoke("install", str(source))
+    assert code == 2 and again["error"]["code"] == "PACKAGE_ALREADY_PRESENT"
+
+
+@pytest.mark.asyncio
+async def test_cli_forwards_cross_domain_bundle_once_and_checks_both_runtimes(
+    tmp_path: Path, version_manager: ExtensionManager, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent_gateway.extensions_v2.config import GatewayExtensionConfig
+    from agent_gateway.extensions_v2.management import local_cli as gateway_cli
+    from agent_gateway.extensions_v2.runtime import GatewayRuntime
+    from e2a.models import E2AEnvelope
+
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+
+    monkeypatch.setattr("agent_gateway.common.paths.get_user_workspace_dir", lambda: tmp_path)
+    config = GatewayExtensionConfig(
+        install_dir=version_manager.install_dir, report_path=tmp_path / "report.yaml",
+        recovery_data_dir=tmp_path / "extension", data_dir=tmp_path / "gateway",
+    )
+    source = bundle_zip(tmp_path, gateway=True)
+    forwarded: list[AgentRequest] = []
+
+    async def send_request(envelope: E2AEnvelope) -> AgentResponse:
+        request = e2a_to_agent_request(envelope)
+        forwarded.append(request)
+        return await adapter_module.PackageManagementAdapter().handle(request)
+
+    channel = SimpleNamespace(agent_client=SimpleNamespace(send_request=send_request))
+    runtime = GatewayRuntime(channel=channel, config=config)
+    await version_manager.load_installed()
+    await runtime.start()
+    try:
+        service = await gateway_cli.start_local_cli(runtime)
+        try:
+            result, code = await invoke("install", str(source))
+        finally:
+            await service.close()
+        assert code == 0, result
+        assert len(forwarded) == 1 and forwarded[0].params == {"paths": [str(source.resolve())]}
+        assert result["verification_status"] == "SUCCESS"
+        assert {row["domain"] for row in result["state"]["active"]} == {"agentserver", "gateway"}
+        assert runtime.packages.query("demo.two")["active"][0]["version"] == "1.2.0"
+        assert (await version_manager.query("demo.one")).active[0].version == "1.0.0"
+    finally:
+        await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case, expected_code, error", [
+    ("webui_version", 1, "STATE_MISMATCH"),
+    ("webui_copy_only", 1, "STATE_MISMATCH"),
+    ("bundle_wrong_root", 1, "STATE_MISMATCH"),
+    ("bundle_partial", 1, "BUNDLE_NOT_ACTIVE"),
+    ("bundle_missing_report", 3, "INVALID_RESPONSE"),
+    ("bundle_conflict", 1, "PENDING_CONFLICT"),
+])
+async def test_cli_never_retries_or_accepts_an_unverified_install(
+    tmp_path: Path, version_manager: ExtensionManager, monkeypatch: pytest.MonkeyPatch,
+    case: str, expected_code: int, error: str,
+) -> None:
+    publisher = WebUIPackageManager(tmp_path, host_version="1.0.0")
+    monkeypatch.setattr(containers, "_webui_publisher", lambda: publisher)
+    source = browser_zip(tmp_path, "demo.panel") if case.startswith("webui") else bundle_zip(tmp_path)
+    calls: list[str] = []
+    original_request = transport.request
+
+    async def request(
+        context: dict[str, Any], action: str, params: dict[str, Any], timeout: float,
+    ) -> dict[str, Any]:
+        calls.append(action)
+        if action == "install" and case == "bundle_conflict":
+            return {"ok": True, "payload": {"pending_conflict": True, "reports": []}}
+        response = await original_request(context, action, params, timeout)
+        payload = response["payload"]
+        if action == "install":
+            if case == "bundle_partial":
+                payload["bundle"]["overallStatus"] = "partial"
+            elif case == "bundle_missing_report":
+                payload["reports"].pop()
+        elif "install" in calls:
+            state = payload["state"]
+            if case == "webui_version":
+                state["packages"][0]["active_version"] = "0.9.0"
+            elif case == "webui_copy_only":
+                state["packages"].clear()
+            elif case == "bundle_wrong_root":
+                state["active"][0]["root"] = str(version_manager.install_dir / "demo.one" / "1.0.0")
+        return response
+
+    monkeypatch.setattr(transport, "request", request)
+    result, code = await invoke("install", str(source))
+    assert code == expected_code and not result["ok"], result
+    assert result["error"]["code"] == error
+    assert calls.count("install") == 1
+    if code == 3:
+        assert result["status"] == "UNKNOWN" and calls == ["query", "install", "query"]
+
+
+@pytest.mark.asyncio
+async def test_cli_rejects_incompatible_bundle_target_before_writing(tmp_path: Path) -> None:
+    source = bundle_zip(tmp_path, gateway=True)
+    mismatch, code = await invoke("install", str(source), "--domain", "agentserver")
+    assert code == 2 and mismatch["error"]["code"] == "DOMAIN_MISMATCH"
+    unavailable, code = await invoke("install", str(source))
+    assert code == 2 and unavailable["error"]["code"] == "HOST_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("path, domain", [
+    ("../outside", "agentserver"), ("C:/outside", "gateway"), ("plugin", "webui"), ("missing", None),
+])
+def test_cli_rejects_invalid_bundle_member(tmp_path: Path, path: str, domain: str | None) -> None:
+    source = tmp_path / "invalid.zip"
+    manifest = {
+        "is_bundle": True, "package": {"id": "demo.bundle", "version": "1.0.0"}, "members": [{"path": path}],
+    }
+    with ZipFile(source, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        if domain:
+            member = {"package": {"id": "member", "version": "1.0.0", "domain": domain}}
+            archive.writestr(f"{path}/manifest.json", json.dumps(member))
+    with pytest.raises(cli.ClientError) as exc:
+        cli.inspect_zip(str(source))
+    assert exc.value.code == "INVALID_ZIP"
+
+
+@pytest.mark.asyncio
+async def test_cli_returns_member_failure_when_bundle_rolls_back(
+    tmp_path: Path, version_manager: ExtensionManager,
+) -> None:
+    source = bundle_zip(tmp_path, second_source="raise RuntimeError('cannot activate member')")
+    result, code = await invoke("install", str(source))
+    assert code == 1 and result["operation_status"] == "FAILED", result
+    assert result["bundle"]["overallStatus"] == "failed"
+    assert result["reports"][-1]["package_id"] == "demo.two"
+    assert result["error"] == result["reports"][-1]["error"]
+    assert not (await version_manager.query("demo.one")).active
 
 
 @pytest.mark.asyncio
