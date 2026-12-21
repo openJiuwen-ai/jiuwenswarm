@@ -288,7 +288,7 @@ def test_flash_prompt_keeps_explicit_rebuild_rule(language):
     rail._inject_todo_section()
     content = sections[0].content[language]
     assert "plan_action=new/rebuild" in content
-    assert "todo(action=modify)" in content
+    assert 'todo(action="modify")' in content
     assert "todo_create" not in content
     offline = next(section for section in assemble(language) if section.name == "todo")
     assert content == offline.content[language]

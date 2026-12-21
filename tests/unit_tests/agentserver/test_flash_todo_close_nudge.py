@@ -431,7 +431,7 @@ async def test_nudge_tool_is_skipped_with_flash_tool_wording() -> None:
     msg = nudge_ctx.inputs.tool_result
     assert "[TODO_CLOSE_REQUIRED]" in msg
     assert "id=deliver" in msg
-    assert "todo(action=modify)" in msg
+    assert 'todo(action="modify")' in msg
     assert "todo_modify" not in msg
     assert nudge_ctx.inputs.tool_msg.tool_call_id == f"{TODO_CLOSE_NUDGE_ID_PREFIX}abc"
     rail.engines["list"].statuses = {}

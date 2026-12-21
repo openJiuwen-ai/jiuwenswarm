@@ -51,7 +51,7 @@ FLASH_SECTION_BANDS: dict[str, range] = {
     "workspace": range(200, 230),  # 2xx 工作空间（230/240 已迁 4xx，留空号）
     "tools": range(300, 360),  # 3xx 工具（320 存疑；350 渐进式工具导航，tool_navigation 大块静态驻留）
     "execution": range(400, 470),  # 4xx 任务执行（400–460 连续段）
-    "interaction": range(500, 550),  # 5xx 交互与输出（530 空号，已迁 410）
+    "interaction": range(500, 550),  # 5xx 交互与输出（含 530 产物展示）
     "memory": range(600, 660),  # 6xx 记忆（内容回退 deep 原样巨石段，仅占 600 一号）
     "skills": range(700, 760),  # 7xx 技能（总则/加载/选择/执行规范/清单/加速，700–750）
     "facts": range(1000, 1090),  # 10xx 运行事实 + 动态规则（原 8xx 整体上移 1000 基础；8xx 留空号不复用）
@@ -190,8 +190,8 @@ FLASH_SECTION_REGISTRY: dict[int, SectionSpec] = {
                      plan="已落地：迁号 410 + 三矛盾修正（修复.md ①-⑤：条件触发句/终稿落盘轮限定/编号病句/错别字/保留重复）；①-③ 位于写文件轮小节红线区、改动须重放复验"),
     420: SectionSpec("产物格式偏好（自 240 迁入）", "system", "merged",
                      source=":374-380",
-                     current=[("identity", 10, "构造期")],
-                     plan="迁号 420"),
+                     current=[("artifact_presentation", 530, "FlashPersonaRail")],
+                     plan="已并入 530 产物展示（420 + 460 合并，本号空出）"),
     430: SectionSpec("todo 纪律（三段合一）", "system", "merged",
                      current=[("todo", 85, "FlashTodoRail")],
                      plan="合并一段：建→拆→改状态"),
@@ -204,10 +204,10 @@ FLASH_SECTION_REGISTRY: dict[int, SectionSpec] = {
                      plan="迁号 450（offload + compression_recall 同占 450，audit 报 duplicate advisory）；两段合一待 SDK 可改后做"),
     460: SectionSpec("文件发送（自 230 迁入）", "system", "merged",
                      source=":382-403",
-                     current=[("identity", 10, "构造期")],
-                     plan="迁号 460"),
+                     current=[("artifact_presentation", 530, "FlashPersonaRail")],
+                     plan="已并入 530 产物展示（本号空出）"),
 
-    # ═══ 5xx 交互与输出（530 空号）═══
+    # ═══ 5xx 交互与输出（含 530 产物展示）═══
     500: SectionSpec("语言", "system", "active",
                      current=[("language_output", 500, "FlashResponseRail")],
                      plan="已落地：迁号 500 + 删「永远/Always」绝对语言声明、按运行时当前语言回复（值迁 1030）"),
@@ -218,7 +218,10 @@ FLASH_SECTION_REGISTRY: dict[int, SectionSpec] = {
     520: SectionSpec("最终可见回复", "system", "active",
                      source="response_prompt_rail.py:134",
                      current=[("final_visible_reply", 520, "FlashResponseRail")],
-                     plan="已落地：迁号 520 + 删 50-70 行死上限，改「按交付物复杂度与受众需求完整呈现」"),
+                     plan="已落地：迁号 520 + 删 50-70 行死上限，改「简单问题直接答，复杂交付按需要展开」"),
+    530: SectionSpec("产物展示", "system", "active",
+                     current=[("artifact_presentation", 530, "FlashPersonaRail")],
+                     plan="420 产物格式偏好 + 460 文件发送 合并（deep→flash 剥离，硬编码正文）"),
     540: SectionSpec("模型与能力问答", "system", "active",
                      source="runtime_prompt_rail.py:477",
                      current=[("runtime.model_answer_policy", 540, "FlashResponseRail")],
