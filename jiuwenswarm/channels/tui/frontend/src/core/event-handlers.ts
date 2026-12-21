@@ -976,6 +976,30 @@ function isTodoPayloadItem(item: unknown): item is Record<string, unknown> {
   return Boolean(item && typeof item === "object" && !Array.isArray(item));
 }
 
+function handleTaskUpdate(delegate: AppEventDelegate, payload: Record<string, unknown>): boolean {
+  if (payload.source !== "todo" || !Array.isArray(payload.tasks)) {
+    return false;
+  }
+  const todos = [];
+  for (const task of payload.tasks) {
+    if (!isTodoPayloadItem(task) || typeof task.task_id !== "string" || typeof task.task_content !== "string") {
+      return false;
+    }
+    const id = task.task_id.startsWith("todo:") ? task.task_id.slice("todo:".length) : "";
+    const status = ["pending", "in_progress", "completed", "cancelled"].find(value => value === task.status);
+    if (!id || !status) {
+      return false;
+    }
+    todos.push({
+      id,
+      content: task.task_content,
+      activeForm: typeof task.activeForm === "string" ? task.activeForm : task.task_content,
+      status,
+    });
+  }
+  return handleTodoUpdated(delegate, { todos });
+}
+
 function handleTodoUpdated(delegate: AppEventDelegate, payload: Record<string, unknown>): boolean {
   const todos = Array.isArray(payload.todos) ? payload.todos : [];
   delegate.setTodos(
@@ -1399,6 +1423,9 @@ export function handleIncomingFrame(delegate: AppEventDelegate, frame: EventFram
 
     case "todo.updated":
       return handleTodoUpdated(delegate, payload);
+
+    case "task.update":
+      return handleTaskUpdate(delegate, payload);
 
     case "session.updated": {
       const mode = typeof payload.mode === "string" ? payload.mode : "";

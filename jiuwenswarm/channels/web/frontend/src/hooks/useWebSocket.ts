@@ -30,6 +30,8 @@ import {
   ContextCompressionRuntime,
   ContextCompressionSummary,
   WsEvent,
+  TodoItem,
+  TODO_STATUSES,
   GoalRecord,
   GoalAction,
   Message,
@@ -875,6 +877,28 @@ function normalizeEventTimestampIso(value: unknown): string {
     }
   }
   return new Date().toISOString();
+}
+
+// Flash sends complete snapshots. Ignore malformed frames rather than clearing a valid plan.
+function flashTaskTodos(payload: Record<string, unknown>): TodoItem[] | null {
+  if (payload.source !== 'todo' || !Array.isArray(payload.tasks)) return null;
+  const todos: TodoItem[] = [];
+  const timestamp = normalizeEventTimestampIso(payload.timestamp);
+  for (const task of payload.tasks) {
+    if (!isRecord(task) || typeof task.task_id !== 'string' || typeof task.task_content !== 'string') return null;
+    const id = task.task_id.startsWith('todo:') ? task.task_id.slice('todo:'.length) : '';
+    const status = TODO_STATUSES.find(value => value === task.status);
+    if (!id || !status) return null;
+    todos.push({
+      id,
+      content: task.task_content,
+      activeForm: typeof task.activeForm === 'string' ? task.activeForm : task.task_content,
+      status,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+  }
+  return todos;
 }
 
 function isTeamTeammateMessagePayload(payload: Record<string, unknown>): boolean {
@@ -3757,6 +3781,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             updatedAt: normalizeEventTimestampIso(payload.timestamp),
           }
         );
+      }),
+      webClient.on('task.update', ({ payload }) => {
+        const todos = flashTaskTodos(payload);
+        if (!todos) return;
+        const sessionId = resolveEventSessionId(payload);
+        if (!sessionId || isTeamPanelClearedForPayload(payload)) return;
+        // A full snapshot can legitimately recur after a clear, even inside the event dedup window.
+        useTodoStore.getState().setTodos(sessionId, todos);
       }),
       webClient.on('todo.updated', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
