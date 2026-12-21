@@ -9074,10 +9074,22 @@ class JiuWenSwarmDeepAdapter:
         # default model and a session stored as "dsv41#1" was served by the default
         # (a different window) instead of the model the user picked.
         bare_requested = requested.split("#", 1)[0] if "#" in requested else requested
+        # A configured model name or alias may itself contain "#" (e.g.
+        # "org/model#beta"). Such a name is in the catalog verbatim, so an exact
+        # hit must win over the bare-name split; splitting it would silently
+        # resolve to a different model or raise a bogus ambiguity error.
+        literal_match = None
+        if "#" in requested and requested != bare_requested:
+            for model in catalog.list_public_models():
+                if requested in {model["model_name"], model["alias"]}:
+                    literal_match = model
+                    break
+        if literal_match is not None:
+            bare_requested = requested
         # "<name>#<digits>" is the agentos injection key; its suffix is a global
         # index that only _resolve_model_by_name understands. Anything else with
         # a "#" is not an injection key and must not hit the index path.
-        is_injection_key = bool(re.match(r"^[^#]+#\d+$", requested))
+        is_injection_key = literal_match is None and bool(re.match(r"^[^#]+#\d+$", requested))
         if is_qualified_login_model_name(requested):
             # The session chose the login model; a default group must not take over.
             return requested

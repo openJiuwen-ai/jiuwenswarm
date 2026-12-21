@@ -256,3 +256,72 @@ def test_non_numeric_hash_suffix_is_not_injection_key(monkeypatch):
 
     with pytest.raises(ModelSelectionError):
         adapter._requested_model_name(request)
+
+
+def test_literal_hash_name_matching_catalog_is_not_split(monkeypatch):
+    """目录里存在完整含 ``#`` 的名称时，必须精确命中，不能截成裸名。
+
+    配置的模型名/别名本身可能带 ``#``（如 ``org/model#beta``）。截断成
+    ``org/model`` 会解析到另一个模型，或者在同名时抛出假的歧义错误。
+    """
+    import jiuwenswarm.common.model_catalog as catalog_module
+
+    class _FakeCatalog:
+        snapshot = {"groups": []}
+
+        def list_public_models(self):
+            return [
+                {"model_name": "default-model", "alias": "", "model_id": "mdl_default"},
+                {"model_name": "org/model", "alias": "org-canary", "model_id": "mdl_base"},
+                {"model_name": "org/model#beta", "alias": "", "model_id": "mdl_beta"},
+            ]
+
+    monkeypatch.setattr(catalog_module, "ModelCatalog", _FakeCatalog)
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_session_stored_model_name",
+        staticmethod(lambda session_id: "org/model#beta"),
+    )
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_mode = "agent"
+    adapter._session_instance_agent_definition = None
+    adapter._session_instance_config = None
+    adapter._is_cron_execution_session = lambda session_id: False
+
+    request = SimpleNamespace(params={}, session_id="sess")
+
+    # 完整名精确命中 mdl_beta，而不是截成 org/model 后命中 mdl_base。
+    assert adapter._requested_model_name(request) == "model:mdl_beta"
+
+
+def test_literal_hash_alias_matching_catalog_is_not_split(monkeypatch):
+    """别名本身含 ``#`` 且能精确命中时同样不截断。"""
+    import jiuwenswarm.common.model_catalog as catalog_module
+
+    class _FakeCatalog:
+        snapshot = {"groups": []}
+
+        def list_public_models(self):
+            return [
+                {"model_name": "default-model", "alias": "", "model_id": "mdl_default"},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv"},
+                {"model_name": "other", "alias": "dsv41#preview", "model_id": "mdl_preview"},
+            ]
+
+    monkeypatch.setattr(catalog_module, "ModelCatalog", _FakeCatalog)
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_session_stored_model_name",
+        staticmethod(lambda session_id: "dsv41#preview"),
+    )
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_mode = "agent"
+    adapter._session_instance_agent_definition = None
+    adapter._session_instance_config = None
+    adapter._is_cron_execution_session = lambda session_id: False
+
+    request = SimpleNamespace(params={}, session_id="sess")
+
+    assert adapter._requested_model_name(request) == "model:mdl_preview"
