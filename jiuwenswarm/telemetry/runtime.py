@@ -20,6 +20,7 @@ from openjiuwen.agent_teams.observability import (
 )
 
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.telemetry.call_role import install_call_role_span_processor
 from jiuwenswarm.telemetry.config import TelemetryConfig, load_telemetry_config
 from jiuwenswarm.telemetry.enrichment.callbacks import RichTelemetryCallbacks
 from jiuwenswarm.telemetry.metrics import TelemetryMetrics
@@ -267,6 +268,11 @@ class TelemetryRuntime:
             # (claw_version / os.*) degrades loudly instead of silently.
             _LOGGER.warning(
                 "identity span processor not installed; reflux spans will miss claw_version/os attributes",
+            )
+        if not install_call_role_span_processor(provider):
+            # 调用角色缺失时回流数据无法区分主/辅助调用，只能依赖旧版判别规则。
+            _LOGGER.warning(
+                "call role span processor not installed; reflux spans will miss jiuwenclaw.call.role",
             )
         self._set_status("traces", True)
         self._tracer_provider = provider

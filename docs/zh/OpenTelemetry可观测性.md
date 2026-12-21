@@ -199,6 +199,7 @@ channel.request
 | `error.type` | 异常类型 |
 | `jiuwenclaw.canceled` | 请求或调用是否被取消 |
 | `jiuwenclaw.timeout` | 调用是否超时 |
+| `jiuwenclaw.call.role` | 调用角色：`primary`（用户可见主链路）或 `auxiliary`（支撑型辅助调用：状态栏装配、wiki、记忆提取、主动推荐、TaskTool 子代理、心跳会话等）。run root 在打开点打标、子 span 继承；网关等无 agent 上下文的 span 不打标。旧版本无此字段 |
 
 #### Agent 属性
 

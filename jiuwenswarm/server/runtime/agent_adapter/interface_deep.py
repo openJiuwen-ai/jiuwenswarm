@@ -143,6 +143,7 @@ from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
     TodoCloseTextHold,
     is_todo_close_control,
 )
+from jiuwenswarm.telemetry.call_role import stamp_agent_run_call_role
 
 from jiuwenswarm.agents.harness.common.tools.deepresearch import (
     get_deepresearch_tools,
@@ -17293,6 +17294,8 @@ class JiuWenSwarmDeepAdapter:
                 if _observability_enabled
                 else None
             )
+            # run root 打调用角色：heartbeat / 主动推荐推送标记为 auxiliary，其余 primary。
+            stamp_agent_run_call_role(_run_span, session_id=session_id, params=request.params)
             attach_goal = _wants_attach_goal(request.params)
             dispatch_mode = _resolve_input_dispatch_mode(request.params)
             if attach_goal:
@@ -18749,6 +18752,8 @@ class JiuWenSwarmDeepAdapter:
                 if _observability_enabled
                 else None
             )
+            # run root 打调用角色：heartbeat / 主动推荐推送标记为 auxiliary，其余 primary。
+            stamp_agent_run_call_role(_run_span, session_id=session_id, params=request.params)
             _otel_trace_id = ""
             _otel_span_id = ""
             if _run_span is not None:

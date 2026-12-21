@@ -25,6 +25,7 @@ from openjiuwen.harness.schema.config import SubAgentConfig
 from jiuwenswarm.common.config import get_default_models
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.common.utils import DEFAULT_ENABLE_READ_IMAGE_MULTIMODAL, get_agent_workspace_dir
+from jiuwenswarm.telemetry.call_role import AuxiliaryCallRail
 
 
 logger = logging.getLogger(__name__)
@@ -200,7 +201,13 @@ class LLMWiki:
             resolved_language, DEFAULT_WIKI_AGENT_SYSTEM_PROMPT["cn"]
         )
         final_tools = tools if tools is not None else []
-        final_rails = rails if rails is not None else [SysOperationRail(with_code_tool=True)]
+        # wiki agent 是主链路之外的内联支撑子代理：追加 AuxiliaryCallRail 给其
+        # LLM/tool span 打 auxiliary 标记（create_deep_agent 不默认装观测 rail，
+        # 这些 span 会直接挂主 run root，必须靠 rail+ContextVar 打标）。
+        if rails is not None:
+            final_rails = [*rails, AuxiliaryCallRail()]
+        else:
+            final_rails = [SysOperationRail(with_code_tool=True), AuxiliaryCallRail()]
         # read_file 默认不读取图片：关闭多模态内联（调用方显式传入时遵从）。
         config_kwargs.setdefault("enable_read_image_multimodal", DEFAULT_ENABLE_READ_IMAGE_MULTIMODAL)
 

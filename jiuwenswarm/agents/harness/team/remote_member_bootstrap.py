@@ -2493,6 +2493,7 @@ def _open_member_run_root_span(
             acquire_member_run_tracing,
             bind_agent_run_trace_attributes,
         )
+        from jiuwenswarm.telemetry.call_role import stamp_agent_run_call_role
 
         tracing_acquired = acquire_member_run_tracing()
         run_span = open_agent_run_span(
@@ -2506,6 +2507,8 @@ def _open_member_run_root_span(
                 mode=assembly_mode,
                 channel_id=channel_id,
             )
+            # 团队成员运行 root 是用户可见的协作链路，显式标记为 primary。
+            stamp_agent_run_call_role(run_span)
         return run_span, tracing_acquired
     except Exception as exc:
         logger.debug("[RemoteMemberBootstrap] member run root span skipped: %s", exc)

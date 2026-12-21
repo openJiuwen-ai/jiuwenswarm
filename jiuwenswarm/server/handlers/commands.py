@@ -54,6 +54,7 @@ from jiuwenswarm.server.wire_truncate import (
     _coerce_int,
     _json_wire_size,
 )
+from jiuwenswarm.telemetry.call_role import stamp_agent_run_call_role
 
 logger = logging.getLogger(__name__)
 
@@ -575,6 +576,9 @@ async def handle_command_compact(ctx: RequestContext) -> None:
             if observability_enabled
             else None
         )
+        # compact 是用户显式触发的会话内容压缩，调用角色保持 primary；
+        # 压缩内层 LLM 调用另有 openjiuwen.request.purpose=compaction 区分。
+        stamp_agent_run_call_role(run_span, session_id=session_id, params=params)
         result_data = await agent.compress_context(session_id=session_id, return_state=True)
 
         result = result_data.get("result")
