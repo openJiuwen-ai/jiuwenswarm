@@ -16,6 +16,11 @@ from agent_gateway.common.mode_matrix import deprecate_mode, is_single_agent_mod
 
 from jiuwenswarm.common.opencode_go import SCOPE_AUX, inject_session_header, inject_session_into_selection
 from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
+from jiuwenswarm.common.session_affinity import (
+    inject_session_affinity_header,
+    inject_session_affinity_into_selection,
+    resolve_owner_session_scope,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -140,6 +145,9 @@ class ModelFactory:
             )
         )
         resolved = inject_session_into_selection(resolved, owner._opencode_go_scope())
+        resolved = inject_session_affinity_into_selection(
+            resolved, resolve_owner_session_scope(owner)
+        )
         identity = getattr(owner, "_kernel_identity", None)
         if identity is None:
             identity = owner._kernel_identity = KernelIdentity.for_agent(
@@ -217,6 +225,9 @@ class ModelFactory:
             recipe["model_client_config"] = inject_session_header(
                 recipe_mcc, owner._opencode_go_scope()
             )
+            inject_session_affinity_header(
+                recipe_mcc, resolve_owner_session_scope(owner)
+            )
         owner._model_recipes[cache_key] = recipe
         if model_name not in owner._model_name_to_keys:
             owner._model_name_to_keys[model_name] = []
@@ -281,6 +292,9 @@ class ModelFactory:
         if "model_name" not in mcc:
             mcc["model_name"] = model_name
         mcc = inject_session_header(mcc, owner._opencode_go_scope())
+        mcc = inject_session_affinity_header(
+            mcc, resolve_owner_session_scope(owner)
+        )
 
         mco = (
             default_model_config.get("model_config_obj")

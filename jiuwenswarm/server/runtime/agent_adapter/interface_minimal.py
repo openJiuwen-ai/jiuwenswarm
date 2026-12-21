@@ -60,6 +60,11 @@ from jiuwenswarm.common.config import get_config, get_sandbox_endpoint, get_sand
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
 from jiuwenswarm.common.opencode_go import inject_session_into_selection, resolve_scope
+from jiuwenswarm.common.session_affinity import (
+    bind_session_affinity_scope,
+    inject_session_affinity_into_selection,
+    resolve_session_scope,
+)
 from jiuwenswarm.common.runtime_workspace import bind_session_runtime_workspace, resolve_bound_runtime_workspace_paths
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.paths import get_agent_workspace_dir
@@ -250,7 +255,12 @@ class MinimalAdapter:
         ))
         identity = hashlib.sha256(resolved.model_dump_json().encode()).hexdigest()
         scope = resolve_scope(sid)
-        return inject_session_into_selection(resolved, scope), identity
+        resolved = inject_session_into_selection(resolved, scope)
+        resolved = inject_session_affinity_into_selection(
+            resolved, resolve_session_scope(sid)
+        )
+        identity = hashlib.sha256(resolved.model_dump_json().encode()).hexdigest()
+        return resolved, identity
 
     def _affinity_config(self, model: Any) -> Any:
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _deep_agent_kv_cache_affinity_config
@@ -451,6 +461,14 @@ class MinimalAdapter:
         self, request: AgentRequest, inputs: dict[str, Any],
     ) -> AsyncIterator[AgentResponseChunk]:
         request = replace(request, session_id=_normalize_session_id(request.session_id))
+        with bind_session_affinity_scope(resolve_session_scope(request.session_id)):
+            async with aclosing(self._process_message_stream_scoped(request, inputs)) as stream:
+                async for chunk in stream:
+                    yield chunk
+
+    async def _process_message_stream_scoped(
+        self, request: AgentRequest, inputs: dict[str, Any],
+    ) -> AsyncIterator[AgentResponseChunk]:
         async with self._request_session(request, inputs) as state:
             selection, identity = self._resolve_model_selection(request)
             if identity != state.model_identity:

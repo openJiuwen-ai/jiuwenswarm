@@ -367,6 +367,28 @@ At least one configured inference model must support affinity; the default model
 
 > 📖 For details on the context compression mechanism, see [Context Compression & Offloading](ContextCompression.md).
 
+### Session Affinity
+
+When a model's `api_base` points to a gateway that supports session affinity (for example LiteLLM), JiuwenSwarm automatically adds an `x-workswarm-session-id` header to every LLM request, so every request of one conversation is pinned to the same inference instance and can reuse that instance's KV Cache.
+
+- **Header**: `x-workswarm-session-id`
+- **Value**: A stable hash of the product-session scope, shared by the whole conversation tree (subagents and Team members), and matching the gateway's common `x-<vendor>-session-id` recognition rules.
+- **When it is sent**: Whenever the request has a product-session identity. Requests without one are left untouched so unrelated conversations are not pinned to the same instance.
+
+Enable affinity on the gateway side, for example LiteLLM:
+
+```yaml
+router_settings:
+  optional_pre_call_checks: ["session_affinity"]
+  deployment_affinity_ttl_seconds: 86400
+```
+
+Multiple gateway replicas need shared Redis; inside Kubernetes, `kubernetes_pod_discovery: true` is an alternative. If the gateway does not enable affinity, the header is ignored and normal calls are unaffected.
+
+This header is independent of `kv_cache_affinity_config`: the latter manages Ascend `agent_hint` cache lifecycle, while this one handles gateway routing. Use each according to the backend's capabilities.
+
+> 📖 For the relationship between KV Cache and context compression, see [Context Compression & Offloading](ContextCompression.md).
+
 ---
 
 ## 7. Tool Security Guardrails

@@ -225,6 +225,7 @@ _REVIEWER_TEAM_RAIL_NAMES: tuple[str, ...] = (
     # The reviewer makes model calls of its own; without this rail an OpenCode
     # Go reviewer sends no session header while every other member sends one.
     registry.OPENCODE_SESSION,
+    registry.SESSION_AFFINITY,
 )
 _REVIEWER_CODE_RAIL_NAMES: tuple[str, ...] = (
     registry.CODE_RUNTIME_PROMPT,
@@ -238,6 +239,7 @@ _REVIEWER_CODE_RAIL_NAMES: tuple[str, ...] = (
     registry.CODE_LSP,
     registry.CODE_AGENT_MD,
     registry.OPENCODE_SESSION,
+    registry.SESSION_AFFINITY,
 )
 # The Skill rail stays so a reviewer can use installed Skills (e.g. to read a
 # PDF deliverable); installing / removing Skills is a separate rail left out.
@@ -835,6 +837,7 @@ def build_member_capability_specs(
     # OpenCode Go models need a member-scoped session header; the rail is a
     # no-op for every other vendor, so mounting it needs no config gate.
     rails.append(RailSpec(type=registry.OPENCODE_SESSION))
+    rails.append(RailSpec(type=registry.SESSION_AFFINITY))
     if role == "leader" and is_enterprise():
         rails.append(RailSpec(type=registry.TEAM_LEADER_TRACE_NAME))
     if availability is not None:

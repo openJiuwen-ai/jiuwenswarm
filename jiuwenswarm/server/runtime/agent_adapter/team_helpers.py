@@ -5031,6 +5031,54 @@ def _obsolete_team_permission_answer(request: Any) -> AgentResponseChunk:
     )
 
 
+def _stamp_team_spec_session_affinity(team_spec: Any, session_id: str) -> None:
+    """Copy the conversation identity onto every model config the Team builds.
+
+    Team members run from the Team spec rather than the ModelFactory path.
+    Stamping the pool entries is not enough: a member may fall back to the
+    per-agent ``DeepAgentSpec.model`` template, so stamp those configs too.
+    """
+    from jiuwenswarm.common.session_affinity import (
+        force_session_affinity_header,
+        resolve_session_scope,
+    )
+
+    scope = resolve_session_scope(session_id)
+    if scope == "session:unscoped":
+        return
+
+    def _stamped_headers(config: Any) -> dict[str, str] | None:
+        headers = getattr(config, "custom_headers", None)
+        container = {
+            "custom_headers": dict(headers) if isinstance(headers, dict) else {}
+        }
+        force_session_affinity_header(container, scope)
+        return container["custom_headers"]
+
+    for entry in getattr(team_spec, "model_pool", None) or []:
+        metadata = getattr(entry, "metadata", None)
+        if not isinstance(metadata, dict):
+            continue
+        client = metadata.setdefault("client", {})
+        if isinstance(client, dict):
+            headers = dict(client.get("custom_headers") or {})
+            container = {"custom_headers": headers}
+            force_session_affinity_header(container, scope)
+            client["custom_headers"] = container["custom_headers"]
+
+    agents = getattr(team_spec, "agents", None) or {}
+    for agent in agents.values():
+        model = getattr(agent, "model", None)
+        config = getattr(model, "model_client_config", None)
+        if config is None:
+            continue
+        headers = _stamped_headers(config)
+        updated_config = config.model_copy(update={"custom_headers": headers})
+        agent.model = model.model_copy(
+            update={"model_client_config": updated_config}
+        )
+
+
 async def process_team_message_stream(
     request: Any,
     inputs: dict[str, Any],
@@ -6098,6 +6146,7 @@ async def _process_team_message_stream(
             request=request,
             leader_harness=team_leader_harness,
         )
+        _stamp_team_spec_session_affinity(team_spec, session_id)
         smart_fallback = (getattr(team_spec, "metadata", None) or {}).pop("team_smart_permission_fallback", False)
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"
