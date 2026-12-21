@@ -14,7 +14,7 @@ const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
 let parseHistoryJsonFileToPreviewMessages, i18n;
 let useWebSocket, useChatStore, useSessionStore, useGoalStore, webClient, TaskQueue, ChatTimelineList, buildTimelineItems;
 let useAgentCatalogStore;
-let useAuthStore, getAutomaticTtsEnabled, SettingItemRenderer, SettingsServicesProvider, voiceModule;
+let useAuthStore, getAutomaticTtsEnabled, SettingItemRenderer, SettingsServicesProvider, voiceModule, ScreenSharingSetting;
 
 before(async () => {
   const outdir = join(frontendRoot, 'node_modules/.cache/session-input');
@@ -53,6 +53,7 @@ before(async () => {
             'export { SettingItemRenderer } from "./src/features/settings/components/SettingItemRenderer.tsx";',
             'export { SettingsServicesProvider } from "./src/features/settings/services/SettingsServicesProvider.tsx";',
             'export { voiceModule } from "./src/features/settings/modules/voice/definition.ts";',
+            'export { ScreenSharingSetting } from "./src/features/settings/modules/voice/ScreenSharingSetting.tsx";',
           ].join('\n'),
           resolveDir: frontendRoot,
         }));
@@ -82,7 +83,7 @@ before(async () => {
   ({ buildTimelineItems } = await load('timeline'));
   ({ parseHistoryJsonFileToPreviewMessages } = await load('history'));
   ({ default: i18n } = await load('i18n'));
-  ({ TaskQueue, ChatTimelineList, SettingItemRenderer, SettingsServicesProvider, voiceModule } = await load('TaskQueue'));
+  ({ TaskQueue, ChatTimelineList, SettingItemRenderer, SettingsServicesProvider, voiceModule, ScreenSharingSetting } = await load('TaskQueue'));
 });
 
 async function mount(context, { showAutomaticTtsSetting = false } = {}) {
@@ -167,6 +168,7 @@ async function mount(context, { showAutomaticTtsSetting = false } = {}) {
       showAutomaticTtsSetting && createElement(SettingsServicesProvider,
         { isConnected: true, connectionState: 'ready', request },
         createElement(SettingItemRenderer, { item: automaticTtsItem }),
+        createElement(ScreenSharingSetting, { disabled: false }),
       ),
     );
   }
@@ -305,12 +307,94 @@ test('disabling automatic TTS discards in-flight audio and keeps account prefere
     c.socket.response(request.id, true, { payload: { success: true, audio_base64: 'YWJj' } });
     await c.flush();
     assert.equal(c.runtime().messages.some((message) => message.audioBase64), false);
+
+    c.receive('chat.processing_status', { is_processing: true, request_id: 'account-switch' });
+    c.receive('chat.final', { request_id: 'account-switch', content: 'Waiting for speech when account changes' });
+    await c.flush();
+    const accountRequest = c.socket.requests.filter((request) => request.method === 'tts.synthesize').at(-1);
+    assert.notEqual(accountRequest.id, request.id);
     act(() => useAuthStore.setState({ userId: 'account-b' }));
     assert.equal(toggle.getAttribute('aria-checked'), 'false');
     act(() => useAuthStore.setState({ userId: 'account-a' }));
     assert.equal(toggle.getAttribute('aria-checked'), 'true');
+    c.socket.response(accountRequest.id, true, { payload: { success: true, audio_base64: 'ZGVm' } });
+    await c.flush();
+    assert.equal(c.runtime().messages.some((message) => message.audioBase64), false);
   } finally {
     act(() => useAuthStore.setState({ userId: previousUserId }));
+    await c.dispose();
+  }
+});
+
+test('automatic TTS follows cross-tab storage changes and discards pending speech', async (context) => {
+  const c = await mount(context, { showAutomaticTtsSetting: true });
+  const previousUserId = useAuthStore.getState().userId;
+  const key = 'jiuwenswarm.automatic-tts.account.storage-test';
+  const remoteWrite = (value) => act(() => {
+    const oldValue = window.localStorage.getItem(key);
+    window.localStorage.setItem(key, value);
+    window.dispatchEvent(new window.StorageEvent('storage', {
+      key, oldValue, newValue: value, storageArea: window.localStorage,
+    }));
+  });
+  try {
+    c.socket.autoRespondToTts = false;
+    act(() => useAuthStore.setState({ userId: 'storage-test' }));
+    const toggle = document.querySelector('[data-variant="automatic-tts-enabled"][role="switch"]');
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    remoteWrite('true');
+    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+    c.receive('chat.final', { request_id: 'original', content: 'Pending speech from cross-tab opt-in' });
+    await c.flush();
+    const request = c.socket.requests.find((request) => request.method === 'tts.synthesize');
+    assert.ok(request);
+
+    remoteWrite('false');
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    remoteWrite('true');
+    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+    c.socket.response(request.id, true, { payload: { success: true, audio_base64: 'YWJj' } });
+    await c.flush();
+    assert.equal(c.runtime().messages.some((message) => message.audioBase64), false);
+
+    act(() => {
+      window.localStorage.clear();
+      window.dispatchEvent(new window.StorageEvent('storage', { key: null, storageArea: window.localStorage }));
+    });
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    c.receive('chat.processing_status', { is_processing: true, request_id: 'after-clear' });
+    c.receive('chat.final', { request_id: 'after-clear', content: 'Silent after remote storage clear' });
+    await c.flush();
+    assert.equal(c.socket.requests.filter((candidate) => candidate.method === 'tts.synthesize').length, 1);
+  } finally {
+    act(() => useAuthStore.setState({ userId: previousUserId }));
+    await c.dispose();
+  }
+});
+
+test('screen sharing retains its own persisted opt-in alongside automatic TTS', async (context) => {
+  const c = await mount(context, { showAutomaticTtsSetting: true });
+  const key = 'jiuwen.taskFullDuplex.screenSharing';
+  try {
+    const screenSharing = document.querySelector('[data-testid="settings-voice-screen-sharing-switch"]');
+    const automaticTts = document.querySelector('[data-variant="automatic-tts-enabled"][role="switch"]');
+    assert.equal(screenSharing.getAttribute('aria-checked'), 'false');
+    await act(async () => screenSharing.click());
+    assert.equal(window.localStorage.getItem(key), 'true');
+    assert.equal(screenSharing.getAttribute('aria-checked'), 'true');
+    assert.equal(automaticTts.getAttribute('aria-checked'), 'false');
+    await act(async () => automaticTts.click());
+    assert.equal(screenSharing.getAttribute('aria-checked'), 'true');
+
+    act(() => {
+      window.localStorage.setItem(key, 'false');
+      window.dispatchEvent(new window.StorageEvent('storage', {
+        key, oldValue: 'true', newValue: 'false', storageArea: window.localStorage,
+      }));
+    });
+    assert.equal(screenSharing.getAttribute('aria-checked'), 'false');
+    assert.equal(automaticTts.getAttribute('aria-checked'), 'true');
+  } finally {
     await c.dispose();
   }
 });

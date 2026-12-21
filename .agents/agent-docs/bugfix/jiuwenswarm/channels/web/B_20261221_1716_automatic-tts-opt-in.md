@@ -8,6 +8,8 @@ modules:
   - web-ui
 files:
   - jiuwenswarm/channels/web/frontend/src/features/voice/automaticTtsPreference.ts
+  - jiuwenswarm/channels/web/frontend/src/features/taskFullDuplex/mediaPreferences.ts
+  - jiuwenswarm/channels/web/frontend/src/utils/browserBooleanPreference.ts
   - jiuwenswarm/channels/web/frontend/src/features/settings/modules/voice/definition.ts
   - jiuwenswarm/channels/web/frontend/src/features/settings/registry/types.ts
   - jiuwenswarm/channels/web/frontend/src/features/settings/services/settingsSourceContract.ts
@@ -46,3 +48,8 @@ Initial base: upstream develop `21109669476d1295aa37c0e4d0667ae43de442d9`; final
 ## Related work
 
 PR #16205 adds the provider configuration UI and key handling. This fix can merge independently and addresses automatic playback from #16481.
+## Compliance and review follow-up
+
+The initial mirrored CI report for PR #16483 passed review, static checks, tests, package build and issue linkage. OpenLibing reported a 23% similarity on two standard browser API snippets in the new TTS preference module. The follow-up extracts the existing screen-sharing preference's browser-local boolean read/write and listener-set pattern into a shared utility used by both features. Each preference retains its storage key and default-off behavior; explicitly disabling now stores the same boolean string representation as screen sharing. The shared utility uses one storage-event listener per preference with subscribers, and synchronously notifies its same-tab listeners. TTS retains separate account-key resolution and account-change subscription.
+
+The review also requested direct cross-tab and account-switch cancellation assertions. The tests exercise remote enable/disable, storage clear, delayed audio after re-enabling, an account switch during synthesis and return to the original account, and the existing screen-sharing switch's independent persistence. The full session-input suite passes 150 tests. The broader task-full-duplex suite shows the same 16 passes and 17 failures on both the new work and the clean prior commit 2fcc18e9e8; the failing harnesses have missing mocked exports or existing voice-panel receipt errors.
