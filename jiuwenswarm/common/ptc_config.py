@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.permission_mode import permission_profile
@@ -75,6 +76,33 @@ def is_ptc_store_enabled(config: Mapping[str, Any] | None = None) -> bool:
     return True
 
 
+def apply_ptc_bundle_marker(
+    executable: str | os.PathLike[str],
+    environ: dict[str, str] | None = None,
+) -> bool:
+    """Apply packaged PTC defaults from a marker beside a frozen executable.
+
+    Packaged desktop applications launched from Finder do not inherit the shell
+    used to build them. The marker enables both PTC switches only when the
+    corresponding environment variables are absent or blank, so an explicit
+    user override such as ``JIUWENSWARM_PTC_ENABLED=false`` remains effective.
+    """
+    marker_path = Path(executable).resolve().parent / ".ptc-enabled"
+    try:
+        enabled = marker_path.read_text(encoding="utf-8").strip().lower() in _TRUE_STRINGS
+    except OSError:
+        return False
+    if not enabled:
+        return False
+
+    target = os.environ if environ is None else environ
+    if not target.get(PTC_ENABLED_ENV_VAR, "").strip():
+        target[PTC_ENABLED_ENV_VAR] = "true"
+    if not target.get(PTC_STORE_ENABLED_ENV_VAR, "").strip():
+        target[PTC_STORE_ENABLED_ENV_VAR] = "true"
+    return True
+
+
 def is_ptc_permission_satisfied(config: Mapping[str, Any] | None = None) -> bool:
     """Return whether the current permission profile satisfies PTC's P0 gate."""
     if not PTC_REQUIRES_FULL_ACCESS_ENFORCED:
@@ -88,6 +116,7 @@ __all__ = [
     "PTC_ENABLED_ENV_VAR",
     "PTC_STORE_ENABLED_ENV_VAR",
     "PTC_REQUIRES_FULL_ACCESS_ENFORCED",
+    "apply_ptc_bundle_marker",
     "is_ptc_enabled",
     "is_ptc_store_enabled",
     "is_ptc_permission_satisfied",

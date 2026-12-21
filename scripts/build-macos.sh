@@ -64,9 +64,17 @@ fi
 # 契约测试 tests/unit_tests/test_desktop_electron_contract.py 钉住两侧同步。
 # 本文件已定义 PROJECT_ROOT（source 的函数依赖它）。
 source "$PROJECT_ROOT/scripts/build-runtimes.sh"
+source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
+
+if ptc_build_enabled; then
+  PTC_BUILD_ENABLED=true
+else
+  PTC_BUILD_ENABLED=false
+fi
 
 printf '=== %s macOS package build ===\n' "$BUILD_DISPLAY_NAME"
 printf 'Project root: %s\n' "$PROJECT_ROOT"
+printf 'PTC native packaging: %s\n' "$PTC_BUILD_ENABLED"
 if [ "$DO_SIGN" = "1" ]; then
   printf 'Sign identity: %s\n' "$SIGN_IDENTITY"
 else
@@ -99,6 +107,12 @@ fi
 
 printf '[1/9] Install Python dependencies (uv sync --extra dev)...\n'
 uv sync --extra dev
+if [ "$PTC_BUILD_ENABLED" = "true" ]; then
+  PTC_PYTHON_PATH="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+  build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"
+else
+  printf '[ptc] Native extension disabled; skipping Rust/V8 build.\n'
+fi
 
 printf '\n[2/9] Build frontend (jiuwenswarm/channels/web/frontend)...\n'
 rm -rf "$PROJECT_ROOT/jiuwenswarm/web/dist"
@@ -158,6 +172,8 @@ if [[ ! -x "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" ]]; then
   exit 1
 fi
 
+write_ptc_bundle_marker "$APP_PATH/Contents/MacOS/.ptc-enabled" "$PTC_BUILD_ENABLED"
+
 printf 'Verifying frozen JiuwenMemory SDK and video tools...\n'
 uv run --no-sync python "$PROJECT_ROOT/scripts/verify_memory_bundle.py" \
     --executable "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME"
@@ -176,6 +192,12 @@ printf 'Verifying frozen Computer Use runtime without build tools...\n'
 
 printf 'Verifying frozen GitCode CLI bundle...\n'
 "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_gitcode_cli_bundle.py"
+
+if [ "$PTC_BUILD_ENABLED" = "true" ]; then
+  printf 'Verifying frozen PTC native bundle...\n'
+  "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" \
+    "$PROJECT_ROOT/scripts/verify_ptc_bundle.py"
+fi
 
 if [[ -n "$TUI_BINARY" && -f "$TUI_BINARY" ]]; then
   printf 'Copying TUI binary into app bundle...\n'

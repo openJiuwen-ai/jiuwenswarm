@@ -22,6 +22,8 @@
 | `scripts/build-exe.ps1` | 一键打包脚本（PowerShell） |
 | `scripts/build-exe.bat` | 一键打包脚本（批处理） |
 | `scripts/build-macos.sh` | macOS `.app + .dmg` 构建脚本 |
+| `scripts/build-electron-exe.sh` | macOS Electron `.app + .dmg` 构建脚本 |
+| `scripts/build-ptc-v8.sh` | macOS/Linux shell 入口共用的 PTC native wheel 构建辅助脚本 |
 
 ## Windows 打包步骤
 
@@ -143,6 +145,68 @@ chmod +x scripts/build-macos.sh
 - 当前 `.app` 未做 `codesign` / notarization，仅适合本机验证或内部测试
 - 首次打开可能需要在 Finder 中右键选择“打开”绕过 Gatekeeper
 - 如果后续要正式分发，建议补 `.icns`、签名和公证流程
+
+### 构建支持 PTC 模式的 DMG
+
+PTC 模式需要在 PyInstaller 前编译并安装 `packages/ptc-v8-native` 的 Rust/V8
+扩展。两个 macOS 打包入口都读取 `JIUWENSWARM_PTC_ENABLED`；未设置时会保留
+普通构建行为，设置为真值后才会生成并收集 `jiuwenswarm_ptc_v8` 原生模块。
+
+```bash
+# 构建 PTC 原生扩展并打包原生 PyInstaller DMG
+export JIUWENSWARM_PTC_ENABLED=true
+export JIUWENSWARM_PTC_STORE_ENABLED=true
+NOSIGN=1 bash scripts/build-macos.sh
+
+# 如果发布形态是 Electron DMG，使用对应入口
+NOSIGN=1 bash scripts/build-electron-exe.sh
+```
+
+其中：
+
+- `JIUWENSWARM_PTC_ENABLED` 是构建开关，触发 `maturin build --release --locked`、
+  安装 native wheel，并让 `scripts/jiuwenswarm.spec` 在 Windows 和 macOS 上收集
+  对应平台的原生扩展（Windows 为 `.pyd`，macOS 为 `.so`）。
+- `JIUWENSWARM_PTC_STORE_ENABLED` 是运行时 `store` / `load` 能力开关，不能替代
+  构建开关。需要验证持久化能力时，应在启动打包应用的同一 shell 会话中保留它。
+- 打包成功后，`.app` 主程序或 Electron 后端旁会写入 `.ptc-enabled`。从 Finder
+  双击启动时，冻结入口会据此自动补齐两个 PTC 环境变量；用户显式设置的非空环境变量
+  优先级更高，因此可用 `JIUWENSWARM_PTC_ENABLED=false` 临时禁用 PTC。
+- `--frontend-only` 只适用于 Electron 前端测试，不包含后端，因此不能作为 PTC
+  DMG 验收包。
+
+构建日志应出现 `PTC native packaging: true`、native wheel 构建/安装、
+`PTC native frozen bundle verification passed`。该自检在冻结应用内部导入
+`jiuwenswarm_ptc_v8` 并实例化 `NativeV8Session`，因此能同时发现“构建环境安装成功、
+但 `.app` 没有带上原生模块”的问题。
+
+### Apple Silicon macOS 实测记录
+
+本次在 Apple Silicon macOS arm64 上使用以下命令完成了一次完整原生 DMG 构建：
+
+```bash
+JIUWENSWARM_PTC_ENABLED=true NOSIGN=1 bash scripts/build-macos.sh
+```
+
+实测结果：
+
+- `maturin build --release --locked` 生成并安装
+  `jiuwenswarm_ptc_v8-0.1.0-cp311-abi3-macosx_11_0_arm64.whl`；
+- PyInstaller 生成 arm64 `WorkSwarm.app`，其他冻结包自检通过；随后新增的 PTC 自检确认
+  native 模块位于 `Contents/Frameworks/jiuwenswarm_ptc_v8/jiuwenswarm_ptc_v8.abi3.so`；
+- `WorkSwarm-0.2.10-macos.dmg` 创建成功；本机构建未签名，仅用于本地验证。
+
+随后再次运行同一命令验证新增的自动检查时，native wheel、PyInstaller 和 `.app`
+仍然生成成功，`hdiutil verify` 也通过；但既有的 JiuwenMemory Portal 冻结包自检因
+loopback Portal 启动超时退出，因此整条脚本没有报告为成功。单独对该次生成的 `.app`
+运行 `scripts/verify_ptc_bundle.py` 仍通过。该超时属于 JiuwenMemory Portal 环境问题，
+不是 PTC native 模块或本次打包脚本改动引入的问题。
+
+验证过程中发现的独立运行时问题：开启 PTC 的 macOS 验收测试中，20 个 V8/store
+用例有 19 个通过；PTC-V-10 失败，因为 shell 进程注册表终止了父进程，却没有递归
+终止同一进程树中的 grandchild。该问题发生在 shell 进程清理逻辑，不影响本次 native
+wheel、PyInstaller 或 DMG 打包结果，已保留在测试记录中，未在本次打包脚本改动中
+掩盖或绕过。
 
 ## 技术说明
 

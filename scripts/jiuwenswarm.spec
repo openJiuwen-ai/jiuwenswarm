@@ -5,7 +5,7 @@ r"""JiuwenSwarm PyInstaller 打包配置。
 构建前请先：
 1. 安装依赖: uv sync --extra dev
 2. 构建前端: cd jiuwenswarm/channels/web/frontend && npm run build
-3. 执行平台 wrapper: .\scripts\build-exe.ps1 或 bash scripts/build-macos.sh
+3. 执行平台 wrapper: .\scripts\build-exe.ps1 或 bash scripts/build-macos.sh / scripts/build-electron-exe.sh
 """
 
 import glob
@@ -39,7 +39,7 @@ def is_ptc_packaging_enabled():
 
 
 ptc_packaging_requested = is_ptc_packaging_enabled()
-ptc_packaging_enabled = sys.platform == "win32" and ptc_packaging_requested
+ptc_packaging_enabled = sys.platform in {"win32", "darwin"} and ptc_packaging_requested
 
 SPEC_DIR = os.path.abspath(globals().get("SPECPATH", os.getcwd()))
 project_root = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))
@@ -513,21 +513,17 @@ if ptc_packaging_enabled:
             "PTC packaging is enabled, but jiuwenswarm_ptc_v8 is not installed "
             "in the PyInstaller environment."
         )
-    _ptc_package_dir = os.path.dirname(_ptc_spec.origin)
-    _ptc_binary_candidates = sorted(
-        glob.glob(os.path.join(_ptc_package_dir, "jiuwenswarm_ptc_v8*.pyd"))
-    )
-    if not _ptc_binary_candidates:
+    _ptc_binary = Path(_ptc_spec.origin)
+    if not _ptc_binary.is_file():
         raise SystemExit(
-            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 .pyd "
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native extension "
             "was not found in the PyInstaller environment."
         )
-    _ptc_binary = _ptc_binary_candidates[0]
     hiddenimports.extend(
         ["jiuwenswarm_ptc_v8", "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"]
     )
-    _bundled_binaries.append((_ptc_binary, "jiuwenswarm_ptc_v8"))
-    _upx_exclude.append(os.path.basename(_ptc_binary))
+    _bundled_binaries.append((str(_ptc_binary), "jiuwenswarm_ptc_v8"))
+    _upx_exclude.append(_ptc_binary.name)
 
 # Gateway discovers extension directories and loads extension.py from disk.
 # Keep physical Python sources as well as package data and hidden imports.
