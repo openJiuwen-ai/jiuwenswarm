@@ -19,6 +19,7 @@ from openjiuwen.agent_teams.schema.meeting import (
 )
 
 logger = logging.getLogger(__name__)
+_PLAYBACK_CALLBACKS = ("speech_ready", "speech_error", "stop", "interrupt", "abandon_transport")
 
 
 class MeetingPlaybackConsumer(Protocol):
@@ -41,6 +42,13 @@ class MeetingPlaybackConsumer(Protocol):
 
 @dataclass(frozen=True)
 class GrantDriverState:
+    """Current claim and coordination status.
+
+    Publishing and playback failures hold the claim for explicit recovery.
+    Interrupting holds a durable barrier until stop and input receipts arrive;
+    interruption_failed means the consumer did not confirm the audio stop.
+    """
+
     phase: Literal[
         "idle", "publishing", "awaiting_playback", "publication_failed",
         "consumer_failed", "playback_failed", "coordination_failed", "closing", "closed",
@@ -65,8 +73,8 @@ class MeetingGrantDriver:
         is_current: Callable[[], Awaitable[bool]],
         publish_granted: Callable[[str, str | None, bool, bool], Awaitable[SpeechRequest | None]],
     ) -> None:
-        if consumer is not None and any(not callable(getattr(consumer, name, None)) for name in ("speech_ready", "speech_error", "stop", "interrupt")):
-            raise ValueError("A playback consumer with ready, error, and stop callbacks is required")
+        if consumer is not None and any(not callable(getattr(consumer, name, None)) for name in _PLAYBACK_CALLBACKS):
+            raise ValueError("A playback consumer with ready, error, stop, interrupt, and abandon callbacks is required")
         self.coordinator = coordinator
         self.consumer = consumer
         self._is_current = is_current
@@ -103,8 +111,8 @@ class MeetingGrantDriver:
         self._recovering = True
 
     async def attach_consumer(self, consumer: MeetingPlaybackConsumer) -> None:
-        if any(not callable(getattr(consumer, name, None)) for name in ("speech_ready", "speech_error", "stop", "interrupt")):
-            raise ValueError("A playback consumer with ready, error, stop, and interrupt callbacks is required")
+        if any(not callable(getattr(consumer, name, None)) for name in _PLAYBACK_CALLBACKS):
+            raise ValueError("A playback consumer with ready, error, stop, interrupt, and abandon callbacks is required")
         async with self._attachment_lock, self._lock:
             if self._closed or self._detaching or (self.consumer is not None and self.consumer is not consumer):
                 raise ValueError("Meeting queue already has a playback consumer or is stopping")

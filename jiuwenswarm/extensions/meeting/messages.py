@@ -346,6 +346,8 @@ class GroupMeetingSendMessageTool(TeamTool):
             content, request_id = inputs["content"], inputs["client_message_id"]
             if not isinstance(content, str) or not content.strip():
                 raise ValueError(t("team.meeting.group_content_required", language=self.language))
+            if len(content) > MAX_CONTENT_CHARS:
+                raise ValueError(t("team.meeting.content_too_long", language=self.language, limit=MAX_CONTENT_CHARS))
             if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 255:
                 raise ValueError(t("team.meeting.group_client_id", language=self.language))
             mentions = inputs.get("mentions", ())

@@ -37,3 +37,14 @@ The pinned Agent Core commit `5c6e67e39c773981b38f86527ab1a70bf5045de6` was insp
 `pytest -o addopts='' --asyncio-mode=auto tests/unit_tests/test_meeting_grant_driver.py tests/unit_tests/test_meeting_tool_rendering.py tests/unit_tests/common/test_i18n_translate.py tests/unit_tests/common/test_i18n_language_defaults.py` completed with **70 passed**. The grant tests use a real in-memory Team database and a simulated audio consumer; they verify stale-token rejection, Leader and human interruption barriers, and release of the following grant. The tool tests verify message content, spoken summary, rejection of empty speech, and bilingual rendering.
 
 Live Team activation, participant rail mounting, delivery across the Gateway and actual playback remain integration work. No TTS PR is needed to review this component.
+
+
+## Review follow-up (2026-12-21)
+
+PR #16416 received a passing automated review with four medium-priority suggestions across two review reports. The follow-up applies the same `MAX_CONTENT_CHARS` boundary to group meeting messages, declares the interrupt callback's async signature, and aligns the playback consumer validation with its five required callbacks. The driver and rail ordering contracts are documented next to the implementation.
+
+New tests exercise real Team message persistence for direct, multicast, broadcast, and group-chat publication, with failure injection after the text commit. They verify recovery reuses the same message IDs, writes one group history entry, and only releases speech on confirmed playback. They also cover failed/abandoned audio, oversized group input, the rail's model/tool guard callbacks, earlier permission decisions, and final-text handling. The test driver now drains its background task before closing the database, addressing the reported teardown race.
+
+The SDK context keys and priority used by the publication rail are covered by callback-level regression tests. Live rail ordering with the full Team runtime remains part of the lifecycle integration.
+
+Validation: `pytest -q -o addopts='' -o log_cli=false --asyncio-mode=auto --basetemp=tmp/meeting-review-final-ut tests/unit_tests/test_meeting_grant_driver.py tests/unit_tests/test_meeting_tool_rendering.py tests/unit_tests/common/test_i18n_translate.py tests/unit_tests/common/test_i18n_language_defaults.py` completed with **83 passed** in the existing local environment. A shorter temporary directory was needed for Core group-history paths on Windows. Exact pinned-Core CI remains pending.

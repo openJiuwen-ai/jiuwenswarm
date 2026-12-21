@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from openjiuwen.agent_teams.meeting import MeetingCoordinator, create_meeting_tools
+from openjiuwen.agent_teams.schema.meeting import SpeechInterruption
 from openjiuwen.agent_teams.tools.tool_base import TeamTool
 from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
@@ -137,8 +138,11 @@ class _ScopedTool(TeamTool):
                 or not isinstance(inputs["expected_token"], str) or not inputs["expected_token"].strip()
             ):
                 return ToolOutput(success=False, error=t("team.meeting.interrupt_token", language=self._owner.language))
+            on_interrupt = self._owner.on_interrupt
+            if on_interrupt is None:
+                return ToolOutput(success=False, error=t("team.meeting.publication_unavailable", language=self._owner.language))
             try:
-                interruption = await self._owner.on_interrupt(self._owner._client.member_name, inputs["expected_token"])
+                interruption = await on_interrupt(self._owner._client.member_name, inputs["expected_token"])
                 return ToolOutput(success=True, data=asdict(interruption) if interruption is not None else None)
             except (ValueError, RuntimeError, OSError, SQLAlchemyError) as exc:
                 return ToolOutput(success=False, error=str(exc))
@@ -160,6 +164,9 @@ class MeetingPublicationRail(DeepAgentRail):
     explicit capability, not a global patch to Team tools or SDK prompts.
     """
 
+    # Reconcile after the SDK Team policy rails. The callback-specific ordering
+    # keeps permission checks before model/tool filtering. The SDK context keys
+    # _streaming, _skip_tool, and _skip_tool_calls are integration contracts covered by tests.
     priority = 950
 
     def callback_priority(self, event: AgentCallbackEvent) -> int:
@@ -171,7 +178,7 @@ class MeetingPublicationRail(DeepAgentRail):
         self, coordinator: MeetingCoordinator, member_name: str, *, leader: bool,
         language: str = "en", on_queued: Callable[[], None] | None = None,
         create_send_tool: Callable[[MeetingCoordinator, ToolCard], TeamTool],
-        on_interrupt=None,
+        on_interrupt: Callable[[str, str], Awaitable[SpeechInterruption | None]] | None = None,
     ) -> None:
         super().__init__()
         self._client = coordinator.for_member(member_name)
@@ -334,7 +341,7 @@ async def create_meeting_publication_rail(
     create_send_tool: Callable[[MeetingCoordinator, ToolCard], TeamTool],
     on_queued: Callable[[], None] | None = None,
     on_addressed_members: Callable[[list[str]], Awaitable[None]] | None = None,
-    on_interrupt=None,
+    on_interrupt: Callable[[str, str], Awaitable[SpeechInterruption | None]] | None = None,
 ) -> MeetingPublicationRail:
     """Prepare one trusted native member; caller owns installation and removal.
 
