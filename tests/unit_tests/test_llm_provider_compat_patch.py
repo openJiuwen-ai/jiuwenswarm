@@ -204,22 +204,15 @@ def test_agent_id_is_skipped_outside_appliance(monkeypatch):
     assert "litellm_metadata" not in client._build_responses_request_body()
 
 
-def test_agent_id_is_skipped_for_affinity_gateway_requests(agentos_runtime):
+def test_agent_id_is_added_for_affinity_gateway_requests(agentos_runtime):
     client_class = _build_fake_agent_id_client_class(affinity=True)
     _patch_openai_litellm_agent_id(client_class)
     client = client_class()
 
-    assert "metadata" not in client._build_request_params()
-    assert "litellm_metadata" not in client._build_responses_request_body()
-
-
-def test_agent_id_treats_missing_affinity_check_as_inactive(agentos_runtime):
-    class _Client(_build_fake_agent_id_client_class()):
-        _uses_affinity_gateway = None
-
-    _patch_openai_litellm_agent_id(_Client)
-
-    assert _Client()._build_request_params()["metadata"] == {"agent_id": "jiuwenswarm"}
+    assert client._build_request_params()["metadata"] == {"agent_id": "jiuwenswarm"}
+    assert client._build_responses_request_body()["litellm_metadata"] == {
+        "agent_id": "jiuwenswarm"
+    }
 
 
 def test_agent_id_is_left_unpatched_when_core_internals_are_missing(agentos_runtime, caplog):
