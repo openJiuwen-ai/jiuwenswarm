@@ -2630,23 +2630,33 @@ async def prefetch_request_mcp_tools(request):
         start_request_mcp_discovery(request)
         yield
     finally:
-        _request_discovery.reset(token)
-        scope.request_id = ""  # Invalidate copies inherited by a long-lived session task.
-        pending = scope.pending
-        tasks = [entry.task for entry in pending.values()]
-        workers = [entry.worker for entry in pending.values()]
-        pending.clear()  # A long-lived session supervisor may have copied the context.
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        # Pending discovery cancels its own owner. Close completed but unused owners here.
-        await asyncio.gather(*(shutdown_pooled_mcp_worker(worker) for worker in workers if worker.alive))
+        try:
+            await close_request_mcp_discovery(scope.request_id)
+        finally:
+            _request_discovery.reset(token)
+
+
+async def close_request_mcp_discovery(request_id: str) -> None:
+    """Drain unclaimed workers before publishing the request's terminal chunk."""
+    scope = _request_discovery.get()
+    if scope is None or not scope.request_id or scope.request_id != request_id:
+        return
+    scope.request_id = ""  # Invalidate copies inherited by long-lived session tasks.
+    entries = list(scope.pending.values())
+    if entries:
+        for entry in entries:
+            entry.task.cancel()
+        try:
+            await asyncio.gather(*(entry.task for entry in entries), return_exceptions=True)
+        finally:
+            await asyncio.gather(*(shutdown_pooled_mcp_worker(e.worker) for e in entries if e.worker.alive))
+            scope.pending.clear()
 
 
 def take_request_mcp_discovery(request_id: str, name: str, config: dict) -> asyncio.Task | None:
     scope = _request_discovery.get()
     key = (request_id, name)
-    entry = scope.pending.get(key) if scope else None
+    entry = scope.pending.get(key) if scope and scope.request_id == request_id else None
     if entry and not entry.consumed and entry.config == config:
         entry.consumed = True
         return entry.task
@@ -2664,7 +2674,7 @@ def _discovery_fingerprint(params: Mapping[str, Any]) -> str:
 
 def _take_discovery_worker(key: tuple[str, str], params: Mapping[str, Any]) -> _PooledMcpWorker | None:
     scope = _request_discovery.get()
-    if scope is None:
+    if scope is None or scope.request_id != key[0]:
         return None
     entry = scope.pending.get(key)
     if not entry or not entry.consumed or not entry.worker.alive or not entry.task.done():
@@ -3382,6 +3392,7 @@ __all__ = [
     "publish_request_scoped_mcp_registration",
     "register_live_office_claw_tool_instance",
     "release_request_scoped_mcp_sessions",
+    "close_request_mcp_discovery",
     "replace_request_scoped_mcp_registration",
     "shutdown_pooled_mcp_worker",
     "resolve_active_office_claw_invocation_id",

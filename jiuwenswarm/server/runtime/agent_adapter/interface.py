@@ -3292,7 +3292,11 @@ class JiuWenSwarm:
                         continue
                     try:
                         logger.debug("[JiuWenClaw] prepare-hook %s: calling session_id=%s", log_name, session_id)
+                        emit_timing("prepare_hook_start", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         await hook(request)
+                        emit_timing("prepare_hook_end", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         logger.debug("[JiuWenClaw] prepare-hook %s: ok session_id=%s", log_name, session_id)
                     except Exception as exc:
                         logger.warning(
@@ -3747,7 +3751,11 @@ class JiuWenSwarm:
                         continue
                     try:
                         logger.debug("[JiuWenClaw] prepare-hook %s: calling session_id=%s", log_name, session_id)
+                        emit_timing("prepare_hook_start", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         await hook(request)
+                        emit_timing("prepare_hook_end", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         logger.debug("[JiuWenClaw] prepare-hook %s: ok session_id=%s", log_name, session_id)
                     except Exception as exc:
                         logger.warning(

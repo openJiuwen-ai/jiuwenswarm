@@ -66,9 +66,10 @@
 - **N7 WarmupModelClient 零 monkeypatch 注入**：类定义即经
   `BaseModelClient.__init_subclass__` 注册进进程级 ClientRegistry
   （provider="warmup"），`_build_warmup_config_base` 覆盖 defaults 列表 / legacy
-  单条 / react 段三条路径把 client_provider 指到它。预热走通全链路构建、只短路
-  最终 HTTP 调用，不消耗 token。预热 agent **独立构造、不进 AgentManager 缓存、
-  用完 cleanup**。
+  单条 / react 段三条路径把 client_provider 指到它。模拟请求使用独立内存检查点，
+  跳过用户记忆、真实 MCP 建连和运行状态写入，模型调用不消耗 token。
+  独立构造的预热 agent 不进 AgentManager 缓存。创建或执行期间取消也要清理实例，
+  退出时恢复原检查点。显式真实模型预热不启用模拟请求的隔离分支。
 - **N8 阶段承载分离**：阶段1（interface_deep import）+ 阶段2（checkpointer）由
   `_startup_warmup_task` 承载、可被兜底 await；阶段3（临时 DeepAgent query，真实
   LLM 最长 120s）独立 task——**不得**让兜底 await 被阶段3 拖住。三阶段全部

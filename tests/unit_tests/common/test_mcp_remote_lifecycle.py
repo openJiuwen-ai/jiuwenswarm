@@ -206,6 +206,47 @@ def _cold_request(kind):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["streamable-http", "sse"])
+@pytest.mark.parametrize("registered", [True, False])
+async def test_unused_discovery_closed_before_terminal_chunk(transport, patched, kind, registered):
+    from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep as deep
+
+    request = AgentRequest(
+        request_id="cold", channel_id="officeclaw", session_id="test-session", is_stream=True,
+        req_method=ReqMethod.CHAT_SEND, params={"query": "hello", **_cold_request(kind).params},
+    )
+    parent = object.__new__(deep.JiuWenSwarmDeepAdapter)
+    parent._is_session_scoped_adapter = False
+    parent._evict_idle_session_adapters = AsyncMock()
+
+    async def register(req):
+        task = mcp_config.take_request_mcp_discovery(req.request_id, "test", config(kind))
+        tools, _ = await asyncio.wait_for(task, 2)
+        assert tools and transport.owners and not transport.exits
+        return SimpleNamespace(tool_ids=(), request_id=req.request_id) if registered else None
+
+    async def stream(req, inputs):
+        yield AgentResponseChunk(request_id=req.request_id, channel_id=req.channel_id, is_complete=True, payload={})
+
+    child = SimpleNamespace(
+        register_request_scoped_office_claw_mcp=register, cleanup_request_scoped_office_claw_mcp=AsyncMock(),
+        process_message_stream_impl=stream,
+    )
+    parent._get_or_create_session_adapter = AsyncMock(return_value=child)
+    async with mcp_config.prefetch_request_mcp_tools(request):
+        chunks = []
+        async for chunk in parent.process_message_stream_impl(request, {}):
+            chunks.append(chunk)
+            assert chunk.is_complete
+            assert len(transport.exits) == len(transport.owners) == 1
+        assert len(chunks) == 1
+        child.cleanup_request_scoped_office_claw_mcp.assert_awaited_once()
+    await settled(transport)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["streamable-http", "sse"])
 async def test_late_profile_uses_one_connection_and_skips_registry(transport, patched, kind):
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep as deep
 

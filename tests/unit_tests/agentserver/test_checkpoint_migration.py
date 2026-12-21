@@ -142,6 +142,34 @@ def _agent(monkeypatch):
     return agent, invoke
 
 
+async def test_legacy_database_published_after_inspection_is_migrated(tmp_path):
+    inspected = await asyncio.to_thread(checkpoint_db.inspect_default_jsonl, tmp_path)
+    _seed_legacy(tmp_path, _round("before hook", "restored", "old"))
+    cp = await checkpoint_db.prepare_default_jsonl(inspected)
+    try:
+        session = await _restored(cp)
+        try:
+            assert _messages(session) == ["before hook", "restored"]
+            assert SID in _statuses(tmp_path)
+        finally:
+            await session.close_stream()
+    finally:
+        await cp.close()
+
+
+async def test_live_jsonl_never_silently_skips_new_legacy_source(monkeypatch, tmp_path):
+    inspected = await asyncio.to_thread(checkpoint_db.inspect_default_jsonl, tmp_path)
+    cp = await checkpoint_db.prepare_default_jsonl(inspected)
+    try:
+        _seed_legacy(tmp_path, _round("old", "restored", "old"))
+        with pytest.raises(checkpoint_db.CheckpointMigrationError, match="restart to migrate"):
+            await checkpoint_db.prepare_default_jsonl(inspected)
+        monkeypatch.setenv("CHECKPOINT_MIGRATION_MODE", "off")
+        assert await checkpoint_db.prepare_default_jsonl(inspected) is cp
+    finally:
+        await cp.close()
+
+
 async def test_sqlite_history_reaches_the_first_model_call_after_upgrade(monkeypatch, tmp_path):
     _seed_legacy(tmp_path, _round("make the poster", "poster saved", "old"))
     cp = await _shared(tmp_path, monkeypatch)

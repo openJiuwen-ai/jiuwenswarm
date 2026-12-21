@@ -15,6 +15,7 @@ import importlib
 import logging
 import os
 import time
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.utils import get_root_dir
 from jiuwenswarm.edition import is_enterprise
+from jiuwenswarm.server.runtime.chat_startup import mock_warmup
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +121,8 @@ async def _cleanup_prewarm_agent(agent: Any) -> None:
         close = getattr(adapter, "close", None)
         if callable(close):
             await close()
+        elif asyncio.iscoroutinefunction(getattr(adapter, "cleanup", None)):
+            await adapter.cleanup()
     except Exception:  # noqa: BLE001
         logger.warning("[Prewarm] cleanup prewarm agent failed", exc_info=True)
 
@@ -281,6 +285,11 @@ async def warmup_deep_agent_query(
         )
         return
 
+    with mock_warmup() if mock_model else nullcontext():
+        await _run_query(query, channel_id, mode, timeout_s, mock_model)
+
+
+async def _run_query(query: str, channel_id: str, mode: str, timeout_s: float, mock_model: bool) -> None:
     from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
 
     t_listen = time.perf_counter()
@@ -296,6 +305,9 @@ async def warmup_deep_agent_query(
     try:
         agent = JiuWenSwarm()
         await agent.create_instance({}, mode=mode, config_base=config_base)
+    except asyncio.CancelledError:
+        await _cleanup_prewarm_agent(agent)
+        raise
     except Exception:  # noqa: BLE001
         logger.warning("[Prewarm] stage=3a create_instance failed", exc_info=True)
         await _cleanup_prewarm_agent(agent)
@@ -311,6 +323,7 @@ async def warmup_deep_agent_query(
         channel_id=channel_id,
         session_id=f"{channel_id}_session",
         req_method=ReqMethod.CHAT_SEND,
+        enable_memory=False if mock_model else None,
         params={"query": query, "mode": mode, "log_as_user": False},
         timestamp=time.time(),
     )
@@ -324,6 +337,9 @@ async def warmup_deep_agent_query(
             "[Prewarm] stage=3b name=query ok elapsed_ms=%.1f",
             (time.perf_counter() - t0) * 1000,
         )
+    except asyncio.CancelledError:
+        logger.info("[Prewarm] stage=3b cancelled mode=%s elapsed_ms=%.1f", mode, (time.perf_counter() - t0) * 1000)
+        raise
     except asyncio.TimeoutError:
         logger.warning(
             "[Prewarm] stage=3b name=query timeout elapsed_ms=%.1f timeout_s=%.1f",

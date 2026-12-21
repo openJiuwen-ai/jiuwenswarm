@@ -22,6 +22,7 @@ from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     has_pending_step_resume,
     is_resume_user_query,
 )
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.runtime.agent_adapter.interrupt_resume_helpers import (
     set_todo_resume_snapshot_pending,
 )
@@ -29,6 +30,7 @@ from jiuwenswarm.server.runtime.agent_adapter.plan_pause_helpers import (
     post_agent_execute_for_session,
 )
 from jiuwenswarm.server.runtime.agent_adapter.session_flag_proxy import build_flag_proxy
+from jiuwenswarm.server.runtime.chat_startup import start_todo_commit
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,7 @@ async def prepare_stale_todo_cleanup_for_request(
     *,
     agent_card: Any,
     runtime_session: Any = None,
+    allow_overlap: bool = False,
 ) -> bool:
     """Bump the todo generation token before a fresh user turn.
 
@@ -157,6 +160,7 @@ async def prepare_stale_todo_cleanup_for_request(
 
     session = create_agent_session(session_id=session_id, card=agent_card)
     await session.pre_run(inputs=None)
+    delegated = False
     try:
         flag_proxy = build_flag_proxy(session, runtime_session)
         # 旧任务被新消息取代：清 resume 快照待处理标志 + 递增 generation
@@ -164,6 +168,31 @@ async def prepare_stale_todo_cleanup_for_request(
         # 隔离，最坏退化为磁盘残留）。
         set_todo_resume_snapshot_pending(flag_proxy, pending=False)
         token = bump_todo_generation_token(flag_proxy)
+
+        async def commit():
+            emit_timing("todo_commit_start", request_id=getattr(request, "request_id", None), session_id=session_id)
+            # Only a confirmed JSONL commit can skip post_run's second diff.
+            # Keep the retry on ordinary I/O failures and on older Core versions.
+            saved = False
+            try:
+                inner = session._inner
+                save = getattr(inner.checkpointer(), "try_commit_agent", None)
+                if save is None:
+                    await post_agent_execute_for_session(session)
+                else:
+                    saved = await save(inner)
+            finally:
+                if saved:
+                    await session.close_stream()
+                else:
+                    await session.post_run()
+            emit_timing("todo_commit_end", request_id=getattr(request, "request_id", None), session_id=session_id)
+
+        # Only the temporary session is used by the writer. The in-memory flags
+        # above are visible before registration, and the stream joins before invoke.
+        delegated = allow_overlap and start_todo_commit(request, commit)
+        if delegated:
+            return True
         await post_agent_execute_for_session(session)
 
         logger.info(
@@ -183,4 +212,5 @@ async def prepare_stale_todo_cleanup_for_request(
         )
         return False
     finally:
-        await session.post_run()
+        if not delegated:
+            await session.post_run()

@@ -538,6 +538,18 @@ def write_plan_pause_to_file(
         logger.warning("[recovery] write_plan_pause_to_file failed session=%s", session_id)
 
 
+def probe_plan_pause_path(workspace_dir: Path, session_id: str, request_id: str) -> None:
+    """Speculative metadata only. A concurrent pause or resume must remain observable."""
+    from jiuwenswarm.perf.timing_log import emit_timing
+
+    emit_timing("plan_pause_probe_start", request_id=request_id, session_id=session_id)
+    try:
+        (_get_recovery_dir(workspace_dir, session_id) / _PLAN_PAUSE_FILE_NAME).stat()
+    except OSError:
+        pass  # Missing is normal. The real read handles errors at the point of use.
+    emit_timing("plan_pause_probe_end", request_id=request_id, session_id=session_id)
+
+
 def read_plan_pause_from_file(
     workspace_dir: Path,
     session_id: str,
@@ -545,8 +557,6 @@ def read_plan_pause_from_file(
     """Read plan_paused flag/snapshot from disk. Returns (False, None) when absent."""
     file_path = _get_recovery_dir(workspace_dir, session_id) / _PLAN_PAUSE_FILE_NAME
     try:
-        if not file_path.exists():
-            return False, None
         with file_path.open(encoding="utf-8") as fh:
             data = json.load(fh)
         if data.get("paused") is not True:
@@ -555,6 +565,8 @@ def read_plan_pause_from_file(
         if isinstance(snapshot, dict):
             return True, snapshot
         return True, None
+    except FileNotFoundError:
+        return False, None
     except Exception:
         logger.debug("[recovery] read_plan_pause_from_file failed session=%s", session_id)
         return False, None

@@ -380,12 +380,44 @@ async def test_direct_warmup_uses_flash_only_for_default_mock(
     request = agent.process_message.await_args.args[0]
     assert request.params["mode"] == expected
     assert request.params["log_as_user"] is False
+    if mock_model:
+        assert request.enable_memory is False
     model = agent.create_instance.await_args.kwargs["config_base"]["models"]["defaults"][0]
     if mock_model:
         assert model["model_client_config"]["model_name"]
         assert model["model_client_config"]["client_provider"] == "warmup"
         assert model["model_client_config"]["api_key"] != "stub"
     assert source["models"]["defaults"][0] == _entry()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["create_instance", "process_message"])
+async def test_mock_cancel_releases_adapter_and_private_store(monkeypatch, phase):
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from jiuwenswarm.server.runtime import chat_startup
+
+    original = CheckpointerFactory.get_checkpointer()
+    started = asyncio.Event()
+    fake = _patch_phase3(monkeypatch)
+    fake._adapter.cleanup = AsyncMock()
+
+    async def block(*args, **kwargs):
+        private = chat_startup.mock_checkpoint.get()
+        assert private is not None and private is not original
+        assert CheckpointerFactory.get_checkpointer() is private
+        started.set()
+        await asyncio.Event().wait()
+
+    getattr(fake, phase).side_effect = block
+    task = asyncio.create_task(warmup_deep_agent_query())
+    await asyncio.wait_for(started.wait(), 5)
+    assert CheckpointerFactory.get_checkpointer() is original
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    fake._adapter.cleanup.assert_awaited_once()
+    assert chat_startup.mock_checkpoint.get() is None
+    assert CheckpointerFactory.get_checkpointer() is original
 
 
 @pytest.mark.asyncio

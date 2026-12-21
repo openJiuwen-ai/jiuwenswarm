@@ -27,6 +27,92 @@ def chat(**kwargs):
     return AgentRequest(**{**args, **kwargs})
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_first", [False, True])
+async def test_todo_write_overlaps_registration_and_is_durable_before_stream(monkeypatch, tmp_path, fail_first):
+    from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer, JsonlCheckpointerOptions
+    from openjiuwen.core.single_agent import AgentCard, create_agent_session
+    from jiuwenswarm.agents.harness.common.tools.todo_resume import get_todo_generation_token
+    from jiuwenswarm.common.schema.agent import AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter import stale_todo_cleanup_helpers as todo
+
+    monkeypatch.delenv("JIUWENCLAW_ADAPTER_CKPT_LIGHT", raising=False)
+    req = chat()
+    card = AgentCard(id="agent", name="agent")
+    cp = JsonlCheckpointer(JsonlCheckpointerOptions(root=tmp_path))
+    started, release = asyncio.Event(), asyncio.Event()
+    write = cp._post_agent_locked
+    attempts = []
+
+    async def delayed(*args):
+        attempts.append(True)
+        started.set()
+        await asyncio.wait_for(release.wait(), 5)
+        if fail_first and len(attempts) == 1:
+            raise OSError("first write failed")
+        return await write(*args)
+
+    async def register(request):
+        await asyncio.wait_for(started.wait(), 5)
+        release.set()
+
+    async def stream(request, inputs):
+        assert "todo" not in owner
+        yield AgentResponseChunk(request_id=request.request_id, channel_id=request.channel_id, payload={})
+
+    monkeypatch.setattr(cp, "_post_agent_locked", delayed)
+    parent = object.__new__(interface_deep.JiuWenSwarmDeepAdapter)
+    parent._is_session_scoped_adapter = False
+    parent._evict_idle_session_adapters = AsyncMock()
+    child = SimpleNamespace(register_request_scoped_office_claw_mcp=register,
+                            cleanup_request_scoped_office_claw_mcp=AsyncMock(), process_message_stream_impl=stream)
+    parent._get_or_create_session_adapter = AsyncMock(return_value=child)
+    with CheckpointerFactory.use_checkpointer(cp):
+        runtime = create_agent_session(session_id=req.session_id, card=card)
+        async with chat_startup.cold_chat(req) as owner:
+            owner["checkpointer"] = cp
+            assert await todo.prepare_stale_todo_cleanup_for_request(
+                req, agent_card=card, runtime_session=runtime, allow_overlap=True,
+            )
+            token = get_todo_generation_token(runtime)
+            assert token
+            assert [x async for x in parent.process_message_stream_impl(req, {})]
+            assert len(attempts) == (2 if fail_first or not hasattr(cp, "try_commit_agent") else 1)
+    await cp.close()
+    reopened = JsonlCheckpointer(JsonlCheckpointerOptions(root=tmp_path))
+    with CheckpointerFactory.use_checkpointer(reopened):
+        restored = create_agent_session(session_id=req.session_id, card=card)
+        await restored.pre_run(inputs=None)
+        assert get_todo_generation_token(restored) == token
+        await restored.close_stream()
+    await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_join_retains_writer_until_scope_exit():
+    req = chat()
+    started, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def work():
+        started.set()
+        await asyncio.wait_for(release.wait(), 5)
+        done.set()
+
+    async with chat_startup.cold_chat(req) as owner:
+        assert not chat_startup.start_todo_commit(req, work)
+        owner["checkpointer"] = CheckpointerFactory.get_checkpointer()
+        assert not chat_startup.start_todo_commit(chat(), work)
+        assert chat_startup.start_todo_commit(req, work)
+        await asyncio.wait_for(started.wait(), 5)
+        waiter = asyncio.create_task(chat_startup.join_todo_commit(req))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+    assert done.is_set()
+
+
 def test_extension_discovery_preserves_distinct_roots(tmp_path):
     loader = ExtensionLoader(Mock())
     for name in ("one", "two", "one"):
@@ -35,6 +121,68 @@ def test_extension_discovery_preserves_distinct_roots(tmp_path):
         (path / "extension.py").touch()
         loader.add_search_path(path.parent)
     assert loader.discover_extension_roots() == [tmp_path / name / "pptx" for name in ("one", "two")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
+async def test_recovery_dispatched_before_synchronous_routing(monkeypatch, tmp_path, existing):
+    from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointerOptions, SingleSessionJsonlEngine
+
+    base = tmp_path / ".checkpoint"
+    if existing:
+        base.mkdir()
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.delenv("CHECKPOINT_JSONL_ROOT", raising=False)
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: base)
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(checkpoint_db, "_JSONL_CHECKPOINTER_BY_ROOT", {})
+    checked, reading, release = Event(), Event(), Event()
+    validate = JsonlCheckpointerOptions.from_conf
+    recover = SingleSessionJsonlEngine._recover_sync
+    calls = []
+
+    def options(conf):
+        calls.append(conf["root"])
+        result = validate(conf)
+        checked.set()
+        return result
+
+    async def hook(request):
+        assert checked.wait(5)
+        assert base.exists() == existing
+        assert not reading.is_set()
+
+    def read(engine):
+        reading.set()
+        assert release.wait(5)
+        return recover(engine)
+
+    monkeypatch.setattr(JsonlCheckpointerOptions, "from_conf", staticmethod(options))
+    monkeypatch.setattr(SingleSessionJsonlEngine, "_recover_sync", read)
+    monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", hook)
+    req = chat()
+    async with pipeline._chat_scope(req):
+        cp = CheckpointerFactory.get_checkpointer()
+        try:
+            if hasattr(cp, "preload_session"):
+                # A synchronous extension may block this loop immediately after the hook.
+                assert reading.wait(5)
+                release.set()
+                await cp.preload_session(req.session_id)
+            else:
+                # Older Core opens the session on the first pre_run.
+                assert not reading.is_set()
+                release.set()
+                session = AgentSession(session_id=req.session_id, config=Config())
+                session.agent_id = Mock(return_value="flash")
+                await cp.pre_agent_execute(session, None)
+                assert reading.is_set()
+            assert calls == [str(base.resolve())]
+            assert cp._pool[req.session_id].loaded
+        finally:
+            release.set()
+            await cp.close()
 
 
 @pytest.mark.asyncio
@@ -107,12 +255,24 @@ async def test_hook_overlaps_setup_and_session_uses_request_loop(monkeypatch, tm
 @pytest.mark.parametrize("kwargs", [
     {"channel_id": "web"}, {"is_stream": False}, {"session_id": "cron_x"},
     {"workspace_key": "named"}, {"req_method": ReqMethod.CHAT_RESUME},
+    {"params": {"query": "hello", "mode": "team"}},
+    {"params": {"query": "hello", "mode": "team.plan"}},
+    {"params": {"query": "hello", "mode": "code.team"}},
+    {"params": {"query": "hello", "team_name": "research"}},
+    {"params": {"query": "/stop"}},
+    {"params": {"query": "hello", "source": "heartbeat"}},
+    {"metadata": {"mode": "team"}},
+    {"metadata": {"source": "heartbeat"}},
     {"params": {"source": "ask_user_interrupt", "answers": [], "request_id": "earlier"}},
 ])
 @pytest.mark.asyncio
 async def test_no_speculation_outside_default_chat(monkeypatch, kwargs):
     hook = AsyncMock()
     setup = AsyncMock()
+    inspect = Mock()
+    discover = Mock()
+    monkeypatch.setattr(checkpoint_db, "inspect_default_jsonl", inspect)
+    monkeypatch.setattr(mcp_config, "start_request_mcp_discovery", discover)
     monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", hook)
     monkeypatch.setattr(checkpoint_db, "prepare_default_jsonl", setup)
     monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
@@ -120,6 +280,42 @@ async def test_no_speculation_outside_default_chat(monkeypatch, kwargs):
         assert chat_startup._cold_start.get() is None
     hook.assert_awaited_once()
     setup.assert_not_awaited()
+    inspect.assert_not_called()
+    discover.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_implicit_team_mode_skips_remote_and_checkpoint_setup(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    discover = Mock()
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: tmp_path / "cp")
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", AsyncMock())
+    monkeypatch.setattr(session_metadata, "get_session_metadata", Mock(return_value={"mode": "team"}))
+    monkeypatch.setattr(mcp_config, "start_request_mcp_discovery", discover)
+    async with pipeline._chat_scope(chat()):
+        assert chat_startup._cold_start.get() is None
+    discover.assert_not_called()
+    assert not (tmp_path / "cp").exists()
+
+
+@pytest.mark.asyncio
+async def test_hook_switching_to_team_does_not_start_discovery_or_preload(monkeypatch, tmp_path):
+    async def switch(request):
+        request.params["mode"] = "team"
+
+    discover = Mock()
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: tmp_path / "cp")
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", switch)
+    monkeypatch.setattr(mcp_config, "start_request_mcp_discovery", discover)
+    async with pipeline._chat_scope(chat()):
+        assert chat_startup._cold_start.get() is None
+    discover.assert_not_called()
+    assert not (tmp_path / "cp").exists()
 
 
 @pytest.mark.asyncio
@@ -208,6 +404,62 @@ async def test_hook_changing_storage_never_adopts_speculative_root(monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [True, False])
+async def test_plan_warmup_never_reuses_stale_pause_state(tmp_path, initial, monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import plan_pause_helpers as plan
+
+    req = chat()
+    adapter = SimpleNamespace(_checkpointer=object(), _workspace_dir=tmp_path)
+    sid = req.session_id
+    if initial:
+        plan.write_plan_pause_to_file(tmp_path, sid, {"old": True})
+    events = []
+    monkeypatch.setattr("jiuwenswarm.perf.timing_log.emit_timing", lambda event, **kw: events.append(event))
+    async with chat_startup.cold_chat(req) as owner:
+        owner.update(checkpointer=adapter._checkpointer, tasks=[])
+        chat_startup.warm_plan_pause_path(adapter, chat(), sid)
+        chat_startup.warm_plan_pause_path(adapter, req, "another")
+        assert not owner["tasks"]
+        chat_startup.warm_plan_pause_path(adapter, req, sid)
+        await asyncio.gather(*owner["tasks"])
+        assert events == ["plan_pause_probe_start", "plan_pause_probe_end"]
+        if initial:
+            (tmp_path / "context" / sid / "recovery" / "plan_pause.json").unlink()
+            assert plan.read_plan_pause_from_file(tmp_path, sid) == (False, None)
+        else:
+            assert not (tmp_path / "context").exists()
+            plan.write_plan_pause_to_file(tmp_path, sid, {"new": True})
+            assert plan.read_plan_pause_from_file(tmp_path, sid) == (True, {"new": True})
+
+
+@pytest.mark.asyncio
+async def test_plan_read_off_loop_and_no_file_access_for_invalid_probe(tmp_path, monkeypatch):
+    import threading
+
+    adapter = object.__new__(interface_deep.JiuWenSwarmDeepAdapter)
+    adapter._instance = Mock(_interaction_session=None)
+    adapter._workspace_dir = tmp_path
+    adapter._checkpointer = object()
+    bad = chat(session_id="../escape")
+    async with chat_startup.cold_chat(bad) as owner:
+        owner.update(checkpointer=adapter._checkpointer, tasks=[])
+        chat_startup.warm_plan_pause_path(adapter, bad, bad.session_id)
+        assert not owner["tasks"]
+    threads, events = [], []
+
+    def read(*args):
+        threads.append(threading.get_ident())
+        return False, None
+
+    monkeypatch.setattr(interface_deep, "adapter_ckpt_light_enabled", lambda: True)
+    monkeypatch.setattr(interface_deep, "read_plan_pause_from_file", read)
+    monkeypatch.setattr(interface_deep, "emit_timing", lambda event, **kw: events.append(event))
+    await adapter.prepare_plan_pause_for_request(chat())
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
+    assert events == ["plan_pause_read_start", "plan_pause_read_end"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("paused", [False, True])
 async def test_plan_probe_skips_only_readonly_jsonl_writes(monkeypatch, tmp_path, paused):
     from openjiuwen.core.session import agent as agent_module
@@ -243,10 +495,12 @@ async def test_real_flash_recall_overlaps_recovery_and_reaches_first_prompt(tmp_
     from openjiuwen.core.foundation.llm import AssistantMessageChunk
     from openjiuwen.core.memory.external.office_ace_memory_cloud_provider import OfficeAceMemoryCloudProvider
     from openjiuwen.core.runner import Runner
+    from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer
     from openjiuwen.core.session.checkpointer.jsonl.engine import SingleSessionJsonlEngine
     from openjiuwen.core.single_agent import AgentCard
     from openjiuwen.core.sys_operation import LocalWorkConfig, OperationMode, SysOperationCard
     from openjiuwen.harness.deep_agent import DeepAgent
+    from openjiuwen.harness.rails.memory.external_memory_rail import ExternalMemoryRail
     from openjiuwen.harness.schema.config import DeepAgentConfig
     from openjiuwen.harness.schema.interaction import SendInputRequest
     from openjiuwen.harness.workspace.workspace import Workspace
@@ -270,17 +524,21 @@ async def test_real_flash_recall_overlaps_recovery_and_reaches_first_prompt(tmp_
     monkeypatch.setattr(cfg, "get_external_memory_config", lambda _: external)
     monkeypatch.setattr(builder, "get_external_memory_config", lambda _: external)
     monkeypatch.setattr(OfficeAceMemoryCloudProvider, "_ensure_memory_session", AsyncMock())
-    req = chat()
+    req = chat(params={"query": "hello", "mode": "flash"})
     reading = asyncio.Event()
-    searching = asyncio.Event()
-    read = SingleSessionJsonlEngine.read_and_recover
+    searching = Event()
+    loop = asyncio.get_running_loop()
+    read = SingleSessionJsonlEngine._recover_sync
     calls = []
     prompts = []
+    preload = hasattr(JsonlCheckpointer, "preload_session")
+    early_recall = hasattr(ExternalMemoryRail, "prepare_recall")
 
-    async def restore(engine):
-        reading.set()
-        await asyncio.wait_for(searching.wait(), 5)
-        return await read(engine)
+    def restore(engine):
+        loop.call_soon_threadsafe(reading.set)
+        if preload and early_recall:
+            assert searching.wait(5)
+        return read(engine)
 
     async def search(provider, query, args):
         assert provider._session_id == req.session_id
@@ -293,7 +551,7 @@ async def test_real_flash_recall_overlaps_recovery_and_reaches_first_prompt(tmp_
         prompts.append(str(messages))
         yield AssistantMessageChunk(content="ok")
 
-    monkeypatch.setattr(SingleSessionJsonlEngine, "read_and_recover", restore)
+    monkeypatch.setattr(SingleSessionJsonlEngine, "_recover_sync", restore)
     monkeypatch.setattr(OfficeAceMemoryCloudProvider, "_search", search)
     root = str(tmp_path)
     adapter = JiuwenSwarmFlashAdapter(workspace_dir=root)
@@ -313,10 +571,14 @@ async def test_real_flash_recall_overlaps_recovery_and_reaches_first_prompt(tmp_
         monkeypatch.setattr(agent._react_agent, "_get_llm", lambda: SimpleNamespace(stream=model))
         async with pipeline._chat_scope(req):
             await adapter.set_checkpoint()
-            await asyncio.wait_for(reading.wait(), 5)
+            if preload:
+                await asyncio.wait_for(reading.wait(), 5)
             chat_startup.prepare_cloud_recall(adapter, req)
             await adapter.start_interaction(req.session_id)
-            assert searching.is_set()
+            if preload and early_recall:
+                assert searching.is_set()
+            elif not early_recall:
+                assert not searching.is_set()
             await adapter._handle_external_memory_rail_by_config()
             stream = await agent.attach_output()
             try:
@@ -329,6 +591,7 @@ async def test_real_flash_recall_overlaps_recovery_and_reaches_first_prompt(tmp_
             finally:
                 await stream.close(abort_active_round=False)
             assert calls == ["hello"]
+            assert reading.is_set()
             assert "COLD_RECALL_MARKER" in prompts[0]
     finally:
         await agent.stop()

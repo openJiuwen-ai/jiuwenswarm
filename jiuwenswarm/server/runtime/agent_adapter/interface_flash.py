@@ -13,8 +13,9 @@ config.yaml。父类只提供通用工具工厂与生命周期扩展点，不感
 一致：CodeAdapter 把 ``_FIXED_RAIL_NAMES`` / ``_is_code_agent`` 等定义硬编码为
 类常量，flash 同样把行为开关、keep 白名单与工具面裁剪作为类常量/override。
 
-部署组合提示：OfficeClaw 普通办公请求也可通过 ``flash.enabled`` 默认使用 Flash。
-Relay 仍可显式发送 ``mode=flash``。具体准入与会话续接由 ``_shared`` 的模式解析负责。
+部署组合提示：OfficeClaw 交互请求由 Relay 显式发送 ``mode=flash`` 选型，
+不再由 ``flash.enabled`` 将普通 Agent 请求自动转换为 Flash；其它渠道和后台
+来源沿用各自的既有路由策略。具体准入与会话续接由 ``_shared`` 的模式解析负责。
 flash 白名单包含 ``_context_overflow_recovery_rail``（仅上下文溢出兜底，
 正常路径零开销）与 ``_llm_retry_rail``（不保留时工厂回退 SDK 原版 rail，
 重试耗尽没有用户可见错误），其余健壮性 rail 不保留，长文档 / 弱网任务的容错
@@ -915,7 +916,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     def _resolve_flash_instance_config(
         self, config_base: dict[str, Any] | None,
     ) -> dict[str, Any] | None:
-        return self._apply_flash_react_override(_resolve_instance_config_base(config_base))
+        resolved = _resolve_instance_config_base(config_base)
+        return self._apply_flash_react_override(resolved, owned=resolved is not config_base)
 
     async def _apply_reload_config_snapshot(
         self,
@@ -1865,7 +1867,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     # ── flash react 覆盖 / rail 裁剪 helpers ──────────────────────
 
     def _apply_flash_react_override(
-        self, config_base: dict[str, Any] | None
+        self, config_base: dict[str, Any] | None, *, owned: bool = False
     ) -> dict[str, Any] | None:
         """Deep-merge ``_FLASH_REACT_OVERRIDE`` into config_base's react section.
 
@@ -1879,7 +1881,11 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         partially-overridden sub-tree are not silently lost. Non-dict values
         replace outright, matching the intent of an explicit override.
         """
-        out = copy.deepcopy(config_base) if isinstance(config_base, dict) else {}
+        # Startup already owns a detached snapshot. Reload and external callers
+        # still get their own copy before any Flash override is applied.
+        out = config_base if isinstance(config_base, dict) else {}
+        if not owned:
+            out = copy.deepcopy(out)
         base_react = out.get("react")
         if not isinstance(base_react, dict):
             base_react = {}

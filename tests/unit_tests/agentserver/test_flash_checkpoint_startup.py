@@ -8,6 +8,23 @@ import pytest
 from jiuwenswarm.server.runtime.agent_adapter import interface_flash
 
 
+def test_config_defaults_isolate_shared_branches_and_stop_at_depth_four():
+    from jiuwenswarm.common.utils import fill_template_defaults
+
+    shared = {"items": [1]}
+    source = {"react": shared, "other": shared, "a": {"b": {"c": {"d": {}}}}}
+    template = {"react": {"added": []}, "other": {"flag": True}, "a": {"b": {"c": {"d": {"x": 1}}}}}
+    merged = fill_template_defaults(source, template)
+    merged["react"]["added"].append(1)
+    merged["react"]["items"].append(2)
+    assert merged["other"] == {"items": [1], "flag": True}
+    assert merged["a"]["b"]["c"]["d"] == {}
+    merged["a"]["b"]["c"]["d"]["y"] = 2
+    assert source["a"]["b"]["c"]["d"] == {}
+    assert shared == {"items": [1]}
+    assert template["react"]["added"] == []
+
+
 def test_flash_defaults_cached_without_resolved_values(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter.deep import agent_config_helpers as helpers
 

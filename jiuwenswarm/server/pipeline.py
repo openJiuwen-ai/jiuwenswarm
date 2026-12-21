@@ -35,7 +35,12 @@ from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.dispatch import dispatch_with_context
 from jiuwenswarm.server.handlers._default import _handle_stream, _handle_unary
-from jiuwenswarm.server.handlers._shared import _request_query_text
+from jiuwenswarm.server.handlers._shared import (
+    _is_team_metadata_mode,
+    _request_query_text,
+    _sessions_dir_for_request,
+    _uses_explicit_officeclaw_mode,
+)
 from jiuwenswarm.server.handlers.chat import _ensure_auto_team_binding_for_chat
 from jiuwenswarm.server.request_summary_log import (
     STATUS_CANCELLED,
@@ -153,7 +158,19 @@ def _default_office_chat(request: AgentRequest) -> bool:
     from jiuwenswarm.edition import is_enterprise
     from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
 
-    if is_enterprise() or not str(request.session_id or "").strip():
+    if is_enterprise() or not str(request.session_id or "").strip() or not _uses_explicit_officeclaw_mode(request):
+        return False
+    # Team admission (including team_stopping) happens later. Do not touch
+    # storage or contact remote servers for control or non-chat requests.
+    params = request.params
+    if not isinstance(params, dict) or params.get("mode") not in (None, "", "agent", "agent.plan", "flash"):
+        return False
+    query = _request_query_text(request)
+    if (
+        not query or query.startswith("/") or _is_team_metadata_mode(request.metadata or {})
+        or params.get("team") or params.get("team_name") or params.get("source") or "answers" in params
+        or params.get("work_mode") not in (None, "", "work")
+    ):
         return False
     try:
         ids = TenantAgentPool.extract_ids(request)
@@ -165,6 +182,20 @@ def _default_office_chat(request: AgentRequest) -> bool:
         and not TenantAgentPool._is_interrupt_resume_request(request)
         and TenantAgentPool.require_officeclaw_agent(request) is None
     )
+
+
+def _stored_chat_mode_allows_startup(request: AgentRequest) -> bool:
+    """OfficeClaw restores a missing mode from the tenant session before routing."""
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    try:
+        metadata = get_session_metadata(
+            request.session_id.strip(), cache_bust=True, enable_writeback=False,
+            sessions_root=_sessions_dir_for_request(request),
+        )
+    except (OSError, ValueError):
+        return False  # Leave metadata errors to normal routing.
+    return str(metadata.get("mode") or "").strip().lower() in ("", "unknown", "agent", "agent.plan", "flash")
 
 
 @asynccontextmanager
@@ -193,6 +224,7 @@ async def _chat_scope(request: AgentRequest):
         if checkpoint_db.get_configured_checkpoint_type() == "jsonl":
             base = checkpoint_db.get_checkpoint_dir()
             # Submit now so synchronous hook work also overlaps the read-only path checks.
+            emit_timing("jsonl_inspect_start", request_id=request.request_id, session_id=request.session_id)
             setup = asyncio.get_running_loop().run_in_executor(
                 None, copy_context().run, checkpoint_db.inspect_default_jsonl, base,
             )
@@ -201,12 +233,16 @@ async def _chat_scope(request: AgentRequest):
         if not _default_office_chat(request):
             yield
             return
+        if not request.params.get("mode") and not await asyncio.to_thread(_stored_chat_mode_allows_startup, request):
+            yield
+            return
         owner = await stack.enter_async_context(cold_chat(request))
         await stack.enter_async_context(prefetch_request_mcp_tools(request))
         if setup is not None and checkpoint_db.get_configured_checkpoint_type() == "jsonl":
             cp = None
             try:
                 inspected = await setup
+                emit_timing("jsonl_inspect_joined", request_id=request.request_id, session_id=request.session_id)
                 conf = checkpoint_db.build_checkpointer_conf(
                     "jsonl", base, tenant_scope=("default", "default"), create_root=False,
                 )
@@ -217,12 +253,15 @@ async def _chat_scope(request: AgentRequest):
                 # The adapter still performs normal validation and migration before serving.
                 logger.warning("Skipping speculative JSONL setup", exc_info=True)
             if cp is not None:
-                owner.update(base=base, conf=inspected[0], checkpointer=cp)
+                owner.update(base=base, conf=inspected[0], checkpointer=cp, tasks=tasks)
                 stack.enter_context(CheckpointerFactory.use_checkpointer(cp))
                 preload = getattr(cp, "preload_session", None)
                 if preload is not None:
                     # pre_run joins through the handle lock, never a second file lock.
+                    emit_timing("jsonl_preload_scheduled", request_id=request.request_id, session_id=request.session_id)
                     tasks.append(asyncio.create_task(preload(request.session_id.strip())))
+                    # Dispatch the file worker before synchronous routing or extension code runs.
+                    await asyncio.sleep(0)
         yield
 
 

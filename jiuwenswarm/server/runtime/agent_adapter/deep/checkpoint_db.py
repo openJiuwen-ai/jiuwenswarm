@@ -18,6 +18,7 @@ from weakref import WeakValueDictionary
 
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
+from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer, JsonlCheckpointerOptions
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.utils import get_checkpoint_dir
@@ -301,21 +302,29 @@ def _jsonl_paths(conf: dict[str, Any], base_dir: Path | None) -> tuple[str, Path
         raise CheckpointMigrationError(f"cannot locate legacy checkpoint for JSONL root {root_key}: {exc}") from exc
 
 
-def inspect_default_jsonl(base: Path) -> tuple[dict[str, Any], tuple[str, Path, bool], bool]:
-    """Resolve mounted paths off the event loop. Never open a session or migrate here."""
+def inspect_default_jsonl(base: Path) -> tuple[dict[str, Any], Path, JsonlCheckpointerOptions]:
+    """Validate options off the event loop without deciding whether to migrate."""
     conf = build_checkpointer_conf("jsonl", base, create_root=False)
-    paths = _jsonl_paths(conf, base)
-    return conf, paths, Path(paths[0]).is_dir()
+    options = JsonlCheckpointerOptions.from_conf({**conf, "root": _normalize_jsonl_root_key(conf)})
+    return conf, base, options
 
 
 async def prepare_default_jsonl(inspected=None) -> Any:
     """Use the same migration gate and handle pool as the adapter."""
     if inspected is None:
         inspected = await asyncio.to_thread(inspect_default_jsonl, Path(get_checkpoint_dir()))
-    conf, paths, root_exists = inspected
-    if not root_exists:
-        await asyncio.to_thread(Path(conf["root"]).mkdir, parents=True, exist_ok=True)
-    return await _reuse_jsonl(conf, *paths)
+    conf, base, options = inspected
+    # Hooks can restore links or publish a legacy database. Resolve both
+    # paths and check the migration source only after the hook has returned.
+    paths = await asyncio.to_thread(_jsonl_paths, conf, base)
+    if options.root != Path(paths[0]):
+        options = await asyncio.to_thread(JsonlCheckpointerOptions.from_conf, {**conf, "root": paths[0]})
+    if paths[2]:
+        # Migration needs the target before it can open its own files.
+        await asyncio.to_thread(options.root.mkdir, parents=True, exist_ok=True)
+        return await _reuse_jsonl(conf, *paths)
+    # Without migration the engine creates a missing root on first lock acquisition.
+    return await _reuse_jsonl(conf, *paths, prepared_options=options)
 
 
 async def create_or_reuse_checkpointer(
@@ -356,7 +365,10 @@ async def create_or_reuse_checkpointer(
     return await _reuse_jsonl(conf, *_jsonl_paths(conf, base_dir))
 
 
-async def _reuse_jsonl(conf: dict[str, Any], root_key: str, source: Path, source_exists: bool) -> Any:
+async def _reuse_jsonl(
+    conf: dict[str, Any], root_key: str, source: Path, source_exists: bool,
+    *, prepared_options: JsonlCheckpointerOptions | None = None,
+) -> Any:
     loop = asyncio.get_running_loop()
     incoming_opts = {key: value for key, value in conf.items() if key != "root"}
     root = Path(root_key)
@@ -364,6 +376,8 @@ async def _reuse_jsonl(conf: dict[str, Any], root_key: str, source: Path, source
     incoming_opts["legacy_source_exists"] = source_exists
 
     async def create_ready_jsonl() -> Any:
+        if prepared_options is not None and not source_exists:
+            return JsonlCheckpointer(prepared_options)
         checkpointer = await CheckpointerFactory.create(
             CheckpointerConfig(type="jsonl", conf={**conf, "root": root_key}),
         )
@@ -384,6 +398,14 @@ async def _reuse_jsonl(conf: dict[str, Any], root_key: str, source: Path, source
             if cached_loop is loop:
                 if cached_opts["legacy_source"] != source and (cached_opts["legacy_source_exists"] or source_exists):
                     raise CheckpointMigrationError(f"legacy checkpoint source differs for active JSONL root {root}")
+                if source_exists and not cached_opts["legacy_source_exists"]:
+                    # Never publish a migration over a live writer or silently skip it.
+                    from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_migration import migration_mode
+
+                    if migration_mode(_safe_get_config()) != "off":
+                        raise CheckpointMigrationError(
+                            f"legacy checkpoint appeared after JSONL root {root} opened; restart to migrate"
+                        )
                 if cached_opts != incoming_opts:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] reusing jsonl checkpointer for root=%s "
