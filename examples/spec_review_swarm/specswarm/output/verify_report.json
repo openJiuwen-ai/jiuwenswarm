@@ -1,0 +1,69 @@
+{
+  "generated_at": "2026-11-29T21:35:57",
+  "python": "3.13.14",
+  "overall": "PASS",
+  "passed": 12,
+  "total": 12,
+  "checks": [
+    {
+      "item": "端到端运行 main.py",
+      "pass": true,
+      "detail": "退出码 0"
+    },
+    {
+      "item": "44 项严格断言",
+      "pass": true,
+      "detail": "通过 44 / 失败 0 / 警告 0"
+    },
+    {
+      "item": "产物落盘 审查报告.md",
+      "pass": true,
+      "detail": "2882 字节"
+    },
+    {
+      "item": "产物落盘 transcript.txt",
+      "pass": true,
+      "detail": "2775 字节"
+    },
+    {
+      "item": "产物落盘 findings.json",
+      "pass": true,
+      "detail": "3348 字节"
+    },
+    {
+      "item": "产物落盘 hits_ticket.json",
+      "pass": true,
+      "detail": "281 字节"
+    },
+    {
+      "item": "产物落盘 memory.json",
+      "pass": true,
+      "detail": "248 字节"
+    },
+    {
+      "item": "产物落盘 test_report.json",
+      "pass": true,
+      "detail": "1657 字节"
+    },
+    {
+      "item": "引用核验零幻觉",
+      "pass": true,
+      "detail": "cite_ok=True"
+    },
+    {
+      "item": "全部结论带条文回引",
+      "pass": true,
+      "detail": "11/11 条带 citation"
+    },
+    {
+      "item": "结论统计 合规9/不合规1/建议1",
+      "pass": true,
+      "detail": "{\"合规\": 9, \"不合规\": 1, \"建议\": 1, \"严重度_高\": 1, \"严重度_中\": 1, \"严重度_低\": 0}"
+    },
+    {
+      "item": "高严重度结论触发 HITS 工单",
+      "pass": true,
+      "detail": "hits_ticket.json 存在且非空"
+    }
+  ]
+}

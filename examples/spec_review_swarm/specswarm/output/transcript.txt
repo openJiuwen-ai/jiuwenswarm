@@ -1,0 +1,26 @@
+规审蜂群 SpecSwarm · 蜂群全过程运行日志（WorkSwarm 编排）
+============================================================
+[SwarmController] WorkSwarm 蜂群启动，注册 7 类 Agent + HITS 协同机制
+[SwarmController] Agent 能力注册：检索 Agent→[retrieve_norms]；解读 Agent→[interpret_clauses]；审查 Agent→[evaluate_rules]；引用核验 Agent→[verify_citation]；记忆 Agent→[save_memory]；报告 Agent→[render_report]；交互 Agent→[speak]
+[Planner] 任务分解与指派（SwarmFlow 编排）：1.需求解析(SwarmController) → 2.规范检索(retrieval) → 3.条文解读(interpret) → 4.合规审查(review) → 5.引用核验(citecheck) → 6.记忆沉淀(memory) → 7.报告生成(report) → 8.交互播报(interaction) → 9.人工复核门(hits)
+[Planner] 协同策略：流水线 + 消息总线；关键节点设 HITS 人工复核门
+[检索 Agent] ▶ 调用工具 retrieve_norms(corpus=<11条条文>, design=<设计输入:某高速公路 K12+500 跨河大桥>)
+[检索 Agent] ◀ 工具返回：返回 8 项
+[检索 Agent] 召回 8 条相关条文（D60/B01/H10/F40/抗震规范）
+[解读 Agent] ▶ 调用工具 interpret_clauses(hits=<8条条文>)
+[解读 Agent] ◀ 工具返回：返回 8 项
+[审查 Agent] ▶ 调用工具 evaluate_rules(design=<设计输入:某高速公路 K12+500 跨河大桥>)
+[审查 Agent] ◀ 工具返回：返回 11 项
+[引用核验 Agent] ▶ 调用工具 verify_citation(corpus=<11条条文>, findings=<11条结论>)
+[引用核验 Agent] ◀ 工具返回：返回 0 项
+[引用核验 Agent] 全部 11 条结论均回引真实条文编号，零幻觉
+[记忆 Agent] ▶ 调用工具 save_memory(design=<设计输入:某高速公路 K12+500 跨河大桥>, out_dir='E:\\python-work\\openjiuwen\\specswarm\\output')
+[记忆 Agent] ◀ 工具返回：<dict 长度4>
+[记忆 Agent] 偏好已写入 output/memory.json（['JTG D60', 'JTG B01', 'JTG H10', 'JTG F40', 'JTG 抗震规范']）
+[报告 Agent] ▶ 调用工具 render_report(design=<设计输入:某高速公路 K12+500 跨河大桥>, findings=<11条结论>, stats=<dict 6键>, cite_ok=True)
+[报告 Agent] ◀ 工具返回：<文本 1461 字符>
+[交互 Agent] ▶ 调用工具 speak(summary='本次审查发现 1 项不合规，已逐条回引条文，请重点复核。')
+[交互 Agent] ◀ 工具返回：本次审查发现 1 项不合规，已逐条回引条文，请重点复核。
+[HITS 人类在群] ⚠ 触发人工复核门：1 项高严重度结论需人工复核 → 已生成工单 HITS-20261129213557
+[SwarmController] 蜂群协作完成，交付审查报告 / 运行日志 / 复核工单
+[SwarmController] 智能体协同统计：消息 4 条，工具调用留痕于上方轨迹

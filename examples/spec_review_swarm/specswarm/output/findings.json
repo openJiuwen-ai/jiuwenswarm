@@ -1,0 +1,102 @@
+{
+  "stats": {
+    "合规": 9,
+    "不合规": 1,
+    "建议": 1,
+    "严重度_高": 1,
+    "严重度_中": 1,
+    "严重度_低": 0
+  },
+  "cite_ok": true,
+  "findings": [
+    {
+      "level": "合规",
+      "item": "设计洪水频率",
+      "detail": "大桥设计洪水频率取 1/100，满足 1/100 要求。",
+      "citation": "JTG D60-2015 3.1.2",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "合规",
+      "item": "汽车荷载等级",
+      "detail": "汽车荷载等级取 公路-Ⅰ级，属规范允许等级。",
+      "citation": "JTG D60-2015 4.1.3",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "不合规",
+      "item": "设计基准期",
+      "detail": "设计基准期应为 100 年，当前为 50 年，与规范冲突。",
+      "citation": "JTG D60-2015 1.0.4",
+      "severity": "HIGH",
+      "suggest": "建议将设计基准期修改为 100 年（JTG D60-2015 1.0.4 规定公路桥涵设计基准期为 100 年）。"
+    },
+    {
+      "level": "合规",
+      "item": "结构安全等级",
+      "detail": "大桥安全等级取一级，满足不应低于一级要求。",
+      "citation": "JTG D60-2015 4.1.6",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "合规",
+      "item": "车道宽度",
+      "detail": "单车道宽 3.75 m，满足不小于 3.5 m（高速 3.75 m）要求。",
+      "citation": "JTG B01-2014 4.0.5",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "合规",
+      "item": "硬路肩宽度",
+      "detail": "硬路肩 2.5 m，满足 2.5 m 要求。",
+      "citation": "JTG B01-2014 4.0.5",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "合规",
+      "item": "抗震设防类别",
+      "detail": "抗震设防类别 C类，按对应水准设防。",
+      "citation": "JTG/T 2231-01-2020 3.1.2",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "合规",
+      "item": "桥梁经常检查频率",
+      "detail": "经常检查频率'每月1次'，满足每月不少于一次要求。",
+      "citation": "JTG H10-2009 3.2.4",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "合规",
+      "item": "沥青路面压实度",
+      "detail": "压实度目标 96%，满足高速/一级不小于 96% 要求。",
+      "citation": "JTG F40-2004 5.2.1",
+      "severity": "NONE",
+      "suggest": ""
+    },
+    {
+      "level": "建议",
+      "item": "跨规范一致性(安全↔抗震)",
+      "detail": "一级安全等级的重要桥梁，抗震设防类别 C类 偏低，重要桥梁宜不低于 B 类。",
+      "citation": "JTG/T 2231-01-2020 3.1.2",
+      "severity": "MEDIUM",
+      "suggest": "建议将抗震设防类别提升至 B 类（一级安全等级重要桥梁，见 JTG/T 2231-01-2020 3.1.2）。"
+    },
+    {
+      "level": "合规",
+      "item": "桥涵结构类型",
+      "detail": "结构类型'大桥'属于规范分类（特大桥/大桥/中桥/小桥/涵洞）。",
+      "citation": "JTG D60-2015 3.1.1",
+      "severity": "NONE",
+      "suggest": ""
+    }
+  ],
+  "summary": "本次审查发现 1 项不合规，已逐条回引条文，请重点复核。"
+}

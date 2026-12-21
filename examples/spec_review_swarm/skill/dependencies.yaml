@@ -1,0 +1,23 @@
+skills: []
+tools:
+  - name: retrieve_norms
+    required: true
+    purpose: 从 JTG 结构化语料按主题召回相关条文（本地 Python 函数）
+  - name: interpret_clauses
+    required: true
+    purpose: 把召回条文转译为可执行检查项（本地 Python 函数）
+  - name: evaluate_rules
+    required: true
+    purpose: 调用 R1–R11 确定性规则逐项判定（本地 Python 函数）
+  - name: verify_citation
+    required: true
+    purpose: 逐条核对结论回引真实条文编号（本地 Python 函数）
+  - name: save_memory
+    required: true
+    purpose: 持久化项目规范偏好到 memory.json（本地 Python 函数）
+  - name: render_report
+    required: true
+    purpose: 生成结构化审查报告（本地 Python 函数）
+  - name: speak
+    required: true
+    purpose: 把结论转写为自然语言播报（本地 Python 函数）
