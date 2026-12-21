@@ -17,7 +17,7 @@ files:
 
 # 自定义方法命名空间规约
 
-修订日期：2026-12-16。详细字段、调用链和案例见 [request.method / ops.request.method](../../../features/F_20261214_1520_request-method.md)。
+修订日期：2026-12-16。详细字段、调用链和案例见 [request.method / ops.request.method](../features/F_20261214_1520_request-method.md)。
 
 ## 1. 范围与接口
 
@@ -57,8 +57,8 @@ files:
 
 ## 5. 验证入口
 
-- [契约与事件链测试](../../../../../tests/unit_tests/extensions_v2/test_request_method.py)。
-- [真实安装包与生产装配测试](../../../../../tests/unit_tests/extensions_v2/test_request_method_packages.py)。
-- [可安装示例](../../../../../examples/extensions_v2/request_method/README.md)。
+- [契约与事件链测试](../../../../tests/unit_tests/extensions_v2/test_request_method.py)。
+- [真实安装包与生产装配测试](../../../../tests/unit_tests/extensions_v2/test_request_method_packages.py)。
+- [可安装示例](../../../../examples/extensions_v2/request_method/README.md)。
 
 执行结果、候选与限制由关联特性文档维护，不将示例声明或本地测试等同于远端 CI。

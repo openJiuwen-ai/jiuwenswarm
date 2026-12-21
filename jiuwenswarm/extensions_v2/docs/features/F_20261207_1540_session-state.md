@@ -31,8 +31,8 @@ design_note: 用户已确认本地《会话状态查询方案.html》的 01、04
 | --- | --- |
 | 创建日期 | 2026-12-07 |
 | 实施范围 | AgentServer 会话运行状态查询；不包含会话标签 |
-| 主责规约 | [S_22_session-state](../specs/jiuwenswarm/extensions_v2/S_22_session-state.md) |
-| 公共查询链 | [S_08](../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md) |
+| 主责规约 | [S_22_session-state](../specs/S_22_session-state.md) |
+| 公共查询链 | [S_08](../specs/S_08_session-query-events.md) |
 | 对比基线 | 官方 develop `6ce732dfc5602b206b5dc237281e7acb7e8859ba` |
 
 ## 1. 范围、状态与依据
@@ -247,9 +247,9 @@ python -m pytest tests/unit_tests/extensions_v2/test_session_state.py tests/unit
 
 ## 7. 参考资料
 
-- [当前规约 S_22](../specs/jiuwenswarm/extensions_v2/S_22_session-state.md)
-- [公共查询规约 S_08](../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md)
-- [既有 session.append 文档格式](../../../jiuwenswarm/extensions_v2/docs/features/F_16_session-append.md)
-- [示例插件 README](../../../examples/extensions_v2/session_state/README.md)
-- [真实查询与包安装测试](../../../tests/unit_tests/extensions_v2/test_session_state.py)
+- [当前规约 S_22](../specs/S_22_session-state.md)
+- [公共查询规约 S_08](../specs/S_08_session-query-events.md)
+- [既有 session.append 文档格式](F_16_session-append.md)
+- [示例插件 README](../../../../examples/extensions_v2/session_state/README.md)
+- [真实查询与包安装测试](../../../../tests/unit_tests/extensions_v2/test_session_state.py)
 - `jiuwenswarm/runtime/service.py` 的 get_session_snapshot 与 `runtime/session/coordinator.py` 的 snapshot_session：已存在的只读事实源。

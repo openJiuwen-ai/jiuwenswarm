@@ -30,8 +30,8 @@ design_note: 沿用会话用量读取和 EventBus 的现有设计，增加快照
 | --- | --- |
 | 日期 | 2026-12-14 |
 | 范围 | AgentServer 只读变化通知 Event＋无参异步检查 Ops |
-| 主责规约 | [S_26_session-measure](../specs/jiuwenswarm/extensions_v2/S_26_session-measure.md) |
-| 参考写法 | [session.append 特性文档](../../../jiuwenswarm/extensions_v2/docs/features/F_16_session-append.md) |
+| 主责规约 | [S_26_session-measure](../specs/S_26_session-measure.md) |
+| 参考写法 | [session.append 特性文档](F_16_session-append.md) |
 | 对比基线 | develop `0307619ad2` |
 | 进度与验证 | 见第 8 节 |
 
@@ -212,7 +212,7 @@ receipt = await ops.session.measure()  # 检查已有观测，窗口变化时通
 
 普通函数可以在本次 Handler 调用内接收并使用 ops。只需要查询用量时，直接调用 `await ops.session.usage()`，无需先测量。
 
-[平台读取入口](../../../jiuwenswarm/extensions_v2/session_measure/service.py) 的 `read_measurement` 优先使用绑定快照。缺少绑定时，先读取一次历史，把结果交给默认查询函数投影窗口。下面是读取部分。
+[平台读取入口](../../session_measure/service.py) 的 `read_measurement` 优先使用绑定快照。缺少绑定时，先读取一次历史，把结果交给默认查询函数投影窗口。下面是读取部分。
 
 ```python
 if SESSION_USAGE_INFO_KEY not in context.metadata:
@@ -241,7 +241,7 @@ AgentServer 通过公开的 Handler 注册和注销接口跟踪 `session.measure
 
 无效插件调用报 `UNBOUND_INVOCATION`，缺少绑定会话报 `MISSING_SESSION_CONTEXT`，传入额外参数报 `TypeError`。自动任务在通知失败时记录会话 ID 和异常堆栈，原会话照常完成。显式调用由调用方等待并接收异常。通知失败不回滚已接受的读数。
 
-每个 Worker 最多保留 256 份会话比较记录。平台从读取前开始按会话排队，直到 Handler 返回才允许下一项读取，避免较慢的旧读数覆盖新读数。事件链限时 5 秒。处理失败或取消会让出执行位置，队列排空即释放。关闭宿主时先停止自动通知任务，再卸载插件。完整语义见 [S_26](../specs/jiuwenswarm/extensions_v2/S_26_session-measure.md)。
+每个 Worker 最多保留 256 份会话比较记录。平台从读取前开始按会话排队，直到 Handler 返回才允许下一项读取，避免较慢的旧读数覆盖新读数。事件链限时 5 秒。处理失败或取消会让出执行位置，队列排空即释放。关闭宿主时先停止自动通知任务，再卸载插件。完整语义见 [S_26](../specs/S_26_session-measure.md)。
 
 例如，会话 A 的插件正在处理 12%，期间同一会话连续上报 24% 和 36%。平台等 12% 处理完成后，只对 36% 再检查一次。若最终读数回到 12% 且其他窗口指标也相同，则不重复通知。会话 B 可以同时处理自己的用量变化。`context.usage.updated` 仍独立逐请求派发。
 
@@ -249,7 +249,7 @@ AgentServer 通过公开的 Handler 注册和注销接口跟踪 `session.measure
 
 ## 7. 可安装示例与验证办法
 
-示例目录：[examples/extensions_v2/session_measure](../../../examples/extensions_v2/session_measure/)。将目录内 manifest.json、extension.py、README.md、README_EN.md 打包在 ZIP 根，使用现有扩展安装入口安装，激活后在已有会话发送 `/session_measure`。
+示例目录：[examples/extensions_v2/session_measure](../../../../examples/extensions_v2/session_measure/)。将目录内 manifest.json、extension.py、README.md、README_EN.md 打包在 ZIP 根，使用现有扩展安装入口安装，激活后在已有会话发送 `/session_measure`。
 
 示例订阅 `session.measure`，记录占用比例并保留最近的通知。另一个 Handler 订阅 `server.run_command`，匹配 `/session_measure`，只调用一次 `ops.session.measure()`，返回 `session_id`、`receipt` 和 `notifications`。命令已移除另查一次得到的 `usage` 字段。查看已通知的窗口可读取 `notifications`，没有新通知时，列表中的历史读数不代表本次查询结果。
 
@@ -257,9 +257,9 @@ AgentServer 通过公开的 Handler 注册和注销接口跟踪 `session.measure
 
 ## 8. 实施决策、验证与限制
 
-2026-12-17 同步 develop，沿用其装配重试、标签、request.method 和会话身份传递。将 measure 登记并入 [session_ops.py](../../../jiuwenswarm/extensions_v2/handler_ops/session_ops.py)，由 [service.py](../../../jiuwenswarm/extensions_v2/session_measure/service.py) 直接调用 EventBus。删除原先的私有调用帧、重复字段校验、等待队列和回执校验。宿主在通知前记录比较结果，插件返回值无法改写该结果。
+2026-12-17 同步 develop，沿用其装配重试、标签、request.method 和会话身份传递。将 measure 登记并入 [session_ops.py](../../handler_ops/session_ops.py)，由 [service.py](../../session_measure/service.py) 直接调用 EventBus。删除原先的私有调用帧、重复字段校验、等待队列和回执校验。宿主在通知前记录比较结果，插件返回值无法改写该结果。
 
-[最小功能测试](../../../tests/unit_tests/extensions_v2/test_session_measure.py) 使用已有用量测试的会话目录与 Registry，实际安装示例 ZIP。复现时在使用仓库固定依赖的环境中执行以下命令。
+[最小功能测试](../../../../tests/unit_tests/extensions_v2/test_session_measure.py) 使用已有用量测试的会话目录与 Registry，实际安装示例 ZIP。复现时在使用仓库固定依赖的环境中执行以下命令。
 
 ```bash
 python -m pytest -o addopts= --asyncio-mode=auto tests/unit_tests/extensions_v2/test_session_measure.py tests/unit_tests/extensions_v2/management/test_local_cli.py::test_host_shutdown_drains_cli_requests_before_releasing_manager

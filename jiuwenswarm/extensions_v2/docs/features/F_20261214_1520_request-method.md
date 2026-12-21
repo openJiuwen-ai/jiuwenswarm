@@ -27,7 +27,7 @@ design_note: 用户明确要求在 develop 实现自定义方法命名空间；�
 
 ## 1. 范围、状态与依据
 
-基于 develop ab99d682106becb9128e29edd0e31f1274ae939c 开发。主责规约为 [S_25_request-method](../specs/jiuwenswarm/extensions_v2/S_25_request-method.md)。专项测试已执行，最终回归与证据在第 8 节维护。
+基于 develop ab99d682106becb9128e29edd0e31f1274ae939c 开发。主责规约为 [S_25_request-method](../specs/S_25_request-method.md)。专项测试已执行，最终回归与证据在第 8 节维护。
 
 交付一个事件 request.method 和一个异步 Ops：ops.request.method(method, args=None)。它们为插件自定义方法提供同一条分发链；不是将任意字符串转交现有宿主 RPC、Python 函数或系统命令。保持 Core、Gateway、前端与依赖不变。
 
@@ -174,7 +174,7 @@ Builder 是可供各 Handler 创建 Ops 的方法目录。这里登记的是一�
 
 ## 6. 可直接验证的案例
 
-安装 [request_method 示例包](../../../examples/extensions_v2/request_method/README.md)，发送：
+安装 [request_method 示例包](../../../../examples/extensions_v2/request_method/README.md)，发送：
 
 ```text
 /request_method_demo example.sum {"values":[2,3]}
@@ -263,7 +263,7 @@ Windows / Python 3.11，本轮相关回归 790 项通过，覆盖 23 个测试�
 
 按用户要求对剩余两项建议做最小调整：register_request_ops 的 invocation_guard 和 bootstrap 的 request_invocation_guard 改为必填，方法入口直接调用校验函数，删除 None 时跳过的分支。省略参数使用 Python 自带的必填参数错误；不增加状态、异常包装或兜底逻辑。纯 EventBus 契约测试显式传入测试校验函数，生产仍使用已有 Runtime。
 
-在现有 ExtensionManager 增加 is_active_invocation(ops)：仅合并 Registry 就绪条件并委托 Runtime。Assembly 的 request、tag、compact 装配直接传该方法，authorize 的调用检查复用同一门面。授权服务已有的版本能力检测与代次读取保持原样；不为消除所有属性访问再增加其他接口。公开门面契约见 [S_01](../../../jiuwenswarm/extensions_v2/docs/specs/S_01_extension-management-facade.md#511-当前-handler-调用校验)。
+在现有 ExtensionManager 增加 is_active_invocation(ops)：仅合并 Registry 就绪条件并委托 Runtime。Assembly 的 request、tag、compact 装配直接传该方法，authorize 的调用检查复用同一门面。授权服务已有的版本能力检测与代次读取保持原样；不为消除所有属性访问再增加其他接口。公开门面契约见 [S_01](../specs/S_01_extension-management-facade.md#511-当前-handler-调用校验)。
 
 本轮调整不恢复私有帧、方法锁定、回执缓存或额外重入限制。Windows / Python 3.11 回归 878 项通过，覆盖 26 个文件，其中 request.method 与真实安装包 66 项、标签专项 141 项。包含 Manager 未初始化返回 False、真实 Handler 内校验、调用结束/子任务/停机后拒绝，以及团队 bootstrap 调用方。依赖沿用分支锁定的 Core 6b29a03ff3c294ea74aaf45187e7eb941ca40f7f。证据位于本地 `D:\work_space\.codex-temp\request-method-20261214\acceptance-20261216\guard-facade-20261216\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json。全仓文档检查仍被既有 MCP 文档缺少 design_note 阻断；未重跑整仓 UT 或全服务，远端门禁以新提交实际结果为准。
 

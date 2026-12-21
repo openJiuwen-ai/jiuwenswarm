@@ -13,4 +13,4 @@
 
 查询只读已保存的元数据，不额外查询历史、Git 或 Runtime。需要当前工作目录、有效模型、已提交用户轮数或实时运行状态时，分别调用 `ops.session.cwd()`、`ops.session.model()`、`ops.session.turns()` 或 `ops.session.state()`。
 
-修改查询结果只影响本地副本。字段含义见[会话属性契约](../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md)。
+修改查询结果只影响本地副本。字段含义见[会话属性契约](../../../jiuwenswarm/extensions_v2/docs/specs/S_27_session-metadata.md)。

@@ -52,7 +52,7 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 
 CORE 回显 `{"changed":["context"]}`。Ops 在有变化时返回相同结构，无变化或没有有效窗口读数时返回 `{"changed":[]}`。空列表不会触发事件。每次返回独立的字典和列表。
 
-字段示例、填写来源、完整链路、用户示例和获取规则见 [F_20261214_1720_session-measure](../../../features/F_20261214_1720_session-measure.md)。
+字段示例、填写来源、完整链路、用户示例和获取规则见 [F_20261214_1720_session-measure](../features/F_20261214_1720_session-measure.md)。
 
 ## 3. 变化、并发与生命周期
 
@@ -92,6 +92,6 @@ USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原�
 
 参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取窗口。没有可靠读数的窗口字段为 `null`。平台无可靠额度和费用来源，两者均不进入事件或变化比较。
 
-- [事件与 Ops 功能测试](../../../../../tests/unit_tests/extensions_v2/test_session_measure.py)
-- [宿主关闭测试](../../../../../tests/unit_tests/extensions_v2/management/test_local_cli.py)
-- [可安装示例](../../../../../examples/extensions_v2/session_measure/README.md)
+- [事件与 Ops 功能测试](../../../../tests/unit_tests/extensions_v2/test_session_measure.py)
+- [宿主关闭测试](../../../../tests/unit_tests/extensions_v2/management/test_local_cli.py)
+- [可安装示例](../../../../examples/extensions_v2/session_measure/README.md)

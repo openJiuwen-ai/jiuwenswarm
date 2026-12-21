@@ -648,4 +648,4 @@ EXTV2-09 追加命令的进度如下，原后端验证记录继续保留。
 
 ## 会话运行状态查询（2026-12-07）
 
-负责人：刘瑜。新增 `ops.session.state()` / `session.state`，复用既有 Runtime 快照与公共查询链；本项不包含会话标签。实现、完整调用链、输入输出填写说明、可安装命令示例和验证记录见 [F_20261207_1540_session-state](../../../../.agents/agent-docs/features/F_20261207_1540_session-state.md)，当前契约见 [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md)。S_21 已由在途配置扩展占用，沿用编号、不重排历史文档。开发与验证状态以该特性记录为准。
+负责人：刘瑜。新增 `ops.session.state()` / `session.state`，复用既有 Runtime 快照与公共查询链；本项不包含会话标签。实现、完整调用链、输入输出填写说明、可安装命令示例和验证记录见 [F_20261207_1540_session-state](../features/F_20261207_1540_session-state.md)，当前契约见 [S_22](../specs/S_22_session-state.md)。S_21 已由在途配置扩展占用，沿用编号、不重排历史文档。开发与验证状态以该特性记录为准。

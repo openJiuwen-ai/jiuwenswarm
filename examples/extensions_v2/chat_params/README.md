@@ -37,7 +37,7 @@ HTTP 使用 `/api/v1/chat/completions`，上述对象为请求体；保留原有
 
 参数只保留在当前请求，下一轮重新处理，不写 metadata.json；原请求身份、正文、模型及权限
 不能通过这些参数覆盖。完整生效范围与错误见
-[S_24](../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_24_chat-params.md)。
+[S_24](../../../jiuwenswarm/extensions_v2/docs/specs/S_24_chat-params.md)。
 
 验证入口：`tests/unit_tests/runtime/test_chat_params_integration.py` 实际安装 ZIP 后调用公共
 Runtime，并以真实 Adapter 构造的模型输入验收；外部模型被探针替代，不代表真实 LLM 验收。

@@ -37,7 +37,7 @@ files:
 
 默认查询按当前绑定会话 ID 读取已保存的 24 个公开字段。表中的缺省值用于缺少相应字段的旧会话。
 
-沿用[会话查询公共协议](../../../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md)。事件输入为 `{}`。默认链为匹配的 USER → 查询 BUILTIN → `session_query_core`。成功时事件输出 `{"value": 对象或 null}`，Ops 只返回其中的值。USER 可返回 `{"deny": "原因"}`，Ops 调用方收到 `SessionQueryDenied`。二者互斥。
+沿用[会话查询公共协议](S_08_session-query-events.md)。事件输入为 `{}`。默认链为匹配的 USER → 查询 BUILTIN → `session_query_core`。成功时事件输出 `{"value": 对象或 null}`，Ops 只返回其中的值。USER 可返回 `{"deny": "原因"}`，Ops 调用方收到 `SessionQueryDenied`。二者互斥。
 
 | 公开字段 | 类型与缺省值 | 含义 |
 | --- | --- | --- |
