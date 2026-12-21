@@ -219,6 +219,30 @@ async def test_evolution_save_refreshes_generated_files(manager: SkillManager, v
 
 
 @pytest.mark.asyncio
+async def test_evolution_save_omits_skipped_entries_from_preview(manager: SkillManager) -> None:
+    name = "local-doc"
+    skill = manager._skills_dir / name
+    _write_skill(skill, name=name)
+    manager._add_local_skill({"name": name, "source": "local"})
+    active = _pending_evolution(name, "Show this")["entries"][0]
+    skipped = _pending_evolution(name, "Skip this")["entries"][0]
+    skipped["id"] = "exp-002"
+    skipped["change"].update(section="Examples", skip_reason="already applied")
+
+    saved = await manager.handle_skills_evolution_save({"name": name, "entries": [active, skipped]})
+    assert saved["entry_count"] == 2
+    preview = skill / "evolution" / "troubleshooting.md"
+    assert "Show this" in preview.read_text(encoding="utf-8")
+    assert not (skill / "evolution" / "examples.md").exists()
+    assert "Skip this" not in (skill / "SKILL.md").read_text(encoding="utf-8")
+
+    await manager.handle_skills_evolution_save({"name": name, "entries": [skipped]})
+    assert not preview.exists()
+    assert "evolution-index-start" not in (skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "Skip this" in (skill / "evolutions.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 async def test_evolution_save_rolls_back_generated_files(manager: SkillManager, monkeypatch) -> None:
     name = "document-review"
     skill = manager._skills_dir / name
@@ -394,10 +418,6 @@ async def test_rebuild_non_default_sets_swap_workspace(
 ) -> None:
     skill_dir = manager._skills_dir / "multi-ver"
     _write_skill(skill_dir, name="multi-ver", body="# workspace untouched")
-    (skill_dir / "evolutions.json").write_text(
-        json.dumps(_pending_evolution("multi-ver"), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
     index_dir = skill_dir / ARCHIVE_DIRNAME / VERSIONS_DIRNAME
     index_dir.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -439,6 +459,14 @@ async def test_rebuild_non_default_sets_swap_workspace(
     _write_skill(new_content, name="multi-ver", body="# default version")
     manager._add_local_skill({"name": "multi-ver", "source": "teamskillshub"})
 
+    entries = _pending_evolution("multi-ver")["entries"]
+    await manager.handle_skills_evolution_save({"name": "multi-ver", "entries": entries})
+    preview = skill_dir / "evolution" / "troubleshooting.md"
+    assert preview.is_file()
+    assert "evolution-index-start" in (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    notes = skill_dir / "evolution" / "notes.md"
+    notes.write_text("Manual notes", encoding="utf-8")
+
     async def _fake_prepare(store, skill_name, **kwargs):
         staged = Path(store.base_dir) / skill_name
         evo = staged / "evolutions.json"
@@ -470,6 +498,10 @@ async def test_rebuild_non_default_sets_swap_workspace(
     assert "# workspace untouched" in (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     assert not (old_content / "evolutions.json").exists()
     assert not (skill_dir / "evolutions.json").exists()
+    assert not preview.exists()
+    assert "evolution-index-start" not in (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert notes.read_text(encoding="utf-8") == "Manual notes"
+    assert "# default version" in (new_content / "SKILL.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

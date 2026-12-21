@@ -895,13 +895,13 @@ async def _render_evolution_files(payload: str, entries: list[EvolutionEntry]) -
         return index.group(), files
 
 
-def _evolution_updates(
-    root: Path, payload: str, index: bytes, files: dict[Path, bytes],
+def _evolution_preview_updates(
+    root: Path, index: bytes, files: dict[Path, bytes],
 ) -> dict[Path, bytes | None]:
     """Only replace the managed index and generated Markdown, leaving other assets alone."""
     from openjiuwen.agent_evolving.protocols import VALID_SECTIONS
 
-    changes: dict[Path, bytes | None] = {root / _EVOLUTION_FILENAME: payload.encode("utf-8")}
+    changes: dict[Path, bytes | None] = {}
     skill_md = root / "SKILL.md"
     if _is_file_long(skill_md):
         if skill_md.resolve() != root.resolve() / skill_md.name:
@@ -940,15 +940,18 @@ def _write_evolution_file(path: Path, data: bytes | None) -> None:
 
 
 def _clear_evolutions_file(skill_dir: Path | None) -> None:
-    """删除目录下的 evolutions.json（rebuild 消耗经验后隐藏经验入口）."""
+    """重建消耗经验时一并移除自动生成的预览和索引，保留手写内容。"""
     if skill_dir is None or not _is_dir_long(skill_dir):
         return
     evo_path = skill_dir / _EVOLUTION_FILENAME
     if _is_file_long(evo_path):
         try:
+            # 非默认版本在副本中重建，渲染器不会清理工作区。
+            for path, data in _evolution_preview_updates(skill_dir, b"", {}).items():
+                _write_evolution_file(path, data)
             _unlink_long(evo_path)
         except OSError:
-            logger.warning("删除 evolutions.json 失败: path=%s", evo_path)
+            logger.warning("清理已消费的经验失败: path=%s", evo_path, exc_info=True)
 
 
 def _get_agent_root_dir() -> "Path":
@@ -3461,7 +3464,8 @@ class SkillManager:
             if default_version:
                 roots.append(resolve_version_content_root(skill_dir, default_version))
             for root in roots:
-                changes = _evolution_updates(root, payload_text, index, files)
+                changes = _evolution_preview_updates(root, index, files)
+                changes[root / _EVOLUTION_FILENAME] = payload_text.encode("utf-8")
                 for path, data in changes.items():
                     previous = _long_path(path).read_bytes() if _is_file_long(path) else None
                     if previous != data:
