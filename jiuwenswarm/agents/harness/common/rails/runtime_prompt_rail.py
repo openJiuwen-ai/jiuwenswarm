@@ -671,6 +671,10 @@ class RuntimePromptRail(DeepAgentRail):
                 "internal data and startup configuration directories. Write internal assets only when the user "
                 "requests their management. Verify the target and scope before changing an existing asset."
             )
+        if windows:
+            from jiuwenswarm.agents.harness.common.tools.windows_elevation import elevation_guidance
+
+            shell += "\n" + elevation_guidance(chinese)
         builder = self.system_prompt_builder
         language = "cn" if chinese else "en"
         builder.add_section(PromptSection(
