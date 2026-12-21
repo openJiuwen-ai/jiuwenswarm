@@ -3307,12 +3307,12 @@ def _ensure_sandbox_runtime_shape(runtime: Any) -> dict[str, Any]:
     return out
 
 
-def get_sandbox_runtime() -> dict[str, Any]:
+def get_sandbox_runtime(*, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """返回 sandbox runtime 当前内容 (含缺省字段填充)。
 
     直接从 ``sandbox.<key>`` 扁平字段读; 字段缺失时用 ``_SANDBOX_RUNTIME_DEFAULTS``。
     """
-    cfg = get_config() or {}
+    cfg = (get_config() or {}) if cfg is None else cfg
     sandbox = cfg.get("sandbox")
     if not isinstance(sandbox, dict):
         return _ensure_sandbox_runtime_shape(None)
@@ -3666,7 +3666,7 @@ def update_sandbox_policy_file(value: str) -> str:
     return text
 
 
-def get_sandbox_endpoint() -> dict[str, Any]:
+def get_sandbox_endpoint(*, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """返回 ``sandbox.url`` / ``sandbox.type`` / ``sandbox.preserve_file_sharing_mode``
     / ``sandbox.startup_mode`` / ``sandbox.policy_file``, 以及 yuanrong 可选 knobs。
 
@@ -3685,7 +3685,7 @@ def get_sandbox_endpoint() -> dict[str, Any]:
             把 :func:`_normalize_preserve_file_sharing_mode` 的异常向上抛, 由
             调用方决定要不要兜底 (例如 TUI 命令层会回执给用户看明确错误)。
     """
-    cfg = get_config() or {}
+    cfg = (get_config() or {}) if cfg is None else cfg
     sandbox = cfg.get("sandbox") or {}
     mode = _normalize_preserve_file_sharing_mode(sandbox.get("preserve_file_sharing_mode"))
     sandbox_type = str(sandbox.get("type") or "").strip()
@@ -3719,7 +3719,7 @@ def get_sandbox_launcher_type() -> str:
     return str(sandbox.get("launcher_type") or "").strip().lower()
 
 
-def get_sandbox_launcher_params(launcher_type: str) -> dict[str, Any]:
+def get_sandbox_launcher_params(launcher_type: str, *, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """返回 ``sandbox.<launcher_type>`` 参数块（插件自定义键，框架不解释）。
 
     参数块不是 dict 时按"未配置"处理。键名、语义、默认值和校验全部由插件自己负责；框架
@@ -3728,7 +3728,7 @@ def get_sandbox_launcher_params(launcher_type: str) -> dict[str, Any]:
     launcher = str(launcher_type or "").strip().lower()
     if not launcher:
         return {}
-    cfg = get_config() or {}
+    cfg = (get_config() or {}) if cfg is None else cfg
     sandbox = cfg.get("sandbox") or {}
     block = sandbox.get(launcher)
     return dict(block) if isinstance(block, dict) else {}

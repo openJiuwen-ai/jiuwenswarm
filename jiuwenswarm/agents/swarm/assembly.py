@@ -214,6 +214,10 @@ def enrich_team_spec_for_swarm(
         member_spec = _with_project_cwd(member_spec, project_dir)
         spec.agents[member_name] = member_spec
 
+    from jiuwenswarm.agents.swarm.member_sandbox import bind_member_sandbox
+
+    bind_member_sandbox(spec, config, project_dir, team_ws_root, session_id=session_id)
+
     named_teammates = _mount_named_teammate_runtime_rails(spec)
 
     spec.build_context = base
