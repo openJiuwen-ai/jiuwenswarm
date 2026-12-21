@@ -7,6 +7,7 @@ streaming; each option must take effect rather than be accepted and dropped.
 from __future__ import annotations
 
 import http.client
+import json
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -41,14 +42,17 @@ def _upstream(seen: list[dict], *, events: threading.Event | None = None):
         def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
             pass
 
+        def _respond_ok(self) -> None:
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self) -> None:  # noqa: N802
             seen.append({"path": self.path, "surface": self.headers.get_all("X-Jiuwen-Web-Surface") or []})
             if events is None:
-                body = b"ok"
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._respond_ok()
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -58,18 +62,25 @@ def _upstream(seen: list[dict], *, events: threading.Event | None = None):
             events.wait(5)
             self.wfile.write(SECOND_EVENT)
 
+        def do_POST(self) -> None:  # noqa: N802
+            seen.append({"path": self.path, "surface": self.headers.get_all("X-Jiuwen-Web-Surface") or []})
+            self._respond_ok()
+
     return _Upstream
 
 
 @contextmanager
 def _proxy(api_port: int, directory: Path, **overrides) -> Iterator[int]:
-    """A Web UI server whose every GET goes through ``_proxy_http(**overrides)``."""
+    """A Web UI server whose every GET/POST goes through ``_proxy_http(**overrides)``."""
 
     class _Proxy(_SpaStaticHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
             pass
 
         def do_GET(self) -> None:  # noqa: N802
+            self._proxy_http(**overrides)
+
+        def do_POST(self) -> None:  # noqa: N802
             self._proxy_http(**overrides)
 
     _Proxy.api_target = f"http://127.0.0.1:{api_port}"
@@ -118,3 +129,41 @@ def test_an_event_stream_is_forwarded_as_it_arrives_and_then_closed(tmp_path):
                 connection.close()
     finally:
         release.set()
+
+
+def test_post_with_malformed_content_length_returns_400(tmp_path):
+    """A non-numeric Content-Length on a POST is rejected with 400 before reaching upstream."""
+    seen: list[dict] = []
+    with _serve(_upstream(seen)) as upstream_port:
+        with _proxy(upstream_port, tmp_path) as port:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            connection.request(
+                "POST", "/api/data",
+                body=b"whatever",
+                headers={"Content-Length": "abc"},
+            )
+            response = connection.getresponse()
+            assert response.status == 400, "malformed Content-Length must yield 400"
+            payload = json.loads(response.read())
+            assert payload == {"error": "invalid_content_length"}
+            connection.close()
+    assert seen == [], "the upstream must not be contacted when Content-Length is invalid"
+
+
+def test_post_with_negative_content_length_returns_400(tmp_path):
+    """A negative Content-Length on a POST is rejected with 400 before reaching upstream."""
+    seen: list[dict] = []
+    with _serve(_upstream(seen)) as upstream_port:
+        with _proxy(upstream_port, tmp_path) as port:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            connection.request(
+                "POST", "/api/data",
+                body=b"whatever",
+                headers={"Content-Length": "-5"},
+            )
+            response = connection.getresponse()
+            assert response.status == 400, "negative Content-Length must yield 400"
+            payload = json.loads(response.read())
+            assert payload == {"error": "invalid_content_length"}
+            connection.close()
+    assert seen == [], "the upstream must not be contacted when Content-Length is negative"
