@@ -296,6 +296,18 @@ async def test_nothing_happens_with_the_flag_off(revert_on, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_session_that_never_recorded_is_deleted_with_the_flag_off(monkeypatch):
+    """Session deletion asks for revert records whatever the flag says; finding none must not fail it."""
+    from jiuwenswarm.common.paths import get_user_workspace_dir
+
+    monkeypatch.delenv(runtime.ENV_FLAG, raising=False)
+    monkeypatch.setattr(runtime, "_SESSIONS", {})
+    assert runtime.storage_dir() == get_user_workspace_dir() / "tool-revert"
+    assert await runtime.has_stored_session("never-recorded") is False
+    await runtime.delete_session("never-recorded")
+
+
+@pytest.mark.asyncio
 async def test_the_list_before_any_round_explains_why_it_is_empty(revert_on):
     response = await ToolRevertAdapter().handle(_request(ReqMethod.REVERT_ROUNDS, session_id="s1"))
     assert response.ok

@@ -27,6 +27,11 @@ class _Manager:
             raise self.error
         return self.plan
 
+    async def list_rounds(self, _session_id):
+        if self.error is not None:
+            raise self.error
+        return []
+
     def release_session(self, _session_id):
         return False
 
@@ -60,6 +65,22 @@ async def test_a_refusal_and_a_failure_get_different_codes(revert_on):
         params={"session_id": "s1", "plan_id": "p1", "cancelled_actions": "1:0"},
     ))
     assert not malformed.ok and malformed.payload["code"] == "BAD_REQUEST"
+
+
+@pytest.mark.asyncio
+async def test_reading_the_list_gets_the_same_codes(revert_on):
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.core.common.exception.errors import build_error
+
+    rounds = AgentRequest(request_id="r1", channel_id="web", session_id="s1", req_method=ReqMethod.REVERT_ROUNDS,
+                          params={"session_id": "s1"})
+    _session(_Manager(error=OSError("disk I/O error")))
+    failed = await ToolRevertAdapter().handle(rounds)
+    assert not failed.ok and failed.payload["code"] == "REVERT_FAILED" and "disk I/O error" in failed.payload["error"]
+
+    _session(_Manager(error=build_error(StatusCode.DEEPAGENT_INPUT_PARAM_ERROR, error_msg="the session was deleted")))
+    refused = await ToolRevertAdapter().handle(rounds)
+    assert not refused.ok and refused.payload["code"] == "REVERT_REFUSED"
 
 
 @pytest.mark.asyncio

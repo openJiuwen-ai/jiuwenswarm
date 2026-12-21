@@ -29,7 +29,8 @@ from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
 from jiuwenswarm.server.supervisor.worker_registry import WorkerSlot
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
 from jiuwenswarm.server.worker.gateway_bridge import (
-    ConnHolder, WorkerGatewayBridge, begin_request_dispatch, end_request_dispatch,
+    ConnHolder, WorkerGatewayBridge, begin_request_dispatch, begin_request_generation, end_request_dispatch,
+    end_request_generation,
 )
 
 
@@ -618,6 +619,35 @@ async def test_undeliverable_cron_command_without_dispatch_is_not_deferred_until
     with pytest.raises(ConnectionError, match="no Gateway delivery path"):
         await bridge.send(json.dumps(wire))
     assert not bridge.events.replay(request, after=0)
+
+
+@pytest.mark.asyncio
+async def test_a_cron_command_goes_on_the_connection_that_replaced_its_requests():
+    holder = ConnHolder()
+    stale = holder.open_session(Connection())
+    holder.close_session()  # Gateway reconnects while the round runs.
+    live = Connection()
+    holder.open_session(live)
+    bridge = WorkerGatewayBridge(holder)
+    request = _request()
+    record = bridge.events.register(request, "original-dispatch")
+    dispatch = begin_request_dispatch(record.dispatch_id)
+    generation = begin_request_generation(stale)
+    try:
+        wire = build_server_push_wire({"request_id": request.request_id, "session_id": request.session_id,
+                                      "channel_id": request.channel_id, "response_kind": E2A_RESPONSE_KIND_CRON,
+                                      "body": {"action": "delete", "command_id": "after-reconnect"}})
+        sent = asyncio.create_task(bridge.send(json.dumps(wire)))
+        await _until(lambda: len(live.frames) == 1)
+        bridge.acknowledge({"wire_id": live.frames[0]["wire_id"], "generation": holder.generation, "delivered": True})
+        await sent
+        # A reply still belongs to the connection its request came on.
+        with pytest.raises(ConnectionError, match="connection was replaced"):
+            await bridge.send(json.dumps({"request_id": request.request_id, "body": {"ok": True}}))
+    finally:
+        end_request_generation(generation)
+        end_request_dispatch(dispatch)
+    assert len(live.frames) == 1
 
 
 @pytest.mark.asyncio
