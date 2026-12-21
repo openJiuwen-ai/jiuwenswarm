@@ -203,7 +203,9 @@ class TestMaybeSplitIdentity:
 
         sections = builder.get_all_sections()
         assert set(sections) == {"identity", "execution_priority", "path_permission", "artifact_presentation"}
-        assert sections["identity"] is source
+        # 回退生成剥后 identity 副本（非原对象）；「Custom identity」无 420/460，内容不变。
+        assert sections["identity"] is not source
+        assert sections["identity"].content == {"en": "Custom identity"}
         assert sections["execution_priority"].content == {"en": _EXEC_PRIORITY_EN}
         assert sections["path_permission"].content == {"en": _PATH_PERMISSION_EN}
         # 意见二修正对回退路径生效：530 产物展示仍注入（EN 正文）。
@@ -214,7 +216,9 @@ class TestMaybeSplitIdentity:
         assert builder.get_section("path_permission") is sections["path_permission"]
 
         rail.restore(builder)
-        assert builder.get_all_sections() == {"identity": source}
+        restored = builder.get_all_sections()
+        assert set(restored) == {"identity"}
+        assert restored["identity"].content == {"en": "Custom identity"}  # 原文快照恢复
 
     @pytest.mark.parametrize("source_priority", [0, 10])
     def test_restore_keeps_latest_raw_identity(self, source_priority: int) -> None:
@@ -266,6 +270,24 @@ class TestMaybeSplitIdentity:
         assert ap is not None
         assert ap.priority == 530
         assert "## 产物格式偏好" not in sec.content["cn"]
+
+    def test_fallback_bounded_strip_keeps_reordered_sections(self) -> None:
+        """P2 回归：420 被挪到运行环境前（乱序触发回退）时，剥除不能连带删掉运行环境/任务执行准则。"""
+        # 乱序：## 产物格式偏好(420) 挪到 ## 运行环境 之前。
+        content = _INTRO + _B0 + _B1 + _B2 + _B6 + _B3 + _B4 + _B5 + _B7
+        agent = _FakeAgent("cn", [
+            SimpleNamespace(name="identity", content={"cn": content}, priority=10)
+        ])
+        rail = FlashPersonaRail()
+        rail.init(agent)
+        rail._maybe_split_identity(agent.system_prompt_builder)
+        sec = agent.system_prompt_builder.get_section("identity")
+        assert sec is not None
+        # 只剥 420/460，运行环境/任务执行准则保留。
+        assert "## 产物格式偏好" not in sec.content["cn"]
+        assert "## 文件发送" not in sec.content["cn"]
+        assert "## 运行环境" in sec.content["cn"]
+        assert "## 任务执行准则" in sec.content["cn"]
 
     def test_restore_does_not_clobber_different_builder(self) -> None:
         """评审 #1：拆 builder A 后热重载重建 builder B，restore(B) 不能把 A 的旧快照写回 B。"""

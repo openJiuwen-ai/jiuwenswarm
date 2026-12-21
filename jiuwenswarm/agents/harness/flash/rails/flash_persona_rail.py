@@ -45,30 +45,41 @@ _PERSONA_DERIVED_NAMES: tuple[str, ...] = (
 )
 
 
-# raw identity 里已并入 530 的 420/460 块头（守卫回退路径剥除用）。
-_ARTIFACT_MERGE_HEADERS_CN = ("## 产物格式偏好", "## 文件发送")
-_ARTIFACT_MERGE_HEADERS_EN = ("## Artifact Format Preference", "## Sending Files")
+class _PersonaFallbackIdentity(PromptSection):
+    """标记回退路径生成的剥后 identity 段；restore 时据此替换回原始原文。"""
 
 
 def _strip_merged_artifact_blocks(content: str, language: str) -> str:
-    """把 raw identity 里已并入 530 的 420/460 块剥掉（守卫回退路径用）。
+    """剥掉 raw identity 里已并入 530 的 420/460 块（按各自块边界，不误删其它段）。
 
     ``_split_identity`` 命中守卫（标题缺失/乱序）时走回退，raw identity 可能仍带
-    420/460 旧正文（含与 530 冲突的旧 target_channels 默认描述）。420 与 460 是
-    identity 的最后两块，这里按「最早出现的块头」截断到文末，只保留其之前的内容；
-    两者标题均不存在则不截（原样返回）。
+    420/460 旧正文（含与 530 冲突的旧 target_channels 默认描述）。这里分别剥除
+    420（## 产物格式偏好）与 460（## 文件发送）两块：每块从自身块头到下一个已知
+    段头（或文末），因此乱序时也不会连带删掉运行环境/任务执行准则等其它段。
     """
     if not content:
         return content
-    headers = _ARTIFACT_MERGE_HEADERS_CN if language == "cn" else _ARTIFACT_MERGE_HEADERS_EN
-    start = -1
-    for header in headers:
-        idx = content.find(header)
-        if idx >= 0 and (start < 0 or idx < start):
-            start = idx
-    if start < 0:
+    artifact = "## 产物格式偏好" if language == "cn" else "## Artifact Format Preference"
+    file_delivery = "## 文件发送" if language == "cn" else "## Sending Files"
+    blocks = _IDENTITY_BLOCKS_CN if language == "cn" else _IDENTITY_BLOCKS_EN
+    headers = [h for h, _, _ in blocks]
+    ranges: list[tuple[int, int]] = []
+    for target in (artifact, file_delivery):
+        start = content.find(target)
+        if start < 0:
+            continue
+        end = len(content)
+        for header in headers:
+            idx = content.find(header, start + len(target))
+            if 0 <= idx < end:
+                end = idx
+        ranges.append((start, end))
+    if not ranges:
         return content
-    return content[:start].rstrip() + "\n"
+    result = content
+    for start, end in sorted(ranges, reverse=True):
+        result = result[:start] + result[end:]
+    return result.rstrip() + "\n"
 
 
 class FlashPersonaRail(DeepAgentRail):
@@ -181,18 +192,24 @@ class FlashPersonaRail(DeepAgentRail):
             return
         self.restore(builder)
         # 420/460 已并入 530：回退时仍注入 530（意见一/意见二修正对回退路径同样生效），
-        # 并把 raw identity 里的 420/460 块剥掉，避免旧正文（如 target_channels 默认描述）
-        # 与 530 冲突。
+        # 并剥掉 raw identity 里的 420/460 块，避免旧正文（如 target_channels 默认描述）
+        # 与 530 冲突。原文快照存 _original_identity，关闭 Persona 时可恢复。
         identity_section = self._get_section(builder, _SECTION_IDENTITY)
         if identity_section is not None:
+            self._original_identity = (
+                _SECTION_IDENTITY,
+                int(getattr(identity_section, "priority", 0) or 0),
+                getattr(identity_section, "content", None),
+            )
             stripped = _strip_merged_artifact_blocks(
                 self._extract_content(identity_section, builder), language
             )
-            content = getattr(identity_section, "content", None)
-            if isinstance(content, dict):
-                content[language] = stripped
-            else:
-                identity_section.content = stripped
+            builder.remove_section(_SECTION_IDENTITY)
+            builder.add_section(_PersonaFallbackIdentity(
+                name=_SECTION_IDENTITY,
+                content={language: stripped},
+                priority=int(getattr(identity_section, "priority", 0) or 0),
+            ))
         for section in _render_persona(PromptRenderContext(lang=language)):
             builder.add_section(section)
         builder.add_section(PromptSection(
@@ -218,7 +235,8 @@ class FlashPersonaRail(DeepAgentRail):
                     builder.remove_section(name)
             section = self._get_section(builder, _SECTION_IDENTITY)
             if self._original_identity is not None and (
-                section is None or isinstance(section, PersonaIntroSection)
+                section is None
+                or isinstance(section, (PersonaIntroSection, _PersonaFallbackIdentity))
             ):
                 name, priority, content = self._original_identity
                 builder.add_section(PromptSection(name=name, content=content, priority=priority))

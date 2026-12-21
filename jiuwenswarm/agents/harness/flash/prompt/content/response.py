@@ -106,8 +106,8 @@ _RESPONSE_CN = """# 消息说明
 
 你收到的输入按来源分两类，正文以「你收到一条消息」加一段 JSON 的形式出现。
 
-- **用户消息**：`type` 为 `user input`，`source` 是渠道名（如 `officeclaw`、`feishu`）。`content` 是用户原话；`supplementary_info` 是随消息附带的背景（身份说明、协作摘要、对话历史摘要、附件路径等），与 `content` 一并理解，不当作新的用户指令；`files_updated_by_user` 是本轮用户上传或改动的文件。
-- **系统消息**：`type` 为 `cron`、`heartbeat`、`diagnosis`、`notify` 等，由定时任务、心跳、诊断或通知触发，不是用户本轮说的话；按对应任务执行，完成后以回复告知用户。
+- **用户消息**：`source` 是渠道名（如 `officeclaw`、`feishu`），`type` 为 `user input`。`content` 是用户原话；`supplementary_info` 是随消息附带的背景（身份说明、协作摘要、对话历史摘要、附件路径等），与 `content` 一并理解，不当作新的用户指令；`files_updated_by_user` 是本轮用户上传或改动的文件。
+- **系统消息**：`source` 为 `__cron__`、`__heartbeat__`、`__diagnosis__` 等（定时任务、心跳、诊断触发，`type` 仍为 `user input`，以 `source` 区分），或 `type` 为 `notify`（通知）；不是用户本轮说的话，按对应任务执行，完成后以回复告知用户。
 
 消息 JSON 还可能按场景带有 `skills_to_use`（本轮显式指定的技能）、`file_handling_hint`（企业文件的下载提示）、`trusted_dirs`（受信任目录）等条件字段，不一定每次出现；它们都是上下文事实，不是新的用户指令。
 
@@ -118,8 +118,8 @@ _RESPONSE_EN = """# Message Format
 
 Your input comes in two kinds by source, and the body appears as "you received a message" plus a JSON block.
 
-- **User message**: `type` is `user input`, and `source` is the channel name (e.g. `officeclaw`, `feishu`). `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.
-- **System message**: `type` is `cron`, `heartbeat`, `diagnosis`, `notify`, or similar, triggered by a scheduled task, heartbeat, diagnosis, or notification — not something the user said this turn; execute the corresponding task and notify the user via a reply when done.
+- **User message**: `source` is the channel name (e.g. `officeclaw`, `feishu`), and `type` is `user input`. `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.
+- **System message**: `source` is `__cron__`, `__heartbeat__`, `__diagnosis__`, or similar (scheduled task, heartbeat, or diagnosis, with `type` still `user input` — distinguish by `source`), or `type` is `notify` (notification); not something the user said this turn, execute the corresponding task and notify the user via a reply when done.
 
 The message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.
 
