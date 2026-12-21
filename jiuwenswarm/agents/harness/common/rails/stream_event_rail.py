@@ -80,6 +80,9 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
     PRE_NORMALIZE_RESULT_KEY,
 )
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    _envelope_structural_failure,
+    _is_failure_payload,
+    _nested_business_failure,
     business_failure_signal,
     clip_tool_text,
 )
@@ -415,28 +418,6 @@ def _nonzero_exit(value: Any) -> bool | None:
     return None
 
 
-_NESTED_TEXT_SCAN_MAX_CHARS = 500
-_NESTED_FAILURE_PREFIXES = ("MCP error", "[ERROR]", "[TOOL_NOT_AVAILABLE]")
-
-
-def _nested_text_may_signal_error(text: str) -> bool:
-    """嵌套字符串值是否值得做失败扫描。
-
-    ``invoke_tool`` 的 ``result`` 里常是目标工具的完整正文（文件内容、日志、
-    代码片段）。对任意长正文套 ``exit code`` / ``success: False`` 正则，会把
-    "正文里恰好提到失败字样"误判成失败，因此只扫 JSON 文本、失败独有前缀和
-    短文本（与 ``tool_result_schema._normalize_text`` 的短文本阈值一致）。
-    """
-    stripped = text.strip()
-    if not stripped:
-        return False
-    if stripped[0] in "{[":
-        return True
-    if stripped.startswith(_NESTED_FAILURE_PREFIXES):
-        return True
-    return len(stripped) <= _NESTED_TEXT_SCAN_MAX_CHARS
-
-
 def _infer_tool_result_error(value: Any) -> bool | None:
     if isinstance(value, dict):
         if _boolish_false(value.get("success")):
@@ -463,26 +444,18 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         business_failed, _ = business_failure_signal(value)
         if business_failed:
             return True
-        # 嵌套信封：外层 success=True 只说明"包装调用"成功，内层失败仍然优先。
-        # 这段递归此前永远走不到——success 为真时在上方提前 return False，
-        # 导致 invoke_tool / MCP 包装里的真实失败被上报为成功。
-        # 键集合与顺序对齐 ``_unwrap_tool_failure``，且**任一键失败即失败**：
-        # 多键载荷可能同时带一个干净的 result 与一个被拒的 data，不能由首个
-        # 非 None 结论决定。
-        nested_results: list[bool | None] = []
-        for key in ("result", "data", "raw_output", "rawOutput"):
-            nested = value.get(key)
-            if isinstance(nested, (dict, list)):
-                nested_error = _infer_tool_result_error(nested)
-            elif isinstance(nested, str) and _nested_text_may_signal_error(nested):
-                nested_error = _infer_tool_result_error(nested)
-            else:
-                continue
-            if nested_error is True:
-                return True
-            nested_results.append(nested_error)
-        if any(nested_error is False for nested_error in nested_results):
-            return False
+        # 嵌套信封沿用归一器的同一组门控：业务拒绝只认含操作键的载荷，
+        # 结构化失败只看 result / raw_output / rawOutput 与直接 data dict；
+        # 嵌套裸文本和列表是业务数据，不能重新套用顶层文本启发式。
+        nested_business_failed, _ = _nested_business_failure(value)
+        if nested_business_failed:
+            return True
+        envelope_failed, _ = _envelope_structural_failure(value)
+        if envelope_failed:
+            return True
+        data = value.get("data")
+        if isinstance(data, dict) and _is_failure_payload(data):
+            return True
         if _boolish_true(value.get("success")):
             return False
         return None

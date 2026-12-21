@@ -169,6 +169,67 @@ def test_tui_reject_is_unchanged():
     assert "plan_skip" not in payload
 
 
+def test_permission_reject_marks_feedback_as_permission_rejected():
+    """权限审批拒绝必须带失败前缀，避免归一后仍记为 success。"""
+    interactive = JiuWenSwarm._build_interactive_input_from_answers(
+        "call_1",
+        [{"selected_options": ["拒绝"]}],
+        "permission_interrupt",
+    )
+    payload = interactive.user_inputs["call_1"]
+
+    assert payload["approved"] is False
+    assert payload["feedback"] == "[PERMISSION_REJECTED] 用户拒绝"
+
+
+def test_permission_reject_keeps_custom_feedback_with_prefix():
+    interactive = JiuWenSwarm._build_interactive_input_from_answers(
+        "call_1",
+        [{"selected_options": ["其他"], "custom_input": "不要读取该文件"}],
+        "permission_interrupt",
+    )
+    payload = interactive.user_inputs["call_1"]
+
+    assert payload["approved"] is False
+    assert payload["feedback"] == "[PERMISSION_REJECTED] 不要读取该文件"
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_feedback"),
+    [
+        (
+            {"selected_options": [], "action": "continue_without_overlay"},
+            "[PERMISSION_REJECTED] 用户选择仅加载不授权",
+        ),
+        (
+            {
+                "selected_options": [],
+                "action": "continue_without_overlay",
+                "custom_input": "仅加载不授权",
+            },
+            "[PERMISSION_REJECTED] 仅加载不授权",
+        ),
+        (
+            {"selected_options": ["仅加载不授权"]},
+            "[PERMISSION_REJECTED] 用户选择仅加载不授权",
+        ),
+        (
+            {"selected_options": ["仅加载不授权"], "custom_input": "只加载"},
+            "[PERMISSION_REJECTED] 只加载",
+        ),
+    ],
+)
+def test_permission_continue_without_overlay_marks_feedback_as_rejected(answer, expected_feedback):
+    interactive = JiuWenSwarm._build_interactive_input_from_answers(
+        "call_1", [answer], "permission_interrupt"
+    )
+    payload = interactive.user_inputs["call_1"]
+
+    assert payload["approved"] is False
+    assert payload["action"] == "continue_without_overlay"
+    assert payload["feedback"] == expected_feedback
+
+
 def test_plan_approval_actions_describe_three_web_buttons():
     from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
         build_plan_approval_actions,

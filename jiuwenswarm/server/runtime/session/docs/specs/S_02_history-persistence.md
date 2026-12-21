@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / history-persistence |
 | 关联模块 | `jiuwenswarm/server/runtime/session/session_history.py`（1,701 行，含内联 tool_stats 模块） |
-| 最近一次修订日期 | 2026-10-22 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -99,6 +99,7 @@ tool_stats 增量统计模块。
   结果按 tool 汇总（成功 / 失败计数）后写回。TOCTOU 注释（:1600）：offset
   加载与文件读取之间若发生 truncate / 整文件重写，offset 可能指向新文件中部——
   扫描对非法起点做重置处理。孤儿 result（无匹配 open call）/ 空结果跳过。
+  失败判定额外识别业务拒绝态（`rules_version=3`，旧状态文件会重置 offset 重扫）。
 
 ## 接口契约
 
