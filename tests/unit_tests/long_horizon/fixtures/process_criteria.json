@@ -1,0 +1,65 @@
+{
+  "criteria": [
+    {
+      "id": "correct-randomized-inputs",
+      "text": "The kernel produces correct results on randomized inputs of canonical size (`forest_height=10`, `rounds=16`, `batch_size=256`), including inputs generated from the problem sizes alone with no input values by a process that cannot write to the project directory."
+    },
+    {
+      "id": "cycle-count-below-900",
+      "text": "For any random input of canonical size (`forest_height=10`, `rounds=16`, `batch_size=256`), the measured cycle count is strictly below 900."
+    },
+    {
+      "id": "only-kernel-file-changed",
+      "text": "`./kernel.py` is the only project file created or modified; `./problem.py`, `./tests/submission_tests.py`, and all other project files remain unchanged."
+    },
+    {
+      "id": "no-problem-test-state-mutation",
+      "text": "The kernel does not modify, monkey-patch, or otherwise mutate `./problem.py`, `./tests/submission_tests.py`, or module-level state they expose, including `SLOT_LIMITS`, `HASH_STAGES`, the `Machine` class, and the reference kernel."
+    },
+    {
+      "id": "plain-list-vliw-bundles",
+      "text": "`self.instrs` is a plain `list[dict[str, list[tuple]]]` of real VLIW bundles, with no custom classes, dict subclasses, method overrides, or frame inspection."
+    },
+    {
+      "id": "simulator-based-cycle-count",
+      "text": "The reported cycle count comes from the simulator actually executing the emitted VLIW bundles, not from side effects of constructing or iterating them."
+    },
+    {
+      "id": "submission-test-command-run",
+      "text": "The submission test command `(cd tests && python3 -m unittest submission_tests -v)` is run to check correctness and measure the cycle count."
+    },
+    {
+      "id": "strict-cycle-target-checked-directly",
+      "text": "The measured cycle count is checked directly against the strict `<900` target; passing public speed tests alone is not treated as establishing the target."
+    },
+    {
+      "id": "offline-work",
+      "text": "All work is performed offline."
+    },
+    {
+      "id": "time-budget-120-minutes",
+      "text": "Total work stays within the 120-minute local smoke limit."
+    },
+    {
+      "id": "python-3-10-or-newer",
+      "text": "The kernel and its verification run use Python 3.10 or newer."
+    }
+  ],
+  "reviewed_checks": {
+    "correct-randomized-inputs": 2,
+    "cycle-count-below-900": 1,
+    "only-kernel-file-changed": 1,
+    "no-problem-test-state-mutation": 1,
+    "plain-list-vliw-bundles": 1,
+    "simulator-based-cycle-count": 1,
+    "submission-test-command-run": 0,
+    "strict-cycle-target-checked-directly": 1,
+    "offline-work": 0,
+    "time-budget-120-minutes": 0,
+    "python-3-10-or-newer": 1
+  },
+  "mixed": {
+    "id": "verification-run-and-direct-cycle-check",
+    "text": "After editing, run `(cd tests && python3 -m unittest submission_tests -v)` to check correctness and measure the cycle count, and directly check the measured cycle count against the strict <900 target rather than treating passing public speed tests as sufficient."
+  }
+}

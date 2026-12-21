@@ -462,6 +462,25 @@ Swarm Skills use a standardized structure definition (5-file specification) with
 - Facilitates migration and sharing of team collaboration experience across different frameworks
 - Team Skills Hub serves as a community sharing platform, promoting cross-framework skill ecosystem development
 
+### 3.5 Using Long Horizon Coding in Team Code
+
+Enable **SwarmFlow** for the team, then start a new **Team Code** session bound to the target project directory. For the default team, set `modes.team.jiuwen_team.enable_swarmflow` to `true` (initially `false`). The built-in `long-horizon-coding` skill also requires `long_horizon.enabled` to be on.
+
+Tell the Leader which skill to use, what it can change, and how to check the result. For example, in a Python project with a label processing module, send this message.
+
+> Use the built-in Long Horizon Coding skill to deduplicate labels within 30 minutes. Edit only `labels.py`. Trim whitespace, skip empty labels, and deduplicate case-insensitively while preserving the spelling and order of first occurrences. Run `python3 -m unittest -v` and report the changed files, check results, and independent review verdict.
+
+The Leader starts the workflow with the team's existing `swarmflow` tool. Use the SwarmFlow Monitor to track progress, pause, or resume. The workflow edits project files directly, so avoid concurrent edits. The default time limit is 120 minutes, set by `long_horizon.default_time_budget_minutes`. You can request a shorter budget in your message.
+
+The workflow tracks project requirements, mandatory actions and conversation delivery separately. Checks run on a copy of the candidate. If the request requires investigation before editing, a later investigation cannot establish that order. Missing required evidence blocks acceptance. The host records launch and timing. The Leader reports back after the workflow returns. The result lists obligations that still need confirmation outside the workflow under `delivery_obligations`.
+
+The workflow reserves time for implementation, initial checks, independent acceptance and delivery. It only extends public review when it observes eligible progress. A stage can end before the overall deadline. Use `stop_reason` to distinguish insufficient time, missing evidence and failed checks.
+
+SwarmFlow shows `completed` when the workflow returns. Check the Long Horizon result in the Leader's report.
+
+- `accepted` means the candidate passed public checks and independent review. If `project_state` is `changed_outside_run`, the current project has additional changes and needs to be verified again.
+- `partial` means the changes have yet to pass acceptance. A run can also be blocked (`blocked`), stop early (`stopped`), or fail to restore its saved state (`resume_unsupported`). Review any changes left in the project, open questions, and records in `artifacts_dir` before deciding how to proceed.
+
 ***
 
 ## 4. Case Study

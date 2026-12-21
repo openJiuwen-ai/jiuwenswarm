@@ -465,6 +465,22 @@ async def _stop_team_messager(team_agent: Any, *, session_id: str) -> None:
         logger.warning("[TeamManager] team messager stop failed: session_id=%s error=%s", session_id, exc)
 
 
+def _new_background_task_controller() -> BackgroundTaskController:
+    """Session controller: the standard pause/resume/stop surface, LH-aware.
+
+    The Long Horizon subclass additionally binds runs of the published Long
+    Horizon workflow to their host; every other run behaves exactly as with the
+    base controller. Falls back to the base controller if the subclass cannot
+    be loaded, so team sessions never depend on the Long Horizon package.
+    """
+    try:
+        from jiuwenswarm.long_horizon.host.controller import LongHorizonAwareController
+    except Exception:  # noqa: BLE001 - optional capability
+        logger.warning("[TeamManager] Long Horizon controller unavailable", exc_info=True)
+        return BackgroundTaskController()
+    return LongHorizonAwareController()
+
+
 def _runner_team_runtime_manager(runner: Any) -> Any:
     """Return Runner's team runtime manager without calling its protected method."""
     attr_name = "_team_runtime_manager"
@@ -1774,7 +1790,7 @@ class TeamManager:
         """
         controller = self._background_task_controllers.get(session_id)
         if controller is None:
-            controller = BackgroundTaskController()
+            controller = _new_background_task_controller()
             self._background_task_controllers[session_id] = controller
         return controller
 

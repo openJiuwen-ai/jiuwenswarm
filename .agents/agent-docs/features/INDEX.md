@@ -24,6 +24,7 @@ generated: true
 | [agent_gateway/channel_manager/web](#module-agent_gateway-channel_manager-web) |
 | [agent_gateway/common](#module-agent_gateway-common) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
+| [builtin-skills](#module-builtin-skills) |
 | [deploy/adx/conf](#module-deploy-adx-conf) |
 | [deploy/yuanrong](#module-deploy-yuanrong) |
 | [desktop](#module-desktop) |
@@ -104,6 +105,7 @@ generated: true
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
+| [team-agent](#module-team-agent) |
 | [tenant-management](#module-tenant-management) |
 | [tests](#module-tests) |
 | [web-ui](#module-web-ui) |
@@ -187,6 +189,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 与跨脚本状态、输出治理特性实施 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md) |
+
+<a id="module-builtin-skills"></a>
+
+## builtin-skills
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0213_long-horizon-swarm-skill](F_20261216_0213_long-horizon-swarm-skill.md) | F | Long Horizon Coding 内置 SwarmFlow 技能接入 | jaspergu | 无独立 D：复用已有 SwarmFlow 工具和 Team Code 会话契约，未单独登记仓内 D 设计。本文记录技能接入与执行边界。 |
 
 <a id="module-deploy-adx-conf"></a>
 
@@ -1032,6 +1042,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+
+<a id="module-team-agent"></a>
+
+## team-agent
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0213_long-horizon-swarm-skill](F_20261216_0213_long-horizon-swarm-skill.md) | F | Long Horizon Coding 内置 SwarmFlow 技能接入 | jaspergu | 无独立 D：复用已有 SwarmFlow 工具和 Team Code 会话契约，未单独登记仓内 D 设计。本文记录技能接入与执行边界。 |
 
 <a id="module-tenant-management"></a>
 

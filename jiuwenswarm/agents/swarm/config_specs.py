@@ -733,6 +733,14 @@ def _build_team_capability_specs(
     return rails_specs, tool_specs
 
 
+def _long_horizon_enabled(config: dict[str, Any]) -> bool:
+    """Whether Long Horizon Coding is enabled (``long_horizon.enabled``, default on)."""
+    section = config.get("long_horizon") if isinstance(config, dict) else None
+    if not isinstance(section, dict):
+        return True
+    return section.get("enabled", True) is not False
+
+
 def _build_code_capability_specs(
     config: dict[str, Any],
     mode: str,
@@ -754,6 +762,12 @@ def _build_code_capability_specs(
         RailSpec(type=name, params=_rail_params(name, config))
         for name in _code_base_rail_names(role, enable_permissions=enable_permissions)
     ]
+    # First on purpose: SwarmFlow workers derive from the member spec, and this
+    # provider re-roots an LH stage worker's build context before the runtime
+    # prompt / project instruction / permission providers below read it. It
+    # builds no rail outside a Long Horizon stage.
+    if _long_horizon_enabled(config):
+        rails_specs.insert(0, RailSpec(type=registry.LONG_HORIZON_STAGE_SCOPE))
 
     if is_team_plan_leader:
         rails_specs.append(RailSpec(type=registry.TEAM_PLAN_APPROVAL))
