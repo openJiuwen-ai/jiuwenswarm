@@ -149,7 +149,7 @@ def enforce_speech_uniqueness(
     )
     out = accumulate_forbidden_speech(out, priors)
     before = str(out.get("speech_line") or "").strip()
-    out = scrub_restated_speech(out)
+    out = scrub_restated_speech(out, graph)
     after = str(out.get("speech_line") or "").strip()
     if before and not after:
         notes.append("cleared_duplicate_speech")

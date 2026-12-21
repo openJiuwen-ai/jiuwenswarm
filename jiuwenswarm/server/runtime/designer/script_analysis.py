@@ -14,6 +14,8 @@ import re
 import time
 from typing import Any
 
+from jiuwenswarm.server.runtime.designer.pipeline.handoff_staging import STAGING_RULE
+
 logger = logging.getLogger(__name__)
 
 _MAX_CHARS = 12
@@ -828,7 +830,7 @@ def _normalize_shot_blocking(
         zone = str(pos.get("zone") or "").strip().lower()
         if zone in _BLOCKING_ZONES:
             entry["zone"] = zone
-        for key in ("facing", "pose"):
+        for key in ("facing", "pose", "landmark", "world_side"):
             text = str(pos.get(key) or "").strip()
             if text:
                 entry[key] = text[:160]
@@ -839,7 +841,9 @@ def _normalize_shot_blocking(
         positions.append(entry)
     if not positions:
         return {}
-    out: dict[str, Any] = {"positions": positions[:12]}
+    out: dict[str, Any] = {"positions": positions}
+    if raw.get("camera_facing") in ("north", "east", "south", "west"):
+        out["camera_facing"] = raw["camera_facing"]
     landmark = str(raw.get("landmark") or "").strip()
     if landmark:
         out["landmark"] = landmark[:120]
@@ -1285,8 +1289,11 @@ def _normalize_llm_analysis(
         ]
     if (not allow_empty_cast and len(characters) < 1) or len(shots) < 1:
         return None
+    from .pipeline.clothing_lock import normalize_clothing_parts
+    from .pipeline.source_requirements import _mentions_name
+
     norm_chars: list[dict[str, Any]] = []
-    for i, ch in enumerate(characters[:_MAX_CHARS], start=1):
+    for i, ch in enumerate(characters, start=1):
         if not isinstance(ch, dict):
             continue
         name = str(ch.get("name") or f"Character {i}")
@@ -1297,6 +1304,12 @@ def _normalize_llm_analysis(
             "description": desc,
             "match_terms": _match_terms_for_character(name, desc),
         }
+        parts = normalize_clothing_parts(ch.get("clothing_parts"))
+        if parts:
+            entry["clothing_parts"] = parts
+        source_name = ch.get("source_name")
+        if isinstance(source_name, str) and source_name.strip() and _mentions_name(str(base.get("user_prompt") or ""), source_name.strip()):
+            entry["aliases"] = [source_name.strip()]
         cast_form, group_size = detect_cast_form(name, desc, ch.get("role"))
         if cast_form:
             entry["cast_form"] = cast_form
@@ -1307,7 +1320,7 @@ def _normalize_llm_analysis(
         return None
     valid_ids, by_name = _cast_id_maps(norm_chars)
     norm_scenes: list[dict[str, str]] = []
-    for i, sc in enumerate(scenes[:_MAX_SCENES], start=1):
+    for i, sc in enumerate(scenes, start=1):
         if not isinstance(sc, dict):
             continue
         sid = str(sc.get("id") or f"scene_{i}")
@@ -1402,6 +1415,9 @@ def _normalize_llm_analysis(
             "clip_prompt": str(sh.get("clip_prompt") or sh.get("action") or "")[:600],
             "timeline": str(sh.get("timeline") or f"{(i - 1) * 2:.1f}-{i * 2:.1f}s"),
         }
+        for field in ("start_state", "end_state", "state_beats", "story_thread", "opening_prop_owners"):
+            if field in sh:
+                entry[field] = sh[field]
         if cast_actions:
             entry["cast_actions"] = cast_actions
         from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import (
@@ -1417,7 +1433,7 @@ def _normalize_llm_analysis(
         if isinstance(sh.get("cast_states"), dict) and sh.get("cast_states"):
             entry["cast_states"] = sh["cast_states"]
         if strategy in {"compose_from_character_specs", "edit_prior_image"}:
-            entry["clip_strategy"] = strategy
+            entry["clip_strategy"] = "compose_from_character_specs"
         if crowd:
             entry["crowd_spec"] = crowd
         blocking = _normalize_shot_blocking(
@@ -1548,13 +1564,15 @@ def _normalize_llm_analysis(
         ensure_clip_start_end_states,
     )
 
-    norm_shots = ensure_clip_start_end_states(norm_shots)
+    norm_shots = ensure_clip_start_end_states(norm_shots, movable_props=parsed.get("movable_props"))
     out: dict[str, Any] = {
         "schema_version": "designer-script-analysis.v1",
         "source": "llm",
         "story_name": story_name,
         "characters": norm_chars,
         "scenes": norm_scenes,
+        "movable_props": [dict(p) for p in parsed.get("movable_props") or []
+                          if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()],
         "clips": norm_shots,
         "style_lock": style_lock,
         "audio": audio,
@@ -1563,6 +1581,9 @@ def _normalize_llm_analysis(
         or f"{len(norm_chars)} characters, {len(norm_shots)} shots",
         **decisions,
     }
+    from .pipeline.source_requirements import initialize_source_record
+
+    initialize_source_record(user_prompt, out, parsed.get("source_requirements"))
     reads = _reference_reads(parsed)
     if reads:
         out["reference_reads"] = reads
@@ -1627,7 +1648,12 @@ async def analyze_creative_brief(
             "duplicate actions, or same-moment camera coverage presented as new content. "
             "Use one emotion curve and exactly one climax. Each shot needs emotion "
             "(setup, rise, climax, or release) and irreversible (what is newly true at the end). "
-            "The next shot starts from the previous end. cast_states may change clothing or "
+            "Each independently renderable row records opening and closing prop_owners, timed state_beats "
+            "(time, action, visible_parts, prop_owners, prop_hands, prop_locations, prop_states, final pose). "
+            f"{STAGING_RULE}"
+            "Use scene or the container ID as physical holder after release, clear the released grip, "
+            "and record the resting location. Use story_thread for parallel action "
+            "or flashbacks. Set actor positions against room landmarks for this camera. cast_states may change clothing or "
             "emotion for that shot; face identity stays the character description. "
         )
         shot_count_rule = (
@@ -1637,7 +1663,7 @@ async def analyze_creative_brief(
             "(angle coverage only if the user asked for multi-cam / same-moment angles). "
             "New setting_id / hard cut / clothing / on-screen cast change → new shot. "
             "Qwen image: lock identity+clothing; first setting clip = compose_from_character_specs, "
-            "later same setting = edit_prior_image; prefer ≤2–3 people with refs. "
+            "every shot uses its own cast, approved scene plate and storyboard row. "
             "Clip prompt = this shot's motion and camera only. "
             "Explicit user N-shot / N分镜 is the only shot ceiling. "
             "Do not drop shots to fit a fixed count. "
@@ -1741,7 +1767,7 @@ async def analyze_creative_brief(
             """Return normalized LLM analysis, or None on soft failure (caller retries)."""
             sys_msg = system
             payload: dict[str, Any] = {
-                "user_prompt": prompt[:3000] if not reinforce_json else prompt[:2000],
+                "user_prompt": prompt,
                 "instructions": "JSON only. Every on-screen person and recurring group is a character.",
             }
             if reinforce_json:
@@ -1764,7 +1790,20 @@ async def analyze_creative_brief(
                     '"scenes":[{"id":"set_1","name":"2-6 word place label","description":"..."}]}'
                 )
                 payload["retry"] = True
-            sys_msg = sys_msg + language_rules
+            from .pipeline.source_requirements import EXTRACTION_RULE
+
+            schema = (
+                '"source_requirements":[{"clause":"exact user sentence","property":"wardrobe",'
+                '"subject":"source name","value":"exact substring","first_shot":null,"last_shot":null}],'
+                '"movable_props":[{"id":"prop_1","name":"source noun phrase","quantity":1,'
+                '"aliases":["translated name"],"description":"appearance only"}],'
+            )
+            sys_msg = sys_msg.replace('"characters":[{', schema + '"characters":[{', 1)
+            sys_msg += language_rules + EXTRACTION_RULE + (
+                " Return both arrays at the top level. Include portable, transferred or concealed props in "
+                "movable_props. Use their IDs throughout. Keep these out of permanent scene descriptions. "
+                "Keep fixed furniture and fixtures in their own scene. Preserve the source name as source_name."
+            )
             result = await call_model_tool(
                 prompt=json.dumps(payload, ensure_ascii=False),
                 system=sys_msg,

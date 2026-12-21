@@ -30,6 +30,11 @@ _PROMPT_KEYS = (
     "director_image_prompt_approved",
     "prompt_char_limit",
     "clip_prompt_preview",
+    "continuity_requirements",
+    "continuity_source_revision",
+    "reference_manifest",
+    "submitted_request",
+    "render_observation",
     "reference_binding",
     "clip_audio_clause",
 )
@@ -92,17 +97,27 @@ def persist_and_publish_node_prompt(
         from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore
 
         store = DesignerGraphStore()
-        stored = store.get_graph(graph_id)
-        target = stored if isinstance(stored, dict) else dict(graph or {})
-        stored_node = _node_by_id(target, node_id)
-        if stored_node is None:
-            return None
-        cfg = dict(stored_node.get("config") or {}) if isinstance(stored_node.get("config"), dict) else {}
-        for key in _PROMPT_KEYS:
-            if key in live_cfg:
-                cfg[key] = live_cfg[key]
-        stored_node["config"] = cfg
-        saved = store.save_graph(target)
+
+        def merge(target):
+            from .pipeline.shot_revision import current_attempt
+
+            stored_node = _node_by_id(target, node_id)
+            attempt = live_cfg.get("selected_media_attempt")
+            if stored_node is None or attempt and not current_attempt(target, node_id, attempt):
+                return False
+            cfg = dict(stored_node.get("config") or {})
+            for key in _PROMPT_KEYS:
+                if key in live_cfg:
+                    cfg[key] = live_cfg[key]
+            stored_node["config"] = cfg
+            return True
+
+        saved = store.update_existing(graph_id, merge)
+        if saved is None:
+            target = dict(graph or {})
+            if not merge(target):
+                return None
+            saved = store.save_graph(target)
     except Exception:  # noqa: BLE001
         logger.debug("persist node prompt failed: node=%s", node_id, exc_info=True)
         return None

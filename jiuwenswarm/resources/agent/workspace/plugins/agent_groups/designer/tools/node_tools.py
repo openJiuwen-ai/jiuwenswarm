@@ -223,6 +223,11 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
     # locks are stale and which files are bound to which slot.
     slots = _clip_slots(ctx, node)
     plates = _clip_plates(slots)
+    row = _storyboard_row(ctx, node)
+    if pipeline == "clip" and isinstance(edits, list):
+        allowed = {node_id, *(cfg.get("inputs") or [])}
+        edits = [edit for edit in edits if isinstance(edit, dict) and edit.get("node_id") in allowed
+                 and (not edit.get("peer_id") or edit["peer_id"] in allowed)]
     return {
         "node": {
             "id": node_id,
@@ -230,21 +235,26 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
             "label": node.get("label"),
             "pipeline": pipeline,
             "output_kind": kind,
-            "prompt": str(cfg.get("prompt") or ""),
+            "prompt": str((row or {}).get("character_action") or (row or {}).get("action") or cfg.get("prompt") or ""),
         },
         "graph": {
             "title": env["graph"].get("title"),
             "description": env["graph"].get("description"),
         },
         "approved_text": approved or None,
+        "available_saved_takes": [
+            {"attempt_id": key, "changed_inputs": value.get("changed_inputs") or []}
+            for key, value in (cfg.get("superseded_media") or {}).items() if isinstance(value, dict)
+        ],
         "upstream_outputs": _upstream_outputs(ctx, node),
-        "storyboard_row": _storyboard_row(ctx, node),
+        "storyboard_row": row,
         "locks": _locks(
             cfg,
             meta,
             pipeline=pipeline,
             clip_plates=plates,
             covered=_covered_names(slots, env["graph"]),
+            clip_graph=env["graph"] if slots is not None else None,
         ),
         "appearance_binding": _appearance_binding(plates),
         "continuity": _continuity(cfg, meta),
@@ -257,7 +267,11 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
 def _upstream_outputs(ctx: Any, node: dict[str, Any]) -> list[dict[str, Any]]:
     from jiuwenswarm.server.runtime.designer.handlers.common import predecessor_outputs
 
+    from jiuwenswarm.common.schema.designer_graph import node_pipeline
+
     items = predecessor_outputs(ctx, node) or []
+    if node_pipeline(node) == "clip" and (ctx.graph.get("metadata") or {}).get("approved_storyboard"):
+        items = [item for item in items if item.role not in {"brief", "storyboard"}]
     return [
         {
             "node_id": item.node_id,
@@ -304,11 +318,12 @@ def _clip_slots(ctx: Any, node: dict[str, Any]) -> list[Any] | None:
     if node_pipeline(node) != NODE_ROLE_CLIP:
         return None
     from jiuwenswarm.server.runtime.designer.handlers.clip import (
-        collect_clip_reference_slots,
+        clip_reference_request,
     )
 
     try:
-        return list(collect_clip_reference_slots(ctx, node_clip_index(node), node=node))
+        slots, _ = clip_reference_request(ctx, node)
+        return slots
     except Exception:  # noqa: BLE001 — an undrawn sheet must not cost the whole packet
         logger.warning("[design-tools] clip reference slots unresolved", exc_info=True)
         return []
@@ -395,6 +410,7 @@ def _locks(
     pipeline: str = "",
     clip_plates: tuple[bool, bool] = (False, False),
     covered: frozenset[str] = frozenset(),
+    clip_graph: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Graph-level ``*_lock`` entries overlaid by the node's own.
 
@@ -426,6 +442,18 @@ def _locks(
             if key in hidden:
                 continue
             locks[key] = value
+    if clip_graph is not None and any(cfg.get(k) for k in (
+        "cast_names", "on_screen", "character_ids", "offscreen", "occupancy",
+    )):
+        from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import clip_wardrobes
+
+        looks = clip_wardrobes(cfg, clip_graph, covered)
+        if looks is not None:
+            for key in _LOOK_LOCK_KEYS:
+                locks.pop(key, None)
+            if looks:
+                locks["costume_lock"] = "; ".join(f"{name}: {look}" for name, look in looks.items())
+            return locks
     for key in _LOOK_LOCK_KEYS:
         if key not in locks:
             continue
@@ -457,7 +485,7 @@ def _appearance_binding(clip_plates: tuple[bool, bool]) -> dict[str, Any] | None
             "Bind each attached sheet by its slot (Image N) and keep the face, wardrobe "
             "and set exactly as drawn. Do not redescribe or redesign what a sheet covers: "
             "state this shot's action, camera, who is in frame, where they stand or sit, "
-            "the exact lines and any change since the previous shot. A character with no "
+            "the exact lines and timed changes in this storyboard row. A character with no "
             "sheet attached still needs the words for how they look."
         ),
     }
@@ -467,8 +495,9 @@ _CONTINUITY_KEYS = (
     "first_of_setting",
     "already_done",
     "end_state",
-    "previous_clip_speech",
-    "continuity_clip_node_id",
+    "start_state",
+    "state_beats",
+    "source_requirements",
 )
 
 
@@ -508,9 +537,12 @@ def _reference_bindings(
     )
 
     pipeline = node_pipeline(node)
-    paths: list[Path] = []
     if slots is not None:
-        paths = [slot.path for slot in slots]
+        return [
+            {"order": slot.index, "uri": slot.path.resolve().as_uri(), "label": slot.label,
+             "role": slot.role, "panels_left_to_right": [panel.label for panel in slot.panels]}
+            for slot in slots
+        ]
     elif pipeline == NODE_ROLE_CLIP:
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
             collect_clip_reference_images,
@@ -574,6 +606,8 @@ async def generate_node_output(
     subject: str = "",
     setting: str = "",
     duration_seconds: float | None = None,
+    replay_selected_version: bool = False,
+    reuse_history_attempt: str = "",
 ) -> dict[str, Any]:
     """Run the node's handler with the member's prompt; text gets one retry."""
     kind = MEMBER_OUTPUT_KIND.get(member, "text")
@@ -599,10 +633,23 @@ async def generate_node_output(
     if lead and lead not in focused:
         focused = f"{lead}\n{focused}"
     injected: dict[str, Any] = {"prompt": focused}
+    if reuse_history_attempt and member == "clip":
+        if replay_selected_version or reuse_history_attempt not in ((node.get("config") or {}).get("superseded_media") or {}):
+            return failure("Unknown or conflicting historical take selection.")
+        injected["reuse_history_attempt"] = reuse_history_attempt
+    if replay_selected_version and member == "clip":
+        injected["replay_selected_version"] = True
     authored_duration = (node.get("config") or {}).get("duration_sec")
     has_authored_duration = isinstance(authored_duration, (int, float)) and not isinstance(
         authored_duration, bool
     )
+    if member == "clip" and duration_seconds and not has_authored_duration:
+        from jiuwenswarm.server.runtime.designer.pipeline.clip_scope import timeline_seconds
+        from jiuwenswarm.server.runtime.designer.handlers.clip import requested_video_seconds
+
+        has_authored_duration = timeline_seconds(str((node.get("config") or {}).get("timeline") or "")) is not None
+        if not has_authored_duration:
+            has_authored_duration = requested_video_seconds(_execution_context(env, node_id), node) is not None
     if duration_seconds is not None and duration_seconds > 0 and not has_authored_duration:
         injected["duration_sec"] = int(round(duration_seconds))
     attempts = _GENERATE_ATTEMPTS_BY_KIND.get(kind, 1)
@@ -787,8 +834,12 @@ def _submit(
             refs.append(dict(ref))
     if str(label or "").strip():
         refs[0]["label"] = str(label).strip()
+    from jiuwenswarm.common.schema.designer_graph import NODE_ROLE_COMPOSE, node_pipeline
+
     kind = _output_kind(node)
-    if kind in {"text", "table"}:
+    if node_pipeline(node) == NODE_ROLE_COMPOSE:
+        body = str(generated.message or "Composed video")
+    elif kind in {"text", "table"}:
         body = _read_text(refs[0]) or str(text or "")
     else:
         body = str(text or "").strip() or str(generated.message or "") or str(refs[0].get("label") or "")

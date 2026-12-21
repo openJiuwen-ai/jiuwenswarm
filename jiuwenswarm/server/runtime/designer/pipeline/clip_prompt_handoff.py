@@ -11,14 +11,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from jiuwenswarm.common.schema.designer_graph import node_pipeline
+
 
 def _clip_nodes(graph: dict[str, Any]) -> list[dict[str, Any]]:
     nodes = []
     for n in graph.get("nodes") or []:
         if not isinstance(n, dict):
             continue
-        cfg = n.get("config") if isinstance(n.get("config"), dict) else {}
-        if str(cfg.get("role") or "") == "clip":
+        if node_pipeline(n) == "clip":
             nodes.append(n)
     return sorted(
         nodes,
@@ -126,8 +127,12 @@ def stamp_wan_prompt_handoff(
         return notes
     meta = dict(graph.get("metadata") or {})
     log = dict(meta.get("clip_wan_prompt_log") or {})
-    key = str(node_id or f"n_clip_{clip_index}")
-    src = next((n for n in _clip_nodes(graph) if str(n.get("id") or "") == key), None)
+    matches = [n for n in _clip_nodes(graph) if (
+        n.get("id") == node_id if node_id else (n.get("config") or {}).get("clip_index") == clip_index)]
+    if len(matches) != 1:
+        return notes
+    src = matches[0]
+    key = str(src["id"])
     src_cfg = src.get("config") if isinstance(src, dict) else {}
     action = _short_action(clip_action or _action_from_clip_node(src) or text)
     speech = (speech_line or str((src_cfg or {}).get("speech_line") or "")).strip()
@@ -140,21 +145,15 @@ def stamp_wan_prompt_handoff(
     meta["clip_wan_prompt_log"] = log
     graph["metadata"] = meta
 
-    for node in _clip_nodes(graph):
-        cfg = dict(node.get("config") or {})
-        idx = int(cfg.get("clip_index") or 0) or 0
-        nid = str(node.get("id") or "")
-        if idx == int(clip_index or 0) or nid == key:
-            if text:
-                cfg["last_wan_prompt"] = text
-                cfg["clip_prompt_preview"] = text
-            if action:
-                cfg["clip_action"] = cfg.get("clip_action") or action
-            cfg["handoff_artifact_ready"] = True
-            # Drop legacy prior-clip schedule wiring if present on older graphs.
-            cfg.pop("continuity_clip_node_id", None)
-            node["config"] = cfg
-            notes.append(f"{nid}: saved last_wan_prompt (no next-clip Wan stamp)")
+    cfg = dict(src_cfg or {})
+    if text:
+        cfg["last_wan_prompt"] = text
+        cfg["clip_prompt_preview"] = text
+    if action:
+        cfg.setdefault("clip_action", action)
+    cfg["handoff_artifact_ready"] = True
+    src["config"] = cfg
+    notes.append(f"{key}: saved this shot's submitted prompt")
     return notes
 
 

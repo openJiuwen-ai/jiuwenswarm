@@ -387,21 +387,21 @@ def _clip_graph() -> dict:
     return graph
 
 
-def _assert_user_origin(cfg: dict, text: str) -> None:
+def _assert_agent_origin(cfg: dict, text: str) -> None:
     assert cfg["prompt"] == text
-    assert cfg["user_edit_prompt"] == text
-    assert cfg["generate"] == {"prompt": text, "prompt_origin": "user"}
-    assert cfg["regenerate_packet"]["prompt"] == text
+    assert cfg["agent_draft_prompt"] == text
+    assert "user_edit_prompt" not in cfg
+    assert cfg["generate"] == {"prompt": text, "prompt_origin": "agent"}
 
 
-def test_clip_prompt_patch_gets_user_origin(workspace):
+def test_clip_prompt_patch_records_agent_origin(workspace):
     configs = _patch(_clip_graph(), "n_clip_1", _RED_CUP)
 
-    _assert_user_origin(configs["n_clip_1"], _RED_CUP)
+    _assert_agent_origin(configs["n_clip_1"], _RED_CUP)
     assert "user_edit_prompt" not in configs["n_brief"]
 
 
-def test_clip_generate_prompt_patch_gets_user_origin(workspace):
+def test_clip_generate_prompt_patch_records_agent_origin(workspace):
     graph = _clip_graph()
     store = DesignerGraphStore()
     store.save_graph(graph)
@@ -412,7 +412,7 @@ def test_clip_generate_prompt_patch_gets_user_origin(workspace):
     }
     saved = _spawner(store).apply_agent_graph_patch("g_story", {"upsert_nodes": [edited]})
 
-    _assert_user_origin(_node(saved, "n_clip_1")["config"], _RED_CUP)
+    _assert_agent_origin(_node(saved, "n_clip_1")["config"], _RED_CUP)
 
 
 def test_patched_clip_prompt_survives_repeated_video_calls(workspace, monkeypatch):
@@ -432,7 +432,7 @@ def test_patched_clip_prompt_survives_repeated_video_calls(workspace, monkeypatc
     for _ in range(2):
         sent = apply_wan_call_locks(cfg["prompt"], cfg=cfg, graph=saved, clip_index=1)
         assert "red cup" in sent and "white cup" not in sent
-        assert cfg["user_edit_prompt"] == _RED_CUP
+        assert cfg["agent_draft_prompt"] == _RED_CUP
 
 
 # ─── brief / storyboard reruns ─────────────────────────────────────────────
@@ -473,3 +473,70 @@ async def test_reruns_without_an_edit_replay_the_approved_texts(workspace, llm_p
 
     assert "女店员" in brief and "女店员" in storyboard
     assert llm_prompts == []
+
+@pytest.mark.asyncio
+async def test_scoped_edit_reaches_plan_sheet_clip_and_composer_in_one_authoring_call(monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.server.runtime.designer.handlers.compose import composition_clips
+    from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import initialize_source_record, shot_facts
+    from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_image_call_locks
+
+    graph = _graph()
+    meta = graph["metadata"]
+    analysis = meta["script_analysis"]
+    cast = analysis["characters"][0]
+    cast["aliases"] = ["Maya"]
+    cast["clothing_parts"] = {"top": "yellow cardigan"}
+    base = "Maya wears a yellow cardigan."
+    original = dict(property="wardrobe", garment_slot="top", subject="Maya", clause=base, value="yellow cardigan")
+    initialize_source_record(base, analysis, [original])
+    edit = "Only in shot two Maya wears a blue jacket."
+    revised = _APPROVED_STORYBOARD.replace("女店员 smiles at the first guest", "Maya raises the key").replace(
+        "| 欢迎 |", "| Maya: The key is yours. |")
+    row = dict(original, clause=edit, value="blue jacket", first_shot=2, last_shot=2)
+    footer = chr(96) * 3
+    calls = []
+
+    async def author(prompt, **kwargs):
+        calls.append(prompt)
+        return revised + "\n" + footer + "json\n" + json.dumps({"source_requirements": [row]}) + "\n" + footer
+
+    monkeypatch.setattr(story_edit, "complete_designer_node_text", author)
+    second = {"id": "n_clip_2", "type": NODE_TYPE_VIDEO, "config": {"role": "clip", "clip_index": 2,
+              "user_edit_prompt": "My custom take", "generate": {"prompt": "My custom take", "prompt_origin": "user"}}}
+    compose = {"id": "final", "config": {"role": "compose", "required_clip_ids": ["n_clip_2", "n_clip_1"]}}
+    graph["nodes"].extend([second, compose])
+    graph["edges"].extend({"id": "e_" + cid, "source": cid, "target": "final"} for cid in compose["config"]["required_clip_ids"])
+    await story_edit.apply_storyboard_edit(graph, edit)
+    assert len(calls) == 1
+    meta = graph["metadata"]
+    analysis = meta["script_analysis"]
+    record = analysis["source_requirements"]
+    assert [shot_facts(record, i)[0]["value"] for i in (1, 2, 3)] == ["yellow cardigan", "blue jacket", "yellow cardigan"]
+    assert record["messages"] == [base, edit]
+    assert footer not in meta["approved_storyboard"]
+    assert meta["production_specs"] == analysis["production_specs"]
+    assert "The key is yours." in meta["production_specs"] and "Maya raises the key" in meta["production_specs"]
+    assert _node(graph, "n_storyboard")["config"]["planned_shots"] == analysis["clips"]
+    cfg = second["config"]
+    assert cfg["clip_action"] == analysis["clips"][1]["action"] == "Maya raises the key"
+    assert cfg["speech_by_character"] == {"char_1": "The key is yours."}
+    assert cfg["generate"]["prompt"] == cfg["user_edit_prompt"] == "My custom take"
+    sheet = apply_image_call_locks("Turnaround", cfg={"character_ids": ["char_1"]}, graph=graph)
+    assert "yellow cardigan" in sheet and "blue jacket" not in sheet
+    assert [n["id"] for n in composition_clips(SimpleNamespace(graph=graph, node_id="final"))] == ["n_clip_2", "n_clip_1"]
+
+
+def test_shot_sync_uses_shot_numbers_keeps_long_actions_and_preserves_missing_columns():
+    graph = _graph()
+    analysis = graph["metadata"]["script_analysis"]
+    analysis["clips"] = [{"clip_index": 1, "speech_line": "keep", "motion_detail": "old"},
+                         {"clip_index": 2, "speech_line": "second"}]
+    long_action = "The clerk waits. " * 55 + "The guest takes the key."
+    table = ("| Shot | Character action | Camera |\n|---|---|---|\n"
+             "| 2 | The other room | reverse |\n| 1 | " + long_action + " | wide |")
+    text_nodes.sync_shot_nodes_from_storyboard_markdown(graph, table)
+    assert analysis["clips"][0]["motion_detail"] == analysis["clips"][0]["action"] == long_action
+    assert analysis["clips"][1]["action"] == "The other room"
+    assert _node(graph, "n_clip_1")["config"]["clip_action"] == long_action
+    assert analysis["clips"][0]["speech_line"] == "keep"

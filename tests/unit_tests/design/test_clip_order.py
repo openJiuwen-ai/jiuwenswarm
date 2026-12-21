@@ -64,10 +64,24 @@ def test_inserted_shot_without_renumbering_is_reported(
 
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in problems
     assert "clip_index skips 4 (expected 1..4)" in problems
+    assert len(problems) == 2
     summary = _graph_patch_summary(graph)
     assert guidance in summary["clip_order_warning"]
     assert summary["nodes"] == ["n_clip_1", "n_clip_beans", "n_clip_2", "n_clip_3"]
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in summary["clip_order_warning"]
+    assert "wire each clip after" not in summary["clip_order_warning"]
+
+
+def test_explicit_video_reference_does_not_set_playback_order() -> None:
+    graph = _graph(
+        _clip("n_clip_1", None),
+        _clip("n_clip_4", None, "n_clip_1"),
+        _clip("n_clip_2", None, "n_clip_4"),
+        _clip("n_clip_3", None, "n_clip_2"),
+    )
+
+    assert clip_order_problems(graph) == []
+    assert "clip_order_warning" not in _graph_patch_summary(graph)
 
 
 def test_same_setting_handoff_keeps_clips_independent_when_editing_music() -> None:

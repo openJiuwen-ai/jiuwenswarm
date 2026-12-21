@@ -30,7 +30,7 @@ import {
 import type { DesignerReactFlowNode } from '../../designerGraphAdapter';
 import { DesignerModalityTypeIcon } from '../../designerIcons';
 import { useDesignerRunStore } from '../../designerRunStore';
-import { isDesignerModerationError } from '../../designerRunView';
+import { designerModerationDetails, isDesignerModerationError } from '../../designerRunView';
 import { useDesignerGraphEditingLocked } from '../../useDesignerGraphEditingLocked';
 import { useDesignerStore } from '../../designerStore';
 import { useDesignerUiStore } from '../../designerUiStore';
@@ -235,7 +235,12 @@ function DesignerNodeShell({
         <div className="designer-node__body">{body}</div>
         {nodeError ? (
           <p className="designer-node__error nodrag nopan nowheel" data-testid="designer-node-error" title={nodeError}>
-            {isDesignerModerationError(nodeError) ? t('designer.run.moderationBlocked') : nodeError}
+            {isDesignerModerationError(nodeError) ? t(
+                    designerModerationDetails(nodeError).privacy
+                      ? 'designer.run.privacyBlocked'
+                      : 'designer.run.moderationBlocked',
+                    designerModerationDetails(nodeError),
+                  ) : nodeError}
           </p>
         ) : null}
         <DesignerNodePortControl nodeId={nodeId} side="successor" />

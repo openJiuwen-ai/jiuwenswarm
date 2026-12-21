@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { designerToolbarRevealShift } from '../node_modules/.cache/designer-toolbar-visibility/designerToolbarVisibility.js';
-import { isDesignerModerationError } from '../node_modules/.cache/designer-toolbar-visibility/designerRunView.js';
+import { designerModerationDetails, isDesignerModerationError } from '../node_modules/.cache/designer-toolbar-visibility/designerRunView.js';
 
 test('a toolbar already inside the canvas needs no pan', () => {
   assert.equal(designerToolbarRevealShift({ top: 200, bottom: 400 }, { top: 0, bottom: 600 }), 0);
@@ -26,6 +26,14 @@ test('provider moderation rejections are recognised', () => {
   );
   assert.equal(isDesignerModerationError('[ERROR]: DashScope video job failed: DataInspectionFailed'), true);
   assert.equal(isDesignerModerationError('OutputVideoSensitiveContentDetected'), true);
+});
+
+test('privacy errors name the packed reference without copying provider diagnostics', () => {
+  assert.deepEqual(
+    designerModerationDetails("InputImageSensitiveContentDetected.PrivacyInformation: 'content[2]' may contain real person. Request-id: private. Reference image 2: Maya, Leon."),
+    { privacy: true, index: '2', label: 'Maya, Leon' },
+  );
+  assert.equal(designerModerationDetails('DataInspectionFailed').privacy, false);
 });
 
 test('other failures keep their original message', () => {

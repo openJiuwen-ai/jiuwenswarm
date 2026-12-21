@@ -17,6 +17,18 @@ export function isDesignerModerationError(message: string | null | undefined): b
   return MODERATION_ERROR_PATTERN.test(String(message || ''));
 }
 
+/** Expose only a local reference label, never a provider request or its IDs. */
+export function designerModerationDetails(message: string | null | undefined) {
+  const error = String(message || '');
+  const privacy = /PrivacyInformation|may contain (?:a )?real person/i.test(error);
+  const slot = error.match(/\bReference image (\d+): ([^\r\n]{1,160})\.\s*$/);
+  return {
+    privacy,
+    index: slot?.[1] ?? error.match(/\bcontent\[(\d+)\]/)?.[1] ?? '',
+    label: slot?.[2] ?? '',
+  };
+}
+
 /** Prefer run-level error; fall back to the first failed node error. */
 export function designerRunFailureMessage(
   run: DesignerExecutionRun | null | undefined,

@@ -25,10 +25,6 @@ _FEMALE_RE = re.compile(
 )
 _CHILD_RE = re.compile(r"\b(?:child|kid|boy|girl|son|daughter|toddler|infant)\b", re.I)
 _ADULT_RE = re.compile(r"\b(?:father|mother|dad|mom|man|woman|adult|teen)\b", re.I)
-_CROSS_RE = re.compile(
-    r"\b(?:cross(?:es|ing)?|walks?\s+to\s+the\s+other|swaps?\s+sides|moves?\s+left|moves?\s+right)\b",
-    re.I,
-)
 _NIGHT_WORDS = (
     "midnight",
     "late night",
@@ -114,9 +110,34 @@ def _zone_to_axis(zone: str) -> str:
         return "screen_left"
     if "right" in z:
         return "screen_right"
-    if "back" in z or "bg" in z:
+    if z in {"background_center", "bg_center"}:
         return "background_center"
-    return "screen_center"
+    return "screen_center" if "center" in z or "centre" in z else ""
+
+
+def project_shot_axis(shot: dict) -> None:
+    """A screen position belongs to the storyboard camera for this shot."""
+    blk = shot.get("blocking") if isinstance(shot.get("blocking"), dict) else {}
+    axis_map: dict[str, str] = {}
+    for p in blk.get("positions") or []:
+        if not isinstance(p, dict):
+            continue
+        cid = str(p.get("character_id") or "")
+        if not cid:
+            continue
+        # North/east coordinates are physical. A reverse camera flips their projection.
+        compass = ("north", "east", "south", "west")
+        facing = str(blk.get("camera_facing") or "").lower()
+        side = str(p.get("world_side") or "").lower()
+        axis = _zone_to_axis(str(p.get("zone") or ""))
+        if facing in compass and side in compass:
+            delta = (compass.index(side) - compass.index(facing)) % 4
+            axis = {1: "screen_right", 3: "screen_left"}.get(delta, "screen_center")
+            p["zone"] = axis.removeprefix("screen_")
+        if axis:
+            axis_map[cid] = axis
+    shot["screen_axis"] = axis_map
+    shot["screen_positions"] = str(shot.get("screen_positions") or "").split("SCREEN AXIS (180-rule", 1)[0].strip()
 
 
 def stamp_axis_locks(analysis: dict[str, Any]) -> dict[str, Any]:
@@ -124,55 +145,21 @@ def stamp_axis_locks(analysis: dict[str, Any]) -> dict[str, Any]:
     out = analysis if isinstance(analysis, dict) else {}
     characters = [c for c in (out.get("characters") or []) if isinstance(c, dict)]
     shots = [s for s in (out.get("clips") or []) if isinstance(s, dict)]
-    by_id = {str(c.get("id")): c for c in characters if c.get("id")}
 
     for ch in characters:
         demo = infer_demographics(ch)
         attrs = dict(ch.get("identity_attrs") or {}) if isinstance(ch.get("identity_attrs"), dict) else {}
-        attrs.update({k: v for k, v in demo.items() if v})
+        attrs = {**{k: v for k, v in demo.items() if v}, **attrs}
         ch["identity_attrs"] = attrs
 
-    canonical_axis: dict[str, str] = {}
     landmarks: list[str] = []
-    already_gone: set[str] = set()
     for shot in shots:
         blk = shot.get("blocking") if isinstance(shot.get("blocking"), dict) else {}
         lm = str(blk.get("landmark") or "").strip()
         if lm and lm not in landmarks:
             landmarks.append(lm)
         on = [str(x) for x in (shot.get("character_ids") or []) if str(x).strip()]
-        axis_map: dict[str, str] = {}
-        for p in blk.get("positions") or []:
-            if not isinstance(p, dict):
-                continue
-            cid = str(p.get("character_id") or "")
-            if not cid:
-                continue
-            axis = _zone_to_axis(str(p.get("zone") or ""))
-            action = str(shot.get("action") or "")
-            if cid in canonical_axis and not _CROSS_RE.search(action):
-                axis = canonical_axis[cid]
-            else:
-                canonical_axis[cid] = axis
-            axis_map[cid] = axis
-        for cid in on:
-            if cid not in axis_map:
-                axis_map[cid] = canonical_axis.get(cid, "screen_center")
-                canonical_axis.setdefault(cid, axis_map[cid])
-        shot["screen_axis"] = axis_map
-        prev_bits = [
-            f"{(by_id.get(cid) or {}).get('name') or cid}={axis_map[cid]}"
-            for cid in axis_map
-        ]
-        shot["screen_positions"] = (
-            (str(shot.get("screen_positions") or "") + " ").strip()
-            + (" SCREEN AXIS (180-rule, pan-stable): " + "; ".join(prev_bits) if prev_bits else "")
-        )[:280]
-        exiting_now = [
-            str(x)
-            for x in (shot.get("exiting_character_ids") or shot.get("exiting") or [])
-            if str(x)
-        ]
+        project_shot_axis(shot)
         # Already-gone from earlier beats only. Current leavers still appear while exiting.
         # Draw on_screen / featured only — not the whole film cast.
         off = [
@@ -180,21 +167,20 @@ def stamp_axis_locks(analysis: dict[str, Any]) -> dict[str, Any]:
             for x in (shot.get("offscreen") or shot.get("off_screen_cast_ids") or [])
             if str(x)
         ]
-        must = [c for c in (on or []) if c not in already_gone]
+        must = [c for c in shot.get("on_screen", on) if c not in off]
         prev_occ = shot.get("occupancy") if isinstance(shot.get("occupancy"), dict) else {}
         shot["occupancy"] = {
             **prev_occ,
             "must_appear": must or list(prev_occ.get("must_appear") or []),
             "offscreen": off,
-            "must_not_appear": sorted(set(already_gone) | {c for c in off if c not in must}),
+            "must_not_appear": sorted((set(off) | set(prev_occ.get("must_not_appear") or [])) - set(must) - set(prev_occ.get("partial") or [])),
             "featured": list(on) or list(prev_occ.get("featured") or []),
-            "rule": (
+            "rule": prev_occ.get("rule") or (
                 "OCCUPANCY: must_appear / on_screen are drawn; offscreen stay out of frame; "
                 "cast from other scenes (must_not_appear) never appear. Same setting_id keeps "
                 "architecture from the compose scene spec; only camera + cast_actions change."
             ),
         }
-        already_gone.update(exiting_now)
 
     spatial = dict(out.get("spatial_lock") or {}) if isinstance(out.get("spatial_lock"), dict) else {}
     prompt_blob = str(out.get("user_prompt") or out.get("summary") or "")
@@ -227,10 +213,9 @@ def stamp_axis_locks(analysis: dict[str, Any]) -> dict[str, Any]:
         )
     out["spatial_lock"] = spatial
     out["axis_lock"] = {
-        "canonical_screen_axis": canonical_axis,
         "landmarks": landmarks[:8],
         "rule": (
-            "180-degree: a person on screen_left stays screen_left across pans/cuts "
+            "Keep the room geography fixed. Screen position follows this camera and blocking "
             "unless the shot says they cross. Occupancy: no random appear/disappear."
         ),
     }
@@ -275,7 +260,7 @@ def format_axis_clause(shot: dict[str, Any] | None, analysis: dict[str, Any] | N
             demo = f"{sex}/{age}" if sex or age else ""
             named.append(f"{nm}@{side}" + (f" ({demo})" if demo else ""))
         bits.append(
-            "SCREEN AXIS (do not flip on pan/cut): " + "; ".join(named)
+            "SCREEN POSITION (this camera): " + "; ".join(named)
         )
     must = [str((chars.get(x) or {}).get("name") or x) for x in (occ.get("must_appear") or [])]
     no = [str((chars.get(x) or {}).get("name") or x) for x in (occ.get("must_not_appear") or [])]

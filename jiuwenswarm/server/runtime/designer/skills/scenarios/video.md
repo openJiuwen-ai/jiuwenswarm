@@ -20,7 +20,7 @@ Compose a short cinematic pipeline: Brief â†’ Character (**character_specs**) â†
 ## Consistency
 - **character_consistency**: face, body type, clothing locks from **character_specs**.
 - **scene_consistency**: geography, light, props from **scene_specs**.
-- **shot_consistency**: clip-to-clip continuity (blocking, speech anti-repeat) within the same setting.
+- **shot_consistency**: shot-local blocking and timed dialogue from the approved storyboard.
 
 ## Audio policy
 - Do not create audio, speech, TTS, music, or BGM nodes.

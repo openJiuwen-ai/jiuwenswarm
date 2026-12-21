@@ -68,7 +68,7 @@ def test_resolves_wan_and_seedance(monkeypatch) -> None:
     wan = resolve_prompt_limit(
         "video", model="wan2.2-i2v", provider="dashscope", api_base=""
     )
-    assert wan.known and wan.max_chars == 20000
+    assert wan.known and wan.max_chars == 800
     seed = resolve_prompt_limit(
         "video", model="seedance-2.5", provider="bytedance", api_base=""
     )

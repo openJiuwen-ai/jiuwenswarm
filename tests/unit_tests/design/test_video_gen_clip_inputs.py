@@ -46,8 +46,8 @@ def test_wan3_references_include_the_first_frame(tmp_path: Path) -> None:
     extra = _png(tmp_path / "character.png", b"png-extra")
     params = _wan_body("wan3.0-video", first_frame=frame, reference_images=[frame, extra])
     assert params["model"] == "wan3.0-video"
-    assert "img_url" not in params and "shot_type" not in params and "resolution" not in params
-    assert params["size"] == "1280*720"
+    assert "img_url" not in params and "shot_type" not in params and "size" not in params
+    assert params["resolution"] == "720P"
     assert [item["type"] for item in params["media"]] == ["reference_image", "reference_image"]
 
 
@@ -96,12 +96,12 @@ def test_non_wan3_model_keeps_img_url_for_a_lone_first_frame(tmp_path: Path) -> 
     assert "img_url" in params and "reference_urls" not in params and "media" not in params
 
 
-def test_text_only_default_size() -> None:
+def test_text_only_default_resolution() -> None:
     params = _wan_body("wan3.0-video")
-    assert params["size"] == "1280*720" and "img_url" not in params
+    assert params["resolution"] == "720P" and "img_url" not in params
 
 
-def test_reference_mode_480p_uses_size_not_resolution(tmp_path: Path) -> None:
+def test_reference_mode_480p_uses_resolution(tmp_path: Path) -> None:
     params = _wan_body(
         "wan3.0-video",
         size="854*480",
@@ -109,12 +109,12 @@ def test_reference_mode_480p_uses_size_not_resolution(tmp_path: Path) -> None:
         reference_images=[_png(tmp_path / "character.png")],
         reference_mode=True,
     )
-    assert params["size"] == "832*480" and "resolution" not in params and "media" in params
+    assert params["resolution"] == "480P" and "size" not in params and "media" in params
 
 
-def test_text_only_480p_uses_size_not_resolution() -> None:
+def test_text_only_480p_uses_resolution() -> None:
     params = _wan_body("wan3.0-video", size="854*480", resolution="480p")
-    assert params["size"] == "832*480" and "resolution" not in params and "img_url" not in params
+    assert params["resolution"] == "480P" and "size" not in params and "img_url" not in params
 
 
 # --------------------------------------------------------------------------- #

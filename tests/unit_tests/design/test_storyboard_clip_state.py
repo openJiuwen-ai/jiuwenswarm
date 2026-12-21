@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 
-def test_ensure_shot_start_end_chains_same_setting() -> None:
+def test_opening_uses_this_camera_and_leaves_previous_speech_in_its_own_row() -> None:
     from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import (
         ensure_clip_start_end_states,
         validate_storyboard_state_chain,
@@ -33,8 +33,9 @@ def test_ensure_shot_start_end_chains_same_setting() -> None:
     assert out[0]["start_state"]
     assert out[0]["end_state"]
     assert out[1]["start_state"]
-    # Shot 2 keeps the spoken result, and does not replay shot 1's motion.
-    assert out[1]["start_state"].get("speech_done") == "Oh no!"
+    # Dialogue and camera belong to their own storyboard rows.
+    assert "speech_done" not in out[1]["start_state"]
+    assert out[1]["start_state"]["camera"] == "tracking"
     assert "turns to the calendar" not in str(out[1]["start_state"].get("pose") or "")
     assert not validate_storyboard_state_chain(out)
 
@@ -70,6 +71,7 @@ def test_story_curve_keeps_one_climax_and_carries_the_end() -> None:
                 "setting_id": "set_1",
                 "action": "A wrapped box lands beneath the tree.",
                 "irreversible": "The wrapped box rests under the tree.",
+                "state_beats": [{"time": "1s", "prop_owners": {"box": "under the tree"}}],
                 "emotion": "climax",
                 "on_screen": ["char_1"],
                 "cast_states": {"char_1": {"wardrobe": "red sweater", "presence": "on_screen"}},
@@ -94,7 +96,7 @@ def test_story_curve_keeps_one_climax_and_carries_the_end() -> None:
     assert [shot["emotion"] for shot in shots].count("climax") == 1
     assert shots[1]["emotion"] == "climax"
     assert "lands beneath" not in " ".join(shots[1].get("do_not_replay") or [])
-    assert shots[1]["start_state"].get("pose") == "The wrapped box rests under the tree."
+    assert shots[1]["start_state"]["prop_owners"] == {"box": "under the tree"}
     assert "lands beneath" not in str(shots[1]["start_state"].get("pose"))
     assert any("red coat" in change for change in shots[1]["wardrobe_changes"])
     lines = start_end_story_lines(stamp_shot_states_on_clip_cfg({}, shot=shots[1]))

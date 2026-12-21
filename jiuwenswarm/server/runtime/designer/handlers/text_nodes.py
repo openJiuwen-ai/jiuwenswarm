@@ -179,7 +179,8 @@ def render_storyboard_table(
     lines = _table_header()
     for position, shot in enumerate((s for s in shots if isinstance(s, dict)), start=1):
         on_screen = _cast_names(
-            shot.get("on_screen") or shot.get("visible_cast_ids") or shot.get("character_ids"),
+            shot.get("on_screen") if isinstance(shot.get("on_screen"), list) else
+            shot.get("visible_cast_ids") or shot.get("character_ids"),
             id_to_name,
         )
         action = str(shot.get("action") or shot.get("clip_prompt") or "").strip()
@@ -220,61 +221,175 @@ def render_storyboard_table(
 def sync_shot_nodes_from_storyboard_markdown(
     graph: dict[str, Any],
     markdown: str,
+    *,
+    refresh_drafts: bool = True,
 ) -> list[str]:
-    """Refresh clip_action + camera from the authored storyboard table.
+    """Propagate each approved row to its plan and clip, preserving toolbar overrides."""
+    from ..orchestration import _set_visible_cast
+    from ..pipeline.source_requirements import cast_name_index, source_cast_contract
+    from ..pipeline.video_prompt_practice import clip_scene_label, resolve_user_origin_prompt, shot_brief_prompt
 
-    Only updates beat text — does not touch identity/occupancy wiring.
-    """
-    notes: list[str] = []
     shots = parse_storyboard_shots(markdown or "")
     if not shots:
-        return notes
-    by_index: dict[int, StoryboardShot] = {i: shot for i, shot in enumerate(shots, start=1)}
-    for node in graph.get("nodes") or []:
-        if not isinstance(node, dict):
-            continue
-        role = str(node_pipeline(node) or "").strip().lower()
-        if role not in {NODE_ROLE_CLIP}:
-            continue
-        cfg = dict(node.get("config") or {})
-        idx = int(cfg.get("clip_index") or 0)
-        shot = by_index.get(idx)
-        if not isinstance(shot, dict):
-            continue
-        narrative = str(shot.get("character_action") or "").strip()
-        camera = str(shot.get("camera") or "").strip()
-        timeline = str(shot.get("timeline") or "").strip()
+        return []
+    meta = graph.setdefault("metadata", {})
+    analysis = meta.setdefault("script_analysis", {})
+    names = cast_name_index(analysis)
+    display = {ch["id"]: ch.get("name") or ch["id"] for ch in analysis.get("characters") or [] if ch.get("id")}
+    fields = next((set(mapping.values()) for line in markdown.splitlines()
+                   if (mapping := _header_field_map(_split_markdown_row(line)))), set())
+    plans = {int(row.get("clip_index") or i): row for i, row in enumerate(analysis.get("clips") or [], 1)
+             if isinstance(row, dict)}
+    nodes = graph.get("nodes") or []
+    clips = {int(node_config(n).get("clip_index") or 0): n for n in nodes if node_pipeline(n) == NODE_ROLE_CLIP}
+    notes = []
+    sheet_by_id = {cid: n["id"] for n in nodes if node_pipeline(n) == "character"
+                   and not node_config(n).get("combined_cast") for cid in node_config(n).get("character_ids", [])}
+    for pos, shot in enumerate(shots, 1):
+        idx = int(shot["shot_no"]) if shot["shot_no"].isdecimal() else pos
+        plan = plans.setdefault(idx, {"clip_index": idx})
+        node = clips.get(idx)
+        cfg = node_config(node) if node else {}
         changed = False
-        if narrative:
-            cfg["clip_action"] = narrative[:500]
-            changed = True
-        if camera:
-            cfg["camera"] = camera[:120]
-            changed = True
-        if timeline:
-            cfg["timeline"] = timeline[:40]
-            changed = True
-        if narrative:
-            gen = dict(cfg.get("generate") or {}) if isinstance(cfg.get("generate"), dict) else {}
-            existing = str(gen.get("prompt") or "")
-            if narrative[:80] not in existing:
-                from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
-                    clip_scene_label,
-                    shot_brief_prompt,
-                )
+        for field, key in (("timeline", "timeline"), ("camera", "camera"), ("move", "move"),
+                           ("character_action", "action"), ("speech", "speech_line")):
+            if field not in fields:
+                continue
+            value = shot[field].strip()
+            plan_value = value
+            if field == "character_action":
+                split = re.split(r"(?:\s+|^)(?:Doing: |动作：)", value, maxsplit=1)
+                plan_value = split[0]
+                if len(split) == 2:
+                    acts = _named_storyboard_values(split[1], names)
+                    if acts:
+                        plan["cast_actions"] = acts
+                    else:
+                        plan_value = value
+                        plan.pop("cast_actions", None)
+                else:
+                    plan.pop("cast_actions", None)
+                cfg["cast_actions"] = dict(plan.get("cast_actions") or {})
+                if plan_value != plan.get("action") and plan.get("action"):
+                    for target in (plan, cfg):
+                        for stale in ("start_state", "end_state", "state_beats", "opening_prop_owners",
+                                      "closing_prop_owners", "opening_prop_hands", "closing_prop_hands",
+                                      "irreversible", "pose_holds", "seat_anchors"):
+                            target.pop(stale, None)
+                if plan_value != plan.get("action"):
+                    for target in (plan, cfg):
+                        for alias in ("clip_prompt", "motion_detail", "character_action"):
+                            if alias in target:
+                                target[alias] = value
+            if field == "speech":
+                speakers = _named_storyboard_values(value, names)
+                if speakers:
+                    plan_value = " ".join(speakers.values())
+                elif value and value == plan.get("speech_line"):
+                    speakers = dict(plan.get("speech_by_character") or {})
+                for target in (plan, cfg):
+                    target["speech_by_character"] = dict(speakers)
+                value = plan_value
+            if field == "camera" and plan.get("camera") and value != plan["camera"]:
+                for target in (plan, cfg):
+                    blocking = target.get("blocking")
+                    if isinstance(blocking, dict):
+                        fixed = [{k: v for k, v in point.items() if k != "zone"}
+                                 for point in blocking.get("positions") or []
+                                 if isinstance(point, dict) and point.get("world_side")]
+                        if fixed:
+                            target["blocking"] = {"positions": fixed}
+                        else:
+                            target.pop("blocking", None)
+                    for stale in ("screen_axis", "screen_positions", "positioning_lock"):
+                        target.pop(stale, None)
+            if field == "camera" and value and plan.get("camera") != value and plan.get("camera_rig"):
+                from ..media_model_playbook import camera_rig_for_index
 
-                gen["prompt"] = shot_brief_prompt(
-                    idx,
-                    camera=str(cfg.get("camera") or ""),
-                    action=narrative[:300],
-                    scene=clip_scene_label(cfg),
-                )[:1200]
-                cfg["generate"] = gen
-                changed = True
-        if changed:
+                rig = camera_rig_for_index(idx, value)
+                for target in (plan, cfg):
+                    target["camera_rig"] = dict(rig)
+                    target["facing"] = rig.get("facing", "")
+            if field == "move":
+                for target in (plan, cfg):
+                    if isinstance(target.get("camera_rig"), dict):
+                        target["camera_rig"] = {**target["camera_rig"], "move": value}
+                plan["camera_move"] = cfg["camera_move"] = value
+            cfg_key = "clip_action" if key == "action" else key
+            changed |= str(cfg.get(cfg_key) or "") != str(plan_value)
+            plan[key] = plan_value
+            cfg[cfg_key] = plan_value
+        if "on_screen" in fields and names:
+            cast_cell = re.sub(r"[（(][^()（）]*[）)]", "", shot["on_screen"])
+            labels = [n.strip().casefold() for n in re.split("[,，、]", cast_cell) if n.strip()]
+            if labels in (["—"], ["-"], ["none"], ["无"]):
+                labels = []
+            # An occupancy annotation such as Ada (Maya: sleeve only) is not a second full-body actor.
+            prior_ids = plan.get("on_screen") or []
+            if labels == [str(display.get(cid, cid)).casefold() for cid in prior_ids]:
+                resolved_ids = list(prior_ids)
+            else:
+                resolved_ids = [names[label] for label in labels if label in names]
+            if len(resolved_ids) != len(labels):
+                plan["unresolved_storyboard_cast"] = [label for label in labels if label not in names]
+            else:
+                plan.pop("unresolved_storyboard_cast", None)
+                cfg.pop("unresolved_storyboard_cast", None)
+                selected, partial = source_cast_contract(analysis, idx, shot_config=plan)
+                visible = [cid for cid in resolved_ids if cid not in partial]
+                sheet_ids = selected if selected is not None else [*visible, *sorted(partial)]
+                spec_nodes = [sheet_by_id[cid] for cid in sheet_ids if cid in sheet_by_id]
+                cast_differs = plan.get("on_screen") != visible or (node and cfg.get("on_screen") != visible)
+                refs_differ = selected is not None and node and spec_nodes != cfg.get("character_node_ids", [])
+                if cast_differs or refs_differ or (partial - set((cfg.get("occupancy") or {}).get("partial", []))):
+                    changed = True
+                    for target in (plan, cfg):
+                        _set_visible_cast(target, visible)
+                        if partial:
+                            from ..pipeline.clip_story_state import mark_partial_cast
+
+                            mark_partial_cast(target, partial)
+                    cfg["cast_names"] = [display[cid] for cid in visible]
+                    if sheet_by_id:
+                        cfg["character_node_ids"] = spec_nodes
+                        cfg["identity_refs"] = {**(cfg.get("identity_refs") or {}),
+                                                "character_ids": sheet_ids,
+                                                "character_node_ids": list(cfg["character_node_ids"])}
+                        if "identity_ref_ids" in cfg:
+                            cfg["identity_ref_ids"] = sheet_ids
+        revised = plan.pop("revised_storyboard_state", None)
+        if revised:
+            plan.update(revised)
+            plan.pop("beats_from_source", None)
+            for state in ("opening_prop_owners", "closing_prop_owners"):
+                plan.pop(state, None)
+        if node:
+            if refresh_drafts and changed and cfg.get("clip_action") and not resolve_user_origin_prompt(cfg):
+                seed = shot_brief_prompt(idx, camera=cfg.get("camera", ""), action=cfg["clip_action"],
+                                         scene=clip_scene_label(cfg))
+                cfg.pop("agent_draft_prompt", None)
+                cfg["prompt"] = seed
+                cfg["generate"] = {**(cfg.get("generate") or {}), "prompt": seed}
             node["config"] = cfg
             notes.append(f"{node.get('id')}: synced from storyboard shot {idx}")
+    analysis["clips"] = [plans[i] for i in sorted(plans)]
+    for n in nodes:
+        if node_pipeline(n) == "storyboard":
+            n["config"] = {**node_config(n), "planned_shots": analysis["clips"]}
+    from ..pipeline.storyboard_inputs import reconcile_storyboard_inputs
+
+    notes.extend(reconcile_storyboard_inputs(graph))
     return notes
+
+
+def _named_storyboard_values(value: str, names: dict[str, str]) -> dict[str, str]:
+    pairs = {}
+    for item in re.split(r"[;；]\s*(?=[^;；:：]+[:：])", value):
+        match = re.match(r"([^:：]+)[:：]\s*(.+)", item)
+        if not match or match[1].strip().casefold() not in names:
+            return {}
+        pairs[names[match[1].strip().casefold()]] = match[2]
+    return pairs
 
 
 _LOGLINE_RE = re.compile(

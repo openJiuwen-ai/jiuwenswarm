@@ -153,46 +153,28 @@ def _try_concat_copy(ffmpeg: str, paths: list[Path], dest: Path) -> bool:
             "\n".join(_concat_file_line(path) for path in paths) + "\n",
             encoding="utf-8",
         )
-        # Prefer keeping in-clip audio (stream copy). Fall back to re-encode audio.
-        attempts: list[list[str]] = [
-            [
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(list_path),
-                "-c",
-                "copy",
-                str(dest),
-            ],
-            [
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(list_path),
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                str(dest),
-            ],
-        ]
-        for args in attempts:
-            copied = _run_ffmpeg(ffmpeg, args)
-            if copied.returncode == 0 and _output_ok(dest):
-                return True
-            logger.warning(
-                "ffmpeg concat copy failed: %s",
-                (copied.stderr or copied.stdout or "")[:800],
-            )
-            dest.unlink(missing_ok=True)
+        # AAC priming packets at hard cuts overlap when copied. Preserve the video,
+        # decode each audio track separately, and encode a single sample timeline.
+        args = ["-y", "-f", "concat", "-safe", "0", "-i", str(list_path)]
+        if _probe_has_audio(ffmpeg, paths[0]):
+            filters = []
+            for i, path in enumerate(paths, 1):
+                duration = _media_duration_seconds(ffmpeg, path)
+                if not duration or not _probe_has_audio(ffmpeg, path):
+                    return False
+                args.extend(["-i", str(path.resolve())])
+                filters.append(f"[{i}:a:0]aresample=48000,apad,atrim=duration={duration:.6f},asetpts=N/SR/TB[a{i}]")
+            inputs = "".join(f"[a{i}]" for i in range(1, len(paths) + 1))
+            filters.append(f"{inputs}concat=n={len(paths)}:v=0:a=1[a]")
+            args.extend(["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[a]",
+                         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"])
+        else:
+            args.extend(["-c", "copy"])
+        copied = _run_ffmpeg(ffmpeg, [*args, str(dest)])
+        if copied.returncode == 0 and _output_ok(dest):
+            return True
+        logger.warning("ffmpeg concat failed: %s", (copied.stderr or copied.stdout or "")[:800])
+        dest.unlink(missing_ok=True)
         return False
     finally:
         list_path.unlink(missing_ok=True)
@@ -214,7 +196,7 @@ def _concat_filter(ffmpeg: str, paths: list[Path], dest: Path) -> None:
             if has_audio[index]:
                 filters.append(
                     f"[{index}:a]aformat=sample_fmts=fltp:sample_rates=44100:"
-                    f"channel_layouts=stereo[a{index}]"
+                    f"channel_layouts=stereo,asetpts=N/SR/TB[a{index}]"
                 )
             else:
                 dur = _media_duration_seconds(ffmpeg, path) or 1.0
@@ -268,7 +250,7 @@ def concatenate_clip_videos(paths: list[Path], dest: Path) -> Path:
     ffmpeg = _find_ffmpeg()
     # Stream copy of mismatched inputs (e.g. a user upload after the shots) can exit 0 with a broken film.
     signatures = {_stream_signature(ffmpeg, path) for path in paths}
-    copy_safe = None in signatures or len(signatures) == 1
+    copy_safe = len(signatures) == 1
     if copy_safe and _try_concat_copy(ffmpeg, paths, dest):
         return dest.resolve()
     _concat_filter(ffmpeg, paths, dest)
@@ -431,9 +413,8 @@ def compose_predecessors_missing_media(
     return [nid for nid in member_ids if not compose_predecessor_media_ready(graph, run, nid)]
 
 
-def collect_clip_video_paths(ctx: NodeExecutionContext) -> list[Path]:
-    """Collect every shot clip mp4 in storyboard order — all must feed the final film."""
-    states = (ctx.run or {}).get("node_states") or {}
+def composition_clips(ctx: NodeExecutionContext) -> list[dict]:
+    """Resolve the composition's ordered shots; old graphs retain implicit inclusion."""
     clips = sorted(
         [node for node in (ctx.graph.get("nodes") or []) if node_pipeline(node) == NODE_ROLE_CLIP],
         key=node_clip_index,
@@ -444,11 +425,29 @@ def collect_clip_video_paths(ctx: NodeExecutionContext) -> list[Path]:
         for e in (ctx.graph.get("edges") or [])
         if str(e.get("target") or "") == str(ctx.node_id or "")
     }
+    compose = next((n for n in ctx.graph.get("nodes", []) if n.get("id") == ctx.node_id), {})
+    cfg = compose.get("config") or {}
+    if "required_clip_ids" in cfg:
+        indexed = {n["id"]: n for n in clips}
+        requested = cfg["required_clip_ids"]
+        if not isinstance(requested, list) or not requested or any(
+            not isinstance(nid, str) or nid not in indexed or nid not in pred_ids for nid in requested
+        ) or len(requested) != len(set(requested)):
+            raise RuntimeError("Composition requires an ordered list of connected shot clips.")
+        return [indexed[nid] for nid in requested] + [
+            n for n in clips if n["id"] in pred_ids and n["id"] not in requested
+        ]
     if pred_ids:
         edged = [n for n in clips if str(n.get("id") or "") in pred_ids]
         extras = [n for n in clips if str(n.get("id") or "") not in pred_ids]
         clips = [*edged, *extras] if edged else clips
+    return clips
 
+
+def collect_clip_video_paths(ctx: NodeExecutionContext) -> list[Path]:
+    """Collect and verify every required shot before publishing a composition."""
+    states = (ctx.run or {}).get("node_states") or {}
+    clips = composition_clips(ctx)
     paths: list[Path] = []
     missing: list[str] = []
 
@@ -714,6 +713,12 @@ def _align_music_tracks(
     return aligned_tracks
 
 
+def _silent_shot_plan(ctx: NodeExecutionContext) -> bool:
+    meta = ctx.graph.get("metadata") or {}
+    audio = (meta.get("script_analysis") or {}).get("audio") or meta.get("audio_intent") or {}
+    return audio.get("policy") == "silent"
+
+
 def mix_compose_soundtrack(
     video: Path,
     dest: Path,
@@ -742,10 +747,13 @@ def mix_compose_soundtrack(
 
     upstream: list[Path] = []
     if ctx is not None:
+        music_only = _silent_shot_plan(ctx)
         upstream = _collect_role_audio_paths(
             ctx,
-            {"speech", "music", NODE_TYPE_AUDIO},
+            {"music", NODE_TYPE_AUDIO} if music_only else {"speech", "music", NODE_TYPE_AUDIO},
         )
+        if music_only:
+            upstream = [path for path in upstream if not is_silent_music_placeholder(path)]
         if not upstream:
             return video
 
@@ -769,13 +777,12 @@ def mix_compose_soundtrack(
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.resolve() == video.resolve():
         dest = video.with_name(f"{video.stem}_bgm{video.suffix}")
-    if has_embedded and upstream:
-        if _mux_overlay_audio(ffmpeg, video, score, dest):
-            return dest.resolve()
+    overlay = bool(has_embedded and upstream)
+    mux = _mux_overlay_audio if overlay else _mux_bgm
+    if not mux(ffmpeg, video, score, dest):
         return video
-    if _mux_bgm(ffmpeg, video, score, dest):
-        return dest.resolve()
-    return video
+    _verify_scored_film(ffmpeg, video, score, dest, overlay=overlay)
+    return dest.resolve()
 
 
 def mix_compose_bgm(video: Path, dest: Path, brief: str = "") -> Path:
@@ -840,7 +847,7 @@ def _render_cinematic_bgm(ffmpeg: str, dest: Path, duration: float) -> Path | No
     return dest.resolve()
 
 
-def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
+def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path, *, transcode: bool = False) -> bool:
     muxed = _run_ffmpeg(
         ffmpeg,
         [
@@ -854,7 +861,7 @@ def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
             "-map",
             "1:a:0",
             "-c:v",
-            "copy",
+            "libx264" if transcode else "copy",
             "-c:a",
             "aac",
             "-shortest",
@@ -873,7 +880,7 @@ def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
     return True
 
 
-def _mux_overlay_audio(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
+def _mux_overlay_audio(ffmpeg: str, video: Path, audio: Path, dest: Path, *, transcode: bool = False) -> bool:
     """Keep in-clip audio and mix an extra speech/music bed on top."""
     muxed = _run_ffmpeg(
         ffmpeg,
@@ -896,7 +903,7 @@ def _mux_overlay_audio(ffmpeg: str, video: Path, audio: Path, dest: Path) -> boo
             "-map",
             "[aout]",
             "-c:v",
-            "copy",
+            "libx264" if transcode else "copy",
             "-c:a",
             "aac",
             "-b:a",
@@ -925,24 +932,96 @@ def _probe_clip_inputs(ctx: NodeExecutionContext, expected: int) -> tuple[list[P
     return paths, [str(p) for p in paths if not _clip_video_usable(p)]
 
 
+def _verify_film_decode(path: Path) -> None:
+    """Decode the entire final mux, including any audio, before publishing its URI."""
+    result = run_ffmpeg([_find_ffmpeg(), "-v", "error", "-xerror", "-err_detect", "explode",
+                         "-i", str(path), "-map", "0:v:0", "-map", "0:a?", "-progress", "pipe:1",
+                         "-nostats", "-f", "null", "-"], timeout=ENCODE_TIMEOUT_S)
+    frames = re.findall(r"^frame=\s*(\d+)\s*$", result.stdout or "", re.M)
+    if result.returncode or not frames or int(frames[-1]) == 0:
+        raise RuntimeError("Final composition failed full media decode; the source clips are available.")
+
+
+def _verify_scored_film(ffmpeg: str, video: Path, score: Path, dest: Path, *, overlay: bool) -> None:
+    try:
+        _verify_film_decode(dest)
+    except FfmpegCancelled:
+        raise
+    except RuntimeError:
+        # Read both original streams. A malformed final mux can damage its audio offsets too.
+        logger.warning("Scored film failed to decode; rebuilding from the master and original soundtrack")
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix="compose_repair_") as directory:
+            repaired = Path(directory) / "verified.mp4"
+            mux = _mux_overlay_audio if overlay else _mux_bgm
+            if not mux(ffmpeg, video, score, repaired, transcode=True):
+                raise RuntimeError("Final composition could not be rebuilt with its selected soundtrack.")
+            _verify_film_decode(repaired)
+            repaired.replace(dest)
+
+
+def _verified_concat(paths: list[Path], dest: Path) -> Path:
+    merged = concatenate_clip_videos(paths, dest)
+    try:
+        _verify_film_decode(merged)
+    except FfmpegCancelled:
+        raise
+    except RuntimeError:
+        if len(paths) < 2:
+            raise
+        logger.warning("Concatenated master failed to decode; rebuilding from original shots")
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix="compose_repair_") as directory:
+            repaired = Path(directory) / "verified.mp4"
+            _concat_filter(_find_ffmpeg(), paths, repaired)
+            _verify_film_decode(repaired)
+            repaired.replace(merged)
+    return merged
+
+
+def silent_copy(path: Path) -> Path:
+    """Publish a verified video-only copy while preserving the original provider file."""
+    ffmpeg = _find_ffmpeg()
+    probe = _probe_text(ffmpeg, path)
+    if "Video:" not in probe:
+        raise RuntimeError("Cannot verify the silent video stream.")
+    if "Audio:" not in probe:
+        return path
+    dest = path.with_name(f"{path.stem}-silent-{secrets.token_hex(4)}.mp4")
+    muted = _rewrite_clip_audio(ffmpeg, path, dest, ("-an",))
+    report = _probe_text(ffmpeg, muted)
+    if muted == path or "Audio:" in report or "Video:" not in report:
+        raise RuntimeError("Cannot deliver a silent video with the embedded audio removed.")
+    return muted
+
+
 def _assemble_film(
     ctx: NodeExecutionContext, paths: list[Path], dest: Path, stem: str, brief: str
 ) -> Path:
     """Concatenate ``paths`` into ``dest`` and lay the soundtrack on (blocking ffmpeg)."""
-    with tempfile.TemporaryDirectory(
-        prefix="designer_compose_", ignore_cleanup_errors=True
-    ) as scratch:
-        inputs = _clips_for_supplied_music(ctx, paths, Path(scratch))
-        merged = concatenate_clip_videos(inputs, dest)
+    silent = _silent_shot_plan(ctx)
+    if silent:
+        # A silent shot plan suppresses provider audio. A separately wired
+        # soundtrack can still be supplied by the user with generation off.
+        merged = silent_copy(_verified_concat(paths, dest))
+        if not _film_has_supplied_music(ctx):
+            return merged
+        inputs = paths
+    else:
+        with tempfile.TemporaryDirectory(
+            prefix="designer_compose_", ignore_cleanup_errors=True
+        ) as scratch:
+            inputs = _clips_for_supplied_music(ctx, paths, Path(scratch))
+            merged = _verified_concat(inputs, dest)
     scored = Path(
         mix_compose_soundtrack(
             merged, dest.parent / f"{stem}_bgm.mp4", ctx=ctx, brief=brief, clip_paths=paths
         )
     )
+    if silent and scored.resolve() == merged.resolve():
+        raise RuntimeError("Compose could not add the connected soundtrack to the silent film.")
     # The prepared clips gave up their own audio for the supplied score; without the score, keep it.
     if inputs != paths and scored.resolve() == Path(merged).resolve():
         logger.warning("compose could not lay the supplied music on; keeping the clips' own audio")
-        merged = concatenate_clip_videos(paths, dest)
+        merged = _verified_concat(paths, dest)
         scored = Path(
             mix_compose_soundtrack(
                 merged, dest.parent / f"{stem}_bgm.mp4", ctx=ctx, brief=brief, clip_paths=paths
@@ -976,11 +1055,7 @@ class ComposeNodeHandler:
         last_exc: Exception | None = None
         # Wait for every shot clip (scheduler should already gate this; poll in case
         # state lags after the last clip completes, or ffmpeg was spawned early).
-        expected_clips = [
-            n
-            for n in (ctx.graph.get("nodes") or [])
-            if node_pipeline(n) == NODE_ROLE_CLIP
-        ]
+        expected_clips = composition_clips(ctx)
         # Longer wait: video gen can finish after the compose agent already woke up.
         max_attempts = max(40, len(expected_clips) * 12)
         for attempt in range(max_attempts):
@@ -1039,13 +1114,32 @@ class ComposeNodeHandler:
             ctx.graph if isinstance(ctx.graph, dict) else None
         ) / f"{stem}.mp4"
         brief = role_output_text(ctx, NODE_ROLE_BRIEF) or ""
+        from ..pipeline.shot_revision import begin_attempt, finish_attempt
+
+        cfg = node.setdefault("config", {})
+        begin_attempt(ctx.graph, node, cfg)
         scored = await run_off_loop(
             _assemble_film, thread_snapshot(ctx), paths, dest, stem, brief
         )
+        from ..pipeline.render_observation import observe_composition
+
+        cfg["render_observation"] = await run_off_loop(observe_composition, scored, paths)
         output_ref: AssetRef = {
             "kind": NODE_TYPE_VIDEO,
             "uri": scored.resolve().as_uri(),
             "mime_type": "video/mp4",
             "label": scored.name,
         }
-        return NodeResult(output_ref=output_ref, message="composed video")
+        finish_attempt(ctx.graph, node, cfg, output_ref)
+        measured = cfg["render_observation"]
+        fields = ["Composed video"]
+        if measured.get("resolution"):
+            fields.append(measured["resolution"])
+        if measured.get("fps"):
+            fields.append(f"{measured['fps']:g} fps")
+        if measured.get("duration"):
+            fields.append(f"{measured['duration']:.3f} s")
+        if "has_audio_stream" in measured:
+            fields.append("audio stream present" if measured["has_audio_stream"] else "no audio stream")
+        fields.append("visual continuity unverified")
+        return NodeResult(output_ref=output_ref, message=" · ".join(fields))

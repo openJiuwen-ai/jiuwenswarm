@@ -5,7 +5,7 @@ import chatOrbIcon from '../../../assets/designer/xiaoyi-app-icon.png';
 import { collectDesignerMaterials } from '../designerMaterials';
 import { seedDesignerChatHistory } from '../designerEntry';
 import { bindDesignerRuntime, useDesignerRunStore } from '../designerRunStore';
-import { isDesignerModerationError } from '../designerRunView';
+import { designerModerationDetails, isDesignerModerationError } from '../designerRunView';
 import { DESIGNER_UPLOAD_TOO_LARGE } from '../designerAssetUrl';
 import { isDesignerPreviewGraph } from '../designerBootstrapGraph';
 import {
@@ -299,7 +299,12 @@ export function DesignerPage({
               {runError === DESIGNER_UPLOAD_TOO_LARGE
                 ? t('designer.dock.uploadTooLarge')
                 : isDesignerModerationError(runError)
-                  ? t('designer.run.moderationBlocked')
+                  ? t(
+                    designerModerationDetails(runError).privacy
+                      ? 'designer.run.privacyBlocked'
+                      : 'designer.run.moderationBlocked',
+                    designerModerationDetails(runError),
+                  )
                   : runError}
             </div>
           </div>

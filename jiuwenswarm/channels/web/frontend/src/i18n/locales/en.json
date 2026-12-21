@@ -519,7 +519,8 @@
       "unsupported": "Only image, video, or audio files can be used as references."
     },
     "run": {
-      "moderationBlocked": "The model's content safety review blocked this generation. Tone down violent or graphic details in this node's prompt (imply them symbolically) and generate again.",
+      "moderationBlocked": "The provider blocked this generation during content review. Check the node’s prompt and references.",
+      "privacyBlocked": "The provider flagged a possible real person in an input image. Check the indicated reference and replace it with an eligible image before retrying. {{index}} {{label}}",
       "controlLabel": "Run controls",
       "execute": "Run",
       "continue": "Continue",

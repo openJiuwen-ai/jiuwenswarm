@@ -73,7 +73,7 @@ def _speech_table(shots: list[dict[str, Any]], characters: list[dict[str, Any]])
         on = [str(x) for x in (sh.get("on_camera_cast_ids") or sh.get("character_ids") or []) if str(x)]
         names = ", ".join(by_id.get(c, c) for c in on) or "—"
         speech = str(sh.get("speech_line") or "").strip() or "(silent)"
-        motion = str(sh.get("motion_detail") or sh.get("action") or "")
+        motion = str(sh.get("action") or sh.get("motion_detail") or "")
         rows.append(f"| {idx} | {names} | {speech} | {motion} |")
     return "LANGUAGE / SPEECH LOCK (use these exact lines at leaf nodes):\n" + "\n".join(rows)
 
@@ -97,6 +97,14 @@ def build_production_specs(
         name = str(ch.get("name") or cid)
         desc = str(ch.get("description") or ch.get("costume_lock") or "")
         attrs = ch.get("identity_attrs") if isinstance(ch.get("identity_attrs"), dict) else {}
+        from .clothing_lock import normalize_clothing_parts
+
+        attrs = dict(attrs)
+        parts = normalize_clothing_parts(ch.get("clothing_parts"))
+        if parts:
+            attrs["wardrobe"] = ", ".join(str(value) for value in parts.values() if value)
+        elif ch.get("costume_lock"):
+            attrs["wardrobe"] = ch["costume_lock"]
         micro = ", ".join(
             f"{k}={v}"
             for k, v in attrs.items()
@@ -113,8 +121,8 @@ def build_production_specs(
             + (intent if intent else "see brief")
         ),
         "PLOT RULE: each clip's MOTION is only its storyboard row / timeline window. "
-        "Copy ALL locks below (cast, clothing, first-clip positions, language, speech, "
-        "style, landmarks) into every leaf prompt. Do not drop locks. Do not paste "
+        "Apply film-wide locks and this shot’s cast, clothing, positions, language, speech, "
+        "style and landmarks. Keep shot-specific overrides within their shot. Do not paste "
         "later shots or the full remaining plot into this Wan call.",
         _style_block(style),
         (
@@ -143,8 +151,92 @@ def build_production_specs(
         "Clip video calls: positive story form only — no negatives, no examples.",
         "=== END LOCK BIBLE ===",
     ]
+    record = a.get("source_requirements") or {}
+    if record.get("facts"):
+        import json
+
+        parts.append("Literal user requirements by scope: " + json.dumps(record["facts"], ensure_ascii=False))
     text = "\n".join(parts)
     return text
+
+
+_SPATIAL_LOCK_KEYS = {
+    "setting",
+    "architecture",
+    "static_rule",
+    "crowd_rule",
+    "light",
+    "lighting_lock",
+    "landmarks",
+    "landmark_placements",
+    "landmark_rule",
+    "forbid_bleed",
+}
+
+
+def leaf_lock_packet(
+    *,
+    role: str,
+    clip_index: int = 0,
+    analysis: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Per-node lock packet injected into leaf agent JSON context."""
+    a = analysis if isinstance(analysis, dict) else {}
+    m = meta if isinstance(meta, dict) else {}
+    style = (
+        a.get("style_lock")
+        if isinstance(a.get("style_lock"), dict)
+        else m.get("style_lock") if isinstance(m.get("style_lock"), dict) else {}
+    )
+    spatial = (
+        a.get("spatial_lock")
+        if isinstance(a.get("spatial_lock"), dict)
+        else m.get("spatial_lock") if isinstance(m.get("spatial_lock"), dict) else {}
+    )
+    shots = {
+        int(s.get("clip_index") or 0): s
+        for s in (a.get("clips") or [])
+        if isinstance(s, dict)
+    }
+    shot = shots.get(int(clip_index or 0)) if clip_index else None
+    shot = shot if isinstance(shot, dict) else {}
+    bible = str(m.get("production_specs") or a.get("production_specs") or "").strip()
+    if role == "clip" and shot:
+        from .handoff_staging import staging_lines
+        from .scene_scope import shot_prop_lines
+        from .source_requirements import delivery_facts
+
+        facts = delivery_facts(a, clip_index, shot)
+        sid = shot.get("setting_id")
+        spatial = (m.get("spatial_lock_by_setting") or {}).get(sid) or shot.get("spatial_lock") or {}
+        bible = build_production_specs({
+            "clips": [shot], "style_lock": style, "spatial_lock": spatial,
+            "source_requirements": {"facts": facts},
+            "characters": [c for c in a.get("characters") or [] if c.get("id") in {
+                *(shot.get("on_screen") or shot.get("character_ids") or []),
+                *((shot.get("occupancy") or {}).get("partial") or [])}],
+        })
+        objects = shot_prop_lines(a, shot, facts) + staging_lines(a, shot)
+        if objects:
+            bible += "\n" + "\n".join(objects)
+    elif not bible:
+        bible = build_production_specs(a, user_prompt=str(m.get("user_prompt") or ""))
+    return {
+        "must_read_before_tools": True,
+        "role": str(role or ""),
+        "clip_index": int(clip_index or 0) or None,
+        "style_lock": style,
+        "spatial_lock": {k: v for k, v in (spatial or {}).items() if k in _SPATIAL_LOCK_KEYS},
+        "speech_line": str(shot.get("speech_line") or ""),
+        "motion_detail": str(shot.get("motion_detail") or ""),
+        "wardrobe_lock": str(shot.get("wardrobe_lock") or ""),
+        "camera_framing_rule": str(shot.get("camera_framing_rule") or ""),
+        "on_camera_cast_ids": list(shot.get("on_camera_cast_ids") or shot.get("character_ids") or []),
+        "off_camera_cast_ids": list(shot.get("off_camera_cast_ids") or []),
+        "blocking": shot.get("blocking") if isinstance(shot.get("blocking"), dict) else {},
+        "production_specs_excerpt": bible,
+    }
 
 
 def append_specs_to_markdown(md: str, bible: str) -> str:
@@ -154,4 +246,4 @@ def append_specs_to_markdown(md: str, bible: str) -> str:
         return body
     if "PRODUCTION LOCK BIBLE" in body:
         return body
-    return (body + "\n\n## Production Lock Bible\n\n" + b + "\n")[:12000]
+    return body + "\n\n## Production Lock Bible\n\n" + b + "\n"
