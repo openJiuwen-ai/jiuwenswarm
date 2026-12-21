@@ -262,16 +262,23 @@ async def render_bgm(
     )
 
 
+def reusable_music_path(graph: dict, node: DesignerGraphNode) -> Path | None:
+    """Only reuse an uploaded soundtrack when the node has no new generation prompt."""
+    from jiuwenswarm.server.runtime.designer.user_references import user_reference_audio_path
+
+    cfg = node.get("config") or {}
+    if str(cfg.get("prompt") or "").strip():
+        return None
+    path = user_reference_audio_path(graph)
+    return path if path is not None and path.is_file() else None
+
+
 class MusicNodeHandler:
     """BGM module: user ref → music API → silent placeholder."""
 
     async def execute(self, node: DesignerGraphNode, ctx: NodeExecutionContext) -> NodeResult:
-        from jiuwenswarm.server.runtime.designer.user_references import (
-            user_reference_audio_path,
-        )
-
-        user_audio = user_reference_audio_path(ctx.graph)
-        if user_audio is not None and user_audio.is_file():
+        user_audio = reusable_music_path(ctx.graph, node)
+        if user_audio is not None:
             suffix = user_audio.suffix.lower() or ".mp3"
             dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{USER_MUSIC_TOKEN}{suffix}"
             dest.parent.mkdir(parents=True, exist_ok=True)
