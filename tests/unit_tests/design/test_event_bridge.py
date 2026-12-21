@@ -200,3 +200,16 @@ def test_text_only_rerun_over_media_node_archives_old_ref():
     assert state["output_ref"] == ref_a
     assert state["history"][-1]["text"] == "v1"
     assert state["history"][-1]["output_ref"] == ref_a
+
+
+def test_worker_fallback_preserves_warning_and_accepts_plain_text():
+    bridge, store, _ = _bridge()
+    bridge.on_workflow_output("n_music", {"text": "silent", "warning": "worker warning"})
+    assert store.saved[-1]["warnings"] == ["worker warning"]
+    bridge.on_workflow_output("n_music", "final text")
+    assert bridge.produced_for("n_music") == {"text": "final text", "warning": "worker warning"}
+    assert store.saved[-1]["warnings"] == ["worker warning"]
+    bridge.on_workflow_output("n_brief", "ordinary text")
+    assert bridge.produced_for("n_brief") == {"text": "ordinary text"}
+    bridge.on_workflow_output("n_brief", {"text": "", "warning": "ignored"})
+    assert store.saved[-1]["warnings"] == ["worker warning"]

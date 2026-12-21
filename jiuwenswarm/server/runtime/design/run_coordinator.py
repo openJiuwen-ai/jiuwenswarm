@@ -516,14 +516,11 @@ class RunCoordinator:
         # lands (the old backend's per-node event carried this; the
         # TeamWorkerBackend path surfaces it only here, at trigger end).
         states = run.setdefault("node_states", {})
-        for node_id, text in outputs.items():
-            if not isinstance(text, str) or not text.strip():
-                continue
+        for node_id, output in outputs.items():
             state = states.get(node_id) or {}
-            already = bool(state.get("text") or state.get("output_ref"))
-            if already:
+            if state.get("text") or state.get("output_ref"):
                 continue
-            bridge.on_node_result(node_id, {"text": text})
+            bridge.on_workflow_output(node_id, output)
 
         # Successful nodes were persisted per node as they completed (the
         # persist callback); stamp the canvas-facing output refs for every
