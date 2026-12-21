@@ -2243,6 +2243,11 @@ class RuntimeSessionProvisioner:
         gate_lock: asyncio.Lock,
         created_marker: bool,
     ) -> TeamDeleteResult:
+        from jiuwenswarm.server.runtime.session import lifecycle as session_lifecycle
+        from jiuwenswarm.server.runtime.session import (
+            session_history,
+            session_metadata,
+        )
         from jiuwenswarm.server.runtime.session.lifecycle import session_paths
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
@@ -2389,6 +2394,26 @@ class RuntimeSessionProvisioner:
             active_path, archived_path = session_paths(result.session_id)
             session_dir = archived_path if archived_path.exists() else active_path
             try:
+                flushed_history = await asyncio.to_thread(
+                    session_history.flush_pending_writes, 10
+                )
+                # History writes also refresh metadata, so drain metadata after
+                # history. Then fence writers so a late queued write cannot
+                # recreate the deleted Session directory (and legacy binding).
+                flushed_metadata = await asyncio.to_thread(
+                    session_metadata.flush_pending_writes, 10
+                )
+                if not (flushed_history and flushed_metadata):
+                    logger.warning(
+                        "Runtime Team delete proceeding with pending writes: "
+                        "session_id=%s history_flushed=%s metadata_flushed=%s",
+                        result.session_id,
+                        flushed_history,
+                        flushed_metadata,
+                    )
+                await asyncio.to_thread(
+                    session_lifecycle.fence_writes, "session", result.session_id
+                )
                 await tool_revert_runtime.delete_session(result.session_id)
                 if session_dir.exists():
                     shutil.rmtree(session_dir)
