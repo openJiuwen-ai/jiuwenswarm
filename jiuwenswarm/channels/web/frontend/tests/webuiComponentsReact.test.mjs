@@ -5514,6 +5514,45 @@ test('translucent preset uses theme bases, concrete colors and only applies with
   assert.match(buildAppearanceCss({ surface: 'translucent' }, bases), /rgba\(245, 247, 249, 0\.361\)/, 'default opacity 0.86');
 });
 
+test('sidebar tokens are used as given over the translucent preset and an assistant bubble color adds its layout', () => {
+  const { buildAppearanceCss, readSurfaceBases } = appearanceModule;
+  const bases = readSurfaceBases(() => '');
+  const tokens = {
+    '--color-sidebar-surface': '#f6e0be',
+    '--color-surface-floating': 'rgba(246, 224, 190, 0.95)',
+    '--color-sidebar-action-hover': '#ecd3a8',
+    '--color-chat-message-text': '#3b2a14',
+  };
+  const [accentRule, translucentRule] = buildAppearanceCss({ surface: 'translucent', surfaceOpacity: 0.5, tokens }, bases).split('\n');
+  // Without a background the tokens apply on the accent root as they are.
+  assert.match(accentRule, /--color-sidebar-surface:#f6e0be/);
+  assert.match(accentRule, /--color-chat-message-text:#3b2a14/);
+  // With a background the surfaces the package set win over the derived ones; the others keep the preset.
+  assert.match(translucentRule, /--color-sidebar-surface:#f6e0be/);
+  assert.match(translucentRule, /--color-surface-floating:rgba\(246, 224, 190, 0\.95\)/);
+  assert.match(translucentRule, /--color-settings-nav-surface:rgba\(247, 248, 248, 0\.35\)/);
+  assert.doesNotMatch(translucentRule, /--color-sidebar-action-hover|--color-chat-message-text/, 'non-surface tokens stay on the accent rule');
+  assert.doesNotMatch(accentRule, /--chat-bubble-assistant-padding/, 'no assistant bubble without its color');
+  const bubble = buildAppearanceCss({ tokens: { '--color-chat-bubble-assistant': 'rgba(255, 255, 255, 0.6)' } }, bases);
+  assert.match(bubble, /--color-chat-bubble-assistant:rgba\(255, 255, 255, 0\.6\);--chat-bubble-assistant-padding:16px 20px;--chat-bubble-assistant-radius:0 24px 24px 24px/);
+});
+
+test('the default theme keeps the original chat look: one declaration per new variable, no assistant bubble', () => {
+  const lightTheme = readFileSync(new URL('../src/styles/themes/default/light.css', import.meta.url), 'utf8');
+  const expected = {
+    '--color-chat-bubble-user': '#f3f3f3',
+    '--color-chat-bubble-assistant': 'transparent',
+    '--color-chat-message-text': 'var(--color-text-primary)',
+    '--color-chat-message-meta': 'var(--color-text-meta)',
+    '--color-conversation-active-hover-surface': 'var(--color-sidebar-action-hover)',
+  };
+  for (const [name, value] of Object.entries(expected)) {
+    // A second declaration later in the block would win and change the default look.
+    const values = [...lightTheme.matchAll(new RegExp(`^\\s*${name}:\\s*([^;]+);`, 'gm'))].map((match) => match[1].trim());
+    assert.deepEqual(values, [value], name);
+  }
+});
+
 test('WebUIAppearanceHost writes the contribution layer and removes it on revoke and unmount', async () => {
   const transport = createMockTransport();
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
