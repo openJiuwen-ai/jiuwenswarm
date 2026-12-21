@@ -403,6 +403,13 @@ class TeamSessionLifecycleAdapter:
             "payload": event,
         }
         from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+            _build_team_event_chunk_meta,
+        )
+
+        agent_ref, _ = _build_team_event_chunk_meta(event)
+        if agent_ref is not None:
+            message["agent_ref"] = agent_ref
 
         # Enterprise Web 只订阅 /sessions/{sid}/live，没有会话级 WebSocket。
         # pause close-out 是带外推送，显式限定到 session_live 订阅者，避免

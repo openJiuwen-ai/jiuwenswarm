@@ -257,6 +257,7 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
     for message, member_id in zip(messages[:-1], member_ids, strict=True):
         assert message.channel_id == "web"
         assert message.session_id == "session-a"
+        assert message.agent_ref == {"mode": "team", "id": "team-a"}
         assert message.payload == {
             "event_type": "team.member",
             "session_id": "session-a",
@@ -267,6 +268,7 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
                 "new_status": "paused",
             },
         }
+    assert messages[-1].agent_ref is None
     assert messages[-1].payload == {
         "event_type": "chat.processing_status",
         "session_id": "session-a",
@@ -440,3 +442,48 @@ async def test_pause_completion_push_is_scoped_to_session_live_in_enterprise(
         assert message["metadata"] == {"delivery_scope": "session_live"}
     else:
         assert "metadata" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_type", "new_status"),
+    [
+        ("team.member.status_changed", "paused"),
+        ("team.member.execution_changed", "idle"),
+    ],
+)
+async def test_pause_event_push_attaches_team_agent_ref_for_member_closeout(
+    monkeypatch: pytest.MonkeyPatch,
+    event_type: str,
+    new_status: str,
+) -> None:
+    from jiuwenswarm.agents.harness.team import TeamManager
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    push = AsyncMock(return_value=True)
+    adapter = TeamSessionLifecycleAdapter(
+        coordinator=_RecordingCoordinator(),
+        team_manager=TeamManager(),
+    )
+    event = {
+        "event_type": "team.member",
+        "session_id": "session-a",
+        "event": {
+            "type": event_type,
+            "team_id": "team-a",
+            "member_id": "writer",
+            "new_status": new_status,
+        },
+    }
+
+    previous = host_services.install_runtime_push_handler(push)
+    try:
+        delivered = await adapter._push_pause_event("session-a", event, channel_id="web")
+    finally:
+        host_services.restore_runtime_push_handler(push, previous)
+
+    assert delivered is True
+    message = push.await_args.args[0]
+    assert message["agent_ref"] == {"mode": "team", "id": "team-a"}
+    assert message["payload"] == event
+    assert message["metadata"] == {"delivery_scope": "session_live"}
