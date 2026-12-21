@@ -190,7 +190,36 @@ def _get_agent_sessions_dir() -> Path:
 
 
 def _get_logs_dir() -> Path:
-    return _get_agent_root_dir() / ".logs"
+    # The web process keeps its logs under the channel directory of the data root.
+    from jiuwenswarm.common.paths import get_channel_logs_dir
+
+    return get_channel_logs_dir() / "web"
+
+
+# The logs panel of the web interface asks for its file by this path under the data directory.
+# The place itself can be set in config.yaml (the ``dir`` of the channel log directory).
+_LOGS_PANEL_PATH_PREFIX = "logs/channel/web/"
+
+
+_agentcore_logging_lock = threading.Lock()
+_agentcore_logging_configured = False
+
+
+def _ensure_agentcore_logging() -> None:
+    """Point openjiuwen's logs at ``logs/channel/web`` before this process first uses openjiuwen.
+
+    Left alone, openjiuwen writes its first lines relative to the working
+    directory of the process. The configuration is applied once per process.
+    """
+    global _agentcore_logging_configured
+    with _agentcore_logging_lock:
+        if _agentcore_logging_configured:
+            return
+        from jiuwenswarm.common.paths import get_channel_logs_dir
+        from jiuwenswarm.common.utils import configure_openjiuwen_logging
+
+        configure_openjiuwen_logging(get_channel_logs_dir() / "web")
+        _agentcore_logging_configured = True
 
 
 def _get_ssl_verify() -> bool:
@@ -1984,6 +2013,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _resolve_project_path(self, rel_path: str) -> Path:
         """Resolve ``rel_path`` under ``project_root``.
 
+        ``logs/channel/web/`` is the one place under ``project_root`` that config.yaml can move elsewhere
+        (the ``dir`` of the channel log directory). The logs panel of the web interface asks for its file by
+        this path, so the request names the file in the place it has now.
+
         NUL is rejected explicitly instead of relying on ``Path.resolve()``
         raising: only POSIX raises ``ValueError`` for an embedded NUL byte,
         while Windows behaves differently across Python versions (3.11
@@ -1995,6 +2028,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if "\x00" in rel_path:
             raise _BadRequestError("invalid_path")
         try:
+            normalized = rel_path.replace("\\", "/")
+            if normalized.startswith(_LOGS_PANEL_PATH_PREFIX):
+                return (Path(self.logs_root) / normalized[len(_LOGS_PANEL_PATH_PREFIX):]).resolve()
             return (self.project_root / rel_path).resolve()
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
@@ -3064,6 +3100,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _handle_skill_sync_post(self, parsed) -> None:
         """POST /skill-sync/{diff,package,apply}：Server/Client 分离部署技能同步."""
         try:
+            _ensure_agentcore_logging()
             from jiuwenswarm.server.runtime.skill import skill_sync_http
             from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
         except ImportError as exc:
@@ -4016,10 +4053,20 @@ def _normalize_ws_target(value: str) -> str:
     return value.rstrip("/")
 
 
-def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
+def _setup_logger(logs_root: Path, log_level: str | None) -> logging.Logger:
     logs_root.mkdir(parents=True, exist_ok=True)
     lg = logging.getLogger(__name__)
-    lg.setLevel(getattr(logging, log_level.upper(), logging.INFO))
+    if log_level:
+        # The startup argument sets the level of the logger and of the file, as before.
+        file_level = getattr(logging, log_level.upper(), logging.INFO)
+        lg.setLevel(file_level)
+    else:
+        # Without the argument the file takes the level configured for ws-dev.log in config.yaml; the
+        # console keeps INFO.
+        from jiuwenswarm.common.paths import configured_log_levels
+
+        lg.setLevel(logging.INFO)
+        file_level = configured_log_levels().of("channel", "ws-dev")
     lg.propagate = True
     for h in lg.handlers[:]:
         h.close()
@@ -4039,6 +4086,7 @@ def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
     privacy_filter = SensitiveDataFilter()
 
     file_handler = logging.FileHandler(logs_root / "ws-dev.log", mode="w", encoding="utf-8")
+    file_handler.setLevel(file_level)
     file_handler.setFormatter(formatter)
     file_handler.addFilter(privacy_filter)
     lg.addHandler(file_handler)
@@ -4161,8 +4209,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--log-level",
-        default="INFO",
-        help="Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR",
+        default=None,
+        help="Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR; default: the level of ws-dev.log in config.yaml",
     )
     parser.add_argument(
         "--ws-disable-compress",
@@ -4252,6 +4300,8 @@ def main() -> None:
 
     def _cleanup_stale_skill_uploads() -> None:
         try:
+            # Importing the skill modules loads openjiuwen; say where its logs go first.
+            _ensure_agentcore_logging()
             from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
                 cleanup_stale_skill_uploads,
             )

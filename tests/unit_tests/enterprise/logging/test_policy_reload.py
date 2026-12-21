@@ -10,10 +10,7 @@ from pathlib import Path
 import pytest
 
 import jiuwenswarm.enterprise.capabilities.logging.policy_reload as policy_reload
-from jiuwenswarm.common.utils import (
-    SafeRotatingFileHandler,
-    _FILE_HANDLER_LEVEL_MAP,
-)
+from jiuwenswarm.common import utils
 from jiuwenswarm.enterprise.capabilities.logging import (
     reload_logging_levels_from_gateway_db,
 )
@@ -137,7 +134,7 @@ async def test_enterprise_row_end_to_end_levels(
 
     level=DEBUG 先覆盖全部组件，再被行的 channel=ERROR 单项覆盖：
     root = min(DEBUG, ERROR, DEBUG, DEBUG) = DEBUG；
-    channel.log handler=ERROR、agent_server.log handler=DEBUG、console=WARNING。
+    channel.log 的 handler=ERROR，agent_server.log 等其余日志的 handler=DEBUG，console=WARNING。
     """
     monkeypatch.setattr(policy_reload, "is_enterprise", lambda: True)
     _patch_db(monkeypatch, [_DB_ROW])
@@ -148,16 +145,17 @@ async def test_enterprise_row_end_to_end_levels(
         assert payload is not None
         root = logging.getLogger("jiuwenswarm")
         assert root.level == logging.DEBUG
-        for h in root.handlers:
-            # 判断顺序与 update_log_levels 一致：SafeRotatingFileHandler 继承自 StreamHandler
-            if isinstance(h, SafeRotatingFileHandler):
-                attr = _FILE_HANDLER_LEVEL_MAP[Path(h.baseFilename).name]
-                if attr == "channel":
-                    assert h.level == logging.ERROR
-                else:  # gateway / agent_server / full / permissions 随 level=DEBUG
-                    assert h.level == logging.DEBUG
-            elif isinstance(h, logging.StreamHandler):
-                assert h.level == logging.WARNING
+        file_handlers = utils._jiuwen_file_handlers
+        assert file_handlers["channel"].level == logging.ERROR
+        # gateway / agent_server / permissions 随 level=DEBUG
+        assert file_handlers["gateway"].level == logging.DEBUG
+        assert file_handlers["agent_server"].level == logging.DEBUG
+        assert file_handlers["permissions"].level == logging.DEBUG
+        console = next(
+            h for h in root.handlers
+            if getattr(h.formatter, "_fmt", None) == utils._CONSOLE_LOG_FORMAT
+        )
+        assert console.level == logging.WARNING
     finally:
         policy_reload.apply_logging_config_payload({"op": "delete"})
 

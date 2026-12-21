@@ -22,6 +22,7 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from jiuwenswarm.common.external_cli_runtime import activate_external_cli_runtime_paths
+from jiuwenswarm.common.log_context import bind_log_request, log_request_scope, unbind_log_request
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import (
@@ -500,11 +501,12 @@ class WorkerDispatcher:
             try:
                 request = load_agent_request(payload)
             except Exception as exc:
-                logger.warning(
-                    "[Worker] request_rejected reason=invalid_request "
-                    "request_id=%s dispatch_id=%s generation=%s error_type=%s",
-                    message.get("request_id"), message.get("dispatch_id"), generation, type(exc).__name__,
-                )
+                with log_request_scope(None, message.get("request_id")):
+                    logger.warning(
+                        "[Worker] request_rejected reason=invalid_request "
+                        "request_id=%s dispatch_id=%s generation=%s error_type=%s",
+                        message.get("request_id"), message.get("dispatch_id"), generation, type(exc).__name__,
+                    )
                 raise
             dispatch_id = str(message.get("dispatch_id") or uuid.uuid4().hex)
             # Connection-level identity across the Front/Worker split (P1 gate):
@@ -515,13 +517,14 @@ class WorkerDispatcher:
             # maps fields explicitly), so the only forgery surface left is
             # guessing the shared secret itself.
             setattr(request, "_gateway_internal_ticket", str(message.get("gateway_internal") or ""))
-            logger.info(
-                "[Worker] request_received source=supervisor request_id=%s session_id=%s channel_id=%s "
-                "method=%s dispatch_id=%s generation=%s worker_instance=%s pid=%s",
-                request.request_id, request.session_id, request.channel_id,
-                request.req_method.value if request.req_method else "", dispatch_id, generation,
-                self._bridge.events.instance, os.getpid(),
-            )
+            with log_request_scope(request.session_id, request.request_id):
+                logger.info(
+                    "[Worker] request_received source=supervisor request_id=%s session_id=%s channel_id=%s "
+                    "method=%s dispatch_id=%s generation=%s worker_instance=%s pid=%s",
+                    request.request_id, request.session_id, request.channel_id,
+                    request.req_method.value if request.req_method else "", dispatch_id, generation,
+                    self._bridge.events.instance, os.getpid(),
+                )
             try:
                 record = self._bridge.events.register(request, dispatch_id)
                 if request.is_stream:
@@ -529,10 +532,11 @@ class WorkerDispatcher:
                     record.awaiting_completion_ack = True
                     record.admitted_generation = generation
             except ValueError as exc:
-                logger.warning(
-                    "[Worker] request_rejected reason=registration_failed request_id=%s dispatch_id=%s error_type=%s",
-                    request.request_id, dispatch_id, type(exc).__name__,
-                )
+                with log_request_scope(request.session_id, request.request_id):
+                    logger.warning(
+                        "[Worker] request_rejected reason=registration_failed request_id=%s dispatch_id=%s error_type=%s",
+                        request.request_id, dispatch_id, type(exc).__name__,
+                    )
                 await self._done(conn, str(request.request_id or ""), generation=generation,
                                  dispatch_id=dispatch_id, ok=False, error=str(exc))
                 return True
@@ -700,6 +704,8 @@ class WorkerDispatcher:
             )
             if trace.get_current_span(parent).get_span_context().is_valid:
                 trace_token = otel_context.attach(parent)
+        # Logs written while this request is handled carry its session id and request id.
+        log_context = bind_log_request(request.session_id, request.request_id)
         try:
             beat = getattr(self, "_beat", None)
             activity = beat.activity(request_metadata(request, dispatch_id)) if beat is not None else nullcontext()
@@ -726,6 +732,7 @@ class WorkerDispatcher:
             )
             raise
         finally:
+            unbind_log_request(log_context)
             if trace_token is not None:
                 otel_context.detach(trace_token)
 
@@ -1188,19 +1195,20 @@ class WorkerDispatcher:
         frames = self._bridge.events.replay(request, after=0) if needs_questions else []
         include = self._question_recovery_filter(request, snapshot, frames)
         frames = [frame for frame in frames if frame["sequence"] > after] if message.get("subscribe") else []
-        logger.info(
-            "[Worker] session_snapshot worker_instance=%s pid=%s generation=%s query_id=%s "
-            "session_id=%s request_id=%s channel_id=%s is_processing=%s "
-            "runtime_available=%s after=%s cursor=%s history_required=%s replay_count=%s records=%s",
-            self._bridge.events.instance, os.getpid(), generation, message.get("query_id"),
-            request.session_id, request.request_id, request.channel_id, snapshot["is_processing"],
-            state is not None, after, snapshot.get("cursor"),
-            snapshot.get("history_required"), len(frames),
-            [{"request_id": record.request.request_id, "dispatch_id": record.dispatch_id,
-              "active": record.active, "is_processing": record.is_processing,
-              "terminal_settles_turn": record.terminal_settles_turn}
-             for record in self._bridge.events.records.values()][:32],
-        )
+        with log_request_scope(request.session_id, request.request_id):
+            logger.info(
+                "[Worker] session_snapshot worker_instance=%s pid=%s generation=%s query_id=%s "
+                "session_id=%s request_id=%s channel_id=%s is_processing=%s "
+                "runtime_available=%s after=%s cursor=%s history_required=%s replay_count=%s records=%s",
+                self._bridge.events.instance, os.getpid(), generation, message.get("query_id"),
+                request.session_id, request.request_id, request.channel_id, snapshot["is_processing"],
+                state is not None, after, snapshot.get("cursor"),
+                snapshot.get("history_required"), len(frames),
+                [{"request_id": record.request.request_id, "dispatch_id": record.dispatch_id,
+                  "active": record.active, "is_processing": record.is_processing,
+                  "terminal_settles_turn": record.terminal_settles_turn}
+                 for record in self._bridge.events.records.values()][:32],
+            )
         await conn.send({"kind": KIND_SNAPSHOT, "query_id": message.get("query_id"),
                          "generation": generation, "payload": snapshot})
         await self._bridge.replay(frames, generation, include=include)

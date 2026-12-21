@@ -840,6 +840,7 @@ Copy-Item -Path (Join-Path $DesktopDir "startup_store.cjs") -Destination $AppDir
 Copy-Item -Path (Join-Path $DesktopDir "startup_surface.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "startup_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "cdp_port.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "logging_dir.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_windows.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_resources.cjs") -Destination $AppDir -Force
@@ -965,6 +966,7 @@ $RequiredFiles = @(
     (Join-Path $AppDir "ptc_runtime.cjs"),
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
+    (Join-Path $AppDir "logging_dir.cjs"),
     (Join-Path $AppDir "browser_downloads.cjs"),
     (Join-Path $AppDir "browser_download_bubble.cjs"),
     (Join-Path $AppDir "display_media_picker.cjs"),

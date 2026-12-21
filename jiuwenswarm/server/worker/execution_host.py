@@ -18,6 +18,7 @@ from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
 from jiuwenswarm.server.worker.execution_support import _AppField
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.client_attachments import close_client_attachments
@@ -1415,6 +1416,14 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         return sent_original
 
     async def send_push(self, msg) -> bool:
+        """Push a message to the Gateway; the logs written while it is sent carry the ids of its request."""
+        with log_request_scope(
+            msg.get("session_id") if isinstance(msg, dict) else None,
+            msg.get("request_id") if isinstance(msg, dict) else None,
+        ):
+            return await self._send_push(msg)
+
+    async def _send_push(self, msg) -> bool:
         """AgentServer 主动向 Gateway 推送消息。
     
         payload 格式与 AgentResponse.payload 一致，

@@ -1899,6 +1899,8 @@ def test_stop_defers_runtime_close_until_collective_operation_finishes(tmp_path,
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows directory junctions")
 def test_profile_migration_preserves_existing_junctions(tmp_path: Path, monkeypatch) -> None:
+    import os
+
     import _winapi
 
     profile = tmp_path / "profile"
@@ -1912,10 +1914,12 @@ def test_profile_migration_preserves_existing_junctions(tmp_path: Path, monkeypa
     aliases = (
         (tmp_path / "agent", checkpoint.parent.parent),
         (tmp_path / "workspace", profile),
-        (tmp_path / "logs" / "logs", core_logs),
     )
     for alias, target in aliases:
         _winapi.CreateJunction(str(target), str(alias))
+    # The log link an earlier release left behind is the one alias that is removed.
+    stale_log_link = tmp_path / "logs" / "logs"
+    _winapi.CreateJunction(str(core_logs), str(stale_log_link))
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
     monkeypatch.setattr(paths, "_legacy_migration_done", False)
 
@@ -1925,6 +1929,7 @@ def test_profile_migration_preserves_existing_junctions(tmp_path: Path, monkeypa
     assert runtime_log.read_bytes() == b"runtime log"
     for alias, target in aliases:
         assert alias.samefile(target)
+    assert not os.path.lexists(stale_log_link)
 
 
 def test_migration_does_not_unlink_same_file(tmp_path: Path) -> None:

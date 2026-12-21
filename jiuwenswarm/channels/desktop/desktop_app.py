@@ -51,13 +51,12 @@ from jiuwenswarm.common.startup_diagnostics import (
     select_startup_failure,
 )
 from jiuwenswarm.common.paths import (
+    configured_log_levels,
+    get_channel_logs_dir,
+    get_config_dir,
     get_gateway_config_dir,
     get_updates_dir,
-)
-from jiuwenswarm.common.paths import (
     get_user_workspace_dir,
-    get_config_dir,
-    get_logs_dir,
 )
 from jiuwenswarm.common.utils import (
     ensure_gateway_config,
@@ -413,7 +412,7 @@ UPDATE_CLEANUP_PATTERNS = (
 
 
 def _setup_logger() -> logging.Logger:
-    logs_dir = get_logs_dir()
+    logs_dir = get_channel_logs_dir() / "desktop"
     logs_dir.mkdir(parents=True, exist_ok=True)
 
     desktop_logger = logging.getLogger("jiuwenswarm.channels.desktop")
@@ -438,6 +437,8 @@ def _setup_logger() -> logging.Logger:
         backupCount=10,
         encoding="utf-8",
     )
+    # desktop.log takes the level configured for it in config.yaml; the console keeps INFO.
+    file_handler.setLevel(configured_log_levels().of("channel", "desktop"))
     file_handler.setFormatter(formatter)
 
     desktop_logger.addHandler(stream_handler)
@@ -634,7 +635,7 @@ def _child_log_file(
     log_dirs: list[Path] = []
     last_error: OSError | None = None
     try:
-        log_dirs.append(get_logs_dir())
+        log_dirs.append(get_channel_logs_dir() / "desktop")
     except OSError as exc:
         last_error = exc
 
@@ -1356,7 +1357,7 @@ class DesktopRuntime:
             "frontend_url": self.frontend_url,
         }
         startup_id = uuid.uuid4().hex
-        preferred_dir = get_logs_dir() / "startup" / startup_id
+        preferred_dir = get_channel_logs_dir() / "desktop" / "startup" / startup_id
         try:
             preferred_dir.mkdir(parents=True, exist_ok=True)
             self._startup_diagnostics_dir = preferred_dir
@@ -3270,7 +3271,7 @@ class DesktopRuntime:
         else:
             install_target = f"/Applications/{APP_BUNDLE_NAME}"
 
-        log_file = get_logs_dir() / "update_helper.log"
+        log_file = get_channel_logs_dir() / "desktop" / "update_helper.log"
         backend_port = self.backend_port
         frontend_port = self.frontend_port
 

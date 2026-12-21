@@ -14,17 +14,17 @@ from jiuwenswarm.common import paths, utils
 
 _RESOURCES = Path(utils.__file__).resolve().parents[1] / "resources"
 
-# The values the three startup paths hard-coded before the defaults moved to
-# resources/logging.yaml.
 _COMMON_DEFAULTS = {
     "backend": "default",
     "level": "INFO",
-    "log_file": "run/jiuwen.log",
+    "log_file": "jiuwen.log",
     "output": ["console", "file"],
     "structured_output_format": "json",
     "interface_log_file": "interface/jiuwen_interface.log",
     "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
     "performance_log_file": "performance/jiuwen_performance.log",
+    "interface_output": [],
+    "performance_output": [],
 }
 
 
@@ -40,8 +40,9 @@ def captured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 
     monkeypatch.setattr(policy_reload, "_harness_column_present", False)
     monkeypatch.setattr(paths, "get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr(paths, "get_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(paths, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.delenv("AGENTOS_GATEWAY_LOG_DIR", raising=False)
     monkeypatch.setattr("openjiuwen.core.common.logging.log_config.configure_log", _forbid)
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
@@ -50,34 +51,52 @@ def captured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     return config
 
 
-def test_worker_bootstrap_defaults_are_unchanged(captured: dict[str, Any], tmp_path: Path) -> None:
+def _application_defaults(tmp_path: Path) -> dict[str, Any]:
+    logs = tmp_path / "logs"
+    files = {
+        "gateway": logs / "gateway" / "gateway.log",
+        "channel": logs / "channel" / "channel.log",
+        "agent_server": logs / "server" / "agent_server.log",
+        "permissions": logs / "server" / "permissions.log",
+    }
+    return {
+        "loggers": {
+            f"jiuwenswarm_log.{name}": {"log_file": str(path), "output": ["file"]}
+            for name, path in files.items()
+        },
+        "lock_path": f"{tmp_path / 'run'}/",
+    }
+
+
+def test_worker_bootstrap_uses_packaged_defaults(captured: dict[str, Any], tmp_path: Path) -> None:
     assert utils.configure_openjiuwen_core_logging() is False
 
     assert captured == {
         **_COMMON_DEFAULTS,
-        "log_path": f"{tmp_path / 'logs' / 'core'}/",
-        "log_file": "jiuwen.log",
+        **_application_defaults(tmp_path),
+        "log_path": f"{tmp_path / 'logs' / 'worker'}/",
     }
 
 
-def test_front_defaults_are_unchanged(captured: dict[str, Any], tmp_path: Path) -> None:
+def test_front_uses_packaged_defaults(captured: dict[str, Any], tmp_path: Path) -> None:
     from jiuwenswarm.server.front import sdk_logging
 
     sdk_logging._configure_openjiuwen_logging()
 
     assert captured == {
         **_COMMON_DEFAULTS,
-        "log_path": f"{tmp_path / 'logs' / 'core'}/",
+        **_application_defaults(tmp_path),
+        "log_path": f"{tmp_path / 'logs' / 'server'}/",
+        "log_file": "agent_server.log",
         "output": ["file"],
     }
 
 
-def test_worker_backend_defaults_are_unchanged(
+def test_worker_backend_uses_packaged_defaults(
     captured: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from jiuwenswarm.server.worker import runtime_backend
 
-    monkeypatch.setenv("JIUWENSWARM_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(paths, "get_env_file", lambda: tmp_path / ".env")
     monkeypatch.setattr(utils, "apply_free_search_runtime_defaults", lambda: None)
     monkeypatch.setattr(
@@ -106,7 +125,8 @@ def test_worker_backend_defaults_are_unchanged(
 
     assert captured == {
         **_COMMON_DEFAULTS,
-        "log_path": f"{tmp_path / 'home'}/.jiuwenswarm/logs/",
+        **_application_defaults(tmp_path),
+        "log_path": f"{tmp_path / 'logs' / 'worker'}/",
     }
 
 
