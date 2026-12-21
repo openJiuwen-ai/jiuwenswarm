@@ -2265,6 +2265,148 @@ async def test_team_pause_publishes_once_after_business_consumers_exit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "resumable"),
+    [("already_paused", True), ("already_idle", False)],
+)
+async def test_non_owner_team_pause_does_not_publish_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: str,
+    resumable: bool,
+) -> None:
+    """A fanout target without the local runtime must not close out the pause."""
+    monkeypatch.setattr(runtime_service_module.logger, "handlers", [caplog.handler])
+
+    async def cancel_agent(*args: object, **kwargs: object) -> AgentResponse:
+        return AgentResponse(
+            request_id="pause-request",
+            channel_id="web",
+            payload={
+                "event_type": "chat.interrupt_result",
+                "intent": "pause",
+                "success": True,
+                "work_stopped": True,
+                "resumable": resumable,
+                "outcome": outcome,
+                "has_active_task": resumable,
+            },
+        )
+
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: None,
+        cancel_execution=AsyncMock(),
+    )
+    lifecycle = SimpleNamespace(
+        pause_session=AsyncMock(return_value=False),
+        publish_pause_completed=AsyncMock(),
+        begin_request_stop=lambda session_id: None,
+        end_request_stop=lambda session_id: None,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+        session_runtime_lifecycle=lifecycle,
+    )
+    monkeypatch.setattr("jiuwenswarm.runtime.request.cancel_request", cancel_agent)
+
+    response = await runtime.cancel_request(
+        AgentRequest(
+            request_id="pause-request",
+            channel_id="web",
+            session_id="session-a",
+            req_method=ReqMethod.CHAT_CANCEL,
+            params={"mode": "team", "intent": "pause"},
+        )
+    )
+
+    assert response.ok is True
+    assert response.payload["success"] is True
+    assert response.payload["outcome"] == outcome
+    lifecycle.pause_session.assert_not_awaited()
+    lifecycle.publish_pause_completed.assert_not_awaited()
+    coordinator.cancel_execution.assert_not_awaited()
+    assert "Skipped Team pause completion without local pause transition" in caplog.text
+    assert "session_id=session-a generation=None" in caplog.text
+    test_logger.info("Non-owner pause outcome=%s suppressed close-out", outcome)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "resumable"),
+    [("already_paused", True), ("already_idle", False)],
+)
+async def test_repeated_owner_team_pause_does_not_republish_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: str,
+    resumable: bool,
+) -> None:
+    """A repeated pause on the owner stays successful without a second close-out."""
+    from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
+
+    monkeypatch.setattr(runtime_service_module.logger, "handlers", [caplog.handler])
+    snapshot = SimpleNamespace(
+        session_id="session-a",
+        generation=2,
+        state=RuntimeSessionState.READY,
+        executions=(),
+    )
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: snapshot,
+        cancel_execution=AsyncMock(
+            return_value=CancelExecutionResult(matched=0, cancelled=0, timed_out=()),
+        ),
+    )
+    lifecycle = SimpleNamespace(
+        pause_session=AsyncMock(
+            return_value=PauseSessionResult(
+                work_stopped=True,
+                resumable=resumable,
+                outcome=outcome,
+            )
+        ),
+        publish_pause_completed=AsyncMock(),
+        begin_request_stop=lambda session_id: None,
+        end_request_stop=lambda session_id: None,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+        session_runtime_lifecycle=lifecycle,
+    )
+    fallback = AsyncMock()
+    monkeypatch.setattr("jiuwenswarm.runtime.request.cancel_request", fallback)
+    fake_team_manager = SimpleNamespace(active_round_request_id=lambda session_id: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_team_manager,
+    )
+
+    response = await runtime.cancel_request(
+        AgentRequest(
+            request_id="pause-request",
+            channel_id="web",
+            session_id="session-a",
+            req_method=ReqMethod.CHAT_CANCEL,
+            params={"mode": "team", "intent": "pause"},
+        )
+    )
+
+    assert response.ok is True
+    assert response.payload["success"] is True
+    assert response.payload["outcome"] == outcome
+    lifecycle.pause_session.assert_awaited_once()
+    lifecycle.publish_pause_completed.assert_not_awaited()
+    fallback.assert_not_awaited()
+    assert "Skipped Team pause completion without local pause transition" in caplog.text
+    assert "session_id=session-a generation=2" in caplog.text
+    test_logger.info("Repeated owner pause outcome=%s suppressed close-out", outcome)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("new_state", [RuntimeSessionState.READY, RuntimeSessionState.CLOSED])
 async def test_team_pause_does_not_push_completion_to_replaced_session(
     monkeypatch: pytest.MonkeyPatch,

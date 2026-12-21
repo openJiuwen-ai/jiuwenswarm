@@ -1550,6 +1550,7 @@ class AgentRuntime:
         stopped_at = self._ask_user_stop_timestamp(request, intent, is_team_request)
         team_stopped = False
         team_paused = False
+        local_pause_transition = False
         lifecycle_pause_result = None
         target_request_id = str(params.get("target_request_id") or "").strip()
         # Web cron and application Runs fence a specific execution. Other transports
@@ -1729,6 +1730,7 @@ class AgentRuntime:
                     team_pause_hold = False
                     raise
                 team_paused = lifecycle_pause_result.work_stopped
+                local_pause_transition = lifecycle_pause_result.outcome == "parked"
             elif intent in {"cancel", "stop"}:
                 team_stopped = await self._team_lifecycle().stop_session(
                     context,
@@ -1834,6 +1836,11 @@ class AgentRuntime:
                         adapter_pause_result,
                     )
                     team_paused = merged_pause.work_stopped
+                    if (
+                        adapter_pause_result is not None
+                        and adapter_pause_result.outcome == "parked"
+                    ):
+                        local_pause_transition = True
                     if isinstance(response.payload, dict):
                         if merged_pause.resumable:
                             merged_message = "团队已暂停"
@@ -1925,10 +1932,11 @@ class AgentRuntime:
                 )
             ):
                 await self._clear_pending_interaction(request.session_id or "default")
-            if team_paused and cancellation_drained:
+            if local_pause_transition and cancellation_drained:
                 await self._publish_team_pause_completed(
                     request,
                     generation=snapshot.generation if snapshot is not None else None,
+                    local_pause_transition=local_pause_transition,
                 )
             stop_confirmed = team_stopped or team_paused or executions_cancelled or (
                 response.ok and isinstance(response.payload, dict) and response.payload.get("success") is True
@@ -1979,8 +1987,23 @@ class AgentRuntime:
         request: AgentRequest,
         *,
         generation: int | None,
+        local_pause_transition: bool = False,
     ) -> None:
-        """Publish pause completion after business streams exit, retaining observers."""
+        """Publish pause completion after business streams exit, retaining observers.
+
+        Only the runtime that actually parked the Team transition may publish
+        the close-out. A fanned-out pause reaching another Pod (or an owner
+        after it is already paused) still returns an idempotent success, but
+        its close-out would duplicate the paused member and terminal frames.
+        """
+        if not local_pause_transition:
+            logger.info(
+                "[Runtime] Skipped Team pause completion without local pause transition: "
+                "session_id=%s generation=%s",
+                request.session_id,
+                generation,
+            )
+            return
         current = self._session_coordinator.snapshot_session(request.session_id)
         current_generation = current.generation if current is not None else None
         if (
