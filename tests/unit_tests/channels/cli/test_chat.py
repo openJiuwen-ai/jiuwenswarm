@@ -477,6 +477,37 @@ class TestInteractiveLoop:
         assert renderer.streamed_text == "Hello world"
 
     @pytest.mark.asyncio
+    async def test_stale_final_after_plan_follow_up_is_not_reprinted(self):
+        messages = [
+            {"type": "event", "event": "chat.final", "payload": {"content": "first answer"}},
+            # Trailing final from the previous stream, arriving after the
+            # renderer was reset for the follow-up turn.
+            {"type": "event", "event": "chat.final", "payload": {"content": "first answer"}},
+            {"type": "event", "event": "chat.delta", "payload": {"content": "second"}},
+            {"type": "event", "event": "chat.final", "payload": {"content": "second answer"}},
+        ]
+
+        from jiuwenswarm.channels.cli.chat import _run_interactive_loop
+
+        client = await self._make_connected_client(messages)
+        renderer = HumanRenderer()
+        request = {
+            "type": "req", "id": "r1", "method": "chat.send",
+            "is_stream": True,
+            "params": {"session_id": "s1", "content": "hi", "query": "hi",
+                       "mode": "code.plan", "cwd": "/tmp", "project_dir": "/tmp",
+                       "trusted_dirs": ["/tmp"]},
+        }
+        with (
+            patch("jiuwenswarm.channels.cli.chat.sys.stdin.isatty", return_value=True),
+            patch("builtins.input", side_effect=["next", "/exit"]),
+        ):
+            code = await _run_interactive_loop(client, renderer, request)
+
+        assert code == 0
+        assert renderer.streamed_text == "second answer"
+
+    @pytest.mark.asyncio
     async def test_team_control_final_envelopes_do_not_hide_answer(self):
         messages = [
             {
