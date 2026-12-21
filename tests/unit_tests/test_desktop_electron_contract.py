@@ -21,6 +21,7 @@ import agent_gateway
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GATEWAY_ROOT = Path(agent_gateway.__file__).resolve().parent
+GATEWAY_ATTACHMENT_SAFETY_PY = GATEWAY_ROOT / "common" / "attachment_safety.py"
 DESKTOP_APP_PY = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "desktop_app.py"
 MAIN_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "main.cjs"
 PRELOAD_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "preload.cjs"
@@ -504,7 +505,7 @@ def test_file_picker_whitelists_match() -> None:
     assert electron_forbidden == python_forbidden
     python_max_image = _py_literal(_desktop_app_assignments()["MAX_IMAGE_BYTES"])
     assert _js_number_const(main_source, "MAX_IMAGE_PICK_BYTES") == python_max_image
-    # desktop_app 与 file_picker 的同形常量也互相钉住, 防止 Python 内部漂移。
+    # desktop_app 与 gateway 共享的同形常量也互相钉住, 防止 Python 内部漂移。
     for name in (
         "ATTACHMENT_DIALOG_EXTENSIONS",
         "IMAGE_EXTENSIONS",
@@ -516,7 +517,7 @@ def test_file_picker_whitelists_match() -> None:
         elif name == "IMAGE_EXTENSIONS":
             assert _py_assignment_value(FILE_PICKER_PY, name) == python_images
         elif name == "FORBIDDEN_DOCUMENT_EXTENSIONS":
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_forbidden
+            assert _py_assignment_value(GATEWAY_ATTACHMENT_SAFETY_PY, name) == python_forbidden
         else:
             assert _py_assignment_value(FILE_PICKER_PY, name) == python_max_image
 
