@@ -43,7 +43,7 @@ def _tasks(loop: asyncio.AbstractEventLoop) -> list[dict]:
             chain.append(_frame(frame))
             coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None)
         waiter = getattr(task, "_fut_waiter", None)
-        tasks.append({"actor": f"task-{id(task)}", "stack": chain,
+        tasks.append({"actor": f"task-{id(task)}", "stack": chain, "loop": id(loop),
                       "awaiting": f"task-{id(waiter)}" if isinstance(waiter, asyncio.Task) else None})
         if len(tasks) >= 128:
             break

@@ -14,12 +14,12 @@ MESSAGES = {
     "skill_stale": ("The session used a stale skill index snapshot.", "该会话的 Skill 索引快照已过期。"),
     "ambiguous_tool": ("Repeated call ID in the same scope. Pairing is ambiguous.",
                        "同一作用域内调用编号重复，无法唯一匹配工具结果。"),
-    "worker_stack": ("Three stale heartbeats showed the same Worker business stack. Inspect the top frame.",
-                     "三次心跳滞后时 Worker 业务栈一致，请检查栈顶调用。"),
-    "gateway_lock": ("Gateway delivery waited for the Front send lock. Check the lock holder.",
-                     "向 Gateway 投递时等待 Front 发送锁，请检查锁持有者。"),
-    "gateway_send": ("The WebSocket write to Gateway was slow. Check transport and peer consumption.",
-                     "向 Gateway 发送 WebSocket 消息耗时较长，请检查传输及对端消费。"),
+    "worker_stack": ("Three diagnostics repeated a Worker stack. Verify with fresh probes in case of a cached heartbeat.",
+                     "三条诊断记录中的 Worker 栈一致，可能复用了缓存心跳，请使用独立探针复核。"),
+    "gateway_lock": ("A Front send waited for the lock. Verify the request in the slow-send log before attribution.",
+                     "Front 发送有锁等待，请先用慢发送日志核实对应的请求。"),
+    "gateway_send": ("A WebSocket write was slow. Verify the request in the Front slow-send log.",
+                     "WebSocket 写入较慢，请先用 Front 慢发送日志核实对应的请求。"),
     "ipc_lock": ("IPC writers waited for the write lock. Check the current writer and flow control.",
                  "IPC 写入方等待写锁，请检查当前写入者和流控状态。"),
     "schedule": ("Loop callback delayed. Inspect this loop's thread and awaiting tasks.",
@@ -194,6 +194,43 @@ PROFILE_STATUS = {
 }
 
 
+BOUNDARY = {
+    "worker_stall": ("The Worker reported a stalled request. Compare loop stacks with IPC and CPU progress.",
+                     "Worker 报告请求停滞，请对照事件循环栈、IPC 收包和 CPU 进展。"),
+    "gateway_lock": ("Front spent most of the slow send waiting for the Gateway lock. Check who held it.",
+                     "Front 的慢发送主要耗时在等待 Gateway 发送锁，请核对持锁者。"),
+    "gateway_write": ("The WebSocket write dominated the slow send. Check peer reads and backpressure.",
+                      "慢发送主要耗时在 WebSocket 写入，请核对对端读取和背压。"),
+    "ipc_retained": ("IPC delivery was deferred or an ACK could not be sent. Check reattachment and replay.",
+                     "IPC 投递延后或回执未能发出，请核对重连和重放。"),
+    "negative_ack": ("A frame was rejected or negatively acknowledged. Check forwarding and later replay.",
+                     "帧被拒收或收到否定回执，请核对转发与后续重放。"),
+    "gateway_forward": ("Forwarding to Gateway failed. Check route lifetime and connection state.",
+                        "Gateway 转发出现失败，请核对路由有效期和连接状态。"),
+    "worker_failure": ("Worker execution or publication failed. Inspect the earliest failure reference.",
+                       "Worker 执行或发布失败，请检查最早的异常记录。"),
+    "client_render": ("A client rendering failure was recorded. Verify the event and reducer state.",
+                      "客户端记录了渲染失败，请核对事件和状态处理。"),
+    "business_error": ("History recorded an application error. Check the producing operation.",
+                       "会话历史记录了业务错误，请检查产生该错误的操作。"),
+}
+SUPPORT = {
+    "observed": ("Observed boundary only", "仅确认异常边界"),
+    "wire": ("Matched send, rejection and negative ACK on one wire", "已匹配同一帧的发送、拒收和否定回执"),
+    "probe": ("Two independent probes matched the delayed loop frame", "两次独立探针采样匹配到延迟循环中的同一栈帧"),
+}
+CHAIN_GAPS = {
+    "ambiguous_attempt": ("Conflicting identities for one dispatch", "同一调度存在身份冲突"),
+    "unbound_stall": ("Stall missing an exact active Worker dispatch", "停滞记录无法绑定到唯一在执行的 Worker 调度"),
+    "missing_birth": ("No valid same-birth Worker samples bracketing the stall", "停滞前后缺少同一创建时间的有效 Worker 样本"),
+    "unconfirmed_wire": ("No unique ordered send, rejection and negative ACK on one wire",
+                         "无法按顺序匹配同一帧的唯一发送、拒收和否定回执"),
+    "unconfirmed_stack": ("No independent repeated loop-frame match", "缺少独立采样的重复循环栈帧匹配"),
+    "untimed": ("Untimed deviations excluded from ordering", "异常事件缺少时间，未参与排序"),
+    "no_dispatch": ("Deviation without a unique dispatch", "异常无法绑定唯一调度"),
+}
+
+
 def localize(result: dict, lang: str) -> None:
     if result.get("attach") in PROFILE_STATUS:
         result["message"] = PROFILE_STATUS[result["attach"]][int(lang == "zh")]
@@ -203,6 +240,12 @@ def localize(result: dict, lang: str) -> None:
         result["message"] = (
             f"{description}  {top['frame']} · {top['samples']}/{result['stack_samples']} ({top['share_pct']}%)"
         )
+    causality = result.get("causality", {})
+    for chain in causality.get("chains", []):
+        chain["message"] = BOUNDARY[chain["boundary"]][int(lang == "zh")]
+        chain["support_message"] = SUPPORT[chain["support"]][int(lang == "zh")]
+    for gap in causality.get("gaps", []):
+        gap["message"] = CHAIN_GAPS[gap["code"]][int(lang == "zh")]
     for entry in result.get("observations", []):
         entry["message"] = MESSAGES[entry["code"]][int(lang == "zh")]
     for key in ("baseline", "target"):
@@ -584,6 +627,54 @@ def markdown(result: dict, lang: str) -> str:
                 lines.append(f"  - {edge['waiter']} → {edge['lock']} → {edge['owner'] or '?'}")
             for stack in row["persistent"][:4]:
                 lines.append(f"  - {stack['actor']} ×{stack['count']} " + " → ".join(stack["stack"][-5:]))
+    causal = result.get("causality", {})
+    if causal.get("chains") or causal.get("gaps"):
+        lines.append("## " + tr("Cross-component evidence", "跨组件归因证据"))
+        for chain in causal["chains"][-12:]:
+            lines.append(f"### {chain['request_id']} · {chain['dispatch_id']} · " +
+                         tr("Peer generation", "协议代次") + f" {chain.get('generation', '?')}")
+            lines.extend([chain["message"], chain["support_message"]])
+            for title, row in ((tr("Last progress", "异常前进展"), chain["last_progress"]),
+                               (tr("First observed deviation", "首个可见偏差"), chain["first_deviation"])):
+                detail = f"{clock(row['timestamp'])} · {row['type']} · {row['ref']}" if row else "?"
+                lines.append(f"- {title}  {detail}")
+            if chain.get("wire_path"):
+                lines.append("- " + " → ".join(f"{p['type']} ({p['ref']})" for p in chain["wire_path"]))
+            stall = chain.get("stall")
+            if stall:
+                lines.append("- " + tr("Heartbeat age / last IPC receive age", "心跳年龄 / IPC 最近收包距今") +
+                             f"  {stall['worker_loop_beat_age']} s / {stall.get('last_rx_age', '?')} s · "
+                             f"PID {stall['pid']} · {stall['receipt_ref']}")
+                if stall.get("stack"):
+                    lines.append("  - " + " ← ".join(stall["stack"][:4]))
+            resource = chain.get("resources")
+            if resource:
+                lines.append(f"- {resource['identity']} · CPU {resource['cpu_pct_one_core']}% · "
+                             f"RSS Δ {size(resource['rss_delta'])} · " + " → ".join(resource["refs"]))
+                lines.append("  - " + tr("Host CPU / memory", "主机 CPU / 内存") +
+                             f"  {resource['host_cpu_pct']}% / {resource['host_memory_pct']}%")
+                if "read_bytes_per_second" in resource or "write_bytes_per_second" in resource:
+                    lines.append("  - " + tr("Worker read / write", "Worker 读 / 写") +
+                                 f"  {resource.get('read_bytes_per_second', '?')} / "
+                                 f"{resource.get('write_bytes_per_second', '?')} B/s")
+                if resource.get("matched_frame"):
+                    lines.append(f"  - {resource['thread']} · {resource['matched_frame']}")
+                if resource.get("task_candidates"):
+                    lines.append("  - " + tr("Possible tasks on this loop", "该循环中的候选协程任务") +
+                                 "  " + ", ".join(resource["task_candidates"]))
+            for activity in chain["overlapping"]:
+                lines.append("- " + tr("Overlapping activity", "同期活动") +
+                             f"  {activity.get('tool_name') or activity['type']} · {activity['ref']}" +
+                             (f" → {activity['end_ref']}" if activity.get("end_ref") else "") +
+                             (f" · {activity['subject']}" if activity.get("subject") else ""))
+            if chain["subsequent"]:
+                lines.append("- " + tr("Later events", "后续事件") + "  " +
+                             " → ".join(f"{p['type']} ({p['ref']})" for p in chain["subsequent"]))
+        for gap in causal["gaps"]:
+            lines.append(f"- {gap['message']} × {gap['count']} · " + " · ".join(gap["refs"]))
+        if causal["chains"]:
+            lines.append(tr("Overlap and event order alone cannot establish causation.",
+                            "仅凭时间重叠和事件先后无法确认因果关系。"))
     transport = result.get("transport", {})
     if transport.get("lifecycle"):
         lines.append("## " + tr("Lifecycle and recovery", "生命周期与恢复"))

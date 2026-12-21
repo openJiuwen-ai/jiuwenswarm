@@ -209,7 +209,7 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
     if name == "report" and args.save:
         result["_diagram"] = diagram(data, result, args.lang)
     if name == "timeline":
-        return {key: result[key] for key in ("diagnosis_id", "session_id", "window", "events", "gaps", "counts", "transport", "observations")}
+        return {key: result[key] for key in ("diagnosis_id", "session_id", "window", "events", "gaps", "counts", "transport", "causality", "observations")}
     return result
 
 

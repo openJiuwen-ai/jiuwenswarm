@@ -59,6 +59,8 @@ def correlate(events: list[dict]) -> None:
                     for row in rows:
                         # Later transport attempts cannot identify an earlier unnumbered history turn.
                         if row.get("source") != "history":
+                            if key == "generation" and key not in row and row.get("wire_id"):
+                                row["inferred_generation"] = True
                             row.setdefault(key, next(iter(candidates)))
 
 
@@ -216,7 +218,7 @@ def communication(events: list[dict], samples: list[dict], leads: list[dict]) ->
         kind = event["type"]
         if kind in LIFECYCLE or "worker_exit_code" in event or "reason_code" in event:
             history.append(event)
-        if kind != "supervisor.diagnostics" and event.get("request_id") and kind.startswith((
+        if kind not in ("supervisor.diagnostics", "supervisor.forwarding") and event.get("request_id") and kind.startswith((
                 "front.", "worker.", "supervisor.", "gateway.", "web.",
                 "socket.", "client.", "http.", "websocket.", "sse.", "ipc.")):
             attempts[tuple(event.get(k) for k in CONTEXT)].append(event)

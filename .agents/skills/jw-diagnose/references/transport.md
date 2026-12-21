@@ -29,6 +29,20 @@ Compare consecutive values of `receive_pending`, `send_pending`, their byte coun
 
 For interrupted flows check wrong-generation rejection, route replacement, replay cursors and duplicate delivery. Verify the final state after reconnect. Historical cases include `B_20261204_1057_control-thread-isolation` and `B_20261214_1425_session-burst-backpressure`. Look up the evidence and version in the bugfix index only after reconstructing the incident.
 
+## Incident chains
+
+Run `timeline --diagnosis-id RUN --request-id RID --lang en --format json` on an existing capture. Use `session --session-id SID --lang zh --format json` for a live investigation with session history. The same analysis is available in `analyze` and `report`. The visible event limit applies after reconstruction.
+
+Read `causality.chains` by dispatch. Check the last recorded progress, first visible deviation and subsequent outcomes against their references. An earlier event may be missing. The helper keeps the latest 40 chains and renders up to 12 in text. Inspect `omitted` and narrow the selection when necessary. Check `causality.gaps` even when the list is empty.
+
+- `observed` identifies an abnormal boundary. A later failure or recovery on the same route may have an independent cause.
+- `wire` requires one Worker send, Supervisor rejection and negative Worker ACK in order for one wire ID and peer generation. For an earlier failed Front or Supervisor send, verify the same sequence on the send and rejection. A retry, missing generation or conflicting sequence can prevent this match.
+- `probe` joins a [Worker stall](stalls.md#verify-the-running-request) to two fresh, independent loop stack observations. It corroborates the frame. Inspect the code and progress counters to establish why it stopped.
+
+Keep local Supervisor epochs separate from peer generations. A diagnostic can show an active forward for a different request from the stalled task. Gateway timing in that snapshot can describe the last completed send. Use the request-specific Front slow-send log to distinguish lock wait from WebSocket write time.
+
+Only use overlapping tool intervals and measured model spans as context. Verify actor, operation and ownership. Shared request IDs across attempts suppress these joins. A child agent's error does not establish the terminal outcome of the parent request. Check transport delivery, history and browser rendering independently.
+
 ## Automated evidence
 
 Inspect `timeline --diagnosis-id RUN --request-id RID --format json`. The transport section separates dispatch, generation, Worker instance, round and attempt. ACK lookup uses wire ID and generation. A missing required ACK means unseen within this window. Inspect replay, route replacement and ignored ACKs. INFO logs can suppress intermediate streaming frames, so a sequence gap cannot by itself prove a loss. Report explicit delivery failure separately from missing observations. Cross-check lifecycle events against Worker process samples.
