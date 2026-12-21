@@ -583,3 +583,29 @@ async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeyp
 
     assert not result.ok
     assert result.payload["error"] == "ReadTimeout"
+
+
+async def test_nonstreaming_execution_error_records_failure_type(monkeypatch):
+    from openjiuwen.harness import observability as harness_observability
+
+    adapter = _adapter_ready(monkeypatch)
+    spans = []
+    monkeypatch.setattr(
+        harness_observability,
+        "close_agent_run_span",
+        lambda _handle, **kwargs: spans.append(kwargs),
+    )
+    _install_stream(
+        adapter,
+        [{"type": "execution.error", "payload": {
+            "message": "provider down", "code": "provider_error",
+        }}],
+    )
+    request = _chat_request()
+    request.is_stream = False
+
+    result = await adapter.process_message_impl(request, {"query": "你好"})
+
+    assert not result.ok
+    assert result.payload["error"] == "provider down"
+    assert spans[-1]["error_type"] == "provider_error"

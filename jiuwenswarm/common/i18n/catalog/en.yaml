@@ -81,4 +81,5 @@ runtime.dll_guard.approval_title: "Permission requested by a running command"
 runtime.dll_guard.approval_question: "Allow this operation?\n\n```json\n{resource}\n```"
 
 model_retry.notice: "Model call failed; retrying{counter}. Reason: {reason}"
+model_retry.notice_no_reason: "Model call failed; retrying{counter}."
 task.failure: "Task failed"

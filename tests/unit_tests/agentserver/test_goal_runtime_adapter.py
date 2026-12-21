@@ -1277,6 +1277,30 @@ def test_execution_error_preserves_message_and_omits_unsafe_diagnostics():
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "execution error"
 
 
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_execution_error_sanitizes_sensitive_message_and_falls_back(as_dict):
+    payload = {"message": "ReadTimeout: Authorization: Bearer secret", "detail": "Fallback"}
+    frame = {"type": "execution.error", "payload": payload}
+    if not as_dict:
+        frame = SimpleNamespace(**frame)
+
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+    assert event["message"] == "ReadTimeout"
+    assert "secret" not in str(event)
+
+    payload["message"] = "Bearer secret"
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+    assert event["message"] == "Fallback"
+
+    payload["message"] = '{"error": "secret"}'
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+    assert event["message"] == "Fallback"
+
+    payload["detail"] = "Authorization: Bearer secret"
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+    assert event["message"] == "execution error"
+
+
 def test_task_failure_projects_the_same_safe_reason_for_sdk_and_dict_frames():
     text = "RateLimitError: Authorization: Bearer secret"
     payload = {"type": "task_failed", "data": [{"text": text}]}

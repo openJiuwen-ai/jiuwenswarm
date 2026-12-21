@@ -66,7 +66,17 @@ def test_no_safe_reason_keeps_original_retry_text(content):
     chunk = SimpleNamespace(type="llm_output", payload={
         "retrying": True, "attempt": 1, "max_attempts": 10, "content": content,
     })
-    assert parse_stream_chunk(chunk)["content"] == "Model call failed; retrying (1/10)."
+    with bind_preferred_language_memo(user_id=None, language="en", preference_language="en"):
+        assert parse_stream_chunk(chunk)["content"] == "Model call failed; retrying (1/10)."
+
+
+@pytest.mark.parametrize("content", ["[Retry 1/10]", "Bearer secret", '{"error":"secret"}', None])
+def test_no_safe_reason_notice_follows_configured_language(content):
+    chunk = SimpleNamespace(type="llm_output", payload={
+        "retrying": True, "attempt": 1, "max_attempts": 10, "content": content,
+    })
+    with bind_preferred_language_memo(user_id=None, language="zh", preference_language="zh"):
+        assert parse_stream_chunk(chunk)["content"] == "模型调用失败，正在重试（1/10）。"
 
 
 @pytest.mark.parametrize("retrying", [None, False, "true"])
@@ -89,10 +99,20 @@ def test_retry_without_counters_still_has_a_short_notice():
         type="llm_output", payload={"retrying": True, "content": ""},
     )
 
-    parsed = parse_stream_chunk(chunk)
+    with bind_preferred_language_memo(user_id=None, language="en", preference_language="en"):
+        parsed = parse_stream_chunk(chunk)
 
     assert parsed["event_type"] == "chat.notice"
     assert parsed["content"] == "Model call failed; retrying."
+
+
+def test_retry_without_counters_follows_chinese_language():
+    chunk = SimpleNamespace(type="llm_output", payload={"retrying": True, "content": ""})
+
+    with bind_preferred_language_memo(user_id=None, language="zh", preference_language="zh"):
+        parsed = parse_stream_chunk(chunk)
+
+    assert parsed["content"] == "模型调用失败，正在重试。"
 
 
 def test_timeout_without_counters_has_no_empty_parentheses():
@@ -113,7 +133,8 @@ def test_retry_notice_does_not_stringify_invalid_metadata():
         },
     )
 
-    parsed = parse_stream_chunk(chunk)
+    with bind_preferred_language_memo(user_id=None, language="en", preference_language="en"):
+        parsed = parse_stream_chunk(chunk)
 
     assert parsed["content"] == "Model call failed; retrying."
     assert "diagnostic" not in str(parsed)
