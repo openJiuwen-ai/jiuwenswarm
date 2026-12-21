@@ -349,7 +349,8 @@ async def test_mcp_consumed_once_or_cancelled_on_scope_exit(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unconsumed_memory_released_even_on_cancel(monkeypatch):
+@pytest.mark.parametrize("registered", [False, True])
+async def test_unconsumed_memory_released_even_on_cancel(monkeypatch, registered):
     from jiuwenswarm.agents.harness.common.memory import external_memory_config as cfg
 
     monkeypatch.setattr(cfg, "is_cloud_deployment", lambda: True)
@@ -357,7 +358,9 @@ async def test_unconsumed_memory_released_even_on_cancel(monkeypatch):
     monkeypatch.setattr(cfg, "get_external_memory_config", lambda _: {"provider": "officeace_cloud"})
     req = chat()
     rail = SimpleNamespace(prepare_recall=Mock(), discard_prepared_recall=AsyncMock())
-    adapter = SimpleNamespace(_build_external_memory_rail=Mock(return_value=rail))
+    adapter = interface_deep.JiuWenSwarmDeepAdapter()
+    adapter.mark_as_session_scoped(req.session_id)
+    monkeypatch.setattr(adapter, "_build_external_memory_rail", Mock(return_value=rail))
     with pytest.raises(asyncio.CancelledError):
         async with chat_startup.cold_chat(req):
             chat_startup.prepare_cloud_recall(adapter, chat())
@@ -365,9 +368,10 @@ async def test_unconsumed_memory_released_even_on_cancel(monkeypatch):
             chat_startup.prepare_cloud_recall(adapter, req)
             assert adapter._external_memory_rail is rail
             rail.prepare_recall.assert_called_once_with("r", "hello")
+            adapter._external_memory_rail_registered = registered
             raise asyncio.CancelledError
     rail.discard_prepared_recall.assert_awaited_once_with("r")
-    assert adapter._external_memory_rail is None
+    assert adapter._external_memory_rail is (rail if registered else None)
 
 
 @pytest.mark.asyncio
@@ -382,6 +386,48 @@ async def test_rejected_hook_does_not_open_or_create_storage(monkeypatch, tmp_pa
         async with pipeline._chat_scope(chat()):
             pytest.fail("rejected request reached dispatch")
     assert not root.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["directory", "inspect", "prepare"])
+async def test_optional_jsonl_failure_keeps_normal_dispatch(monkeypatch, tmp_path, stage):
+    hook = AsyncMock()
+    monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", hook)
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.delenv("CHECKPOINT_JSONL_ROOT", raising=False)
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: tmp_path)
+    target = {"directory": "get_checkpoint_dir", "inspect": "inspect_default_jsonl",
+              "prepare": "prepare_default_jsonl"}[stage]
+    failure = AsyncMock() if stage == "prepare" else Mock()
+    failure.side_effect = RuntimeError("optional probe failed")
+    monkeypatch.setattr(checkpoint_db, target, failure)
+    previous = CheckpointerFactory.get_checkpointer()
+    req = chat(params={"mode": "flash", "query": "hello"})
+    with pytest.raises(RuntimeError, match="normal restore failed"):
+        async with pipeline._chat_scope(req):
+            assert CheckpointerFactory.get_checkpointer() is previous
+            assert chat_startup.prepared_checkpointer(tmp_path, ("default", "default")) is None
+            raise RuntimeError("normal restore failed")
+    hook.assert_awaited_once_with(req)
+    failure.assert_called_once()
+    assert chat_startup._cold_start.get() is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_jsonl_preparation_stops_dispatch(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.delenv("CHECKPOINT_JSONL_ROOT", raising=False)
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: tmp_path)
+    monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", AsyncMock())
+    setup = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(checkpoint_db, "prepare_default_jsonl", setup)
+    with pytest.raises(asyncio.CancelledError):
+        async with pipeline._chat_scope(chat(params={"mode": "flash", "query": "hello"})):
+            pytest.fail("cancellation must propagate before dispatch")
+    setup.assert_awaited_once()
+    assert chat_startup._cold_start.get() is None
 
 
 @pytest.mark.asyncio
@@ -409,18 +455,19 @@ async def test_plan_warmup_never_reuses_stale_pause_state(tmp_path, initial, mon
     from jiuwenswarm.server.runtime.agent_adapter import plan_pause_helpers as plan
 
     req = chat()
-    adapter = SimpleNamespace(_checkpointer=object(), _workspace_dir=tmp_path)
+    cp = object()
     sid = req.session_id
     if initial:
         plan.write_plan_pause_to_file(tmp_path, sid, {"old": True})
     events = []
     monkeypatch.setattr("jiuwenswarm.perf.timing_log.emit_timing", lambda event, **kw: events.append(event))
     async with chat_startup.cold_chat(req) as owner:
-        owner.update(checkpointer=adapter._checkpointer, tasks=[])
-        chat_startup.warm_plan_pause_path(adapter, chat(), sid)
-        chat_startup.warm_plan_pause_path(adapter, req, "another")
+        owner.update(checkpointer=cp, tasks=[])
+        chat_startup.warm_plan_pause_path(chat(), sid, tmp_path, cp)
+        chat_startup.warm_plan_pause_path(req, "another", tmp_path, cp)
+        chat_startup.warm_plan_pause_path(req, sid, tmp_path, object())
         assert not owner["tasks"]
-        chat_startup.warm_plan_pause_path(adapter, req, sid)
+        chat_startup.warm_plan_pause_path(req, sid, tmp_path, cp)
         await asyncio.gather(*owner["tasks"])
         assert events == ["plan_pause_probe_start", "plan_pause_probe_end"]
         if initial:
@@ -443,7 +490,7 @@ async def test_plan_read_off_loop_and_no_file_access_for_invalid_probe(tmp_path,
     bad = chat(session_id="../escape")
     async with chat_startup.cold_chat(bad) as owner:
         owner.update(checkpointer=adapter._checkpointer, tasks=[])
-        chat_startup.warm_plan_pause_path(adapter, bad, bad.session_id)
+        chat_startup.warm_plan_pause_path(bad, bad.session_id, tmp_path, adapter._checkpointer)
         assert not owner["tasks"]
     threads, events = [], []
 

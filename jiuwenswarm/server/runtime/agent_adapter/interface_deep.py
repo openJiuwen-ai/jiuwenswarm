@@ -11182,7 +11182,9 @@ class JiuWenSwarmDeepAdapter:
                 # The tenant, permissions, thread and workspace are now bound. Neither
                 # read depends on constructing the agent or registering its tools.
                 if mode == "flash" and self._is_session_scoped_adapter and bootstrap_request is not None:
-                    chat_startup.warm_plan_pause_path(self, bootstrap_request, self._parent_session_id)
+                    chat_startup.warm_plan_pause_path(
+                        bootstrap_request, self._parent_session_id, self._workspace_dir, self._checkpointer,
+                    )
                     if self._external_memory_rail is None:
                         try:
                             chat_startup.prepare_cloud_recall(self, bootstrap_request)
@@ -21371,6 +21373,21 @@ class JiuWenSwarmDeepAdapter:
             session_id=self._parent_session_id,
             thread_id=self._parent_thread_id,
         )
+
+    def prepare_external_memory_rail(self, session_id: str) -> Any | None:
+        """Stage a session-local rail for later registration by the adapter."""
+        if self._parent_session_id != session_id or self._external_memory_rail is not None:
+            return None
+        rail = self._build_external_memory_rail()
+        if rail is None or not hasattr(rail, "prepare_recall"):
+            return None
+        self._external_memory_rail = rail
+        return rail
+
+    def release_prepared_memory_rail(self, rail: Any) -> None:
+        """Drop only this request's rail if registration did not take ownership."""
+        if self._external_memory_rail is rail and not self._external_memory_rail_registered:
+            self._external_memory_rail = None
 
     async def _handle_external_memory_rail_by_config(self):
         """Register / unregister ExternalMemoryRail based on config.

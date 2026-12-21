@@ -28,6 +28,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interrupt_resume_helpers import (
 )
 from jiuwenswarm.server.runtime.agent_adapter.plan_pause_helpers import (
     post_agent_execute_for_session,
+    try_commit_agent_for_session,
 )
 from jiuwenswarm.server.runtime.agent_adapter.session_flag_proxy import build_flag_proxy
 from jiuwenswarm.server.runtime.chat_startup import start_todo_commit
@@ -175,12 +176,7 @@ async def prepare_stale_todo_cleanup_for_request(
             # Keep the retry on ordinary I/O failures and on older Core versions.
             saved = False
             try:
-                inner = session._inner
-                save = getattr(inner.checkpointer(), "try_commit_agent", None)
-                if save is None:
-                    await post_agent_execute_for_session(session)
-                else:
-                    saved = await save(inner)
+                saved = await try_commit_agent_for_session(session)
             finally:
                 if saved:
                     await session.close_stream()

@@ -35,6 +35,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.utils import get_root_dir
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.server.runtime.chat_startup import mock_warmup
+from jiuwenswarm.server.runtime.session import PREWARM_SESSION_ID
 
 logger = logging.getLogger(__name__)
 
@@ -298,8 +299,9 @@ async def _run_query(query: str, channel_id: str, mode: str, timeout_s: float, m
     config_base = _build_warmup_config_base() if mock_model else get_config()
     # Cloud launchers also call this entry point directly, bypassing AgentWebSocketServer.
     flash = config_base.get("flash")
-    if mock_model and mode == "agent" and isinstance(flash, dict) and flash.get("enabled") is True:
-        mode = "flash"
+    if mock_model and mode == "agent":
+        if isinstance(flash, dict) and flash.get("enabled") is True:
+            mode = "flash"
     agent: Any = None
     t0 = time.perf_counter()
     try:
@@ -321,7 +323,7 @@ async def _run_query(query: str, channel_id: str, mode: str, timeout_s: float, m
     request = AgentRequest(
         request_id=f"prewarm-{uuid4().hex[:12]}",
         channel_id=channel_id,
-        session_id=f"{channel_id}_session",
+        session_id=PREWARM_SESSION_ID,
         req_method=ReqMethod.CHAT_SEND,
         enable_memory=False if mock_model else None,
         params={"query": query, "mode": mode, "log_as_user": False},

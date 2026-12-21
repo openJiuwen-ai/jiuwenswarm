@@ -430,22 +430,36 @@ async def test_failed_query_response_is_not_success(monkeypatch):
     assert all("query ok" not in call.args[0] for call in log.info.call_args_list)
 
 
-def test_internal_warmup_never_reads_or_queues_user_history(monkeypatch, tmp_path):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["__prewarm__", "officeclaw"])
+@pytest.mark.parametrize("mock_model", [True, False])
+async def test_internal_warmup_never_reads_or_queues_user_history(monkeypatch, tmp_path, channel, mock_model):
     from jiuwenswarm.server.runtime.session import session_history, session_metadata
 
-    sid = "__prewarm___session"
-    monkeypatch.setattr(session_history, "get_read_history_path", MagicMock(side_effect=AssertionError))
+    agent = _patch_phase3(monkeypatch)
+    await warmup_deep_agent_query(channel_id=channel, mock_model=mock_model)
+    request = agent.process_message.await_args.args[0]
+    assert request.channel_id == channel
+    sid = request.session_id
+    assert sid == "__prewarm___session"
+    user_history = tmp_path / "history.jsonl"
+    lookup = MagicMock(return_value=user_history)
+    monkeypatch.setattr(session_history, "get_read_history_path", lookup)
     assert not session_history.history_exists(sid)
+    lookup.assert_not_called()
     monkeypatch.setattr(session_history, "_WRITE_QUEUE", MagicMock())
     monkeypatch.setattr(session_metadata, "_METADATA_QUEUE", MagicMock())
     session_history.append_history_record(
-        session_id=sid, channel_id="__prewarm__", request_id="prewarm-x", role="assistant",
+        session_id=sid, channel_id=channel, request_id=request.request_id, role="assistant",
         content="warmup ok", timestamp=1, sessions_root=tmp_path,
     )
     session_metadata._enqueue_write(sid, {}, sessions_root=tmp_path)
+    session_metadata.init_session_metadata(session_id=sid, channel_id=channel, sessions_root=tmp_path)
     assert not session_history._WRITE_QUEUE.mock_calls
     assert not session_metadata._METADATA_QUEUE.mock_calls
     assert not list(tmp_path.iterdir())
+    user_history.touch()
+    assert session_history.history_exists("officeclaw_session")
 
 
 @pytest.mark.asyncio

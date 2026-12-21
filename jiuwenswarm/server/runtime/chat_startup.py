@@ -46,20 +46,18 @@ async def cold_chat(request: AgentRequest):
         finally:
             owner.clear()
             if rail is not None:
-                registered = getattr(adapter, "_external_memory_rail_registered", False)
-                if adapter._external_memory_rail is rail and not registered:
-                    adapter._external_memory_rail = None
+                adapter.release_prepared_memory_rail(rail)
                 await rail.discard_prepared_recall(request.request_id)
 
 
-def warm_plan_pause_path(adapter, request, session_id: str) -> None:
+def warm_plan_pause_path(request, session_id: str, workspace_dir, checkpointer) -> None:
     """Warm metadata during agent construction. Never cache a pause decision or snapshot."""
     owner = _cold_start.get()
     if not owner or owner.get("request") is not request or "tasks" not in owner:
         return
-    if owner["checkpointer"] is not getattr(adapter, "_checkpointer", None):
+    if owner["checkpointer"] is not checkpointer:
         return
-    if session_id != request.session_id or not getattr(adapter, "_workspace_dir", None):
+    if session_id != request.session_id or not workspace_dir:
         return
     if not isinstance(request.params, dict) or request.params.get("mode") not in (None, "", "agent", "agent.plan"):
         return
@@ -71,7 +69,7 @@ def warm_plan_pause_path(adapter, request, session_id: str) -> None:
     except ValueError:
         return  # The normal restore reports invalid IDs before any speculative file access.
     probe = asyncio.get_running_loop().run_in_executor(
-        None, copy_context().run, probe_plan_pause_path, Path(adapter._workspace_dir), session_id, request.request_id,
+        None, copy_context().run, probe_plan_pause_path, Path(workspace_dir), session_id, request.request_id,
     )
     owner["tasks"].append(probe)
 
@@ -122,15 +120,13 @@ def prepare_cloud_recall(adapter, request: AgentRequest) -> None:
     owner = _cold_start.get()
     if not owner or owner.get("request") is not request or "rail" in owner:
         return
-    if getattr(adapter, "_parent_session_id", request.session_id) != request.session_id:
-        return
     params = request.params or {}
     query = params.get("query") or params.get("content")
-    if (
-        not isinstance(query, str) or not query.strip() or query.lstrip().startswith("/")
-        or request.enable_memory is False or params.get("source") or params.get("answers")
-        or params.get("eternal_conversation_enabled") or params.get("team")
-    ):
+    if not isinstance(query, str) or not query.strip() or query.lstrip().startswith("/"):
+        return
+    if request.enable_memory is False or params.get("source") or params.get("answers"):
+        return
+    if params.get("eternal_conversation_enabled") or params.get("team"):
         return
     from jiuwenswarm.agents.harness.common.memory.external_memory_config import (
         get_external_memory_config,
@@ -145,9 +141,8 @@ def prepare_cloud_recall(adapter, request: AgentRequest) -> None:
         or get_external_memory_config(config).get("provider") != "officeace_cloud"
     ):
         return
-    rail = adapter._build_external_memory_rail()
-    if rail is None or not hasattr(rail, "prepare_recall"):
+    rail = adapter.prepare_external_memory_rail(request.session_id)
+    if rail is None:
         return
     owner.update(rail=rail, adapter=adapter)
-    adapter._external_memory_rail = rail
     rail.prepare_recall(request.request_id, query)

@@ -166,11 +166,11 @@ def _default_office_chat(request: AgentRequest) -> bool:
     if not isinstance(params, dict) or params.get("mode") not in (None, "", "agent", "agent.plan", "flash"):
         return False
     query = _request_query_text(request)
-    if (
-        not query or query.startswith("/") or _is_team_metadata_mode(request.metadata or {})
-        or params.get("team") or params.get("team_name") or params.get("source") or "answers" in params
-        or params.get("work_mode") not in (None, "", "work")
-    ):
+    if not query or query.startswith("/"):
+        return False
+    if _is_team_metadata_mode(request.metadata or {}) or params.get("team") or params.get("team_name"):
+        return False
+    if params.get("source") or "answers" in params or params.get("work_mode") not in (None, "", "work"):
         return False
     try:
         ids = TenantAgentPool.extract_ids(request)
@@ -178,8 +178,7 @@ def _default_office_chat(request: AgentRequest) -> bool:
         return False
     return (
         ids == ("default", "default", "default")
-        and not TenantAgentPool._is_cron_session_request(request)
-        and not TenantAgentPool._is_interrupt_resume_request(request)
+        and not TenantAgentPool.is_cron_or_interrupt_resume(request)
         and TenantAgentPool.require_officeclaw_agent(request) is None
     )
 
@@ -193,9 +192,18 @@ def _stored_chat_mode_allows_startup(request: AgentRequest) -> bool:
             request.session_id.strip(), cache_bust=True, enable_writeback=False,
             sessions_root=_sessions_dir_for_request(request),
         )
-    except (OSError, ValueError):
+    except Exception:
+        logger.warning("Skipping speculative startup after session metadata lookup failed", exc_info=True)
         return False  # Leave metadata errors to normal routing.
     return str(metadata.get("mode") or "").strip().lower() in ("", "unknown", "agent", "agent.plan", "flash")
+
+
+async def _preload_jsonl_session(preload, session_id: str) -> None:
+    try:
+        await preload(session_id)
+    except Exception:
+        # A failed preload retires its handle. The normal pre_run still has to restore the session.
+        logger.warning("Skipping speculative JSONL preload", exc_info=True)
 
 
 @asynccontextmanager
@@ -221,14 +229,17 @@ async def _chat_scope(request: AgentRequest):
 
         stack.push_async_callback(drain)
         setup = None
-        if checkpoint_db.get_configured_checkpoint_type() == "jsonl":
-            base = checkpoint_db.get_checkpoint_dir()
-            # Submit now so synchronous hook work also overlaps the read-only path checks.
-            emit_timing("jsonl_inspect_start", request_id=request.request_id, session_id=request.session_id)
-            setup = asyncio.get_running_loop().run_in_executor(
-                None, copy_context().run, checkpoint_db.inspect_default_jsonl, base,
-            )
-            tasks.append(setup)
+        try:
+            if checkpoint_db.get_configured_checkpoint_type() == "jsonl":
+                base = checkpoint_db.get_checkpoint_dir()
+                # Submit before the hook, even if the hook never yields.
+                emit_timing("jsonl_inspect_start", request_id=request.request_id, session_id=request.session_id)
+                setup = asyncio.get_running_loop().run_in_executor(
+                    None, copy_context().run, checkpoint_db.inspect_default_jsonl, base,
+                )
+                tasks.append(setup)
+        except Exception:
+            logger.warning("Skipping speculative JSONL inspection", exc_info=True)
         await _trigger_before_chat_request_hook(request)
         if not _default_office_chat(request):
             yield
@@ -238,9 +249,9 @@ async def _chat_scope(request: AgentRequest):
             return
         owner = await stack.enter_async_context(cold_chat(request))
         await stack.enter_async_context(prefetch_request_mcp_tools(request))
-        if setup is not None and checkpoint_db.get_configured_checkpoint_type() == "jsonl":
-            cp = None
-            try:
+        cp = None
+        try:
+            if setup is not None and checkpoint_db.get_configured_checkpoint_type() == "jsonl":
                 inspected = await setup
                 emit_timing("jsonl_inspect_joined", request_id=request.request_id, session_id=request.session_id)
                 conf = checkpoint_db.build_checkpointer_conf(
@@ -249,19 +260,19 @@ async def _chat_scope(request: AgentRequest):
                 # Custom roots may resolve differently for the tenant and process.
                 if checkpoint_db.get_checkpoint_dir() == base and inspected[0] == conf:
                     cp = await checkpoint_db.prepare_default_jsonl(inspected)
-            except (OSError, ValueError, checkpoint_db.CheckpointMigrationError):
-                # The adapter still performs normal validation and migration before serving.
-                logger.warning("Skipping speculative JSONL setup", exc_info=True)
-            if cp is not None:
-                owner.update(base=base, conf=inspected[0], checkpointer=cp, tasks=tasks)
-                stack.enter_context(CheckpointerFactory.use_checkpointer(cp))
-                preload = getattr(cp, "preload_session", None)
-                if preload is not None:
-                    # pre_run joins through the handle lock, never a second file lock.
-                    emit_timing("jsonl_preload_scheduled", request_id=request.request_id, session_id=request.session_id)
-                    tasks.append(asyncio.create_task(preload(request.session_id.strip())))
-                    # Dispatch the file worker before synchronous routing or extension code runs.
-                    await asyncio.sleep(0)
+        except Exception:
+            # The adapter still performs normal validation and migration before serving.
+            logger.warning("Skipping speculative JSONL setup", exc_info=True)
+        if cp is not None:
+            owner.update(base=base, conf=inspected[0], checkpointer=cp, tasks=tasks)
+            stack.enter_context(CheckpointerFactory.use_checkpointer(cp))
+            preload = getattr(cp, "preload_session", None)
+            if preload is not None:
+                # pre_run joins through the handle lock, never a second file lock.
+                emit_timing("jsonl_preload_scheduled", request_id=request.request_id, session_id=request.session_id)
+                tasks.append(asyncio.create_task(_preload_jsonl_session(preload, request.session_id.strip())))
+                # Dispatch the file worker before synchronous routing or extension code runs.
+                await asyncio.sleep(0)
         yield
 
 

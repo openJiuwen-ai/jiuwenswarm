@@ -215,10 +215,24 @@ async def persist_checkpoint_for_session(
             await session.post_run()
 
 
+def _checkpoint_session(session: Any) -> Any:
+    actual_session = resolve_actual_session(session)
+    return getattr(actual_session, "_inner", actual_session)
+
+
+async def try_commit_agent_for_session(session: Any) -> bool:
+    """Only a confirmed save allows the caller to skip the normal post_run retry."""
+    inner = _checkpoint_session(session)
+    save = getattr(inner.checkpointer(), "try_commit_agent", None)
+    if save is None:
+        await post_agent_execute_for_session(session)
+        return False
+    return await save(inner)
+
+
 async def post_agent_execute_for_session(session: Any, checkpointer: Any | None = None) -> None:
     """Flush session state to checkpointer without post_run."""
-    actual_session = getattr(session, "_parent", session) or session
-    inner = getattr(actual_session, "_inner", actual_session)
+    inner = _checkpoint_session(session)
     cp = checkpointer if checkpointer is not None else CheckpointerFactory.get_checkpointer()
     await cp.post_agent_execute(inner)
 

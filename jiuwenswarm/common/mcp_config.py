@@ -17,7 +17,7 @@ import time
 import weakref
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 from urllib.parse import urlparse
@@ -2584,7 +2584,7 @@ class _RequestDiscovery:
 @dataclass
 class _DiscoveryScope:
     request_id: str
-    pending: dict[tuple[str, str], _RequestDiscovery] = field(default_factory=dict)
+    pending: dict[tuple[str, str], _RequestDiscovery] = dataclass_field(default_factory=dict)
 
 
 _request_discovery: ContextVar[_DiscoveryScope | None] = ContextVar("request_mcp_discovery", default=None)
@@ -2677,7 +2677,9 @@ def _take_discovery_worker(key: tuple[str, str], params: Mapping[str, Any]) -> _
     if scope is None or scope.request_id != key[0]:
         return None
     entry = scope.pending.get(key)
-    if not entry or not entry.consumed or not entry.worker.alive or not entry.task.done():
+    if not entry or not entry.consumed:
+        return None
+    if not entry.worker.alive or not entry.task.done():
         return None
     if entry.task.cancelled() or entry.task.exception() is not None:
         return None
