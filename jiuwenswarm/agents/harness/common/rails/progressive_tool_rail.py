@@ -1443,6 +1443,13 @@ class ProgressiveToolRail(DeepAgentRail):
                 names.add(name)
         return names
 
+    def _is_meta_invoke_target(self, tool_name: str) -> bool:
+        """元工具不能再经 invoke_tool 代理，避免递归。"""
+        lowered = str(tool_name or "").strip().lower()
+        if lowered in {"tools_search", "invoke_tool"}:
+            return True
+        return lowered in {name.lower() for name in self._meta_tool_names()}
+
     def _register_meta_tool_in_resource_mgr(self, tool: Any) -> None:
         """Register or replace session-scoped meta tool in resource_mgr."""
         qualified_id = str(tool.card.id)
@@ -2621,29 +2628,53 @@ class ProgressiveToolRail(DeepAgentRail):
         # 已注册时视为常驻可见；未注册名单名走下方"未注册"回落，不得声称
         # 常驻可见（BUG20261117410859）。floor 命中按卡片规范名小写归一
         # 比较（CR-14），与 schema floor 分支 / deferred 池 / 反查同一策略。
+        canonical_name = tool_name
+        if registered_card is not None:
+            card_name = str(getattr(registered_card, "name", "") or "").strip()
+            if card_name:
+                canonical_name = card_name
+        eager_names = {str(item).strip().lower() for item in self.eager_tools}
         floor_names = {item.lower() for item in self._protected_eager_tools}
         resident_floor = (
             registered_card is not None
-            and str(getattr(registered_card, "name", "") or "").strip().lower()
-            in floor_names
+            and canonical_name.lower() in floor_names
         )
         resident_visible = (
-            tool_name in self.eager_tools
+            tool_name.strip().lower() in eager_names
+            or canonical_name.lower() in eager_names
             or _is_pinned_schema_tool(tool_name, registered_card)
+            or _is_pinned_schema_tool(canonical_name, registered_card)
             or resident_floor
         )
-        if resident_visible:
-            return {
-                "success": False,
-                "error": f"工具 '{tool_name}' 是常驻可见工具，可直接调用，无需通过 invoke_tool。",
-                "tool_name": tool_name,
-            }
-
         target_tool_card = None
-        for tool in self._cached_deferred_tool_infos:
-            if str(getattr(tool, "name", "") or "") == tool_name:
-                target_tool_card = tool
-                break
+        if resident_visible and registered_card is not None:
+            # 元工具互相代理会递归；其余常驻工具改写为真实执行。
+            # 模型同时看到 invoke_tool 与 send_file_to_user 时仍可能走代理，
+            # 只拒绝会让发送失败后回合直接结束。
+            if self._is_meta_invoke_target(canonical_name) or self._is_meta_invoke_target(
+                tool_name
+            ):
+                return {
+                    "success": False,
+                    "error": (
+                        f"工具 '{canonical_name}' 是元工具，请直接调用，"
+                        "无需通过 invoke_tool。"
+                    ),
+                    "tool_name": canonical_name,
+                }
+            logger.info(
+                "%s rewrite resident invoke_tool target=%s",
+                _LOG_PREFIX,
+                canonical_name,
+            )
+            tool_name = canonical_name
+            target_tool_card = registered_card
+
+        if target_tool_card is None:
+            for tool in self._cached_deferred_tool_infos:
+                if str(getattr(tool, "name", "") or "") == tool_name:
+                    target_tool_card = tool
+                    break
 
         if target_tool_card is None:
             agent = self._resolve_runtime_agent()

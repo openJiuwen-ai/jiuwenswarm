@@ -3,9 +3,11 @@
 """recall_compressed_context stays in the model tools schema once registered."""
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from openjiuwen.core.foundation.tool import ToolCard
+from openjiuwen.core.runner import Runner
 
 from openjiuwen.harness.prompts.sections import SectionName
 
@@ -229,20 +231,28 @@ async def test_lazy_load_off_keeps_input_order_for_non_disabled_tools() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invoke_tool_tells_model_to_call_registered_recall_directly() -> None:
-    """A schema-visible recall tool is not deferred, so invoke_tool must not say it is missing."""
+async def test_invoke_tool_executes_registered_recall() -> None:
+    """A schema-visible recall tool is not deferred; wrapping it must still execute."""
     recall = _card(_RECALL)
     deferred = _card("ordinary_deferred")
     rail = ProgressiveToolRail(eager_tools=["read_file"])
     rail._cached_all_tool_infos = [recall, deferred]
     rail._cached_deferred_tool_infos = [deferred]
 
-    registered = await rail._invoke_target_tool(
-        None,
-        InvokeToolInput(tool_name=_RECALL, arguments={}),
-    )
-    assert registered["success"] is False
-    assert "可直接调用" in registered["error"]
+    target = SimpleNamespace()
+
+    async def _invoke(inputs, **kwargs):
+        return "recalled"
+
+    target.invoke = _invoke
+    with patch.object(Runner.resource_mgr, "get_tool", return_value=target):
+        registered = await rail._invoke_target_tool(
+            None,
+            InvokeToolInput(tool_name=_RECALL, arguments={}),
+        )
+    assert registered["success"] is True
+    assert registered["tool_name"] == _RECALL
+    assert registered["result"] == "recalled"
 
     rail._cached_all_tool_infos = []
     missing = await rail._invoke_target_tool(

@@ -6,8 +6,9 @@
 - declared（required_skill）工具不走 floor，保持技能门控："可见 ⟺ 可直接调用"
 - floor 优先于 eager 交集；DisabledToolsRail 黑名单仍最高优先
 - 显式置空 [] 关闭保护；缺省键时代码内置默认名单生效（主/subagent/team 共用）
-- deferred 池排除保护名单工具；tools_search / invoke_tool 对其给出"已直接可见"指引
+- deferred 池排除保护名单工具；tools_search 对其给出"已直接可见"指引
   （反查与 deferred 池同契约：大小写不敏感，回复用卡片规范名）
+- 已注册 floor 工具经 invoke_tool 误包装时改写为真实执行，不再拒绝
 - 排序稳定性与 prompt allowlist 同步（eager → protected；declared 名单名被剔除；
   装配期缓存空窗返回未过滤名单，缓存填充后经 listener 回调补同步）
 - 禁用名单优先于 floor：反查/代理入口禁用复核大小写归一，不得给出"直接可见"指引
@@ -20,10 +21,12 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 import yaml
+from openjiuwen.core.runner import Runner
 from openjiuwen.harness.prompts.builder import SystemPromptBuilder
 
 from jiuwenswarm.agents.harness.common.rails.progressive_tool_rail import (
@@ -294,22 +297,35 @@ async def test_search_tools_floor_hint_is_case_insensitive():
     assert "未找到" not in result["message"]
 
 
+async def _invoke_with_target(rail, tool_name: str, arguments: dict, result_value="ok"):
+    target = SimpleNamespace()
+
+    async def _invoke(inputs, **kwargs):
+        return result_value
+
+    target.invoke = _invoke
+    with patch.object(Runner.resource_mgr, "get_tool", return_value=target):
+        return await rail._invoke_target_tool_with_binding(
+            None, SimpleNamespace(tool_name=tool_name, arguments=arguments)
+        )
+
+
 @pytest.mark.asyncio
-async def test_invoke_tool_hints_resident_for_floor_tool():
-    """invoke_tool 代理 floor 工具不得报"未注册"——指引直接调用。"""
+async def test_invoke_tool_executes_resident_floor_tool():
+    """已注册 floor 工具被 invoke_tool 包装时必须真实执行，不得报未注册或拒绝。"""
     rail, agent = _build_rail(
         eager_tools=["tools_search", "invoke_tool", "read_file"],
         protected_eager_tools=["open_pptx"],
     )
     await _run_turn(rail, agent, _WHITELIST_MODEL)
 
-    result = await rail._invoke_target_tool_with_binding(
-        None, SimpleNamespace(tool_name="open_pptx", arguments={})
-    )
+    result = await _invoke_with_target(rail, "open_pptx", {}, "pptx-ok")
 
-    assert result["success"] is False
-    assert "常驻可见" in result["error"]
-    assert "未注册" not in result["error"]
+    assert result["success"] is True
+    assert result["tool_name"] == "open_pptx"
+    assert result["result"] == "pptx-ok"
+    assert "未注册" not in str(result)
+    assert "常驻可见" not in str(result)
 
 
 @pytest.mark.asyncio
@@ -537,8 +553,57 @@ async def test_invoke_tool_disabled_floor_tool_case_insensitive():
 
 
 @pytest.mark.asyncio
-async def test_invoke_tool_floor_hint_is_case_insensitive():
-    """CR-14：invoke 代理与 tools_search 反查策略一致——非规范大小写名单工具同样答"常驻可见"。"""
+async def test_invoke_tool_floor_execute_is_case_insensitive():
+    """CR-14：invoke 代理与 tools_search 反查策略一致——非规范大小写名单工具同样执行规范名。"""
+    rail, agent = _build_rail(
+        eager_tools=["tools_search", "invoke_tool", "read_file"],
+        protected_eager_tools=["open_pptx"],
+    )
+    await _run_turn(rail, agent, _WHITELIST_MODEL)
+
+    result = await _invoke_with_target(rail, "OPEN_PPTX", {}, "pptx-ok")
+
+    assert result["success"] is True
+    assert result["tool_name"] == "open_pptx"
+    assert result["result"] == "pptx-ok"
+    assert "未注册" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_invoke_tool_executes_wrapped_send_file_to_user():
+    """生产故障：模型用 invoke_tool 包装 send_file_to_user 时必须真正发送。"""
+    rail, agent = _build_rail(
+        eager_tools=["tools_search", "invoke_tool", "read_file", "send_file_to_user"],
+        protected_eager_tools=["send_file_to_user"],
+        cards=[_card("read_file"), _card("send_file_to_user")],
+    )
+    await _run_turn(rail, agent, _WHITELIST_MODEL)
+    seen: dict = {}
+
+    target = SimpleNamespace()
+
+    async def _invoke(inputs, **kwargs):
+        seen["inputs"] = inputs
+        return {"success": True, "sent": True}
+
+    target.invoke = _invoke
+    with patch.object(Runner.resource_mgr, "get_tool", return_value=target):
+        result = await rail._invoke_target_tool_with_binding(
+            None,
+            SimpleNamespace(
+                tool_name="send_file_to_user",
+                arguments={"abs_file_path_list": ["/tmp/report.csv"]},
+            ),
+        )
+
+    assert result["success"] is True
+    assert result["tool_name"] == "send_file_to_user"
+    assert seen["inputs"]["abs_file_path_list"] == ["/tmp/report.csv"]
+
+
+@pytest.mark.asyncio
+async def test_invoke_tool_rejects_meta_tool_targets():
+    """元工具不能再经 invoke_tool 代理，避免递归。"""
     rail, agent = _build_rail(
         eager_tools=["tools_search", "invoke_tool", "read_file"],
         protected_eager_tools=["open_pptx"],
@@ -546,12 +611,11 @@ async def test_invoke_tool_floor_hint_is_case_insensitive():
     await _run_turn(rail, agent, _WHITELIST_MODEL)
 
     result = await rail._invoke_target_tool_with_binding(
-        None, SimpleNamespace(tool_name="OPEN_PPTX", arguments={})
+        None, SimpleNamespace(tool_name="tools_search", arguments={"tool_name": "mcp_x"})
     )
 
     assert result["success"] is False
-    assert "常驻可见" in result["error"]
-    assert "未注册" not in result["error"]
+    assert "元工具" in result["error"]
 
 
 def test_resolve_protected_eager_tools_semantics():

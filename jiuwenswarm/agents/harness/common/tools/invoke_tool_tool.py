@@ -29,7 +29,10 @@ class InvokeToolInput(BaseModel):
 
     tool_name: str = Field(
         ...,
-        description="目标工具名，必须精确匹配 tools_search 返回的工具名",
+        description=(
+            "目标工具名。按需工具须精确匹配 tools_search 返回的工具名；"
+            "若误填了当前已可见的非元工具，本调用会直接执行该工具。"
+        ),
     )
     arguments: dict[str, Any] = Field(
         default_factory=dict,
@@ -63,6 +66,8 @@ class InvokeToolTool(Tool):
                 "调用按需可见工具。入参 tool_name 须与 tools_search / 导航列表中的注册名一致，"
                 "arguments 根据 tools_search 返回的 input_schema 构造。"
                 "目标工具不在当前 tools schema 中时，须通过本工具间接执行。"
+                "若误把当前已可见的非元工具当作目标，本工具会直接执行该工具；"
+                "tools_search 与 invoke_tool 自身不能作为目标。"
             ),
             input_params=_model_schema(InvokeToolInput),
             properties={"resilience": {"timeout_s": None}},

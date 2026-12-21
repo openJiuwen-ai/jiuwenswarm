@@ -69,6 +69,42 @@ async def test_before_tool_call_blocks_switch_mode_exit_in_plan_mode() -> None:
 
 
 @pytest.mark.asyncio
+async def test_before_tool_call_blocks_invoke_wrapped_switch_mode_exit_in_plan_mode() -> None:
+    rail = CodeAgentModeRail(allowed_tools=["switch_mode"])
+    agent = MagicMock()
+    plan_state = SimpleNamespace(mode="plan", plan_slug="test-plan")
+    agent.load_state.return_value = SimpleNamespace(plan_mode=plan_state)
+    rail._agent = agent
+
+    parent = AsyncMock()
+    with patch.object(CodeAgentModeRail.__bases__[0], "before_tool_call", parent):
+        ctx = SimpleNamespace(
+            session=SimpleNamespace(),
+            inputs=SimpleNamespace(
+                tool_name="invoke_tool",
+                tool_call=SimpleNamespace(
+                    id="call_1",
+                    name="invoke_tool",
+                    arguments={
+                        "tool_name": "switch_mode",
+                        "arguments": {"mode": "normal"},
+                    },
+                ),
+                tool_args={
+                    "tool_name": "switch_mode",
+                    "arguments": {"mode": "normal"},
+                },
+            ),
+            extra={},
+        )
+        await rail.before_tool_call(ctx)
+
+    parent.assert_not_awaited()
+    assert was_skipped(ctx) is True
+    assert ctx.inputs.tool_name == "invoke_tool"
+
+
+@pytest.mark.asyncio
 async def test_before_tool_call_blocks_non_git_write_in_plan_mode() -> None:
     rail = CodeAgentModeRail(allowed_tools=["bash"])
     agent = MagicMock()

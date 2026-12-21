@@ -177,6 +177,30 @@ async def test_model_with_tool_calls_is_released_without_judging(tmp_path, sent,
 
 
 @pytest.mark.asyncio
+async def test_invoke_tool_wrapped_send_records_receipt(tmp_path, sent, verdict) -> None:
+    """invoke_tool 包装的发送调用必须按内层 send_file_to_user 记账回执。"""
+    rail, session, path, turn_ctx = await _setup(tmp_path)
+    tool_ctx = SimpleNamespace(
+        session=session,
+        inputs=ToolCallInputs(
+            tool_name="invoke_tool",
+            tool_args={
+                "tool_name": "send_file_to_user",
+                "arguments": {"abs_file_path_list": [path]},
+            },
+            tool_call=SimpleNamespace(id="call-invoke-send"),
+            tool_result="ok",
+        ),
+        extra=dict(turn_ctx.extra),
+    )
+    sent.add(path)
+    await rail.after_tool_call(tool_ctx)
+    state = turn_ctx.extra[artifact_delivery.DELIVERY_SUMMARY_EXTRA_KEY]
+    assert artifact_delivery.path_key(path) in state.receipts
+    assert artifact_delivery.path_key(path) in state.attempted
+
+
+@pytest.mark.asyncio
 async def test_receipt_consumes_candidates_and_stops_hold(tmp_path, sent, verdict) -> None:
     rail, session, path, turn_ctx = await _setup(tmp_path)
     tool_ctx = _tool_ctx(session, path)

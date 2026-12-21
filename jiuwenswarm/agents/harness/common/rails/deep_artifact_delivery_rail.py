@@ -14,7 +14,8 @@ Flash 把它排在 ``ArtifactPostProcessRail`` 之前作为混入类；模型调
   不在豁免范围时补一条发送提醒（合成调用，系统不代发），否则放行正文。未挂 HOLD
   （末两轮 / 无催办额度 / 无发送工具）时同样判定一次，只写结论、不提醒，保证回合
   收尾的未交付清单不会漏掉这些产物。
-- ``after_tool_call``：消费 ``send_file_to_user`` 的真实回执（路径 + 版本指纹）。
+- ``after_tool_call``：消费 ``send_file_to_user`` 的真实回执（路径 + 版本指纹）；
+  经 ``invoke_tool`` 包装的发送调用先解包再记账。
 - ``after_invoke``：无条件提交未决的 HOLD；仍未送达的产物写入未交付清单，由
   终态帧以 ``chat.system_notice`` 如实提示。
 
@@ -56,6 +57,7 @@ from jiuwenswarm.agents.harness.common.rails.artifact_delivery import (
     path_key,
     send_request_args,
     send_request_paths,
+    unwrap_delivery_send,
     undelivered_notice,
 )
 from jiuwenswarm.agents.harness.common.rails.todo_close_gate import (
@@ -360,14 +362,17 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
         await super().after_tool_call(ctx)
         inputs = ctx.inputs
-        if not isinstance(inputs, ToolCallInputs) or inputs.tool_name != DELIVERY_NUDGE_TOOL_NAME:
+        if not isinstance(inputs, ToolCallInputs):
+            return
+        tool_name, tool_args = unwrap_delivery_send(inputs.tool_name, inputs.tool_args)
+        if tool_name != DELIVERY_NUDGE_TOOL_NAME:
             return
         if is_delivery_nudge(getattr(inputs, "tool_call", None)):
             return
         state = self._state(ctx)
         if state is None:
             return
-        args = send_request_args(inputs.tool_args)
+        args = send_request_args(tool_args)
         paths = send_request_paths(args)
         if not paths:
             return

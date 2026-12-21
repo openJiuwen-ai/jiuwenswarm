@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION` / `_partition_sent_files` / `_collapse_same_content_paths` / `resolve_delivery_candidates`）、`jiuwenswarm/agents/harness/common/rails/artifact_delivery.py`（交付判定的纯函数与模型调用）、`jiuwenswarm/agents/harness/common/rails/deep_artifact_delivery_rail.py`（交付守卫，Flash / Deep 共用）、`jiuwenswarm/agents/harness/flash/rails/flash_artifact_delivery_rail.py`（Flash 组合类）、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（文件发送提示） |
-| 最近一次修订日期 | 2026-12-19 |
-| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放） |
+| 最近一次修订日期 | 2026-12-21 |
+| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放）、[[B_33]]（invoke_tool 包装发送时解包回执） |
 
 ## 范围 / 边界
 
@@ -116,7 +116,7 @@ Code 没有交付守卫，也没有系统直发。
   「路径 + 发送时版本指纹 `(size, mtime_ns)`」；候选解析复用 `resolve_delivery_candidates`
   （台账已送达 / 同请求已投递 / 不存在的文件不计入）。
 - **逐文件回执**（[[B_32]]）　`confirmed_delivery_versions` 在本会话成功表中核对请求、文件身份及显式目标覆盖，版本取自发送时的回执。批量文件采样记录本身不能证明其中任一项已送达。候选集还会排除进行中的预占和同内容副本，禁止根据候选差集登记成功。
-- **逐文件尝试**　记录当前回合实际调用发送工具的路径，内部提醒不记为尝试。对仍应交付的候选，按路径区分发送失败和未尝试。只有当前缺失项中仍有尝试后未确认送达的文件，才允许消耗第二次提醒。
+- **逐文件尝试**　记录当前回合实际调用发送工具的路径，内部提醒不记为尝试。外层工具为 `invoke_tool` 且内层是 `send_file_to_user` 时，先解包再按发送入参记账尝试与回执。对仍应交付的候选，按路径区分发送失败和未尝试。只有当前缺失项中仍有尝试后未确认送达的文件，才允许消耗第二次提醒。
 - **过程文件排除**：`_work/` 下的技能运行暂存文件（契约 / IR / 回执 / 校验报告）在
   本回合存在非 `_work` 候选时不进候选集；整轮产物都在 `_work` 时保留，避免用户确实
   要求在该目录产出时静默漏交付。按文件名 / 后缀排除中间产物不在本规约内。
@@ -141,4 +141,4 @@ Code 没有交付守卫，也没有系统直发。
   之后、`turn.complete` 之前以 `chat.system_notice` 追加该文案。
 - **先发后改**：已送达的文件之后又被改写，不触发补发循环，只以 `version_updated`
   进清单。
-- 回归入口：`test_flash_artifact_delivery_guard.py`（守卫行为）、`test_deep_artifact_delivery_guard.py`（Deep 装配 / hook 去重 / 双 HOLD 提交）、`test_turn_finalizer_rail.py`、`test_delivery_prompt_renaming.py`。
+- 回归入口：`test_flash_artifact_delivery_guard.py`（守卫行为，含 invoke_tool 包装发送的回执）、`test_deep_artifact_delivery_guard.py`（Deep 装配 / hook 去重 / 双 HOLD 提交）、`test_turn_finalizer_rail.py`、`test_delivery_prompt_renaming.py`。

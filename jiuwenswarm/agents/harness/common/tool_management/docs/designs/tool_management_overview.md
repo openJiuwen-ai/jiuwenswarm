@@ -70,7 +70,7 @@ Progressive rail 另含 **OfficeClaw 请求域** MCP tool allowlist 绑定（见
 ## 术语表（精简）
 
 - **eager / skill-gated / schema-pinned / deferred**：四类可见性分类
-- **schema-pinned**：`recall_compressed_context` 已注册、未 disabled、非 skill-gated 时恒在 schema，追加在 eager + active skill-gated 之后；不进 deferred / 导航 / 搜索 / invoke 代理
+- **schema-pinned**：`recall_compressed_context` 已注册、未 disabled、非 skill-gated 时恒在 schema，追加在 eager + active skill-gated 之后；不进 deferred / 导航 / 搜索；invoke 误包装时改写执行
 - **meta-tools**：swarm 的 tools_search + invoke_tool
 - **disabled_tools**：配置级黑名单
 - **inherit_to_subagents=False**：主 agent progressive 不下发给子代理

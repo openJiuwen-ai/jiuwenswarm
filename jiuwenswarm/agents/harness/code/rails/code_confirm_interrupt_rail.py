@@ -12,6 +12,8 @@ from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmInterruptRail
 
+from jiuwenswarm.agents.harness.code.rails.invoke_tool_unwrap import InvokeToolRewrite
+
 _SWITCH_MODE_EXIT_PLAN_MSG_CN = (
     "[AgentModeRail] plan 模式下不能用 switch_mode 退出。"
     "请先调用 exit_plan_mode 提交计划，再在对话中回复「按计划实现」等批准执行；"
@@ -73,6 +75,15 @@ class CodeConfirmInterruptRail(ConfirmInterruptRail):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._agent: Any | None = None
+
+    async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
+        """Treat invoke_tool wrapping switch_mode as a direct switch_mode call."""
+        rewrite = InvokeToolRewrite(ctx)
+        rewrite.apply()
+        try:
+            await super().before_tool_call(ctx)
+        finally:
+            rewrite.restore()
 
     def init(self, agent: Any) -> None:
         """Capture the stateful Code/DeepAgent rather than callback ReActAgent."""

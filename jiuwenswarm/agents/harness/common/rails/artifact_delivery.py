@@ -126,6 +126,25 @@ def send_request_paths(tool_args: Any) -> list[str]:
     return [str(item).strip() for item in raw if str(item).strip()]
 
 
+def unwrap_delivery_send(tool_name: str, tool_args: Any) -> tuple[str, Any]:
+    """把 invoke_tool 包装的发送调用还原成 send_file_to_user 入参。
+
+    交付守卫的回执只认发送工具。模型经 invoke_tool 代理发送时，外层工具名
+    仍是 invoke_tool，不解包会漏记尝试和回执。
+    """
+    name = str(tool_name or "").strip()
+    if name != "invoke_tool":
+        return name, tool_args
+    payload = send_request_args(tool_args)
+    inner_name = str(payload.get("tool_name") or "").strip()
+    if inner_name != DELIVERY_NUDGE_TOOL_NAME:
+        return name, tool_args
+    inner_args = payload.get("arguments")
+    if isinstance(inner_args, str):
+        inner_args = send_request_args(inner_args)
+    return inner_name, inner_args if inner_args is not None else {}
+
+
 DELIVERY_CHECK_SYSTEM_PROMPT = (
     "你是文件交付核对器。根据给定的证据，判断本轮生成的候选文件是否需要发送给用户。\n"
     "只输出一个 JSON 对象，不要输出任何其他文字（包括思考过程或解释）。格式：\n"
@@ -286,5 +305,6 @@ __all__ = [
     "path_key",
     "send_request_args",
     "send_request_paths",
+    "unwrap_delivery_send",
     "undelivered_notice",
 ]

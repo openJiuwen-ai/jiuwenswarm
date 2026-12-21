@@ -183,6 +183,23 @@ function basename(path: string): string {
   return index >= 0 ? trimmed.slice(index + 1) : trimmed;
 }
 
+function innerInvokeArguments(raw: unknown): Record<string, unknown> | undefined {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch (_err) {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 /**
  * 工具行可读名：以后端 display_name（call_goal / 规则兜底）为权威来源。
  * 前端仅保留极薄兜底，避免与 Python tool_display 双实现漂移。
@@ -197,6 +214,20 @@ export function describeToolCall(
   }
 
   const n = normalize(toolCall.name);
+  if (n === 'invoke_tool') {
+    const innerName =
+      typeof toolCall.arguments?.tool_name === 'string' ? toolCall.arguments.tool_name.trim() : '';
+    if (innerName) {
+      return describeToolCall(
+        {
+          name: innerName,
+          arguments: innerInvokeArguments(toolCall.arguments?.arguments),
+          display_name: undefined,
+        },
+        t
+      );
+    }
+  }
   if (n === 'send_file_to_user') {
     const file = firstStringArg(toolCall.arguments, FILE_ARG_KEYS);
     const verb = t('chatUi.toolAction.sendFile');

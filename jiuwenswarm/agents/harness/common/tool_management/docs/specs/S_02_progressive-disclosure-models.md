@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / progressive-disclosure-models |
 | 关联模块 | jiuwenswarm progressive_tool_rail + agent-core progressive_tool_rail |
-| 最近一次修订日期 | 2026-11-21 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | [[F_01]] |
 
 ## 范围 / 边界
@@ -39,7 +39,7 @@
 ### Swarm 流（[[S_03]] 详述）
 
 1. 模型从 schema 看到 eager + floor（`protected_eager_tools`，BUG20261117410859：已注册、未 disabled、未声明 `required_skill` 的保护名单工具，注册即可见）+ 当前 skill-gated + schema-pinned（`recall_compressed_context`，未 disabled 且非 skill-gated）+ meta-tools。
-2. 对 deferred：先 `tools_search` 拿 schema，再 `invoke_tool` 执行。schema 可见工具（eager、floor 与 pinned）不是二者的合法目标——对已注册的 floor 工具反查会得到"已直接可见，请直接调用"指引（未注册名单名回落"未找到/未注册"文案，见 [[S_04]] N9）。
+2. 对 deferred：先 `tools_search` 拿 schema，再 `invoke_tool` 执行。schema 可见工具（eager、floor 与 pinned）不是 `tools_search` 的合法目标——对已注册的 floor 工具反查会得到"已直接可见，请直接调用"指引（未注册名单名回落"未找到/未注册"文案，见 [[S_04]] N9）。若模型仍用 `invoke_tool` 包装已注册的常驻非元工具，rail 改写并执行真实工具。
 3. `ProgressiveToolRail` 内闭包校验：disabled、OfficeClaw allowlist、deepresearch 上下文等。
 
 ### Core 流

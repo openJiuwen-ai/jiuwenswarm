@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_04 |
 | 状态 | 当前实现的真实描述（含未装配遗留机制的登记） |
-| 修订日期 | 2026-11-28 |
+| 修订日期 | 2026-12-21 |
 | 关联模块 | `jiuwenswarm/agents/harness/code/rails/code_plan_approval_interrupt_rail.py`（p78 现行审批门，357 行）<br>`jiuwenswarm/agents/harness/code/prompt/plan_approval.py`（常量、Web 三动作描述符、意图分类，368 行）<br>`jiuwenswarm/agents/harness/code/rails/code_agent_mode_rail.py`（批准后的模式恢复 / 正文压缩 / 延迟收尾消费面，325 行）<br>`jiuwenswarm/agents/harness/work/rails/work_agent_mode_rail.py`（76 行）+ `work/prompt/work_plan_prompts.py` 的 `WORK_PLAN_ALLOWED_TOOLS`（work profile plan 白名单）<br>`jiuwenswarm/agents/harness/code/rails/code_plan_approval_rail.py`（p76 文本审批，**未装配遗留**，226 行） |
 | 装配点 | 三处，均返回同一个 `PlanApprovalInterruptRail()` 实例类：① `server/runtime/agent_adapter/interface_deep.py` `_build_work_plan_approval_rail()`（~10580，`_RailBuildInfo("_work_plan_approval_rail")` ~10800，deep 与 work profile 共用）；② `server/runtime/agent_adapter/interface_code.py` `_build_plan_approval_rail()`（~1339），并在 `_get_current_agent_rails`（~1353-1369）纳入热重载覆盖；③ `agents/swarm/providers/code_rails.py` `build_team_plan_approval`（~375，`_is_team_plan_leader` 门控，team.plan leader 复用） |
 | 消费点 | `server/runtime/agent_adapter/interface.py`（~2256-2285 Web 动作 → confirm 载荷映射；~97/253 reminder 原文还原）<br>`agents/harness/common/rails/interrupt/interrupt_helpers.py`（~1078 ask_user 载荷增强）<br>`server/handlers/_shared.py`（~645 进 plan 轮记录 original_query）<br>`server/handlers/_default.py`（~201 消费 `PLAN_MODE_EXITED_EVENT_TYPE`） |
@@ -29,7 +29,7 @@
 ## 2. 核心不变量
 
 **N1 审批门在工具体执行前，优先级三明治**
-`PlanApprovalInterruptRail(ConfirmInterruptRail)`，`priority = 78`，`tool_names=["exit_plan_mode"]`——先于通用确认门 `CodeConfirmInterruptRail(80)` 抢占、后于 `AgentModeRail(85)`（plan 约束仍激活）。首次 `resolve_interrupt`（`user_input is None`）读计划文件构造审批消息并 `interrupt(InterruptRequest(..., auto_confirm_key="exit_plan_mode"))`；`init()` 绑定 `self._agent` 供读计划文件，`uninit()` 释放。
+`PlanApprovalInterruptRail(ConfirmInterruptRail)`，`priority = 78`，`tool_names=["exit_plan_mode"]`——先于通用确认门 `CodeConfirmInterruptRail(80)` 抢占、后于 `AgentModeRail(85)`（plan 约束仍激活）。`before_tool_call` 若外层是 `invoke_tool` 且内层为 `exit_plan_mode`，先解包再按直接调用审批；判定结束后恢复外层工具名，真实执行仍走 `invoke_tool`。首次 `resolve_interrupt`（`user_input is None`）读计划文件构造审批消息并 `interrupt(InterruptRequest(..., auto_confirm_key="exit_plan_mode"))`；`init()` 绑定 `self._agent` 供读计划文件，`uninit()` 释放。
 
 **N2 模式恢复发生在批准后的 resumed 调用内，而非下一轮**
 批准 → 中断恢复 → `ExitPlanModeTool.invoke()` 真正执行并在体内调 `restore_mode_after_plan_exit()`。这是对齐 Claude Code 的关键设计：不依赖"下一条用户消息"来恢复模式（p76 文本机制的做法，见 N15）。拒绝 → 工具体被 `skip_tool` 标记拦截、模型收到反馈错误、留在 plan 继续修订。
@@ -68,7 +68,7 @@ Web revise：`reject` + `custom_input` → `approved=False, feedback=修改意�
 `WORK_PLAN_ALLOWED_TOOLS`（16 项）：`enter_plan_mode` / `exit_plan_mode` / `ask_user` / `read_file` / `grep` / `list_files` / `glob` / `bash` / `write_file` / `edit_file` / `web_search` / `web_free_search` / `web_paid_search` / `fetch_webpage` / `web_fetch` / `web_fetch_webpage`。设计要点：① 白名单而非黑名单——工具集随配置 / 技能 / MCP 动态增长，黑名单会漏；② **排除 task_tool**——子代理有独立 session 与 plan_mode 状态，父 agent 的 plan 约束不传播，委派即可绕开只读约束（评审定论；待上游给 TaskTool 下发 plan 标记后再评估恢复）；③ 排除 `send_file_to_user` / `cron_create` / `switch_mode`（work 的 plan 开关由服务端控制）；④ 与 openjiuwen 基线 `DEFAULT_PLAN_MODE_ALLOWED_TOOLS`（12 项，**含 task_tool 与 switch_mode**，无 web 六件）的差异即 work 的定制面。`WorkAgentModeRail` 直接继承 `CodeAgentModeRail`，构造时只换 `allowed_tools` 与 `exit_plan_notification`；`before_model_call` 在**非 plan 态**追加隐藏 `switch_mode`（plan 态本就被 N14 的 switch_mode 拦截覆盖）。
 
 **N14 plan 态双闸：switch_mode 退出拦截 + bash 写操作正则**
-`CodeAgentModeRail.before_tool_call`：plan 态下 `switch_mode` 目标为 normal/auto 即拒绝（"请先调用 exit_plan_mode 提交计划等待审批"）——模式退出必须过审批门，模型不能单方面走；bash 命令命中 `_NON_GIT_WRITE_RE`（mkdir/touch/mv/cp/chmod/chown/dd/tee/wget/curl -O/rm -rf/压缩解压/`>`/`>>` 重定向）即拒绝。`write_file`/`edit_file` 不在拦截之列（计划文件本身需要写）。
+`CodeAgentModeRail.before_tool_call`：plan 态下 `switch_mode` 目标为 normal/auto 即拒绝（"请先调用 exit_plan_mode 提交计划等待审批"）——模式退出必须过审批门，模型不能单方面走；bash 命令命中 `_NON_GIT_WRITE_RE`（mkdir/touch/mv/cp/chmod/chown/dd/tee/wget/curl -O/rm -rf/压缩解压/`>`/`>>` 重定向）即拒绝。`write_file`/`edit_file` 不在拦截之列（计划文件本身需要写）。外层为 `invoke_tool` 时先解包内层工具名与参数再套用上述闸门，以及父类 plan 白名单；`CodeConfirmInterruptRail` 对包装后的 `switch_mode` 同样解包后确认或拒绝。
 
 **N15 p76 文本审批是未装配的遗留实现（如实登记）**
 `code_plan_approval_rail.py` 的 `PlanApprovalRail(DeepAgentRail)`（priority=76，after_tool_call 检测 exit_plan_mode 成功执行 → 抽取计划正文 → 若模式已被提前恢复则 `switch_mode(mode="plan")` 强制回 plan → 存 `agent._plan_approval_state` → tool_result 追加 `PENDING_APPROVAL_MARKER` 等下一条用户消息裁决）——**全仓无任何 import 消费**。其配套面同样无生产消费：`PENDING_APPROVAL_MARKER`（仅该遗留 rail 引用）、`APPROVED_NOTIFICATION` / `FEEDBACK_INJECTION` / `PLAN_USER_APPROVED_FLAG` / `PLAN_APPROVAL_EVENT_TYPE` / `APPROVE_CMD_PREFIX` / `REJECT_CMD_PREFIX` / `classify_plan_user_intent` / `is_user_approving` / `is_direct_plan_implement_request` / `extract_feedback_from_reject`（后五个仅测试引用，见 §7）。**现行机制只有 p78**。修改检查单建议清理（§9-1）。

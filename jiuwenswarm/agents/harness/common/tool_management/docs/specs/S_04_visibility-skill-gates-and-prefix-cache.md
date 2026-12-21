@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_04 / visibility-skill-gates-and-prefix-cache |
 | 关联模块 | progressive_tool_rail.py |
-| 最近一次修订日期 | 2026-11-26 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -38,8 +38,8 @@ prompt `# 可用工具` 段 allowlist：`ProgressiveToolRail.prompt_tool_allowli
 - **N5（disabled 全路径排除）**：disabled 工具不进 schema、不进导航、不进 tools_search/invoke（与 [[S_05]] 一致；模块头注释明确列出）。
 - **N6（OfficeClaw 请求域 MCP）**：progressive rail 通过 `jiuwenswarm.common.mcp_config` 绑定请求域 MCP tool id（`bind_office_claw_from_agent` / allowlist kwarg 等）；并发 live 检查 `is_office_claw_tool_name_live_concurrent`——属**可见性/可执行性**交界，非 MCP server 注册（[[S_06]]）。
 - **N7（deepresearch eager 绑定）**：deepresearch 相关工具名集合 `_DEEPRESEARCH_CONTEXT_TOOLS` 等在 eager 绑上下文（`_EAGER_DEEPRESEARCH_BINDINGS_KEY`）；改工具名须同步常量与 `test_progressive_deepresearch_context.py`。
-- **N8（schema-pinned 位次与排除）**：`recall_compressed_context` 的进 schema 条件以 disabled 与 skill gate 优先——被 disabled 或声明 skill gate 且当前 skill 不匹配时不 pin；pin 位次随 active skill 变化（追加在 eager + floor + active skill-gated 之后）。它不进 deferred / 导航 / `tools_search` / `invoke_tool` 代理，经代理调用会被拒绝并提示直接调用。
-- **N9（floor 与 deferred 池 / 探测链路互斥）**：floor 工具（非 declared、未 disabled）不进 deferred 池、不进导航列表；`tools_search` 反查与 `invoke_tool` 代理对**已注册的** floor 名字返回"已注册且直接可见，请直接调用"指引（与 eager/pinned 同款），不得报"未找到/未注册"——对已注册且可见的工具给出错误陈述会诱导模型改写策略或反复探测。反之，**未注册的名单名**（如 web 模式未挂 pptx 套件）必须回落既有"未找到/未注册"文案，虚假的"已注册"指引会诱导模型调用不存在的工具（TOOL_NOT_AVAILABLE → 空转）。名单匹配与 deferred 池一致采用**大小写不敏感**（小写归一），反查命中卡片后以卡片规范名判断与回复；大小写策略跨路径统一——反查、invoke 代理、schema floor 分支、deferred 池排除同一小写归一（CR-14），两条代理路径对同一查询不得给出相反结论。**disabled 优先级高于 floor/declared（N5）**：反查与 invoke 代理入口的禁用复核同样大小写归一，禁用工具（含非规范大小写查询）统一回落"已禁用/未找到"文案，不得给出"直接可见"指引（CR-14）。排序 key 与 allowlist 输出同样归一对齐（CR-16）：名单项大小写 ≠ 注册名时，schema 不得静默丢出该工具、allowlist 不得输出注册面之外的名字。
+- **N8（schema-pinned 位次与排除）**：`recall_compressed_context` 的进 schema 条件以 disabled 与 skill gate 优先——被 disabled 或声明 skill gate 且当前 skill 不匹配时不 pin；pin 位次随 active skill 变化（追加在 eager + floor + active skill-gated 之后）。它不进 deferred / 导航 / `tools_search`。`tools_search` 反查提示直接调用；`invoke_tool` 误包装已注册 pinned 工具时改写并执行真实工具。
+- **N9（floor 与 deferred 池 / 探测链路互斥）**：floor 工具（非 declared、未 disabled）不进 deferred 池、不进导航列表；`tools_search` 反查对**已注册的** floor 名字返回"已注册且直接可见，请直接调用"指引（与 eager/pinned 同款），不得报"未找到/未注册"。`invoke_tool` 对已注册 floor 名字改写并执行真实工具，同样不得报"未找到/未注册"。反之，**未注册的名单名**（如 web 模式未挂 pptx 套件）必须回落既有"未找到/未注册"文案，虚假的"已注册"指引会诱导模型调用不存在的工具（TOOL_NOT_AVAILABLE → 空转）。名单匹配与 deferred 池一致采用**大小写不敏感**（小写归一），反查命中卡片后以卡片规范名判断与回复；大小写策略跨路径统一——反查、invoke 代理、schema floor 分支、deferred 池排除同一小写归一（CR-14），两条代理路径对同一查询不得给出相反结论。**disabled 优先级高于 floor/declared（N5）**：反查与 invoke 代理入口的禁用复核同样大小写归一，禁用工具（含非规范大小写查询）统一回落"已禁用/未找到"文案，不得给出"直接可见"指引（CR-14）。排序 key 与 allowlist 输出同样归一对齐（CR-16）：名单项大小写 ≠ 注册名时，schema 不得静默丢出该工具、allowlist 不得输出注册面之外的名字。
 
 ## 数据结构 / 会话
 
@@ -79,6 +79,7 @@ SkillActiveStateRail 更新 active skill（skill 模块）
 - 改 required_skill 解析 → `test_skill_required_tool_visibility.py`
 - 改 pinned 进 schema / 位次 / 导航排除 → `test_progressive_recall_tool_visibility.py`
 - 改 floor 反查 / prompt allowlist 语义 → `test_progressive_protected_eager_tools.py` + `test_context_assemble_allowlist_compat.py`
+- 改常驻工具 invoke 改写 → `test_progressive_protected_eager_tools.py` + `test_progressive_recall_tool_visibility.py`
 
 ## 与其它 spec 的关系
 

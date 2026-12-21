@@ -12,6 +12,7 @@ from openjiuwen.harness.rails.interrupt.interrupt_base import RejectResult
 from jiuwenswarm.agents.harness.code.rails.code_confirm_interrupt_rail import (
     CodeConfirmInterruptRail,
 )
+from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 
 
 @pytest.mark.asyncio
@@ -95,3 +96,38 @@ def test_init_and_uninit_preserve_parent_lifecycle() -> None:
     parent_init.assert_called_once_with(agent)
     parent_uninit.assert_called_once_with(agent)
     assert rail._agent is None
+
+
+@pytest.mark.asyncio
+async def test_invoke_wrapped_switch_mode_exit_is_rejected_in_plan() -> None:
+    rail = CodeConfirmInterruptRail(tool_names=["switch_mode"])
+    agent = MagicMock()
+    plan_state = SimpleNamespace(mode="plan", plan_slug="test-plan")
+    agent.load_state.return_value = SimpleNamespace(plan_mode=plan_state)
+    agent.system_prompt_builder = SimpleNamespace(language="cn")
+    rail.init(agent)
+
+    session = MagicMock()
+    session.get_state.return_value = {}
+    tool_args = {
+        "tool_name": "switch_mode",
+        "arguments": {"mode": "normal"},
+    }
+    ctx = SimpleNamespace(
+        agent=SimpleNamespace(),
+        session=session,
+        inputs=SimpleNamespace(
+            tool_name="invoke_tool",
+            tool_args=tool_args,
+            tool_call=SimpleNamespace(id="call-1", name="invoke_tool", arguments=tool_args),
+            tool_result=None,
+            tool_msg=None,
+        ),
+        extra={},
+    )
+
+    await rail.before_tool_call(ctx)
+
+    assert was_skipped(ctx) is True
+    assert ctx.inputs.tool_name == "invoke_tool"
+    assert "switch_mode" in str(ctx.inputs.tool_result)

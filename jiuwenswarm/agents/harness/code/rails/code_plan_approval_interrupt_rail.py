@@ -29,6 +29,7 @@ from openjiuwen.harness.rails.interrupt.confirm_rail import (
 )
 from openjiuwen.harness.rails.interrupt.interrupt_base import RejectResult
 
+from jiuwenswarm.agents.harness.code.rails.invoke_tool_unwrap import InvokeToolRewrite
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
     PLAN_EXECUTE_CTX_KEY,
     PLAN_EXECUTE_PAYLOAD_KEY,
@@ -192,6 +193,15 @@ class PlanApprovalInterruptRail(ConfirmInterruptRail):
     def uninit(self, agent: "DeepAgent") -> None:  # noqa: ARG002
         """Release the agent reference."""
         self._agent = None
+
+    async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
+        """Treat invoke_tool wrapping exit_plan_mode as a direct exit_plan_mode call."""
+        rewrite = InvokeToolRewrite(ctx)
+        rewrite.apply()
+        try:
+            await super().before_tool_call(ctx)
+        finally:
+            rewrite.restore()
 
     # ── Interrupt logic ──────────────────────────────────────────────
 

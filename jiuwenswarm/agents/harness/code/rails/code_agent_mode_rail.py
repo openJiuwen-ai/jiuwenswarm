@@ -19,6 +19,7 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.agent_mode_rail import AgentModeRail
 
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_EXECUTE_CTX_KEY
+from jiuwenswarm.agents.harness.code.rails.invoke_tool_unwrap import InvokeToolRewrite
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     extract_tool_interrupt,
 )
@@ -127,44 +128,49 @@ class CodeAgentModeRail(AgentModeRail):
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         """Enforce plan-mode write blocks beyond the parent git-only guard."""
-        agent = self._agent
-        session = ctx.session
-        plan_state = agent.load_state(session).plan_mode
-        tool_name = ctx.inputs.tool_name
+        rewrite = InvokeToolRewrite(ctx)
+        rewrite.apply()
+        try:
+            agent = self._agent
+            session = ctx.session
+            plan_state = agent.load_state(session).plan_mode
+            tool_name = ctx.inputs.tool_name
 
-        if plan_state.mode == "plan" and tool_name == "switch_mode":
-            target = self._parse_switch_mode_target(ctx)
-            if target in {"normal", "auto"}:
-                if self._language_is_cn():
-                    msg = (
-                        "[AgentModeRail] plan 模式下不能用 switch_mode 退出。"
-                        "请先调用 exit_plan_mode 提交计划等待审批。"
-                    )
-                else:
-                    msg = (
-                        "[AgentModeRail] switch_mode cannot exit plan mode. "
-                        "Call exit_plan_mode to submit your plan for approval."
-                    )
-                self._reject_tool(ctx, msg)
+            if plan_state.mode == "plan" and tool_name == "switch_mode":
+                target = self._parse_switch_mode_target(ctx)
+                if target in {"normal", "auto"}:
+                    if self._language_is_cn():
+                        msg = (
+                            "[AgentModeRail] plan 模式下不能用 switch_mode 退出。"
+                            "请先调用 exit_plan_mode 提交计划等待审批。"
+                        )
+                    else:
+                        msg = (
+                            "[AgentModeRail] switch_mode cannot exit plan mode. "
+                            "Call exit_plan_mode to submit your plan for approval."
+                        )
+                    self._reject_tool(ctx, msg)
+                    return
+
+            await super().before_tool_call(ctx)
+            if was_skipped(ctx):
                 return
 
-        await super().before_tool_call(ctx)
-        if was_skipped(ctx):
-            return
-
-        if plan_state.mode != "plan":
-            return
-        if tool_name == "bash":
-            command = self._extract_bash_command(ctx)
-            if _NON_GIT_WRITE_RE.search(command):
-                if self._language_is_cn():
-                    msg = f"[AgentModeRail] plan 模式下禁止写操作（{command!r}）。"
-                else:
-                    msg = (
-                        f"[AgentModeRail] Write operations are blocked in plan mode "
-                        f"({command!r})."
-                    )
-                self._reject_tool(ctx, msg)
+            if plan_state.mode != "plan":
+                return
+            if tool_name == "bash":
+                command = self._extract_bash_command(ctx)
+                if _NON_GIT_WRITE_RE.search(command):
+                    if self._language_is_cn():
+                        msg = f"[AgentModeRail] plan 模式下禁止写操作（{command!r}）。"
+                    else:
+                        msg = (
+                            f"[AgentModeRail] Write operations are blocked in plan mode "
+                            f"({command!r})."
+                        )
+                    self._reject_tool(ctx, msg)
+        finally:
+            rewrite.restore()
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
         """Override parent to fix mode restoration on user rejection.
@@ -188,6 +194,14 @@ class CodeAgentModeRail(AgentModeRail):
         executed yet and the user has answered nothing, so plan mode must
         stay untouched until the resumed call runs.
         """
+        rewrite = InvokeToolRewrite(ctx)
+        rewrite.apply()
+        try:
+            await self._after_tool_call_unwrapped(ctx)
+        finally:
+            rewrite.restore()
+
+    async def _after_tool_call_unwrapped(self, ctx: AgentCallbackContext) -> None:
         tool_name = ctx.inputs.tool_name
         agent = self._agent
         rejected = ctx.extra.get("_plan_rejected", False)

@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_13 / request-context-and-tools |
 | 关联模块 | jiuwenswarm/common/{request_ext, request_identity, chat_final, tool_display, tool_ownership, coding_memory_paths}.py |
-| 最近一次修订日期 | 2026-10-13 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -36,7 +36,8 @@ Memory 路径与迁移。E2A 层对路由身份的转换消费归 [[S_02]]；`Me
   双语。
 - **N5 call_goal 优先 + display_name 禁触**：工具展示名优先取模型随 tool_call 附带的
   `call_goal`（执行前从 arguments 剥离防 schema 校验失败、截断 200 字符）；规则兜底
-  = 动词表 + 参数键名启发。**绝不触碰 `display_name`**——team 工具业务字段，撞名会
+  = 动词表 + 参数键名启发。`invoke_tool` 的规则兜底使用内层 `tool_name` 与
+  `arguments`，无法组出动词时回落内层工具名。**绝不触碰 `display_name`**——team 工具业务字段，撞名会
   误剥参数持续报错。
 - **N6 工具归属唯一事实源**：`tool_ownership` 是工具实例进程级注册归属的权威（agent
   独占 vs 全 agent 共享），对齐 openjiuwen `ToolCard.stateless`；`stateless` 默认

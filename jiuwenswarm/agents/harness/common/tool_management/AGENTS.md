@@ -43,7 +43,7 @@ tools schema（模型可见）     ProgressiveToolRail 在每轮 model call 前�
 ├── eager_tools              始终出现在 schema（含强制插入的 meta-tools）
 ├── skill-gated              required_skill 匹配当前 active skill 时直接可见
 ├── schema-pinned            recall_compressed_context：已注册、未 disabled、非 skill-gated 时恒在 schema，
-│                            排在 eager + active skill-gated 之后；不进 deferred / 导航 / 搜索 / invoke 代理
+│                            排在 eager + active skill-gated 之后；不进 deferred / 导航 / 搜索；invoke 误包装时改写执行
 └── deferred                 注册在 AbilityManager 但不出现在 schema；经 meta-tools 间接访问
 
 meta-tools（swarm）          tools_search（查 deferred schema）→ invoke_tool（代理执行）
@@ -55,7 +55,7 @@ disabled_tools               react.disabled_tools 配置黑名单；DisabledTool
 | 术语 | 含义 |
 |---|---|
 | **ProgressiveToolRail** | swarm：`priority=80`，`inherit_to_subagents=False`；四类可见性 + 默认 meta-tools 位次 0–1（[[S_04]]） |
-| **schema-pinned（recall_compressed_context）** | `_PINNED_SCHEMA_TOOL_NAME`：已注册、未 disabled、非 skill-gated 时保留在 schema，位次追加在 eager + active skill-gated 之后；不进 deferred / 导航 / 搜索 / invoke 代理（[[S_04]]） |
+| **schema-pinned（recall_compressed_context）** | `_PINNED_SCHEMA_TOOL_NAME`：已注册、未 disabled、非 skill-gated 时保留在 schema，位次追加在 eager + active skill-gated 之后；不进 deferred / 导航 / 搜索；invoke 误包装时改写执行（[[S_04]]） |
 | **ToolsSearchTool / InvokeToolTool** | swarm 元工具实现（`tools_search_tool.py` / `invoke_tool_tool.py`） |
 | **SearchToolsTool / LoadToolsTool** | agent-core 元工具（`openjiuwen/harness/tools/tool_discovery/`） |
 | **DisabledToolsRail** | `priority=1`，在每轮前从当前 agent 的 `ability_manager` detach 黑名单工具（[[S_05]]） |

@@ -217,11 +217,19 @@ def build_tool_display_name(name: str, arguments: Any) -> str:
     """规则兜底：根据工具名+参数组可读展示名；无法可靠组出时返回空串。"""
     if not name:
         return ""
+    args = _as_mapping(arguments)
+    # invoke_tool 对用户应展示内层真实工具，避免失败行只显示包装名。
+    if _normalize(name) == "invoke_tool":
+        inner_name = str(args.get("tool_name") or "").strip()
+        if inner_name:
+            inner_args = args.get("arguments")
+            inner_display = build_tool_display_name(inner_name, inner_args)
+            return inner_display or inner_name
+        return ""
     verb = _VERB_BY_TOOL.get(_normalize(name))
     if not verb:
         return ""
 
-    args = _as_mapping(arguments)
     for key in _CALL_GOAL_KEYS:
         args.pop(key, None)
 
