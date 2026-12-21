@@ -149,7 +149,7 @@ else
 fi
 
 printf '\n[4/9] Build macOS app bundle with PyInstaller...\n'
-uv run pyinstaller scripts/jiuwenswarm.spec --noconfirm
+uv run --no-sync pyinstaller scripts/jiuwenswarm.spec --noconfirm
 
 if [[ ! -d "$APP_PATH" ]]; then
   printf 'Error: app bundle not found: %s\n' "$APP_PATH" >&2

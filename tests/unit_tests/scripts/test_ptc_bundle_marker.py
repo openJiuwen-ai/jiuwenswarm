@@ -46,6 +46,10 @@ def test_ptc_bundle_marker_is_fail_closed_when_missing_or_disabled(tmp_path):
     assert apply_ptc_bundle_marker(executable, environ) is False
     assert environ == {}
 
+    (tmp_path / ".ptc-enabled").write_bytes(b"\xff\xfe")
+    assert apply_ptc_bundle_marker(executable, environ) is False
+    assert environ == {}
+
     (tmp_path / ".ptc-enabled").write_text("false\n", encoding="utf-8")
     assert apply_ptc_bundle_marker(executable, environ) is False
     assert environ == {}

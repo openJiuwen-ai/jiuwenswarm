@@ -245,7 +245,7 @@ fi
 if [ "$FRONTEND_ONLY" = false ]; then
     echo ""
     echo "[4/6] Running PyInstaller (backend)..."
-    uv run pyinstaller scripts/jiuwenswarm.spec --noconfirm
+    uv run --no-sync pyinstaller scripts/jiuwenswarm.spec --noconfirm
 
     BACKEND_DIST="$DIST_DIR/$BUILD_DIST_DIR_NAME"
     if [ ! -f "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" ]; then

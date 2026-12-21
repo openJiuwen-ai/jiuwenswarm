@@ -32,11 +32,13 @@ def verify_ptc_bundle() -> Path:
         raise RuntimeError(f"Bundled PTC native extension is missing: {origin}")
 
     session = module.NativeV8Session(memory_limit_mb=16, oom_headroom_mb=4)
+    close = getattr(session, "close", None)
     try:
-        if not hasattr(session, "start") or not hasattr(session, "close"):
+        if not callable(getattr(session, "start", None)) or not callable(close):
             raise RuntimeError("Bundled PTC native extension has an incompatible API")
     finally:
-        session.close()
+        if callable(close):
+            close()
     return origin
 
 

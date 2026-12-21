@@ -507,10 +507,11 @@ _bundled_binaries = []
 _upx_exclude = []
 
 if ptc_packaging_enabled:
-    _ptc_spec = importlib.util.find_spec("jiuwenswarm_ptc_v8")
+    _ptc_native_module = "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"
+    _ptc_spec = importlib.util.find_spec(_ptc_native_module)
     if _ptc_spec is None or not _ptc_spec.origin or not os.path.isfile(_ptc_spec.origin):
         raise SystemExit(
-            "PTC packaging is enabled, but jiuwenswarm_ptc_v8 is not installed "
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native module is not installed "
             "in the PyInstaller environment."
         )
     _ptc_binary = Path(_ptc_spec.origin)
@@ -520,7 +521,7 @@ if ptc_packaging_enabled:
             "was not found in the PyInstaller environment."
         )
     hiddenimports.extend(
-        ["jiuwenswarm_ptc_v8", "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"]
+        ["jiuwenswarm_ptc_v8", _ptc_native_module]
     )
     _bundled_binaries.append((str(_ptc_binary), "jiuwenswarm_ptc_v8"))
     _upx_exclude.append(_ptc_binary.name)

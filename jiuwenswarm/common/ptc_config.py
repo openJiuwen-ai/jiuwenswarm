@@ -90,7 +90,7 @@ def apply_ptc_bundle_marker(
     marker_path = Path(executable).resolve().parent / ".ptc-enabled"
     try:
         enabled = marker_path.read_text(encoding="utf-8").strip().lower() in _TRUE_STRINGS
-    except OSError:
+    except (OSError, UnicodeError):
         return False
     if not enabled:
         return False

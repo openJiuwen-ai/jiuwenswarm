@@ -50,6 +50,25 @@ def _resolve_ptc_switch(value: str | None) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _resolve_macos_ptc_switch(value: str | None) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    if value is None:
+        env.pop(PTC_ENV_VAR, None)
+    else:
+        env[PTC_ENV_VAR] = value
+    command = (
+        f"source {PTC_MACOS_HELPER.as_posix()!r}; "
+        "if ptc_build_enabled; then echo true; else echo false; fi"
+    )
+    return subprocess.run(
+        ["bash", "-c", command],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -75,6 +94,19 @@ def test_packaging_switch_falls_back_to_disabled_for_unknown_values() -> None:
     assert result.stdout.strip().splitlines()[-1] == "false"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("TRUE", "true"), (" enabled ", "true"), (" On ", "true"), (" FALSE ", "false")],
+)
+def test_macos_packaging_switch_normalizes_case_and_whitespace(
+    value: str, expected: str
+) -> None:
+    result = _resolve_macos_ptc_switch(value)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
 def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
     build_script = (PROJECT_ROOT / "scripts" / "build.ps1").read_text(encoding="utf-8")
     build_exe_script = (PROJECT_ROOT / "scripts" / "build-exe.ps1").read_text(encoding="utf-8")
@@ -94,6 +126,8 @@ def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
     assert "Invoke-PtcNativeBuild" in electron_script
     assert "uv run --no-sync pyinstaller" in electron_script
     assert "jiuwenswarm_ptc_v8" in spec
+    assert '_ptc_native_module = "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"' in spec
+    assert "find_spec(_ptc_native_module)" in spec
     assert "_ptc_binary = Path(_ptc_spec.origin)" in spec
     assert "sys.platform in {\"win32\", \"darwin\"}" in spec
     assert "_ptc_spec.origin" in spec
