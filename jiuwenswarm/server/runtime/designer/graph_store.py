@@ -199,8 +199,8 @@ class DesignerGraphStore:
                         normalized = reapply_user_reference_routes(normalized, existing) or normalized
                 except (ValueError, OSError):
                     pass
-            normalized = _production_graph(normalized)
             normalized["updated_at"] = utc_now_ms()
+            normalized = _production_graph(normalized)
             _atomic_write_json(path, dict(normalized))
         return normalized
 
