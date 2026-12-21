@@ -430,6 +430,8 @@ def _install_backlog_create_patch(tool_cls: type) -> None:
 
     @todo_operation
     async def invoke(self: Any, inputs: Any, **kwargs: Any) -> Any:
+        if getattr(self, "execution_only", False) is True:
+            return await original(self, inputs, **kwargs)
         session = kwargs.get("session")
         session_id = _session_id_of(session)
         before: list[TodoItem] = []
@@ -452,6 +454,8 @@ def _install_backlog_list_patch(tool_cls: type) -> None:
     @todo_operation
     async def invoke(self: Any, inputs: Any, **kwargs: Any) -> Any:
         result = await original(self, inputs, **kwargs)
+        if getattr(self, "execution_only", False) is True:
+            return result
         return await merge_persistent_list_items(self, kwargs.get("session"), result)
 
     invoke.backlog_list_patched = True  # type: ignore[attr-defined]

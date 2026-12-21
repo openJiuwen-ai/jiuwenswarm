@@ -162,7 +162,7 @@ def delivery_check_user_prompt(
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
-def parse_delivery_check(raw: str, candidates: list[str]) -> DeliveryCheck | None:
+def parse_delivery_check(raw: str, candidates: list[str], *, strict: bool = False) -> DeliveryCheck | None:
     """解析判定输出；结构非法返回 None（调用方按「未交付且不催办」处理）。"""
     from jiuwenswarm.server.runtime.skill_turbo.json_utils import extract_llm_json
 
@@ -175,6 +175,10 @@ def parse_delivery_check(raw: str, candidates: list[str]) -> DeliveryCheck | Non
     if not isinstance(data.get("deliver", []), list) or not isinstance(data.get("missing", []), list):
         return None
     reason = str(data.get("skip_reason") or "none").strip().lower()
+    if strict and data.get("skip_reason") not in _SKIP_REASONS:
+        # Automatic sends require an explicit decision. Unknown or absent reasons
+        # must never be treated as permission to send.
+        return DeliveryCheck(skip_reason="not_final")
     allowed = set(candidates)
 
     def _paths(items: Any) -> list[str]:

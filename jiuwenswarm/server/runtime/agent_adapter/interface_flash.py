@@ -33,8 +33,7 @@ flash 行为由类常量定义：
 
 覆盖宿主方法注入 flash 行为，主要分为三组：
 - 工具工厂与生命周期 — ``_build_web_tools`` / ``_build_cron_tools`` /
-  ``_cron_tool_names`` / ``_build_progressive_tool_rail``，仅为 flash 注册
-  ``web_flash`` 与 ``cron_flash``。
+  _build_progressive_tool_rail。仅注册 web_flash，移除个人提醒和定时任务入口。
 - :meth:`_prepare_instance_config_and_checkpoint` — 在 checkpoint I/O 期间补全基础配置并应用 Flash 覆盖。
 - :meth:`_apply_reload_config_snapshot` — super 把 ``_config_cache`` 重置成全局
   react，这里再合一次 flash 覆盖并重置两个 cache，防止热重载把 task_loop 翻回 true。
@@ -77,8 +76,6 @@ import copy
 import hashlib
 import json
 import logging
-import os
-import time
 from contextlib import contextmanager
 from typing import Any
 
@@ -133,7 +130,6 @@ from jiuwenswarm.agents.harness.flash import (
 )
 from jiuwenswarm.agents.harness.flash.rails.flash_stream_event_rail import FlashStreamEventRail
 from jiuwenswarm.common.flash_task_snapshot import encode_task_list, execution_rows, flash_task_format, task_update
-from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.common.todo_snapshot import versioned_todo_output
 from jiuwenswarm.common.config import (
     coerce_config_bool,
@@ -146,7 +142,6 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     _CRON_TOOL_NAMES,
     _DEFAULT_PROGRESSIVE_EAGER_TOOLS,
     _RailBuildInfo,
-    _TURN_TERMINAL_EVENT_TYPES,
     _build_context_assemble_rail,
     _build_skill_protocol_prompt_rail,
     _is_foreign_stream_source,
@@ -171,11 +166,6 @@ from jiuwenswarm.telemetry.attributes import (
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
     TOOL_PERMISSION_CONTEXT,
 )
-from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
-    TurnFinalizerRail,
-    TurnTodoLoader,
-)
-
 logger = logging.getLogger(__name__)
 _FLASH_TURBO_TOOL_NAME = "skill_acceleration_exec"
 
@@ -217,22 +207,6 @@ def _flash_skill_sleep_enabled(config: dict[str, Any] | None) -> bool:
     return coerce_config_bool(skill_sleep.get("enabled", True), default=True)
 
 
-class _FlashTurnResultRail(TurnFinalizerRail):
-    """沿用回合登记和产物结果采集，任务状态及唯一终态由 Flash 负责。"""
-
-    def __init__(self, loader, record):
-        super().__init__(todo_loader=loader)
-        self._record = record
-
-    async def _load_rows(self, ctx):
-        # 不让公共收尾再次读盘、判定或补写任务。
-        return []
-
-    async def _emit(self, ctx, payload):
-        # 此时交付守卫已完成回执核对，取同一请求的结果，避免发布第二帧终态。
-        self._record(payload)
-
-
 class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     """Flash 模式适配器 — 极简单 agent profile（单轮、无 task loop）。
 
@@ -248,6 +222,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     # Keep image SDK initialization out of Flash's first model call path.
     _defer_image_sdk_imports = True
     _deepresearch_requires_todo_owner = True
+    _close_before_reply = True
 
     # ── flash 行为定义（类常量，仿 CodeAdapter._FIXED_RAIL_NAMES） ─────────
     # react/evolution 覆盖：深合并进 config_base 的 react 段。这些是 flash
@@ -339,9 +314,6 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         # 归一在 artifact rail(85)/TaskExecution(85) 之后、stream_event(80) 之前，
         # 与 deep 主链顺序一致；skill_turbo 防重占位经 __ 前缀键跳过。
         "_tool_result_normalize_rail",
-        # 保留跨钩子的产物登记与结果传递，任务汇总只由适配器发布。
-        "_turn_finalizer_rail",
-        
         # 普通工具导出也需触发产物扩展（水印等），独立于 todo / TaskPlan。
         "_flash_artifact_post_process_rail",
         # Turbo 工具会缓存交付总结；保留发送组件，启用仍由父类 Turbo 开关控制。
@@ -497,6 +469,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         if rails is not None and (rails.count(todo) != 1 or rails.count(stream) != 1):
             raise RuntimeError("Stale Flash task binding")
         todo.bind_task_outputs(stream.publish_tasks)
+        guard = getattr(self, "_flash_artifact_post_process_rail", None)
+        if guard is not None:
+            guard.bind_todo(todo)
 
     def _task_format(self, channel_id):
         return flash_task_format(channel_id, getattr(self, "_config_base_cache", None) or {},
@@ -520,80 +495,28 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                 stream.stop_request()
         return None
 
-    def _record_file_result(self, payload):
-        fields = (
-            "request_id", "error_type", "reason", "undelivered_artifacts", "undelivered_notice",
-        )
-        self._flash_file_result = {key: payload.get(key) for key in fields if key in payload}
-
-    def _readonly_turn(self, request, failure):
-        todo = getattr(self, "_task_planning_rail", None)
-        stream = getattr(self, "_stream_event_rail", None)
-        if not isinstance(todo, FlashTodoRail) or not isinstance(stream, FlashStreamEventRail):
-            return None
-        summary = todo.task_summary(request.request_id)
-        files = getattr(self, "_flash_file_result", None) or {}
-        if files.get("request_id") != request.request_id:
-            files = {}
-        if summary is None:
-            if failure is None or todo.was_stopped(request.request_id):
-                return None
-            summary = {"unfinished_todo_ids": [], "todo_summary": {
-                "total": 0, "completed": 0, "pending": 0, "in_progress": 0, "cancelled": 0,
-            }, "todo_verdicts": []}
-        if failure is not None or files.get("error_type"):
-            error = failure or {}
-            code = error.get("error_type") or error.get("code") or error.get("error_code")
-            reason = error.get("error") or error.get("message") or error.get("reason")
-            summary.update(outcome="failed", error_type=code or files.get("error_type") or "unknown",
-                           reason=str(reason or files.get("reason") or "")[:500])
-        summary.update(request_id=request.request_id, timestamp=time.time())
-        for key in ("undelivered_artifacts", "undelivered_notice"):
-            value = files.get(key)
-            if value:
-                summary[key] = value
-        return AgentResponseChunk(request_id=request.request_id, channel_id=request.channel_id,
-                                  payload=stream.publish_turn_complete(summary), is_complete=False)
-
     async def process_message_stream_impl(self, request, inputs):
         with self._prepare_flash_startup(request):
             stream = super().process_message_stream_impl(request, inputs)
-            terminal = emitted = False
-            self._flash_file_result = None
             todo = getattr(self, "_task_planning_rail", None)
             if isinstance(todo, FlashTodoRail):
                 todo.set_streaming(True, request.request_id)
-            failure = None
             try:
                 async for chunk in stream:
                     payload = chunk.payload if isinstance(chunk.payload, dict) else {}
-                    event = payload.get("event_type")
-                    if _is_foreign_stream_source(payload):
-                        yield chunk
-                        continue
-                    if event == "turn.complete":
-                        emitted = True
-                    if event in _TURN_TERMINAL_EVENT_TYPES:
-                        terminal = True
-                        if event != "chat.final":
-                            failure = payload
-                    stream_ended = chunk.is_complete and not event
-                    needs_summary = terminal and not emitted
-                    if stream_ended and needs_summary and getattr(self, "_is_session_scoped_adapter", False):
-                        summary = self._readonly_turn(request, failure)
-                        if summary is not None:
-                            emitted = True
-                            notice = (summary.payload or {}).get("undelivered_notice")
-                            if notice:
-                                yield AgentResponseChunk(
-                                    request_id=request.request_id, channel_id=request.channel_id,
-                                    payload={
-                                        "event_type": "chat.system_notice",
-                                        "notice_type": "undelivered_artifacts",
-                                        "content": notice,
-                                    },
-                                )
-                            yield summary
+                    # 旧实例续跑时只屏蔽主流旧收尾，子流和系统恢复提示仍按原协议转发。
+                    if not _is_foreign_stream_source(payload):
+                        event = payload.get("event_type")
+                        if event == "turn.complete" or (
+                            event == "chat.system_notice" and payload.get("notice_type") == "undelivered_artifacts"
+                        ):
+                            if chunk.is_complete:
+                                # Keep the transport terminator even when an older producer
+                                # put it on the event being retired.
+                                end = copy.copy(chunk)
+                                end.payload = None
+                                yield end
+                            continue
                     yield chunk
             finally:
                 if isinstance(todo, FlashTodoRail):
@@ -628,39 +551,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         ]
 
     def _build_cron_tools(self) -> list[Any]:
-        """Expose the single ``cron_flash`` card only for the Flash profile."""
-        from jiuwenswarm.agents.harness.flash.tools.cron_flash import (
-            build_cron_flash_tool,
-        )
-
-        service_id = getattr(self, "_env_service_id", None)
-        tenant_agent_id = getattr(self, "_env_agent_id", None)
-        backend = self._cron_runtime.get_backend(
-            service_id=service_id,
-            agent_id=tenant_agent_id,
-        )
-        if backend is None:
-            logger.warning(
-                "[JiuwenSwarmFlashAdapter] cron backend is not ready, skip cron_flash"
-            )
-            return []
-        self._cron_runtime.ensure_scheduler_started(
-            service_id=service_id,
-            agent_id=tenant_agent_id,
-        )
-        return [
-            build_cron_flash_tool(
-                backend,
-                context=self._runtime_cron_tool_context,
-                agent_id=self._tool_owner_id(),
-                language=self._resolve_runtime_language(),
-            )
-        ]
-
-    @staticmethod
-    def _cron_tool_names() -> frozenset[str]:
-        """Use the Flash profile's merged cron card for lifecycle checks."""
-        return frozenset({"cron_flash"})
+        """Scheduling belongs to the host. Never start a scheduler for Flash."""
+        return []
 
     @staticmethod
     def _permission_rail_factory():
@@ -700,8 +592,6 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
            换装 SlimSkillToolkit 的折叠版 search_skill（独立 id，不受共享注册
            表先到先得影响）。被剔除的工具已注册进共享注册表对其他 adapter 无害
            （agent 模式本就注册它们），剔除只影响本会话的可见卡面。
-           cron_flash 不经本方法（由 ``_ensure_cron_tools_registered`` 按会话
-           生命周期注册）。
         """
         tool_cards = []
 
@@ -938,56 +828,13 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         return tool_cards
 
     def _ensure_cron_tools_registered(self, session_id: str | None) -> None:
-        """Register this agent's cron tools once, rebuilding only when they change.
-
-        这是 :meth:`JiuWenSwarmDeepAdapter._ensure_cron_tools_registered` 的逐字
-        副本，唯一差异：cron 卡名集合由父类的 ``_CRON_TOOL_NAMES`` 换成 flash 的
-        ``self._cron_tool_names()``（返回 ``{"cron_flash"}``），与 flash 的
-        ``cron_flash`` 单卡生命周期对齐。整方法复制而非 super(). 后处理，是因为
-        父类方法用 ``_CRON_TOOL_NAMES`` 操作 Deep 的 cron 卡，flash 必须用
-        ``cron_flash`` 名集合才能正确注册/移除/指纹缓存自己的 cron_flash 卡——
-        super(). 走的是 Deep 名集合，后处理无法干净纠正。
-        """
-        if session_id is not None and session_id.startswith(("heartbeat", "cron", "diagnosis")):
+        """OfficeAce schedules outside Flash. Detach stale tools on session reuse."""
+        if self._instance is None:
             return
-        if os.getenv("JIUWENCLAW_DISABLE_CRON_TOOLS") == "1":
-            for existing in list(self._instance.ability_manager.list() or []):
-                if getattr(existing, "name", "") in self._cron_tool_names():
-                    self._instance.ability_manager.remove(existing.name)
-            self._cron_tools_registered_language = None
-            logger.info(
-                "[JiuWenSwarmDeepAdapter] skip cron tool registration: disabled by env"
-            )
-            return
-        language = self._resolve_runtime_language()
-        registered_names = {
-            getattr(existing, "name", "")
-            for existing in (self._instance.ability_manager.list() or [])
-        }
-        # The language fingerprint alone is not enough: rebuilding the agent (a
-        # skill or plugin install re-runs ``create_instance``) hands this adapter
-        # a fresh, empty AbilityManager while the fingerprint still reads as
-        # registered, which would silently drop the cron tools for good.
-        if self._cron_tools_registered_language == language and (registered_names & self._cron_tool_names()):
-            return
-        try:
-            cron_tools = self._build_cron_tools()
-            if not cron_tools:
-                return
-            for existing in list(self._instance.ability_manager.list() or []):
-                if getattr(existing, "name", "") in self._cron_tool_names():
-                    self._instance.ability_manager.remove(existing.name)
-            for cron_tool in cron_tools:
-                self._register_agent_owned_tool(cron_tool, self._tool_owner_id())
-                self._instance.ability_manager.add(cron_tool.card)
-            self._cron_tools_registered_language = language
-            logger.info(
-                "[JiuWenSwarmDeepAdapter] %d cron tools registered: language=%s",
-                len(cron_tools),
-                language,
-            )
-        except Exception as exc:
-            logger.error("[JiuWenSwarmDeepAdapter] 定时工具注册失败: %s", exc)
+        for card in list(self._instance.ability_manager.list() or []):
+            if getattr(card, "name", "") in {"cron_flash", "user_todos"}:
+                self._instance.ability_manager.remove(card.name)
+        self._cron_tools_registered_language = None
 
     def _build_progressive_tool_rail(self, config: dict[str, Any]) -> Any:
         """Keep merged Flash tools and enabled Turbo visible to the model."""
@@ -1005,13 +852,12 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         )
         retained_tools = []
         for name in eager_tools:
-            if name in replaced_tool_names:
+            if name in replaced_tool_names or name in {"cron_flash", "user_todos"}:
                 continue
             retained_tools.append(name)
         eager_tools = retained_tools
-        for name in ("web_flash", "cron_flash"):
-            if name not in eager_tools:
-                eager_tools.append(name)
+        if "web_flash" not in eager_tools:
+            eager_tools.append("web_flash")
         eager_tools = [name for name in eager_tools if name != _FLASH_TURBO_TOOL_NAME]
         if self._flash_turbo_enabled(flash_config):
             eager_tools.append(_FLASH_TURBO_TOOL_NAME)
@@ -1149,7 +995,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             "_skill_protocol_prompt_rail",
             _build_skill_protocol_prompt_rail,
         ))
-        # 父类只登记一次回合收尾。这里绑定任务出口，避免重新读取待办或双发终态。
+        # 绑定唯一的任务出口和本轮守卫。
         rails = super()._instantiate_rails(rail_infos, config_base)
         self._bind_flash_task_outputs(rails)
         selection = self._build_flash_skill_selection_rail(config_base)
@@ -1159,34 +1005,10 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
 
     @staticmethod
     def _build_flash_artifact_post_process_rail():
-        """Flash 的产物 rail：检测与后处理同公共父类，署名关闭，另带交付守卫。
+        """只注册一个 Flash 守卫，保留产物后处理和本轮交付记录。"""
+        from jiuwenswarm.agents.harness.flash.rails.flash_turn_guard_rail import FlashTurnGuardRail
 
-        交付守卫负责漏发：提醒模型自己补发，系统不代发，仍未送达的在回合末提示用户。
-        """
-        from jiuwenswarm.agents.harness.flash.rails.flash_artifact_delivery_rail import (
-            FlashArtifactDeliveryRail,
-        )
-
-        return FlashArtifactDeliveryRail()
-
-    def _build_turn_finalizer_rail(self) -> TurnFinalizerRail:
-        """复用同一回合的文件处理与失败信息，保留原有 loader 接口。"""
-        async def _load_todo_rows(ctx: Any) -> list[Any] | None:
-            todo_rail = getattr(self, "_task_planning_rail", None)
-            session = getattr(ctx, "session", None)
-            list_engine = getattr(todo_rail, "engines", {}).get("list") if todo_rail else None
-            if list_engine is None or session is None:
-                return None
-            try:
-                return await list_engine.load_todos(session.get_session_id())
-            except Exception as exc:  # noqa: BLE001
-                # 会话还没有待办文件等于空表：新会话的首个回合同样要发终态帧，
-                # 只有真正的读盘失败才返回 None（不编造判定）。
-                if "not found" in str(exc).lower():
-                    return []
-                raise
-
-        return _FlashTurnResultRail(TurnTodoLoader(load=_load_todo_rows), self._record_file_result)
+        return FlashTurnGuardRail()
 
     def _flash_config(self, key: str, default: Any = None) -> Any:
         """双读 flash.* 优先、react.* 兜底。
