@@ -22,6 +22,8 @@ from jiuwenswarm.server.runtime.agent_adapter.subagent_stream import try_handle_
 from jiuwenswarm.server.utils.stream_utils import (
     build_chat_error_event,
     build_tool_result_payload,
+    default_internal_error_code,
+    extract_chat_error_message,
     normalize_context_usage_payload,
     parse_ask_user_question_payload,
 )
@@ -206,6 +208,7 @@ def _fast_path_chunks(
         payload = {
             "event_type": "chat.error",
             "error": f"改写失败（{code}）：{result.message}",
+            "code": code,
             "status": "error",
             "error_code": code,
         }
@@ -444,10 +447,13 @@ def _parse_stream_chunk(
 
             if chunk_type == ERROR_EVENT_TYPE:
                 err_payload = payload if isinstance(payload, dict) else {}
+                code = str(err_payload.get("code") or "execution_error")
+                message = str(err_payload.get("message") or err_payload.get("error") or "execution error")
                 return {
                     "event_type": ERROR_EVENT_TYPE,
-                    "code": err_payload.get("code", "execution_error"),
-                    "message": err_payload.get("message", "execution error"),
+                    "code": code,
+                    "error": message,
+                    "message": message,
                     "goal": err_payload.get("goal"),
                 }
 
@@ -480,7 +486,10 @@ def _parse_stream_chunk(
                         )
                     metadata = (payload.get("metadata") if isinstance(payload, dict)
                                 else getattr(payload, "metadata", None))
-                    return build_chat_error_event(metadata, error or "任务执行失败")
+                    error = error or "任务执行失败"
+                    return build_chat_error_event(
+                        metadata, error, default_code=default_internal_error_code(error)
+                    )
                 if inner_val == "task_interaction":
                     # native-harness ask_user interrupts
                     # surface here without __interaction__ payloads reaching
@@ -553,8 +562,11 @@ def _parse_stream_chunk(
             if chunk_type == "answer":
                 if isinstance(payload, dict):
                     if payload.get("result_type") == "error":
+                        message = payload.get("output", "未知错误")
                         return build_chat_error_event(
-                            payload, payload.get("output", "未知错误")
+                            payload,
+                            message,
+                            default_code=default_internal_error_code(message),
                         )
                     output = payload.get("output", {})
                     if isinstance(output, dict) and output.get("result_type") == "error":
@@ -562,8 +574,11 @@ def _parse_stream_chunk(
                             "[interface_deep] nested_answer_error_detected output=%s",
                             output.get("output", "未知错误"),
                         )
+                        message = output.get("output", "未知错误")
                         return build_chat_error_event(
-                            output, output.get("output", "未知错误")
+                            output,
+                            message,
+                            default_code=default_internal_error_code(message),
                         )
                     content = (
                         output.get("output", "") if isinstance(output, dict) else str(output)
@@ -653,12 +668,12 @@ def _parse_stream_chunk(
                 )
 
             if chunk_type == "error":
-                error_msg = (
-                    payload.get("error", str(payload))
-                    if isinstance(payload, dict)
-                    else str(payload)
+                message = extract_chat_error_message(payload)
+                return build_chat_error_event(
+                    payload,
+                    message,
+                    default_code=default_internal_error_code(message),
                 )
-                return build_chat_error_event(payload, error_msg)
 
             if chunk_type == "retry_notification":
                 if isinstance(payload, dict):
@@ -952,10 +967,13 @@ def _parse_stream_chunk(
             if interaction_evt == ERROR_EVENT_TYPE:
                 err_payload = chunk.get("payload")
                 err_payload = err_payload if isinstance(err_payload, dict) else {}
+                code = str(err_payload.get("code") or "execution_error")
+                message = str(err_payload.get("message") or err_payload.get("error") or "execution error")
                 return {
                     "event_type": ERROR_EVENT_TYPE,
-                    "code": err_payload.get("code", "execution_error"),
-                    "message": err_payload.get("message", "execution error"),
+                    "code": code,
+                    "error": message,
+                    "message": message,
                     "goal": err_payload.get("goal"),
                 }
             if chunk.get("result_type") == "error":
@@ -963,15 +981,21 @@ def _parse_stream_chunk(
                     "[interface_deep] top_level_chunk_error_detected output=%s",
                     chunk.get("output", "未知错误"),
                 )
-                return build_chat_error_event(chunk, chunk.get("output", "未知错误"))
+                message = chunk.get("output", "未知错误")
+                return build_chat_error_event(
+                    chunk, message, default_code=default_internal_error_code(message)
+                )
             output_payload = chunk.get("output")
             if isinstance(output_payload, dict) and output_payload.get("result_type") == "error":
                 logger.warning(
                     "[interface_deep] nested_chunk_error_detected output=%s",
                     output_payload.get("output", "未知错误"),
                 )
+                message = output_payload.get("output", "未知错误")
                 return build_chat_error_event(
-                    output_payload, output_payload.get("output", "未知错误")
+                    output_payload,
+                    message,
+                    default_code=default_internal_error_code(message),
                 )
             output = chunk.get("output", "")
             if output:

@@ -1228,6 +1228,7 @@ class AutoHarnessService:
                 channel_id=cid,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_task_running",
                     "error": "当前已有 Auto-Harness 任务在运行，请等待完成或取消后再试",
                 },
                 is_complete=False,
@@ -1398,6 +1399,7 @@ class AutoHarnessService:
                 channel_id=cid,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_activate_failed",
                     "error": error_message,
                 },
                 is_complete=False,
@@ -1446,6 +1448,7 @@ class AutoHarnessService:
                 channel_id=cid,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_task_running",
                     "error": "当前已有 Auto-Harness 任务在运行，请等待完成或取消后再试",
                 },
                 is_complete=False,
@@ -1610,6 +1613,7 @@ class AutoHarnessService:
                 channel_id=cid,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_activate_failed",
                     "error": error_message,
                 },
                 is_complete=False,
@@ -1668,6 +1672,7 @@ class AutoHarnessService:
                 channel_id=cid,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_task_running",
                     "error": "当前已有 Auto-Harness 任务在运行，请等待完成或取消后再试",
                 },
                 is_complete=False,
@@ -1871,6 +1876,7 @@ class AutoHarnessService:
                 channel_id=cid,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_activate_failed",
                     "error": error_message,
                 },
                 is_complete=False,
@@ -2155,6 +2161,7 @@ class AutoHarnessService:
                 channel_id=channel_id,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_interaction_missing",
                     "error": "没有挂起的 activate 交互",
                 },
                 is_complete=False,
@@ -2187,6 +2194,7 @@ class AutoHarnessService:
                 channel_id=channel_id,
                 payload={
                     "event_type": "chat.error",
+                    "code": "auto_harness_interaction_id_missing",
                     "error": "activate 确认缺少 interaction_id",
                 },
                 is_complete=False,

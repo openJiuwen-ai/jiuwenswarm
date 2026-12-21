@@ -684,6 +684,69 @@ async def _collect_facade_chunks(swarm, request: AgentRequest) -> list[AgentResp
     return [chunk async for chunk in swarm.process_message_stream(request)]
 
 
+class _RaisingStreamAdapter:
+    """Fake adapter that raises a stream exception to exercise facade error frames."""
+
+    def __init__(self, exc: Exception) -> None:
+        self._exc = exc
+
+    async def process_message_stream_impl(self, request: AgentRequest, _inputs: dict) -> object:
+        if False:
+            yield None
+        raise self._exc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        ("Error code: 401 - invalid api key", None),
+        ("model failed", "internal_error"),
+        ("Error code: 400 - image_url content unsafe", "image_url_unsafe"),
+    ],
+)
+async def test_facade_stream_exception_error_frame_codes(monkeypatch, message, expected_code):
+    swarm = _build_facade_swarm(monkeypatch, [])
+    swarm._adapter = _RaisingStreamAdapter(RuntimeError(message))  # pylint: disable=protected-access
+    monkeypatch.setattr(interface_module, "finalize_assistant_response_if_a2ui", _fake_finalize)
+    chunks = await _collect_facade_chunks(swarm, _facade_request("r", "s"))
+    errors = [chunk.payload for chunk in chunks if (chunk.payload or {}).get("event_type") == "chat.error"]
+    assert errors, "stream exception must surface as chat.error"
+    error = errors[-1]
+    assert "Error code:" in error["error"] or error["error"] == message
+    assert error["error_type"] == "RuntimeError"
+    if expected_code is None:
+        assert "code" not in error
+    else:
+        assert error["code"] == expected_code
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        ("Error code: 401 - invalid api key", None),
+        ("model failed", "internal_error"),
+        ("Error code: 400 - image_url content unsafe", "image_url_unsafe"),
+    ],
+)
+async def test_adapter_outer_exception_error_frame_codes(monkeypatch, message, expected_code):
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    adapter._instance.attach_output = AsyncMock(side_effect=RuntimeError(message))  # pylint: disable=protected-access
+    chunks = await _collect_stream_events(
+        adapter, _chat_request("req-outer-err", "sess-outer-err"), {"query": "测试任务"}
+    )
+    errors = _payloads_of(chunks, "chat.error")
+    assert errors, "outer exception must surface as chat.error"
+    error = errors[-1]
+    assert message in error["error"]
+    assert error["error_type"] == "RuntimeError"
+    if expected_code is None:
+        assert "code" not in error
+    else:
+        assert error["code"] == expected_code
+
+
 async def _fake_finalize(content: str, **_kwargs) -> str:
     return content
 

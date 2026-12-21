@@ -77,7 +77,12 @@ from jiuwenswarm.common.chat_final import (
     turn_stalled_fallback_text,
 )
 from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
-from jiuwenswarm.server.utils.stream_utils import MODEL_EMPTY_RESPONSE_CODE
+from jiuwenswarm.server.utils.stream_utils import (
+    MODEL_EMPTY_RESPONSE_CODE,
+    build_chat_error_event,
+    default_internal_error_code,
+    extract_chat_error_message,
+)
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import MemoryHookContext
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
@@ -3093,7 +3098,10 @@ class JiuWenSwarm:
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     ok=False,
-                    payload={"error": "Goal command not handled"},
+                    payload={
+                        "code": "goal_command_unhandled",
+                        "error": "Goal command not handled",
+                    },
                     metadata=request.metadata,
                 )
             except Exception as exc:
@@ -3106,7 +3114,10 @@ class JiuWenSwarm:
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     ok=False,
-                    payload={"error": f"Goal command error: {exc}"},
+                    payload={
+                        "code": "goal_command_error",
+                        "error": f"Goal command error: {exc}",
+                    },
                     metadata=request.metadata,
                 )
 
@@ -3497,7 +3508,10 @@ class JiuWenSwarm:
                         yield AgentResponseChunk(
                             request_id=request.request_id,
                             channel_id=request.channel_id,
-                            payload={"event_type": "chat.error", "error": "Goal command not handled"},
+                            payload=build_chat_error_event(
+                                {"code": "goal_command_unhandled"},
+                                "Goal command not handled",
+                            ),
                             is_complete=True,
                         )
                         return
@@ -3536,7 +3550,10 @@ class JiuWenSwarm:
                     yield AgentResponseChunk(
                         request_id=request.request_id,
                         channel_id=request.channel_id,
-                        payload={"event_type": "chat.error", "error": f"Goal command error: {exc}"},
+                        payload=build_chat_error_event(
+                            {"code": "goal_command_error"},
+                            f"Goal command error: {exc}",
+                        ),
                         is_complete=True,
                     )
                 return
@@ -3578,7 +3595,11 @@ class JiuWenSwarm:
                         if isinstance(raw_payload, dict)
                         else "unknown error"
                     )
-                    chunk_payload = {"event_type": "chat.error", "error": error_msg}
+                    chunk_payload = build_chat_error_event(
+                        raw_payload if isinstance(raw_payload, dict) else {},
+                        error_msg,
+                        default_code="stateless_rpc_error",
+                    )
                 yield AgentResponseChunk(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
@@ -3743,7 +3764,10 @@ class JiuWenSwarm:
             yield AgentResponseChunk(
                 request_id=rid,
                 channel_id=cid,
-                payload={"event_type": "chat.error", "error": str(exc)},
+                payload=build_chat_error_event(
+                    {"code": "team_plan_approval_invalid"},
+                    str(exc),
+                ),
                 is_complete=False,
             )
             yield AgentResponseChunk(
@@ -4219,14 +4243,15 @@ class JiuWenSwarm:
                             mode=request.params.get("mode", "unknown"),
                             extra={"error_type": "TurnStalled"},
                         )
+                        stall_payload = build_chat_error_event(
+                            {"code": "turn_stalled"},
+                            stall_error,
+                        )
+                        stall_payload["error_type"] = "TurnStalled"
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=cid,
-                            payload={
-                                "event_type": "chat.error",
-                                "error": stall_error,
-                                "error_type": "TurnStalled",
-                            },
+                            payload=stall_payload,
                             is_complete=False,
                         )
                         break
@@ -4276,9 +4301,12 @@ class JiuWenSwarm:
                     error_type = (
                         type(data).__name__ if isinstance(data, BaseException) else ""
                     )
-                    from jiuwenswarm.server.utils.stream_utils import build_chat_error_event
-
-                    error_payload = build_chat_error_event(data, str(data))
+                    error_message = extract_chat_error_message(data, str(data))
+                    error_payload = build_chat_error_event(
+                        data,
+                        error_message,
+                        default_code=default_internal_error_code(error_message),
+                    )
                     if error_type:
                         error_payload["error_type"] = error_type
                     self._append_history_record(

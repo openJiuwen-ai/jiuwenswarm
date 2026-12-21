@@ -488,8 +488,15 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         label = _REASON_LABELS.get(reason, reason)
         detail = str(exc) if exc is not None else "unknown error"
         message = f"模型调用失败 [{label}]，已用尽自动重试：{detail}"
-        if details and details["stage"] == "first_chunk":
+        if details and details.get("stage") == "first_chunk":
             message = f"模型首包等待超时，请稍后重试。{detail}"
+        code = None
+        if details and details.get("stage") in ("first_chunk", "idle_chunk", "request"):
+            code = f"llm_{details['stage']}_timeout"
+        elif reason == "repeat":
+            code = "model_repeated_output"
+        else:
+            code = "llm_retry_exhausted"
         try:
             await session.write_stream(
                 OutputSchema(
@@ -497,6 +504,7 @@ class NotifyingLLMRetryRail(LLMRetryRail):
                     index=999,
                     payload={
                         "error": message,
+                        "code": code,
                         "error_type": "llm_retry_exhausted",
                         **({"error_details": details} if details else {}),
                         "reason": reason,

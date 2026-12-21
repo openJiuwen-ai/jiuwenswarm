@@ -5,6 +5,7 @@
 from types import SimpleNamespace
 
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+    _build_run_failure_error_event,
     _is_outer_react_tool_result,
     _propagate_stream_source_id,
 )
@@ -110,7 +111,7 @@ def test_answer_soft_stop_exhausted_sets_error_code() -> None:
     }
 
 
-def test_answer_error_without_soft_stop_has_no_code() -> None:
+def test_answer_error_without_soft_stop_gets_internal_error() -> None:
     chunk = SimpleNamespace(
         type="answer",
         payload={
@@ -122,8 +123,8 @@ def test_answer_error_without_soft_stop_has_no_code() -> None:
     assert parsed == {
         "event_type": "chat.error",
         "error": "模型调用发生未知错误，请稍后重试。",
+        "code": "internal_error",
     }
-    assert "code" not in parsed
 
 
 def test_answer_empty_response_error_sets_model_empty_code() -> None:
@@ -361,7 +362,45 @@ def test_hitl_suppress_dict_task_failed_not_noise() -> None:
         "model failed",
     )
     parsed = _parse_stream_chunk(chunk)
-    assert parsed == {"event_type": "chat.error", "error": "model failed"}
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "model failed",
+        "code": "internal_error",
+    }
+
+
+def test_typed_error_parse_preserves_401_and_defaults_generic() -> None:
+    unauthorized = "Error code: 401 - invalid api key"
+    parsed_401 = _parse_stream_chunk(
+        SimpleNamespace(type="error", payload={"error": unauthorized})
+    )
+    assert parsed_401 == {"event_type": "chat.error", "error": unauthorized}
+    assert "code" not in parsed_401
+    parsed_generic = _parse_stream_chunk(
+        SimpleNamespace(type="error", payload={"error": "TypeError: bad arg"})
+    )
+    assert parsed_generic["code"] == "internal_error"
+
+
+def test_run_failure_fallback_prefers_lexical_code_and_exempts_401() -> None:
+    unsafe = "Error code: 400 - image_url content unsafe: flagged by content policy"
+    unsafe_event = _build_run_failure_error_event("task_failed", unsafe)
+    assert unsafe_event == {
+        "event_type": "chat.error",
+        "error": unsafe,
+        "code": "image_url_unsafe",
+        "error_type": "task_failed",
+    }
+    generic_event = _build_run_failure_error_event("task_failed", "model failed")
+    assert generic_event["code"] == "internal_error"
+    assert generic_event["error_type"] == "task_failed"
+    unauthorized = "Error code: 401 - invalid api key"
+    unauthorized_event = _build_run_failure_error_event("task_failed", unauthorized)
+    assert unauthorized_event == {
+        "event_type": "chat.error",
+        "error": unauthorized,
+        "error_type": "task_failed",
+    }
 
 
 def test_task_failed_attaches_image_unsafe_code() -> None:
