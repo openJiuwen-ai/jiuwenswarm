@@ -16,6 +16,8 @@ from openjiuwen.harness.rails.evolution import (
     EvolutionInterruptRail,
     SKILL_CREATE_MODULE_ID,
     SKILL_EVOLUTION_MODULE_ID,
+    TTSE_COMMIT_TOOL_NAME,
+    TTSE_MODULE_ID,
     UnifiedEvolutionRail,
 )
 
@@ -98,6 +100,7 @@ def _make_bare_adapter(tmp_path) -> JiuWenSwarmDeepAdapter:
     adapter._unified_evolution_rail = None
     adapter._skill_evolution_module = None
     adapter._skill_create_module = None
+    adapter._ttse_evolution_module = None
     adapter._skill_evolution_rail = None
     adapter._evolution_interrupt_rail = None
     adapter._evolution_auto_save_deferred = False
@@ -527,5 +530,100 @@ async def test_hot_registered_fake_silent_module_stream_suppression_end_to_end(
     assert adapter.evolution_manager.get_module(SKILL_EVOLUTION_MODULE_ID) is not None
     assert adapter.evolution_manager.get_module(SKILL_CREATE_MODULE_ID) is not None
     await adapter._unconfigure_active_evolution_rails()
+
+
+@pytest.mark.asyncio
+async def test_deep_adapter_mounts_ttse_module_under_unified_manager_and_toggles_independently(
+    tmp_path,
+    monkeypatch,
+):
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep as mod
+
+    monkeypatch.setattr(mod, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    adapter = _make_bare_adapter(tmp_path)
+    adapter._workspace_dir = str(tmp_path / "agent_ws")
+    adapter._resolve_model_name = lambda: "mock-model"
+    adapter._config_cache = {
+        "model_name": "mock-model",
+        "language": "cn",
+        "ttse": {
+            "enabled": True,
+            "evolve_enabled": True,
+            "inject_enabled": True,
+            "review_interval": 3,
+        },
+    }
+    adapter._config_base_cache = {
+        "react": {
+            "evolution": {
+                "skill_evolution": True,
+                "auto_save": False,
+            },
+            "ttse": {
+                "enabled": True,
+                "evolve_enabled": True,
+                "inject_enabled": True,
+                "review_interval": 3,
+            },
+        }
+    }
+
+    # 1) Both skill_evolution and TTSE enabled -> single EvolutionManager hosts all three modules, no legacy TTSERail.
+    await adapter._ensure_active_evolution_rails_registered(include_skill=True, include_ttse=True)
+    assert adapter.evolution_manager is not None
+    assert adapter._ttse_rail is None
+    assert adapter.evolution_manager.get_module(SKILL_EVOLUTION_MODULE_ID) is not None
+    assert adapter.evolution_manager.get_module(SKILL_CREATE_MODULE_ID) is not None
+    ttse_mod = adapter.evolution_manager.get_module(TTSE_MODULE_ID)
+    assert ttse_mod is not None
+    assert ttse_mod.review_interval == 3
+    assert "ttse_consult" in adapter._instance.ability_manager.items
+    assert TTSE_COMMIT_TOOL_NAME in adapter._instance.ability_manager.items
+    assert adapter.silent_evolution_tool_names == frozenset({TTSE_COMMIT_TOOL_NAME})
+    assert is_silent_evolution_tool_event(
+        {"event_type": "chat.tool_call", "tool_call": {"name": TTSE_COMMIT_TOOL_NAME}},
+        adapter.silent_evolution_tool_names,
+    )
+    assert not is_silent_evolution_tool_event(
+        {"event_type": "chat.tool_call", "tool_call": {"name": "ttse_consult"}},
+        adapter.silent_evolution_tool_names,
+    )
+
+    # 2) Toggle TTSE off while keeping Skill evolution on -> hot-unregisters TTSE only.
+    prev_manager = adapter.evolution_manager
+    await adapter._ensure_active_evolution_rails_registered(include_skill=True, include_ttse=False)
+    assert adapter.evolution_manager is prev_manager
+    assert adapter.evolution_manager.get_module(TTSE_MODULE_ID) is None
+    assert adapter.evolution_manager.get_module(SKILL_EVOLUTION_MODULE_ID) is not None
+    assert adapter.evolution_manager.get_module(SKILL_CREATE_MODULE_ID) is not None
+    assert "ttse_consult" not in adapter._instance.ability_manager.items
+    assert TTSE_COMMIT_TOOL_NAME not in adapter._instance.ability_manager.items
+    assert adapter.silent_evolution_tool_names == frozenset()
+
+    # 3) Toggle Skill evolution off and TTSE on -> EvolutionManager hosts TTSE alone with review_interval=3.
+    await adapter._ensure_active_evolution_rails_registered(include_skill=False, include_ttse=True)
+    assert adapter.evolution_manager is prev_manager
+    assert adapter.evolution_manager.get_module(TTSE_MODULE_ID) is not None
+    assert adapter.evolution_manager.get_module(SKILL_EVOLUTION_MODULE_ID) is None
+    assert adapter.evolution_manager.get_module(SKILL_CREATE_MODULE_ID) is None
+    assert adapter.evolution_manager.trigger_gate.strategy.fallback_interval == 3
+    assert adapter.silent_evolution_tool_names == frozenset({TTSE_COMMIT_TOOL_NAME})
+
+    # 4) Toggle both off -> full teardown.
+    await adapter._ensure_active_evolution_rails_registered(include_skill=False, include_ttse=False)
+    assert adapter.evolution_manager is None
+    assert adapter._unified_evolution_rail is None
+    assert adapter._ttse_evolution_module is None
+
+    # 5) _resolve_enable_task_loop forces True when TTSE evolution is on even if skill_evolution=False.
+    assert JiuWenSwarmDeepAdapter._resolve_enable_task_loop(
+        {"enable_task_loop": False},
+        {"react": {"evolution": {"skill_evolution": False}, "ttse": {"enabled": True, "evolve_enabled": True}}},
+    ) is True
+    assert JiuWenSwarmDeepAdapter._resolve_enable_task_loop(
+        {"enable_task_loop": False},
+        {"react": {"evolution": {"skill_evolution": False}, "ttse": {"enabled": True, "evolve_enabled": False}}},
+    ) is False
+
 
 

@@ -130,8 +130,11 @@ from openjiuwen.harness.rails.evolution import (
     EvolutionReviewRuntime,
     SKILL_CREATE_MODULE_ID,
     SKILL_EVOLUTION_MODULE_ID,
+    SignalUnionTriggerGate,
     SkillCreateModule,
     SkillEvolutionModule,
+    TTSEEvolutionModule,
+    TTSE_MODULE_ID,
     UnifiedEvolutionRail,
     configure_unified_evolution_runtime,
     unconfigure_unified_evolution,
@@ -3154,6 +3157,7 @@ class JiuWenSwarmDeepAdapter:
         self._unified_evolution_rail: UnifiedEvolutionRail | None = None
         self._skill_evolution_module: SkillEvolutionModule | None = None
         self._skill_create_module: SkillCreateModule | None = None
+        self._ttse_evolution_module: TTSEEvolutionModule | None = None
         self._skill_evolution_rail: SkillEvolutionRail | None = None
         self._evolution_interrupt_rail: EvolutionInterruptRail | None = None
         self._evolution_auto_save_deferred = False
@@ -11687,20 +11691,142 @@ class JiuWenSwarmDeepAdapter:
             self._mark_named_tool_direct(_TTSE_COMMIT_TOOL_NAME)
 
     async def _ensure_ttse_rail_registered(self) -> None:
-        """Build and register TTSERail when missing; else refresh flags from yaml."""
+        """Mount or refresh TTSE under the unified EvolutionManager for agent.work."""
         if self._instance is None:
             return
-        if self._ttse_rail is not None:
-            self._sync_ttse_rail_config(self._config_cache)
-            self._mark_ttse_consult_direct_exposure()
+        await self._ensure_active_evolution_rails_registered(include_ttse=True)
+
+    def _build_ttse_module_update_payload(
+        self,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Build a live runtime-config payload for TTSEEvolutionModule hot sync."""
+        ttse_cfg = self._resolved_ttse_config(config)
+        store_path = self._ttse_bank_path()
+        evolve_enabled = coerce_config_bool(ttse_cfg.get("evolve_enabled"), True)
+        inject_enabled = coerce_config_bool(ttse_cfg.get("inject_enabled"), True)
+        dream_enabled = coerce_config_bool(ttse_cfg.get("dream_enabled"), True)
+        review_interval = self._ttse_review_interval(ttse_cfg)
+        consult_top_k, consult_retrieve_mode = self._ttse_consult_knobs(ttse_cfg)
+        try:
+            consult_rrf_k = int(ttse_cfg.get("consult_rrf_k", 60) or 60)
+        except (TypeError, ValueError):
+            consult_rrf_k = 60
+        if consult_rrf_k < 1:
+            consult_rrf_k = 60
+        payload: dict[str, Any] = {
+            "store_path": store_path,
+            "evolve_enabled": evolve_enabled,
+            "inject_enabled": inject_enabled,
+            "dream_enabled": bool(dream_enabled),
+            "dream_interval": _TTSE_DREAM_INTERVAL,
+            "dream_min_hours": _TTSE_DREAM_MIN_HOURS,
+            "dream_ttl_days": _TTSE_DREAM_TTL_DAYS,
+            "consult_top_k": consult_top_k,
+            "consult_retrieve_mode": consult_retrieve_mode,
+            "consult_rrf_k": consult_rrf_k,
+            "induce_llm_policy": _ttse_induce_llm_policy(),
+            "review_interval": review_interval,
+        }
+        emb_cfg = get_ttse_embedding_config({"react": {"ttse": ttse_cfg}})
+        if emb_cfg:
+            from jiuwenswarm.agents.harness.common.memory.embeddings import (
+                OpenAICompatibleEmbeddingProvider,
+            )
+
+            payload["embedding"] = OpenAICompatibleEmbeddingProvider(
+                api_key=emb_cfg["api_key"],
+                base_url=emb_cfg["base_url"],
+                model=emb_cfg["model"],
+            )
+        return payload
+
+    def _build_ttse_evolution_module(
+        self,
+        config: dict[str, Any] | None = None,
+    ) -> TTSEEvolutionModule | None:
+        """Build TTSEEvolutionModule (Plan A) for unified EvolutionManager."""
+        if getattr(self, "_TTSE_BANK_PROFILE", "work") == "code":
+            return None
+        try:
+            from openjiuwen.agent_evolving.ttse import TTSEConfig
+
+            payload = self._build_ttse_module_update_payload(config)
+            ttse_kwargs: dict[str, Any] = {
+                "store_path": payload["store_path"],
+                "evolve_enabled": payload["evolve_enabled"],
+                "inject_enabled": payload["inject_enabled"],
+                "trigger_mode": "review",
+                "embedding": payload.get("embedding"),
+                "dream_enabled": payload["dream_enabled"],
+                "dream_interval": payload["dream_interval"],
+                "dream_min_hours": payload["dream_min_hours"],
+                "dream_ttl_days": payload["dream_ttl_days"],
+                "consult_top_k": payload["consult_top_k"],
+                "consult_retrieve_mode": payload["consult_retrieve_mode"],
+                "consult_rrf_k": payload["consult_rrf_k"],
+                "induce_llm_policy": payload["induce_llm_policy"],
+            }
+            try:
+                import inspect
+
+                params = inspect.signature(TTSEConfig).parameters
+                allowed_kinds = (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                )
+                explicit = {
+                    name
+                    for name, param in params.items()
+                    if param.kind in allowed_kinds
+                }
+                if explicit:
+                    ttse_kwargs = {
+                        k: v for k, v in ttse_kwargs.items() if k in explicit
+                    }
+            except (TypeError, ValueError):
+                pass
+            module = TTSEEvolutionModule(
+                llm=self._model,
+                model=self._resolve_model_name(),
+                ttse_config=TTSEConfig(**ttse_kwargs),
+                review_interval=payload["review_interval"],
+                language=self._resolve_runtime_language(),
+            )
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] TTSEEvolutionModule created: "
+                "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s has_embedding=%s",
+                payload["store_path"],
+                payload["evolve_enabled"],
+                payload["inject_enabled"],
+                payload["review_interval"],
+                payload.get("embedding") is not None,
+            )
+            return module
+        except Exception as exc:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] TTSEEvolutionModule create failed: %s",
+                exc,
+            )
+            return None
+
+    def _mark_ttse_tools_direct_for_unified(self) -> None:
+        """Ensure TTSE tools registered via EvolutionManager stay DIRECT under ProgressiveToolRail."""
+        if self._instance is None or self._evolution_manager is None:
             return
-        rail = self._build_ttse_rail(self._config_cache)
-        if rail is None:
+        if self._evolution_manager.get_module(TTSE_MODULE_ID) is None:
             return
-        await self._instance.register_rail(rail)
-        self._ttse_rail = rail
-        self._mark_ttse_consult_direct_exposure()
-        logger.debug("[JiuWenSwarmDeepAdapter] TTSERail registered for agent mode")
+        if not get_progressive_tool_enabled(
+            self._config_base_cache or get_config()
+        ):
+            return
+        config = self._config_base_cache or self._config_cache
+        if _ttse_consult_should_be_eager(config):
+            self._mark_named_tool_direct(_TTSE_CONSULT_TOOL_NAME)
+        merged = _merge_ttse_config(config if isinstance(config, dict) else None)
+        evolve_enabled = coerce_config_bool(merged.get("evolve_enabled"), True)
+        if get_ttse_enabled({"ttse": merged}) and evolve_enabled:
+            self._mark_named_tool_direct(_TTSE_COMMIT_TOOL_NAME)
 
     async def _unconfigure_ttse_rail(self) -> None:
         """Unregister TTSERail if it is currently mounted."""
@@ -11749,9 +11875,29 @@ class JiuWenSwarmDeepAdapter:
             return frozenset()
         return frozenset(manager.silent_tool_names)
 
-    async def _ensure_active_evolution_rails_registered(self) -> None:
-        """Configure, register, and cache unified single-agent evolution manager and modules."""
+    async def _ensure_active_evolution_rails_registered(
+        self,
+        *,
+        include_skill: bool | None = None,
+        include_ttse: bool | None = None,
+    ) -> None:
+        """Configure, register, and reconcile unified single-agent evolution manager and modules."""
         if self._instance is None:
+            return
+
+        config_scope = self._config_base_cache or self._config_cache
+        want_skill = (
+            get_skill_evolution_enabled(config_scope)
+            if include_skill is None
+            else bool(include_skill)
+        )
+        want_ttse = (
+            get_ttse_enabled({"react": {"ttse": self._resolved_ttse_config()}})
+            if include_ttse is None
+            else bool(include_ttse)
+        )
+        if not want_skill and not want_ttse:
+            await self._unconfigure_active_evolution_rails()
             return
 
         resolved_language = self._resolve_runtime_language()
@@ -11761,24 +11907,98 @@ class JiuWenSwarmDeepAdapter:
             if self._skill_manager is not None
             else []
         )
+        desired_fallback_interval = (
+            self._ttse_review_interval(self._resolved_ttse_config())
+            if want_ttse and not want_skill
+            else 5
+        )
 
-        # Ensure any legacy standalone SkillCreateRail is removed once unified manager takes over.
+        # Ensure legacy standalone SkillCreateRail / TTSERail are removed once unified manager takes over.
         if self._skill_create_rail is not None:
             unregister = getattr(self._instance, "unregister_rail", None)
             if callable(unregister):
                 await unregister(self._skill_create_rail)
             self._skill_create_rail = None
+        if self._ttse_rail is not None:
+            await self._unconfigure_ttse_rail()
+
+        model_name = (
+            self._default_model_name
+            or self._config_cache.get("model_name", "gpt-4")
+        )
+        skills_dirs: str | list[str]
+        try:
+            scanned_dirs = self._skill_scan_dirs()
+        except Exception:
+            scanned_dirs = []
+        skills_dirs = scanned_dirs or [str(get_agent_skills_dir())]
+        primary_skills_dir = str(skills_dirs[0]) if isinstance(skills_dirs, list) and skills_dirs else str(get_agent_skills_dir())
 
         if self._evolution_manager is not None:
             existing_unified = self._instance.find_rails_by_type((UnifiedEvolutionRail,))
             if existing_unified:
-                if self._evolution_manager.language != resolved_language:
-                    self._evolution_manager.update_language(resolved_language)
-                self._evolution_manager.update_module_config(
-                    SKILL_EVOLUTION_MODULE_ID,
-                    {"disabled_skills": disabled_skills},
-                )
-                self._set_active_evolution_auto_save(evolution_auto_save)
+                manager = self._evolution_manager
+                if manager.language != resolved_language:
+                    manager.update_language(resolved_language)
+
+                if want_skill:
+                    if manager.get_module(SKILL_EVOLUTION_MODULE_ID) is None:
+                        skill_evo = SkillEvolutionModule(
+                            skills_dir=skills_dirs,
+                            llm=self._model,
+                            model=model_name,
+                            auto_save=evolution_auto_save,
+                            language=resolved_language,
+                            disabled_skills=disabled_skills,
+                        )
+                        manager.register_module(skill_evo)
+                        self._skill_evolution_module = skill_evo
+                    else:
+                        manager.update_module_config(
+                            SKILL_EVOLUTION_MODULE_ID,
+                            {
+                                "skills_dir": skills_dirs,
+                                "disabled_skills": disabled_skills,
+                            },
+                        )
+                    if manager.get_module(SKILL_CREATE_MODULE_ID) is None:
+                        skill_create = SkillCreateModule(
+                            skills_dir=primary_skills_dir,
+                            language=resolved_language,
+                            auto_trigger=True,
+                        )
+                        manager.register_module(skill_create)
+                        self._skill_create_module = skill_create
+                    self._set_active_evolution_auto_save(evolution_auto_save)
+                else:
+                    if manager.get_module(SKILL_EVOLUTION_MODULE_ID) is not None:
+                        await manager.unregister_module(SKILL_EVOLUTION_MODULE_ID)
+                    if manager.get_module(SKILL_CREATE_MODULE_ID) is not None:
+                        await manager.unregister_module(SKILL_CREATE_MODULE_ID)
+                    self._skill_evolution_module = None
+                    self._skill_create_module = None
+
+                if want_ttse:
+                    if manager.get_module(TTSE_MODULE_ID) is None:
+                        ttse_module = self._build_ttse_evolution_module(self._config_cache)
+                        if ttse_module is not None:
+                            manager.register_module(ttse_module)
+                            self._ttse_evolution_module = ttse_module
+                    else:
+                        manager.update_module_config(
+                            TTSE_MODULE_ID,
+                            self._build_ttse_module_update_payload(self._config_cache),
+                        )
+                    self._mark_ttse_tools_direct_for_unified()
+                elif manager.get_module(TTSE_MODULE_ID) is not None:
+                    await manager.unregister_module(TTSE_MODULE_ID)
+                    self._ttse_evolution_module = None
+
+                strategy = getattr(manager.trigger_gate, "strategy", None)
+                if getattr(strategy, "fallback_interval", None) != desired_fallback_interval:
+                    manager.trigger_gate.strategy = SignalUnionTriggerGate(
+                        fallback_interval=desired_fallback_interval,
+                    )
                 self._refresh_active_evolution_rail_refs()
                 return
             await self._unconfigure_active_evolution_rails()
@@ -11788,37 +12008,62 @@ class JiuWenSwarmDeepAdapter:
             get_trajectory_span_processor,
         )
 
-        model_name = (
-            self._default_model_name
-            or self._config_cache.get("model_name", "gpt-4")
-        )
-        skills_dir = str(get_agent_skills_dir())
+        trajectory_span_processor = get_trajectory_span_processor()
+        if trajectory_span_processor is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] Unified evolution create skipped: "
+                "TrajectorySpanProcessor unavailable"
+            )
+            return
+
+        modules: list[Any] = []
+        skill_evolution_module: SkillEvolutionModule | None = None
+        skill_create_module: SkillCreateModule | None = None
+        ttse_module: TTSEEvolutionModule | None = None
+
+        if want_skill:
+            skill_evolution_module = SkillEvolutionModule(
+                skills_dir=skills_dirs,
+                llm=self._model,
+                model=model_name,
+                auto_save=evolution_auto_save,
+                language=resolved_language,
+                disabled_skills=disabled_skills,
+            )
+            skill_create_module = SkillCreateModule(
+                skills_dir=primary_skills_dir,
+                language=resolved_language,
+                auto_trigger=True,
+            )
+            modules.extend([skill_evolution_module, skill_create_module])
+
+        if want_ttse:
+            ttse_module = self._build_ttse_evolution_module(self._config_cache)
+            if ttse_module is not None:
+                modules.append(ttse_module)
+
+        if not modules:
+            return
+
         manager = EvolutionManager(
-            trajectory_span_processor=get_trajectory_span_processor(),
+            trajectory_span_processor=trajectory_span_processor,
             language=resolved_language,
             auto_save=evolution_auto_save,
-        )
-        skill_evolution_module = SkillEvolutionModule(
-            skills_dir=skills_dir,
-            llm=self._model,
-            model=model_name,
-            auto_save=evolution_auto_save,
-            language=resolved_language,
-            disabled_skills=disabled_skills,
-        )
-        skill_create_module = SkillCreateModule(
-            skills_dir=skills_dir,
-            language=resolved_language,
-            auto_trigger=True,
+            trigger_strategy=SignalUnionTriggerGate(
+                fallback_interval=desired_fallback_interval,
+            ),
         )
         await configure_unified_evolution_runtime(
             self._instance,
             manager=manager,
-            modules=[skill_evolution_module, skill_create_module],
+            modules=modules,
         )
         self._evolution_manager = manager
         self._skill_evolution_module = skill_evolution_module
         self._skill_create_module = skill_create_module
+        self._ttse_evolution_module = ttse_module
+        if ttse_module is not None:
+            self._mark_ttse_tools_direct_for_unified()
         self._refresh_active_evolution_rail_refs()
 
     def _set_active_evolution_auto_save(self, auto_save: bool) -> bool:
@@ -11895,6 +12140,7 @@ class JiuWenSwarmDeepAdapter:
         self._unified_evolution_rail = None
         self._skill_evolution_module = None
         self._skill_create_module = None
+        self._ttse_evolution_module = None
         self._skill_evolution_rail = None
         self._evolution_interrupt_rail = None
         if manager is not None:
@@ -13435,13 +13681,21 @@ class JiuWenSwarmDeepAdapter:
         """
         config_base = config_base or get_config()
         evolution_enabled = not is_eval_mode() and get_skill_evolution_enabled(config_base)
+        ttse_cfg = _merge_ttse_config(config_base if isinstance(config_base, dict) else None)
+        ttse_evolution_enabled = (
+            not is_eval_mode()
+            and get_ttse_enabled({"ttse": ttse_cfg})
+            and coerce_config_bool(ttse_cfg.get("evolve_enabled"), True)
+        )
         configured_value = config.get("enable_task_loop", True)
 
-        if evolution_enabled:
+        if evolution_enabled or ttse_evolution_enabled:
             if not configured_value:
                 logger.warning(
-                    "[JiuWenSwarmDeepAdapter] skill_evolution=True requires enable_task_loop=True; "
-                    "overriding user config (enable_task_loop=%s -> True)",
+                    "[JiuWenSwarmDeepAdapter] online evolution (skill_evolution=%s, ttse_evolve=%s) "
+                    "requires enable_task_loop=True; overriding user config (enable_task_loop=%s -> True)",
+                    evolution_enabled,
+                    ttse_evolution_enabled,
                     configured_value,
                 )
             return True
@@ -16275,40 +16529,43 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] ContextProcessorRail unregistered for agent mode (disabled)"
                 )
 
-        # Unified EvolutionManager owns SkillEvolutionModule + SkillCreateModule.
-        # A disabled switch tears down the entire stack, including pending watcher state.
+        # Unified EvolutionManager owns SkillEvolutionModule, SkillCreateModule, and TTSEEvolutionModule.
+        # Each capability is independently toggled; disabling all tears down the stack cleanly.
         evolution_enabled = (
             not is_eval_mode()
             and get_skill_evolution_enabled(self._config_base_cache or self._config_cache)
         )
-        if evolution_enabled:
+        ttse_wrap = {"react": {"ttse": self._resolved_ttse_config(config_base=config_base)}}
+        ttse_enabled = not is_eval_mode() and get_ttse_enabled(ttse_wrap)
+
+        if evolution_enabled or ttse_enabled:
             deep_config = getattr(self._instance, "deep_config", None) if self._instance else None
             if deep_config is not None and not deep_config.enable_task_loop:
                 logger.warning(
-                    "[JiuWenSwarmDeepAdapter] skill_evolution=true requires task_loop mode, "
+                    "[JiuWenSwarmDeepAdapter] online evolution requires task_loop mode, "
                     "but enable_task_loop=False. Unified evolution fallback follow-up may not function properly."
                 )
-            await self._ensure_active_evolution_rails_registered()
+            await self._ensure_active_evolution_rails_registered(
+                include_skill=evolution_enabled,
+                include_ttse=ttse_enabled,
+            )
+            if not evolution_enabled:
+                for task in list(self._evolution_watcher_tasks):
+                    if not task.done():
+                        task.cancel()
+                self._evolution_watcher_tasks.clear()
         else:
             await self._unconfigure_active_evolution_rails()
             if self._skill_create_rail is not None:
                 await self._instance.unregister_rail(self._skill_create_rail)
                 self._skill_create_rail = None
+            if self._ttse_rail is not None:
+                await self._unconfigure_ttse_rail()
             for task in list(self._evolution_watcher_tasks):
                 if not task.done():
                     task.cancel()
             self._evolution_watcher_tasks.clear()
-            logger.debug("[JiuWenSwarmDeepAdapter] evolution stack unregistered (skill_evolution=false)")
-
-        ttse_wrap = {"react": {"ttse": self._resolved_ttse_config(config_base=config_base)}}
-        if get_ttse_enabled(ttse_wrap) and not is_eval_mode():
-            if self._ttse_rail is None:
-                await self._ensure_ttse_rail_registered()
-            else:
-                self._sync_ttse_rail_config(self._config_cache)
-                self._mark_ttse_consult_direct_exposure()
-        elif self._ttse_rail is not None:
-            await self._unconfigure_ttse_rail()
+            logger.info("[JiuWenSwarmDeepAdapter] evolution stack unregistered (skill_evolution=false, ttse=false)")
 
 
     @staticmethod

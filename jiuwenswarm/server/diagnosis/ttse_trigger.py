@@ -83,18 +83,32 @@ def _ttse_enabled_in_config() -> bool:
         return False
 
 
-async def _resolve_rail(agent: Any, session_id: str) -> Any:
-    """Return this session's resident ``TTSERail``, mounting it when config asks.
+def _extract_ttse_target(adapter: Any) -> Any:
+    """Resolve TTSEEvolutionModule from EvolutionManager first, falling back to legacy _ttse_rail."""
+    manager = getattr(adapter, "_evolution_manager", None)
+    if manager is not None:
+        getter = getattr(manager, "get_module", None)
+        if callable(getter):
+            module = getter("ttse")
+            if module is not None:
+                return module
+    return getattr(adapter, "_ttse_rail", None)
 
-    Turning the setting on only marks the session stale. The rail is normally
+
+async def _resolve_rail(agent: Any, session_id: str) -> Any:
+    """Return this session's resident TTSE target, mounting it when config asks.
+
+    Prefers ``TTSEEvolutionModule`` hosted by ``EvolutionManager`` and falls
+    back to a legacy standalone ``TTSERail`` for compatibility.
+    Turning the setting on only marks the session stale. The module is normally
     built on the next chat turn, so a trigger that arrives first mounts it now.
     """
     adapter = _resident_adapter(agent, session_id)
     if adapter is None:
         return None
-    rail = getattr(adapter, "_ttse_rail", None)
-    if rail is not None:
-        return rail
+    target = _extract_ttse_target(adapter)
+    if target is not None:
+        return target
     if getattr(adapter, "_instance", None) is None or not _ttse_enabled_in_config():
         return None
     ensure = getattr(adapter, "_ensure_ttse_rail_registered", None)
@@ -103,9 +117,9 @@ async def _resolve_rail(agent: Any, session_id: str) -> Any:
     try:
         await ensure()
     except Exception:  # noqa: BLE001
-        logger.warning("[diagnosis] TTSE rail mount failed: session_id=%s", session_id, exc_info=True)
+        logger.warning("[diagnosis] TTSE mount failed: session_id=%s", session_id, exc_info=True)
         return None
-    return getattr(adapter, "_ttse_rail", None)
+    return _extract_ttse_target(adapter)
 
 
 def explicit_score(outcome: str, score: float, threshold: float) -> float:
