@@ -9,6 +9,8 @@ encryption, legacy fall-through, and the migration command.
 
 from __future__ import annotations
 
+import json
+
 import yaml
 
 import pytest
@@ -1048,3 +1050,215 @@ def test_migrate_decrypts_defaults_legacy_ciphertext(tmp_path, monkeypatch) -> N
     config_module._YAML_PARSE_CACHE.clear()
     default_models = config_module.get_default_models()
     assert default_models[0]["model_client_config"]["api_key"] == "sk-plain"
+
+def test_cli_migrate_dry_run_and_execute(tmp_path, monkeypatch, capfd) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-plain",
+                        "api_base": "https://api.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+    before = config_path.read_text(encoding="utf-8")
+
+    assert sg.main(["migrate-model-api-keys", "--dry-run"]) == 0
+    output = capfd.readouterr().out.strip()
+    assert json.loads(output) == {"migrated": 1, "rebound": 0, "dry_run": True}
+    assert config_path.read_text(encoding="utf-8") == before
+    assert not (tmp_path / "vault").exists()
+
+    assert sg.main(["migrate-model-api-keys"]) == 0
+    output = capfd.readouterr().out.strip()
+    assert json.loads(output) == {"migrated": 1, "rebound": 0, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    reference = stored["models"]["defaults"][0]["model_client_config"]["api_key"]
+    assert reference.startswith("sg://")
+    assert sg.get_secret(
+        reference,
+        expected_model_id="mdl-test",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-plain"
+
+
+def test_cli_set_model_api_key_uses_flag_and_stdin(tmp_path, monkeypatch, capfd) -> None:
+    from io import StringIO
+
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-old",
+                        "api_base": "https://api.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+
+    assert sg.main(["set-model-api-key", "--model-id", "mdl-test", "--key", "sk-flag"]) == 0
+    reference = capfd.readouterr().out.strip()
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert stored["models"]["defaults"][0]["model_client_config"]["api_key"] == reference
+    assert sg.get_secret(
+        reference,
+        expected_model_id="mdl-test",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-flag"
+
+    monkeypatch.setattr("sys.stdin", StringIO("sk-stdin\n"))
+    assert sg.main(["set-model-api-key", "--model-id", "mdl-test"]) == 0
+    reference = capfd.readouterr().out.strip()
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert stored["models"]["defaults"][0]["model_client_config"]["api_key"] == reference
+    assert sg.get_secret(
+        reference,
+        expected_model_id="mdl-test",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-stdin"
+
+
+def test_cli_reports_failures_without_modifying_config(tmp_path, monkeypatch, capfd) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-old",
+                        "api_base": "https://api.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+    before = config_path.read_text(encoding="utf-8")
+
+    assert sg.main(
+        ["set-model-api-key", "--model-id", "mdl-missing", "--key", "sk-new"]
+    ) == 1
+    assert "failed to set model api_key" in capfd.readouterr().err
+    assert config_path.read_text(encoding="utf-8") == before
+
+    def _boom(**_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(sg, "migrate_model_api_keys", _boom)
+    assert sg.main(["migrate-model-api-keys"]) == 1
+    assert "migration failed: boom" in capfd.readouterr().err
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["migrate-model-api-keys", "--unknown-flag"],
+        ["set-model-api-key", "--key", "sk-new"],
+        ["unknown-command"],
+    ],
+)
+def test_cli_argument_validation_fails_with_exit_2(argv, tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-old",
+                        "api_base": "https://api.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+    before = config_path.read_text(encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        sg.main(argv)
+
+    assert exc.value.code == 2
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_disabled_gateway_commands_do_not_write_vault_or_config(
+    tmp_path, monkeypatch, capfd
+) -> None:
+    vault_dir = tmp_path / "vault"
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "sk-plain",
+                        "api_base": "https://api.example.com/v1",
+                    },
+                }
+            ]
+        },
+    )
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", raising=False)
+    before = config_path.read_text(encoding="utf-8")
+
+    assert sg.main(["migrate-model-api-keys"]) == 1
+    assert "security gateway is disabled" in capfd.readouterr().err
+    assert config_path.read_text(encoding="utf-8") == before
+    assert not vault_dir.exists()
+
+    assert sg.main(
+        ["set-model-api-key", "--model-id", "mdl-test", "--key", "sk-new"]
+    ) == 1
+    assert "security gateway is disabled" in capfd.readouterr().err
+    assert config_path.read_text(encoding="utf-8") == before
+    assert not vault_dir.exists()
+
+
+def test_disabled_gateway_legacy_save_path_falls_back(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", raising=False)
+
+    class LegacyCrypto:
+        def encrypt(self, value):
+            return f"legacy:{value}"
+
+        def decrypt(self, value):
+            return value.removeprefix("legacy:")
+
+    monkeypatch.setattr(config_module, "get_crypto_provider", lambda: LegacyCrypto())
+    update = {
+        "model_id": "mdl-test",
+        "model_client_config": {
+            "api_key": "sk-new",
+            "api_base": "https://api.example.com/v1",
+        },
+    }
+    current = {
+        "model_id": "mdl-test",
+        "model_client_config": {
+            "api_key": "sk-old",
+            "api_base": "https://api.example.com/v1",
+        },
+    }
+
+    config_module._protect_model_key(update, current)
+
+    assert update["model_client_config"]["api_key"] == "legacy:sk-new"
+    assert not (tmp_path / "vault").exists()
