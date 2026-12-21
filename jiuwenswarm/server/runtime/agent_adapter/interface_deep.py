@@ -12173,17 +12173,17 @@ class JiuWenSwarmDeepAdapter:
         self._subagent_rail = next(iter(subagent_rails), None)
 
     def _sync_active_evolution_review_agent_after_reload(self) -> None:
-        """Restore evolution-owned subagents and bindings after DeepAgent hot reload."""
+        """Restore evolution-owned subagents, tools, and bindings after DeepAgent hot reload."""
         if self._instance is None:
             return
-        if not get_skill_evolution_enabled(self._config_base_cache or self._config_cache):
-            return
-
         if self._evolution_manager is not None:
             self._evolution_manager.sync_after_reload(self._instance)
+            self._mark_ttse_tools_direct_for_unified()
             self._refresh_active_evolution_rail_refs()
             return
 
+        if not get_skill_evolution_enabled(self._config_base_cache or self._config_cache):
+            return
         if self._skill_evolution_rail is None:
             return
         register_review_agent = getattr(
@@ -14615,7 +14615,7 @@ class JiuWenSwarmDeepAdapter:
         if getattr(self, "_evolution_manager", None) is not None:
             self._evolution_manager.update_llm(
                 self._model,
-                self._default_model_name or self._resolve_model_name(),
+                self._resolve_model_name() or self._default_model_name,
             )
         if self._skill_evolution_rail is not None:
             self._skill_evolution_rail.update_llm(self._model, self._default_model_name)

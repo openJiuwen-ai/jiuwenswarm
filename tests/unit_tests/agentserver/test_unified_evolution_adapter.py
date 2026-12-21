@@ -609,6 +609,13 @@ async def test_deep_adapter_mounts_ttse_module_under_unified_manager_and_toggles
     assert adapter.evolution_manager.trigger_gate.strategy.fallback_interval == 3
     assert adapter.silent_evolution_tool_names == frozenset({TTSE_COMMIT_TOOL_NAME})
 
+    # Hot-reload recovery must still restore TTSE tools when skill_evolution=False!
+    adapter._config_base_cache["react"]["evolution"]["skill_evolution"] = False
+    adapter._instance.ability_manager.items.clear()
+    adapter._sync_active_evolution_review_agent_after_reload()
+    assert "ttse_consult" in adapter._instance.ability_manager.items
+    assert TTSE_COMMIT_TOOL_NAME in adapter._instance.ability_manager.items
+
     # 4) Toggle both off -> full teardown.
     await adapter._ensure_active_evolution_rails_registered(include_skill=False, include_ttse=False)
     assert adapter.evolution_manager is None
