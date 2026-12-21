@@ -21,12 +21,14 @@ _LAUNCH = re.compile(
     r"(?:\s+-ArgumentList\s+'(?:[^'\r\n]|'')*')?\s*\|\s*Select-Object\s+-ExpandProperty\s+ExitCode",
     re.I,
 )
-_START = re.compile(r"""(?:^|[;&|(\s'"])(?:Start-Process|saps|start)\s""", re.I)
+# Shell wrappers can put a quote immediately before the first command.
+_COMMAND_PREFIX = r"""(?:^|[;&|(\s'"])"""
+_START = re.compile(_COMMAND_PREFIX + r"(?:Start-Process|saps|start)\s", re.I)
 _VERB = re.compile(r"""-Verb(?:\s+|:)\s*['"]?RunAs\b""", re.I)
-_RUN_AS = re.compile(r"(?:^|[;&|(\s])runas(?:\.exe)?\s+/", re.I)
+_RUN_AS = re.compile(_COMMAND_PREFIX + r"runas(?:\.exe)?\s+/", re.I)
 # Recognize common alternate writes without preventing Get-*, reg query, or sc.exe qc.
 _ALTERNATE_WRITE = re.compile(
-    r"(?:^|[;&|(\s])(?:sc(?:\.exe)?\s+(?:config|start|stop|delete|create)|"
+    _COMMAND_PREFIX + r"(?:sc(?:\.exe)?\s+(?:config|start|stop|delete|create)|"
     r"reg(?:\.exe)?\s+(?:add|delete|import)|schtasks(?:\.exe)?\s+/(?:create|change|delete|run)|"
     r"(?:set|new|remove|start|stop|restart)-service|"
     r"(?:register|unregister|enable|disable|set|start)-scheduledtask|"
