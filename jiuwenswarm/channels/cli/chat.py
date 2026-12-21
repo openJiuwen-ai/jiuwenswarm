@@ -801,7 +801,7 @@ async def _run_interactive_loop(
                         and isinstance(questions[0], dict)
                         else payload
                     )
-                    options = primary.get("options", [])
+                    options = primary.get("options") or []
                     all_options: list[dict[str, Any]] = [opt for opt in options if isinstance(opt, dict)]
 
                     if options:
