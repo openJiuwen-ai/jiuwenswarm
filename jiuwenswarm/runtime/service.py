@@ -30,8 +30,10 @@ from agent_gateway.common.mode_matrix import (
 )
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot, release_chat_params
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
+from jiuwenswarm.runtime.context import chat_params_scope, current_chat_params
 from jiuwenswarm.runtime.hooks import ExtensionRequestHooks, RequestHooks
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch, client_tool_answers
 from jiuwenswarm.runtime.interaction import (
@@ -109,7 +111,7 @@ from jiuwenswarm.server.middleware.chat import trigger_before_chat_request
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
     from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
     from jiuwenswarm.enterprise.tenant.tenant_strategy import TenantStrategy
@@ -2327,15 +2329,14 @@ class AgentRuntime:
         on_control_event: Callable[[RuntimeEvent], Awaitable[None]] | None,
         agent_execution: RuntimeAgentExecution | None,
     ) -> list[RuntimeEvent]:
-        from jiuwenswarm.common.schema.chat_params import release_chat_params
-
-        try:
-            return await self._invoke_prepared(
-                request, trigger_hook=trigger_hook, on_control_event=on_control_event,
-                agent_execution=agent_execution,
-            )
-        finally:
-            release_chat_params(request)
+        with chat_params_scope(None):
+            try:
+                return await self._invoke_prepared(
+                    request, trigger_hook=trigger_hook, on_control_event=on_control_event,
+                    agent_execution=agent_execution,
+                )
+            finally:
+                release_chat_params(request)
 
     async def _invoke_prepared(
         self,
@@ -3109,7 +3110,29 @@ class AgentRuntime:
             finally:
                 reset_runtime_context(token)
 
-    async def _stream_started(
+    @staticmethod
+    async def _stream_with_chat_params(
+        request: AgentRequest, stream: AsyncGenerator[RuntimeEvent, None],
+    ) -> AsyncIterator[RuntimeEvent]:
+        """Keep the request bound only while advancing or closing its producer."""
+        snapshot = None
+        try:
+            while True:
+                with chat_params_scope(snapshot):
+                    try:
+                        event = await anext(stream)
+                    except StopAsyncIteration:
+                        return
+                    snapshot = current_chat_params.get()
+                yield event
+        finally:
+            try:
+                with chat_params_scope(snapshot):
+                    await stream.aclose()
+            finally:
+                release_chat_params(request)
+
+    def _stream_started(
         self,
         request: AgentRequest,
         *,
@@ -3119,18 +3142,12 @@ class AgentRuntime:
         on_agent_ready: Callable[[Any], Any] | None,
         agent_execution: RuntimeAgentExecution | None,
     ) -> AsyncIterator[RuntimeEvent]:
-        from jiuwenswarm.common.schema.chat_params import release_chat_params
-
-        try:
-            async with aclosing(self._stream_prepared(
-                request, trigger_hook=trigger_hook, on_control_event=on_control_event,
-                background=background, on_agent_ready=on_agent_ready,
-                agent_execution=agent_execution,
-            )) as stream:
-                async for event in stream:
-                    yield event
-        finally:
-            release_chat_params(request)
+        stream = self._stream_prepared(
+            request, trigger_hook=trigger_hook, on_control_event=on_control_event,
+            background=background, on_agent_ready=on_agent_ready,
+            agent_execution=agent_execution,
+        )
+        return self._stream_with_chat_params(request, stream)
 
     async def _stream_prepared(
         self,
@@ -3141,7 +3158,7 @@ class AgentRuntime:
         background: bool,
         on_agent_ready: Callable[[Any], Any] | None,
         agent_execution: RuntimeAgentExecution | None,
-    ) -> AsyncIterator[RuntimeEvent]:
+    ) -> AsyncGenerator[RuntimeEvent, None]:
         from jiuwenswarm.runtime.events import RuntimeEvent
 
         refusal, recheck_team_plan = await self._prepare_team_plan_chat(
@@ -3432,31 +3449,25 @@ class AgentRuntime:
                 metadata=request.metadata,
             )
 
-    async def _stream_session_input_started(
+    def _stream_session_input_started(
         self, request: AgentRequest, owner_channel: str,
     ) -> AsyncIterator[RuntimeEvent]:
-        from jiuwenswarm.common.schema.chat_params import release_chat_params
-
-        try:
-            refusal = await self._prepare_chat_params(request)
-            if refusal is not None:
-                yield refusal
-                return
-            async with aclosing(self._stream_session_input_prepared(request, owner_channel)) as stream:
-                async for event in stream:
-                    yield event
-        finally:
-            release_chat_params(request)
+        stream = self._stream_session_input_prepared(request, owner_channel)
+        return self._stream_with_chat_params(request, stream)
 
     async def _stream_session_input_prepared(
         self,
         request: AgentRequest,
         owner_channel: str,
-    ) -> AsyncIterator[RuntimeEvent]:
+    ) -> AsyncGenerator[RuntimeEvent, None]:
         """Borrow the actual owner; an ingress channel is not an Agent identity."""
         from jiuwenswarm.runtime.events import RuntimeEvent
         from jiuwenswarm.runtime.session_input import SessionInputRejectedError
 
+        refusal = await self._prepare_chat_params(request)
+        if refusal is not None:
+            yield refusal
+            return
         if request.params.get("permission_selection") is not None:
             raise SessionInputRejectedError("permission_session_busy:retry_after_settlement")
         manager = await self._get_request_manager(request)
@@ -5883,6 +5894,9 @@ class AgentRuntime:
             return None
         try:
             await prepare(request)
+            snapshot = getattr(request, "trusted_chat_params", None)
+            if isinstance(snapshot, ChatParamsSnapshot) and snapshot.matches(request):
+                current_chat_params.set(snapshot)
         except ChatParamsError as exc:
             return RuntimeEvent(
                 request_id=request.request_id, channel_id=request.channel_id,
