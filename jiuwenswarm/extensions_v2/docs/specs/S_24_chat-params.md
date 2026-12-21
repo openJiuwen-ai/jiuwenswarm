@@ -151,10 +151,10 @@ Web 的 detail_key 有中英文文案；CHAT_PARAMS_DENIED 的 detail_params.rea
 
 ## 6. 使用与验证入口
 
-- [特性说明与完整调用链](../../../features/F_20261215_1040_chat-params.md)。
-- [可安装示例](../../../../../examples/extensions_v2/chat_params/README.md)。
-- 参数与事件：[test_chat_params.py](../../../../../tests/unit_tests/extensions_v2/test_chat_params.py)。
+- [特性说明与完整调用链](../features/F_20261215_1040_chat-params.md)。
+- [可安装示例](../../../../examples/extensions_v2/chat_params/README.md)。
+- 参数与事件：[test_chat_params.py](../../../../tests/unit_tests/extensions_v2/test_chat_params.py)。
 - 安装 ZIP → 公共 Runtime → 真实 Adapter 输入：
-  [test_chat_params_integration.py](../../../../../tests/unit_tests/runtime/test_chat_params_integration.py)。
+  [test_chat_params_integration.py](../../../../tests/unit_tests/runtime/test_chat_params_integration.py)。
 
 验收区分模型输入构造与真实模型运行；示例输入进入确定的提示 block 不代表 LLM 必然遵守。

@@ -35,6 +35,6 @@ Adapter input as well: a log line alone does not prove the prompt was consumed.
 model execution. Invalid style or summary uses the corresponding example reason code.
 
 Each request gets its own snapshot; parameters are not persisted in session metadata or
-inherited by the next turn. See [S_24](../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_24_chat-params.md)
+inherited by the next turn. See [S_24](../../../jiuwenswarm/extensions_v2/docs/specs/S_24_chat-params.md)
 for supported inputs and failure semantics. The public Runtime acceptance test installs
 the real ZIP and inspects real Adapter input, replacing the external model with a probe.

@@ -13,4 +13,4 @@ The command handler calls four zero-argument Ops. `id()` reads the bound session
 
 The default query reads saved metadata without querying history, Git or the live session runtime. Use `ops.session.cwd()` for the current working directory, `ops.session.model()` for the effective model, `ops.session.turns()` for committed user turns and `ops.session.state()` for live state.
 
-Changes to the returned copy stay local. See the [session properties contract](../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md).
+Changes to the returned copy stay local. See the [session properties contract](../../../jiuwenswarm/extensions_v2/docs/specs/S_27_session-metadata.md).

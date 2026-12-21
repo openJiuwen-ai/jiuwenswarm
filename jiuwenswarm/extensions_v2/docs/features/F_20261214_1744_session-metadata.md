@@ -30,9 +30,9 @@ design_note: 沿用会话查询链和已有关联记录，公开当前会话的�
 | 项 | 值 |
 | --- | --- |
 | 修订日期 | 2026-12-21 |
-| 字段和默认值 | [S_27 会话属性查询](../specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
-| 事件公共行为 | [S_08 会话查询](../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md) |
-| 可安装示例 | [session_metadata](../../../examples/extensions_v2/session_metadata/) |
+| 字段和默认值 | [S_27 会话属性查询](../specs/S_27_session-metadata.md) |
+| 事件公共行为 | [S_08 会话查询](../specs/S_08_session-query-events.md) |
+| 可安装示例 | [session_metadata](../../../../examples/extensions_v2/session_metadata/) |
 
 ## 1. 范围、状态与依据
 
@@ -128,8 +128,8 @@ CORE 沿用已有读取服务。模型、项目及团队等字段复用 `to_sess
 - 扩充字段后，在 Windows 上重新安装示例，通过 Web Gateway、Front 和 Worker 执行 10 次 `/session_metadata`，并在 `session.attach` 中直接查询。两种入口都拿到 24 个字段。用已保存的会话文件逐项对照，修改本地标题和标签后再次查询，原文件内容未变。
 - 用隔离会话对默认查询计数，单次 Ops 调用一次 `read_metadata_with_status`，未调用历史、Git、模型或运行状态读取方法。用两个会话的文件副本做 20 并发、共 200 次查询，ID 和标签均对应各自的会话。
 
-- 安装[示例插件](../../../examples/extensions_v2/session_metadata/README.md)，在 A 添加 `review` 标签，在 A、B、A 依次发送 `/session_metadata`，检查绑定 ID、标签及 `surfaces`。移除标签后重查应为空。
+- 安装[示例插件](../../../../examples/extensions_v2/session_metadata/README.md)，在 A 添加 `review` 标签，在 A、B、A 依次发送 `/session_metadata`，检查绑定 ID、标签及 `surfaces`。移除标签后重查应为空。
 - 实际 Web Gateway、Front 和 Worker 联调验证了 A → B → A 的隔离。生命周期插件在 `session.start` 和 `session.attach` 中可读到当前资料。唯一界面离开后在 `session.detach` 中读取原会话，关联类型为 `[]`。普通对话使用本地模型协议模拟服务。
-- [插件安装和结果测试](../../../tests/unit_tests/extensions_v2/test_session_metadata.py)覆盖无归属信息、归属冲突、返回副本、界面去重与移除。[公共链测试](../../../tests/unit_tests/extensions_v2/test_session_query_events.py)覆盖同名事件和 USER 拒绝。
+- [插件安装和结果测试](../../../../tests/unit_tests/extensions_v2/test_session_metadata.py)覆盖无归属信息、归属冲突、返回副本、界面去重与移除。[公共链测试](../../../../tests/unit_tests/extensions_v2/test_session_query_events.py)覆盖同名事件和 USER 拒绝。
 - `/session_metadata` 的命令 Handler 直接处理查询异常，避免命令被当作普通消息交给模型。在 AgentServer 安装示例后通过 Gateway 发送命令，其他插件明确拒绝时返回 `{"error":"DENIED"}`，存储的 `tags` 为 `null` 时返回 `{"error":"METADATA_UNAVAILABLE"}`。两次命令均未产生模型请求。
 - 当前只读已提交的资料，读取本身不写回。发送命令的正常对话记录仍可能更新标题、最近消息时间和计数。

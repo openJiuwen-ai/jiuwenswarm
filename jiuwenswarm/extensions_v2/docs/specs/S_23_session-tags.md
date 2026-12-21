@@ -15,7 +15,7 @@ files:
 
 # 当前会话标签规约
 
-修订日期：2026-12-16。实施记录分别为 [查询](../../../features/F_20261208_1630_session-tags.md) 和 [写入与重命名](../../../features/F_20261208_1630_session-tag.md)。
+修订日期：2026-12-16。实施记录分别为 [查询](../features/F_20261208_1630_session-tags.md) 和 [写入与重命名](../features/F_20261208_1630_session-tag.md)。
 
 ## 1. 范围与公共接口
 
@@ -55,4 +55,4 @@ Event 输出也允许互斥 `{"deny":str}`；原因去首尾空白后 1～512 �
 
 SessionTagError 携带稳定 code。错误码包括 INVALID_TAG、INVALID_TAG_ACTION、INVALID_TAG_INPUT、TAG_LIMIT_EXCEEDED、TAG_NOT_FOUND、TAG_ALREADY_EXISTS、UNBOUND_INVOCATION、TAG_SERVICE_UNAVAILABLE、TAG_SESSION_NOT_FOUND、TAG_ACCESS_DENIED、TAG_BINDING_MISMATCH、TAG_LIFECYCLE_BLOCKED、TAG_DATA_INVALID、TAG_READ_FAILED、TAG_WRITE_FAILED、INVALID_TAG_RESULT、DENIED。底层路径、metadata 原文和堆栈不作为公开错误内容。
 
-字段级解释、填写者、示例 JSON、各层完整调用链和失败边界在两份实施记录维护。基本行为测试位于 [test_session_tags.py](../../../../../tests/unit_tests/extensions_v2/test_session_tags.py)；重命名策略与缺源错误位于 [test_session_tag_rename.py](../../../../../tests/unit_tests/extensions_v2/test_session_tag_rename.py)；非标签元数据保留、状态查询共存及已有用量身份测试位于 [test_session_tag_review_regressions.py](../../../../../tests/unit_tests/extensions_v2/test_session_tag_review_regressions.py)；版本化安装示例位于 [session_tags](../../../../../examples/extensions_v2/session_tags/README.md)。测试结果不替代远端 CI 或产品浏览器验收。
+字段级解释、填写者、示例 JSON、各层完整调用链和失败边界在两份实施记录维护。基本行为测试位于 [test_session_tags.py](../../../../tests/unit_tests/extensions_v2/test_session_tags.py)；重命名策略与缺源错误位于 [test_session_tag_rename.py](../../../../tests/unit_tests/extensions_v2/test_session_tag_rename.py)；非标签元数据保留、状态查询共存及已有用量身份测试位于 [test_session_tag_review_regressions.py](../../../../tests/unit_tests/extensions_v2/test_session_tag_review_regressions.py)；版本化安装示例位于 [session_tags](../../../../examples/extensions_v2/session_tags/README.md)。测试结果不替代远端 CI 或产品浏览器验收。

@@ -57,8 +57,8 @@ USER 可在 next 前后增加操作、返回合法替代值或明确拒绝；BUI
 - repo：[S_05](S_05_session-repo-ops.md)，返回 root/remote/internal/name
 - messages：[S_06](S_06_session-history-ops.md)，无参数数组；产品分页服务保留在内部
 - turns/usage：[S_07](S_07_session-usage-ops.md)，usage 对齐 context/rateLimits/可选 cost
-- state：[S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md)，已有会话当前宿主运行快照；不是状态变更通知
-- metadata 见 [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md)，仅暴露公开字段的独立副本。
+- state：[S_22](S_22_session-state.md)，已有会话当前宿主运行快照；不是状态变更通知
+- metadata 见 [S_27](S_27_session-metadata.md)，仅暴露公开字段的独立副本。
 
 Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，口径见 [S_07](S_07_session-usage-ops.md)。其他查询、`append` 和 `files/read_file` 沿用其现有宿主范围。
 
@@ -96,8 +96,8 @@ Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，
 | session.messages | [F_18](../features/F_18_session-messages.md) | [S_06](S_06_session-history-ops.md) |
 | session.turns | [F_20](../features/F_20_session-turns.md) | [S_07](S_07_session-usage-ops.md) |
 | session.usage | [F_17](../features/F_17_session-usage.md) | [S_07](S_07_session-usage-ops.md) |
-| session.state | [F_20261207_1540_session-state](../../../../.agents/agent-docs/features/F_20261207_1540_session-state.md) | [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md) |
-| session.metadata | [F_20261214_1744_session-metadata](../../../../.agents/agent-docs/features/F_20261214_1744_session-metadata.md) | [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
+| session.state | [F_20261207_1540_session-state](../features/F_20261207_1540_session-state.md) | [S_22](S_22_session-state.md) |
+| session.metadata | [F_20261214_1744_session-metadata](../features/F_20261214_1744_session-metadata.md) | [S_27](S_27_session-metadata.md) |
 
 逐项字段、用户案例和独立验收在各 feature 维护；共享历史实施记录见[EXTV2-22 历史验证记录](../designs/extensions-v2-development-plan.md#extv2-22-七项查询事件化历史验证记录)，编号沿革见[文档编号映射](../designs/extensions-v2-development-plan.md#extv2-22-文档编号映射)。历史验证保留原日期和范围，本次文档整理不构成业务、模型或浏览器测试的新结果。
 

@@ -22,7 +22,7 @@ files:
 
 ## 1. 能力与输入
 
-`await ops.session.state()` 是当前 Handler 绑定会话的无参异步只读查询，触发 `Event("session.state", {})`。事件输入只能为空 Mapping，不接受 session_id、目标状态或代次；调用对象身份来自平台已绑定的 SessionContext。共享查询链、拒绝、独立副本、重入限制、包归属和 USER 故障隔离复用 [S_08](../../../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md)。不自动通知状态变化，不改变实际 Runtime。
+`await ops.session.state()` 是当前 Handler 绑定会话的无参异步只读查询，触发 `Event("session.state", {})`。事件输入只能为空 Mapping，不接受 session_id、目标状态或代次；调用对象身份来自平台已绑定的 SessionContext。共享查询链、拒绝、独立副本、重入限制、包归属和 USER 故障隔离复用 [S_08](S_08_session-query-events.md)。不自动通知状态变化，不改变实际 Runtime。
 
 CORE 使用宿主装配注入的 SessionStateReader，读取已有 `AgentRuntime.get_session_snapshot()`，并通过当前租户原活动会话目录和生命周期状态确认可见身份。对 channel_id、user_id 分别校验：两侧都有值时必须相同，仅两侧都缺少该字段时兼容放行，单边缺失或不一致均报 STATE_ACCESS_DENIED；None/空字符串按缺失处理。身份字段由可信宿主业务入口提供，插件不得自行填写或从目标 metadata 猜测调用者身份。metadata 的 session_id 和 Runtime 的 session/channel/execution 代次不得冲突。不得因为查询而创建 Runtime、装载 Agent、调用模型、创建会话目录或补写 metadata。缺失上下文、服务不可用或读取错误不能伪装为 None/ready。
 
@@ -68,6 +68,6 @@ metadata 与生命周期可见性在既有 lifecycle.resource_lock("session", se
 
 ## 4. 实现与验证入口
 
-实施、字段填写示例和完整调用链见 [F_20261207_1540_session-state](../../../features/F_20261207_1540_session-state.md)。示例包位于 `examples/extensions_v2/session_state/`，通过既有 `/session_state` 斜杠命令显式调用，无 UI 或模型依赖。验收使用 `tests/unit_tests/extensions_v2/test_session_state.py` 的真实包管理/Builder/EventBus/AgentRuntime/Coordinator 链，并回归既有七查询和命令装配。
+实施、字段填写示例和完整调用链见 [F_20261207_1540_session-state](../features/F_20261207_1540_session-state.md)。示例包位于 `examples/extensions_v2/session_state/`，通过既有 `/session_state` 斜杠命令显式调用，无 UI 或模型依赖。验收使用 `tests/unit_tests/extensions_v2/test_session_state.py` 的真实包管理/Builder/EventBus/AgentRuntime/Coordinator 链，并回归既有七查询和命令装配。
 
 新增能力不修改现有 Runtime 状态机、Core EventBus API、Gateway 或依赖 pin。S_21 编号已由在途配置扩展特性占用，本项使用 S_22，历史文档不重编号。
