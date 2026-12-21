@@ -194,6 +194,19 @@ async def test_730_execution_rules_strip_todo_when_disabled() -> None:
     assert "直接回应新请求" in content
 
 
+def test_730_acceleration_exception_clarifies_new_deliverable() -> None:
+    """P2 回归：730「加速通道例外」明确「另起新交付物仍建 todo」，与 750 的待办更新不再冲突。"""
+    from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
+        _EXECUTION_RULES_CN,
+        _EXECUTION_RULES_EN,
+    )
+
+    assert "另起一份新交付物" in _EXECUTION_RULES_CN
+    assert "不得沿用旧任务记录" in _EXECUTION_RULES_CN
+    assert "new deliverable" in _EXECUTION_RULES_EN
+    assert "must not reuse the old task record" in _EXECUTION_RULES_EN
+
+
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
     bad = tmp_path / "bad.yaml"
     bad.write_text("skills:\n  - not a dict\n", encoding="utf-8")
