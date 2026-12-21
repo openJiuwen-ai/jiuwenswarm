@@ -4,26 +4,53 @@
 
 import asyncio
 import gc
+import itertools
 import json
 import os
 import re
 import threading
 import time
 import tracemalloc
+import weakref
 from collections import Counter
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
-from types import FrameType
+from types import FrameType, FunctionType
 from typing import Callable, Iterator
 
 import psutil
+
+
+_CACHE_TYPE = type(lru_cache()(len))
+_TOKENS = weakref.WeakKeyDictionary()
+_SERIAL = itertools.count(1)
+
+
+def _token(obj: object) -> int:
+    # Only called on exact built-in Task and LRU wrapper types. Never retain their payloads.
+    if obj not in _TOKENS:
+        _TOKENS[obj] = next(_SERIAL)
+    return _TOKENS[obj]
+
+
+def _cache(obj: object) -> dict | None:
+    wrapped = getattr(obj, "__wrapped__", None)
+    if type(wrapped) is not FunctionType:
+        return None
+    code = wrapped.__code__
+    info = _CACHE_TYPE.cache_info(obj)
+    return {
+        "site": f"{_label(Path(code.co_filename).name)}:{code.co_firstlineno}:{_label(code.co_name)}",
+        "entries": info.currsize, "limit": info.maxsize, "hits": info.hits, "misses": info.misses,
+    }
 
 
 def _label(text: str) -> str:
     return re.sub(r"[^\w.-]", "_", text)[:100]
 
 
-def _holders(obj: object, depth: int = 4) -> list[list[str]]:
+def _holders(obj: object, evidence: dict, depth: int = 4) -> list[list[str]]:
     """Follow one bounded owner path, retaining only types and module names."""
     chain = [_label(type(obj).__name__)]
     seen = {id(obj)}
@@ -42,6 +69,8 @@ def _holders(obj: object, depth: int = 4) -> list[list[str]]:
         obj = candidates[0]
         seen.add(id(obj))
         chain.append(_label(type(obj).__name__))
+        if type(obj) is _CACHE_TYPE:
+            evidence["cache_token"] = str(_token(obj))
         del candidates, parent
     return [chain] if len(chain) > 1 else []
 
@@ -60,6 +89,7 @@ def snapshot(destination: str | Path, retained_type: str | None = None) -> dict:
     now = time.time()
     rss = proc.memory_info().rss
     size, peak = tracemalloc.get_traced_memory()
+    tracer_bytes = tracemalloc.get_tracemalloc_memory()
     allocations = Counter()
     traces = Counter()
     stats = tracemalloc.take_snapshot().statistics("traceback")
@@ -74,12 +104,18 @@ def snapshot(destination: str | Path, retained_type: str | None = None) -> dict:
     tasks = Counter()
     target = None
     task_ids = []
+    task_tokens = {}
+    caches = {}
     for obj in gc.get_objects():
         name = type(obj).__name__
         if name == retained_type and target is None:
             target = obj
         if re.fullmatch(r"[\w.]{1,100}", name) and name not in ("None", "null"):
             objects[name] += 1
+        if type(obj) is _CACHE_TYPE:
+            info = _cache(obj)
+            if info:
+                caches[str(_token(obj))] = info
         if type(obj) is asyncio.Task and not obj.done():
             code = getattr(obj.get_coro(), "cr_code", None)
             if code:
@@ -87,6 +123,8 @@ def snapshot(destination: str | Path, retained_type: str | None = None) -> dict:
                 tasks[site] += 1
                 if len(task_ids) < 500:
                     task_ids.append(f"{id(obj)}@{site}")
+                    task_tokens[str(_token(obj))] = site
+    owner = {}
     data = {
         "format": "jw-heap-1", "time": now, "identity": f"{proc.pid}@{proc.create_time()}",
         "rss": rss, "traced_bytes": size, "traced_peak": peak, "threads": threading.active_count(),
@@ -96,8 +134,13 @@ def snapshot(destination: str | Path, retained_type: str | None = None) -> dict:
         "thread_ids": [t.ident for t in threading.enumerate()[:256] if t.ident is not None],
         "gc": gc.get_stats(), "objects": dict(objects.most_common(1000)), "traces": dict(traces),
         "allocations": dict(allocations.most_common(1000)), "tasks": dict(tasks.most_common(500)),
-        "holders": _holders(target) if target is not None else [],
+        "holders": _holders(target, owner) if target is not None else [],
+        "task_tokens": task_tokens, "tracer_bytes": tracer_bytes,
+        "caches": dict(sorted(caches.items(), key=lambda item: -item[1]["entries"])[:128]),
+        "cache_count": len(caches),
     }
+    if retained_type and re.fullmatch(r"[\w.]{1,100}", retained_type):
+        data["retained"] = {"type": retained_type, "count": objects[retained_type], **owner}
     try:
         connections = proc.net_connections()
         data["connections"] = len(connections)

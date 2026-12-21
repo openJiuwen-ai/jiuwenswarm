@@ -21,7 +21,7 @@ Find the last verified normal step, the earliest demonstrated deviation, and how
 | Prepare a test, missing Core logs or no traces | `prepare --scenario stall` (or `cpu`, `ipc`, `memory`), then confirm actual runtime capabilities per process | [Preparation and profiling](references/preparation.md) |
 | Currently frozen, crashed, high CPU, unexpected restart | Capture volatile evidence first with `snapshot --scenario stall`. Then observe several samples if still live. | [Stalls and CPU](references/stalls.md) |
 | Slow calls, missing delivery, IPC or UI mismatch | Follow the request and response independently with `timeline`. Use `--har PATH` for explicit browser timing evidence. | [Processes and communication](references/transport.md) |
-| Memory growth, leaked tasks, handles or child processes | Establish a warm baseline and compare equal work plus idle recovery | [Memory and resources](references/memory.md) |
+| Memory growth, leaked tasks, handles or child processes | Use `memory --snapshots DIR` for numbered Worker snapshots. Verify ownership with `memory --experiment DIR` after equivalent work and idle recovery | [Memory and resources](references/memory.md) |
 | Wrong answer, failed use case, tools, Team, Skill or context | `session --session-id ID`, optionally with `--test-report FILE` for JUnit or Web E2E failures and `--related` for local precedents | [Application behavior](references/application.md) |
 | Existing capture, two runs, offline evidence | `analyze` or `compare`. Inspect stage differences and per-role metrics. Use `report --save` for charts. | [Collections and replay](references/collections.md) |
 
