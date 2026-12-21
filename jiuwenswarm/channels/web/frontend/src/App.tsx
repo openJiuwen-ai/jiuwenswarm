@@ -154,6 +154,7 @@ import {
 import { useDesktopBrowserAutoOpen } from './features/desktopBrowserFile';
 import { useBrowserAgentActivity } from './features/browserAgentActivity';
 import {
+  useAppearancePart,
   WebUISlotProvider,
   WebUIPageHost,
   useWebUIPanels,
@@ -750,6 +751,7 @@ function AppContent({
     }
   }, [isJiuwenMate]);
   const openInstalledExpertRef = useRef<(packageName: string) => void>(() => {});
+  const newConversationStyle = useAppearancePart('colors')?.surfaces?.newConversation;
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
   const [webUIPageRefreshKey, setWebUIPageRefreshKey] = useState(0);
   const closeWebUIPage = useCallback(() => {
@@ -3114,6 +3116,9 @@ function AppContent({
       await previous;
       const draft = permissionDraftsRef.current[targetId];
       if (!draft) return true;
+      // 仅确定未生效才回滚 draft；请求已发出但结果未知（补偿读取失败或响应不可解析）时
+      // 保留 draft 并提示 uncertain，避免 UI 显示比实际执行更严格的档位。
+      let outcomeUnknown = false;
       try {
         const state = await request<{ permission_selection: import('./types').PermissionSelection; read_only: boolean }>(
           'session.permission.get', { session_id: targetId },
@@ -3133,15 +3138,29 @@ function AppContent({
             session_id: targetId, profile: draft.profile, revision: state.permission_selection?.revision ?? null,
           },
         ).catch(async (error) => {
-          const recovered = await request<{ permission_selection: import('./types').PermissionSelection }>(
-            'session.permission.get', { session_id: targetId },
-          );
-          if (recovered.permission_selection?.profile !== draft.profile
-            || recovered.permission_selection.revision <= (state.permission_selection?.revision ?? -1)) throw error;
+          let recovered: { permission_selection: import('./types').PermissionSelection };
+          try {
+            recovered = await request<{ permission_selection: import('./types').PermissionSelection }>(
+              'session.permission.get', { session_id: targetId },
+            );
+          } catch {
+            outcomeUnknown = true;
+            throw error;
+          }
+          const recoveredSelection = readSessionPermissionSelection(recovered.permission_selection);
+          if (!recoveredSelection) {
+            outcomeUnknown = true;
+            throw error;
+          }
+          if (recoveredSelection.profile !== draft.profile
+            || recoveredSelection.revision <= (state.permission_selection?.revision ?? -1)) throw error;
           return recovered;
         });
         const selection = readSessionPermissionSelection(result.permission_selection);
-        if (!selection) throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        if (!selection) {
+          outcomeUnknown = true;
+          throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        }
         useSessionStore.getState().updateSession(targetId, { permission_selection: selection });
         useWorkspaceStore.getState().patchSession(targetId, { permission_selection: selection });
         setPermissionDrafts((drafts) => {
@@ -3151,9 +3170,24 @@ function AppContent({
         });
         return true;
       } catch (error) {
-        toast.open({ content: t('chat.sessionModeSwitch.failed', {
-          error: error instanceof Error ? error.message : String(error),
-        }), variant: 'error' });
+        // 确定失败才回滚乐观 draft：trigger 优先显示 draft，残留会把「从未生效的档位」
+        // 显示成已切换（UI 与运行时脱节）；结果未知时保留 draft，避免回落到更严格的旧
+        // 档位掩盖服务端实际已生效的档位（对齐 commitSessionMode 的 uncertain 约定）。
+        if (!outcomeUnknown) {
+          setPermissionDrafts((drafts) => {
+            if (drafts[targetId] !== draft) return drafts;
+            const { [targetId]: _rolledBack, ...remaining } = drafts;
+            return remaining;
+          });
+        }
+        toast.open({
+          content: outcomeUnknown
+            ? t('chat.sessionModeSwitch.uncertain')
+            : t('chat.sessionModeSwitch.failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          variant: 'error',
+        });
         return false;
       }
     })();
@@ -3171,7 +3205,17 @@ function AppContent({
 
   const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
     const profile = updates.permissions_profile;
-    if (sessionIdRef.current !== sessionId || (sessionId !== NEW_CONVERSATION_ID && !canControlPermission)) return;
+    // 路由会话与当前视图不一致时禁止把档位写到别的会话上；必须显式反馈——
+    // 静默 return 会让「点击档位无任何效果」不可观测（2026-11-21 安全开关未生效同类问题）。
+    if (sessionIdRef.current !== sessionId) {
+      toast.open({ content: t('chat.sessionModeSwitch.staleSession'), variant: 'error' });
+      return;
+    }
+    // HTTP 通道 / 企业版没有 session.permission.* 路由，档位控制不可用；同样显式反馈。
+    if (sessionId !== NEW_CONVERSATION_ID && !canControlPermission) {
+      toast.open({ content: t('chat.sessionModeSwitch.unsupportedTransport'), variant: 'error' });
+      return;
+    }
     if (permissionRequestsRef.current.has(sessionId)) {
       toast.open({ content: t('chat.sessionModeSwitch.uncertain'), variant: 'error' });
       return;
@@ -6223,6 +6267,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 <div
                   className={`${showConversationNotFound || shouldFullscreen ? 'hidden' : 'flex'} chat-layout__surface  pt-0 flex-col ${effectiveTeamAreaExpanded ? '' : 'min-w-0'} min-h-0 ${effectiveTeamAreaExpanded ? '' : 'flex-1'}`}
                   style={{
+                    ...(sessionId === NEW_CONVERSATION_ID ? newConversationStyle : undefined),
                     ...(effectiveTeamAreaExpanded ? { width: `${chatPanelWidthPct}%` } : {}),
                     '--trajectory-composer-clearance': `${trajectoryComposerClearance(
                       composerDocked,

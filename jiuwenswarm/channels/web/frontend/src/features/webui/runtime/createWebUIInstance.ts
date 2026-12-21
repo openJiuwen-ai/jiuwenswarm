@@ -3,7 +3,7 @@ import type { WebUIInteractionResult } from '../contracts/interaction.ts';
 import { findNormalizedNode, type WebUINormalizedErrorFrame, type WebUINormalizedRenderFrame } from '../contracts/normalized.ts';
 import type { WebUIComponentEvent } from '../contracts/wire.ts';
 import { checkPropValue } from '../protocol/checkPropValue.ts';
-import { formFields } from '../protocol/formStructure.ts';
+import { validFormEvent } from '../protocol/formStructure.ts';
 import { DEFAULT_WEBUI_LIMITS, type WebUILimits } from '../protocol/limits.ts';
 import { freezeJSON, isJSONData, isRecord, jsonByteLength } from '../protocol/utils.ts';
 import type { WebUIInstanceDispatch, WebUIInstanceSnapshot, WebUINodeBinding } from './types.ts';
@@ -26,12 +26,13 @@ let frameSequence = 0;
 let leaseSequence = 0;
 
 export function createWebUIInstance({
-  key, catalog, page, deliver, limits = DEFAULT_WEBUI_LIMITS,
+  key, catalog, page, styleScope, deliver, limits = DEFAULT_WEBUI_LIMITS,
 }: {
   key: string;
   catalog: WebUICatalog;
   /** Set when a package in this page renders the instance: `declared` at the key its view declares, `chosen` at a key the package picked. */
   page?: WebUIInstanceSnapshot['page'];
+  styleScope?: string;
   limits?: WebUILimits;
   deliver: (
     action: WebUIComponentAction, frame: WebUINormalizedRenderFrame, isBindingCurrent: () => boolean,
@@ -49,7 +50,7 @@ export function createWebUIInstance({
       key, target: frame.target, state: 'active', revision: frame.revision, frame, error: null, connected,
       displayedRevision: snapshot?.displayedRevision ?? 0, renderFailure: null,
       localFrameId, lifetimeId: snapshot?.lifetimeId ?? localFrameId, displayedLocalFrameId: null,
-      ...(page ? { page } : {}),
+      ...(page ? { page, styleScope } : {}),
     };
     notify();
   }
@@ -62,7 +63,7 @@ export function createWebUIInstance({
       snapshot = {
         key, target: frame.target, state: 'error', revision: frame.revision, frame: null, error, connected,
         displayedRevision: 0, renderFailure: null, localFrameId, lifetimeId: localFrameId, displayedLocalFrameId: null,
-        ...(page ? { page } : {}),
+        ...(page ? { page, styleScope } : {}),
       };
     }
     notify();
@@ -89,7 +90,8 @@ export function createWebUIInstance({
     }
 
     const node = findNormalizedNode(frame.tree, request.nodeKey);
-    if (!node || node.props.disabled === true || node.props.loading === true) return { status: 'inactive' };
+    if (!node || (node.component !== 'Form' && node.props.disabled === true) || node.props.loading)
+      return { status: 'inactive' };
     const type = request.event as WebUIComponentEvent;
     const rule = catalog.getComponent(node.component);
     const dataRule = rule?.events;
@@ -100,10 +102,7 @@ export function createWebUIInstance({
       || rule?.validateEvent?.(type, data, node.props) || jsonByteLength(data) > limits.maxFrameBytes) {
       return { status: 'invalid_action' };
     }
-    const form = node.component === 'Button' && typeof node.props.form === 'string' ? node.props.form : undefined;
-    const fields = form === undefined ? undefined : formFields(frame.tree, form);
-    if (fields && (Object.keys(data).length !== fields.length
-      || fields.some((name) => !Object.hasOwn(data, name) || typeof data[name] !== 'string'))) {
+    if (!validFormEvent(frame.tree, node, data, catalog, limits)) {
       return { status: 'invalid_action' };
     }
 
@@ -149,20 +148,19 @@ export function createWebUIInstance({
     return true;
   }
 
-  /** Remember or forget that the package failed to handle an event of the current frame. */
-  function setActionFailed(failed: boolean): void {
-    if (!snapshot || snapshot.actionFailed === failed) return;
-    snapshot = { ...snapshot, actionFailed: failed };
-    notify();
-  }
-
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    replace, setError, clear, dispatch, bindNode, reportDisplayed, reportRenderFailure, setActionFailed,
+    replace,
+    setError,
+    clear,
+    dispatch,
+    bindNode,
+    reportDisplayed,
+    reportRenderFailure,
     setConnected(connected: boolean) {
       if (!connected) leases.clear();
       if (snapshot && snapshot.connected !== connected) snapshot = { ...snapshot, connected };

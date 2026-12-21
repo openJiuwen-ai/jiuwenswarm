@@ -276,6 +276,12 @@ export const SETTINGS_CONFIG_FIELD_BY_KEY = new Map(SETTINGS_CONFIG_FIELDS.map((
 export const SETTINGS_OTHER_PERSISTENCE = [
   // 个人版：写 config.yaml；企业版：Gateway 写 user_preference[user_id]（不写 yaml）。
   { id: 'language', method: 'locale.set_conf', persistence: 'config.yaml | gateway.user_preference', path: 'preferred_language' },
+  {
+    id: 'model-response-language',
+    method: 'locale.set_conf',
+    persistence: 'gateway.model_response_language_preference',
+    path: 'model_response_language',
+  },
   { id: 'models', method: 'models.replace_all', persistence: 'config.yaml', path: 'models.defaults' },
   {
     id: 'browser',

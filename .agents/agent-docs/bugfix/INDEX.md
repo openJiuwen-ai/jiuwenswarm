@@ -85,7 +85,6 @@ generated: true
 | [jiuwenswarm/common/schema](#module-jiuwenswarm-common-schema) |
 | [jiuwenswarm/debug_launcher.py](#module-jiuwenswarm-debug_launcher-py) |
 | [jiuwenswarm/enterprise](#module-jiuwenswarm-enterprise) |
-| [jiuwenswarm/enterprise/capabilities/workspace](#module-jiuwenswarm-enterprise-capabilities-workspace) |
 | [jiuwenswarm/enterprise/config](#module-jiuwenswarm-enterprise-config) |
 | [jiuwenswarm/enterprise/team](#module-jiuwenswarm-enterprise-team) |
 | [jiuwenswarm/enterprise/tenant](#module-jiuwenswarm-enterprise-tenant) |
@@ -165,6 +164,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_2007_remote-image-reference](jiuwenswarm/agents/harness/common/prompt/B_20261215_2007_remote-image-reference.md) | B | 保留用户消息中的远程图片引用 | zhongxiaotian | 无独立 D：恢复既有图片引用的可见性，沿用 Work 和 Code 的消息投影契约。 |
+| [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
 
 <a id="module-agent-runtime"></a>
 
@@ -174,13 +174,6 @@ generated: true
 |---|---|---|---|---|
 | [B_20261214_1650_stream-cancel-late-output](jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
 | [B_20261216_1529_a4p-hot-reload](jiuwenswarm/server/runtime/agent_adapter/B_20261216_1529_a4p-hot-reload.md) | B | 个人版 A4P 开关保存后会话仍沿用旧值 | yukuanj | 无独立 D：修复既有 Web 配置保存与下一轮请求的行为不一致，无独立设计。 |
-<a id="module-agent-server"></a>
-
-## agent-server
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-agent-server"></a>
 
@@ -191,6 +184,8 @@ generated: true
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261215_1544_symphony-subagent-todo](jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
+| [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
+| [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -287,6 +282,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261130_2109_worker-failure-history](jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
+| [B_20261218_1152_windows-elevation-retry](jiuwenswarm/agents/harness/common/B_20261218_1152_windows-elevation-retry.md) | B | Windows 管理员授权后重复请求与结果误判 | ShowHsiang | 无独立 D：用户确认直接修复现有命令执行与审批行为，不新增权限模式。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-memory"></a>
 
@@ -493,8 +489,10 @@ generated: true
 | [B_20261208_2038_user-backend-proxy-link-binding](jiuwenswarm/B_20261208_2038_user-backend-proxy-link-binding.md) | B | 企业版 user-backend 合入原样转发后转发请求报 NameError | yechenzhen | 无独立 D：两个已合入的改动在同一个函数上的合并缺陷，没有独立设计；原样转发的设计见 F_20261205_1817_user-backend-passthrough。 |
 | [B_20261209_0843_revert-panel-and-request-errors](jiuwenswarm/channels/web/frontend/B_20261209_0843_revert-panel-and-request-errors.md) | B | 撤销面板的取消与入口、标点和原因的语言、请求错误码 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261211_1843_webui-single-startup-splash](jiuwenswarm/channels/web/frontend/B_20261211_1843_webui-single-startup-splash.md) | B | WebUI 开场先于工作台配置，单次启动只选一个动画 | xiaoyao42 | 无独立 D：依据明确的网页开场时序和优先级要求修复，沿用现有清单与插件宿主，无独立设计。 |
-| [B_20261217_1458_memory-portal-video-proxy](jiuwenswarm/channels/web/B_20261217_1458_memory-portal-video-proxy.md) | B | 同源 Portal 代理漏转发视频资源接口导致视频记忆入口隐藏 | ToNy_St4rk | 无独立 D：对现有同源 Portal 接入契约的局部修复，沿用 Memory 视频资源 HTTP 协议，无独立设计。 |
 | [B_20261214_1205_team-execution-events-indexed-store](jiuwenswarm/channels/web/B_20261214_1205_team-execution-events-indexed-store.md) | B | 团队成员执行事件去掉 300 全局截断并改为按成员索引存储 | weixin_44262710 | 无独立 D：修复团队成员执行事件全局 300 上限导致的工具调用计数不增反减缺陷，并将前端存储重构为按 id 与成员索引的结构（P0 + P1），不涉及前后端协议变更（P2 按需分页与虚拟化另行立项）。 |
+| [B_20261217_1458_memory-portal-video-proxy](jiuwenswarm/channels/web/B_20261217_1458_memory-portal-video-proxy.md) | B | 同源 Portal 代理漏转发视频资源接口导致视频记忆入口隐藏 | ToNy_St4rk | 无独立 D：对现有同源 Portal 接入契约的局部修复，沿用 Memory 视频资源 HTTP 协议，无独立设计。 |
+| [B_20261210_1038_file-api-root-canonicalization](jiuwenswarm/channels/web/B_20261210_1038_file-api-root-canonicalization.md) | B | file-api allowlist 根未 canonical 化，数据目录非规范形态时 auto-harness/.organizations 全 403 | gunner_heart | 无独立 D：按既定缺陷修复队列（第二轮盲区检视 A-C5，后端棒）执行，无新增设计文档。 |
+| [B_20261214_2224_asset-import-staging-discard](jiuwenswarm/server/runtime/B_20261214_2224_asset-import-staging-discard.md) | B | 资产两阶段导入失败后暂存包残留到 TTL 才回收 | mengliang0116 | 无独立 D：修复方案由 issue 8399 给出并选定 discard 端点方向，与技能上传既有回收链路（#6707 / f61f5ee23）同构，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
@@ -568,7 +566,10 @@ generated: true
 | [B_20261215_0852_connector-detail-cache-after-save](jiuwenswarm/channels/web/frontend/B_20261215_0852_connector-detail-cache-after-save.md) | B | 自定义连接器保存后 detail 缓存不失效，详情页与编辑表单回填旧值 | joker320 | 无独立 D：补齐 invalidateDetail 注释既有操作清单在 registerCustom 的漏调，无独立设计。 |
 | [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
 | [B_20261215_1612_connector-edit-success-toast](jiuwenswarm/channels/web/frontend/B_20261215_1612_connector-edit-success-toast.md) | B | 自定义连接器编辑保存成功 Toast 恒提示"已创建成功"，文案不分编辑/创建场景 | joker320 | 无独立 D：对齐 successKey 常量表既有分场景 i18n 文案键惯例的局部修复，无独立设计。 |
+| [B_20261215_1940_connector-register-connect-background](jiuwenswarm/channels/web/frontend/B_20261215_1940_connector-register-connect-background.md) | B | 连接器保存同步等待 connect 阻塞界面，感知"保存不起" | joker320 | 无独立 D：复用 connect() 既有状态机把 registerCustom 的自动连接后台化的局部修复，无独立设计。 |
 | [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
+| [B_20261217_1159_permission-switch-silent-failure](jiuwenswarm/B_20261217_1159_permission-switch-silent-failure.md) | B | Web 权限档位切换静默失败无反馈、提交失败后乐观档位残留 | GYHHelloworld | 无独立 D：无独立 D；会话权限档（permission_selection）契约沿用 12-14 会话权限档隔离提交的既有设计，本修复不改契约只补失败反馈与显示回滚。 |
+| [B_20261217_2012_expert-plaza-search](jiuwenswarm/channels/web/frontend/B_20261217_2012_expert-plaza-search.md) | B | 专家广场按关键词搜索时混入无关的已安装专家 | dingchi | 无独立 D：修复现有广场搜索与个人目录的展示边界，沿用 agent_templates.list 契约，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src"></a>
 
@@ -577,6 +578,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
+| [B_20261214_1525_calendar-modal-month-reset](jiuwenswarm/channels/web/frontend/B_20261214_1525_calendar-modal-month-reset.md) | B | 日期范围日历翻月后关闭再打开不回当前月，翻页状态跨开关残留 | gunner_heart | 无独立 D：按既定缺陷修复队列（第二轮盲区检视批7 B-L9④）执行，无新增设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
@@ -856,6 +858,8 @@ generated: true
 | [B_20261209_1453_enterprise_export_download_routing_triple](jiuwenswarm/common/B_20261209_1453_enterprise_export_download_routing_triple.md) | B | 企业版资产导出签发 verified 下载并补齐路由三元组 | whds5279 | 无独立 D：与 agent-gateway B_20261209_1436_enterprise_export_download 配套。企业导出避开 AgentOS 路径根，并把 group/bot/user 写入短效 URL。 |
 | [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
+| [B_20261217_1524_mixed-root-archive-reject](jiuwenswarm/common/B_20261217_1524_mixed-root-archive-reject.md) | B | 混合根资产包被当作单根包接受，顶层散落文件被静默忽略 | owen_20251203 | 无独立 D：无独立设计文档；属既有单根包判定契约的小范围修复，只补全判定口径，不改变解包流程与产物结构。 |
+| [B_20261215_1433_mcp-env-resolver-empty-store](jiuwenswarm/common/B_20261215_1433_mcp-env-resolver-empty-store.md) | B | 凭证库为空时 ${VAR} 占位符不回退系统环境变量，连接器把字面量发出去 | joker320 | 无独立 D：对齐 build_mcp_credential_resolver 与 connect_mcp 预检既有口径的一致性局部修复。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -913,13 +917,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
-
-<a id="module-jiuwenswarm-enterprise-capabilities-workspace"></a>
-
-## jiuwenswarm/enterprise/capabilities/workspace
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
 
 <a id="module-jiuwenswarm-enterprise-config"></a>
 
@@ -1113,11 +1110,11 @@ generated: true
 | [B_20261208_1446_team-pause-mailbox-round-fence](jiuwenswarm/B_20261208_1446_team-pause-mailbox-round-fence.md) | B | 团队暂停被回合围栏误拒：mailbox 驱动轮不在围栏快照口径内 | zhanglongmin | 无独立 D：无独立设计文档；依据运行日志时间线与代码逐跳核实定位。围栏机制来源于 B_20261121_1545_team-pause-teardown-admission-race（e4ce18dedd），本次不改变其防误杀语义，仅补全围栏快照对"回合世界"的采集口径。 |
 | [B_20261208_1745_revert-delete-abort](jiuwenswarm/runtime/B_20261208_1745_revert-delete-abort.md) | B | 放弃删除后恢复聊天接纳，向页面说明撤销依赖缺失 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261214_1931_session-equipment-stateless](runtime/B_20261214_1931_session-equipment-stateless.md) | B | 默认 MCP 配置查询产生未命名会话 | kdgmpw | 无独立 D：恢复默认配置接口已有的无状态语义。 |
-| [B_20261216_1459_plan-approval-wait](jiuwenswarm/server/runtime/session/B_20261216_1459_plan-approval-wait.md) | B | 单 Agent 计划审批等待时持续显示处理中 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 | [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
+| [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+| [B_20261216_1459_plan-approval-wait](jiuwenswarm/server/runtime/session/B_20261216_1459_plan-approval-wait.md) | B | 单 Agent 计划审批等待时持续显示处理中 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
-| [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 ## jiuwenswarm/runtime/session
 
@@ -1150,9 +1147,10 @@ generated: true
 | [B_20261126_1621_health-native-telemetry-exclusion](jiuwenswarm/server/B_20261126_1621_health-native-telemetry-exclusion.md) | B | 健康探测排除 FastAPI 原生遥测 | jrr | 无独立 D：对既有健康接口的小范围修复，无独立设计文档；依据 Issue 7091 及已确认的精确路径排除方案。 |
 | [B_20261127_1718_rea-live-mcp-availability](jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md) | B | REA 能力状态必须以 Workswarm 实际 MCP 可调用为准 | zhongxiaotian | 无独立 D：修复现有 REA 安装与状态展示契约，不改变组件清单、可安装分类或卡片分组。 |
 | [B_20261130_1225_team-worker-interruption](jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
-| [B_20261216_1459_plan-approval-wait](jiuwenswarm/server/runtime/session/B_20261216_1459_plan-approval-wait.md) | B | 单 Agent 计划审批等待时持续显示处理中 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
+| [B_20261216_1459_plan-approval-wait](jiuwenswarm/server/runtime/session/B_20261216_1459_plan-approval-wait.md) | B | 单 Agent 计划审批等待时持续显示处理中 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+| [B_20261216_1750_oauth-callback-gate-personal-default](jiuwenswarm/server/B_20261216_1750_oauth-callback-gate-personal-default.md) | B | 个人版未配共享密钥时 OAuth 回调被内部 token 门控恒拒，授权闭环卡在 wait_auth 超时 | dufengyang | [D-20261215-1106-qcc-mcp-oauth](../designs/proposals/D-20261215-1106-qcc-mcp-oauth/design.md) |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -1284,8 +1282,8 @@ generated: true
 | [B_20261210_2146_team-quota-notice-ui-language](jiuwenswarm/enterprise/config/B_20261210_2146_team-quota-notice-ui-language.md) | B | Team 配额 notice 跟随 UI 语言，不跟会话锁 | whds5279 | 无独立 D：无独立 D。沿用 preferred_language 偏好轨道与 chat.send ui_language；配额类 chat.notice 按操作者界面语拼句，不进入 resolve_turn_language_state。 |
 | [B_20261211_1518_auto-follows-instruction-span](jiuwenswarm/enterprise/config/B_20261211_1518_auto-follows-instruction-span.md) | B | auto 跟随本轮指令段，材料不决定回复语言 | whds5279 | 无独立 D：无独立 D。接替 B_20261209_2119 中 auto 跟随 content 的现行语义；25% 检测规则仍以 B_20261201_2100 为准，本记录只改无锁调用方传入的字符串。 |
 | [B_20261212_1634_ptc-code-adapter-composition](jiuwenswarm/B_20261212_1634_ptc-code-adapter-composition.md) | B | PTC Code 模式懒初始化丢失 PTCRail | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md) |
+| [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 
-| [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
 ## jiuwenswarm/server/runtime/assets
@@ -1294,6 +1292,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261129_1726_builtin-skill-duplicate-install](jiuwenswarm/server/runtime/skill/B_20261129_1726_builtin-skill-duplicate-install.md) | B | 外部技能可与内置子技能同名安装 | kdgmpw | [D-20261103-1123-builtin-skill-catalog](../designs/active/D_20261103_1123_builtin-skill-catalog/design.md) |
 | [B_20261209_1453_enterprise_export_download_routing_triple](jiuwenswarm/common/B_20261209_1453_enterprise_export_download_routing_triple.md) | B | 企业版资产导出签发 verified 下载并补齐路由三元组 | whds5279 | 无独立 D：与 agent-gateway B_20261209_1436_enterprise_export_download 配套。企业导出避开 AgentOS 路径根，并把 group/bot/user 写入短效 URL。 |
+| [B_20261214_2224_asset-import-staging-discard](jiuwenswarm/server/runtime/B_20261214_2224_asset-import-staging-discard.md) | B | 资产两阶段导入失败后暂存包残留到 TTL 才回收 | mengliang0116 | 无独立 D：修复方案由 issue 8399 给出并选定 discard 端点方向，与技能上传既有回收链路（#6707 / f61f5ee23）同构，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-server-runtime-commands"></a>
 
@@ -1425,6 +1424,7 @@ generated: true
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261208_1200_cron-command-replayed-on-chat-reopen](jiuwenswarm/server/worker/B_20261208_1200_cron-command-replayed-on-chat-reopen.md) | B | 重开聊天使已撤销的定时提醒重新出现 | Song Haoran | 无独立 D：修复会话恢复时重复投递定时命令的实际故障。 |
 | [B_20261214_1425_session-burst-backpressure](jiuwenswarm/server/ipc/B_20261214_1425_session-burst-backpressure.md) | B | 多会话冷恢复与响应转发突发拥塞 | douran | 无独立 D：复用现有 Worker 准入和 IPC 接收窗口，删除启动、冷恢复与转发阶段的重复限制，未单独立项设计。 |
+| [B_20261218_0958_team-quota-dispatch](jiuwenswarm/server/worker/B_20261218_0958_team-quota-dispatch.md) | B | 企业版团队配额查询未到达配额处理器 | xiaoxd16 | 无独立 D：恢复已有团队配额查询的请求分发，沿用现有协议和配额规则。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 
@@ -1457,6 +1457,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+| [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
+| [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
 
 <a id="module-symphony-integration"></a>
 
@@ -1465,6 +1467,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1544_symphony-subagent-todo](jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
+| [B_20261216_1145_skill-retrieval-loop](jiuwenswarm/B_20261216_1145_skill-retrieval-loop.md) | B | 团队恢复期间 Skill 扫描占用业务事件循环 | lin-xiaoyu | 无独立 D：按用户已确认的跨仓修复方案实施，未独立创建 D 文档。 |
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-team-agent"></a>
 
@@ -1473,6 +1483,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
+| [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 
 <a id="module-tests-fixtures-ttse_plugin"></a>
 

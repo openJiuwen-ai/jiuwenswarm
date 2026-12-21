@@ -3976,6 +3976,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
         assert len(manager.get_waiters(session_id)) == 1
         finish.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+        assert manager.activation_calls == 1
         assert sum(
             chunk.payload is not None and chunk.payload.get("event_type") == "chat.delta"
             for result in results for chunk in result
@@ -4132,7 +4133,8 @@ async def test_cron_team_followup_retains_bounded_round_ownership(monkeypatch, r
 
     task = asyncio.create_task(_consume())
     try:
-        await asyncio.wait_for(interacted.wait(), timeout=1.0)
+        # Allow for cold imports and CI scheduling before checking round ownership.
+        await asyncio.wait_for(interacted.wait(), timeout=10.0)
         assert manager.is_round_owner("sess-cron-bounded", request_id) is True
         assert admission.is_user_active("sess-cron-bounded") is True
         assert (
@@ -4162,10 +4164,11 @@ async def test_cron_team_followup_retains_bounded_round_ownership(monkeypatch, r
 @pytest.mark.anyio
 async def test_design_bounded_waiter_requires_native_terminal_even_after_final(monkeypatch):
     queue = asyncio.Queue()
-    monkeypatch.setattr(team_helpers, "cron_team_round_should_end", lambda _: True)
+    completion = team_helpers.TeamRoundCompletion(leader_final_seen=True, leader_text="Result text")
+    assert completion.can_complete()
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _: SimpleNamespace(has_stream_task=lambda _: True))
     stream = team_helpers._wait_for_bounded_team_round_events(
-        request_queue=queue, round_state={}, request_id="voice-design", channel_id="video_tool",
+        request_queue=queue, round_state=completion, request_id="voice-design", channel_id="video_tool",
         session_id="design", require_terminal=True,
     )
     await queue.put({"event_type": "chat.final", "content": "Result text"})
@@ -11436,17 +11439,23 @@ def test_resolve_request_language_english_query_over_zh_metadata():
     assert team_helpers._resolve_request_language(request) == "en"
 
 
-def test_resolve_request_language_explicit_response_language_wins():
+def test_resolve_request_language_model_preference_wins():
     from types import SimpleNamespace
 
-    request = SimpleNamespace(
-        params={
-            "content": "hello",
-            "preferred_response_language": "zh",
-        },
-        metadata={},
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        RequestLanguageContext,
+        bind_turn_language,
     )
-    assert team_helpers._resolve_request_language(request) == "zh"
+
+    request = SimpleNamespace(params={"content": "hello"}, metadata={})
+    context = RequestLanguageContext(
+        turn_language="en",
+        session_lock=None,
+        preference_language="en",
+        model_response_language="zh",
+    )
+    with bind_turn_language(user_id=None, context=context):
+        assert team_helpers._resolve_request_language(request) == "zh"
 
 
 def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
@@ -11460,6 +11469,34 @@ def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
         lambda: "en",
     )
     assert team_helpers._resolve_request_language(request) == "en"
+
+
+def test_resolve_request_language_answer_turn_matches_build_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interrupt-resume answers are not detected; the lead-in equals ``_resolved_turn``."""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    monkeypatch.setattr(
+        interface,
+        "is_interrupt_resume_payload",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
+    request = SimpleNamespace(
+        params={"mode": "team.work.normal", "content": "请确认"},
+        metadata={},
+    )
+
+    resolved = interface._resolved_turn(request, "en")
+
+    assert resolved.language == "en"
+    assert team_helpers._resolve_request_language(request) == resolved.language
 
 
 @pytest.mark.parametrize(

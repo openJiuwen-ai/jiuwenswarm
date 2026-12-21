@@ -2,9 +2,19 @@ import type { WsEvent } from '../types';
 
 type EventDispatcher = (event: WsEvent) => void;
 
+type FrameHandler = (frame: WsEvent, connectionSignal: AbortSignal) => void;
+interface FrameSubscription {
+  sessionId: string;
+  handler: FrameHandler;
+}
+
+export interface WsEventSource {
+  onSessionFrame(eventName: string, sessionId: string, handler: FrameHandler): () => void;
+}
+
 interface SuspendedSessionEvents {
   depth: number;
-  events: WsEvent[];
+  events: { event: WsEvent; publish?: () => void }[];
   flushScheduled: boolean;
 }
 
@@ -40,14 +50,38 @@ export function getEventSessionId(event: WsEvent): string | undefined {
   return isRecord(nestedEvent) ? normalizeSessionId(nestedEvent.session_id) : undefined;
 }
 
-export interface SessionEventGate {
-  dispatch(event: WsEvent): void;
+export interface SessionEventGate extends WsEventSource {
+  dispatch(event: WsEvent, connectionSignal?: AbortSignal): void;
   suspend(sessionId: string): () => void;
   discard(sessionId: string): void;
 }
 
 export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionEventGate {
+  const subscriptions = new Map<string, Set<FrameSubscription>>();
   const suspendedSessions = new Map<string, SuspendedSessionEvents>();
+
+  // Snapshot membership at ingress. At release, only the original, still-subscribed mounts qualify.
+  function capture(event: WsEvent, sessionId: string, connectionSignal: AbortSignal): (() => void) | undefined {
+    const targets = subscriptions.get(event.event);
+    if (!targets || connectionSignal.aborted) return;
+    const matched = [...targets].filter((entry) => entry.sessionId === sessionId);
+    if (!matched.length) return;
+    let frame: WsEvent;
+    try {
+      frame = structuredClone(event);
+    } catch {
+      console.error('[WebClient] Cannot snapshot session event');
+      return;
+    }
+    return () => {
+      // Let native consumers finish first. Do not wait for earlier handlers.
+      queueMicrotask(() => {
+        for (const entry of matched) {
+          if (!connectionSignal.aborted && targets.has(entry)) entry.handler(frame, connectionSignal);
+        }
+      });
+    };
+  }
 
   function flush(sessionId: string, suspended: SuspendedSessionEvents): void {
     suspended.flushScheduled = false;
@@ -56,7 +90,8 @@ export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionE
     }
 
     suspendedSessions.delete(sessionId);
-    for (const event of suspended.events) {
+    for (const { event, publish } of suspended.events) {
+      publish?.();
       dispatchEvent(event);
     }
   }
@@ -68,14 +103,27 @@ export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionE
   }
 
   return {
-    dispatch(event): void {
+    onSessionFrame(eventName, sessionId, handler) {
+      const targets = subscriptions.get(eventName) ?? new Set<FrameSubscription>();
+      subscriptions.set(eventName, targets);
+      const entry = { sessionId, handler };
+      targets.add(entry);
+      return () => {
+        if (!targets.delete(entry)) return;
+        if (!targets.size) subscriptions.delete(eventName);
+      };
+    },
+
+    dispatch(event, connectionSignal): void {
       const sessionId = getEventSessionId(event);
       const suspended = sessionId ? suspendedSessions.get(sessionId) : undefined;
+      const publish = connectionSignal && sessionId ? capture(event, sessionId, connectionSignal) : undefined;
       if (!suspended || IMMEDIATE_SESSION_EVENTS.has(event.event)) {
+        publish?.();
         dispatchEvent(event);
         return;
       }
-      suspended.events.push(event);
+      suspended.events.push({ event, publish });
     },
 
     suspend(sessionId): () => void {

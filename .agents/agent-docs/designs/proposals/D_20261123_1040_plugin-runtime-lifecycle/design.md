@@ -19,7 +19,9 @@ module_note: 原 plugin-sdk 声明保留在来源记录；现行 agent-plugin-ru
 tags:
 - plugin
 scope: 主 Code/Work 的通用原生插件运行服务、装备事务与安全关闭，TTSE 作为专节适配；不维护 TTSE 算法或外部生产制品。
-related: []
+related:
+- agent-core/D-20261111-1704-ttse-plugin-lifecycle
+- agent-core/D-20261113-0933-experience-bank
 files:
 - jiuwenswarm/server/runtime/agent_adapter/plugin_runtime.py
 - jiuwenswarm/extensions/sdk/plugin_runtime.py
@@ -28,10 +30,6 @@ files:
 - jiuwenswarm/agents/harness/agent_observability.py
 source_path_date: null
 source_path_date_note: 依据既有代码和实施资料补录，未发现这份设计的原始日期。
-related_pending:
-- agent-core/D-20261111-1704-ttse-plugin-lifecycle
-- agent-core/D-20261113-0933-experience-bank
-related_note: 这些专题原稿的身份已核实，待配套专题落地后补正式 related；本次仅保留可独立核验的当前关联。
 source_modules:
 - agent-runtime
 - agent-harness

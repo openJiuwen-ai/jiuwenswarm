@@ -58,7 +58,7 @@ import {
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
-import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
+import { assetIssueKeyForKind, discardAssetPackage, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
@@ -339,6 +339,7 @@ export function AgentManagementPanel({
   const groupCatalogRevisionRef = useRef(0);
   const groupMineRevisionRef = useRef(0);
   const catalogSearchActiveRef = useRef(false);
+  const catalogQueryRef = useRef('');
   const groupCatalogSearchActiveRef = useRef(false);
   const groupDetailRevisionRef = useRef(0);
   const groupFilesRevisionRef = useRef(0);
@@ -439,6 +440,9 @@ export function AgentManagementPanel({
     () => collectCategories(plazaCatalog.map((item) => item.category)),
     [plazaCatalog],
   );
+  useEffect(() => {
+    if (state.catalogStatus === 'success' && category && !categories.includes(category)) setCategory('');
+  }, [categories, category, state.catalogStatus]);
   // 组目录侧 groupCatalog 已是 builtin+hub（buildGroupCatalogViewModel 在 catalog 作用域过滤），
   // 直接统计全部分类，保持与市场一致。
   const groupCategories = useMemo(
@@ -489,7 +493,14 @@ export function AgentManagementPanel({
     [groupMine, groupMineQuery, groupInstallationFilter],
   );
 
-  const loadCatalog = useCallback(async (options: { includeTeamCompatibility?: boolean; query?: string } = {}) => {
+  // An install may finish after the user has changed the search or opened a detail page.
+  useEffect(() => {
+    const inPlaza = view === 'catalog' || (view === 'detail' && detailOrigin === 'catalog');
+    catalogQueryRef.current = inPlaza ? query.trim() : '';
+  }, [detailOrigin, query, view]);
+
+  const loadCatalog = useCallback(async (options: { includeTeamCompatibility?: boolean } = {}) => {
+    const searchQuery = options.includeTeamCompatibility ? '' : catalogQueryRef.current;
     const revision = ++catalogRevisionRef.current;
     const requestScope = catalogScope();
     if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loading' });
@@ -506,7 +517,7 @@ export function AgentManagementPanel({
         client.listCatalog({
           filter: equipmentListFilter('agent', 'catalog'),
           ...compatibilityOptions,
-          ...(options.query ? { query: options.query } : {}),
+          ...(searchQuery ? { query: searchQuery } : {}),
           onPodStarting,
         }),
         client.listCatalog({
@@ -515,18 +526,18 @@ export function AgentManagementPanel({
           onPodStarting,
         }),
       ]);
-      if (requestScope !== catalogScope()) return;
+      if (requestScope !== catalogScope() || revision !== catalogRevisionRef.current) return;
       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
-      const catalog = Array.from(
+      // Keep all installed experts for lookups, but trust server-side matches during a search.
+      const lookupCatalog = Array.from(
         new Map([...mineCatalog, ...marketplaceCatalog].map(item => [item.id, item])).values(),
       );
-      if (revision !== catalogRevisionRef.current) return;
-      withCatalogCache(catalog, cache);
-      catalogRef.current = catalog;
+      const catalog = withCatalogCache(searchQuery ? marketplaceCatalog : lookupCatalog, cache);
+      catalogRef.current = lookupCatalog;
       setCatalogPodStarting(false);
       if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loaded' });
       // 回填共享目录缓存：聊天输入区的专家 tag 依赖它首帧解析 displayName/头像。
-      if (!options.query) seedAgentCatalog(catalog);
+      if (!searchQuery) seedAgentCatalog(lookupCatalog);
       dispatch({ type: 'catalog.loaded', catalog, mineCatalog });
     } catch (error) {
       if (revision !== catalogRevisionRef.current) return;
@@ -656,7 +667,7 @@ export function AgentManagementPanel({
     }
     catalogSearchActiveRef.current = true;
     const timer = window.setTimeout(() => {
-      void loadCatalog({ query: searchQuery });
+      void loadCatalog();
     }, 500);
     return () => window.clearTimeout(timer);
   }, [isActive, loadCatalog, query, view]);
@@ -1469,12 +1480,20 @@ export function AgentManagementPanel({
     setActionNotice(null);
     setUploadError(null);
     setGroupUploadError(null);
+    // 仅在 assets.import 收到明确响应（成功或业务失败）后才释放暂存包；
+    // 传输层不确定码意味着 RPC 未必到达终态：服务端可能仍在按路径读取
+    // 暂存 zip，立即 discard 会把可能成功的导入变成必败，此时交给服务端
+    // 终态清理与 TTL 兜底（与 SkillPanel rpcSettled 判定同构，#8399）。
+    let importSettled = false;
     try {
       // Unified import entry (design contract: two-step import = staged path,
       // then assets.import). Both dialog channels hand over a staged path:
       // browser files via upload-temp, desktop local picks via
       // assets.stage_local. Import saves a definition. Installation is separate.
       const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
+      // 收到响应即确认 import 终态，此后暂存包不再被导入链路使用；后续
+      // install/回滚/刷新无论成败均可安全释放。
+      importSettled = true;
       let installFailed = false;
       let installOutcomeUnknown = false;
       let installQueued = false;
@@ -1552,12 +1571,22 @@ export function AgentManagementPanel({
       // Import failures carrying an ASSET_* contract code map to precise i18n
       // guidance (e.g. ASSET_ALREADY_EXISTS tells the user to delete or rename
       // first); anything else keeps the legacy generic fallback with details.
+      const code = (error as { code?: string } | null)?.code;
+      // 传输层与网关层不确定码（前端超时 REQUEST_*、WS 断连 WS_*、上下文切换
+      // CONTEXT_CHANGED_*、网关等待 Agent 响应超时/断连 AGENT_SERVER_*）下
+      // import 未必到达终态，暂存包不释放；其余错误（含服务端错误响应）视为
+      // 已终态。判定口径与 SkillPanel rpcSettled / commitSessionMode
+      // UNCERTAIN_CODES 对齐。
+      if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) importSettled = true;
       const issueKey = assetIssueKeyForKind(error, kind);
       const message = issueKey === 'assetTransfer.errors.requestFailed'
         ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
         : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
+    } finally {
+      // best-effort：非 2xx 与网络异常静默（assetTransfer 内部吞掉），不拖住 UI。
+      if (importSettled) void discardAssetPackage(path);
     }
   };
 
@@ -1799,9 +1828,7 @@ export function AgentManagementPanel({
               loadingText={catalogPodStarting ? t('experts.podStarting') : undefined}
               busyIds={busyIds}
               onCategoryChange={setCategory}
-              onRetry={() => void loadCatalog(
-                !isMine && query.trim() ? { query: query.trim() } : {},
-              )}
+              onRetry={() => void loadCatalog()}
               onOpen={openDetail}
               onUse={handleUse}
               onReconnect={handleReconnect}

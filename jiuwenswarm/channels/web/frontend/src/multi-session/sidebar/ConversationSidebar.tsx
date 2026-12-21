@@ -23,11 +23,13 @@ import {
   getSessionActivityAt,
   getSessionErrorMessage,
   getSessionIndicator,
+  isSessionProcessing,
   getTaskStatusLabel,
   getViewedSessionId,
   sortSessionsForSidebar,
 } from './sidebarModel';
 import { projectCreateErrorKey } from './projectCreateErrors';
+import { ConversationDecoration } from './ConversationDecoration';
 import { SidebarMenu } from './SidebarMenu';
 import { toggleSessionPin } from './useSidebarMenu';
 import {
@@ -53,6 +55,7 @@ import {
   TASK_MODE_MAIN_SLOT,
   WEBUI_ICONS,
   WebUINavigationHost,
+  useAppearancePart,
   useWebUIModeItems,
   useWebUISlotContext,
   type WebUIModeMenuItem,
@@ -246,6 +249,7 @@ function ConversationListItem({
     },
   };
   const sessionProcessing = session.is_processing === true;
+  const processing = isSessionProcessing(runtime, sessionProcessing);
   const errorMessage = getSessionErrorMessage(runtime, sessionProcessing, session);
   const indicator = getSessionIndicator(runtime, unread, sessionProcessing, Boolean(errorMessage));
 
@@ -312,6 +316,7 @@ function ConversationListItem({
         onClick={onSelect}
         data-testid="multi-session-conversation-list-item-main"
       >
+        <ConversationDecoration position="prefix" session={session} processing={processing} />
         <span
           className="conversation-list-item__title"
           data-testid="multi-session-conversation-list-item-title"
@@ -320,6 +325,7 @@ function ConversationListItem({
         >
           {title}
         </span>
+        <ConversationDecoration position="suffix" session={session} processing={processing} />
         {session.npc_session && (
           <span className="shrink-0 text-xs text-text-muted" data-testid="multi-session-conversation-list-item-npc">
             {t('chat.npcSessionLabel')}
@@ -742,6 +748,7 @@ export function ConversationSidebar({
   onRestartPluginPage,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const enterprise = isEnterprise();
   const { tooltip: conversationsTooltip, handlers: conversationsTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: newProjectTooltip, handlers: newProjectTooltipHandlers } = useAdaptiveTooltip({ align: 'left' });
@@ -865,16 +872,20 @@ export function ConversationSidebar({
     setWorkModeMenuOpen(false);
     if (enterprise && nextMode !== 'work') return;
     if (acpViewActive) setAcpViewActive(false);
-    if (nextMode !== workMode) {
-      await setWorkMode(nextMode);
-      if (pluginPageActive) onClosePage?.();
-      onNew();
+    if (nextMode === workMode) {
+      if (pluginPageActive) {
+        onClosePage?.();
+        onNew();
+      }
       return;
     }
-    if (pluginPageActive) {
-      onClosePage?.();
-      onNew();
-    }
+    // setWorkMode applies the new mode synchronously and then refreshes the project list.
+    // Entering the new conversation before that refresh resolves keeps a slow project.list
+    // response from navigating the user back to the welcome page after they already started.
+    const switching = setWorkMode(nextMode);
+    if (pluginPageActive) onClosePage?.();
+    onNew();
+    await switching;
   };
 
   const openAcpView = () => {
@@ -996,15 +1007,21 @@ export function ConversationSidebar({
     localStorage.setItem(UNREAD_KEY, JSON.stringify([...unreadSessions]));
   }, [unreadSessions]);
 
-  const projectIdSnapshot = useMemo(() => projects.map((project) => project.project_id).join('\0'), [projects]);
+  const previousExpansion = useRef({ workMode, ids: new Set<string>() });
 
   useEffect(() => {
-    for (const projectId of projectIdSnapshot.split('\0')) {
-      if (projectId && expandedProjectIds[projectId]) {
-        void loadProjectSessions(projectId);
+    // A list refresh replaces the expansion map even when no project was opened.
+    const previous = previousExpansion.current;
+    const ids = new Set<string>();
+    for (const { project_id: id } of projects) {
+      if (!id || !expandedProjectIds[id]) continue;
+      ids.add(id);
+      if (previous.workMode !== workMode || !previous.ids.has(id)) {
+        void loadProjectSessions(id);
       }
     }
-  }, [expandedProjectIds, loadProjectSessions, projectIdSnapshot]);
+    previousExpansion.current = { workMode, ids };
+  }, [expandedProjectIds, loadProjectSessions, projects, workMode]);
 
   const defaultProject = useMemo(() => projects.find(isDefaultProject), [projects]);
 
@@ -1357,6 +1374,7 @@ export function ConversationSidebar({
         />
       )}
       <aside
+        style={sidebarStyle}
         className={`conversation-sidebar${floating ? ' is-floating' : ''}${collapsed ? ' is-collapsed' : ''}`}
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}

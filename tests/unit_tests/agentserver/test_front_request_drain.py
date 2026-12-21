@@ -9,6 +9,16 @@ from websockets.legacy.client import connect
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.front.server import AgentServerFront
+from jiuwenswarm.server.lifecycle import ReadinessState
+
+
+async def _wait_until_drain_started(front: AgentServerFront, drain: asyncio.Task) -> None:
+    deadline = asyncio.get_running_loop().time() + 1.0
+    while front.readiness.state is not ReadinessState.DRAINING:
+        if drain.done():
+            raise AssertionError("drain finished before Front entered DRAINING")
+        assert asyncio.get_running_loop().time() < deadline, "Front did not enter DRAINING"
+        await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
@@ -23,9 +33,12 @@ async def test_front_drain_keeps_terminal_reply_before_supervisor_detach() -> No
         async with connect(f"ws://127.0.0.1:{port}") as gateway:
             await gateway.recv()  # Initial connection acknowledgement.
             server_connection = next(iter(front._server.websockets))
-            drain = asyncio.create_task(front.drain(timeout=1.0))
-            await asyncio.sleep(0.03)
+            # A 1s drain budget is shorter than a loaded CI stall between
+            # scheduling drain and the in-flight assertion.
+            drain = asyncio.create_task(front.drain(timeout=5.0))
+            await _wait_until_drain_started(front, drain)
             assert not drain.done()
+            assert front.registry.snapshot()
             supervisor.stop.assert_not_awaited()
             with pytest.raises(OSError):
                 async with connect(f"ws://127.0.0.1:{port}"):

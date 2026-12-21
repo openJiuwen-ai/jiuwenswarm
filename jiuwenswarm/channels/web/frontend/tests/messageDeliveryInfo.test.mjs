@@ -23,14 +23,17 @@ await build({
   } }],
 });
 const { MessageDeliveryDetails, subscribeDelivery, getDeliverySnapshot } = await import('../node_modules/.cache/message-delivery/view.mjs');
-const render = (isBroadcast, state) => renderToStaticMarkup(createElement(MessageDeliveryDetails, { event: { isBroadcast }, state }));
+const render = (isBroadcast, state, overrides = {}) => renderToStaticMarkup(createElement(MessageDeliveryDetails, {
+  event: { isBroadcast, type: isBroadcast ? 'team.message.broadcast' : 'team.message.p2p',
+    fromMember: 'alice', toMember: 'bob', ...overrides }, state,
+}));
 
-test('private replies to the user show to_user even without a stored mode', () => {
-  const event = { type: 'team.message.p2p', fromMember: 'alice', toMember: 'user' };
-  const html = renderToStaticMarkup(createElement(MessageDeliveryDetails, { event, state: { meta: {} } }));
-  assert.match(html, /team.delivery.requested: to_user/);
-  assert.doesNotMatch(html, /noExplicitMode/);
-  assert.doesNotMatch(render(false, { meta: {} }), /to_user/);
+test('only agent exchanges can display a private mode', () => {
+  for (const event of [{ fromMember: 'user' }, { toMember: 'user' }, { recipientIsHuman: true },
+    { isDisplayProjection: true }, { handoff: {} }, { type: 'team.notification' }, { toMember: undefined }]) {
+    assert.equal(render(false, { meta: { private_delivery_mode: 'steer' } }, event), '');
+  }
+  assert.match(render(false, { meta: { private_delivery_mode: 'steer' } }), /steer/);
 });
 
 test('private follow_up remains visibly pending', () => {
@@ -47,17 +50,16 @@ test('consumed abort is not reported as confirmed execution stop', () => {
   assert.doesNotMatch(html, /stopped|completed/);
 });
 
-test('notification and default delivery labels are independent of receipt status', () => {
-  for (const source of ['system', 'default']) {
-    const html = render(false, { meta: { delivery_source: source }, is_read: false });
-    assert.ok(html.includes('team.delivery.' + source));
-    assert.match(html, /team.delivery.pending/);
+test('hide notifications, default sends and messages without delivery evidence', () => {
+  assert.equal(render(false), '');
+  for (const meta of [{}, { delivery_source: 'default' }, { delivery_source: 'system' },
+    { template: 'task_assigned', private_delivery_mode: 'steer' }, { private_delivery_mode: 'other' }]) {
+    assert.equal(render(false, { meta, is_read: true }), '');
   }
-  assert.match(render(false, { meta: { template: 'task_assigned' } }), /team.delivery.system/);
 });
 
 test('broadcast preserves independent receiver decisions', () => {
-  const html = render(true, { meta: { delivery_feedback: {
+  const html = render(true, { meta: { receiver_routed: true, delivery_feedback: {
     alice: { mode: 'steer', handled: true },
     bob: { mode: 'follow_up', handled: false },
     carol: { mode: 'drop', handled: true },
@@ -68,14 +70,13 @@ test('broadcast preserves independent receiver decisions', () => {
   assert.match(html, /team.delivery.pending/);
 });
 
-test('historical handled broadcasts do not invent steer or drop', () => {
-  const html = render(true, { meta: { delivery_feedback: { alice: { handled: true } } } });
-  assert.match(html, /team.delivery.unrecorded/);
-  assert.doesNotMatch(html, /steer|drop|follow_up/);
+test('hide ordinary broadcasts and incomplete receiver feedback', () => {
+  assert.equal(render(true, { meta: { delivery_feedback: { alice: { mode: 'steer' } } } }), '');
+  assert.equal(render(true, { meta: { receiver_routed: true, delivery_feedback: { alice: { handled: true } } } }), '');
 });
 
 test('malformed recipient entries leave valid broadcast receipts visible', () => {
-  const html = render(true, { meta: { delivery_feedback: {
+  const html = render(true, { meta: { receiver_routed: true, delivery_feedback: {
     missing: null,
     corrupt: ['steer'],
     alice: { mode: 'steer', handled: true },
@@ -172,18 +173,8 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
 });
 
 
-test('missing private mode is distinct from loading and does not invent a mode', () => {
-  const loading = render(false);
-  assert.match(loading, /team.delivery.loading/);
-  assert.doesNotMatch(loading, /team.delivery.noExplicitMode/);
-  const recorded = render(false, { meta: {}, is_read: true });
-  assert.match(recorded, /team.delivery.noExplicitMode/);
-  assert.match(recorded, /team.delivery.handled/);
-  assert.doesNotMatch(recorded, /steer|follow_up|Jev/);
-});
-
 test('unknown receipt does not imply pending for either message type', () => {
-  for (const html of [render(false, { meta: {} }), render(true, { meta: { delivery_feedback: { alice: { mode: 'steer' } } } })]) {
+  for (const html of [render(false, { meta: { private_delivery_mode: 'steer' } }), render(true, { meta: { receiver_routed: true, delivery_feedback: { alice: { mode: 'steer' } } } })]) {
     assert.match(html, /team.delivery.unavailable/);
     assert.doesNotMatch(html, /team.delivery.pending/);
   }
@@ -193,5 +184,5 @@ test('failed refresh marks retained evidence as stale and missing rows remain un
   const html = render(false, { observation: 'error', is_read: true, meta: { private_delivery_mode: 'follow_up' } });
   assert.match(html, /follow_up/);
   assert.match(html, /team.delivery.refreshFailed/);
-  assert.match(render(false, { observation: 'missing', meta: {} }), /team.delivery.missingRecord/);
+  assert.equal(render(false, { observation: 'missing', meta: {} }), '');
 });

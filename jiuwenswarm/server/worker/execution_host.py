@@ -296,6 +296,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             self.send_push,
         )
 
+    def heartbeat_start(self, run_id: str) -> dict[str, Any] | None:
+        return self._heartbeat_runtime.execution.heartbeat_start(run_id)
+
     def spawn_background(self, coroutine: Any, *, name: str) -> asyncio.Task:
         """Keep finite management/notification work with this resource owner."""
         if getattr(self, "_background_stopping", False):
@@ -1294,6 +1297,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             logger.warning(
                 "KVC application suspend failed; continue shutdown", exc_info=True
             )
+
+    def session_surfaces(self, session_id: str) -> list[str]:
+        """List attached surface types once, with the terminal first when present."""
+        views = self._session_association_participant.associations.for_session(session_id)
+        return sorted(dict.fromkeys(view.surface for view in views), key=lambda name: name != "terminal")
 
     def _build_runtime(
         self,

@@ -116,7 +116,10 @@ export async function toggleSessionPin(session: Session, translate: Translate): 
   } catch (error) {
     // 缺任务标识的存量 cron 会话被后端 FORBIDDEN 拒绝：给出可读原因而不是
     // 生涩的通用失败文案（会话仍留在原列表，用户不会丢失入口）。
-    if (getArchiveErrorCode(error) === 'FORBIDDEN') {
+    const code = getArchiveErrorCode(error);
+    if (code === 'PIN_METADATA_UNREADABLE') {
+      toast.open({ content: translate('multiSession.project.pinMetadataUnreadable'), variant: 'error' });
+    } else if (code === 'FORBIDDEN') {
       toast.open({
         content: translate('multiSession.project.errors.pinCronNoIdentity'),
         variant: 'error',

@@ -1913,7 +1913,9 @@ def prepare_history_record(
     subagent_id: str | None = None,
 ) -> PreparedHistoryRecord | None:
     """Build a canonical history record without performing persistence."""
-    from jiuwenswarm.enterprise.config.preferred_language import session_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        persistable_session_language,
+    )
 
     sid = (session_id or "default").strip() or "default"
     if _is_ephemeral_heartbeat_session(sid):
@@ -1975,7 +1977,7 @@ def prepare_history_record(
         "request_id": rid, "channel_id": cid, "role": role_norm,
         "content": content_text, "timestamp": float(timestamp), "extra": extra,
         "channel_metadata": channel_metadata, "mode": mode, "subagent_id": subagent_id,
-        "session_language": session_turn_language(),
+        "session_language": persistable_session_language(),
     })
 
 

@@ -63,9 +63,12 @@ async def host(tmp_path, monkeypatch):
         builder.add_method("probe", "record", record)
         return builder
 
-    def register(bus, webui, *, file_service=None, authorization_service=None, compact_service=None, tag_service=None):
+    def register(bus, webui, *, file_service=None, authorization_service=None, compact_service=None,
+                 request_invocation_guard, tag_service=None, measurement_service=None, surface_reader=None):
         original(bus, webui, file_service=file_service,
-                 authorization_service=authorization_service, compact_service=compact_service, tag_service=tag_service)
+                 authorization_service=authorization_service, compact_service=compact_service,
+                 request_invocation_guard=request_invocation_guard,
+                 tag_service=tag_service, measurement_service=measurement_service, surface_reader=surface_reader)
         bus.register_event_handler("ops.build", build, {}, HandlerLevel.BUILTIN)
 
     monkeypatch.setattr(assembly.bootstrap, "register_handlers", register)

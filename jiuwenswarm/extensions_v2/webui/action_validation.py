@@ -9,7 +9,13 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from jiuwenswarm.extensions_v2.webui.component_rules import finite_number, node_prop_children, validate_event_data
+from jiuwenswarm.extensions_v2.webui.component_rules import (
+    FIELD_BINDINGS,
+    finite_number,
+    node_prop_children,
+    submits_form,
+    validate_event_data,
+)
 from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_SCHEMA_ERROR,
     CODE_TARGET_INACTIVE,
@@ -17,6 +23,7 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     SLOT_READY_EVENT,
     UPSTREAM_EVENTS,
 )
+from jiuwenswarm.extensions_v2.webui.forms import associated_form, field_props, valid_form_values
 from jiuwenswarm.extensions_v2.webui.models import (
     RenderMode,
     RenderNode,
@@ -56,9 +63,10 @@ def validate_upstream(request: UiActionInput, registry: ActiveRenderRegistry) ->
         return invalid
     if type(payload["revision"]) is not int or payload["revision"] != instance.revision:
         return UiActionOutput(False, "stale", CODE_TARGET_INACTIVE)
-    node = _find_node(instance.root, payload["node_key"])
-    if node is None:
+    source = _find_node(instance.root, payload["node_key"])
+    if source is None:
         return UiActionOutput(False, "inactive", CODE_TARGET_INACTIVE)
+    node, parent_form, field = source
     if not _validate_value("payload", payload).ok:
         return invalid
     try:
@@ -86,8 +94,32 @@ def validate_upstream(request: UiActionInput, registry: ActiveRenderRegistry) ->
     data = payload["data"]
     if not isinstance(data, Mapping):
         return invalid
-    valid = validate_event_data(node.component, request.event_type, data, node.props)
-    return None if valid else invalid
+    props = field_props(parent_form, field) if field is not None and parent_form is not None else node.props
+    if not validate_event_data(node.component, request.event_type, data, props):
+        return invalid
+    if not _valid_form_action(instance.root, node, parent_form, data):
+        return invalid
+    return None
+
+
+def _valid_form_action(
+    root: RenderNode,
+    node: RenderNode,
+    parent: RenderNode | None,
+    data: Mapping[str, Any],
+) -> bool:
+    if node.component == "Form":
+        changed, values = data["changedValues"], data["allValues"]
+        if not all(name in values and _same_json(value, values[name]) for name, value in changed.items()):
+            return False
+        return valid_form_values(node, values, changed)
+    if parent is not None and (node.component in FIELD_BINDINGS or node.component == "Button"):
+        if node.props.get("disabled", parent.props.get("disabled", False)):
+            return False
+    if node.component == "Button" and submits_form(node.props):
+        form = associated_form(root, node, parent)
+        return form is not None and valid_form_values(form, data)
+    return True
 
 
 def _same_json(actual: Any, expected: Any) -> bool:
@@ -100,16 +132,22 @@ def _same_json(actual: Any, expected: Any) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
-def _find_node(root: RenderNode, node_key: Any) -> RenderNode | None:
-    """Resolve child, direct node property and tab paths in the published tree."""
+def _find_node(root: RenderNode, node_key: Any) -> tuple[RenderNode, RenderNode | None, RenderNode | None] | None:
+    """Resolve the event source and its form from the same published node path."""
     if not isinstance(node_key, str) or len(node_key) > 200:
         return None
     parts = node_key.split(".")
     if parts[0] != "0":
         return None
     node = root
+    parent_form = None
+    field = None
     position = 1
     while position < len(parts):
+        if node.component == "Form":
+            parent_form = node
+        if node.component == "Form.Item" and "name" in node.props:
+            field = node
         segment = parts[position]
         if re.fullmatch(r"0|[1-9][0-9]{0,2}", segment):
             index = int(segment)
@@ -141,4 +179,4 @@ def _find_node(root: RenderNode, node_key: Any) -> RenderNode | None:
                 return None
             node = children[index]
             position += 2
-    return node
+    return node, parent_form, field

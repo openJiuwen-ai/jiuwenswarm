@@ -491,6 +491,7 @@ class SessionAssembler:
                             await discard_restored_permission_batch(
                                 existing._instance, sid,  # pylint: disable=protected-access
                                 existing._deep_agent_loop_session_id(),  # pylint: disable=protected-access
+                                include_ask_user=execution_request.channel_id == "web",
                             )
                     except BaseException:
                         await existing._isolate_permission_instance()  # pylint: disable=protected-access
@@ -618,7 +619,7 @@ class SessionAssembler:
                     # The same-class child retains the selection used to build its runtime.
                     adapter._collaboration_model_selection = selection  # pylint: disable=protected-access
                     adapter._collaboration_model_name = str(model_name or "")  # pylint: disable=protected-access
-                    adapter.persist_skill_retrieval_session_profile()
+                    await self._history_io(adapter.persist_skill_retrieval_session_profile)
                     instance_ready_at = time.monotonic()
                     await adapter.start_interaction(session_id=sid)
                 except BaseException:
@@ -689,6 +690,7 @@ class SessionAssembler:
                     await discard_restored_permission_batch(
                         adapter._instance, sid,  # pylint: disable=protected-access
                         adapter._deep_agent_loop_session_id(),  # pylint: disable=protected-access
+                        include_ask_user=execution_request.channel_id == "web",
                     )
                     await owner._reload_session_adapter_if_stale(
                         sid, adapter, host_external_input=host_external_input, freshly_built=True,

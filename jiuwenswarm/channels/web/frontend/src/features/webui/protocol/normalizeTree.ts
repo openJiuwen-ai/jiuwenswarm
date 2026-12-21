@@ -9,7 +9,8 @@ import { protocolOk, protocolReject, type WebUIProtocolResult } from '../contrac
 import type { WebUILimits } from './limits.ts';
 import { checkPropValue } from './checkPropValue.ts';
 import { isRecord, jsonByteLength, readNonEmptyString, utf8ByteLength } from './utils.ts';
-import { validateFormStructure } from './formStructure.ts';
+import { fieldBinding } from '../catalog/components/form.ts';
+import { resolveFormStructure } from './formStructure.ts';
 
 /** 只能作为整棵渲染树根、不能嵌套的组件。 */
 export const ROOT_ONLY_COMPONENTS: readonly string[] = [
@@ -60,6 +61,7 @@ interface WalkContext {
   catalog: WebUICatalog;
   limits: WebUILimits;
   nodes: number;
+  formProps?: Readonly<Record<string, unknown>>;
 }
 
 export function normalizeTree(
@@ -72,7 +74,7 @@ export function normalizeTree(
   if (!result.ok) {
     return result;
   }
-  const structureError = validateFormStructure(result.value);
+  const structureError = resolveFormStructure(result.value, catalog, limits);
   if (structureError) return protocolReject('SCHEMA_ERROR', structureError);
   return protocolOk({ tree: result.value, nodeCount: context.nodes });
 }
@@ -110,11 +112,14 @@ function normalizeNode(
     return protocolReject('SCHEMA_ERROR', `${component} is only allowed at the tree root`);
   }
 
-  const props = normalizeProps(raw.props, rule, limits);
+  const props = normalizeProps(raw.props, rule, context);
   if (!props.ok) {
     return props;
   }
+  const parentForm = context.formProps;
+  if (component === 'Form') context.formProps = props.value;
   const children = normalizeChildren(raw.children, rule, key, depth, context);
+  context.formProps = parentForm;
   if (!children.ok) {
     return children;
   }
@@ -193,7 +198,7 @@ function normalizeNode(
 function normalizeProps(
   raw: unknown,
   rule: WebUIComponentRule,
-  limits: WebUILimits,
+  { limits, formProps }: WalkContext,
 ): WebUIProtocolResult<Record<string, unknown>> {
   if (raw === undefined) raw = {};
   if (!isRecord(raw)) {
@@ -201,6 +206,12 @@ function normalizeProps(
   }
 
   const normalized: Record<string, unknown> = { ...(rule.defaults ?? {}) };
+  if (formProps && (fieldBinding(rule.name) || rule.name === 'Button')) {
+    // Let AntD resolve presentation context. Keep effective disabled state visible to dispatch.
+    delete normalized.size;
+    delete normalized.variant;
+    if (formProps.disabled === true) normalized.disabled = true;
+  }
   for (const [name, value] of Object.entries(raw)) {
     if (value === undefined || (name === 'permissions' && rule.name === 'Iframe' && raw.src === undefined)) {
       continue;

@@ -4,7 +4,6 @@ title: 声明式远程 MCP OAuth 与令牌生命周期
 type: F
 author: DuHu
 author_email: 10329118+duhu2000@users.noreply.github.com
-author_pending: false
 modules: [mcpApps]
 files: [jiuwenswarm/server/runtime/mcp/oauth_flow.py, jiuwenswarm/common/mcp_config.py, jiuwenswarm/common/mcp_dynamic_token_patch.py, jiuwenswarm/common/mcp_host_oauth_transport.py, jiuwenswarm/server/runtime/mcp/credential.py, jiuwenswarm/server/runtime/mcp/registry.py]
 designs: []

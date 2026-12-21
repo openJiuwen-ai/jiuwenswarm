@@ -408,7 +408,7 @@ export function MarketplacePage({
       const id = pendingInstallIdRef.current;
       if (!id) return;
       pendingInstallIdRef.current = null;
-      clearPluginInstallPending(id);
+      clearPluginInstallPending(id, true);
       void installPlugin(id).then((outcome) => {
         // 连接续跑成功后补装仍失败时，上传导入的副本会滞留（mine 不展示且占住 id）；
         // discardImported 只对本次上传标记过的 id 生效，普通安装不受影响。

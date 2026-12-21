@@ -4,15 +4,19 @@ version: 1
 # Human-readable policy name shown by the server policy API.
 name: "server-lite"
 
-# Lite runtime: one-shot isolated process per command. This file is a full
-# copy of enterprise-policy.yaml except name/runtime/network.mode; keep
-# `cgroup` empty. Network uses host mode: the sandbox shares the pod network
-# with no policy-level egress control, so isolation relies on the container
-# boundary. Keep in sync with enterprise-policy.yaml when it changes.
+# Lite runtime: one-shot isolated process per command. This policy is based
+# on enterprise-policy.yaml and keeps `cgroup` empty. The default isolated
+# network uses the Lite proxy to enforce outbound rules.
 runtime: lite
 
 # Environment variables injected into every process running inside the sandbox.
-environment: {}
+environment:
+  # 用户 site 根指向镜像内置共享安装根：PYTHONUSERBASE 供 pip --user 定位；
+  # PYTHONPATH 保证 sitecustomize.py（zipfile 权限归一化补丁）随解释器启动被自动导入，
+  # 即使 CLI 包装命令覆盖了 PYTHONUSERBASE 也不失效。current 为镜像内版本无关符号链接；
+  # /opt 已按只读挂入沙箱，文件可见。
+  PYTHONUSERBASE: "/opt/jiuwenbox-pip"
+  PYTHONPATH: "/opt/jiuwenbox-pip/current/site-packages"
 
 # Filesystem access rules. Paths are sandbox-visible absolute paths.
 filesystem_policy:
@@ -24,7 +28,7 @@ filesystem_policy:
   # The permissions value may be quoted or numeric, but quoted octal strings are recommended.
   # Paths must be absolute sandbox-visible paths. Directories persist for the sandbox
   # lifecycle and are removed when the sandbox is deleted. Access is still controlled
-  # by the directory permissions and Landlock.
+  # by the directory permissions.
   directories:
     - path: "/tmp"
       permissions: "1777"
@@ -121,52 +125,6 @@ process:
   # Same as run_as_user.
   run_as_group: app
 
-# Linux namespace isolation controlled by bubblewrap.
-namespace:
-  # user:
-  #   true: create a new user namespace
-  #   false: reuse the current user namespace
-  # The one-shot engine builds its own namespace policy and always runs the
-  # sandbox in a user namespace; this field is not forwarded to the engine.
-  # Keep the enterprise default here.
-  user: false
-
-  # pid:
-  #   true: create a new PID namespace
-  #   false: reuse the current PID namespace
-  pid: true
-
-  # ipc:
-  #   true: create a new IPC namespace
-  #   false: reuse the current IPC namespace
-  ipc: true
-
-  # cgroup:
-  #   true: create a new cgroup namespace
-  #   false: reuse the current cgroup namespace
-  cgroup: true
-
-  # uts:
-  #   true: create a new UTS namespace
-  #   false: reuse the current UTS namespace
-  uts: true
-
-# Linux capability rules applied by bubblewrap.
-capabilities:
-  # Capabilities to add, for example ["CAP_NET_RAW"] or ["NET_RAW"].
-  add: []
-
-  # Capabilities to drop. "ALL" drops all capabilities when supported by bubblewrap.
-  drop: []
-
-# Landlock filesystem access enforcement.
-landlock:
-  # compatibility:
-  #   disabled: do not apply Landlock
-  #   best_effort: apply Landlock when supported, otherwise continue
-  #   hard_requirement: fail sandbox startup if Landlock is unavailable
-  compatibility: best_effort
-
 # Seccomp syscall filtering.
 syscall:
   # Syscall names to block on x86_64. Leave empty to disable explicit syscall blocking.
@@ -235,21 +193,16 @@ syscall:
 # Network policy. Egress controls outbound traffic; ingress controls inbound traffic.
 network:
   # mode:
-  #   isolated: dedicated netns with a positive egress allow-list; the Lite
-  #     engine rejects an empty allow-list at create time
+  #   isolated: dedicated netns with Process-compatible egress rules
+  #     (default allow/deny + allow/block IP/CIDR/domain/port lists).
+  #     An empty allow-list with default: deny is valid and blocks all
+  #     egress except TCP 53 (DNS), which the proxy always permits under
+  #     default: deny so the sandbox can resolve names. Add 53 to
+  #     blocked_ports to also deny proxied TCP 53.
+  #     No implicit 80/443 ports are injected.
   #   host: share the pod network with no namespace firewall; egress/ingress
   #     rules below are not applied by the Lite engine in this mode
-  # Lite on OCP uses host mode: the restricted pod/container boundary provides
-  # isolation, and outbound access follows the pod network by default.
-  mode: host
-
-  # Uplink for isolated network namespaces. Each sandbox gets a veth pair,
-  # a default route, and optional NAT through the host/container default route.
-  # When subnet is omitted, jiuwenbox selects a private IPv4 range that does
-  # not overlap with current routes.
-  uplink:
-    nat: true
-    interface: ""
+  mode: isolated
 
   # Outbound traffic from sandbox to outside destinations.
   egress:
@@ -273,36 +226,16 @@ network:
     blocked_ips: []
 
     # TCP destination ports allowed for outbound traffic when default is deny.
+    # Omitting the field or leaving it empty ([]) means "all ports" — no
+    # port restriction is applied. No implicit 80/443 ports are injected.
     allowed_ports: []
 
     # TCP destination ports blocked for outbound traffic. Block rules take precedence.
     blocked_ports: []
 
-  # Inbound traffic from outside sources into the sandbox.
-  ingress:
-    # default:
-    #   deny: block traffic unless it matches allowed_domains/allowed_ips and allowed_ports
-    #   allow: allow traffic unless it matches blocked_domains/blocked_ips/blocked_ports
-    default: allow
-
-    # Domain names allowed as inbound sources. These are resolved to source IP rules.
-    allowed_domains: []
-
-    # Domain names blocked as inbound sources. Block rules take precedence over allow rules.
-    blocked_domains: []
-
-    # IP/CIDR ranges allowed as inbound sources. With default: deny, sources not listed here
-    # are blocked unless allowed by allowed_ports-only rules.
-    allowed_ips: []
-
-    # IP/CIDR ranges blocked as inbound sources. Block rules take precedence.
-    blocked_ips: []
-
-    # TCP destination ports allowed for inbound traffic when default is deny.
-    allowed_ports: []
-
-    # TCP destination ports blocked for inbound traffic. Block rules take precedence.
-    blocked_ports: []
+  # Not applied by the Lite runtime; kept minimal to avoid PolicyEngine's
+  # default-deny ingress warning.
+  ingress: { default: allow }
 
 # ---------------------------------------------------------------------------
 # Cgroup resource limits (optional)

@@ -1,6 +1,6 @@
 # WebUI 组件目录与渲染适配
 
-建档日期：2026-10-30。最近修订：2026-12-16。关联契约：[S_01 组件规则](../specs/S_01_components.md)。
+建档日期：2026-10-30。最近修订：2026-12-17。关联契约：[S_01 组件规则](../specs/S_01_components.md)。
 
 本文说明组件目录、属性校验器与渲染适配器如何协作，以及各项设计取舍的验证依据。
 插件可用的属性、默认值和事件见 [S_17 组件属性规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)。
@@ -198,7 +198,13 @@ PDF 复用旧文件预览的原生 iframe 方式，不设置 sandbox，但只允
 检查只收集前 5 字节，收到足够数据即取消读取，避免服务端忽略 Range 时下载整份文件；切换文件时中止检查。
 后端也检查 PDF 文件头并沿用受管快照签发。文件头检查不保证 PDF 结构完整，最终展示仍取决于浏览器内建查看器。
 
-Input 和 TextArea 共用[输入草稿与事件处理](../../renderer/adapters/webuiInput/useTextInput.ts)，避免两个输入框在重绘、清空或确认候选词时产生不同的结果。
+[Title](../../renderer/adapters/webuiTitle/WebUITitle.tsx) 直接渲染 Typography.Title，标题层级由插件选择，字号和间距沿用主题。
+Text 的职责保持不变。
+
+Input、Input.Password 和 TextArea 共用[输入草稿与事件处理](../../renderer/adapters/webuiInput/useTextInput.ts)。
+[Input](../../../../../../../../resources/extensions_v2/webui/components/input.json) 和 [Input.Password](../../../../../../../../resources/extensions_v2/webui/components/input-password.json) 各自完整声明属性、默认值、子节点许可和事件。
+Web Client 与 AgentServer 读取对应的组件定义，修改其中一个组件的白名单不会改变另一个组件的可用属性。普通 Input 的 `autoComplete` 仍仅供页内插件和 Gateway 使用。
+密码框使用 Ant Design 自带的显隐图标和状态，表单只管理字段值。插件通过 `autoFocus` 指定希望首次聚焦的输入框，宿主无需查找 DOM 或在更新时移动焦点。
 [TextArea 适配器](../../renderer/adapters/webuiTextArea/WebUITextArea.tsx) 将行数和自动高度交给 Ant Design，浏览器负责换行、粘贴和选区。
 Web Client 和 AgentServer 从同一份 [TextArea 定义](../../../../../../../../resources/extensions_v2/webui/components/textarea.json) 读取属性和事件规则。
 
@@ -209,7 +215,7 @@ Ant Design 6.7.1 的多行输入框在组合输入结束时依次调用 `onChang
 Ant Design 的只读输入框仍能接收焦点和回车。页内插件与 AgentServer 插件可独立绑定 `ui.press_enter`，
 由插件决定如何使用当前值。只读状态继续阻止编辑和 `ui.change`，回车不会更改输入内容。
 
-插件可能收紧输入上限，已有文本仍需完整显示，以便用户逐步删减。Input 和 TextArea 将 `maxLength` 原样传给 Ant Design。
+插件可能收紧输入上限，已有文本仍需完整显示，以便用户逐步删减。Input、Input.Password 和 TextArea 将 `maxLength` 原样传给 Ant Design。
 前端和 AgentServer 在文本仍超过新上限时继续传递当前值，插件在保存时决定是否接受。
 
 独立输入框在本地保留编辑值。插件需要在组件重建后恢复草稿时，使用 `value` 回填内容。
@@ -220,6 +226,7 @@ Switch 使用 Ant Design Switch 管理本地开关状态，按 checked、default
 disabled、loading 或断连时禁用；rebuild 槽位的合法 replace 重新初始化状态，不因初始化或更新主动派发 change。
 可独立绑定 `ui.click` 接收切换后的 `{checked}`；同时绑定 change 和 click 时，一次点击依次派发两个事件。
 
+Select 将 `popupMatchSelectWidth` 原样交给 Ant Design，保留其宽度计算和虚拟滚动规则。
 Select 使用 Ant Design Select 管理本地选择值，value 优先于 defaultValue；合法 replace 重新初始化选择。
 选择选项为已绑定的 `ui.select` 发送单个选项值 `{value}`，多选模式也按本次选择的选项发送。
 搜索按 label 过滤，为已绑定的 `ui.search` 发送 `{searchValue}`；清空为已绑定的 `ui.clear` 发送 `{}`。
@@ -245,14 +252,20 @@ Dropdown 使用 Ant Design Dropdown 渲染触发区与菜单，触发区由子�
 点击或键盘展开由组件本地管理，不派发事件；菜单项选中时为已绑定的 `ui.select` 发送 `{key}`，
 禁用项与断连时不派发。`danger` 菜单项由库渲染告警样式，`placement` 控制弹出方向。
 
-插件只能声明组件白名单内的样式，不能传入 `className`。宿主可通过 `WebUIStyleOverrides` 按组件注入外观，
-宿主样式优先；Box 与 Button 还可使用原生元素承接宿主布局和按钮样式。
+组件的样式属性按语义区域登记。槽位宿主通过 `WebUIStyleOverrides` 按组件提供外观，渲染器将当前组件的配置作为 `hostStyle` 传入。
+适配器直接声明原生样式属性，并在根节点合并插件与宿主类名。宿主内联样式优先。Box 与 Button 还可使用原生元素承接宿主布局和按钮样式。
 适配器保留库组件的属性和交互语义，不复制整套控件实现。
 
 `WebUIProvider` 内的主题提供器读取宿主 CSS 语义 token，生成 Ant Design 调色板所需的具体值，
 并映射字体、字号与圆角。根元素的主题、颜色模式、class 或内联样式变化时重新读取；
 缺失的 token 使用库默认值。语言设置决定库内置文案，主题与语言配置只作用于 WebUI 子树。
 主题初始化保持 Provider 子树挂载，不释放已有实例或重复上报 ready。
+
+## 页内视图的样式归属
+
+组件目录和服务端校验复用[区域清单](../../../../../../../../resources/extensions_v2/webui/components/presentation.json)。页内渲染使用宿主选择的页内目录，服务端帧继续使用受限的样式字段和尺寸。视图用原生 `className`、`classNames` 标识目标，避免维护第二套节点标识。
+
+视图注册时解析 CSS 文本，展开嵌套规则，限制每个选择器实际匹配的元素并为关键帧名称添加独立前缀。相对资源引用经当前激活包的资源解析器转换。目标视图的实例记录持有样式引用，最后一个引用结束时释放样式元素。弹层通过 AntD 公开的类名入口加入视图作用域，保留原生容器和定位。选择器隔离不能阻止固定定位造成的视觉覆盖。字体沿用宿主主题。
 
 ## 容器尺寸与滚动范围
 
@@ -293,6 +306,20 @@ Ant Design 需要在同一元素上监听事件并测量位置。[Popover 适配
 统一渲染器在停用或断连期间释放事件绑定，插件不会收到这段时间的开关通知。
 适配器使用 `fresh` 让缓存的正文及时获得交互状态，进入受控模式后清除非受控时的记录。
 
+## 表单字段与提交
+
+具名 Form.Item 由 Ant Design 管理当前值和校验状态。字段绑定属性来自[共享字段定义](../../../../../../../../resources/extensions_v2/webui/components/form-fields.json)，
+初值和交互数据复用对应控件的取值约束。这样开关保留布尔值，多选保留数组，单选清空也不会被转换为空字符串。
+控件仍可发送自身事件。需要整表草稿的插件可以订阅 Form 的 `ui.values_change`，自行判断是否保存或放弃修改。
+
+原生表单按浏览器的提交按钮顺序处理回车。渲染器在同一实例内解析按钮关联，使用隔离的 DOM 标识，
+通过提交事件的 submitter 找到对应按钮，校验成功后只发送该按钮的操作。未指定 htmlType 的既有 Button.form
+继续在点击时校验。浏览器在没有提交按钮的情况下触发隐式提交时，Ant Design 仍执行校验，
+但没有按钮接收字段值。宿主不额外监听回车键。
+
+普通按钮随内容停用释放事件绑定，保留按钮本身的外观。提交和重置会直接操作表单，
+且表单可能位于已隐藏的页签中，外部按钮仍可点击。因此，表单在停用期间拦截原生提交和重置，保护未保存的字段。
+
 ## 弹窗与自定义底栏
 
 ### 显隐与编辑状态
@@ -303,7 +330,7 @@ Ant Design 需要在同一元素上监听事件并测量位置。[Popover 适配
 
 例如，编辑数据空间时，插件分别为名称 Input 和描述 TextArea 绑定 `ui.change`。
 插件收到 `isComposing=false` 时记录完整字段值，点击保存时读取同一份草稿。
-这样普通底栏按钮无需知道字段结构，页内插件和 AgentServer 也不依赖仅支持单行输入的 Form.Item。
+也可以用 Form.Item 管理这两个字段，让自定义底栏中的提交按钮关联表单，校验通过后直接接收字段值。
 
 槽位重绘可能重建整个编辑窗。插件在重绘时用 `value` 回填最新内容。
 这能恢复字段值，不能保证恢复光标和滚动位置。弹窗自身的 `destroyOnHidden` 只控制隐藏后的内容销毁。
@@ -328,6 +355,43 @@ AgentServer 按同一份规则校验节点和定位事件来源。正文和底�
 入口页中的弹窗需要提供可点击的退出方式。交互边界见 [S_01](../specs/S_01_components.md)。
 
 ## 验证入口
+
+### 视图样式与组件区域
+
+前端组件、契约、页内实例、事件、协议、运行时和渲染器测试共 1,175 项通过。用例覆盖跨视图定向渲染、重载清理、保留类名前缀、区域校验，Select、Text 和纵向 Slider 默认样式与 `styles.root` 的优先级，以及宿主 `hostStyle` 与插件类名、弹层作用域的合并。AgentServer WebUI 测试 951 项通过，使用临时目录内项目锁定的 Gateway 和 Core 源码。
+
+Chrome 中使用两个模拟发布的页内插件、实际 WebUI 注册与实例渲染路径和模拟传输。按锁定的选择器解析器 6.1.6 验证，同名视图分别得到各自的字间距和动画名称，宿主同名按钮未匹配。`linear` 作为关键帧名称时保留同名缓动函数，动画名称的 `var()` 回退值和 `image-set()` 两类资源地址均按目标视图解析。Select、TreeSelect、Dropdown、Popover 和 Modal 的弹层根与内容区域均应用所属视图样式。释放插件后，对应的样式元素数回到零。未验证完整桌面安装包、真实 Gateway 连接或 MindAgent 登录流程。
+
+### 标题、密码框与下拉宽度
+
+React 18.3.1 和 Ant Design 6.7.1 下，组件、契约、事件及渲染测试共 1,075 项通过，AgentServer WebUI 测试 943 项通过。
+浏览器验证使用 Chrome 159、WebUIHost、当前组件目录和模拟传输。中英文标题可切换，首次挂载输入框获得焦点，
+密码显隐不发送编辑事件，按回车仅提交一次表单。选择框宽度为 180px 时，默认及显式 true 的下拉框均为 180px，
+false 时长选项可撑宽下拉框，指定 340 时下拉框为 340px。
+使用插件指南中的登录表单示例，进程内 WebUIRuntime 下发渲染树，Chrome 中的 Web Client 适配器构造提交请求，经测试通道送至 WebUIDispatchAdapter。
+正常提交仅触发一次处理器，密码字段被改成布尔值时请求被拒绝。未覆盖真实 Gateway 连接或桌面安装包。
+
+### 表单校验和操作分发
+
+使用 Ant Design 6.7.1、React 18 和模拟传输，`test:webui-components` 的 523 项及 `test:webui-contracts` 的 357 项均通过。
+表单用例覆盖七种字段控件、空值和初值优先级、字段与表单事件、禁用继承、提交按钮归属、重置、
+失焦和提交校验、断连与重绘。运行时用例还检查越界值、无效引用和伪造的变更数据。
+未绑定点击事件的提交按钮仍触发本地校验。连续发起两次提交时，AntD 将先前尚未完成的校验标记为过期，仅向最新通过校验的按钮交付字段值。
+Gateway 登录使用的具名表单仍按原有按钮关联方式验证。空表单和带独立事件的输入框在 Web Client 中可用，Gateway 的独立校验器仍有原先的限制。
+
+Chrome 159 组件验证页使用 WebUI 渲染器、运行时和模拟传输。在只有一个单行必填框且没有提交按钮时，
+按回车后 WebUI 与原生 Ant Design 显示相同的必填提示，WebUI 未派发按钮事件。只关联旧版 Button.form 时，
+有效输入按回车未提交，点击按钮提交一次。切换页签后，外部按钮无法提交或重置已隐藏表单的草稿。
+普通按钮在停用前后外观一致，停用期间点击未派发事件。TreeSelect 保留初始禁用项并允许新增可用项，点击其他禁用项未派发变化事件。
+
+Chrome 159 的页内测试插件在必填项为空时保存了草稿，关闭前按草稿差异决定是否确认。选择继续编辑后字段值恢复，
+改回已保存值后直接关闭。浏览器还验证了单行输入回车选择首个提交按钮、点击第二个按钮、备注换行和中英文校验错误。
+AgentServer 往返验证见 [F_07](../../../../../../../../extensions_v2/docs/features/F_07_ui-contributions.md#表单交互与数据校验)。
+
+Gateway 登录示例的登录、注册页面使用本机 Gateway 模型和校验器，保留原有点击提交行为。
+MindAgent 验证仅抽取地址和登录表单及其按钮，在内存中移除额外的外观标记和未开放的输入框属性，
+用 `htmlType="submit"` 代替 `submitOnEnter`，两张表单均能在校验通过后按回车提交一次。
+未改动插件包，未覆盖真实 Gateway 连接、插件持久化或桌面部署。
 
 ### 列表、气泡与多行编辑
 

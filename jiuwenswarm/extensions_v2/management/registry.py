@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from openjiuwen.core.common.exception.codes import StatusCode
-from openjiuwen.core.events import Event, ExtensionEventBus, SessionContext
+from openjiuwen.core.events import Event, EventHandlerOps, ExtensionEventBus, SessionContext
 from openjiuwen.core.events.ops_impl.state import unconfigure_state
 from openjiuwen.core.events.ops_impl.store import unconfigure_store
 from openjiuwen.core.extension import (
@@ -120,6 +120,10 @@ class ExtensionManager:
     @property
     def registry(self) -> Registry:
         return self._registry
+
+    def is_active_invocation(self, ops: EventHandlerOps) -> bool:
+        """Delegate the current Handler check to this manager's ready Runtime."""
+        return self._registry.is_ready and self._registry.runtime.is_active_invocation(ops)
 
     @property
     def state_store(self) -> JsonState | None:

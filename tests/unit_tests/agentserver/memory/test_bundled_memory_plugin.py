@@ -88,9 +88,9 @@ def test_saved_memory_uninstall_keeps_other_plugins():
 @pytest.mark.parametrize("settings,env_mode,mode", [
     ({}, "", "sdk"),
     ({"base_url": "http://127.0.0.1:8137"}, "", "http"),
-    ({"mode": "sdk", "connection": "local"}, "http", "local"),
-    ({"mode": " LOCAL ", "base_url": "http://127.0.0.1:8137"}, "http", "local"),
-    ({}, "local", "local"),
+    ({"mode": "sdk", "connection": "local"}, "http", "sdk"),
+    ({"mode": " LOCAL ", "base_url": "http://127.0.0.1:8137"}, "http", "sdk"),
+    ({}, "local", "sdk"),
 ])
 def test_bundled_and_builtin_memory_agree_on_local_mode(monkeypatch, settings, env_mode, mode):
     monkeypatch.setenv("JIUWEN_MEMORY_MODE", env_mode)
@@ -102,6 +102,7 @@ def test_bundled_and_builtin_memory_agree_on_local_mode(monkeypatch, settings, e
 
 @pytest.mark.parametrize("install_id", [None, "  ", "jiuwenswarm-test"])
 @pytest.mark.parametrize("supported", [False, True])
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install_id, supported):
     from jiuwenswarm.agents.harness.common.memory import local_connection
 
@@ -136,6 +137,7 @@ def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("install_id", ["", "jiuwenswarm-test"])
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_unavailable_local_plugin_does_not_block_chat(tmp_path, monkeypatch, explicit, install_id):
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
     host = {"memory": {"plugin": {"default_enabled": True}, "builtin": {"jiuwen": {
@@ -173,6 +175,7 @@ async def test_unavailable_local_plugin_does_not_block_chat(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("available", [False, True])
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_local_team_memory_uses_provider_membership_contract(monkeypatch, available):
     from jiuwen_memory_adapter.jiuwenswarm import agent_memory_provider
 
@@ -198,6 +201,7 @@ async def test_local_team_memory_uses_provider_membership_contract(monkeypatch, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("added", [False, True])
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_unavailable_local_memory_does_not_fail_member_change(monkeypatch, caplog, added):
     monkeypatch.setattr(
         "jiuwenswarm.common.team_memory_binding.resolve_expert_memory_subject", lambda *args: "expert",
@@ -218,6 +222,7 @@ async def test_unavailable_local_memory_does_not_fail_member_change(monkeypatch,
     not jiuwen_rail_builder.supports_local_memory(),
     reason="Run uv sync with the sibling agent-memory checkout for Local support",
 )
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
 async def test_local_revocations_reach_the_local_membership(monkeypatch):
     from jiuwen_memory import api
     from jiuwen_memory.api import Scope

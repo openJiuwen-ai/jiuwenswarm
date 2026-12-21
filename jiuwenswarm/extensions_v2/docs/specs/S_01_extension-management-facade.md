@@ -217,6 +217,14 @@ async def shutdown() -> None
 
 store 宿主集成说明与验证见 [F_03](../features/F_03_registry-facade.md#91-store-宿主集成)。
 
+### 5.11 当前 Handler 调用校验
+
+```python
+def is_active_invocation(ops: EventHandlerOps) -> bool
+```
+
+Registry 尚未绑定时返回 False；就绪后直接委托其 Runtime 的同名方法，判断 Ops 是否属于当前活跃 Handler。门面不维护新的状态。Assembly 将此方法传给 request、标签和压缩服务，并复用于授权调用检查。
+
 ## 6. 错误码
 
 | 错误码 | 触发条件 |

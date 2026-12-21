@@ -3,7 +3,7 @@ import test from 'node:test';
 import { build } from 'esbuild';
 
 /**
- * Upload-created plugins: import_local → install. The store must report
+ * Manual creation and upload both auto-install the plugin. The store must report
  * pending installs as pending and roll a hard-failed install back, otherwise
  * the upload modal claims success while the copy stays in local/ and its id
  * blocks the next upload.
@@ -18,6 +18,7 @@ export const catalogScope = () => 'test-scope';`,
   '../services/pluginPackagesApi': `export const PluginInstallPendingError = globalThis.pluginStoreProbe.errorTypes.pending;
 export const PluginReplacementError = globalThis.pluginStoreProbe.errorTypes.replacement;
 export const pluginPackagesApi = {
+  create: (...args) => globalThis.pluginStoreProbe.api.create(...args),
   importLocal: (...args) => globalThis.pluginStoreProbe.api.importLocal(...args),
   install: (...args) => globalThis.pluginStoreProbe.api.install(...args),
   uninstall: (...args) => globalThis.pluginStoreProbe.api.uninstall(...args),
@@ -77,6 +78,9 @@ const { usePluginPackageStore } = await import(
 function installApi(overrides = {}) {
   const calls = [];
   globalThis.pluginStoreProbe.api = {
+    create: async ({ id }) => {
+      calls.push(['create', id]);
+    },
     importLocal: async (params) => {
       calls.push(['importLocal', params.path]);
       return { id: 'uploaded-plugin' };
@@ -114,6 +118,64 @@ function resetStore() {
   });
 }
 
+const manualPlugin = { id: 'manual', name: 'Manual', description: 'Test plugin', skills: [], mcps: [] };
+
+test('manual creation reports creation only after auto-install succeeds', async () => {
+  resetStore();
+  const calls = installApi();
+  const messages = [];
+  const unsubscribe = usePluginPackageStore.subscribe((state, previous) => {
+    if (state.successMessage && state.successMessage !== previous.successMessage) messages.push(state.successMessage);
+  });
+  try {
+    await usePluginPackageStore.getState().create(manualPlugin);
+  } finally {
+    unsubscribe();
+  }
+
+  assert.deepEqual(calls, [['create', 'manual'], ['install', 'manual']]);
+  assert.deepEqual(messages, ['connectorMarket.toast.pluginCreated']);
+});
+
+test('connector retry keeps the creation toast local to the pending plugin', async () => {
+  resetStore();
+  installApi({
+    install: async () => {
+      throw new MockPendingError('not connected', ['calendar']);
+    },
+  });
+  const store = usePluginPackageStore.getState();
+  await store.create({ ...manualPlugin, mcps: ['calendar'] });
+  assert.equal(usePluginPackageStore.getState().successMessage, null);
+
+  const requests = [];
+  installApi({ install: async (id, options) => requests.push([id, options]) });
+  await store.install('other');
+  assert.equal(usePluginPackageStore.getState().successMessage, 'connectorMarket.toast.pluginInstalled');
+  store.clearInstallPending('manual', true);
+  await store.install('manual');
+  assert.equal(usePluginPackageStore.getState().successMessage, 'connectorMarket.toast.pluginCreated');
+  assert.deepEqual(requests, [['other', {}], ['manual', {}]]);
+});
+
+test('failed or cancelled auto-install does not report creation or affect a later install', async () => {
+  resetStore();
+  const store = usePluginPackageStore.getState();
+  for (const error of [new Error('disk full'), new MockPendingError('not connected', ['calendar'])]) {
+    installApi({
+      install: async () => {
+        throw error;
+      },
+    });
+    await store.create({ ...manualPlugin, mcps: ['calendar'] });
+    if (error instanceof MockPendingError) store.clearInstallPending('manual');
+    assert.equal(usePluginPackageStore.getState().successMessage, null);
+    installApi();
+    await store.install('manual');
+    assert.equal(usePluginPackageStore.getState().successMessage, 'connectorMarket.toast.pluginInstalled');
+  }
+});
+
 test('importLocal reports a landed install as success', async () => {
   resetStore();
   const calls = installApi();
@@ -126,6 +188,7 @@ test('importLocal reports a landed install as success', async () => {
     ['install', 'uploaded-plugin'],
   ]);
   assert.equal(usePluginPackageStore.getState().installed['uploaded-plugin'], true);
+  assert.equal(usePluginPackageStore.getState().successMessage, 'connectorMarket.toast.pluginInstalled');
 });
 
 test('importLocal reports pending connectors without claiming success', async () => {

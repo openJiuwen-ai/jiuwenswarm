@@ -30,7 +30,11 @@ import { SourceManagerModal } from '../../features/SourceManagerModal';
 import { SkillNetSearchModal } from '../../features/SkillNetSearchModal';
 import { ClawHubSearchModal } from '../../features/ClawHubSearchModal';
 import { TeamSkillsHubModal } from '../../features/TeamSkillsHubModal';
-import { normalizeSkillNetUrl, resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
+import {
+  builtinCapabilityForMarketplaceSkill,
+  normalizeSkillNetUrl,
+  resolveMarketplaceInstalledLocalName,
+} from '../../utils/skillNetUrl';
 import { computeMySkills, filterEnabledMySkills } from '../../utils/mySkills';
 import { Switch } from '../Switch';
 import {
@@ -794,7 +798,12 @@ export function SkillPanel({
   }, []);
 
   // 新建会话并将技能选中到输入框：只有集群技能进集群模式，其余（普通技能、技能包等）固定单 agent
-  const handleGoToChat = useCallback((skillName: string, skillType?: string, resetAttachmentDrafts = false) => {
+  const handleGoToChat = useCallback((
+    skillName: string,
+    skillType?: string,
+    resetAttachmentDrafts = false,
+    capability?: string,
+  ) => {
     window.dispatchEvent(
       new CustomEvent('jiuwen:new-conversation', {
         detail: {
@@ -802,6 +811,9 @@ export function SkillPanel({
           mode: skillType === 'swarm_skill' ? ('team' as const) : ('agent' as const),
           preserveDraft: true,
           resetAttachmentDrafts,
+          ...(capability
+            ? { metadata: { scene: 'use_builtin_capability', capability } }
+            : {}),
         },
       }),
     );
@@ -811,9 +823,15 @@ export function SkillPanel({
     (skill: MarketplacePluginItem) => {
       const localName = resolveMarketplaceInstalledLocalName(skill, skills, installedSkillNames);
       if (localName) {
+        const capability = builtinCapabilityForMarketplaceSkill(skill, localName);
         return {
           icon: <NewConversationIcon aria-hidden />,
-          onClick: () => handleGoToChat(localName, skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined),
+          onClick: () => handleGoToChat(
+            localName,
+            skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined,
+            false,
+            capability,
+          ),
           tooltip: t('skills.actions.goTry'),
         };
       }
