@@ -455,6 +455,28 @@ def test_busy_gateway_lock_not_misdiagnosed_as_worker(data: Path):
     assert "gateway_lock" in codes and "ipc_alive" not in codes and "gateway_send" not in codes
 
 
+@pytest.mark.parametrize(
+    ("cpu_delta", "lag", "busy"),
+    [(0.9, 2.0, True), (0.7, 2.0, False), (0.9, 0.2, False)],
+)
+def test_runtime_busy_loop_requires_cpu_progress_and_delayed_loop(cpu_delta: float, lag: float, busy: bool):
+    from jwdiag.runtime import inspect_runtime
+
+    samples = []
+    for step in range(2):
+        probe = {"timestamp": step, "runtime": {}, "threads": [], "tasks": [], "waits": [],
+                 "loops": [{"loop": 1, "thread": "thread-1", "lag": lag if step else 0}]}
+        worker = {"role": "worker", "identity": "7@1", "cpu_seconds": step * cpu_delta, "probe": probe}
+        samples.append({"ref": f"sample-{step}", "system": {}, "timestamp": step, "monotonic": step,
+                        "processes": [worker]})
+
+    leads = []
+    inspect_runtime({"samples": samples}, leads)
+    assert [lead["refs"] for lead in leads if lead["code"] == "busy_loop"] == (
+        [["sample-0", "sample-1"]] if busy else []
+    )
+
+
 @pytest.mark.slow
 @pytest.mark.usefixtures("clean_probe_startup")
 def test_prelaunch_probe_captures_cpu_allocations_tasks_and_sockets(data: Path):
@@ -518,7 +540,9 @@ asyncio.run(asyncio.wait_for(main(),timeout=35))
                 target.wait(timeout=10)
     assert result["runtime"][0]["runtime"]["tracing"]
     assert result["runtime"][0]["peak_lag"] > 2
-    assert any(r["code"] == "busy_loop" for r in result["observations"])
+    worker, = (row for row in result["processes"] if row["role"] == "worker")
+    # The shared CI host controls the fraction of a core the Worker receives.
+    assert worker["cpu_pct_one_core"] > 0
     heaps = sorted(probes.glob("heap-*.json"))
     result = invoke(data, "compare", "--kind", "heap", "--baseline", str(heaps[0]), "--target", str(heaps[1]))
     assert result["traced_bytes_delta"] > 7000000
