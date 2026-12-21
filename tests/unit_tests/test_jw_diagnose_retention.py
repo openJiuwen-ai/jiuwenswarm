@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit_tests.test_jw_diagnose import PRIVATE, ROOT, SCRIPTS, data, invoke
+from tests.unit_tests.test_jw_diagnose import PRIVATE, ROOT, SCRIPTS, clean_probe_startup, data, invoke
 
 
 def test_real_lru_ownership_plateau_and_release(data: Path):
@@ -117,14 +117,15 @@ def test_snapshot_groups_never_bridge_missing_samples_or_births(data: Path):
     assert not codes.intersection({"post_idle", "growing_stack", "surviving_task"})
 
 
+@pytest.mark.usefixtures("clean_probe_startup")
 def test_owner_selection_requires_explicit_heap_sampling(data: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
     from probe_launch import environment
 
     target = data / "probes"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^retained_type$"):
         environment(target, 30, False, 0, retained_type="PendingRequest")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^retained_type$"):
         environment(target, 30, False, 10, retained_type="../invalid")
     assert not target.exists()
     assert environment(target, 30, False, 10, retained_type="PendingRequest")["JW_DIAGNOSE_RETAINED_TYPE"] == "PendingRequest"
