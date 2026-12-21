@@ -97,7 +97,18 @@ def build_tool_result_payload(result_info: Any) -> dict[str, Any]:
 _PLACEHOLDER_FINISH_REASONS = frozenset({"", "null", "none", "stop"})
 
 MODEL_EMPTY_RESPONSE_CODE = "model_empty_response"
+_MODEL_REPEATED_OUTPUT_CODE = "model_repeated_output"
 _EMPTY_RESPONSE_MARKER = "模型未返回有效内容（空响应）"
+_REPEATED_OUTPUT_MARKERS = (
+    "llm repeated stream output detected",
+    "模型调用失败 [重复输出]",
+)
+# Legacy error_type-only guard frames (before code was carried explicitly) still
+# map to structured codes at the jiuwen boundary.
+_LEGACY_ERROR_TYPE_CODES = {
+    "TurnStalled": "turn_stalled",
+    "context_overflow_circuit_break": "context_overflow_circuit_break",
+}
 
 # 图片被上游内容安全拦截的识别词法（AgentArts 400 措辞），仅用于错误帧浮出时补
 # 结构化 code，供下游分类器映射（缺 code 会落到 unknown/OA.05000090）。图片审核类
@@ -190,6 +201,13 @@ def _model_empty_response_error_code(message: Any) -> str | None:
     return None
 
 
+def _model_repeated_output_error_code(message: Any) -> str | None:
+    msg = str(message or "").lower()
+    if any(marker in msg for marker in _REPEATED_OUTPUT_MARKERS):
+        return _MODEL_REPEATED_OUTPUT_CODE
+    return None
+
+
 def _structured_error_code(source: Any) -> str | None:
     """Derive the structured error code to forward on a ``chat.error`` frame.
 
@@ -197,23 +215,95 @@ def _structured_error_code(source: Any) -> str | None:
     it, a failure may fall through to ``unknown`` / OA.05000090. Precedence: explicit
     ``code`` > ``error_code`` > ``finish_reason`` (placeholder values such as
     ``"null"`` are ignored) > legacy ``soft_stop_recovery_exhausted`` flag.
+    Structured fields are read from mappings and from exceptions/objects carrying
+    the same attributes; legacy ``error_type`` only maps whitelisted guard values.
     """
-    if not isinstance(source, dict):
+    if isinstance(source, dict):
+        values = {field: source.get(field) for field in ("code", "error_code", "finish_reason")}
+        exhausted = source.get("soft_stop_recovery_exhausted")
+        error_type = source.get("error_type")
+        for value in values.values():
+            if (
+                isinstance(value, str)
+                and value.strip()
+                and value.strip().lower() not in _PLACEHOLDER_FINISH_REASONS
+            ):
+                return value
+        if exhausted:
+            return "soft_stop_recovery_exhausted"
+        if isinstance(error_type, str):
+            return _LEGACY_ERROR_TYPE_CODES.get(error_type.strip())
         return None
-    for field in ("code", "error_code", "finish_reason"):
-        value = source.get(field)
-        if (
-            isinstance(value, str)
-            and value.strip()
-            and value.strip().lower() not in _PLACEHOLDER_FINISH_REASONS
-        ):
-            return value
-    if source.get("soft_stop_recovery_exhausted"):
-        return "soft_stop_recovery_exhausted"
+
+    seen: set[int] = set()
+    chain: list[Any] = []
+    current: Any = source
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        next_obj = getattr(current, "cause", None) or getattr(current, "__cause__", None)
+        current = next_obj if next_obj is not current else None
+    for obj in chain:
+        for field in ("code", "error_code", "finish_reason"):
+            value = getattr(obj, field, None)
+            if (
+                isinstance(value, str)
+                and value.strip()
+                and value.strip().lower() not in _PLACEHOLDER_FINISH_REASONS
+            ):
+                return value
+        details = getattr(obj, "details", None)
+        if isinstance(details, dict):
+            for field in ("code", "error_code"):
+                value = details.get(field)
+                if (
+                    isinstance(value, str)
+                    and value.strip()
+                    and value.strip().lower() not in _PLACEHOLDER_FINISH_REASONS
+                ):
+                    return value
+        if getattr(obj, "soft_stop_recovery_exhausted", None):
+            return "soft_stop_recovery_exhausted"
+        if getattr(obj, "status_code", None) == 413:
+            return "request_too_large"
+    if any(isinstance(obj, MemoryError) for obj in chain):
+        return _LOCAL_MEMORY_ERROR_CODE
+    for obj in chain:
+        error_type = getattr(obj, "error_type", None)
+        if isinstance(error_type, str):
+            mapped = _LEGACY_ERROR_TYPE_CODES.get(error_type.strip())
+            if mapped:
+                return mapped
     return None
 
 
-def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
+def default_internal_error_code(message: Any) -> str | None:
+    """Use internal_error as a stable fallback while preserving bare 401 frames."""
+    return None if "Error code: 401" in str(message or "") else "internal_error"
+
+
+def extract_chat_error_message(payload: Any, default: str = "未知错误") -> str:
+    """Return user-readable error text without stringifying a structured payload."""
+    if isinstance(payload, dict):
+        for key in ("error", "message"):
+            value = payload.get(key)
+            if value is not None and str(value).strip():
+                return str(value)
+        value = payload.get("output")
+        if value is not None and not isinstance(value, (dict, list)) and str(value).strip():
+            return str(value)
+        return default
+    if payload is None:
+        return default
+    return str(payload)
+
+
+def build_chat_error_event(
+    source: Any,
+    message: Any,
+    *,
+    default_code: str | None = None,
+) -> dict[str, Any]:
     """Assemble a ``chat.error`` event, forwarding structured error metadata.
 
     Upstream error chunks carry the human-readable message plus structured fields
@@ -260,6 +350,8 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
             or _request_too_large_error_code(message)
             or _local_memory_error_code(message)
             or _model_empty_response_error_code(message)
+            or _model_repeated_output_error_code(message)
+            or default_code
         )
     if code == _LOCAL_MEMORY_ERROR_CODE:
         msg_str = str(message or "").strip()
@@ -530,14 +622,20 @@ def _parse_dict_chunk(
     if "output" in chunk:
         result_type = chunk.get("result_type", "")
         if result_type == "error":
-            return build_chat_error_event(chunk, chunk.get("output", ""))
+            message = chunk.get("output", "")
+            return build_chat_error_event(
+                chunk, message, default_code=default_internal_error_code(message)
+            )
         output = chunk.get("output")
         if isinstance(output, dict) and output.get("result_type") == "error":
             logger.warning(
                 "[stream_utils] nested_error_chunk_detected output.result_type=error output=%s",
                 output.get("output", ""),
             )
-            return build_chat_error_event(output, output.get("output", ""))
+            message = output.get("output", "")
+            return build_chat_error_event(
+                output, message, default_code=default_internal_error_code(message)
+            )
         output = chunk.get("output", "")
         if _is_absent_stream_text(output, preserve_whitespace=preserve_whitespace):
             return None
@@ -701,7 +799,9 @@ def _parse_typed_chunk(
                     "任务执行失败",
                 )
             metadata = payload.get("metadata") if isinstance(payload, dict) else getattr(payload, "metadata", None)
-            return build_chat_error_event(metadata, error)
+            return build_chat_error_event(
+                metadata, error, default_code=default_internal_error_code(error)
+            )
         if inner_val == "task_interaction":
             # native-harness ask_user interrupts (deep-agent
             # task loop) surface as a bare task_interaction controller payload
@@ -794,14 +894,20 @@ def _parse_typed_chunk(
     if chunk_type == "answer":
         if isinstance(payload, dict):
             if payload.get("result_type") == "error":
-                return build_chat_error_event(payload, payload.get("output", "未知错误"))
+                message = payload.get("output", "未知错误")
+                return build_chat_error_event(
+                    payload, message, default_code=default_internal_error_code(message)
+                )
             output = payload.get("output", {})
             if isinstance(output, dict) and output.get("result_type") == "error":
                 logger.warning(
                     "[stream_utils] nested_answer_error_detected output.result_type=error output=%s",
                     output.get("output", "未知错误"),
                 )
-                return build_chat_error_event(output, output.get("output", "未知错误"))
+                message = output.get("output", "未知错误")
+                return build_chat_error_event(
+                    output, message, default_code=default_internal_error_code(message)
+                )
             content = (
                 output.get("output", "")
                 if isinstance(output, dict)
@@ -866,12 +972,12 @@ def _parse_typed_chunk(
         }
 
     if chunk_type == "error":
-        error_msg = (
-            payload.get("error", str(payload))
-            if isinstance(payload, dict)
-            else str(payload)
+        message = extract_chat_error_message(payload)
+        return build_chat_error_event(
+            payload,
+            message,
+            default_code=default_internal_error_code(message),
         )
-        return build_chat_error_event(payload, error_msg)
 
     if chunk_type == "retry_notification":
         if isinstance(payload, dict):
@@ -1326,14 +1432,20 @@ def _parse_response_chunk(
         if "output" in payload:
             result_type = payload.get("result_type", "")
             if result_type == "error":
-                return build_chat_error_event(payload, payload.get("output", ""))
+                message = payload.get("output", "")
+                return build_chat_error_event(
+                    payload, message, default_code=default_internal_error_code(message)
+                )
             output = payload.get("output")
             if isinstance(output, dict) and output.get("result_type") == "error":
                 logger.warning(
                     "[stream_utils] nested_response_error_detected output.result_type=error output=%s",
                     output.get("output", ""),
                 )
-                return build_chat_error_event(output, output.get("output", ""))
+                message = output.get("output", "")
+                return build_chat_error_event(
+                    output, message, default_code=default_internal_error_code(message)
+                )
             content = payload.get("output", "")
             # Default: keep historical no-filter behavior for AgentResponseChunk.
             # Team (preserve_whitespace=True): only drop absent/empty text.

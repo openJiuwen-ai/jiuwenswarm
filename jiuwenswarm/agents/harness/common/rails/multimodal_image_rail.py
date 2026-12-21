@@ -803,6 +803,10 @@ class MultimodalImageRail(DeepAgentRail):
         too_large = is_request_too_large_error(exc)
         if not too_large and not _is_image_unsafe_error(exc):
             return
+        # 不改写生产者异常的 .code：agent-core BaseError 的 code 是数值 StatusCode，
+        # 覆盖会破坏 str/to_dict 契约，也可能盖掉上游结构化码（如 ModelArts.81011）
+        # 或让 MaaS 403 误命中 image_url_unsafe。最终错误帧由构造器按 status_code
+        # 异常链（413）和图片词法兜底稳定成码。
 
         extra = getattr(ctx, "extra", None)
         extra = extra if isinstance(extra, dict) else None

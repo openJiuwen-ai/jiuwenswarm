@@ -8,10 +8,16 @@
 | 编号 / slug | S_22 / native-multimodal-image-input |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/tools/model_capabilities.py`（能力解析纯函数）；`.../common/multimodal/`（`image_reference.py` 引用行 / 上传清单通道，`image_history.py` 像素物化 / 视图过滤 / 预算与状态行，`image_processing.py` 缩放编码，`image_budget.py` 请求体字节预算缺省值）；`.../common/rails/multimodal_image_rail.py`（发送侧唯一决策点）；`.../common/rails/stream_event_rail.py`（工具侧读图 / 视觉工具护栏）；`.../common/rails/read_file_validation.py`（拦截文案与扩展名判定）；`.../common/rails/concurrent_safe_rails.py`（ReadFileTool resolver 装配）；`.../common/rails/progressive_tool_rail.py`（工具渐进式披露）；`.../flash/tools/flash_read_tool.py`（flash profile 的 read_file：单图上限与单次调用图片名额）；team 通道 `jiuwenswarm/agents/swarm/config_specs.py`（成员能力位 / 成员 rail 声明）与 `jiuwenswarm/agents/swarm/providers/multimodal.py`（`swarm.multimodal_image` provider）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_resolve_enable_read_image_multimodal` / `_build_multimodal_image_rail` / `_build_image_tool_fallback_notice` / `_multimodal_image_files` 参数归一）与 `.../agent_adapter/team_helpers.py`（team 轮次清单写入 build context）；`interface_code.py`、`interface_flash.py`；配置 `jiuwenswarm/resources/config.yaml`（`react.multimodal_image_*` 三预算） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.tools.filesystem.ReadFileTool`（`enable_image_multimodal` + `image_multimodal_resolver`，调用时求值；`READ_IMAGE_MAX_BYTES` / `READ_IMAGE_MAX_DIMENSION` 为可覆盖的类属性）、`openjiuwen.harness.rails.DeepAgentRail`（`before_model_call` / `priority`）、`openjiuwen.harness.image_modality_probe`（`get_declared_image_support` 读 `ModelClientConfig.supports_vision`）、ContextWindow `model_copy` / window mutator 机制；team 侧 `openjiuwen.agent_teams.agent.agent_configurator`（成员 `enable_read_image_multimodal` None→False 兜底）、`openjiuwen.agent_teams.harness.TeamHarness`（每轮按 build context 重建 NativeHarness） |
-| 最近一次修订日期 | 2026-12-10 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | B_05_team-native-multimodal-image-input.md（bugfix）、B_09_multimodal-image-unsafe-retry.md（bugfix）、B_16_multimodal-request-body-too-large.md（bugfix）、B_19_multimodal-image-sensitive-403-degrade.md（bugfix） |
 
 ## 范围 / 边界
+
+`MultimodalImageRail.on_model_exception` 不改写生产者异常的 `.code`：框架整数状态码、
+上游字符串码、异常字符串及序列化语义应保持原样。终态错误由 server 统一构造器根据
+异常链 HTTP 413 与既有图片审核词法分型；不额外扩大 MaaS 403 的匹配范围。
+wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-management.md#chaterror-结构化错误)，
+修复取舍见 [B_33](../bugfix/B_33_chat-error-producer-codes.md)。
 
 本 spec 管**用户上传图片如何进入模型上下文**的完整链路：上传件 → 请求消息里的引用行 →
 模型能力解析（是否原生看图）→ 发送前像素物化 / 视图剥离 → 预算与降级状态行 →

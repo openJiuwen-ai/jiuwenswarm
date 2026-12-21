@@ -365,3 +365,70 @@ def test_unsafe_paths_are_visible_without_ctx() -> None:
     mark_unsafe_image_paths(SimpleNamespace(extra={}, agent=None), ["/tmp/a.png"], agent=agent)
 
     assert unsafe_image_paths(agent=agent) == ["/tmp/a.png"]
+
+
+def _base_model_error(message: str) -> Exception:
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.core.common.exception.errors import build_error
+
+    return build_error(StatusCode.MODEL_CALL_FAILED, error_msg=message)
+
+
+def test_base_error_agentarts_unsafe_keeps_code_and_event_classification() -> None:
+    """AgentArts 400 图片拦截：不覆盖 BaseError.code，最终错误帧仍命中 image_url_unsafe。"""
+
+    from jiuwenswarm.server.utils.stream_utils import (
+        build_chat_error_event,
+        default_internal_error_code,
+    )
+
+    exc = _base_model_error(str(_unsafe_error()))
+    original_code = exc.code
+    original_str = str(exc)
+    original_dict = exc.to_dict()
+    ctx, retries = _ctx([_reference_image_message()], exception=exc)
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert exc.code == original_code
+    assert isinstance(exc.code, int)
+    assert str(exc) == original_str
+    assert exc.to_dict() == original_dict
+    event = build_chat_error_event(
+        exc,
+        str(exc),
+        default_code=default_internal_error_code(str(exc)),
+    )
+    assert event["code"] == "image_url_unsafe"
+
+
+def test_base_error_maas_403_keeps_code_and_not_forced_image_unsafe() -> None:
+    """MaaS 403 仍触发摘图重试，但不得通过覆写 code 强加 image_url_unsafe 分类。"""
+
+    from jiuwenswarm.server.utils.stream_utils import (
+        build_chat_error_event,
+        default_internal_error_code,
+    )
+
+    exc = _base_model_error(str(_maas_image_sensitive_error()))
+    original_code = exc.code
+    original_str = str(exc)
+    original_dict = exc.to_dict()
+    ctx, retries = _ctx([_reference_image_message()], exception=exc)
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert exc.code == original_code
+    assert isinstance(exc.code, int)
+    assert str(exc) == original_str
+    assert exc.to_dict() == original_dict
+    event = build_chat_error_event(
+        exc,
+        str(exc),
+        default_code=default_internal_error_code(str(exc)),
+    )
+    assert event["code"] == "internal_error"

@@ -834,6 +834,7 @@ class SkillTurboExecutor:
                     request_id,
                     channel_id,
                     f"规划代码校验失败: {e.errors}",
+                    code="skill_turbo_plan_code_invalid",
                 )
                 yield self._make_complete_chunk(request_id, channel_id)
                 return
@@ -844,6 +845,7 @@ class SkillTurboExecutor:
                     request_id,
                     channel_id,
                     f"规划代码加载失败: {e.__cause__ or e}",
+                    code="skill_turbo_plan_code_load_failed",
                 )
                 yield self._make_complete_chunk(request_id, channel_id)
                 return
@@ -978,7 +980,12 @@ class SkillTurboExecutor:
                 self.segment_context.error = 'execution_timeout'
                 raise
             error = f"执行超时: 超过 {self._config.execution_timeout} 秒"
-            yield self._make_error_chunk(request_id, channel_id, error)
+            yield self._make_error_chunk(
+                request_id,
+                channel_id,
+                error,
+                code="skill_turbo_execution_timeout",
+            )
             yield self._make_plan_finished_chunk(
                 request_id,
                 channel_id,
@@ -2941,13 +2948,14 @@ class SkillTurboExecutor:
         request_id: str,
         channel_id: str,
         error: str,
+        *,
+        code: str = "skill_turbo_execution_error",
     ) -> AgentResponseChunk:
-        # 统一构造器兜底补 code（image_url unsafe 等已知分型），与 server 侧
-        # chat.error 出口保持同一词法口径，避免前端落到 unknown / OA.05000090。
+        # 显式稳定码优先补位；词法兜底识别出的细分型（如图片审核）仍保留。
         return self._make_chunk(
             request_id,
             channel_id,
-            build_chat_error_event({}, error),
+            build_chat_error_event({}, error, default_code=code),
         )
 
     def _make_plan_started_chunk(
@@ -3114,9 +3122,12 @@ class SkillTurboExecutor:
         error: str,
         task_id: str | None,
     ) -> AgentResponseChunk:
-        # 节点失败同样走统一构造器：节点内 LLM 异常文本可能携带 image_url unsafe，
-        # 裸 payload 会丢 code，前端无法分类。
-        payload = build_chat_error_event({}, error)
+        # 节点失败统一构造器：词法兜底优先识别细分型，否则补节点错误码。
+        payload = build_chat_error_event(
+            {},
+            error,
+            default_code="skill_turbo_node_error",
+        )
         payload["plan_name"] = self._display_name(node.plan_name)
         if task_id:
             payload["task_id"] = task_id

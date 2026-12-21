@@ -1000,6 +1000,7 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
             channel_id=request.channel_id,
             payload={
                 "event_type": "chat.error",
+                "code": "session_history_not_found",
                 "error": "invalid page_idx or session history not found",
             },
             is_complete=True,

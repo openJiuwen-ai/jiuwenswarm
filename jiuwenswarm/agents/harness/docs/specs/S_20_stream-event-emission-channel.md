@@ -8,11 +8,18 @@
 | 编号 / slug | S_20 / stream-event-emission-channel |
 | 关联模块（agent-core 仓） | `openjiuwen/core/session/stream/`（`base.py` 三 schema 与模式枚举 / `emitter.py` StreamEmitter + AsyncStreamQueue / `writer.py` StreamWriter 三型 / `manager.py` StreamWriterManager / `chunk_logging.py` 分块日志开关） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（发射面：六个 `_emit_*` + sid 解析 + cwd rebind + symphony 桥接）；`agents/harness/common/rails/symphony/tool_stream_events.py`（SymphonyToolStreamHandler）；装配层：`server/runtime/agent_adapter/interface_deep.py`（`_build_stream_event_rail` @9620 / `_RailBuildInfo` 注册 @10618）、`server/runtime/agent_adapter/interface_code.py`（@730）、`server/runtime/agent_adapter/interface_flash.py`（`_FLASH_RAIL_KEEP` @238 继承）、`server/runtime/skill_turbo/executor.py`（@471）、`agents/harness/team/team_runtime_inheritance.py`（@202）、`agents/harness/common/auto_harness/service.py`（@276）、`agents/swarm/providers/builtin_rails.py`（`swarm.stream_event` 命名空间）；消费侧：`jiuwenswarm/cli/events.py`（终态/交互判定）、`jiuwenswarm/perf/todo_tracker.py`（todo 快照旁路） |
-| 最近一次修订日期 | 2026-12-19 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | 暂无 |
 | 关联 bugfix | server/docs/bugfix/B_09_remote-cwd-rebind-and-enabled-gate.md（N5：remote 随路径存取） |
 
 ## 范围 / 边界
+
+错误生产者（auto-harness、上下文恢复、模型重试 rail）在 `type="error"` payload
+同时提供用户可读 `error` 和稳定 `code`。重试耗尽优先使用 `error_details.stage`
+对应超时码，再区分重复输出和通用耗尽；无 stage 的诊断字典不触发 KeyError。
+适配层转为 `chat.error`，码表、优先级、裸 401 兼容和下游映射状态统一见
+[server S_03](../../../../server/docs/specs/S_03_runtime-agent-management.md#chaterror-结构化错误)。
+相关故障归档见 [B_33](../bugfix/B_33_chat-error-producer-codes.md)。
 
 本规约管 **前端流式事件从 rail 发射、经 agent-core stream 队列、到宿主消费的正向通道**——事件长什么样、何时发、经什么管道、谁装配、谁消费：
 

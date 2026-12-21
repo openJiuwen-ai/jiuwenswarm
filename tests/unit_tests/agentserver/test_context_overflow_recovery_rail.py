@@ -407,6 +407,8 @@ async def test_repeated_payload_overflow_circuit_breaks_after_first_retry():
     assert ctx.request_retry.call_count == 1
     assert len(written) == 1
     assert written[0].payload["error_type"] == "context_overflow_circuit_break"
+    assert written[0].payload["code"] == "context_overflow_circuit_break"
+    assert "上下文持续溢出" in written[0].payload["error"]
 
 
 @pytest.mark.asyncio

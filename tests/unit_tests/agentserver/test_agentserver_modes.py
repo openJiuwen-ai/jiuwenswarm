@@ -366,6 +366,7 @@ async def test_invalid_deepresearch_report_type_fails_before_session_child_spawn
     assert len(chunks) == 1
     assert chunks[0].payload == {
         "event_type": "chat.error",
+        "code": "invalid_request",
         "error_code": "invalid_request",
         "error": "params.report_type must be one of: professional, brief",
     }
@@ -1656,6 +1657,7 @@ def test_process_message_stream_rejects_malformed_team_plan_approval_payload(mon
 
     assert chunks[0].payload == {
         "event_type": "chat.error",
+        "code": "team_plan_approval_invalid",
         "error": "Malformed team.plan approval answer: expected structured "
         "`confirm_interrupt` payload with `plan_approval_kind`, "
         "`plan_content`, and `plan_language`.",

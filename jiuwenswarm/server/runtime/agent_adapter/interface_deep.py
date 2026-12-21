@@ -520,6 +520,21 @@ def _is_request_terminal_error_frame(parsed: Any, raw_payload: Any = None) -> bo
     return True
 
 
+def _build_run_failure_error_event(error_type: str, error_message: str) -> dict[str, Any]:
+    """Build the run_failure fallback chat.error frame.
+
+    Lexical subtypes (image_url_unsafe, request_too_large, ...) take precedence
+    over the default code; bare 401 keeps no code per downstream contract.
+    """
+    error_event = build_chat_error_event(
+        {},
+        error_message,
+        default_code=default_internal_error_code(error_message),
+    )
+    error_event["error_type"] = error_type
+    return error_event
+
+
 # 协议化恢复信号（agent-core RESUME_SIGNAL，react_agent invoke resume 分支发出）：
 # 显式标记"runner 已进入恢复执行"，消费端据此精确清除 HITL suppress，取代
 # "首个非噪声 chunk"启发式。用字面量而非 import：隔离 venv openjiuwen 版本差异。
@@ -719,6 +734,7 @@ from jiuwenswarm.server.runtime.agent_adapter.subagent_stream import (
 from jiuwenswarm.server.utils.stream_utils import (
     build_chat_error_event,
     build_tool_result_payload,
+    default_internal_error_code,
     normalize_context_usage_payload,
     parse_ask_user_question_payload,
 )
@@ -17446,7 +17462,7 @@ class JiuWenSwarmDeepAdapter:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=False,
-                payload={"error_code": "invalid_request", "error": str(exc)},
+                payload={"code": "invalid_request", "error_code": "invalid_request", "error": str(exc)},
                 metadata=request.metadata,
             )
         deepresearch_followup = _extract_deepresearch_followup(request)
@@ -17513,7 +17529,7 @@ class JiuWenSwarmDeepAdapter:
                             request_id=request.request_id,
                             channel_id=request.channel_id,
                             ok=False,
-                            payload={"error": str(mcp_err)},
+                            payload={"code": "mcp_registry_error", "error": str(mcp_err)},
                             metadata=request.metadata,
                         )
                 with bind_active_office_claw_mcp_tools(
@@ -17537,6 +17553,7 @@ class JiuWenSwarmDeepAdapter:
                 channel_id=request.channel_id,
                 ok=False,
                 payload={
+                    "code": _DEEPRESEARCH_CHECKPOINT_UNCERTAIN,
                     "error_code": _DEEPRESEARCH_CHECKPOINT_UNCERTAIN,
                     "error": _DEEPRESEARCH_CHECKPOINT_UNCERTAIN_MESSAGE,
                 },
@@ -17580,7 +17597,7 @@ class JiuWenSwarmDeepAdapter:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=False,
-                payload={"error": "模型未正确配置，请先配置模型信息"},
+                payload={"code": "model_not_configured", "error": "模型未正确配置，请先配置模型信息"},
                 metadata=request.metadata,
             )
 
@@ -17590,7 +17607,11 @@ class JiuWenSwarmDeepAdapter:
             logger.exception("RSI Harness 会话同步失败，返回聊天错误响应")
             return AgentResponse(
                 request_id=request.request_id, channel_id=request.channel_id, ok=False,
-                payload={"error_code": "rsi_harness_selection_failed", "error": str(exc)},
+                payload={
+                    "code": "rsi_harness_selection_failed",
+                    "error_code": "rsi_harness_selection_failed",
+                    "error": str(exc),
+                },
                 metadata=request.metadata,
             )
 
@@ -17607,6 +17628,7 @@ class JiuWenSwarmDeepAdapter:
                 ok=False,
                 payload={
                     "event_type": "chat.error",
+                    "code": "stale_cron_permission_resume",
                     "error": self._STALE_CRON_PERMISSION_TEXT,
                 },
                 metadata=request.metadata,
@@ -17701,6 +17723,7 @@ class JiuWenSwarmDeepAdapter:
                     payload={
                         "event_type": ERROR_EVENT_TYPE,
                         "code": slash_result.get("error_code", "goal_error"),
+                        "error": slash_result.get("error", "goal operation failed"),
                         "message": slash_result.get("error", "goal operation failed"),
                         "goal": slash_result.get("goal"),
                     },
@@ -18352,6 +18375,7 @@ class JiuWenSwarmDeepAdapter:
                 channel_id=request.channel_id,
                 payload={
                     "event_type": "chat.error",
+                    "code": "invalid_request",
                     "error_code": "invalid_request",
                     "error": str(exc),
                 },
@@ -18481,7 +18505,11 @@ class JiuWenSwarmDeepAdapter:
                             terminal_chunks.append(AgentResponseChunk(
                                 request_id=request.request_id,
                                 channel_id=request.channel_id,
-                                payload={"event_type": "chat.error", "error": str(mcp_err)},
+                                payload={
+                                    "event_type": "chat.error",
+                                    "code": "mcp_registry_error",
+                                    "error": str(mcp_err),
+                                },
                                 is_complete=True,
                                 metadata=request.metadata or {},
                             ))
@@ -18526,6 +18554,7 @@ class JiuWenSwarmDeepAdapter:
                 channel_id=request.channel_id,
                 payload={
                     "event_type": "chat.error",
+                    "code": _DEEPRESEARCH_CHECKPOINT_UNCERTAIN,
                     "error_code": _DEEPRESEARCH_CHECKPOINT_UNCERTAIN,
                     "error": _DEEPRESEARCH_CHECKPOINT_UNCERTAIN_MESSAGE,
                 },
@@ -18575,7 +18604,11 @@ class JiuWenSwarmDeepAdapter:
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                payload={"event_type": "chat.error", "error": "模型未正确配置，请先配置模型信息"},
+                payload={
+                    "event_type": "chat.error",
+                    "code": "model_not_configured",
+                    "error": "模型未正确配置，请先配置模型信息",
+                },
                 is_complete=True,
             )
             return
@@ -18586,7 +18619,12 @@ class JiuWenSwarmDeepAdapter:
             logger.exception("RSI Harness 会话同步失败，返回聊天错误帧")
             yield AgentResponseChunk(
                 request_id=request.request_id, channel_id=request.channel_id, is_complete=True,
-                payload={"event_type": "chat.error", "error_code": "rsi_harness_selection_failed", "error": str(exc)},
+                payload={
+                    "event_type": "chat.error",
+                    "code": "rsi_harness_selection_failed",
+                    "error_code": "rsi_harness_selection_failed",
+                    "error": str(exc),
+                },
                 metadata=request.metadata or {},
             )
             return
@@ -18605,6 +18643,7 @@ class JiuWenSwarmDeepAdapter:
                 channel_id=request.channel_id,
                 payload={
                     "event_type": "chat.error",
+                    "code": "stale_cron_permission_resume",
                     "error": self._STALE_CRON_PERMISSION_TEXT,
                 },
                 is_complete=True,
@@ -18936,6 +18975,7 @@ class JiuWenSwarmDeepAdapter:
                     payload={
                         "event_type": ERROR_EVENT_TYPE,
                         "code": slash_result.get("error_code", "goal_error"),
+                        "error": slash_result.get("error", "goal operation failed"),
                         "message": slash_result.get("error", "goal operation failed"),
                         "goal": slash_result.get("goal"),
                     },
@@ -19609,6 +19649,7 @@ class JiuWenSwarmDeepAdapter:
                         payload={
                             "event_type": ERROR_EVENT_TYPE,
                             "code": control.get("error_code", "goal_error"),
+                            "error": control.get("error", "goal operation failed"),
                             "message": control.get("error", "goal operation failed"),
                             "goal": control.get("goal"),
                         },
@@ -20406,10 +20447,9 @@ class JiuWenSwarmDeepAdapter:
 
             if run_failure is not None and not emitted_chat_error:
                 error_type, error_message = run_failure
-                # 统一构造器兜底补 code（image_url unsafe 等已知分型），避免这里
-                # 裸 chat.error 丢结构化错误码、前端落到 unknown / OA.05000090。
-                error_event = build_chat_error_event({}, error_message)
-                error_event["error_type"] = error_type
+                # 统一构造器兜底补 code：词法分型优先，未命中再落兜底码（裸 401
+                # 除外），避免裸 chat.error 丢结构化错误码、前端落到 unknown / OA.05000090。
+                error_event = _build_run_failure_error_event(error_type, error_message)
                 for _payload in _terminal_payloads(note_chat_payload(error_event)):
                     yield AgentResponseChunk(
                         request_id=rid,
@@ -20610,7 +20650,11 @@ class JiuWenSwarmDeepAdapter:
                 session_id,
                 reason="task_error",
             )
-            error_event = build_chat_error_event(exc, str(exc))
+            error_event = build_chat_error_event(
+                exc,
+                str(exc),
+                default_code=default_internal_error_code(str(exc)),
+            )
             error_event["error_type"] = type(exc).__name__
             yield AgentResponseChunk(
                 request_id=rid,

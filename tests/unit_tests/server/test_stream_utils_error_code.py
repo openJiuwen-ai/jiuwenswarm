@@ -146,13 +146,17 @@ def test_response_error_forwards_finish_reason() -> None:
     }
 
 
-def test_typed_answer_error_without_code_has_no_code() -> None:
+def test_typed_answer_error_without_specific_code_gets_internal_error() -> None:
     chunk = SimpleNamespace(
         type="answer",
         payload={"output": "模型未返回有效内容", "result_type": "error"},
     )
     parsed = parse_stream_chunk(chunk)
-    assert parsed == {"event_type": "chat.error", "error": "模型未返回有效内容"}
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "模型未返回有效内容",
+        "code": "internal_error",
+    }
 
 
 # ── image_url unsafe 兜底分类 ──────────────────────────────────────────────
@@ -350,6 +354,19 @@ def test_build_chat_error_event_does_not_attach_auth_failed_401_code() -> None:
     }
 
 
+def test_task_failed_chunk_without_code_gets_internal_error() -> None:
+    chunk = SimpleNamespace(
+        type="controller_output",
+        payload={"type": "task_failed", "data": [{"text": "model invocation failed"}]},
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "model invocation failed",
+        "code": "internal_error",
+    }
+
+
 def test_task_failed_chunk_does_not_attach_auth_failed_401_code() -> None:
     chunk = SimpleNamespace(
         type="controller_output",
@@ -378,4 +395,138 @@ def test_no_auth_failed_401_lexical_fallback_for_non_401_errors() -> None:
     assert "code" not in build_chat_error_event(
         {}, "Unauthorized access to /tmp/report.csv"
     )
+
+
+# ── 结构化异常 / 载荷兜底补强 ─────────────────────────────────────────────
+
+class _StructuredError(Exception):
+    def __init__(self, message: str, *, details=None, cause=None) -> None:
+        super().__init__(message)
+        self.details = details
+        self.cause = cause
+
+
+def test_build_chat_error_event_reads_details_code_from_exception() -> None:
+    exc = _StructuredError(
+        "context loop aborted",
+        details={"code": "context_loop_guard_aborted"},
+    )
+    ev = build_chat_error_event(exc, str(exc))
+    assert ev["code"] == "context_loop_guard_aborted"
+
+
+def test_build_chat_error_event_uses_default_code_when_no_specific_match() -> None:
+    ev = build_chat_error_event(
+        {}, "model timeout", default_code="skill_turbo_execution_error"
+    )
+    assert ev == {
+        "event_type": "chat.error",
+        "error": "model timeout",
+        "code": "skill_turbo_execution_error",
+    }
+
+
+def test_build_chat_error_event_recognizes_repeated_output_text() -> None:
+    ev = build_chat_error_event(
+        {}, "LLM repeated stream output detected: field=content"
+    )
+    assert ev["code"] == "model_repeated_output"
+
+
+def test_error_chunk_with_message_payload_keeps_message_and_structured_code() -> None:
+    chunk = SimpleNamespace(
+        type="error",
+        payload={
+            "error_type": "context_overflow_circuit_break",
+            "message": "上下文持续溢出，自动压缩恢复失败",
+            "code": "context_overflow_circuit_break",
+        },
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "上下文持续溢出，自动压缩恢复失败",
+        "code": "context_overflow_circuit_break",
+    }
+
+
+def test_error_chunk_without_error_key_does_not_stringify_dict() -> None:
+    chunk = SimpleNamespace(
+        type="error",
+        payload={"message": "旧版上游只有 message", "error_details": {"stage": "idle_chunk"}},
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed["error"] == "旧版上游只有 message"
+    assert isinstance(parsed["error"], str)
+    assert parsed["code"] == "llm_idle_chunk_timeout"
+
+
+def test_error_chunk_without_any_code_gets_internal_error() -> None:
+    chunk = SimpleNamespace(
+        type="error",
+        payload={"error": "TypeError: unexpected keyword argument"},
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "TypeError: unexpected keyword argument",
+        "code": "internal_error",
+    }
+
+
+def test_error_chunk_401_keeps_no_code() -> None:
+    message = "Error code: 401 - invalid api key"
+    chunk = SimpleNamespace(type="error", payload={"error": message})
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {"event_type": "chat.error", "error": message}
+    assert "code" not in parsed
+
+
+def test_default_code_keeps_401_exception_but_lexical_match_wins() -> None:
+    from jiuwenswarm.server.utils.stream_utils import default_internal_error_code
+
+    unsafe = "Error code: 400 - image_url content unsafe: flagged by content policy"
+    assert build_chat_error_event(
+        {},
+        unsafe,
+        default_code=default_internal_error_code(unsafe),
+    )["code"] == "image_url_unsafe"
+    generic = build_chat_error_event(
+        {},
+        "model failed",
+        default_code=default_internal_error_code("model failed"),
+    )
+    assert generic["code"] == "internal_error"
+    unauthorized = "Error code: 401 - invalid api key"
+    assert "code" not in build_chat_error_event(
+        {},
+        unauthorized,
+        default_code=default_internal_error_code(unauthorized),
+    )
+
+
+def test_legacy_error_type_only_mapping_on_error_chunk_and_exception() -> None:
+    chunk = SimpleNamespace(
+        type="error",
+        payload={"error": "turn stalled", "error_type": "TurnStalled"},
+    )
+    assert parse_stream_chunk(chunk) == {
+        "event_type": "chat.error",
+        "error": "turn stalled",
+        "code": "turn_stalled",
+    }
+    overflow_chunk = SimpleNamespace(
+        type="error",
+        payload={
+            "error": "上下文持续溢出",
+            "error_type": "context_overflow_circuit_break",
+        },
+    )
+    assert parse_stream_chunk(overflow_chunk)["code"] == "context_overflow_circuit_break"
+
+    class _LegacyTypeError(Exception):
+        error_type = "TurnStalled"
+
+    exc = _LegacyTypeError("turn stalled")
+    assert build_chat_error_event(exc, str(exc))["code"] == "turn_stalled"
 

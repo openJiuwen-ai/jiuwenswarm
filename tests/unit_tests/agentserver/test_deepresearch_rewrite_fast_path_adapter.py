@@ -1435,6 +1435,7 @@ async def test_uncertain_scoped_adapter_stream_fails_closed_before_core():
     assert chunks[0].is_complete is True
     assert chunks[0].payload == {
         "event_type": "chat.error",
+        "code": "DEEPRESEARCH_CHECKPOINT_UNCERTAIN",
         "error_code": "DEEPRESEARCH_CHECKPOINT_UNCERTAIN",
         "error": "会话检查点状态不确定，请重试以重新加载会话。",
     }
@@ -1687,6 +1688,7 @@ async def test_stream_replay_conflict_is_terminal_without_core_fallback(
         {
             "event_type": "chat.error",
             "error": "改写失败（REPLAY_CONFLICT）：无法安全重放改写请求，请重新提交。",
+            "code": "REPLAY_CONFLICT",
             "status": "error",
             "error_code": "REPLAY_CONFLICT",
         },
@@ -1958,6 +1960,7 @@ async def test_stream_fast_path_error_does_not_synthesize_empty_final(monkeypatc
         {
             "event_type": "chat.error",
             "error": "改写失败（REVISION_CONFLICT）：the report revision changed",
+            "code": "REVISION_CONFLICT",
             "status": "error",
             "error_code": "REVISION_CONFLICT",
         },

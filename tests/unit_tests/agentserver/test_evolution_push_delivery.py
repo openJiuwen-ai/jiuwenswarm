@@ -312,6 +312,7 @@ async def test_stream_start_does_not_cancel_inflight_route_watcher(monkeypatch, 
             assert payload["error"] == "stale"
         else:
             assert payload["error_code"] == "rsi_harness_selection_failed"
+            assert payload["code"] == "rsi_harness_selection_failed"
             if transport == "stream":
                 assert payload["event_type"] == "chat.error"
 
