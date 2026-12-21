@@ -61,3 +61,7 @@ design_note: 让用户参考音频与普通画布节点一样可删除，并在 
 - The store forces a full save after deletion even if a layout save was queued. A regression test covers dragging a node and deleting two references in quick succession while the first save is pending.
 - Two fresh Design projects used an MP3 followed by a photo. The empty prompt reused the six-second upload. An explicit prompt produced a playable WAV while the MP3 was still attached. Deletion via chat with a retry (develop) and via the canvas (release) removed only the MP3. After reload the materials panel still showed the photo, the photo kept its original node ID and clearing the prompt produced another WAV.
 - MiniMax H3 generated three clips on develop and five on release. The music endpoint was a local vLLM-Omni mock. Both recomposed MP4s played to completion on their canvases. This verifies music routing and playback, not production music quality.
+
+## Review follow-up
+
+Canvas and patch deletion clear cached clip image plans and first frames. A shared file survives while another upload still references it. Ordinary saves cannot add reference IDs. A conflict keeps the draft visible and asks the user to copy edits before reloading. Regression tests cover the agent tool, rebuilds, empty reads, simultaneous edits and legacy clip settings.

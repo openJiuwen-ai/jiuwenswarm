@@ -122,7 +122,7 @@ class DesignerGraphStore:
 
     @staticmethod
     def save_graph(
-        graph: DesignerExecutionGraph, *, layout_only: bool = False
+        graph: DesignerExecutionGraph, *, layout_only: bool = False, reference_upload: bool = False
     ) -> DesignerExecutionGraph:
         normalized = normalize_execution_graph(graph)
         path = _record_path(_graphs_dir(), normalized["graph_id"])
@@ -146,7 +146,7 @@ class DesignerGraphStore:
                             reconcile_user_reference_removals,
                         )
 
-                        reconcile_user_reference_removals(normalized, existing)
+                        reconcile_user_reference_removals(normalized, existing, reference_upload=reference_upload)
                         normalized = reapply_user_reference_routes(normalized, existing) or normalized
             normalized["updated_at"] = utc_now_ms()
             _atomic_write_json(path, dict(normalized))

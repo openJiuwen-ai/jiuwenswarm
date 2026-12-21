@@ -1715,6 +1715,16 @@ def test_deleting_portrait_keeps_scene_classification(tmp_path, designer_store, 
             }},
         }, refs,
     )
+    graph["nodes"].append({
+        "id": "clip", "type": "video", "config": {
+            "reference_call_mode": "i2v",
+            "reference_first_frame": Path(refs[0]["path"]).as_uri(),
+            "reference_first_frame_node": "n_ref_01",
+            "reference_image_plan": [
+                {"path": refs[0]["path"]}, {"node_id": "n_ref_01"}, {"node_id": "n_ref_02"},
+            ],
+        },
+    })
     saved = designer_store.save_graph(graph)
     if canvas:
         saved["nodes"] = [n for n in saved["nodes"] if n["id"] != "n_ref_01"]
@@ -1734,3 +1744,73 @@ def test_deleting_portrait_keeps_scene_classification(tmp_path, designer_store, 
     assert {e["target"] for e in reloaded["edges"] if e["source"] == "n_ref_02"} == {"n_brief", "n_scene"}
     assert reloaded["metadata"]["user_references"][0]["subject"] == "scene"
     assert "character_source_reference" not in next(n for n in reloaded["nodes"] if n["id"] == "n_character")["config"]
+
+
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import video_generation_overrides
+
+    cfg = next(n for n in reloaded["nodes"] if n["id"] == "clip")["config"]
+    assert cfg["reference_image_plan"] == [{"node_id": "n_ref_02"}]
+    assert not {"reference_first_frame", "reference_first_frame_node", "reference_call_mode"} & cfg.keys()
+    assert not video_generation_overrides(cfg, reloaded, [])["first_frame"]
+    overrides = video_generation_overrides({**cfg, "reference_call_mode": "r2v"}, reloaded, [])
+    assert len(overrides["reference_images"]) == 1
+    assert "place" in overrides["reference_images"][0]
+
+
+def test_matching_revision_cannot_resurrect_reference(mixed_uploads, designer_store):
+    from jiuwenswarm.common.schema.designer_graph import DesignerGraphValidationError
+    from jiuwenswarm.server.runtime.designer.user_references import apply_reference_aware_patch
+
+    saved = designer_store.save_graph(apply_reference_aware_patch(mixed_uploads, {"remove_nodes": ["n_ref_01"]}))
+    mixed_uploads["metadata"]["user_reference_revision"] = saved["metadata"]["user_reference_revision"]
+    with pytest.raises(DesignerGraphValidationError, match="Reload"):
+        designer_store.save_graph(mixed_uploads)
+    restored = designer_store.save_graph(mixed_uploads, reference_upload=True)
+    assert len(restored["metadata"]["user_references"]) == 2
+
+
+def test_rebuild_preserves_revision_without_duplicate_roster(mixed_uploads):
+    from jiuwenswarm.server.runtime.designer.user_references import carry_user_references
+
+    meta = {**mixed_uploads["metadata"], "user_reference_revision": 7}
+    for _ in range(2):
+        carry_user_references(meta, mixed_uploads)
+    assert mixed_uploads["metadata"]["user_reference_revision"] == 7
+    brief = next(n for n in mixed_uploads["nodes"] if n["id"] == "n_brief")
+    assert brief["config"]["director_task"].count("User attached reference media") == 1
+
+
+def test_empty_reads_do_not_inherit_previous_classification(mixed_uploads, designer_store):
+    meta = mixed_uploads["metadata"]
+    meta["script_analysis"] = {"reference_reads": [{"slot": 1, "subject": "character"}]}
+    saved = designer_store.save_graph(mixed_uploads)
+    saved["metadata"]["script_analysis"] = {"reference_reads": []}
+    assert designer_store.save_graph(saved)["metadata"]["script_analysis"]["reference_reads"] == []
+
+
+@pytest.mark.asyncio
+async def test_json_removal_through_agent_tool(mixed_uploads, designer_store):
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.design.context import StoreNodeSpawner
+    from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
+    from jiuwenswarm.server.runtime.designer.node_agent import DesignerGraphToolkit, build_designer_tools
+
+    spawner = StoreNodeSpawner(designer_store, mixed_uploads["graph_id"], lambda: SimpleNamespace(is_active=lambda: False))
+    ctx = NodeExecutionContext(graph=mixed_uploads, run_id="test", node_id="n_brief")
+    tools = build_designer_tools(DesignerGraphToolkit(spawner, ctx))
+    tool = next(t for t in tools if t.card.name == "designer_graph_patch")
+    await tool.invoke({"patch": '{"remove_nodes":[{"id":"n_ref_01"}]}'})
+    saved = designer_store.get_graph(mixed_uploads["graph_id"])
+    assert saved["metadata"]["user_reference_nodes"] == ["n_ref_02"]
+
+
+def test_shared_image_path_survives_single_removal(tmp_path):
+    from jiuwenswarm.server.runtime.designer.user_references import remove_user_references
+
+    path = str(tmp_path / "shared.png")
+    refs = [{"id": f"ref_0{i}", "kind": "image", "path": path} for i in (1, 2)]
+    cfg = {"reference_image_plan": [{"path": path}, {"node_id": "n_ref_01", "path": path}]}
+    graph = {"metadata": {"user_references": refs}, "nodes": [{"id": "clip", "config": cfg}]}
+    remove_user_references(graph, ref_ids={"ref_01"})
+    assert cfg["reference_image_plan"] == [{"path": path}]
