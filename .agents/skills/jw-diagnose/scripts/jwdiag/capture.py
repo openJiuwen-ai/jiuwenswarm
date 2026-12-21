@@ -13,7 +13,8 @@ from pathlib import Path
 import psutil
 
 from jwdiag.coverage import Coverage
-from jwdiag.evidence import LogReader, read_session, selection
+from jwdiag.causality import ambiguous_links
+from jwdiag.evidence import LogReader, read_session, selection, separate_forwarding
 from jwdiag.host import capabilities, competition, discover, external_load, sample, space
 from jwdiag.incident import Incident, triggers
 from jwdiag.readiness import enrich, log_bounds
@@ -299,9 +300,11 @@ def scope(data: dict, sid: str | None, request: str | None, since: float, until:
     if request or sid != recorded or start > data["since"] or stop < data["until"]:
         data.pop("coverage", None)
     # An earlier attempt or another session can make a sparse ID ambiguous even outside this window.
-    correlate(data["events"])
-    link_team(data["events"], data.get("session", {}))
-    selected = selection(data["events"], sid, request)
+    retained = separate_forwarding(data["events"])
+    correlate(retained)
+    link_team(retained, data.get("session", {}))
+    data["ambiguous_links"] = ambiguous_links(retained)
+    selected = selection(retained, sid, request)
     events = [e for e in selected if in_window(e, start, stop)]
     refs = {e["ref"] for e in events if e.get("source") == "history"}
     for event in events:

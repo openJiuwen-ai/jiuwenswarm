@@ -32,6 +32,14 @@ After an authorized [instrumented launch](preparation.md), use `observe --scenar
 
 The optional `--locks` launcher flag tracks successful standard asyncio.Lock acquisitions and removes cancelled waits. To isolate a specific thread lock in a controlled test harness, import `tracked` from `jwdiag.locks` with the skill scripts on the harness import path and use `with tracked(lock):` at each relevant Lock or RLock acquisition. Native locks and uninstrumented acquisitions have unknown owners. A stable wait cycle across distinct samples is evidence to investigate cancellation and timeouts. Do not infer a deadlock from a queue count alone.
 
+## Verify the running request
+
+For a recorded stall, inspect `causality` in the [incident chains](transport.md#incident-chains). A business heartbeat at least five seconds old needs a request-scoped stack with the same Worker PID, instance, session, request and dispatch as a unique receipt. Check that dispatch started and had no earlier completion. The observation time belongs to the Supervisor snapshot. Repeated heartbeat contents can be cached.
+
+Compare the two Worker samples bracketing that observation within three seconds on either side. Check PID and creation time, monotonic elapsed time, CPU as a percentage of one core, RSS change, available I/O rates, host pressure and recent IPC receives. A Linux start-tick token alone cannot date the process against a wall-clock receipt. Missing evidence stays unresolved.
+
+For independent stack support, both fresh probes must bracket the observation, identify the same delayed loop and thread, and contain the reported innermost frame. A delay of at least one second is a screening threshold. A repeated Task ID on this loop with the same frame is a candidate only. Inspect waits and ownership before attributing it to this request. Compare high CPU with useful work, and low CPU with lock, scheduler and I/O waits.
+
 ## py-spy sampling
 
 When several Workers remain, inspect `discover` and `worker_candidate`. The helper checks the deployment scope, socket file type on POSIX and AgentServer parent evidence without contacting the endpoint. A missing historical socket can leave a sleeping process visible. A socket path does not prove ownership. Verify the current PID against the launch chain or request records. If identity is ambiguous, do not guess from CPU, PID order or process age.

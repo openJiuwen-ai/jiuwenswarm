@@ -128,7 +128,7 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
         item.update(fields(mapping(data.get("gateway"))))
         forward = label(data.get("forward_request_id"))
         if forward:
-            item["request_id"] = forward
+            item["forward_request_id"] = forward
         item.update(fields(mapping(data.get("resources"))))
         item["timestamp"] = timestamp(data.get("observed_at")) or clock
         item["type"] = "supervisor.diagnostics"
@@ -137,6 +137,8 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
         stall = mapping(data.get("worker_stall_context"))
         if stall:
             item["stall"] = fields(stall)
+            if stall.get("operation") in ("request", "event_loop_callback", "unattributed_task", "runtime_load"):
+                item["stall"]["operation"] = stall["operation"]
             for key in ("session_id", "request_id", "dispatch_id", "round_id"):
                 if key in item["stall"]:
                     item[key] = item["stall"][key]
@@ -256,6 +258,25 @@ class LogReader:
                 self.gaps["log_unreadable"] += 1
         self.offsets = current
         return list(events)
+
+
+def separate_forwarding(events: list[dict]) -> list[dict]:
+    """A Supervisor can forward one request while the Worker stalls on another."""
+    result = []
+    for row in events:
+        forward = row.get("forward_request_id")
+        if row["type"] == "supervisor.diagnostics" and forward and forward != row.get("request_id"):
+            current = {"type": "supervisor.forwarding", "request_id": forward}
+            for key in ("source", "ref", "timestamp", "file_modified", "forward_seconds",
+                        "lock_wait_seconds", "ws_send_seconds", "forward_queued"):
+                if key in row:
+                    current[key] = row[key]
+            result.append(current)
+            row = dict(row)
+            for key in ("forward_request_id", "forward_seconds", "lock_wait_seconds", "ws_send_seconds"):
+                row.pop(key, None)
+        result.append(row)
+    return result
 
 
 def selection(events: list[dict], sid: str | None, request: str | None) -> list[dict]:

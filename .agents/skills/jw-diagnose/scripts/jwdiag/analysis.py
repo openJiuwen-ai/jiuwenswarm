@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 
 from jwdiag.application import OWNER, execution
+from jwdiag.causality import reconstruct
 from jwdiag.comparison import compare_stages
 from jwdiag.runtime import inspect_runtime
 from jwdiag.transport import communication, delivery_signal
@@ -199,6 +200,7 @@ def analyze(data: dict) -> dict:
     processes = process_trends(data["samples"], leads)
     details = inspect_runtime(data, leads)
     details["transport"] = communication(events, data["samples"], leads)
+    details["causality"] = reconstruct(data, tools)
     if data.get("session"):
         details["execution"] = execution(events, data["session"])
         skill = data["session"].get("skill_profile", {})
