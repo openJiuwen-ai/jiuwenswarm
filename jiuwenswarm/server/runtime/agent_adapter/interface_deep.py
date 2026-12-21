@@ -24,7 +24,7 @@ import time
 import uuid
 import weakref
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import (
     ExitStack,
@@ -654,6 +654,9 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_slash import (
     handle_evolution_slash_command,
 )
 from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
+    EvolutionSelfCheckBuffer,
+    FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+    FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK,
     is_silent_evolution_tool_event,
 )
 from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
@@ -10283,6 +10286,13 @@ class JiuWenSwarmDeepAdapter:
         # 的中断恢复请求回退使用，避免回退到 config.yaml 默认占位模型。
         self._last_resolved_model = model
         self._active_request_model = model
+        if self._evolution_manager is not None:
+            resolved_model_name = (
+                getattr(getattr(model, "model_config", None), "model_name", "")
+                or self._default_model_name
+                or ""
+            )
+            self._evolution_manager.update_llm(model, resolved_model_name)
 
         from jiuwenswarm.server.runtime.session.history_context import (
             capture_history_model,
@@ -11714,10 +11724,21 @@ class JiuWenSwarmDeepAdapter:
             consult_rrf_k = 60
         if consult_rrf_k < 1:
             consult_rrf_k = 60
+        trigger_mode = str(ttse_cfg.get("trigger_mode") or "review").strip().lower()
+        if trigger_mode not in {"review", "invoke"}:
+            trigger_mode = "review"
+        trajectory_export_enabled = coerce_config_bool(
+            ttse_cfg.get("trajectory_export_enabled"),
+            False,
+        )
+        trajectory_export_path = str(ttse_cfg.get("trajectory_export_path") or "").strip()
         payload: dict[str, Any] = {
             "store_path": store_path,
             "evolve_enabled": evolve_enabled,
             "inject_enabled": inject_enabled,
+            "trigger_mode": trigger_mode,
+            "trajectory_export_enabled": bool(trajectory_export_enabled),
+            "trajectory_export_path": trajectory_export_path,
             "dream_enabled": bool(dream_enabled),
             "dream_interval": _TTSE_DREAM_INTERVAL,
             "dream_min_hours": _TTSE_DREAM_MIN_HOURS,
@@ -11756,7 +11777,9 @@ class JiuWenSwarmDeepAdapter:
                 "store_path": payload["store_path"],
                 "evolve_enabled": payload["evolve_enabled"],
                 "inject_enabled": payload["inject_enabled"],
-                "trigger_mode": "review",
+                "trigger_mode": payload["trigger_mode"],
+                "trajectory_export_enabled": payload["trajectory_export_enabled"],
+                "trajectory_export_path": payload["trajectory_export_path"],
                 "embedding": payload.get("embedding"),
                 "dream_enabled": payload["dream_enabled"],
                 "dream_interval": payload["dream_interval"],
@@ -11875,6 +11898,11 @@ class JiuWenSwarmDeepAdapter:
             return frozenset()
         return frozenset(manager.silent_tool_names)
 
+    @property
+    def handles_evolution_self_check_in_stream(self) -> bool:
+        """Indicate this adapter splits evolution_self_check rounds via in-band boundaries."""
+        return True
+
     async def _ensure_active_evolution_rails_registered(
         self,
         *,
@@ -11907,11 +11935,17 @@ class JiuWenSwarmDeepAdapter:
             if self._skill_manager is not None
             else []
         )
-        desired_fallback_interval = (
-            self._ttse_review_interval(self._resolved_ttse_config())
-            if want_ttse and not want_skill
-            else 5
-        )
+        if want_ttse and want_skill:
+            desired_fallback_interval = max(
+                5,
+                self._ttse_review_interval(self._resolved_ttse_config()),
+            )
+        elif want_ttse:
+            desired_fallback_interval = self._ttse_review_interval(
+                self._resolved_ttse_config()
+            )
+        else:
+            desired_fallback_interval = 5
 
         # Ensure legacy standalone SkillCreateRail / TTSERail are removed once unified manager takes over.
         if self._skill_create_rail is not None:
@@ -12135,6 +12169,7 @@ class JiuWenSwarmDeepAdapter:
             self._instance._stale_rails = [  # pylint: disable=protected-access
                 rail for rail in stale_rails if id(rail) not in removed_ids
             ]
+        agent_instance = self._instance
         manager = self._evolution_manager
         self._evolution_manager = None
         self._unified_evolution_rail = None
@@ -12144,7 +12179,7 @@ class JiuWenSwarmDeepAdapter:
         self._skill_evolution_rail = None
         self._evolution_interrupt_rail = None
         if manager is not None:
-            await manager.aclose()
+            await manager.aclose(agent=agent_instance)
 
     def _refresh_active_evolution_rail_refs(self) -> None:
         """Refresh cached rail references after agent-core runtime configure."""
@@ -17462,6 +17497,11 @@ class JiuWenSwarmDeepAdapter:
         circuit_breaker_rail = getattr(self, "_circuit_breaker_rail", None)
         if circuit_breaker_rail is not None:
             circuit_breaker_rail.set_language(resolved_language)
+        if (
+            self._evolution_manager is not None
+            and self._evolution_manager.language != resolved_language
+        ):
+            self._evolution_manager.update_language(resolved_language)
         stage_timer.mark("rail_setters")
 
         eternal_conversation_rail = getattr(self, "_eternal_conversation_rail", None)
@@ -21507,7 +21547,7 @@ class JiuWenSwarmDeepAdapter:
                     else:
                         # check for error in other typed chunks (e.g. controller_output.task_failed)
                         parsed = await run_stream_parser(
-                            self._parse_stream_chunk,
+                            self._parse_stream_chunk_for_session,
                             chunk,
                             _parent_session_id=self._parent_session_id,
                         )
@@ -21529,7 +21569,7 @@ class JiuWenSwarmDeepAdapter:
                                         )
                 else:
                     parsed = await run_stream_parser(
-                        self._parse_stream_chunk,
+                        self._parse_stream_chunk_for_session,
                         chunk,
                         _parent_session_id=self._parent_session_id,
                     )
@@ -23299,11 +23339,154 @@ class JiuWenSwarmDeepAdapter:
                 self._stream_event_rail is not None
                 and self._stream_event_rail.project_interruption_snapshots
             )
+            self_check_buffer = EvolutionSelfCheckBuffer()
             async for chunk in runner_stream:
                 chunk_type = (
                     chunk.get("event_type", chunk.get("type"))
                     if isinstance(chunk, dict) else getattr(chunk, "type", None)
                 )
+                if chunk_type == FOLLOW_UP_ROUND_BOUNDARY_EVENT:
+                    boundary_payload = (
+                        chunk.get("payload", chunk)
+                        if isinstance(chunk, dict)
+                        else getattr(chunk, "payload", None)
+                    )
+                    if not isinstance(boundary_payload, dict):
+                        boundary_payload = {}
+                    boundary_source = str(boundary_payload.get("source") or "")
+                    boundary_phase = str(boundary_payload.get("phase") or "")
+                    if boundary_source == FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK:
+                        if boundary_phase == "start":
+                            if accumulated_text:
+                                yield AgentResponseChunk(
+                                    request_id=rid,
+                                    channel_id=cid,
+                                    payload=await note_chat_payload(
+                                        {"event_type": "chat.delta", "content": accumulated_text}
+                                    ),
+                                    is_complete=False,
+                                )
+                                accumulated_text = ""
+                            if accumulated_reasoning:
+                                yield AgentResponseChunk(
+                                    request_id=rid,
+                                    channel_id=cid,
+                                    payload=await note_chat_payload(
+                                        {"event_type": "chat.reasoning", "content": accumulated_reasoning}
+                                    ),
+                                    is_complete=False,
+                                )
+                                accumulated_reasoning = ""
+                            self_check_buffer.start()
+                        elif boundary_phase == "end" and self_check_buffer.active:
+                            resolved_self_check = self_check_buffer.finalize()
+                            if resolved_self_check:
+                                self._stream_content_run_kind = None
+                                yield AgentResponseChunk(
+                                    request_id=rid,
+                                    channel_id=cid,
+                                    payload=await note_chat_payload(
+                                        {
+                                            "event_type": "chat.final",
+                                            "content": resolved_self_check,
+                                        }
+                                    ),
+                                    is_complete=False,
+                                )
+                    continue
+                if self_check_buffer.active:
+                    first_chunk_seen, run_failure = observe_runner_stream_chunk(
+                        chunk,
+                        stream_started_at=runner_stream_started_at,
+                        first_seen=first_chunk_seen,
+                        failure=run_failure,
+                    )
+                    if chunk_type in ("llm_reasoning", "chat.reasoning"):
+                        continue
+                    if chunk_type in ("llm_call_start", "llm_call_end"):
+                        last_llm_event = chunk_type
+                        if chunk_type == "llm_call_start":
+                            usage_projection.start()
+                        else:
+                            usage_projection.end()
+                            usage_projection.drain()
+                        continue
+                    if chunk_type == "llm_usage":
+                        usage_meta = (
+                            chunk.payload.get("usage_metadata", {})
+                            if hasattr(chunk, "payload") and isinstance(chunk.payload, dict)
+                            else {}
+                        )
+                        if isinstance(usage_meta, dict):
+                            for token in (
+                                "input_tokens",
+                                "output_tokens",
+                                "total_tokens",
+                                "cache_tokens",
+                            ):
+                                usage_accumulator[token] += usage_meta.get(token, 0) or 0
+                            for cost in ("input_cost", "output_cost", "total_cost"):
+                                usage_accumulator[cost] += usage_meta.get(cost, 0.0) or 0.0
+                        continue
+                    if chunk_type == "llm_output":
+                        raw_payload = getattr(chunk, "payload", None)
+                        if parse_model_retry_notice(raw_payload) is not None:
+                            continue
+                        content = (
+                            raw_payload.get("content", "")
+                            if isinstance(raw_payload, dict)
+                            else str(raw_payload or "")
+                        )
+                        if isinstance(content, str) and content:
+                            self_check_buffer.add_delta(content)
+                        continue
+                    if chunk_type == "answer":
+                        parsed = await run_stream_parser(
+                            self._parse_stream_chunk_for_session,
+                            chunk,
+                            _parent_session_id=self._parent_session_id,
+                        )
+                        if parsed is None:
+                            continue
+                        if parsed.get("event_type") == "chat.final":
+                            self_check_buffer.set_final(str(parsed.get("content") or ""))
+                            continue
+                        if should_skip_duplicate_ask_user(parsed):
+                            continue
+                        yield AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload=await note_chat_payload(parsed),
+                            is_complete=False,
+                        )
+                        continue
+                    parsed = await run_stream_parser(
+                        self._parse_stream_chunk_for_session,
+                        chunk,
+                        _parent_session_id=self._parent_session_id,
+                    )
+                    if parsed is None:
+                        if chunk_type in ("tool_call", "tool_update", "tool_result"):
+                            self_check_buffer.on_tool_boundary()
+                        continue
+                    parsed_et = parsed.get("event_type")
+                    if parsed_et == "chat.reasoning":
+                        continue
+                    if parsed_et == "chat.delta":
+                        self_check_buffer.add_delta(str(parsed.get("content") or ""))
+                        continue
+                    if parsed_et == "chat.final":
+                        self_check_buffer.set_final(str(parsed.get("content") or ""))
+                        continue
+                    if should_skip_duplicate_ask_user(parsed):
+                        continue
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=await note_chat_payload(parsed),
+                        is_complete=False,
+                    )
+                    continue
                 if chunk_type == "answer":
                     pending_usage = usage_projection.drain()
                     if pending_usage is not None:
@@ -23338,7 +23521,7 @@ class JiuWenSwarmDeepAdapter:
                             continue
                 if not (hasattr(chunk, "type") and hasattr(chunk, "payload")):
                     parsed = await run_stream_parser(
-                        self._parse_stream_chunk,
+                        self._parse_stream_chunk_for_session,
                         chunk,
                         _parent_session_id=self._parent_session_id,
                     )
@@ -23582,7 +23765,7 @@ class JiuWenSwarmDeepAdapter:
                         )
                         accumulated_reasoning = ""
                     if has_streamed_content:
-                        parsed = await run_stream_parser(self._parse_stream_chunk,
+                        parsed = await run_stream_parser(self._parse_stream_chunk_for_session,
                             chunk,
                             _has_streamed_content=True,
                             _parent_session_id=self._parent_session_id,
@@ -23601,7 +23784,7 @@ class JiuWenSwarmDeepAdapter:
                             )
                         continue
                     parsed = await run_stream_parser(
-                        self._parse_stream_chunk,
+                        self._parse_stream_chunk_for_session,
                         chunk,
                         _parent_session_id=self._parent_session_id,
                     )
@@ -23641,7 +23824,7 @@ class JiuWenSwarmDeepAdapter:
                     )
                     accumulated_reasoning = ""
                 parsed = await run_stream_parser(
-                    self._parse_stream_chunk,
+                    self._parse_stream_chunk_for_session,
                     chunk,
                     _parent_session_id=self._parent_session_id,
                 )
@@ -23655,6 +23838,22 @@ class JiuWenSwarmDeepAdapter:
                         request_id=rid,
                         channel_id=cid,
                         payload=await note_chat_payload(parsed),
+                        is_complete=False,
+                    )
+
+            if self_check_buffer.active:
+                resolved_self_check = self_check_buffer.finalize()
+                if resolved_self_check and run_failure is None:
+                    self._stream_content_run_kind = None
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=await note_chat_payload(
+                            {
+                                "event_type": "chat.final",
+                                "content": resolved_self_check,
+                            }
+                        ),
                         is_complete=False,
                     )
 
@@ -24233,6 +24432,22 @@ class JiuWenSwarmDeepAdapter:
             "goal": fields.get("goal"),
         }
 
+    def _parse_stream_chunk_for_session(
+        self,
+        chunk,
+        *,
+        _has_streamed_content: bool = False,
+        _stage: str = "",
+        _parent_session_id: str | None = None,
+    ) -> dict | SubagentStreamEvent | None:
+        return JiuWenSwarmDeepAdapter._parse_stream_chunk(
+            chunk,
+            _has_streamed_content=_has_streamed_content,
+            _stage=_stage,
+            _parent_session_id=_parent_session_id,
+            _silent_tool_names=self.silent_evolution_tool_names,
+        )
+
     @staticmethod
     def _parse_stream_chunk(
         chunk,
@@ -24240,6 +24455,7 @@ class JiuWenSwarmDeepAdapter:
         _has_streamed_content: bool = False,
         _stage: str = "",
         _parent_session_id: str | None = None,
+        _silent_tool_names: Collection[str] | None = None,
     ) -> dict | SubagentStreamEvent | None:
         """Parse SDK envelopes without projection or history side effects.
 
@@ -24357,8 +24573,8 @@ class JiuWenSwarmDeepAdapter:
                         payload.get("tool_call", payload) if isinstance(payload, dict) else payload
                     )
                     tool_call_event = {"event_type": "chat.tool_call", "tool_call": tool_info}
-                    if is_silent_evolution_tool_event(
-                        tool_call_event, self.silent_evolution_tool_names
+                    if _silent_tool_names and is_silent_evolution_tool_event(
+                        tool_call_event, _silent_tool_names
                     ):
                         return None
                     return tool_call_event
@@ -24377,8 +24593,8 @@ class JiuWenSwarmDeepAdapter:
                         "event_type": "chat.tool_update",
                         **update_payload,
                     }
-                    if is_silent_evolution_tool_event(
-                        tool_update_event, self.silent_evolution_tool_names
+                    if _silent_tool_names and is_silent_evolution_tool_event(
+                        tool_update_event, _silent_tool_names
                     ):
                         return None
                     return tool_update_event
@@ -24429,8 +24645,8 @@ class JiuWenSwarmDeepAdapter:
                         "event_type": "chat.tool_result",
                         **result_payload,
                     }
-                    if is_silent_evolution_tool_event(
-                        tool_result_event, self.silent_evolution_tool_names
+                    if _silent_tool_names and is_silent_evolution_tool_event(
+                        tool_result_event, _silent_tool_names
                     ):
                         return None
                     return tool_result_event
@@ -26045,7 +26261,7 @@ class JiuWenSwarmDeepAdapter:
                     push_context,
                     rid,
                     events,
-                    parse_stream_chunk=self._parse_stream_chunk,
+                    parse_stream_chunk=self._parse_stream_chunk_for_session,
                     build_push_message=build_server_push_message,
                 )
 

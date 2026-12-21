@@ -243,3 +243,41 @@ async def test_trigger_requires_a_resident_enabled_rail(
 
     assert response["ok"] is False
     assert response["code"] == "TTSE_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_trigger_dispatches_through_evolution_manager_silent_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-5 regression: diagnosis trigger routes via EvolutionManager.dispatch_silent (not module _background_tasks)."""
+    monkeypatch.setattr(ttse_trigger, "_is_agent_work_session", lambda _sid: True)
+    ttse_module = _FakeRail()
+    dispatched: list[tuple[str, str, str]] = []
+    scheduled_tasks: list[asyncio.Task[Any]] = []
+
+    def _dispatch_silent(module_id: str, coro_factory: Any, *, session_id: str | None = None, task_label: str = ""):
+        dispatched.append((module_id, str(session_id or ""), task_label))
+        scheduled_tasks.append(asyncio.create_task(coro_factory()))
+        return SimpleNamespace(accepted=True, status="accepted", reason="")
+
+    manager = SimpleNamespace(
+        get_module=lambda mid: ttse_module if mid == "ttse" else None,
+        dispatch_silent=_dispatch_silent,
+    )
+    child = SimpleNamespace(_ttse_rail=None, _evolution_manager=manager, _instance=object())
+
+    ttse_trigger._background_tasks.clear()
+    response = await trigger_ttse_induction(
+        agent_manager=SimpleNamespace(get_agent_for_session_nowait=lambda **_kwargs: _channel_agent(child)),
+        channel_id="web",
+        session_id="session-managed",
+        signals=[_signal("tt-m1", outcome="fail", score=0.0, query="managed diagnosis")],
+    )
+    assert ttse_trigger._background_tasks == set()
+    assert dispatched == [("ttse", "session-managed", "diagnosis")]
+    assert response == {"ok": True, "payload": {"results": {"tt-m1": {"result": "triggered"}}}}
+
+    await asyncio.gather(*scheduled_tasks)
+    assert len(ttse_module.snapshots) == 1
+    assert ttse_module.snapshots[0]["ttse_task_query"] == "managed diagnosis"
+

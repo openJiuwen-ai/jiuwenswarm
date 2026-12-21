@@ -492,14 +492,13 @@ async def test_hot_registered_fake_silent_module_stream_suppression_end_to_end(
                 "arguments": '{"name": "dispatch_fake_ttse", "args": {"reason": "fix"}}',
             },
         },
-        # Normal user-facing answer.
+        # Normal user-facing answer (including short "<" prefix with zero buffering delay).
+        {"event_type": "chat.delta", "content": "<"},
+        {"event_type": "chat.final", "content": "<"},
         {"event_type": "chat.delta", "content": "任务已完成。"},
         {"event_type": "chat.final", "content": "任务已完成。"},
-        # Silent fallback sentinel turn: suppressed from stream & history.
-        {"event_type": "chat.reasoning", "content": "self-check only -> <NO_USER_OUTPUT/>"},
-        {"event_type": "chat.delta", "content": "<NO_USER_OUTPUT/>"},
+        # Chat LLM call end sentinel guard still suppresses stray sentinel llm_call_end.
         {"event_type": "chat.llm_call_end", "content": "<NO_USER_OUTPUT/>"},
-        {"event_type": "chat.final", "content": "<NO_USER_OUTPUT/>"},
     ]
 
     emitted: list[dict] = []
@@ -509,13 +508,14 @@ async def test_hot_registered_fake_silent_module_stream_suppression_end_to_end(
                 emitted.append(chunk.payload)
     await pipeline.history_committer.persist_pending_reasoning()
 
-    # Normal tool + normal answer passed through cleanly.
+    # Normal tool + normal short "<" + normal answer passed through cleanly with zero delay.
     assert any(
         e.get("event_type") == "chat.tool_call"
         and (e.get("tool_call") or {}).get("name") == "consult_fake_ttse"
         for e in emitted
     )
-    assert [e["content"] for e in emitted if e.get("event_type") == "chat.final"] == ["任务已完成。"]
+    assert [e["content"] for e in emitted if e.get("event_type") == "chat.delta"] == ["<", "任务已完成。"]
+    assert [e["content"] for e in emitted if e.get("event_type") == "chat.final"] == ["<", "任务已完成。"]
 
     # Zero silent dispatch events or sentinel leaked to either emitted stream or persisted history.
     assert all("dispatch_fake_ttse" not in str(e) for e in emitted)
@@ -631,6 +631,432 @@ async def test_deep_adapter_mounts_ttse_module_under_unified_manager_and_toggles
         {"enable_task_loop": False},
         {"react": {"evolution": {"skill_evolution": False}, "ttse": {"enabled": True, "evolve_enabled": False}}},
     ) is False
+
+
+def test_parse_stream_chunk_staticmethod_preserves_normal_tools_and_session_wrapper_filters_silent_tools(
+    tmp_path: Path,
+) -> None:
+    """P0 regression: static _parse_stream_chunk/decode_stream_chunk must emit normal tool events."""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    normal_call = SimpleNamespace(
+        type="tool_call",
+        payload={"tool_call": {"id": "call-1", "name": "read_file", "arguments": {"path": "a.py"}}},
+    )
+    normal_update = SimpleNamespace(
+        type="tool_update",
+        payload={"tool_update": {"tool_name": "bash", "content": "running..."}},
+    )
+    normal_result = SimpleNamespace(
+        type="tool_result",
+        payload={"tool_result": {"tool_name": "read_file", "tool_call_id": "call-1", "result": "ok"}},
+    )
+
+    # Static calls must NOT raise NameError or swallow normal tool events.
+    parsed_call = JiuWenSwarmDeepAdapter._parse_stream_chunk(normal_call)
+    parsed_update = JiuWenSwarmDeepAdapter.decode_stream_chunk(normal_update)
+    parsed_result = JiuWenSwarmDeepAdapter.decode_stream_chunk(normal_result)
+    assert isinstance(parsed_call, dict) and parsed_call["event_type"] == "chat.tool_call"
+    assert isinstance(parsed_update, dict) and parsed_update["event_type"] == "chat.tool_update"
+    assert isinstance(parsed_result, dict) and parsed_result["event_type"] == "chat.tool_result"
+
+    # Session wrapper suppresses internal-silent tools while passing normal tools through.
+    adapter = _make_bare_adapter(tmp_path)
+    adapter._evolution_manager = SimpleNamespace(silent_tool_names={"commit_ttse_induction"})
+
+    silent_call = SimpleNamespace(
+        type="tool_call",
+        payload={"tool_call": {"id": "call-2", "name": "commit_ttse_induction", "arguments": {}}},
+    )
+    silent_wrapped_call = SimpleNamespace(
+        type="tool_call",
+        payload={
+            "tool_call": {
+                "id": "call-3",
+                "name": "tool_call",
+                "arguments": {"name": "commit_ttse_induction", "args": {}},
+            }
+        },
+    )
+    silent_update = SimpleNamespace(
+        type="tool_update",
+        payload={"tool_update": {"tool_name": "commit_ttse_induction", "content": "working"}},
+    )
+    silent_result = SimpleNamespace(
+        type="tool_result",
+        payload={"tool_result": {"tool_name": "commit_ttse_induction", "result": "{}"}},
+    )
+
+    assert adapter._parse_stream_chunk_for_session(normal_call)["event_type"] == "chat.tool_call"
+    assert adapter._parse_stream_chunk_for_session(normal_update)["event_type"] == "chat.tool_update"
+    assert adapter._parse_stream_chunk_for_session(normal_result)["event_type"] == "chat.tool_result"
+    assert adapter._parse_stream_chunk_for_session(silent_call) is None
+    assert adapter._parse_stream_chunk_for_session(silent_wrapped_call) is None
+    assert adapter._parse_stream_chunk_for_session(silent_update) is None
+    assert adapter._parse_stream_chunk_for_session(silent_result) is None
+
+
+def test_evolution_self_check_buffer_and_sentinel_filter_hardening() -> None:
+    """Verify trailing whitespace/newlines, short-prefix preservation, and EvolutionSelfCheckBuffer."""
+    from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
+        EvolutionSelfCheckBuffer,
+    )
+
+    # 1) EvolutionSentinelStreamFilter handles trailing newlines/spaces without breaking through.
+    flt = EvolutionSentinelStreamFilter()
+    assert flt.consume_delta("<NO_USER_OUTPUT/>") == (False, "")
+    assert flt.consume_delta("\n") == (False, "")
+    assert flt.consume_delta("   ") == (False, "")
+    assert flt.consume_final("<NO_USER_OUTPUT/>\n") == (False, "")
+
+    # 2) Short non-sentinel prefix ("<" or "<N") is preserved when chat.final has empty content.
+    assert flt.consume_delta("<") == (False, "")
+    assert flt.consume_final("") == (True, "<")
+    assert flt.consume_delta("<N") == (False, "")
+    assert flt.flush_buffered_delta() == "<N"
+
+    # 3) EvolutionSelfCheckBuffer whole-round decision.
+    buf = EvolutionSelfCheckBuffer()
+    buf.start()
+    buf.add_delta("<NO_USER_OUTPUT/>")
+    buf.add_delta("\n")
+    buf.set_final("<NO_USER_OUTPUT/>\n")
+    assert buf.finalize() is None
+
+    # Pre-tool transient filler cleared at silent tool boundary -> post-tool sentinel stays silent.
+    buf.start()
+    buf.add_delta("让我记录一条经验")
+    buf.on_tool_boundary()
+    buf.add_delta("<NO_USER_OUTPUT/>\n")
+    assert buf.finalize() is None
+
+    # Genuine 1-2 sentence proposal is emitted cleanly.
+    buf.start()
+    buf.add_delta("本次部署流程较复杂，")
+    buf.add_delta("是否沉淀为一个新 Skill？")
+    assert buf.finalize() == "本次部署流程较复杂，是否沉淀为一个新 Skill？"
+
+
+@pytest.mark.asyncio
+async def test_stream_projection_fallback_resets_on_silent_tool_and_flushes_short_prefix_on_finish() -> None:
+    """Fallback StreamResponsePipeline resets sentinel state on silent tools and flushes on _finish."""
+    from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
+    from jiuwenswarm.server.runtime.agent_adapter.stream_projection import StreamResponsePipeline
+    from jiuwenswarm.server.runtime.agent_adapter.stream_projector import StreamProjector
+
+    recorded: list[dict] = []
+
+    async def _write_record(**record) -> None:
+        recorded.append(record)
+
+    async def _run_history_io(fn, **_kwargs):
+        return await fn(**{k: v for k, v in _kwargs.items() if k != "wait_for_write"})
+
+    def _build_pipeline() -> StreamResponsePipeline:
+        p = StreamResponsePipeline.__new__(StreamResponsePipeline)
+        p.request = AgentRequest(
+            request_id="req-fb",
+            channel_id="web",
+            session_id="sess-fb",
+            params={"query": "run"},
+        )
+        # Fallback adapter without in-band boundary support.
+        p.adapter = SimpleNamespace(
+            silent_evolution_tool_names=frozenset({"commit_ttse_induction"}),
+            handles_evolution_self_check_in_stream=False,
+        )
+        p.session_id = "sess-fb"
+        p.rid = "req-fb"
+        p.cid = "web"
+        p.is_team_mode = False
+        p.is_proactive_request = False
+        p.proactive_pending_final = None
+        p.saw_proactive_tool_call_since_final = False
+        p._evolution_sentinel_filter = EvolutionSentinelStreamFilter()
+        p.projector = StreamProjector(
+            block_buffer=SimpleNamespace(key_for=lambda _p: None, consume=lambda *a: None),
+            split_probe=lambda previous, content: None,
+            extend_probe=lambda previous, content: previous + content,
+        )
+        p.ports = SimpleNamespace(
+            with_web_agent_template_payload=lambda payload, params, cid: payload,
+            run_history_io=_run_history_io,
+            append_history_record=_write_record,
+            should_probe_a2ui_stream=lambda **_kw: False,
+            should_defer_a2ui_processing_status=lambda **_kw: False,
+            make_a2ui_pending_render_chunk=lambda **kw: None,
+            with_web_agent_template_metadata=lambda extra, *_a, **_kw: extra,
+            with_heartbeat_history_metadata=lambda extra, *_a, **_kw: extra,
+            with_cross_session_history_metadata=lambda extra, *_a, **_kw: extra,
+            resolve_final_record_timestamp=lambda *_a, **_kw: 1.0,
+            finalize_assistant_response_if_a2ui=AsyncMock(side_effect=lambda msg, **_kw: msg),
+            is_auto_memory_enabled=lambda *_a, **_kw: False,
+            is_memory_enabled=lambda *_a, **_kw: False,
+        )
+        p.history_committer = HistoryCommitter(
+            params=p.request.params,
+            session_id="sess-fb",
+            request_id="req-fb",
+            channel_id="web",
+            write_record=_write_record,
+            decorate_web=lambda extra, *_a, **_kw: extra,
+            decorate_heartbeat=lambda extra, *_a, **_kw: extra,
+            decorate_cross_session=lambda extra, *_a, **_kw: extra,
+            resolve_final_timestamp=lambda *_a, **_kw: 1.0,
+        )
+        p.user_turn = SimpleNamespace(text="run")
+        p.repair_call = None
+        p.retry_without_a2ui_call = None
+        p.memory_mode = "local"
+        p.plugin_owns_memory = True
+        p.completion = SimpleNamespace(complete=lambda: None, wait=AsyncMock())
+        return p
+
+    # Case 1: Text -> silent tool -> "<NO_USER_OUTPUT/>\n" must reset passthrough and suppress sentinel.
+    pipeline = _build_pipeline()
+    emitted: list[dict] = []
+    for item in [
+        {"event_type": "chat.delta", "content": "已完成。"},
+        {"event_type": "chat.tool_call", "tool_call": {"name": "commit_ttse_induction", "arguments": "{}"}},
+        {"event_type": "chat.delta", "content": "<NO_USER_OUTPUT/>"},
+        {"event_type": "chat.delta", "content": "\n"},
+        {"event_type": "chat.final", "content": "<NO_USER_OUTPUT/>\n"},
+    ]:
+        async for chunk in pipeline._project_mapping(item):
+            if isinstance(chunk, AgentResponseChunk) and isinstance(chunk.payload, dict):
+                emitted.append(chunk.payload)
+    assert [e["content"] for e in emitted if e.get("event_type") == "chat.delta"] == ["已完成。"]
+    assert all("<NO_USER_OUTPUT/>" not in str(e) for e in emitted)
+
+    # Case 2: Short "<" buffered without chat.final is flushed during _finish().
+    pipeline2 = _build_pipeline()
+    emitted2: list[dict] = []
+    async for chunk in pipeline2._project_mapping({"event_type": "chat.delta", "content": "<"}):
+        if isinstance(chunk, AgentResponseChunk) and isinstance(chunk.payload, dict):
+            emitted2.append(chunk.payload)
+    assert emitted2 == []
+    async for chunk in pipeline2._finish():
+        if isinstance(chunk, AgentResponseChunk) and isinstance(chunk.payload, dict):
+            emitted2.append(chunk.payload)
+    assert any(e.get("event_type") == "chat.delta" and e.get("content") == "<" for e in emitted2)
+
+
+@pytest.mark.asyncio
+async def test_deep_adapter_in_band_self_check_round_splits_tracks_cleanly(monkeypatch) -> None:
+    """End-to-end process_message_stream_impl test for in-band follow_up_round_boundary track splitting."""
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep as mod
+    from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
+        FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+        FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    otel_outputs: list[Any] = []
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._instance = SimpleNamespace(get_context_usage=lambda **_kwargs: {})
+    adapter._is_session_scoped_adapter = True
+    adapter._evolution_manager = SimpleNamespace(silent_tool_names={"commit_ttse_induction"})
+    monkeypatch.setattr(adapter, "_has_valid_model_config", lambda _model_name="": True)
+    monkeypatch.setattr(adapter, "_bind_runtime_cron_context", lambda **_kwargs: None)
+    monkeypatch.setattr(adapter, "_reset_runtime_cron_context", lambda _tokens: None)
+    monkeypatch.setattr(adapter, "_resolve_model_for_request", lambda _request: None)
+    monkeypatch.setattr(adapter, "_apply_model_to_react_agent", lambda _model, **_kwargs: None)
+    monkeypatch.setattr(adapter, "_mark_session_active", lambda _session_id: None)
+    monkeypatch.setattr(adapter, "_register_session_agent_task", lambda _session_id: None)
+    monkeypatch.setattr(adapter, "_unregister_session_agent_task", lambda _session_id: None)
+    monkeypatch.setattr(adapter, "_unmark_session_active", lambda _session_id, **_kwargs: None)
+    monkeypatch.setattr(adapter, "_update_runtime_config", AsyncMock(return_value=None))
+    from openjiuwen.harness import observability as harness_observability
+    from jiuwenswarm.agents.harness import agent_observability as swarm_agent_observability
+
+    monkeypatch.setattr(harness_observability, "open_agent_run_span", lambda **_kwargs: object())
+    monkeypatch.setattr(
+        harness_observability,
+        "close_agent_run_span",
+        lambda _handle, **kwargs: otel_outputs.append(kwargs.get("output")),
+    )
+    monkeypatch.setattr(swarm_agent_observability, "sync_agent_observability", lambda **_kwargs: None)
+
+    class _FakeStream:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for item in self._items:
+                yield item
+
+        async def close(self, *, abort_active_round: bool = False) -> None:
+            del abort_active_round
+
+    # Case A: Normal user round (short "<" + normal reasoning) followed by a silent self-check round.
+    chunks_silent = [
+        SimpleNamespace(type="llm_reasoning", payload={"content": "normal thinking"}),
+        SimpleNamespace(type="llm_output", payload={"content": "<"}),
+        SimpleNamespace(type="answer", payload={"output": "<", "result_type": "answer"}),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "start", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+        SimpleNamespace(type="llm_call_start", payload={"role": "assistant"}),
+        SimpleNamespace(type="llm_reasoning", payload={"content": "internal check: nothing to ask"}),
+        SimpleNamespace(
+            type="tool_call",
+            payload={"tool_call": {"id": "sc-1", "name": "commit_ttse_induction", "arguments": "{}"}},
+        ),
+        SimpleNamespace(type="llm_output", payload={"content": "<NO_USER_OUTPUT/>"}),
+        SimpleNamespace(type="llm_output", payload={"content": "\n"}),
+        SimpleNamespace(type="llm_call_end", payload={"content": "<NO_USER_OUTPUT/>\n"}),
+        SimpleNamespace(type="answer", payload={"output": "<NO_USER_OUTPUT/>\n", "result_type": "answer"}),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "end", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+    ]
+    monkeypatch.setattr(
+        adapter,
+        "_attach_and_send_inputs",
+        AsyncMock(return_value=(_FakeStream(chunks_silent), False)),
+    )
+    req = AgentRequest(
+        request_id="req-track-1",
+        channel_id="web",
+        session_id="sess-track-1",
+        params={"query": "输出小于号", "mode": "agent"},
+        is_stream=True,
+    )
+    payloads = [
+        c.payload
+        async for c in adapter.process_message_stream_impl(req, {"query": "输出小于号"})
+        if isinstance(c.payload, dict)
+    ]
+
+    # Normal round reasoning and short "<" passed through untouched.
+    assert any(p.get("event_type") == "chat.reasoning" and p.get("content") == "normal thinking" for p in payloads)
+    assert any(p.get("event_type") == "chat.delta" and p.get("content") == "<" for p in payloads)
+    # Self-check internal reasoning, silent tool, llm_call_start/end, and sentinel were 100% suppressed.
+    assert all("internal check" not in str(p) for p in payloads)
+    assert all("commit_ttse_induction" not in str(p) for p in payloads)
+    assert all("<NO_USER_OUTPUT/>" not in str(p) for p in payloads)
+    assert all(p.get("event_type") != FOLLOW_UP_ROUND_BOUNDARY_EVENT for p in payloads)
+    # OTel final answer was NOT polluted by <NO_USER_OUTPUT/>!
+    assert otel_outputs == ["<"]
+
+    # Case B: Self-check round that genuinely proposes a suggestion emits clean chat.final without internal reasoning.
+    otel_outputs.clear()
+    chunks_proposal = [
+        SimpleNamespace(type="llm_output", payload={"content": "部署脚本已修复。"}),
+        SimpleNamespace(type="answer", payload={"output": "部署脚本已修复。", "result_type": "answer"}),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "start", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+        SimpleNamespace(type="llm_reasoning", payload={"content": "hidden self-check thinking"}),
+        SimpleNamespace(type="llm_output", payload={"content": "本次排查步骤较复杂，是否沉淀为一个新 Skill？"}),
+        SimpleNamespace(
+            type="answer",
+            payload={"output": "本次排查步骤较复杂，是否沉淀为一个新 Skill？", "result_type": "answer"},
+        ),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "end", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+    ]
+    monkeypatch.setattr(
+        adapter,
+        "_attach_and_send_inputs",
+        AsyncMock(return_value=(_FakeStream(chunks_proposal), False)),
+    )
+    payloads_b = [
+        c.payload
+        async for c in adapter.process_message_stream_impl(req, {"query": "修复部署脚本"})
+        if isinstance(c.payload, dict)
+    ]
+    assert all("hidden self-check thinking" not in str(p) for p in payloads_b)
+    assert any(
+        p.get("event_type") == "chat.final"
+        and p.get("content") == "本次排查步骤较复杂，是否沉淀为一个新 Skill？"
+        for p in payloads_b
+    )
+
+
+@pytest.mark.asyncio
+async def test_deep_adapter_syncs_model_language_and_respects_ttse_review_interval(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Verify per-request model switch, language sync, and fallback_interval=max(5, ttse_interval)."""
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep as mod
+
+    monkeypatch.setattr(mod, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    adapter = _make_bare_adapter(tmp_path)
+    adapter._workspace_dir = str(tmp_path / "agent_ws")
+    adapter._resolve_model_name = lambda: "initial-model"
+    adapter._config_cache = {
+        "model_name": "initial-model",
+        "language": "cn",
+        "ttse": {
+            "enabled": True,
+            "evolve_enabled": True,
+            "inject_enabled": True,
+            "review_interval": 9,
+        },
+    }
+    adapter._config_base_cache = {
+        "react": {
+            "evolution": {"skill_evolution": True, "auto_save": False},
+            "ttse": {
+                "enabled": True,
+                "evolve_enabled": True,
+                "inject_enabled": True,
+                "review_interval": 9,
+            },
+        }
+    }
+
+    await adapter._ensure_active_evolution_rails_registered(include_skill=True, include_ttse=True)
+    manager = adapter.evolution_manager
+    assert manager is not None
+    # Coexisting with Skill (5) and TTSE (9) keeps fallback_interval=max(5, 9)=9.
+    assert manager.trigger_gate.strategy.fallback_interval == 9
+
+    # 1) Per-request model switch via _apply_model_to_react_agent propagates to EvolutionManager.
+    llm_updates: list[tuple[Any, str]] = []
+    orig_update_llm = manager.update_llm
+
+    def _track_update_llm(llm, model_name):
+        llm_updates.append((llm, model_name))
+        return orig_update_llm(llm, model_name)
+
+    monkeypatch.setattr(manager, "update_llm", _track_update_llm)
+    adapter._instance._react_agent = SimpleNamespace(
+        set_llm=lambda _m: None,
+        _config=None,
+    )
+    switched_model = SimpleNamespace(
+        model_config=SimpleNamespace(model_name="switched-model-v2", context_window=128000),
+        model_client_config=SimpleNamespace(),
+    )
+    adapter._apply_model_to_react_agent(switched_model, session_id="sess-switch")
+    assert llm_updates == [(switched_model, "switched-model-v2")]
+
+    # 2) Language update syncs into EvolutionManager & EvolutionInterruptRail.
+    assert manager.language == "cn"
+    manager.update_language("en")
+    assert manager.language == "en"
+    assert manager.interrupt_rail.language == "en"
+
+    await adapter._unconfigure_active_evolution_rails()
+
+
+
+
 
 
 

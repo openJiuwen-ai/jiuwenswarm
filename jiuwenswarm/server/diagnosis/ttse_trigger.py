@@ -83,43 +83,43 @@ def _ttse_enabled_in_config() -> bool:
         return False
 
 
-def _extract_ttse_target(adapter: Any) -> Any:
-    """Resolve TTSEEvolutionModule from EvolutionManager first, falling back to legacy _ttse_rail."""
+def _extract_ttse_target(adapter: Any) -> tuple[Any | None, Any | None]:
+    """Resolve (EvolutionManager, TTSEEvolutionModule) first, falling back to (None, legacy _ttse_rail)."""
     manager = getattr(adapter, "_evolution_manager", None)
     if manager is not None:
         getter = getattr(manager, "get_module", None)
         if callable(getter):
             module = getter("ttse")
             if module is not None:
-                return module
-    return getattr(adapter, "_ttse_rail", None)
+                return manager, module
+    return None, getattr(adapter, "_ttse_rail", None)
 
 
-async def _resolve_rail(agent: Any, session_id: str) -> Any:
-    """Return this session's resident TTSE target, mounting it when config asks.
-
-    Prefers ``TTSEEvolutionModule`` hosted by ``EvolutionManager`` and falls
-    back to a legacy standalone ``TTSERail`` for compatibility.
-    Turning the setting on only marks the session stale. The module is normally
-    built on the next chat turn, so a trigger that arrives first mounts it now.
-    """
+async def _resolve_target(agent: Any, session_id: str) -> tuple[Any | None, Any | None]:
+    """Return ``(manager, target)`` for this session's resident TTSE pipeline."""
     adapter = _resident_adapter(agent, session_id)
     if adapter is None:
-        return None
-    target = _extract_ttse_target(adapter)
+        return None, None
+    manager, target = _extract_ttse_target(adapter)
     if target is not None:
-        return target
+        return manager, target
     if getattr(adapter, "_instance", None) is None or not _ttse_enabled_in_config():
-        return None
+        return None, None
     ensure = getattr(adapter, "_ensure_ttse_rail_registered", None)
     if not callable(ensure):
-        return None
+        return None, None
     try:
         await ensure()
     except Exception:  # noqa: BLE001
         logger.warning("[diagnosis] TTSE mount failed: session_id=%s", session_id, exc_info=True)
-        return None
+        return None, None
     return _extract_ttse_target(adapter)
+
+
+async def _resolve_rail(agent: Any, session_id: str) -> Any:
+    """Return this session's resident TTSE target, mounting it when config asks."""
+    _, target = await _resolve_target(agent, session_id)
+    return target
 
 
 def explicit_score(outcome: str, score: float, threshold: float) -> float:
@@ -202,7 +202,7 @@ async def trigger_ttse_induction(
             )
         except Exception:  # noqa: BLE001
             logger.warning("[diagnosis] agent lookup failed: session_id=%s", session_id, exc_info=True)
-    rail = await _resolve_rail(agent, session_id)
+    manager, rail = await _resolve_target(agent, session_id)
     if rail is None:
         return {"ok": False, "error": "TTSE is not enabled for this session", "code": "TTSE_UNAVAILABLE"}
     config = getattr(rail, "_ttse_config", None)
@@ -237,9 +237,22 @@ async def trigger_ttse_induction(
         )
         results[signal_id] = _result("triggered")
     if jobs:
-        task = asyncio.create_task(_run_induction(rail, jobs), name=f"diagnosis-ttse-{session_id}")
-        _background_tasks.add(task)
-        task.add_done_callback(_background_tasks.discard)
+        dispatch_silent = getattr(manager, "dispatch_silent", None) if manager is not None else None
+        if callable(dispatch_silent):
+            receipt = dispatch_silent(
+                "ttse",
+                lambda: _run_induction(rail, jobs),
+                session_id=session_id,
+                task_label="diagnosis",
+            )
+            if not getattr(receipt, "accepted", False):
+                reason = str(getattr(receipt, "reason", "") or "rejected")
+                for job in jobs:
+                    results[job["id"]] = _result("failed", reason)
+        else:
+            task = asyncio.create_task(_run_induction(rail, jobs), name=f"diagnosis-ttse-{session_id}")
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard)
     return {"ok": True, "payload": {"results": results}}
 
 

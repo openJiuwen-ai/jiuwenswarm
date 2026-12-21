@@ -9,6 +9,8 @@ import json
 from typing import Any
 
 NO_USER_OUTPUT_SENTINEL = "<NO_USER_OUTPUT/>"
+FOLLOW_UP_ROUND_BOUNDARY_EVENT = "follow_up_round_boundary"
+FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK = "evolution_self_check"
 _CANONICAL_SENTINELS = (
     NO_USER_OUTPUT_SENTINEL,
     f"`{NO_USER_OUTPUT_SENTINEL}`",
@@ -104,10 +106,68 @@ def is_no_user_output_sentinel(text: str) -> bool:
 def _could_be_sentinel_prefix(text: str) -> bool:
     stripped = text.lstrip()
     if not stripped:
-        return True
+        return len(text) <= _MAX_SENTINEL_BUFFER_CHARS
     if len(stripped) > _MAX_SENTINEL_BUFFER_CHARS:
         return False
-    return any(sentinel.startswith(stripped) for sentinel in _CANONICAL_SENTINELS)
+    if any(sentinel.startswith(stripped) for sentinel in _CANONICAL_SENTINELS):
+        return True
+    # Allow a complete sentinel followed only by trailing whitespace/newlines
+    # (e.g. "<NO_USER_OUTPUT/>\n" or "<NO_USER_OUTPUT/>  ").
+    rstripped = stripped.rstrip()
+    return rstripped in _CANONICAL_SENTINELS
+
+
+class EvolutionSelfCheckBuffer:
+    """Whole-round buffer for an ``evolution_self_check`` follow-up round.
+
+    When DeepAgent brackets a self-check round with in-band
+    ``follow_up_round_boundary`` frames, the adapter routes that round through
+    this buffer BEFORE ``note_chat_payload``:
+    - ``chat.reasoning`` and silent evolution tool events are dropped outright.
+    - Normal user rounds bypass this buffer completely with zero delay.
+    - At round end, empty text or ``<NO_USER_OUTPUT/>`` (ignoring surrounding
+      whitespace/newlines/backticks) is discarded with zero OTel/history/UI
+      pollution; genuine 1-2 sentence proposals are emitted cleanly.
+    """
+
+    def __init__(self) -> None:
+        self._active: bool = False
+        self._deltas: list[str] = []
+        self._final_text: str = ""
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def start(self) -> None:
+        self._active = True
+        self._deltas.clear()
+        self._final_text = ""
+
+    def add_delta(self, text: str) -> None:
+        if text:
+            self._deltas.append(text)
+
+    def set_final(self, text: str) -> None:
+        if text:
+            self._final_text = text
+
+    def on_tool_boundary(self) -> None:
+        """Clear transient pre-tool text so post-tool sentinel is judged cleanly."""
+        self._deltas.clear()
+        self._final_text = ""
+
+    def finalize(self) -> str | None:
+        """Finish the self-check round and return user-visible text, or None if silent."""
+        resolved = self._final_text if self._final_text else "".join(self._deltas)
+        self._active = False
+        self._deltas.clear()
+        self._final_text = ""
+        if not resolved or not resolved.strip():
+            return None
+        if is_no_user_output_sentinel(resolved):
+            return None
+        return resolved.strip()
 
 
 class EvolutionSentinelStreamFilter:
@@ -160,6 +220,10 @@ class EvolutionSentinelStreamFilter:
         effective = final_text if final_text else buffered
         if is_no_user_output_sentinel(effective):
             return False, ""
+        # Preserve short non-sentinel buffered prefixes (e.g. "<" or "<N")
+        # when a streamed turn closes with an empty chat.final.
+        if not final_text and buffered:
+            return True, buffered
         return True, final_text
 
     def flush_buffered_delta(self) -> str:
@@ -172,7 +236,10 @@ class EvolutionSentinelStreamFilter:
 
 
 __all__ = [
+    "EvolutionSelfCheckBuffer",
     "EvolutionSentinelStreamFilter",
+    "FOLLOW_UP_ROUND_BOUNDARY_EVENT",
+    "FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK",
     "NO_USER_OUTPUT_SENTINEL",
     "extract_tool_name_from_stream_payload",
     "is_no_user_output_sentinel",
