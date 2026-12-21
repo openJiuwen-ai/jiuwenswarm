@@ -190,7 +190,7 @@ class ExecutionAdmission:
             request.request_id, session_id, projection.revision,
             projection.is_processing, projection.state,
         )
-        await self._push_committed_state(ws, request, send_lock, projection)
+        await self._push_committed_state(ws, request, send_lock, projection, idle_fallback=True)
 
     async def _settle_unclaimed(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
         if not is_session_work_request(request):
@@ -223,7 +223,8 @@ class ExecutionAdmission:
         await self._push_committed_state(ws, request, send_lock, projection)
 
     async def _push_committed_state(self, ws: Any, request: AgentRequest,
-                                    send_lock: asyncio.Lock, projection: SessionStateProjection) -> None:
+                                    send_lock: asyncio.Lock, projection: SessionStateProjection,
+                                    *, idle_fallback: bool = False) -> None:
         from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 
         session_id = projection.session_id
@@ -246,7 +247,10 @@ class ExecutionAdmission:
             session_id, request.request_id, projection.revision, projection.is_processing,
         )
         try:
-            await self._send(ws, send_lock, wire)
+            if idle_fallback and self._forwarder is not None:
+                await self._forwarder.send(wire, ws=ws, send_lock=send_lock, idle_fallback=True)
+            else:
+                await self._send(ws, send_lock, wire)
         except Exception:  # noqa: BLE001
             logger.exception("[Front] committed admission state could not be pushed session_id=%s", session_id)
 
