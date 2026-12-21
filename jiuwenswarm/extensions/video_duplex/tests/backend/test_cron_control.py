@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agent_gateway.cron.controller import CronController
-from agent_gateway.cron.models import CronJob
+from agent_gateway.runtime.cron.models import CronJob
 
 from jiuwenswarm.extensions.video_duplex.backend import cron_control, queue_manager
 from jiuwenswarm.extensions.video_duplex.backend.cron_control import (
@@ -411,4 +411,6 @@ async def test_real_controller_changes_only_owned_jobs_in_another_project():
     deleted = await control.execute(CRON_DELETE_TOOL, {"job_id": "mine"})
     assert deleted["applied"] is True
     assert set(records) == {"other"}
-    scheduler.delete_cron_sessions.assert_awaited_once_with("mine", "alice")
+    scheduler.delete_cron_sessions.assert_awaited_once_with(
+        "mine", "alice", group_id="", bot_id="",
+    )
