@@ -6,7 +6,7 @@ from __future__ import annotations
 import sys
 import types
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -95,19 +95,42 @@ async def test_refresh_enterprise_config_restores_cache_when_load_fails(
         adapter._enterprise_config = None
         raise TimeoutError("gateway db unavailable")
 
-    monkeypatch.setattr(adapter, "_load_enterprise_config", _boom)
+    # 缓存恢复测试不应打开真实的 Gateway 数据库。
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.memory.config.reload_memory_config_from_gateway_db",
+        AsyncMock(),
+    )
+    load = AsyncMock(side_effect=_boom)
+    monkeypatch.setattr(adapter, "_load_enterprise_config", load)
 
     await adapter._refresh_enterprise_config_for_reload()
 
+    load.assert_awaited_once()
     assert adapter._enterprise_config is cached
     assert adapter._enterprise_config is not None
     assert len(adapter._enterprise_config.mcp) == 1
+
+
+@pytest.fixture
+def make_permission_rail(request: pytest.FixtureRequest):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization_permission_rail import (
+        SkillAuthorizationPermissionRail,
+    )
+
+    def create(config):
+        rail = SkillAuthorizationPermissionRail(config=config)
+        # 及时注销，避免下一用例持有 Manager 锁时由 GC 回调重入同一把锁。
+        request.addfinalizer(lambda: rail.uninit(None))
+        return rail
+
+    return create
 
 
 @pytest.mark.parametrize("with_permission_rail", [False, True])
 def test_skill_authorization_rail_uses_agent_template_without_request_context(
     monkeypatch: pytest.MonkeyPatch,
     with_permission_rail: bool,
+    make_permission_rail,
 ) -> None:
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
@@ -132,12 +155,7 @@ def test_skill_authorization_rail_uses_agent_template_without_request_context(
     adapter._skill_rail = None
     adapter._instance = object()
     if with_permission_rail:
-        from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization_permission_rail import (
-            SkillAuthorizationPermissionRail,
-        )
-        adapter._permission_rail = SkillAuthorizationPermissionRail(
-            config=adapter._agent_permissions_body,
-        )
+        adapter._permission_rail = make_permission_rail(adapter._agent_permissions_body)
 
     rail = adapter._build_skill_authorization_rail()
 
@@ -155,14 +173,10 @@ def test_skill_authorization_rail_uses_agent_template_without_request_context(
         assert "defaults" not in base or base.get("defaults") != {"*": "ask"}
 
 
-def test_skill_permission_fallback_is_bound_to_owning_agent() -> None:
-    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization_permission_rail import (
-        SkillAuthorizationPermissionRail,
-    )
-
+def test_skill_permission_fallback_is_bound_to_owning_agent(make_permission_rail) -> None:
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
     adapter._instance = SimpleNamespace(react_agent=object())
-    permission_rail = SkillAuthorizationPermissionRail(config={"enabled": True})
+    permission_rail = make_permission_rail({"enabled": True})
     gate = SimpleNamespace(
         resolve_scope=MagicMock(return_value=("session-1", "main")),
         set_permission_key_resolver=lambda _resolver: None,
@@ -181,11 +195,11 @@ def test_skill_permission_fallback_is_bound_to_owning_agent() -> None:
     assert gate.resolve_scope.call_count == 2
 
 
-def test_hot_reload_binds_new_permission_rail_to_existing_skill_gate(monkeypatch) -> None:
+def test_hot_reload_binds_new_permission_rail_to_existing_skill_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    make_permission_rail,
+) -> None:
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
-    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization_permission_rail import (
-        SkillAuthorizationPermissionRail,
-    )
 
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
     adapter._instance = object()
@@ -198,7 +212,7 @@ def test_hot_reload_binds_new_permission_rail_to_existing_skill_gate(monkeypatch
     )
     adapter._resolve_permission_config_for_agent = lambda **_kwargs: {"enabled": True}
     adapter._model = None
-    permission_rail = SkillAuthorizationPermissionRail(config={"enabled": True})
+    permission_rail = make_permission_rail({"enabled": True})
     monkeypatch.setattr(interface_deep, "build_permission_rail", lambda **_kwargs: permission_rail)
 
     adapter._update_permission_rail({})
