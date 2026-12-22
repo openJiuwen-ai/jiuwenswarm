@@ -41,10 +41,7 @@ from openjiuwen.harness.observability import (
     open_agent_run_span,
     release_observability,
 )
-from openjiuwen.harness.rails.memory.external_memory_rail import (
-    ExternalMemoryRail,
-    drain_external_memory,
-)
+from openjiuwen.harness.rails.memory.external_memory_rail import ExternalMemoryRail
 from openjiuwen.harness.schema.config import DeepAgentConfig
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -63,6 +60,13 @@ from jiuwenswarm.observability.store import AsyncTrajectoryReader
 from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnvironment
 from jiuwenswarm.server.runtime.skill_turbo.executor import SkillTurboExecutor
 from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
+
+
+async def _uninit_rail(rail, agent):
+    # The synchronous uninit waits for shutdown, so keep it off the test event loop.
+    if rail._sync_task is not None and not rail._sync_task.done():
+        await asyncio.wait_for(rail._sync_task, timeout=3)
+    await asyncio.to_thread(rail.uninit, agent)
 
 
 class _Provider:
@@ -100,6 +104,8 @@ class _Provider:
 
     async def prefetch(self, query, **kwargs):
         self.calls.append("prefetch")
+        with suppress(Exception):
+            trace.get_current_span().add_event("jiuwen.memory.prefetch.result")
         return ""
 
     @staticmethod
@@ -291,8 +297,7 @@ async def test_real_agent_search_and_late_sync_are_queryable_by_request(
     finally:
         plugin.release.set()
         if agent is not None:
-            rail.uninit(agent)
-            await drain_external_memory()
+            await _uninit_rail(rail, agent)
         shutdown_trajectory_runtime(demand="agent")
         release_observability()
         reset_state()
@@ -309,7 +314,7 @@ async def test_real_agent_search_and_late_sync_are_queryable_by_request(
         tools = [span for span in spans if span.name == "tool.external_memory_search"]
         assert len(tools) == int(rid == "A")
         expected = {
-            "search_memory": "jiuwen.memory.attempt",
+            "search_memory": "jiuwen.memory.prefetch.result",
             "jiuwen.memory.sync_turn": "ack",
         }
         if tools:
@@ -336,6 +341,22 @@ async def test_real_agent_search_and_late_sync_are_queryable_by_request(
                 sid, f"{span.context.trace_id:032x}", f"{span.context.span_id:016x}"
             )
             assert raw and event.encode() in raw, (rid, name, event)
+        legacy_events = {
+            "jiuwen.memory.attempt",
+            "jiuwen.memory.prefetch.wait",
+            "jiuwen.memory.sync.scheduled",
+        }
+        (prefetch_span,) = [item for item in spans if item.name == "search_memory"]
+        assert [event.name for event in prefetch_span.events] == [
+            "jiuwen.memory.prefetch.result"
+        ]
+        (sync_span,) = [
+            item for item in spans if item.name == "jiuwen.memory.sync_turn"
+        ]
+        for span in (prefetch_span, sync_span, root):
+            assert legacy_events.isdisjoint(event.name for event in span.events)
+            assert "jiuwen.memory.operation_id" not in span.attributes
+            assert "jiuwen.memory.outcome" not in span.attributes
 
 
 @pytest.mark.asyncio
@@ -480,8 +501,7 @@ async def test_real_assembly_plugin_child_span_fields_without_extra_processor(
     finally:
         plugin.release.set()
         if agent is not None:
-            rail.uninit(agent)
-            await drain_external_memory()
+            await _uninit_rail(rail, agent)
         agent_observability.shutdown_agent_observability()
         reset_state()
         shutdown_observability()
@@ -566,8 +586,7 @@ async def test_parallel_queries_and_skill_turbo_use_tool_share_matched_span():
     finally:
         plugin.release.set()
         if agent is not None:
-            rail.uninit(agent)
-            await drain_external_memory()
+            await _uninit_rail(rail, agent)
         release_observability()
         reset_state()
         shutdown_observability()
