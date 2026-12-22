@@ -13,6 +13,7 @@ export function WebUIIframe({ node, context, hostStyle }: WebUIAdapterProps) {
     title: LocalizedText;
     minWidth?: number;
     permissions?: readonly string[];
+    hideRoute?: boolean;
   };
   const title = useLocalizedText(p.title)!;
   const srcDoc = useLocalizedText(p.srcDoc);
@@ -25,6 +26,7 @@ export function WebUIIframe({ node, context, hostStyle }: WebUIAdapterProps) {
       title={title}
       minWidth={p.minWidth}
       permissions={p.permissions}
+      hideRoute={p.hideRoute}
       active={active && context.connected}
       packageId={context.packageId}
       sessionId={context.sessionId}

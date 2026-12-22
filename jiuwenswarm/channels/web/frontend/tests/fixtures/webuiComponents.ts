@@ -43,6 +43,7 @@ export { ApplicationPresentationHost } from '../../src/features/webui/presentati
 export { SystemPluginRecoverySettings } from '../../src/features/settings/modules/systemPluginRecovery/SystemPluginRecoverySettings.tsx';
 export { WebUISlotProvider } from '../../src/features/webui/react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from '../../src/features/webui/react/WebUINavigation.tsx';
+export { AnchoredMenu } from '../../src/features/webui/react/AnchoredMenu.tsx';
 export { WebUIThemeProvider, resolveWebUITheme } from '../../src/features/webui/react/WebUIThemeProvider.tsx';
 export { default as i18n } from '../../src/i18n/index.ts';
 export { FileTree } from '../../src/features/webui/renderer/adapters/webuiFileTree/FileTree.tsx';
