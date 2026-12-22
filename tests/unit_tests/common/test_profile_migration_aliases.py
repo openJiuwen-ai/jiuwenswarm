@@ -91,3 +91,57 @@ def test_profile_migration_preserves_prepared_log_directories(tmp_path, monkeypa
         finally:
             handler.close()
         assert "gateway ready" in (directory / "gateway.log").read_text(encoding="utf-8")
+
+
+def test_profile_migration_reclaims_runtime_state_for_rollback(tmp_path, monkeypatch):
+    """损坏回滚态（两侧真实目录并存）也必须建出 runtime_state 兼容链接。
+
+    老版本（0.2.10）gateway 启动时要求 root/runtime_state 是 profile/runtime_state
+    的别名，两个真实目录并存会触发 "Conflicting personal layout" 拒绝启动。
+    """
+    root = tmp_path / "data"
+    profile_state = root / "profile" / "runtime_state"
+    profile_state.mkdir(parents=True)
+    legacy_state = root / "runtime_state"
+    legacy_state.mkdir()
+    (legacy_state / "electron-browser-endpoints.json").write_text('{"pid": 1}', encoding="utf-8")
+    canonical = profile_state / "electron-browser-endpoints.json"
+    canonical.write_text('{"pid": 2}', encoding="utf-8")
+
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(root))
+    monkeypatch.setattr(paths, "_workspace_base_dir", root)
+    monkeypatch.setattr(paths, "_partition_migration_done", False)
+    monkeypatch.setattr(paths, "_legacy_migration_done", False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    paths.migrate_profile_data_root_layout()
+
+    assert paths.is_migration_link(legacy_state)
+    assert legacy_state.resolve() == profile_state.resolve()
+    assert canonical.read_text() == '{"pid": 2}'
+    assert (profile_state / "electron-browser-endpoints.json.migrated").read_text() == '{"pid": 1}'
+    assert paths.is_migration_link(root / "config" / "runtime_state")
+    assert (root / "config" / "runtime_state").resolve() == profile_state.resolve()
+
+
+def test_profile_migration_creates_runtime_state_link_without_legacy_data(tmp_path, monkeypatch):
+    """全新安装（无任何 legacy 数据）也必须建出 runtime_state 兼容链接。
+
+    任意时点降级后，老版本（0.2.10）electron 壳按数据根 runtime_state/ 写
+    心跳——链接缺失时 mkdir 会重建真实目录并触发同样的冲突检查。
+    """
+    root = tmp_path / "data"
+    root.mkdir()
+
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(root))
+    monkeypatch.setattr(paths, "_workspace_base_dir", root)
+    monkeypatch.setattr(paths, "_partition_migration_done", False)
+    monkeypatch.setattr(paths, "_legacy_migration_done", False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    paths.migrate_profile_data_root_layout()
+
+    state = root / "profile" / "runtime_state"
+    assert state.is_dir()
+    assert paths.is_migration_link(root / "runtime_state")
+    assert (root / "runtime_state").resolve() == state.resolve()
+    assert paths.is_migration_link(root / "config" / "runtime_state")
+    assert (root / "config" / "runtime_state").resolve() == state.resolve()
