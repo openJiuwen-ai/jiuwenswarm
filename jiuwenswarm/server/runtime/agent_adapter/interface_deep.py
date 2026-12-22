@@ -11925,7 +11925,9 @@ class JiuWenSwarmDeepAdapter:
             else bool(include_skill)
         )
         want_ttse = (
-            get_ttse_enabled({"react": {"ttse": self._resolved_ttse_config()}})
+            get_ttse_enabled(
+                {"react": {"ttse": self._resolved_ttse_config(config_base=config_scope)}}
+            )
             if include_ttse is None
             else bool(include_ttse)
         )
@@ -11943,11 +11945,13 @@ class JiuWenSwarmDeepAdapter:
         if want_ttse and want_skill:
             desired_fallback_interval = max(
                 5,
-                self._ttse_review_interval(self._resolved_ttse_config()),
+                self._ttse_review_interval(
+                    self._resolved_ttse_config(config_base=config_scope)
+                ),
             )
         elif want_ttse:
             desired_fallback_interval = self._ttse_review_interval(
-                self._resolved_ttse_config()
+                self._resolved_ttse_config(config_base=config_scope)
             )
         else:
             desired_fallback_interval = 5
@@ -11964,6 +11968,8 @@ class JiuWenSwarmDeepAdapter:
         try:
             model_name = self._resolve_model_name()
         except AttributeError:
+            model_name = ""
+        if not model_name or model_name == "unknown":
             model_name = (
                 getattr(self, "_default_model_name", None)
                 or (self._config_cache or {}).get("model_name", "gpt-4")
