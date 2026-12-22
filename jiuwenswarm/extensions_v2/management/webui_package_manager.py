@@ -123,6 +123,21 @@ _AVATAR_STATES = {
 _SURFACE_FIELDS = {"backgroundColor", "backgroundImage", "backgroundPosition", "backgroundSize", "backgroundRepeat"}
 _IMAGE_URL = re.compile(r"""url\(\s*(['"]?)(assets/[^'"()\\\s]+)\1\s*\)""")
 _GRADIENT = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient", re.IGNORECASE)
+_GRADIENT_VALUE = re.compile(
+    r"rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|calc|min|max|clamp", re.IGNORECASE,
+)
+
+
+def _valid_gradient(image: str) -> bool:
+    name, opening, _ = image.partition("(")
+    if not opening or not _GRADIENT.fullmatch(name) or not image.endswith(")"):
+        return False
+    if re.search(r"""[\\;{}'"@]|/\*""", image):
+        return False
+    for function in re.findall(r"([-\w]+)\(", image):
+        if not _GRADIENT.fullmatch(function) and not _GRADIENT_VALUE.fullmatch(function):
+            return False
+    return True
 
 
 def _validate_surfaces(value: object, resources: tuple[str, ...]) -> None:
@@ -142,12 +157,7 @@ def _validate_surfaces(value: object, resources: tuple[str, ...]) -> None:
         if match:
             _asset(match[2], resources, _IMAGES)
             continue
-        functions = re.findall(r"([-\w]+)\(", image)
-        if (not _GRADIENT.fullmatch(image.partition("(")[0]) or not functions or not image.endswith(")")
-                or re.search(r"""[\\;{}'"@]|/\*""", image)
-                or any(not _GRADIENT.fullmatch(name) and not re.fullmatch(
-                    r"rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|calc|min|max|clamp", name, re.IGNORECASE,
-                ) for name in functions)):
+        if not _valid_gradient(image):
             raise WebUIPackageError("Invalid WebUI background image")
 
 
@@ -162,8 +172,9 @@ def _validate_avatars(part: str, value: object, resources: tuple[str, ...]) -> N
         if members and ("role" in fields or "memberId" in fields):
             key = "role" if "role" in fields else "memberId"
             name = fields.pop(key)
-            if (not isinstance(name, str) or not name or name != name.strip() or (key, name) in identifiers
-                    or (key == "role" and name != "leader")):
+            if not isinstance(name, str) or not name or name != name.strip():
+                raise WebUIPackageError("Invalid WebUI member avatar selector")
+            if (key, name) in identifiers or (key == "role" and name != "leader"):
                 raise WebUIPackageError("Invalid WebUI member avatar selector")
             identifiers.add((key, name))
         if not fields or fields.keys() - _AVATAR_STATES[part]:
@@ -197,14 +208,16 @@ def _validate_static_parts(appearance: dict, resources: tuple[str, ...]) -> None
             validate_welcome(shared)
     if "mascot" in appearance:
         mascot = _mapping(appearance["mascot"], "mascot")
-        if (mascot.keys() - {"src", "hoverSrc", "hoverMs", "playOn"}
-                or ("hoverSrc" in mascot) != ("hoverMs" in mascot)
-                or ("playOn" in mascot and ("hoverSrc" not in mascot or mascot["playOn"] not in ("hover", "enter")))):
+        has_animation = "hoverSrc" in mascot
+        hover_ms = mascot.get("hoverMs")
+        if mascot.keys() - {"src", "hoverSrc", "hoverMs", "playOn"} or has_animation != ("hoverMs" in mascot):
+            raise WebUIPackageError("Invalid WebUI mascot")
+        if "playOn" in mascot and (not has_animation or mascot.get("playOn") not in ("hover", "enter")):
             raise WebUIPackageError("Invalid WebUI mascot")
         _asset(mascot.get("src"), resources, _IMAGES)
-        if "hoverSrc" in mascot:
-            _asset(mascot["hoverSrc"], resources, _IMAGES)
-            if type(mascot["hoverMs"]) is not int or not 500 <= mascot["hoverMs"] <= 30000:
+        if has_animation:
+            _asset(mascot.get("hoverSrc"), resources, _IMAGES)
+            if type(hover_ms) is not int or not 500 <= hover_ms <= 30000:
                 raise WebUIPackageError("Invalid WebUI mascot duration")
     for part in appearance.keys() & _AVATAR_STATES.keys():
         _validate_avatars(part, appearance[part], resources)
@@ -236,21 +249,26 @@ def _static_appearance(value: object, resources: tuple[str, ...]) -> dict:
     if "name" in identity:
         name = identity["name"]
         names = [name] if isinstance(name, str) else _localized(name).values()
-        if any(len(text) > 32 or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in text) for text in names):
-            raise WebUIPackageError("Invalid WebUI name")
+        for text in names:
+            if len(text) > 32 or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in text):
+                raise WebUIPackageError("Invalid WebUI name")
     for field in {"logo", "sidebarLogo", "favicon"} & identity.keys():
         _asset(identity[field], resources, _IMAGES)
     if "appIcon" in identity:
         icons = _mapping(identity["appIcon"], "identity.appIcon")
         formats = {"macos": ".icns", "windows": ".ico", "linux": ".png"}
-        if not icons or set(icons) - formats.keys():
+        if not icons:
             raise WebUIPackageError("Invalid WebUI icon platforms")
         for platform, path in icons.items():
-            _asset(path, resources, {formats[platform]})
+            suffix = formats.get(platform)
+            if suffix is None:
+                raise WebUIPackageError("Invalid WebUI icon platforms")
+            _asset(path, resources, {suffix})
     if "splash" in identity:
         splash = _mapping(identity["splash"], "identity.splash")
         if (set(splash) - {"kind", "src", "layout", "label", "poster"}
-                or splash.get("kind") not in ("image", "html") or splash.get("layout", "center") not in ("center", "viewport")):
+                or splash.get("kind") not in ("image", "html")
+                or splash.get("layout", "center") not in ("center", "viewport")):
             raise WebUIPackageError("Invalid WebUI waiting screen")
         _asset(splash.get("src"), resources, _IMAGES if splash["kind"] == "image" else {".html"})
         if "label" in splash:
@@ -303,12 +321,15 @@ def _valid_service_route(value: object) -> bool:
 def _http_target(value: object) -> dict:
     """Validate the HTTP target and its allowed path prefixes."""
     rule = _mapping(value, "WebUI service HTTP target")
+    if set(rule) != {"transport", "port", "routes"} or rule.get("transport") not in ("http", "https"):
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
+    port = rule.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
     routes = rule.get("routes")
-    if (set(rule) != {"transport", "port", "routes"} or rule["transport"] not in ("http", "https")
-            or type(rule["port"]) is not int or not 1 <= rule["port"] <= 65535
-            or not isinstance(routes, list) or not 1 <= len(routes) <= 32
-            or any(not _valid_service_route(route) for route in routes)
-            or len(set(routes)) != len(routes)):
+    if not isinstance(routes, list) or not 1 <= len(routes) <= 32:
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
+    if any(not _valid_service_route(route) for route in routes) or len(set(routes)) != len(routes):
         raise WebUIPackageError("Invalid WebUI service HTTP target")
     return dict(rule)
 
@@ -326,8 +347,9 @@ def _request_bindings(value: object, routes: list[str]) -> list[dict]:
         if position not in ("header", "query", "body"):
             raise WebUIPackageError("Invalid WebUI request binding position")
         key, name = rule["auth"], rule["name"]
-        if (not isinstance(key, str) or not _BINDING_KEY.fullmatch(key)
-                or not isinstance(name, str) or not _BINDING_NAME.fullmatch(name)):
+        if not isinstance(key, str) or not _BINDING_KEY.fullmatch(key):
+            raise WebUIPackageError("Invalid WebUI request binding key or name")
+        if not isinstance(name, str) or not _BINDING_NAME.fullmatch(name):
             raise WebUIPackageError("Invalid WebUI request binding key or name")
         target = rule["path"]
         if not _valid_service_route(target) or not any(target.startswith(route) for route in routes):
@@ -458,9 +480,12 @@ def published_package(
             session = desktop_publication_session()
             if session and current.get("_desktopSession") != session:
                 return None
-        return next((pkg for pkg in _published_entries(publication, current)
-                     if pkg["id"] == package_id and pkg["version"] == package_version
-                     and (activation is None or pkg["activation"] == activation)), None)
+        for pkg in _published_entries(publication, current):
+            if pkg.get("id") != package_id or pkg.get("version") != package_version:
+                continue
+            if activation is None or pkg.get("activation") == activation:
+                return pkg
+        return None
 
 
 def _published_entries(publication: Path, current: dict) -> list[dict]:
@@ -476,6 +501,24 @@ def _needs_desktop_assets(package: WebUIPackage) -> bool:
         return True
     # A dynamic identity may choose any published HTML and its relative imports.
     return any(view.get("startup") or view.get("slot") == "application.appearance" for view in package.views)
+
+
+def _desktop_source(
+    publication: Path, installed_root: Path, prepared: PreparedWebUIPackage, activation: str, created: set[str],
+) -> str | None:
+    """Use managed roots directly and project offline assets only for custom installations."""
+    workspace = publication.parent
+    package = prepared.package
+    version_path = Path(package.manifest.package_id, package.manifest.version)
+    installed = package.root == installed_root / version_path
+    if package.root.is_relative_to(workspace):
+        relative = package.root.relative_to(workspace)
+        builtin = relative.parts[:1] == ("builtin_extension_pkgs",) and not installed
+        if relative == Path("extension_pkgs") / version_path or builtin:
+            return relative.as_posix()
+    if installed and _needs_desktop_assets(package):
+        return _project_desktop_assets(publication, prepared, activation, created)
+    return None
 
 
 def _project_desktop_assets(
@@ -606,12 +649,6 @@ class WebUIPackageManager:
             }
             if any(view.get("entryMode") == "beforeWorkspace" for view in pkg.views):
                 startup_fields["beforeWorkspace"] = True
-            if session and pkg.root.is_relative_to(self.publication.parent):
-                relative = pkg.root.relative_to(self.publication.parent)
-                if (relative == Path("extension_pkgs", package_id, manifest.version)
-                        or (relative.parts and relative.parts[0] == "builtin_extension_pkgs"
-                            and pkg.root != installed_root / package_id / manifest.version)):
-                    sources[package_id] = relative.as_posix()
             if "appearance" in pkg.frontend:
                 startup_fields["staticAppearance"] = True
             if pkg.settings:
@@ -622,9 +659,12 @@ class WebUIPackageManager:
                     or any(dep["id"] in changed for dep in dependencies)):
                 activation = uuid4().hex
                 changed.add(package_id)
-            if (installed_root and package_id not in sources and _needs_desktop_assets(pkg)
-                    and pkg.root == installed_root / package_id / manifest.version):
-                sources[package_id] = _project_desktop_assets(self.publication, prepared[package_id], activation, created)
+            if installed_root is not None:
+                source = _desktop_source(
+                    self.publication, installed_root, prepared[package_id], activation, created,
+                )
+                if source is not None:
+                    sources[package_id] = source
             items.append({**item, "activation": activation})
         index = _json({"schemaVersion": 1, "packages": items, **startup_fields})
         revision = hashlib.sha256(index).hexdigest()

@@ -28,7 +28,8 @@ if [[ ! -d node_modules ]]; then
     echo "[build] 安装 npm 依赖..."
     npm install
 fi
-npm run build
+# Rollup exceeds the 2 GiB default heap on the CI worker. Explicit Node options take precedence.
+NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTIONS:+ $NODE_OPTIONS}" npm run build
 # Office task pane, served by the desktop at /office/ (inside the frontend dist built above).
 cd "$PROJECT_ROOT/packages/jiuwenswarm-office-addin"
 npm ci --no-audit --no-fund

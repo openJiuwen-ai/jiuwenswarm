@@ -32,14 +32,14 @@ def service_hostname(value: object) -> str:
         raise NativeServiceDenied
     try:
         address = ipaddress.ip_address(value)
-    except ValueError:
+    except ValueError as address_error:
         try:
             # The codec raises on empty labels and on characters IDNA prohibits.
             host = value.encode("idna").decode("ascii").lower().rstrip(".")
         except UnicodeError as exc:
             raise NativeServiceDenied from exc
         if not all(_HOST_LABEL.fullmatch(part) for part in host.split(".")):
-            raise NativeServiceDenied
+            raise NativeServiceDenied from address_error
         return host
     if getattr(address, "scope_id", None):
         raise NativeServiceDenied
@@ -51,8 +51,9 @@ def service_auth(value: object, keys: set[str], header_keys: set[str]) -> dict[s
     if not isinstance(value, dict) or set(value) != keys:
         raise NativeServiceDenied
     for name, secret in value.items():
-        if not isinstance(secret, str) or not secret or len(secret) > 8192 or any(
-                ord(char) < 32 or ord(char) == 127 for char in secret):
+        if not isinstance(secret, str) or not 1 <= len(secret) <= 8192:
+            raise NativeServiceDenied
+        if any(ord(char) < 32 or ord(char) == 127 for char in secret):
             raise NativeServiceDenied
         if name in header_keys:
             try:
@@ -78,17 +79,19 @@ def _policy(publication: Path, request: dict) -> dict:
 
 
 def _route(path: object, routes: list[str]) -> tuple[str, str]:
-    if (not isinstance(path, str) or not path.startswith("/") or "#" in path
-            or not path.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in path)):
+    if not isinstance(path, str) or not path.startswith("/") or "#" in path:
+        raise NativeServiceDenied
+    if not path.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in path):
         raise NativeServiceDenied
     route, _, query = path.partition("?")
     if 1 + query.count("&") > 1024:
         raise NativeServiceDenied
     decoded = unquote(route, errors="strict")
-    if (any(c in decoded for c in ("%", "?", "#", "\\", ";")) or "//" in decoded
-            or any(ord(c) < 32 or ord(c) == 127 for c in decoded)
-            or {".", ".."}.intersection(decoded.split("/"))
-            or not any(decoded.startswith(prefix) for prefix in routes)):
+    if any(part in decoded for part in ("%", "?", "#", "\\", ";", "//")):
+        raise NativeServiceDenied
+    if any(ord(c) < 32 or ord(c) == 127 for c in decoded) or {".", ".."}.intersection(decoded.split("/")):
+        raise NativeServiceDenied
+    if not any(decoded.startswith(prefix) for prefix in routes):
         raise NativeServiceDenied
     return decoded, query
 

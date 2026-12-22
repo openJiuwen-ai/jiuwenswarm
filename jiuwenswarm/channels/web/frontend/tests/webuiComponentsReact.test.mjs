@@ -7211,6 +7211,81 @@ test('a page mascot replaces the bee image node but keeps its own node during ho
   }
 });
 
+async function loadEntryStill(image, decode = async () => {}) {
+  image.decode = decode;
+  await act(async () => image.dispatchEvent(new window.Event('load')));
+}
+
+test('entry playback waits for its own decoded still and ignores results from previous modes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = await renderBrandSpots(splashTransport({}));
+  const banner = () => view.query('chat-panel-welcome-banner');
+  const still = () => view.query('chat-panel-welcome-banner-still');
+  const play = (mode) => {
+    const base = '/extension-assets/pkg.theme/g2/' + mode;
+    const mascot = { src: base + '.png', hoverSrc: base + '.gif', hoverMs: 500, playOn: 'enter' };
+    return act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, { mascot }));
+  };
+  try {
+    await play('work');
+    const previous = still();
+    const stale = Promise.withResolvers();
+    await loadEntryStill(previous, () => stale.promise);
+    assert.ok(!banner(), 'a looping GIF must not start before the still is decoded');
+
+    await play('code');
+    assert.equal(previous.isConnected, false);
+    const next = still();
+    assert.equal(next.getAttribute('src'), '/extension-assets/pkg.theme/g2/code.png');
+    const decode = Promise.withResolvers();
+    await loadEntryStill(next, () => decode.promise);
+    await act(async () => stale.reject(new Error('Retired image')));
+    await act(async () => t.mock.timers.tick(1000));
+    assert.ok(!banner());
+    assert.ok(still() === next);
+    await act(async () => decode.resolve());
+
+    const animation = banner();
+    assert.equal(animation.getAttribute('src'), '/extension-assets/pkg.theme/g2/code.gif');
+    assert.equal(next.style.visibility, 'hidden');
+    await act(async () => t.mock.timers.tick(1000));
+    assert.ok(banner() === animation, 'network time is not playback time');
+    await act(async () => animation.dispatchEvent(new window.Event('load')));
+    await act(async () => t.mock.timers.tick(499));
+    assert.ok(banner() === animation);
+    await act(async () => t.mock.timers.tick(1));
+    assert.ok(banner() === next);
+    assert.equal(next.style.visibility, '');
+    assert.equal(animation.isConnected, false);
+    assert.equal(animation.getAttribute('src'), '/extension-assets/pkg.theme/g2/code.gif');
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('a failed still, decode or animation restores the host mascot', async () => {
+  const view = await renderBrandSpots(splashTransport({}));
+  try {
+    for (const failure of ['still', 'decode', 'animation']) {
+      const src = '/extension-assets/pkg.theme/g2/' + failure + '.png';
+      const mascot = { src, hoverSrc: '/extension-assets/pkg.theme/g2/bird.webp', hoverMs: 500, playOn: 'enter' };
+      await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, { mascot }));
+      const still = view.query('chat-panel-welcome-banner-still');
+      if (failure === 'decode') {
+        await loadEntryStill(still, () => Promise.reject(new Error('Invalid image')));
+      } else {
+        if (failure === 'animation') await loadEntryStill(still);
+        const image = failure === 'still' ? still : view.query('chat-panel-welcome-banner');
+        await act(async () => image.dispatchEvent(new window.Event('error')));
+      }
+      assert.ok(!view.query('chat-panel-welcome-banner-still'));
+      assert.equal(view.query('chat-panel-welcome-banner').getAttribute('src'), '/assets/bee-static.png');
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
 test('page appearance parts preserve the Gateway boundary and reject invalid resources and selectors', () => {
   const src = '/extension-assets/pkg.theme/g2/idle.webp';
   const mascot = { src, hoverSrc: src, hoverMs: 30000, playOn: 'enter' };
@@ -7290,8 +7365,13 @@ test('a page package may leave out the brand name or the welcome text; entry pla
     );
     assert.equal(view.query('chat-panel-welcome-heading-brand'), null, 'an empty brand name is not shown');
     assert.equal(view.query('heading').textContent, 'Welcome');
-    assert.equal(view.query('chat-panel-welcome-banner').getAttribute('src'), hoverSrc);
+    const still = view.query('chat-panel-welcome-banner-still');
+    await loadEntryStill(still);
+    const animation = view.query('chat-panel-welcome-banner');
+    assert.equal(animation.getAttribute('src'), hoverSrc);
+    await act(async () => animation.dispatchEvent(new window.Event('load')));
     await act(async () => new Promise((resolve) => setTimeout(resolve, 550)));
+    assert.equal(view.query('chat-panel-welcome-banner'), still);
     await act(async () => i18n.changeLanguage('zh'));
     assert.equal(view.query('heading').textContent, '欢迎');
     const img = view.query('chat-panel-welcome-banner');

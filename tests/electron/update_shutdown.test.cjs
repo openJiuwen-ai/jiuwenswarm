@@ -290,7 +290,7 @@ test('Front helper gets time to finish its own deadline after process startup la
   assert.ok(timers.every(timer => timer.cleared));
 });
 
-test('startup failure preserves its original error and consumes background cleanup failures', async () => {
+test('startup failure without recovery preserves its original error and consumes background cleanup failures', async () => {
   const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
   const block = source.slice(source.indexOf('async function startBackendServices('), source.indexOf('function signalServiceTree('));
   const startupError = new Error('Backend startup failed');
@@ -298,7 +298,8 @@ test('startup failure preserves its original error and consumes background clean
   const context = vm.createContext({
     BACKEND_HOST: '127.0.0.1', shuttingDown: false, path, recoveryRestartSignalPath: '',
     fs: { mkdir: async () => {}, unlink: async () => {} }, app: { getPath: () => '.' },
-    prepareRuntimeWorkspace: async () => {}, spawnService: name => ({ name }),
+    spawnService: name => ({ name, exitCode: name === 'recovery' ? 1 : null }),
+    serviceTreeRunning: child => child.exitCode === null,
     waitForTcp: async () => { throw startupError; },
     terminateService: async () => { throw new Error('Background stop failed'); },
     console: { error: (...args) => errors.push(args) },

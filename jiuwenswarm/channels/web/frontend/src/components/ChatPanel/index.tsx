@@ -1255,7 +1255,10 @@ export const ChatPanel = React.memo(function ChatPanel({
     />
   );
   const belowInputSlot = (!isDraft || !hasConversation) && (
-    <div className="chat-input-webui-below mt-1 min-h-10 px-1" data-testid="chat-panel-input-below">
+    <div
+      className={`chat-input-webui-below ${isDraft ? 'mt-6' : 'mt-1'} min-h-10 px-1`}
+      data-testid="chat-panel-input-below"
+    >
       <WebUIHost
         key={isDraft ? workMode : undefined}
         slotId="conversation.input.below"

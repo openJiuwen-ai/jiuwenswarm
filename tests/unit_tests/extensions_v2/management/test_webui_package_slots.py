@@ -181,10 +181,13 @@ def test_static_identity_locale_and_initial_html(tmp_path: Path) -> None:
 @pytest.mark.parametrize("invalid", [
     {"colors": {"surface": "translucent", "surfaceOpacity": 7}},
     {"colors": {"surfaces": {"sidebar": {"backgroundImage": "url(assets/unknown.png)"}}}},
+    {"colors": {"surfaces": {"sidebar": {"backgroundImage": "linear-gradient(red, url(assets/icon.png))"}}}},
     {"welcome": {"unknown": "not supported"}},
     {"replyAvatar": {"default": "assets/missing.png"}},
     {"subagentAvatar": {"generating": "assets/icon.png"}},
     {"mascot": {"src": "assets/icon.png", "playOn": "hover"}},
+    {"mascot": {"src": "assets/icon.png", "hoverSrc": "assets/icon.png", "hoverMs": True}},
+    {"mascot": {"src": "assets/icon.png", "hoverSrc": "assets/icon.png", "hoverMs": 500, "playOn": None}},
     {"teamMemberAvatars": [{"memberId": "duplicate", "default": "assets/icon.png"}] * 2},
 ])
 def test_invalid_static_appearance_is_rejected_before_publication(tmp_path: Path, invalid: dict) -> None:
@@ -195,6 +198,21 @@ def test_invalid_static_appearance_is_rejected_before_publication(tmp_path: Path
     (package / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(WebUIPackageError):
         WebUIPackageManager.validate_source(package)
+
+
+@pytest.mark.parametrize("directory", ["extension_pkgs", "builtin_extension_pkgs"])
+def test_desktop_uses_managed_roots_without_copying_assets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: str,
+) -> None:
+    monkeypatch.setattr(webui_package_manager, "desktop_publication_session", lambda: "launch")
+    monkeypatch.setattr(webui_package_manager, "resolve_install_dir", lambda: tmp_path / "extension_pkgs")
+    root = tmp_path / directory / PACKAGE_ID / "1.0.0"
+    write_package(root, [contribution("application.appearance", "application")])
+    publisher = WebUIPackageManager(tmp_path)
+    publisher.publish_managed({PACKAGE_ID: root}, commit=lambda: None)
+    current = json.loads((publisher.publication / "current.json").read_text(encoding="utf-8"))
+    assert current["_desktopRoots"] == {PACKAGE_ID: root.relative_to(tmp_path).as_posix()}
+    assert not (publisher.publication / "desktop-assets").exists()
 
 
 @pytest.mark.parametrize("location", ["plugins-custom", "extension_pkgs/nested", "external"])
