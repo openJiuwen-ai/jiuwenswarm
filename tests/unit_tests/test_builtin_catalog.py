@@ -104,6 +104,116 @@ def test_external_skill_install_rejects_catalog_child_name(tmp_path, monkeypatch
     assert (skills / "external" / "SKILL.md").is_file()
 
 
+def test_marketplace_install_builtin_conflict_after_clone_reports_plugin_name(
+    tmp_path, monkeypatch
+):
+    """A catalog conflict appearing after marketplace lookup must not raise NameError."""
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    repo_dir = manager._marketplace_dir / "market"
+    plugin_src = repo_dir / "skills" / "sample"
+    plugin_src.mkdir(parents=True)
+    (plugin_src / "SKILL.md").write_text(
+        "---\nname: sample\ndescription: External sample\n---\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        manager,
+        "_get_marketplaces",
+        lambda: [{"name": "market", "url": "https://example.com/market.git"}],
+    )
+
+    async def _fake_git_pull(_repo_path):
+        return "deadbeef"
+
+    monkeypatch.setattr(manager, "_git_pull", _fake_git_pull)
+    checks = []
+
+    def conflict_after_lookup(_skills_dir, name):
+        checks.append(name)
+        if len(checks) == 1:
+            return None
+        return f"技能 {name} 是平台内置能力，无需安装，可直接在对话中使用"
+
+    monkeypatch.setattr(
+        skill_manager, "builtin_catalog_name_conflict", conflict_after_lookup
+    )
+
+    result = asyncio.run(
+        manager.handle_skills_install({"spec": "sample@market", "force": True})
+    )
+
+    assert checks == ["sample", "sample"]
+    assert result["success"] is False
+    assert result["code"] == skill_manager.ERROR_SKILL_IS_BUILTIN
+    assert result["detail_key"] == "skills.errors.builtinCapability"
+    assert result["detail_params"] == {"name": "sample"}
+    assert not (manager._skills_dir / "sample").exists()
+
+
+def test_clawhub_install_builtin_conflict_after_extract_reports_slug_and_details(
+    tmp_path, monkeypatch
+):
+    """ClawHub conflict after extraction must report slug and preserve detail metadata."""
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    asyncio.run(manager.handle_skills_clawhub_set_token({"token": "test-token"}))
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "sample/SKILL.md",
+            "---\nname: sample\ndescription: Downloaded sample\n---\nbody\n",
+        )
+
+    class _Response:
+        content = archive.getvalue()
+
+        @staticmethod
+        def raise_for_status():
+            return None
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url, *, params, headers):
+            assert url == "https://clawhub.ai/api/v1/download"
+            assert params == {"slug": "sample"}
+            return _Response()
+
+    monkeypatch.setattr(
+        skill_manager.httpx, "AsyncClient", lambda timeout: _Client()
+    )
+    checks = []
+
+    def conflict_after_lookup(_skills_dir, name):
+        checks.append(name)
+        if len(checks) == 1:
+            return None
+        return f"技能 {name} 是平台内置能力，无需安装，可直接在对话中使用"
+
+    monkeypatch.setattr(
+        skill_manager, "builtin_catalog_name_conflict", conflict_after_lookup
+    )
+
+    result = asyncio.run(
+        manager.handle_skills_clawhub_download({"slug": "sample", "force": True})
+    )
+
+    assert checks == ["sample", "sample"]
+    assert result["success"] is False
+    assert result["code"] == skill_manager.ERROR_SKILL_IS_BUILTIN
+    assert result["detail_key"] == "skills.errors.builtinCapability"
+    assert result["detail_params"] == {"name": "sample"}
+    assert not (manager._skills_dir / "sample").exists()
+
+
 def test_builtin_install_uses_installed_catalog_capability(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.skill import skill_manager
 

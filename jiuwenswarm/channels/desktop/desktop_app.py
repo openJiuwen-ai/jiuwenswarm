@@ -293,6 +293,7 @@ DATA_URL_EXPORT_SPECS = {
 DesktopSaveResult = dict[str, bool]
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".jfif"})
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
 # Keep in sync with frontend/document_attachments forbidden list.
 FORBIDDEN_DOCUMENT_EXTENSIONS = frozenset(
     {
@@ -2683,12 +2684,34 @@ class DesktopRuntime:
                 "error": "forbidden",
             }
 
+        if size > MAX_DOCUMENT_BYTES:
+            return {
+                "path": absolute,
+                "filename": filename,
+                "size": size,
+                "mime_type": mime_type,
+                "kind": "document",
+                "error": "too_large",
+            }
+        try:
+            payload = base64.b64encode(path.read_bytes()).decode("ascii")
+        except OSError as exc:
+            logger.warning("[desktop] failed to read document %s: %s", path, exc)
+            return {
+                "path": absolute,
+                "filename": filename,
+                "size": size,
+                "mime_type": mime_type,
+                "kind": "document",
+                "error": "read_failed",
+            }
         return {
             "path": absolute,
             "filename": filename,
             "size": size,
             "mime_type": mime_type,
             "kind": "document",
+            "base64": payload,
         }
 
     def describe_local_files(self, paths: list[str] | Any) -> list[dict[str, Any]]:

@@ -100,6 +100,12 @@ fi
 NODE_MINIMUM_VERSION=22.13.0
 NODE_DEFAULT_VERSION=v22.13.0
 source "$PROJECT_ROOT/scripts/build-runtimes.sh"
+source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
+if ptc_build_enabled; then
+    PTC_BUILD_ENABLED=true
+else
+    PTC_BUILD_ENABLED=false
+fi
 NODE_SRC="$(resolve_node_dir)"
 export PATH="$NODE_SRC/bin:$PATH"
 BUILD_ARCH="$(uname -m)"
@@ -122,6 +128,7 @@ cd "$PROJECT_ROOT"
 echo "=== WorkSwarm Electron Build (macOS) ==="
 echo "Project root: $PROJECT_ROOT"
 echo "Test: $TEST  FrontendOnly: $FRONTEND_ONLY"
+echo "PTC native packaging: $PTC_BUILD_ENABLED"
 if [ "$DO_SIGN" = "1" ]; then
     echo "Sign identity: $SIGN_IDENTITY"
 else
@@ -140,6 +147,12 @@ echo ""
 if [ "$FRONTEND_ONLY" = false ]; then
     echo "[1/6] Installing locked Python dependencies (uv sync --locked --extra dev)..."
     uv sync --locked --extra dev
+    if [ "$PTC_BUILD_ENABLED" = "true" ]; then
+        PTC_PYTHON_PATH="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+        build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"
+    else
+        echo "[ptc] Native extension disabled; skipping Rust/V8 build"
+    fi
 else
     echo "[1/6] Skipping Python dependencies (FrontendOnly)"
 fi
@@ -232,7 +245,7 @@ fi
 if [ "$FRONTEND_ONLY" = false ]; then
     echo ""
     echo "[4/6] Running PyInstaller (backend)..."
-    uv run pyinstaller scripts/jiuwenswarm.spec --noconfirm
+    uv run --no-sync pyinstaller scripts/jiuwenswarm.spec --noconfirm
 
     BACKEND_DIST="$DIST_DIR/$BUILD_DIST_DIR_NAME"
     if [ ! -f "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" ]; then
@@ -265,6 +278,11 @@ if [ "$FRONTEND_ONLY" = false ]; then
 
     # Same GitCode CLI self-check as build-macos.sh.
     "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_gitcode_cli_bundle.py"
+
+    if [ "$PTC_BUILD_ENABLED" = "true" ]; then
+        echo "  Verifying frozen PTC native bundle..."
+        "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_ptc_bundle.py"
+    fi
 else
     echo ""
     echo "[4/6] Skipping PyInstaller (FrontendOnly)"
@@ -328,6 +346,7 @@ if [ "$FRONTEND_ONLY" = false ]; then
     BACKEND_DIR="$ELECTRON_APP_DIR/Electron.app/Contents/Resources/backend"
     mkdir -p "$BACKEND_DIR"
     cp -R "$BACKEND_DIST/"* "$BACKEND_DIR/"
+    write_ptc_bundle_marker "$BACKEND_DIR/.ptc-enabled" "$PTC_BUILD_ENABLED"
 
     # TUI binary sits next to the backend executable (same contract as
     # build-macos.sh; desktop_app resolves it via sys.executable's directory).

@@ -1927,6 +1927,16 @@ class TeamManager:
         """Return whether a Runner-owned runtime is active for the session."""
         return session_id in self._active_team_names
 
+    def active_runtime_session_ids(self) -> set[str]:
+        """Return sessions with a live stream task or an active runtime.
+
+        Covers the whole run lifetime, including the human-approval wait
+        (B_20261219_1800): the stream task stays registered until the
+        round's finally block pops it, while ``_active_team_names`` spans
+        runtime activation up to the round teardown.
+        """
+        return set(self._stream_tasks) | set(self._active_team_names)
+
     def is_runtime_pending(self, session_id: str) -> bool:
         """Return whether runtime activation is pending for the session."""
         return session_id in self._pending_team_names
@@ -3085,6 +3095,26 @@ class TeamManager:
 
     def clear_pending_runtime(self, session_id: str) -> None:
         self._pending_team_names.pop(session_id, None)
+
+    def workflow_session_ids(self) -> set[str]:
+        """Sessions with live swarmflow runs (active or parked) on this manager.
+
+        The workflow controller's handle registries are the precise run-level
+        liveness signal: handles live in ``_active`` while the run executes
+        and in ``_paused`` while it parks (human approval of any duration) —
+        and they are removed when the run unwinds for good. Unlike
+        ``_active_team_names`` (which spans the pooled runtime's whole
+        session lifetime and outlives the workflow), this set tracks runs,
+        so the run keepalive can protect a workflow without pinning its pod
+        after the workflow finishes (B_20261221_2120 follow-up, ghost-session
+        pod pinning).
+        """
+        sessions: set[str] = set()
+        for controller in self._background_task_controllers.values():
+            live = getattr(controller, "live_run_session_ids", None)
+            if callable(live):
+                sessions |= live()
+        return sessions
 
     def clear_active_runtime(self, session_id: str) -> None:
         removed = self._active_team_names.pop(session_id, None)
@@ -5462,6 +5492,7 @@ class TeamManager:
 # routed through interact() instead of being misidentified as a first request
 # and colliding with the Runner team pool.
 _team_manager: TeamManager | None = None
+_RUN_PROBE_PATCHED = False
 
 
 async def is_team_session_paused(session_id: str) -> bool:
@@ -5619,8 +5650,63 @@ def get_team_manager(channel_id: str | None = None) -> TeamManager:
 
             apply_task_reassign_patch()
             apply_stop_team_settle_patch()
+            _apply_workflow_run_probe_patch()
         _team_manager = TeamManager()
     return _team_manager
+
+
+def _apply_workflow_run_probe_patch() -> None:
+    """Install ``live_run_session_ids`` on the workflow controller class.
+
+    The run keepalive needs a run-scoped liveness signal: handles live in
+    ``_active`` while a swarmflow run executes and in ``_paused`` while it
+    parks (human approval), and leave both registries when the run unwinds
+    for good. The controller class is agent-core's; patching it here follows
+    the same pattern as the stop-time settle patch. Repeat calls do nothing.
+    """
+    global _RUN_PROBE_PATCHED
+    if _RUN_PROBE_PATCHED:
+        return
+
+    def live_run_session_ids(self: Any) -> set[str]:
+        # _active/_paused 是 agent-core 控制器的内部登记簿（本 patch 是既定的
+        # 跨模块桥接点）；动态访问以避免对外部类受保护成员的静态引用。
+        sessions: set[str] = set()
+        for registry_name in ("_active", "_paused"):
+            registry = getattr(self, registry_name, None) or {}
+            for handle in registry.values():
+                session_id = getattr(handle, "session_id", None)
+                if session_id:
+                    sessions.add(str(session_id))
+        return sessions
+
+    BackgroundTaskController.live_run_session_ids = (  # type: ignore[method-assign]
+        live_run_session_ids
+    )
+    _RUN_PROBE_PATCHED = True
+    logger.info("[RunProbe] patch applied (workflow run liveness probe)")
+
+
+def active_team_runtime_session_ids() -> set[str]:
+    """Union of sessions with a live team run on the singleton manager.
+
+    Unlike :func:`get_team_manager` this never creates the singleton —
+    callers probe on hot paths (idle eviction, keepalive scans) and an
+    absent manager simply means no team run is alive.
+    """
+    manager = _team_manager
+    return manager.active_runtime_session_ids() if manager is not None else set()
+
+
+def workflow_session_ids() -> set[str]:
+    """Sessions with live swarmflow runs (active or parked) on the singleton manager.
+
+    Same no-construction contract as :func:`active_team_runtime_session_ids`.
+    The probe patch (applied at manager creation) supplies
+    ``BackgroundTaskController.live_run_session_ids``.
+    """
+    manager = _team_manager
+    return manager.workflow_session_ids() if manager is not None else set()
 
 
 def find_team_skill_rail_across_managers(request_id: str) -> Any | None:

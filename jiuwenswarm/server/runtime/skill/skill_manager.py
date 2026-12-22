@@ -3531,7 +3531,7 @@ class SkillManager:
                 "code": ERROR_SKILL_IS_BUILTIN,
                 "detail": conflict,
                 "detail_key": "skills.errors.builtinCapability",
-                "detail_params": {"name": skill_name},
+                "detail_params": {"name": plugin_name},
             }
 
         # 复制到本地 skills 目录
@@ -4406,7 +4406,7 @@ class SkillManager:
                                 ERROR_SKILL_IS_BUILTIN,
                                 conflict,
                                 detail_key="skills.errors.builtinCapability",
-                                detail_params={"name": skill_name},
+                                detail_params={"name": slug},
                             )
 
                         # 删除已存在的
@@ -4485,7 +4485,12 @@ class SkillManager:
                 return await asyncio.to_thread(_extract_and_install_clawhub)
 
         except SkillRpcError as exc:
-            return {"success": False, "detail": str(exc), "code": exc.code}
+            result = {"success": False, "detail": str(exc), "code": exc.code}
+            if exc.detail_key:
+                result["detail_key"] = exc.detail_key
+                if exc.detail_params:
+                    result["detail_params"] = exc.detail_params
+            return result
         except httpx.HTTPStatusError as exc:
             logger.error("ClawHub 下载 HTTP 错误: %s", exc)
             detail = f"HTTP {exc.response.status_code}: {exc.response.text[:200]}"

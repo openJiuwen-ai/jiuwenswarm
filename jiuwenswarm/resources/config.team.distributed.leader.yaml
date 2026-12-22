@@ -232,14 +232,17 @@ react:
     dialogue_compressor_config:
       trigger_context_ratio: 0.8
       min_target_context_ratio: 0.1
+      use_streaming: true
     current_round_compressor_config:
       trigger_context_ratio: 0.8
       min_target_context_ratio: 0.1
       keep_recent_messages: 4
+      use_streaming: true
     round_level_compressor_config:
       trigger_context_ratio: 0.8
       min_target_context_ratio: 0.1
       keep_recent_messages: 4
+      use_streaming: true
   # Skills 在线自演进配置
   evolution:
     skill_evolution: false     # true = 启用技能演进与创建（自动及手动）

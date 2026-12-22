@@ -133,6 +133,10 @@ _CONFIGURE_FROZEN_RUNTIME = (
     and not _IS_EMAIL_MCP_CLEANUP
 )
 if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
+    from jiuwenswarm.common.ptc_config import apply_ptc_bundle_marker
+
+    apply_ptc_bundle_marker(sys.executable)
+
     # Skills may need to run bundled Python scripts on machines without an
     # external Python installation.  The frozen executable already supports
     # `jiuwenswarm.exe script.py ...` via the runpy branch below.

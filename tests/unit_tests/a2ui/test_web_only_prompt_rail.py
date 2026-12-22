@@ -10,6 +10,7 @@ from openjiuwen.core.single_agent.rail.base import (
     ModelCallInputs,
     RunContext,
 )
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 
 from jiuwenswarm.common.context_keys import (
     JIUWENSWARM_CHANNEL_CONTEXT_KEY,
@@ -34,6 +35,27 @@ class _FakePromptBuilder:
 
     def has_section(self, name: str) -> bool:
         return name in self.sections
+
+
+class _FakeSession:
+    def __init__(self, session_id: str = "sess-a2ui") -> None:
+        self._session_id = session_id
+
+    def get_session_id(self) -> str:
+        return self._session_id
+
+
+def _attachment_agent(builder: _FakePromptBuilder):
+    manager = PromptAttachmentManager()
+    agent = SimpleNamespace(
+        prompt_attachment_manager=manager,
+        system_prompt_builder=builder,
+    )
+    return agent, manager
+
+
+async def _render_session_attachments(manager: PromptAttachmentManager, session_id: str) -> str:
+    return manager.render(await manager.collect_for_session(session_id))
 
 
 @pytest.mark.asyncio
@@ -78,8 +100,11 @@ async def test_response_prompt_rail_scopes_browser_rules_to_browser_request(monk
         lambda: A2UIConfig(enabled=True),
     )
     rail = ResponsePromptRail()
-    rail.system_prompt_builder = _FakePromptBuilder()
+    builder = _FakePromptBuilder()
+    agent, manager = _attachment_agent(builder)
+    rail.init(agent)
     extra = {}
+    session = _FakeSession("sess_browser")
 
     await rail.before_invoke(
         SimpleNamespace(
@@ -93,12 +118,16 @@ async def test_response_prompt_rail_scopes_browser_rules_to_browser_request(monk
             extra=extra,
         )
     )
-    await rail.before_model_call(SimpleNamespace(inputs=SimpleNamespace(), extra=extra))
+    await rail.before_model_call(
+        SimpleNamespace(inputs=SimpleNamespace(), extra=extra, agent=agent, session=session)
+    )
 
-    content = rail.system_prompt_builder.sections[LocalSectionName.A2UI].content
-    assert "browser_preflight_submit" in content["en"]
-    assert "gmail_email_select" in content["en"]
-    assert "social_post_confirm" in content["en"]
+    content = builder.sections[LocalSectionName.A2UI].content
+    assert "browser_preflight_submit" not in content["en"]
+    rendered = await _render_session_attachments(manager, "sess_browser")
+    assert "browser_preflight_submit" in rendered
+    assert "gmail_email_select" in rendered
+    assert "social_post_confirm" in rendered
 
 
 @pytest.mark.asyncio
@@ -178,15 +207,31 @@ async def test_response_prompt_rail_removes_a2ui_when_request_skips_it(monkeypat
         lambda: A2UIConfig(enabled=True),
     )
     rail = ResponsePromptRail()
-    rail.system_prompt_builder = _FakePromptBuilder()
+    builder = _FakePromptBuilder()
+    agent, manager = _attachment_agent(builder)
+    rail.init(agent)
+    session = _FakeSession("sess_skip")
 
-    await rail.before_model_call(SimpleNamespace(inputs={"channel": "web"}))
-    assert LocalSectionName.A2UI in rail.system_prompt_builder.sections
+    await rail.before_model_call(
+        SimpleNamespace(inputs={"channel": "web"}, extra={}, agent=agent, session=session)
+    )
+    assert LocalSectionName.A2UI in builder.sections
+    original_content = builder.sections[LocalSectionName.A2UI].content
 
-    await rail.before_model_call(SimpleNamespace(inputs={"channel": "web", "skip_a2ui": True}))
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "skip_a2ui": True},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
 
-    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
-    assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
+    assert {"message_sources_and_authority", "response_delivery"} <= builder.sections.keys()
+    assert LocalSectionName.A2UI in builder.sections
+    assert builder.sections[LocalSectionName.A2UI].content == original_content
+    rendered = await _render_session_attachments(manager, "sess_skip")
+    assert "A2UI output is disabled for this request" in rendered
 
 
 @pytest.mark.asyncio
@@ -434,7 +479,10 @@ async def test_response_prompt_rail_reads_skip_flag_from_run_context(monkeypatch
         lambda: A2UIConfig(enabled=True),
     )
     rail = ResponsePromptRail()
-    rail.system_prompt_builder = _FakePromptBuilder()
+    builder = _FakePromptBuilder()
+    agent, manager = _attachment_agent(builder)
+    rail.init(agent)
+    session = _FakeSession("sess_retry")
     callback_extra = {
         "run_context": RunContext(
             extra={
@@ -445,7 +493,156 @@ async def test_response_prompt_rail_reads_skip_flag_from_run_context(monkeypatch
     }
 
     await rail.before_model_call(
-        SimpleNamespace(inputs=ModelCallInputs(), extra=callback_extra)
+        SimpleNamespace(inputs=ModelCallInputs(), extra=callback_extra, agent=agent, session=session)
     )
 
-    assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
+    assert LocalSectionName.A2UI in builder.sections
+    rendered = await _render_session_attachments(manager, "sess_retry")
+    assert "A2UI output is disabled for this request" in rendered
+
+
+@pytest.mark.asyncio
+async def test_a2ui_system_prompt_stays_stable_across_request_scoped_rules(monkeypatch):
+    """Browser rules and skip notices belong to attachments, not the system prefix."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.a2ui.config.get_current_a2ui_config",
+        lambda: A2UIConfig(enabled=True),
+    )
+    rail = ResponsePromptRail()
+    builder = _FakePromptBuilder()
+    agent, manager = _attachment_agent(builder)
+    rail.init(agent)
+    session = _FakeSession("sess_stable")
+
+    browser_extra = {}
+    await rail.before_invoke(
+        SimpleNamespace(
+            inputs=InvokeInputs(
+                query="帮我预订北京的酒店",
+                conversation_id="sess_stable",
+                run_context=RunContext(
+                    extra={JIUWENSWARM_CHANNEL_CONTEXT_KEY: "web"}
+                ),
+            ),
+            extra=browser_extra,
+        )
+    )
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs=ModelCallInputs(),
+            extra=browser_extra,
+            agent=agent,
+            session=session,
+        )
+    )
+    system_content = builder.sections[LocalSectionName.A2UI].content
+    rendered = await _render_session_attachments(manager, "sess_stable")
+    assert "browser_preflight_submit" in rendered
+    assert "browser_preflight_submit" not in system_content["en"]
+
+    card_extra = {}
+    await rail.before_invoke(
+        SimpleNamespace(
+            inputs=InvokeInputs(
+                query="生成一个酒店介绍 A2UI 卡片",
+                conversation_id="sess_stable",
+                run_context=RunContext(
+                    extra={JIUWENSWARM_CHANNEL_CONTEXT_KEY: "web"}
+                ),
+            ),
+            extra=card_extra,
+        )
+    )
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs=ModelCallInputs(),
+            extra=card_extra,
+            agent=agent,
+            session=session,
+        )
+    )
+    assert builder.sections[LocalSectionName.A2UI].content == system_content
+    rendered = await _render_session_attachments(manager, "sess_stable")
+    assert "browser_preflight_submit" not in rendered
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "skip_a2ui": True},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert builder.sections[LocalSectionName.A2UI].content == system_content
+    rendered = await _render_session_attachments(manager, "sess_stable")
+    assert "A2UI output is disabled for this request" in rendered
+    assert "browser_preflight_submit" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_a2ui_attachments_are_cleared_when_a2ui_no_longer_applies(monkeypatch):
+    """Disabling A2UI or switching off Web clears request-scoped A2UI attachments."""
+    enabled = {"value": True}
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.a2ui.config.get_current_a2ui_config",
+        lambda: A2UIConfig(enabled=enabled["value"]),
+    )
+    rail = ResponsePromptRail()
+    builder = _FakePromptBuilder()
+    agent, manager = _attachment_agent(builder)
+    rail.init(agent)
+    session = _FakeSession("sess_cleanup")
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "帮我预订北京的酒店"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert {
+        item.section for item in await manager.collect_for_session("sess_cleanup")
+    } == {"a2ui.browser_workflow"}
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "skip_a2ui": True},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert {
+        item.section for item in await manager.collect_for_session("sess_cleanup")
+    } == {"a2ui.disabled"}
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "生成一个酒店介绍 A2UI 卡片"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert await manager.collect_for_session("sess_cleanup") == []
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "帮我预订北京的酒店"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    enabled["value"] = False
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "帮我预订北京的酒店"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert LocalSectionName.A2UI not in builder.sections
+    assert await manager.collect_for_session("sess_cleanup") == []

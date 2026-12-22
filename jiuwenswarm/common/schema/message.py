@@ -49,6 +49,7 @@ class ReqMethod(Enum):
     COMMAND_CHROME = "command.chrome"
     COMMAND_COMPACT = "command.compact"
     COMMAND_COMPACT_PARTIAL = "command.compact_partial"
+    COMMAND_COMPACT_STATUS = "command.compact.status"
     COMMAND_CONTEXT = "command.context"
     COMMAND_RECAP = "command.recap"
     COMMAND_DIFF = "command.diff"
