@@ -86,6 +86,7 @@ def register_handlers(
 ) -> None:
     """Register BUILTIN handlers for existing event types."""
 
+    _attach_telemetry(bus)
     webui.register_handlers(bus)
     register_session_query_handlers(bus)
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
@@ -95,6 +96,24 @@ def register_handlers(
     register_request_ops(bus, invocation_guard=request_invocation_guard)
     register_group_ops(bus)
     _register_team_ops(bus)
+
+
+def _attach_telemetry(bus: ExtensionEventBus) -> None:
+    """Bind the shared telemetry logs sink and gate to this bus.
+
+    Must run before ``ops.build`` (it does: ``register_handlers`` runs inside
+    ``ExtensionManager.init``, which triggers the build last). The gate reads
+    the shared observability config on every ``ops.telemetry.log`` /
+    ``ops.telemetry.mark`` call, so with the logs signal off the Ops stay
+    callable no-ops. Same soft-gate as the team events: an agent-core
+    without the telemetry surface keeps the rest of the assembly alive.
+    """
+    try:
+        from openjiuwen.extensions.observability.setup import attach_telemetry_to_bus
+    except ImportError as exc:
+        logger.warning("[ExtensionsV2] telemetry ops unavailable (agent-core too old): %s", exc)
+        return
+    attach_telemetry_to_bus(bus)
 
 
 def _register_team_event_types(bus: ExtensionEventBus) -> None:
