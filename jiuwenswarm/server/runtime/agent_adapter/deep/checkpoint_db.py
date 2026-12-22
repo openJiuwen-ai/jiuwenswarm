@@ -284,6 +284,22 @@ _JSONL_CHECKPOINTER_BY_ROOT: dict[
 _JSONL_CHECKPOINTER_INFLIGHT: dict[
     str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]
 ] = {}
+_JSONL_MIGRATION_BLOCKED: set[Path] = set()
+
+
+def check_jsonl_migration(checkpointer: Any) -> None:
+    """Reject known conflicts on fast cache hits without another filesystem probe."""
+    if not _JSONL_MIGRATION_BLOCKED or not isinstance(checkpointer, JsonlCheckpointer):
+        return
+    _check_jsonl_root(checkpointer.options.root)
+
+
+def _check_jsonl_root(root: Path) -> None:
+    if root in _JSONL_MIGRATION_BLOCKED:
+        from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_migration import migration_mode
+
+        if migration_mode(_safe_get_config()) != "off":
+            raise CheckpointMigrationError("legacy checkpoint changed after JSONL opened; restart to migrate")
 
 
 def _normalize_jsonl_root_key(conf: dict[str, Any]) -> str:
@@ -392,20 +408,18 @@ async def _reuse_jsonl(
         return checkpointer
 
     while True:
+        _check_jsonl_root(root)
         cached = _JSONL_CHECKPOINTER_BY_ROOT.get(root_key)
         if cached is not None:
             cached_loop, cached_cp, cached_opts = cached
             if cached_loop is loop:
-                if cached_opts["legacy_source"] != source and (cached_opts["legacy_source_exists"] or source_exists):
+                # A restored link may change both presence and resolved source.
+                different_source = cached_opts["legacy_source"] != source
+                if source_exists and (not cached_opts["legacy_source_exists"] or different_source):
+                    _JSONL_MIGRATION_BLOCKED.add(root)
+                    _check_jsonl_root(root)
+                if different_source and (cached_opts["legacy_source_exists"] or source_exists):
                     raise CheckpointMigrationError(f"legacy checkpoint source differs for active JSONL root {root}")
-                if source_exists and not cached_opts["legacy_source_exists"]:
-                    # Never publish a migration over a live writer or silently skip it.
-                    from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_migration import migration_mode
-
-                    if migration_mode(_safe_get_config()) != "off":
-                        raise CheckpointMigrationError(
-                            f"legacy checkpoint appeared after JSONL root {root} opened; restart to migrate"
-                        )
                 if cached_opts != incoming_opts:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] reusing jsonl checkpointer for root=%s "
@@ -502,6 +516,7 @@ def reset_shared_checkpoint_for_tests() -> None:
     _shared_postgresql_checkpoint_engine = None
     _JSONL_CHECKPOINTER_BY_ROOT.clear()
     _JSONL_CHECKPOINTER_INFLIGHT.clear()
+    _JSONL_MIGRATION_BLOCKED.clear()
     with _OWNED_SQLITE_CHECKPOINTERS_LOCK:
         _OWNED_SQLITE_CHECKPOINTERS.clear()
 
@@ -811,6 +826,14 @@ async def _build_postgresql_async_engine():
         raise
 
 
+def _reuse_shared_checkpointer() -> Any:
+    checkpointer = _shared_checkpoint_checkpointer
+    if checkpointer is not None:
+        check_jsonl_migration(checkpointer)
+        CheckpointerFactory.set_default_checkpointer(checkpointer)
+    return checkpointer
+
+
 async def ensure_persistent_checkpointer() -> Any:
     """Ensure the process-wide default checkpointer is initialized per configuration.
 
@@ -825,9 +848,7 @@ async def ensure_persistent_checkpointer() -> Any:
     global _PERSISTENT_CHECKPOINTER_READY, _shared_checkpoint_checkpointer
 
     if _PERSISTENT_CHECKPOINTER_READY:
-        if _shared_checkpoint_checkpointer is not None:
-            CheckpointerFactory.set_default_checkpointer(_shared_checkpoint_checkpointer)
-        return _shared_checkpoint_checkpointer
+        return _reuse_shared_checkpointer()
 
     t_cp_start = time.perf_counter()
     lock = await _get_persistent_checkpointer_lock()
@@ -846,9 +867,7 @@ async def ensure_persistent_checkpointer() -> Any:
             raise
         acquired = True
         if _PERSISTENT_CHECKPOINTER_READY:
-            if _shared_checkpoint_checkpointer is not None:
-                CheckpointerFactory.set_default_checkpointer(_shared_checkpoint_checkpointer)
-            return _shared_checkpoint_checkpointer
+            return _reuse_shared_checkpointer()
 
         try:
             checkpoint_type = get_configured_checkpoint_type()

@@ -34,7 +34,12 @@ from jiuwenswarm.perf.collector import get_perf_collector
 from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.dispatch import dispatch_with_context
-from jiuwenswarm.server.handlers._default import _handle_stream, _handle_unary
+from jiuwenswarm.server.handlers._default import (
+    _handle_stream,
+    _handle_unary,
+    _register_stream_task,
+    _unregister_stream_task,
+)
 from jiuwenswarm.server.handlers._shared import (
     _is_team_metadata_mode,
     _request_query_text,
@@ -207,7 +212,7 @@ async def _preload_jsonl_session(preload, session_id: str) -> None:
 
 
 @asynccontextmanager
-async def _chat_scope(request: AgentRequest):
+async def _chat_scope(request: AgentRequest, ctx: RequestContext | None = None):
     """Overlap mounted storage setup with hooks. Keep the hook in the caller's context."""
     if not _default_office_chat(request):
         await _trigger_before_chat_request_hook(request)
@@ -244,6 +249,9 @@ async def _chat_scope(request: AgentRequest):
         if not _default_office_chat(request):
             yield
             return
+        if ctx is not None:
+            _register_stream_task(ctx, request)
+            stack.callback(_unregister_stream_task, ctx, request.session_id)
         if not request.params.get("mode") and not await asyncio.to_thread(_stored_chat_mode_allows_startup, request):
             yield
             return
@@ -260,8 +268,12 @@ async def _chat_scope(request: AgentRequest):
                 # Custom roots may resolve differently for the tenant and process.
                 if checkpoint_db.get_checkpoint_dir() == base and inspected[0] == conf:
                     cp = await checkpoint_db.prepare_default_jsonl(inspected)
+        except checkpoint_db.CheckpointMigrationError as exc:
+            # A confirmed migration failure must not fall through to a cached adapter.
+            raise checkpoint_db.CheckpointMigrationError(
+                "JSONL checkpoint migration required; check server logs and restart to migrate"
+            ) from exc
         except Exception:
-            # The adapter still performs normal validation and migration before serving.
             logger.warning("Skipping speculative JSONL setup", exc_info=True)
         if cp is not None:
             owner.update(base=base, conf=inspected[0], checkpointer=cp, tasks=tasks)
@@ -395,7 +407,7 @@ async def dispatch_parsed_request(
                 )
                 request.metadata = metadata
 
-            async with _chat_scope(request):
+            async with _chat_scope(request, ctx):
                 if await dispatch_with_context(ctx, request):
                     return
                 await _ensure_auto_team_binding_for_chat(ctx, request)

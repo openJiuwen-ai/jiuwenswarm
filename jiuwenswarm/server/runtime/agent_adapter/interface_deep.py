@@ -294,6 +294,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     _gateway_db_pool_kwargs,
     attach_enterprise_db_client_if_needed,
     build_checkpointer_conf,
+    check_jsonl_migration,
     create_or_reuse_checkpointer,
     ensure_persistent_checkpointer,
     format_checkpointer_log_target,
@@ -868,6 +869,7 @@ from jiuwenswarm.common.mcp_config import (
     build_mcp_server_config,
     clear_agent_office_claw_tool_ids,
     close_request_mcp_discovery,
+    ensure_mcp_transport_patches,
     extract_enabled_mcp_server_entries,
     extract_office_claw_mcp,
     extract_request_mcp_servers,
@@ -909,10 +911,8 @@ from jiuwenswarm.common.mcp_server_registry import (
 from jiuwenswarm.server.runtime.agent_adapter.deepagent_task_plan_binding_patch import (
     apply_deepagent_task_plan_binding_patch,
 )
-from jiuwenswarm.common.mcp_call_timeout_patch import apply_mcp_call_timeout_patch
 from jiuwenswarm.common.task_loop_config import resolve_task_loop_completion_timeout
 from jiuwenswarm.server.runtime.mcp.apps import apply_mcp_apps_patch
-from jiuwenswarm.common.mcp_http_hook import apply_mcp_http_auth_patch
 from jiuwenswarm.common.mcp_tool_list_refresh_patch import (
     apply_mcp_tool_list_refresh_patch,
     refresh_registered_mcp_tool_lists,
@@ -1283,23 +1283,13 @@ class JiuWenSwarmDeepAdapter:
 
             _ensure_image_dependencies()
 
-        # Apply the MCP per-call timeout patch once per process: remote HTTP
-        # call_tool/list_tools use asyncio.wait_for (not anyio.fail_after on
-        # the transport; that collides with SDK cancel scopes). Timeout force-
-        # invalidates the session so the next call can reconnect
-        # (TC_MCP_CALL_014). AbilityManager __init_subclass__ hook is a
-        # classmethod. Honors config ``timeout_s``. Idempotent (_PATCHED).
-        apply_mcp_call_timeout_patch()
+        ensure_mcp_transport_patches()
         # MCP Apps: tag UI-linked MCP tool results with an ``mcp_app`` block
         # (resourceUri + raw CallToolResult) for the web renderer. Idempotent.
         apply_mcp_apps_patch()
         # 企业 MCP 模板：远端 list_tools 结果可按 TTL 刷新进 ResourceMgr，
         # 避免会话中途新加工具一直看不到。幂等。
         apply_mcp_tool_list_refresh_patch()
-        # MCP HTTP 出口埋点（before_mcp_http）：扩展可逐请求改写发往 MCP 的
-        # 鉴权头（短时令牌 / 每请求签名）。协议头与 Content-Type 等由宿主保留。
-        # 幂等；扩展未注册时零副作用。
-        apply_mcp_http_auth_patch()
         # 绑定交互续轮的 task id 到 TaskPlan 任务，使外层循环收敛。幂等。
         apply_deepagent_task_plan_binding_patch()
         self._instance: DeepAgent | None = None
@@ -1819,18 +1809,20 @@ class JiuWenSwarmDeepAdapter:
         """Wire adapter-local checkpointer into rails (align with test/jiuwenclaw)."""
         stream_rail = getattr(self, "_stream_event_rail", None)
         checkpointer = getattr(self, "_checkpointer", None)
+        check_jsonl_migration(checkpointer)
         if stream_rail is not None and checkpointer is not None:
             stream_rail.set_checkpointer(checkpointer)
 
     def _get_adapter_checkpointer(self) -> Any:
         """Prefer instance checkpointer; fall back to process default only if unset."""
-        if self._checkpointer is not None:
-            return self._checkpointer
-        return CheckpointerFactory.get_checkpointer()
+        cp = self._checkpointer if self._checkpointer is not None else CheckpointerFactory.get_checkpointer()
+        check_jsonl_migration(cp)
+        return cp
 
     def _jsonl_scope(self):
         """A pooled agent's supervisor and temporary sessions must use the rail's handle pool."""
         cp = getattr(self, "_checkpointer", None)
+        check_jsonl_migration(cp)
         return CheckpointerFactory.use_checkpointer(cp) if isinstance(cp, JsonlCheckpointer) else nullcontext()
 
     def _new_session_scoped_adapter(
@@ -2554,6 +2546,7 @@ class JiuWenSwarmDeepAdapter:
     ) -> "JiuWenSwarmDeepAdapter":
         """Return the session-owned adapter, creating and initializing it once."""
         if self._is_session_scoped_adapter:
+            check_jsonl_migration(getattr(self, "_checkpointer", None))
             self._touch_session_adapter(session_id)
             return self
 
@@ -2602,6 +2595,7 @@ class JiuWenSwarmDeepAdapter:
                 existing = None
             if existing is not None:
                 # 准备实例第一次被取用即转为普通会话实例，作废未使用回收。
+                check_jsonl_migration(getattr(existing, "_checkpointer", None))
                 was_prepared = self._forget_prepared_session(sid)
                 stale = (
                     self._session_adapter_versions.get(sid, 0)

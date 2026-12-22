@@ -1669,6 +1669,7 @@ async def acquire_request_scoped_mcp_session(
     params: Mapping[str, Any],
     *,
     force_rebuild: bool = False,
+    _discovery: _DiscoveryScope | None = None,
 ) -> Any:
     """Return a long-lived ``_PooledMcpWorker`` for this request+connector.
 
@@ -1689,7 +1690,7 @@ async def acquire_request_scoped_mcp_session(
         if worker is not None and worker.alive:
             return worker
         if not force_rebuild:
-            prepared = _take_discovery_worker(key, params)
+            prepared = _take_discovery_worker(key, params, _discovery or _request_discovery.get())
             if prepared is not None:
                 _request_scoped_mcp_sessions[key] = prepared
                 return prepared
@@ -2590,6 +2591,15 @@ class _DiscoveryScope:
 _request_discovery: ContextVar[_DiscoveryScope | None] = ContextVar("request_mcp_discovery", default=None)
 
 
+def ensure_mcp_transport_patches() -> None:
+    """首次远程预取可能早于 Adapter 构造，两条入口共用幂等的传输层装配。"""
+    from jiuwenswarm.common.mcp_call_timeout_patch import apply_mcp_call_timeout_patch
+    from jiuwenswarm.common.mcp_http_hook import apply_mcp_http_auth_patch
+
+    apply_mcp_call_timeout_patch()
+    apply_mcp_http_auth_patch()
+
+
 def start_request_mcp_discovery(request) -> None:
     """Pick up connectors added after the request hook without querying registry-owned names."""
     scope = _request_discovery.get()
@@ -2610,6 +2620,8 @@ def start_request_mcp_discovery(request) -> None:
             continue
         if _normalize_mcp_client_type(config.get("type")) not in {"sse", "streamable-http"}:
             continue
+        if not scope.pending:
+            ensure_mcp_transport_patches()
         snapshot = copy.deepcopy(config)
         worker = _PooledMcpWorker(name)
         task = asyncio.create_task(list_request_mcp_server_tools(name, snapshot, _worker=worker))
@@ -2672,8 +2684,9 @@ def _discovery_fingerprint(params: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _take_discovery_worker(key: tuple[str, str], params: Mapping[str, Any]) -> _PooledMcpWorker | None:
-    scope = _request_discovery.get()
+def _take_discovery_worker(
+    key: tuple[str, str], params: Mapping[str, Any], scope: _DiscoveryScope | None,
+) -> _PooledMcpWorker | None:
     if scope is None or scope.request_id != key[0]:
         return None
     entry = scope.pending.get(key)
@@ -3131,6 +3144,10 @@ class RequestScopedOfficeClawMcpTool(Tool):
         self._session_id = str(session_id or "")
         self._server_name = str(server_name or "")
         self._use_global_pool = bool(use_global_pool)
+        # 常驻 supervisor 只继承首轮上下文。工具携带本轮弱引用，所有权仍由请求管理。
+        scope = _request_discovery.get()
+        key = (self._request_id, self._server_name)
+        self._discovery = weakref.ref(scope) if scope and key in scope.pending else None
         self._unavailable_connectors: dict[str, str] = {}
         # 对外可改名（避免遮蔽内置工具），但远程 MCP 服务器只认原始工具名。
         self._remote_tool_name = str(remote_tool_name or getattr(card, "name", "") or "")
@@ -3176,6 +3193,7 @@ class RequestScopedOfficeClawMcpTool(Tool):
             self._server_name,
             self._params,
             force_rebuild=force_rebuild,
+            _discovery=self._discovery() if self._discovery else None,
         )
 
     async def _call_through_group_pool(self, remote_name: str, arguments: dict[str, Any]) -> Any:

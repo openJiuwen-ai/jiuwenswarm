@@ -30,6 +30,10 @@ from jiuwenswarm.common.mcp_server_registry import (
 
 @pytest_asyncio.fixture
 async def transport(monkeypatch):
+    return _memory_transport(monkeypatch)
+
+
+def _memory_transport(monkeypatch):
     import mcp
     from mcp.client import sse, streamable_http
     from openjiuwen.core.runner import Runner
@@ -69,6 +73,7 @@ async def transport(monkeypatch):
 
     @asynccontextmanager
     async def memory_transport(*args, **kwargs):
+        state.auth = kwargs.get("auth")
         state.owners.append(asyncio.current_task())
         send, recv = anyio.create_memory_object_stream(1)
         async with anyio.create_task_group() as group:
@@ -114,6 +119,18 @@ async def transport(monkeypatch):
 
         async def initialize(self):
             state.connects += 1
+            if state.phase == "signed":
+                import httpx
+
+                request = httpx.Request("POST", "https://example.invalid/mcp", json={"method": "initialize"})
+                flow = state.auth.async_auth_flow(request)
+                try:
+                    signed = await anext(flow)
+                    state.signature = signed.headers.get("X-Extension")
+                    if not state.signature:
+                        raise RuntimeError("missing extension header")
+                finally:
+                    await flow.aclose()
             state.entered.set()
             if state.phase == "connect-error":
                 raise RuntimeError("initialize failed")
@@ -202,6 +219,95 @@ def _cold_request(kind):
         request_id="cold",
         params={"request_mcp_servers": {"mcpServers": {"test": config(kind)}}},
     )
+
+
+async def _cold_initialize(monkeypatch):
+    from openjiuwen.core.foundation.tool.auth.auth_callback import HeaderQueryAuthStrategy
+    from openjiuwen.core.runner import Runner
+    from jiuwenswarm.common import mcp_http_hook
+    from jiuwenswarm.extensions.registry import ExtensionRegistry
+
+    state = _memory_transport(monkeypatch)
+    state.phase = "signed"
+    monkeypatch.setattr(mcp_config, "_MCP_CONNECTOR_DISCOVERY_TIMEOUT_S", 5)
+
+    async def authenticate(event, *, auth_config, **kwargs):
+        return [await HeaderQueryAuthStrategy().authenticate(auth_config)]
+
+    async def sign(event, ctx):
+        assert ctx.method == "initialize"
+        ctx.headers["X-Extension"] = ctx.server_name
+
+    monkeypatch.setattr(Runner.callback_framework, "trigger", authenticate)
+    monkeypatch.setattr(ExtensionRegistry, "get_instance", lambda: SimpleNamespace(trigger=sign))
+    assert not mcp_http_hook._PATCHED
+    request = _cold_request("streamable-http")
+    async with mcp_config.prefetch_request_mcp_tools(request):
+        tools, _ = await mcp_config.take_request_mcp_discovery("cold", "test", config("streamable-http"))
+        assert state.connects == 1 and state.signature == "test"
+        assert [tool["name"] for tool in tools] == ["echo"]
+    await settled(state)
+
+
+def test_first_initialize_before_adapter_uses_http_extension():
+    # 进程级 patch 不可依赖其他用例的执行顺序。
+    code = """
+import asyncio, pytest, runpy, sys
+with pytest.MonkeyPatch.context() as patch:
+    asyncio.run(runpy.run_path(sys.argv[1])['_cold_initialize'](patch))
+"""
+    result = subprocess.run([sys.executable, "-c", code, __file__], capture_output=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["streamable-http", "sse"])
+async def test_same_supervisor_reuses_each_rounds_discovery_worker(transport, patched, kind):
+    from openjiuwen.core.single_agent import AgentCard
+    from openjiuwen.harness.deep_agent import DeepAgent
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep as deep
+
+    agent = DeepAgent(AgentCard(id="mcp-test", name="flash"))
+    agent._interaction_started = True
+    queue = []
+    agent._interaction_output = SimpleNamespace(has_consumer=lambda: bool(queue))
+    agent._event_manager = SimpleNamespace(next_work=lambda: queue.pop())
+    adapter = object.__new__(deep.JiuWenSwarmDeepAdapter)
+    adapter._instance = None
+    adapter._resolve_shadow_safe_tool_name = lambda name, *args: name
+
+    async def execute(work):
+        tool, reply = work
+        try:
+            worker = await tool._acquire_mcp_session()
+            reply.set_result((await worker.call_tool("echo", {})).content[0].text)
+        except Exception as exc:
+            reply.set_exception(exc)
+
+    agent._execute_round = execute
+    try:
+        for index in (1, 2):
+            request = _cold_request(kind)
+            request.session_id = "same-session"
+            request.request_id = f"round-{index}"
+            buffers = deep._RequestMcpToolBuffers()
+            async with mcp_config.prefetch_request_mcp_tools(request):
+                await adapter._append_request_mcp_server_tools(request, {"test": config(kind)}, buffers, "")
+                reply = asyncio.get_running_loop().create_future()
+                queue.append((buffers.pending_tools[0][0], reply))
+                agent._ensure_supervisor_running()
+                agent._interaction_wakeup.set()
+                try:
+                    assert await asyncio.wait_for(reply, 3) == "ok"
+                    assert transport.connects == index
+                finally:
+                    await mcp_config.release_request_scoped_mcp_sessions(request.request_id)
+            assert len(transport.exits) == index
+    finally:
+        if agent._interaction_supervisor_task is not None:
+            agent._interaction_supervisor_task.cancel()
+            await agent._interaction_supervisor_task
+    await settled(transport)
 
 
 @pytest.mark.asyncio

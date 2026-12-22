@@ -68,6 +68,52 @@ def _interrupt_payload(ctx) -> dict:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["flash", "agent", ""])
+async def test_targeted_cancel_during_office_startup_only_stops_new_request(monkeypatch, mode):
+    from jiuwenswarm.server import pipeline
+    from jiuwenswarm.server.runtime.agent_adapter.deep import checkpoint_db
+
+    waiting = asyncio.Event()
+
+    async def prepare(_inspected):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.delenv("CHECKPOINT_JSONL_ROOT", raising=False)
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(checkpoint_db, "prepare_default_jsonl", prepare)
+    monkeypatch.setattr(pipeline, "_stored_chat_mode_allows_startup", lambda request: True)
+    monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", AsyncMock())
+    monkeypatch.setattr(pipeline, "dispatch_with_context", AsyncMock(return_value=False))
+    monkeypatch.setattr(pipeline, "_ensure_auto_team_binding_for_chat", AsyncMock())
+    stream = AsyncMock()
+    monkeypatch.setattr(pipeline, "_handle_stream", stream)
+    task_a = await _live_task()
+    active = StreamTaskEntry(stop_event=asyncio.Event(), request_id="A")
+    interrupt = _ctx(_cancel_request(target="B"), {task_a: active})
+    request = AgentRequest(
+        request_id="B", session_id="same-session", channel_id="officeclaw", req_method=ReqMethod.CHAT_SEND,
+        params={"mode": mode, "query": "hello"}, is_stream=True,
+    )
+    ctx = _ctx(request, {})
+    ctx.services = interrupt.services
+    task_b = asyncio.create_task(pipeline.dispatch_parsed_request(ctx, request))
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(interrupt), 3)
+        assert _interrupt_payload(interrupt)["code"] == "TARGET_CANCEL_PARTIAL"
+        assert task_b.cancelled()
+        assert not task_a.done() and not active.stop_event.is_set()
+        assert ctx.services.session_stream_tasks == {"same-session": {task_a: active}}
+        stream.assert_not_awaited()
+    finally:
+        task_a.cancel()
+        task_b.cancel()
+        await asyncio.gather(task_a, task_b, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_targeted_cancel_only_stops_matching_execution(monkeypatch):
     """同 session 有 A、B 两条活执行时，取消 A 只停 A；会话级清理不得执行。"""
     session_cancel = AsyncMock(
