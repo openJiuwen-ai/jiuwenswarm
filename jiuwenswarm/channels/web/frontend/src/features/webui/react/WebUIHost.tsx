@@ -5,7 +5,6 @@
  */
 
 import {
-  useEffect,
   useLayoutEffect,
   useMemo,
   useState,
@@ -13,11 +12,9 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { preferenceVersion, subscribePreferences } from '../client/preferences.ts';
 import type { WebUIRendererRegistry, WebUIStyleOverrides } from '../renderer/types.ts';
 import type { WebUIInstanceSnapshot, WebUIMountHandle, WebUIMountOptions, WebUIRuntime } from '../runtime/types.ts';
-import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
 import { componentCatalog } from '../catalog/componentCatalog.ts';
 import type { WebUISlotScope } from '../catalog/types.ts';
 import type { ConversationListItemContext, ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
@@ -30,19 +27,6 @@ import { useWebUISlotContext } from './WebUISlotContext.ts';
 
 const noopSubscribe = (): (() => void) => () => undefined;
 const noopVersion = (): number => 0;
-
-/**
- * Where list instances beyond `maxVisible` go. The mounting UI owns the trigger and the menu so
- * that these instances share one "more" entry with its own items.
- */
-export interface WebUIHostOverflow {
-  /** Receives the overflow instances; null while the menu is closed, which keeps them unmounted. */
-  container: HTMLElement | null;
-  /** Reports how many instances do not fit, so the owner can show its trigger. */
-  onCountChange: (count: number) => void;
-  /** Called after an overflow instance was activated, e.g. to close the menu. */
-  onActivate?: () => void;
-}
 
 export interface WebUIHostProps {
   slotId: string;
@@ -59,16 +43,11 @@ export interface WebUIHostProps {
   packageId?: string;
   mountOptions?: WebUIMountOptions;
   layout?: 'row' | 'column';
-  onActivate?: (target: WebUINormalizedTarget) => void;
   className?: string;
   style?: CSSProperties;
   instanceClassName?: string;
   /** Component styles supplied by the mounting UI, separate from plugin schema props. */
   styles?: WebUIStyleOverrides;
-  selectedTarget?: WebUINormalizedTarget | null;
-  maxVisible?: number;
-  /** Host-local display cap for list slots; the slot registration budget is unchanged. */
-  overflow?: WebUIHostOverflow;
   /** 每个页内视图结束 `ui.ready` 时通知，不论它是否提交了画面；启动门控用它等背景的第一张画面。 */
   onReadySettled?: (view: RegisteredView) => void;
   /** 测试或特殊宿主的注入点；生产环境由 WebUIProvider 提供。 */
@@ -94,14 +73,10 @@ export function WebUIHost({
   packageId,
   mountOptions,
   layout = 'column',
-  onActivate,
   className,
   style,
   instanceClassName,
   styles,
-  selectedTarget,
-  maxVisible,
-  overflow,
   onReadySettled,
   runtime: runtimeOverride,
   registry: registryOverride,
@@ -161,17 +136,8 @@ export function WebUIHost({
   // The selection every consumer of a slot applies, the entry dialog included. A preference change
   // re-reads the visibility of each frame.
   const selection = useMemo(() => (runtime && hasTarget && sessionId !== null && scope?.mounted
-    ? selectSlotInstances(runtime, sessionId, slotId, { instanceKey, packageId, maxVisible }) : null),
-  [runtime, sessionId, slotId, instanceKey, packageId, maxVisible, scope, preference]);
-  const overflowCount = selection && overflow
-    ? Math.max(0, selection.matching.length - selection.shown.length)
-    : 0;
-
-  const onOverflowCountChange = overflow?.onCountChange;
-  useEffect(() => {
-    onOverflowCountChange?.(overflowCount);
-    return () => onOverflowCountChange?.(0);
-  }, [overflowCount, onOverflowCountChange]);
+    ? selectSlotInstances(runtime, sessionId, slotId, { instanceKey, packageId }) : null),
+  [runtime, sessionId, slotId, instanceKey, packageId, scope, preference]);
 
   /** Mount the page views of this slot; each is notified that the slot is ready. */
   function mounts(): ReactNode {
@@ -187,7 +153,6 @@ export function WebUIHost({
         instanceKey={instanceKey}
         packageId={packageId}
         setDraft={setDraft}
-        selectedTarget={selectedTarget}
         onReadySettled={onReadySettled}
       />
     ) : null;
@@ -197,25 +162,12 @@ export function WebUIHost({
     return <>{mounts()}</>;
   }
   const { shown } = selection;
-  const overflowInstances = overflow ? selection.matching.filter(
-    (instance) => !shown.some((visible) => visible.key === instance.key),
-  ) : [];
-  const renderInstance = (instance: WebUIInstanceSnapshot, hidden = false) => (
+  const renderInstance = (instance: WebUIInstanceSnapshot) => (
     <div
       key={instance.key}
       className={`webui-host-instance ${instanceClassName ?? ''}`.trim()}
       data-testid="webui-host-instance"
       data-variant={instance.key}
-      onClick={onActivate ? (event) => {
-        if (event.defaultPrevented) return;
-        const control = event.target instanceof Element ? event.target.closest('button, [role="button"]') : null;
-        if (!control || control.hasAttribute('disabled') || control.getAttribute('aria-disabled') === 'true') return;
-        const target = runtime.getInstance(instance.key)?.target;
-        if (target) {
-          onActivate(target);
-          if (hidden) overflow?.onActivate?.();
-        }
-      } : undefined}
     >
       <WebUIInstanceView
         key={mountHandle?.mountLeaseId}
@@ -225,19 +177,12 @@ export function WebUIHost({
         mountLeaseId={mountHandle?.mountLeaseId}
         styles={styles}
         hostSessionId={viewContext.sessionId}
-        selected={!!selectedTarget && selectedTarget.sessionId === instance.target.sessionId
-          && selectedTarget.packageId === instance.target.packageId
-          && selectedTarget.instanceKey === instance.target.instanceKey}
       />
     </div>
   );
 
-  const overflowPortal = overflow?.container && overflowInstances.length > 0
-    ? createPortal(overflowInstances.map((instance) => renderInstance(instance, true)), overflow.container)
-    : null;
-
   if (shown.length === 0) {
-    return <>{mounts()}{overflowPortal}</>;
+    return <>{mounts()}</>;
   }
 
   return (
@@ -252,7 +197,6 @@ export function WebUIHost({
       >
         {shown.map((instance) => renderInstance(instance))}
       </div>
-      {overflowPortal}
     </>
   );
 }
