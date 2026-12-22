@@ -96,15 +96,16 @@ def test_refresh_updates_card_description(tmp_path, monkeypatch, _isolated_state
     stt = _isolated_state
     _write_min_skill(tmp_path, "docx-craft", "docx")
     _write_min_skill(tmp_path, "xlsx-craft", "xlsx")
+    _write_min_skill(tmp_path, "pptx-craft", "ppt")
     _patch_discover_to(tmp_path, monkeypatch)
     assert "docx-craft" not in stt.skill_turbo.card.description  # 共享模板不包含请求清单
 
     names = stt.refresh_skill_acceleration_description()
-    assert names == ["docx-craft", "xlsx-craft"]
+    assert names == ["pptx-craft"]
     desc = stt.skill_turbo.card.description
     assert "暂无" not in desc
-    assert "docx-craft" in desc
-    assert "xlsx-craft" in desc
+    assert "docx-craft" not in desc
+    assert "xlsx-craft" not in desc
     assert "【临时排除】" in desc  # 静态尾部不受刷新影响
 
 
@@ -259,7 +260,7 @@ async def test_rail_injects_guide_with_dynamic_list(
 ):
     """有清单：注入指南，文案含动态清单且保留强制指令，card 描述已刷新（同源）。"""
     stt = _isolated_state
-    _write_min_skill(tmp_path, "docx-craft", "docx")
+    _write_min_skill(tmp_path, "pptx-craft", "ppt")
     _patch_discover_to(tmp_path, monkeypatch)
 
     from jiuwenswarm.server.runtime.skill_turbo.rails.skill_prompt_rail import (
@@ -275,14 +276,14 @@ async def test_rail_injects_guide_with_dynamic_list(
     section = builder.sections.get("skill_turbo_guide")
     assert section is not None
     text = section.content["cn"]
-    # 动态清单（与 refresh 同源：docx-craft）
-    assert "当前：docx-craft" in text
+    # 动态清单（与 refresh 同源：pptx-craft）
+    assert "当前：pptx-craft" in text
     # 强制指令保留
     assert "第一个工具调用必须是" in text
     # 硬编码示例名已去除
     assert "如 pptx-craft / docx-craft / xlsx-craft 等" not in text
     # 工具描述已同步刷新（rail 先刷新后注入，两处清单同源）
-    assert "docx-craft" in stt.skill_turbo.card.description
+    assert "pptx-craft" in stt.skill_turbo.card.description
     assert "暂无" not in stt.skill_turbo.card.description
 
 

@@ -169,7 +169,7 @@ async def test_flash_sdk_queue_binds_original_scope_and_rejects_full(
     before = batch_fixture.calls.copy()
     result, msg = await queued_flash.invoke('skill_acceleration_exec', {
         'query': 'Switch to full now.', 'skill': 'demo-craft', 'accelerator': '__full__'})
-    assert 'execution_scope_violation' in str(result), (result, msg)
+    assert 'unsupported_accelerator' in str(result), (result, msg)
     assert batch_fixture.calls == before
     assert len(prompts) == 1
 

@@ -68,25 +68,23 @@ root = Deck(plan_name='deck', instruction='full', sub_plans=[Export(plan_name='e
     return skill
 
 
-@pytest.mark.parametrize('selection', [{}, {'skill': 'pptx-craft', 'accelerator': '__full__'}])
-async def test_legacy_ppt_full_entry(segment, legacy_ppt, invoke_segment, selection, monkeypatch):
+async def test_legacy_ppt_query_entry(segment, legacy_ppt, invoke_segment, monkeypatch):
     from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
 
     async def route(messages, **kwargs):
         yield SimpleNamespace(content='{"skill_name":"ppt","confidence":1}')
 
     engine = segment.new()
-    if not selection:
-        engine._planner = SkillTurboPlanner(engine.environment)
-        engine.environment._model_client = SimpleNamespace(stream=route)
+    engine._planner = SkillTurboPlanner(engine.environment)
+    engine.environment._model_client = SimpleNamespace(stream=route)
     monkeypatch.setattr(segment, 'new', lambda: engine)
-    result = await invoke_segment.invoke({'query': '生成一份演示文稿', **selection})
+    result = await invoke_segment.invoke({'query': '生成一份演示文稿'})
     assert '任务已结束' in str(result)
     assert engine.artifact_holder['export']['info'] == {'name': 'pptx-craft', 'root': str(legacy_ppt.parent)}
 
 
 @pytest.mark.parametrize('selection', [
-    {'accelerator': 'prep'}, {'accelerator': 'outline', 'auto_batch': False},
+    {}, {'accelerator': 'prep'}, {'accelerator': 'outline', 'auto_batch': False},
     {'accelerators': [{'id': 'prep'}]},
 ])
 async def test_legacy_ppt_rejects_segment_without_starting_full_deck(segment, legacy_ppt, invoke_segment, selection):
@@ -263,19 +261,15 @@ async def test_invalid_modes_have_no_business_execution(segment, invoke_segment,
     assert not segment.calls
 
 
-@pytest.mark.parametrize('extra,code,field', [
-    ({'params': {}}, 'invalid_execution_mode', 'params'),
-    ({'params': {'pages': 5}}, 'invalid_execution_mode', 'params'),
-    ({'auto_batch': True}, 'invalid_auto_batch_mode', 'auto_batch'),
-    ({'accelerators': [{'id': 'prep'}]}, 'invalid_batch_execution_mode', 'accelerators'),
-])
-async def test_full_conflicts_explain_correction_in_model_view(segment, invoke_segment, extra, code, field):
+@pytest.mark.parametrize('extra', [{'params': {}}, {'params': {'pages': 5}}, {'auto_batch': True},
+                                   {'accelerators': [{'id': 'prep'}]}])
+async def test_full_conflicts_explain_correction_in_model_view(segment, invoke_segment, extra):
     result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft',
                                          'accelerator': '__full__', **extra})
     assert result['status'] == 'invalid_args' and result['success'] is False
-    assert result['error_code'] == code
+    assert result['error_code'] == 'unsupported_accelerator'
     view = render_tool_result_for_llm(normalize_tool_result(result))
-    assert '__full__' in view and field in view and 'query' in view
+    assert '不支持' in view and '技能声明' in view
     assert 'tool failed without details' not in view
     assert not segment.calls and not invoke_segment.instances
 
@@ -288,7 +282,7 @@ async def test_skill_only_lists_exact_candidates_without_model(segment, invoke_s
     assert result['success'] is False and result['delivery_confirmed'] is False
     assert result['candidates'] == [{'id': 'prep', 'summary': '准备'}]
     view = render_tool_result_for_llm(normalize_tool_result(result))
-    assert '尚未执行' in view and '__full__' in view and 'prep' in view and '准备' in view
+    assert '尚未执行' in view and '__full__' not in view and 'prep' in view and '准备' in view
     assert 'tool failed without details' not in view
     assert not segment.calls
 
@@ -371,21 +365,11 @@ async def test_tool_pause_marker_and_resume_complete(segment, invoke_segment):
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': False}])
-async def test_explicit_full_builds_selected_root_without_planner(segment, invoke_segment, mode):
-    segment.code.write_text('''from skill_turbo_runtime import PlanNode
-class Leaf(PlanNode):
-    async def _execute(self, inputs):
-        return {'status': 'ok', '__artifact__': {'info': {'full_executed': True}}}
-class Root(PlanNode):
-    async def _execute(self, inputs):
-        return await self.execute_subplan(self.sub_plans[0], inputs)
-root = Root(plan_name='root', instruction='full', sub_plans=[Leaf(plan_name='full_stage', instruction='full stage')])
-''', encoding='utf-8')
-    result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft', 'accelerator': '__full__', **mode})
-    value = invoke_segment.instances[0]
-    assert value.artifact_holder['full_stage']['info']['full_executed'] is True
-    assert '任务已结束' in str(result)
-    value._planner.plan.assert_not_awaited()
+async def test_explicit_full_rejected_before_execution(segment, invoke_segment, mode, legacy_ppt):
+    for skill in ('pptx-craft', 'demo-craft'):
+        result = await invoke_segment.invoke({'query': 'original', 'skill': skill, 'accelerator': '__full__', **mode})
+        assert result['error_code'] == 'unsupported_accelerator'
+    assert not segment.calls and not invoke_segment.instances
 
 
 async def test_unrecoverable_model_identity_fails_without_fresh_run(segment, invoke_segment):
@@ -463,7 +447,6 @@ async def test_parent_stream_control_signal_propagates(segment, invoke_segment, 
     {'accelerator': 'prep', 'auto_batch': False},
     {'accelerators': [{'id': 'prep'}]},
     {'accelerator': 'prep'},
-    {'accelerator': '__full__'},
 ])
 async def test_ppt_unsupported_requests_are_blocked_in_all_modes(segment, invoke_segment, query, selection):
     result = await invoke_segment.invoke({'query': query, 'skill': 'demo-craft', **selection})
@@ -486,3 +469,26 @@ async def test_ppt_guards_do_not_block_other_document_types(segment, invoke_segm
     result = await invoke_segment.invoke({'query': query, 'skill': 'demo-craft', **selection})
     assert result['status'] == 'ok', result
     assert segment.calls == {'first': 1, 'root': 1}
+
+
+async def test_segmented_ppt_query_needs_selection_without_starting(segment, invoke_segment):
+    skill, _, _ = make_skill(segment.skill.parent, internal='pptx_craft', external='pptx-craft')
+    (skill / 'turbo/turbo_codes/pptx_craft/pptx_craft_gen_root.py').unlink()
+    result = await invoke_segment.invoke({'query': '制作 PPT'})
+    assert result['status'] == 'needs_accelerator' and 'prep' in result['error']
+    assert not segment.calls and not invoke_segment.instances
+
+
+async def test_segmented_ppt_cannot_resume_old_root(segment):
+    from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
+
+    make_skill(segment.skill.parent, internal='pptx_craft', external='pptx-craft')
+    engine = segment.new()
+    engine._planner = SkillTurboPlanner(engine.environment)
+    with pytest.raises(agent.SkillTurboNotHandled, match='无法恢复'):
+        async for _ in engine.resume_stream(
+            plan_code='from skill_turbo_codes_pptx_craft.pptx_craft.pptx_craft_gen_root import root',
+            inputs={}, request_id='r', channel_id='test', pending_tool_call_id='old', user_input={},
+        ):
+            pytest.fail('旧根节点不应产生事件')
+    assert not segment.calls

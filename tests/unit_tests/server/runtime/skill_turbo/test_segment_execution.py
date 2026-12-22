@@ -8,18 +8,6 @@ from _segment_fixture import segment, storage, isolated
 from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
 
 
-async def test_selected_skill_root_executes_without_planner(segment):
-    value = segment.new()
-    inputs = {**segment.inputs, 'run_dir': str(segment.workspace)}
-    try:
-        events = [event async for event in value.run_skill_stream('demo-craft', inputs, 'root-request', 'test')]
-        assert segment.calls == {'root': 1, 'first': 1}
-        assert (segment.workspace / 'prep.json').is_file()
-        assert events
-        value._planner.plan.assert_not_awaited()
-    finally:
-        value.release_registered_tools()
-
 
 async def test_exact_segment_executes_without_planner_and_records_result(segment):
     result, events = await segment.run()

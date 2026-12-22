@@ -70,10 +70,8 @@ def test_end_to_end_all_three_skills(fake_root):
     planner = SkillTurboPlanner(env)
     executor = SkillTurboExecutor(env)
     for name in ("fakedeck", "fakedoc", "fakesheet"):
-        plan_code = planner.build_plan_code(name)
-        assert plan_code == (
-            f"from skill_turbo_codes_{name}.{name}.{name}_gen_root import root"
-        )
+        assert planner.build_plan_code(name) is None
+        plan_code = f"from skill_turbo_codes_{name}.{name}.{name}_gen_root import root"
         root = executor._prepare_root_node(plan_code)
         assert isinstance(root, PlanNode)
         assert root.plan_name == f"{name}_root"

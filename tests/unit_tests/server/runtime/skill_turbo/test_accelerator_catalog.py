@@ -102,11 +102,11 @@ def test_real_discovery_registration_registry(tmp_path, monkeypatch, isolated):
     assert registry.list_for("absent") == ()
     from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
 
-    expected = SkillTurboPlanner(environment).build_plan_code("demo")
+    assert SkillTurboPlanner(environment).build_plan_code("demo") is None
     monkeypatch.setattr(SkillTurboPlanner, "plan", Mock(side_effect=AssertionError("LLM forbidden")))
     monkeypatch.setattr(SkillTurboPlanner, "match_skill", Mock(side_effect=AssertionError("LLM forbidden")))
     monkeypatch.setattr(Path, "stat", Mock(side_effect=AssertionError("registry must not read disk")))
-    assert registry.get("demo-craft", "__full__").plan_code == expected
+    assert registry.get("demo-craft", "__full__") is None
     assert "__full__" not in [s.id for s in registry.list_for("demo-craft")]
 
 
@@ -118,7 +118,7 @@ def test_old_constructors_bad_manifest_and_legacy(tmp_path, isolated):
     environment = env()
     assert environment.skills["demo"].accelerators == ()
     assert environment.skills["demo"].manifest_valid is False
-    assert AcceleratorRegistry(environment).get("demo-craft", "__full__") is not None
+    assert AcceleratorRegistry(environment).get("demo-craft", "__full__") is None
 
 
 def test_metadata_changes_not_masked_by_future_python(tmp_path, isolated):
@@ -169,7 +169,9 @@ def test_delete_add_manifest_switches_source(tmp_path, isolated, inline):
     assert isolated.collect_accelerator_catalog().accelerators["demo-craft"][0].id == "prep"
     file.unlink()
     expected = ["inline"] if inline else []
-    assert [s.id for s in isolated.collect_accelerator_catalog().accelerators["demo-craft"]] == expected
+    snapshot = isolated.collect_accelerator_catalog()
+    assert ("demo-craft" in snapshot.entries) == inline
+    assert [s.id for s in snapshot.accelerators.get("demo-craft", ())] == expected
     assert [s.id for s in env().skills["demo"].accelerators] == expected
     rewrite(skill, raw)
     assert isolated.collect_accelerator_catalog().accelerators["demo-craft"][0].id == "prep"
@@ -326,3 +328,13 @@ def test_ttl_rereads_unchanged_stats_and_registry_filters_disabled(tmp_path, mon
     result = registry.list_for("demo-craft")
     result[0].input_schema["properties"]["mutated"] = {}
     assert registry.list_for("demo-craft")[0].input_schema["properties"] == {}
+
+
+def test_segment_root_is_not_a_legacy_ppt_entry(tmp_path, isolated):
+    skill, _, _ = make_skill(tmp_path, internal="pptx_craft", external="pptx-craft")
+    codes = skill / "turbo/turbo_codes/pptx_craft"
+    (codes / "pptx_craft_gen_root.py").rename(codes / "segment_root.py")
+    assert AcceleratorRegistry(env()).get("pptx-craft", "prep") is not None
+    (skill / "turbo/accelerators.json").unlink()
+    assert "pptx-craft" not in isolated.collect_accelerator_catalog().entries
+    assert "pptx_craft" not in env().skills
