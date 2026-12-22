@@ -388,6 +388,21 @@ class TeamRailMountContext:
         return self._agent_ref()
 
 
+@dataclass(slots=True)
+class _StreamActivityEpochState:
+    """Per-stream causal watermark pairing accepted follow-ups with team.idle."""
+
+    stream_id: str
+    last_accepted_epoch: int = -1
+    last_idle_epoch: int = -1
+
+    def has_unsettled_activity(self) -> bool:
+        return (
+            self.last_accepted_epoch >= 0
+            and self.last_accepted_epoch > self.last_idle_epoch
+        )
+
+
 @dataclass
 class _ActiveTeamRound:
     """Process-local ownership for one submitted Team interaction round."""
@@ -397,6 +412,7 @@ class _ActiveTeamRound:
     release_admission: Callable[[], Awaitable[None]] | None = None
     defer_terminal_release: bool = False
     terminal_armed: bool = False
+    allow_reattributed_idle: bool = False
     mcp_turn: TeamMcpTurn | None = field(default=None, repr=False)
     # 本回合见证过 swarmflow 终态事件（workflow.updated 转入 completed/failed/
     # stopped）。收尾探测据此区分「本回合正在汇报 flow 结果」与「上一回合遗留
@@ -585,6 +601,9 @@ class TeamManager:
         # close-up producer attributes its terminal via the getter
         # (issue #7303).
         self._last_terminal_broadcast: dict[str, str] = {}
+        # session_id → causal watermark between Core interact acceptance and
+        # debounced team.idle frames on the same leader stream.
+        self._stream_activity_epochs: dict[str, _StreamActivityEpochState] = {}
 
     def bind_generation(self, session_id: str, generation: int) -> None:
         """Bind future process-local Team handles to one Session generation."""
@@ -748,6 +767,7 @@ class TeamManager:
         # Stream end releases every handler parked on it; their ended-round
         # markers die with the stream instead of accumulating per round.
         self._round_ended_requests.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
         self._stream_task_generations.pop(session_id, None)
         return self._stream_tasks.pop(session_id, None)
 
@@ -1029,8 +1049,13 @@ class TeamManager:
             # mailbox round's only terminal).
             if current_round is not None and frame_request_id != current_round.request_id:
                 # Native idle has no round identity. Only a settled interactive
-                # round can claim a close-up labelled with the prior owner.
-                if current_round.defer_terminal_release or not current_round.completion.can_claim_idle():
+                # round — or a round re-opened after Core accepted a follow-up
+                # whose fast output may have raced ahead of round creation — can
+                # claim a close-up labelled with the prior owner.
+                if current_round.defer_terminal_release or (
+                    not current_round.allow_reattributed_idle
+                    and not current_round.completion.can_claim_idle()
+                ):
                     logger.warning(
                         "[TeamManager] ignored terminal attributed to a released round: "
                         "session_id=%s request_id=%s active_round=%s",
@@ -1203,8 +1228,8 @@ class TeamManager:
         # Deliver the terminal frame before releasing admission.  This keeps a
         # new user/Heartbeat round from installing a waiter in the middle of
         # the previous round's final broadcast.
-        if terminal:
-            await self.finish_round(session_id)
+        if terminal and current_round is not None:
+            await self.finish_round(session_id, expected_round=current_round)
         elif current_round is not None and not current_round.defer_terminal_release:
             self._observe_interactive_round_event(
                 session_id,
@@ -1437,6 +1462,7 @@ class TeamManager:
         release_admission: Callable[[], Awaitable[None]] | None = None,
         defer_terminal_release: bool = False,
         terminal_armed: bool = False,
+        allow_reattributed_idle: bool = False,
         generation: int | None = None,
     ) -> None:
         """Bind the one admitted interaction round to its request."""
@@ -1461,6 +1487,7 @@ class TeamManager:
             mcp_turn=current_team_mcp_turn(),
             defer_terminal_release=defer_terminal_release,
             terminal_armed=terminal_armed,
+            allow_reattributed_idle=allow_reattributed_idle,
         )
         if self._round_state_reporter is not None:
             self._round_state_reporter(
@@ -1479,12 +1506,87 @@ class TeamManager:
         turn = current.mcp_turn
         return turn if turn is not None and turn.tenant == tenant else None
 
-    async def finish_round(self, session_id: str) -> None:
+    def _get_or_reset_stream_activity_state(
+        self,
+        session_id: str,
+        stream_id: str,
+    ) -> _StreamActivityEpochState:
+        state = self._stream_activity_epochs.get(session_id)
+        if state is None or state.stream_id != stream_id:
+            state = _StreamActivityEpochState(stream_id=stream_id)
+            self._stream_activity_epochs[session_id] = state
+        return state
+
+    def record_accepted_activity_epoch(
+        self,
+        session_id: str,
+        stream_id: str,
+        epoch: int,
+    ) -> None:
+        """Record the stream activity epoch stamped on an accepted interact."""
+        state = self._get_or_reset_stream_activity_state(session_id, stream_id)
+        if epoch > state.last_accepted_epoch:
+            state.last_accepted_epoch = epoch
+
+    def is_stale_idle_epoch(
+        self,
+        session_id: str,
+        stream_id: str | None,
+        epoch: int | None,
+    ) -> bool:
+        """Return whether a ``team.idle`` frame predates an accepted interact."""
+        if not stream_id or epoch is None:
+            return False
+        state = self._stream_activity_epochs.get(session_id)
+        if state is None:
+            return False
+        if state.stream_id != stream_id:
+            # A late team.idle from a previous/foreign stream must not close out
+            # unsettled accepted activity on the current stream.
+            return state.has_unsettled_activity()
+        return epoch < state.last_accepted_epoch
+
+    def record_idle_epoch(
+        self,
+        session_id: str,
+        stream_id: str | None,
+        epoch: int | None,
+    ) -> None:
+        """Record that a ``team.idle`` frame for ``(stream_id, epoch)`` settled."""
+        if not stream_id or epoch is None:
+            return
+        state = self._stream_activity_epochs.get(session_id)
+        if state is not None and state.stream_id != stream_id:
+            if state.has_unsettled_activity():
+                # Do not overwrite an unsettled accepted watermark on the current
+                # stream with an idle frame carrying a different stream_id.
+                return
+        state = self._get_or_reset_stream_activity_state(session_id, stream_id)
+        if epoch > state.last_idle_epoch:
+            state.last_idle_epoch = epoch
+
+    def has_unsettled_accepted_activity(self, session_id: str) -> bool:
+        """Return whether accepted Core work has not yet been closed by idle."""
+        state = self._stream_activity_epochs.get(session_id)
+        return state is not None and state.has_unsettled_activity()
+
+    async def finish_round(
+        self,
+        session_id: str,
+        *,
+        expected_round: _ActiveTeamRound | None = None,
+    ) -> None:
         """Finish the current round on a runtime terminal event."""
         current = self._active_rounds.get(session_id)
         if current is None or current.defer_terminal_release:
             return
-        await self.release_round(session_id, current.request_id)
+        if expected_round is not None and current is not expected_round:
+            return
+        await self.release_round(
+            session_id,
+            current.request_id,
+            expected_round=current,
+        )
 
     async def release_round(
         self,
@@ -1492,18 +1594,41 @@ class TeamManager:
         request_id: str,
         *,
         generation: int | None = None,
+        expected_round: _ActiveTeamRound | None = None,
     ) -> bool:
         """Idempotently release one round and its admission lease."""
         current = self._active_rounds.get(session_id)
         generation_matches = (
             generation is None or current is None or current.generation == generation
         )
-        if (
-            current is None
-            or current.request_id != request_id
-            or not generation_matches
-        ):
+        if current is None or current.request_id != request_id:
             return False
+        if not generation_matches:
+            return False
+        if expected_round is not None and current is not expected_round:
+            return False
+        # Commit the parked round state synchronously before removing the
+        # active round or awaiting release_admission, so a new round that
+        # begins while release_admission awaits cannot be parked by this
+        # stale release. Persistence failures must be logged rather than
+        # aborting release, otherwise _active_rounds and the admission lease
+        # would leak permanently.
+        if self._round_state_reporter is not None:
+            try:
+                self._round_state_reporter(
+                    session_id,
+                    current.generation,
+                    False,
+                )
+            except Exception:
+                logger.warning(
+                    "[TeamManager] round state reporter failed during release_round: "
+                    "session_id=%s request_id=%s generation=%s",
+                    session_id,
+                    request_id,
+                    current.generation,
+                    exc_info=True,
+                )
         self._active_rounds.pop(session_id, None)
         # Mark the round as the session's last ended one even when it never
         # delivered a terminal frame (interrupt / abort releases): a stale
@@ -1533,12 +1658,6 @@ class TeamManager:
             completion_task.cancel()
         if current.release_admission is not None:
             await current.release_admission()
-        if self._round_state_reporter is not None:
-            self._round_state_reporter(
-                session_id,
-                current.generation,
-                False,
-            )
         return True
 
     async def release_current_round(self, session_id: str) -> bool:
@@ -3331,6 +3450,10 @@ class TeamManager:
                         reason,
                     )
                 return False, reason
+            stream_id = getattr(result, "stream_id", None)
+            activity_epoch = getattr(result, "activity_epoch", None)
+            if isinstance(stream_id, str) and stream_id and isinstance(activity_epoch, int):
+                self.record_accepted_activity_epoch(session_id, stream_id, activity_epoch)
             # Successful delivery after a pause means the session is running again.
             _persist_session_paused_flag(session_id, is_paused=False)
             return True, None
@@ -3475,6 +3598,7 @@ class TeamManager:
         self.pop_cron_completion(session_id)
         self._pending_team_evolution_watcher_sessions.discard(session_id)
         self._last_terminal_broadcast.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
 
     def _assert_session_not_deleting(self, session_id: str) -> None:
         """Reject execution admission after permanent-delete quiesce starts."""
@@ -4016,6 +4140,7 @@ class TeamManager:
         # Direct pop (stop_session_runtime path): mirror pop_stream_task's
         # marker cleanup so parked handlers draining now read as busy again.
         self._round_ended_requests.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
         self._held_idle.pop(session_id, None)
         # finalize_workflows=False is the pause path: the team comes back in
         # this process and resumes against the same tickets, so the controller
@@ -5307,6 +5432,7 @@ class TeamManager:
                 # stream released are gone, so their markers must not survive
                 # into the next stream generation for the same session.
                 self._round_ended_requests.pop(session_id, None)
+                self._stream_activity_epochs.pop(session_id, None)
 
     async def cancel_all_stream_tasks(
         self,
