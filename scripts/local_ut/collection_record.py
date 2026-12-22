@@ -25,7 +25,8 @@ def pytest_configure(config: object) -> None:
 def _write() -> None:
     """Persist collection skips alongside runnable worker node IDs."""
     output = Path(os.environ["UT_OUTPUT"]) / "collection.json"
-    output.write_text(json.dumps({"workers": _COLLECTIONS, "skipped_modules": sorted(_SKIPPED), "subtests": _SUBTESTS}, sort_keys=True), encoding="utf-8")
+    record = {"workers": _COLLECTIONS, "skipped_modules": sorted(_SKIPPED), "subtests": _SUBTESTS}
+    output.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
 
 
 def pytest_collectreport(report: object) -> None:

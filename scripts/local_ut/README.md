@@ -61,6 +61,8 @@ CI 的 `ci.sh`、`proof.py` 和 policy 必须来自受保护的基线/固定工�
 
 提供来自平台 PR 事件的 `PR_SOURCE_URL`（与 origin clone URL 一致）、`PR_SOURCE_BRANCH`、`PR_SOURCE_SHA`、`PR_TARGET_BRANCH`，不能读取证明文件来决定这些值。CI checkout 的 origin 必须是受保护的官方仓库。预置空 `.venv`（只需标准库）并设置：
 
+CI 机器的 git 低于 2.38 时没有 `merge-tree --write-tree`，验证器改在临时 worktree 中计算合并树，不影响当前检出，但会多一次完整检出的耗时。正式接入建议使用 2.38 及以上版本。
+
 流水线触发规则应排除 `ut-evidence` 分支的产品构建，避免把只包含证明的独立历史当作产品代码运行 UT。
 
 ```bash

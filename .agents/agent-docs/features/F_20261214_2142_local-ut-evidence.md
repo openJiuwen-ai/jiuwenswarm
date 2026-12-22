@@ -56,8 +56,11 @@ pytest 9 的 JUnit 汇总包含 subtest 数量，但复用父 testcase；控制�
 
 再次 rebase 到 upstream/develop 时，上游已在 test_tool_revert_runtime.py 与 test_tool_revert_session_rounds.py 的 revert_on 夹具中自行释放引擎，这两个文件采用上游实现；存储工厂夹具保留给 test_runtime_session_provisioner.py 与 test_archive_lifecycle.py。
 
+PR 流水线（451ae75bb）的 git 低于 2.38，不支持 `merge-tree --write-tree`，框架测试 15 项在夹具阶段报错；ci.sh 正式校验走同一路径，会同样失败。合并树计算改为按 git 版本选择：旧版在临时 worktree 中合并并 write-tree，冲突仍拒绝，结束后移除 worktree。同时处理静态检查 33 条：print 改为 logging（普通结果仍走 stdout，供脚本捕获），外部命令解析为绝对路径，拆分超长行；policy.json 的框架摘要随之更新。
+
 ## 验证记录
 
+- 旧版 git 兼容：git 2.34.1 / Python 3.11 容器中框架测试 28 项通过。跨版本协议夹具（基线与源分支分叉且含重命名，真实执行 1 个 UT，不代表 swarm 全量）：git 2.54.1 生成证明，git 2.34.1 经 ci.sh 验证通过、拒绝 11 类无效证明并模拟合入。使用临时策略和本机已有镜像，未使用 policy.json 认可的 runner 镜像。
 - 原生架构与策略 v2：框架定向行为测试 20 项通过（含资源前置校验和 subtest 兼容）。ARM64 双容器夹具真实执行 1 个 UT，证明发布、11 类拒绝场景与模拟合入全部通过；门禁耗时 0.070 秒，CI 总计 0.369 秒。记录位于 outputs/local-ut-protocol/20261221T074044Z-44440/e2e-result.json；此项仍不代表 swarm 全量 UT 验收。
 - 原生定向复测：脱敏、自动审查、团队 fallback、IPC、冷恢复及框架共 1,000 项通过，耗时 66.08 秒，无 worker 崩溃。修复平台假设后，REA 配置测试文件 137 项全部通过，耗时 3.63 秒。
 - 第一次原生全量尝试收集 38,082 个可执行用例及 5 个收集阶段跳过；运行中 Docker 的 32 GiB 虚拟磁盘耗尽，主动中止。11,300 通过、134 跳过、4 失败及 2,375 setup 错误；3 个失败来自上述平台假设，另 1 个失败及批量 setup 错误来自磁盘已满。无成功证明，CI 在 0.057 秒拒绝并确认主干不变。记录位于 outputs/local-ut-e2e/20261221T081649Z-45518/。随后只清理本任务旧诊断容器、诊断卷与不用的 AMD64 下载缓存，保留镜像和 ARM64 依赖。

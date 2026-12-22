@@ -5,6 +5,7 @@ import argparse
 import copy
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,15 @@ import sys
 import tempfile
 import time
 
-from proof import FRAMEWORK, digest, dump, git, inputs, verify, verify_directory
+from proof import (
+    FRAMEWORK, configure_logging, digest, dump, executable, git, inputs, verify, verify_directory,
+)
+
+LOGGER = logging.getLogger(__name__)
+FAILED_REPORT = (
+    '<testsuites><testsuite tests="1" failures="1">'
+    '<testcase name="failed"><failure/></testcase></testsuite></testsuites>'
+)
 
 
 def main() -> None:
@@ -28,12 +37,14 @@ def main() -> None:
     fork = str(exchange / "fork.git")
     upstream = exchange / "upstream.git"
     repo = exchange / "ci-checkout"
-    subprocess.run(["git", "clone", "--quiet", str(upstream), str(repo)], check=True)
+    subprocess.run([executable("git"), "clone", "--quiet", str(upstream), str(repo)], check=True)
     git(repo, "fetch", "--quiet", fork, "refs/heads/feature/local-ut:refs/remotes/fork/pr")
     source = git(repo, "rev-parse", "refs/remotes/fork/pr")
     base = git(repo, "rev-parse", "refs/remotes/origin/develop")
-    request = argparse.Namespace(repo=repo, source=source, base=base, target="develop", fork=fork, policy=args.policy, evidence=None)
-    subprocess.run(["uv", "venv", "--python", sys.executable, str(repo / ".venv")], check=True)
+    request = argparse.Namespace(
+        repo=repo, source=source, base=base, target="develop", fork=fork, policy=args.policy, evidence=None,
+    )
+    subprocess.run([executable("uv"), "venv", "--python", sys.executable, str(repo / ".venv")], check=True)
     event = os.environ.copy()
     event.update(
         PR_SOURCE_URL=fork, PR_SOURCE_BRANCH="feature/local-ut", PR_SOURCE_SHA=source,
@@ -42,11 +53,12 @@ def main() -> None:
     )
     gate_started = time.monotonic()
     gate = subprocess.run(
-        ["bash", str(FRAMEWORK / "ci.sh")], cwd=repo, env=event,
+        [executable("bash"), str(FRAMEWORK / "ci.sh")], cwd=repo, env=event,
         capture_output=True, text=True, check=False,
     )
-    print(gate.stdout, end="")
-    print(gate.stderr, end="", file=sys.stderr)
+    LOGGER.info("%s", gate.stdout.rstrip())
+    if gate.stderr:
+        LOGGER.warning("%s", gate.stderr.rstrip())
     gate_seconds = time.monotonic() - gate_started
     if args.expect_rejection:
         if gate.returncode == 0:
@@ -60,11 +72,14 @@ def main() -> None:
             "ci_seconds": round(time.monotonic() - started, 3),
             "ci_installed_project_dependencies": False, "ci_ran_ut": False,
         })
-        print((exchange / "e2e-result.json").read_text())
+        LOGGER.info("%s", (exchange / "e2e-result.json").read_text(encoding="utf-8"))
         return
     gate.check_returncode()
     evidence_checkout = exchange / "ci-evidence"
-    subprocess.run(["git", "clone", "--quiet", "--single-branch", "--branch", "ut-evidence", fork, str(evidence_checkout)], check=True)
+    subprocess.run([
+        executable("git"), "clone", "--quiet", "--single-branch", "--branch", "ut-evidence",
+        fork, str(evidence_checkout),
+    ], check=True)
     original = next((evidence_checkout / "proofs" / source / base).glob("*/manifest.json")).parent
     rejected = []
     missing = copy.copy(request)
@@ -75,7 +90,10 @@ def main() -> None:
         rejected.append("missing_evidence")
     else:
         raise ValueError("Gate incorrectly accepted a PR without evidence")
-    scenarios = ("source", "base", "identity", "image", "scope", "expired", "checksum", "failed_report", "missing_report", "empty_collection")
+    scenarios = (
+        "source", "base", "identity", "image", "scope", "expired",
+        "checksum", "failed_report", "missing_report", "empty_collection",
+    )
     for scenario in scenarios:
         with tempfile.TemporaryDirectory() as temporary:
             proof = Path(temporary) / "proof"
@@ -98,7 +116,7 @@ def main() -> None:
             elif scenario == "checksum":
                 (proof / "dependencies.txt").write_text("modified\n")
             elif scenario == "failed_report":
-                (proof / "junit.xml").write_text('<testsuites><testsuite tests="1" failures="1"><testcase name="failed"><failure/></testcase></testsuite></testsuites>')
+                (proof / "junit.xml").write_text(FAILED_REPORT)
                 manifest["artifacts"]["junit.xml"] = digest(proof / "junit.xml")
             elif scenario == "missing_report":
                 (proof / "junit.xml").unlink()
@@ -119,7 +137,10 @@ def main() -> None:
         raise ValueError("Source changed before merge")
     expected = inputs(repo, source, base, "develop", fork)["merge_tree"]
     git(repo, "checkout", "--quiet", "-B", "develop", base)
-    git(repo, "-c", "user.name=Simulated CI", "-c", "user.email=ci@localhost", "merge", "--no-ff", "--no-edit", "--no-gpg-sign", source)
+    git(
+        repo, "-c", "user.name=Simulated CI", "-c", "user.email=ci@localhost",
+        "merge", "--no-ff", "--no-edit", "--no-gpg-sign", source,
+    )
     if git(repo, "rev-parse", "HEAD^{tree}") != expected:
         raise ValueError("Merge differs from verified tree")
     git(repo, "push", "origin", "HEAD:refs/heads/develop")
@@ -133,8 +154,9 @@ def main() -> None:
         "gate_seconds": round(gate_seconds, 3),
         "ci_installed_project_dependencies": False, "ci_ran_ut": False,
     })
-    print((exchange / "e2e-result.json").read_text())
+    LOGGER.info("%s", (exchange / "e2e-result.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
+    configure_logging()
     main()

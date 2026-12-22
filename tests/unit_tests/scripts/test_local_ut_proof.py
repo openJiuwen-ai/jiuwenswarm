@@ -79,6 +79,79 @@ def evidence_case(tmp_path: Path) -> tuple:
     return args, evidence, manifest
 
 
+def _diverged_repository(root: Path, source_line: str) -> tuple[Path, str, str]:
+    """Create branches with independent edits, including a rename on the source side."""
+    repo = root / "diverged"
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+    proof.git(repo, "config", "user.name", "Developer")
+    proof.git(repo, "config", "user.email", "developer@example.com")
+
+    def commit(message: str) -> str:
+        proof.git(repo, "add", "--all")
+        proof.git(repo, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", message)
+        return proof.git(repo, "rev-parse", "HEAD")
+
+    lines = [f"line {number}\n" for number in range(20)]
+    (repo / "module.txt").write_text("".join(lines))
+    (repo / "uv.lock").write_text("version = 1\n")
+    root_commit = commit("root")
+    (repo / "module.txt").write_text("".join(["base edit\n", *lines[1:]]))
+    base = commit("base")
+    proof.git(repo, "checkout", "--quiet", "--detach", root_commit)
+    edited = [source_line, *lines[1:]] if source_line else [*lines[:-1], "source edit\n"]
+    (repo / "module.txt").unlink()
+    (repo / "renamed.txt").write_text("".join(edited))
+    return repo, base, commit("source")
+
+
+def test_old_git_computes_the_same_merge_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence from new Git must verify on a CI host whose Git lacks merge-tree --write-tree."""
+    repo, base, source = _diverged_repository(tmp_path, "")
+    head = proof.git(repo, "rev-parse", "HEAD")
+    expected = proof.merge_tree(repo, base, source) if proof.supports_merge_tree() else None
+    monkeypatch.setattr(proof, "supports_merge_tree", lambda: False)
+    tree = proof.merge_tree(repo, base, source)
+    if expected is not None:
+        assert tree == expected
+    merged = proof.git(repo, "show", f"{tree}:renamed.txt").splitlines()
+    assert (merged[0], merged[-1]) == ("base edit", "source edit")
+    assert proof.git(repo, "rev-parse", "HEAD") == head
+    assert proof.git(repo, "status", "--porcelain") == ""
+    assert len(proof.git(repo, "worktree", "list").splitlines()) == 1
+    test_logger.info("Computed merge tree %s without merge-tree --write-tree", tree)
+
+
+@pytest.mark.parametrize("force_old_git", [False, True])
+def test_conflicting_merge_is_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    force_old_git: bool,
+) -> None:
+    """Never bind evidence to a conflicted tree, and clean up the temporary worktree."""
+    repo, base, source = _diverged_repository(tmp_path, "conflicting edit\n")
+    if force_old_git:
+        monkeypatch.setattr(proof, "supports_merge_tree", lambda: False)
+    with pytest.raises(subprocess.CalledProcessError):
+        proof.merge_tree(repo, base, source)
+    assert len(proof.git(repo, "worktree", "list").splitlines()) == 1
+    test_logger.info("Rejected a conflicting merge with force_old_git=%s", force_old_git)
+
+
+@pytest.mark.parametrize("version,supported", [
+    ("git version 2.27.0", False), ("git version 2.37.9", False),
+    ("git version 2.38.0", True), ("git version 2.50.1 (Apple Git-155)", True), ("git version 3.0.0", True),
+])
+def test_merge_tree_support_follows_the_git_version(
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    supported: bool,
+) -> None:
+    """Select the direct merge only on Git 2.38 or newer."""
+    monkeypatch.setattr(proof, "command", lambda args: version)
+    assert proof.supports_merge_tree() is supported
+    test_logger.info("Selected merge support %s for %s", supported, version)
+
+
 def test_matching_evidence_is_accepted(evidence_case: tuple) -> None:
     """A matching full-scope report passes with the source commit's identity."""
     args, evidence, _ = evidence_case

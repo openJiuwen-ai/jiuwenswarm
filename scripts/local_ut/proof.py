@@ -8,9 +8,11 @@ from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -21,11 +23,30 @@ import xml.etree.ElementTree as ET
 FRAMEWORK = Path(__file__).resolve().parent
 EVIDENCE_BRANCH = "ut-evidence"
 ARTIFACTS = ("junit.xml", "collection.json", "dependencies.txt", "execution.log.gz", "report.html.gz")
+LOGGER = logging.getLogger(__name__)
+
+
+def configure_logging() -> None:
+    """Send plain results to stdout, which shell callers capture, and problems to stderr."""
+    results = logging.StreamHandler(sys.stdout)
+    results.addFilter(lambda record: record.levelno < logging.WARNING)
+    problems = logging.StreamHandler(sys.stderr)
+    problems.setLevel(logging.WARNING)
+    logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=[results, problems])
+
+
+def executable(name: str) -> str:
+    """Resolve a required tool to its absolute path."""
+    path = shutil.which(name)
+    if path is None:
+        raise ValueError(f"Required executable not found: {name}")
+    return path
 
 
 def command(args: list[str], *, cwd: Path | None = None) -> str:
     """Run a checked command without shell interpolation."""
-    return subprocess.check_output(args, cwd=cwd, text=True, stderr=subprocess.PIPE).strip()
+    resolved = [executable(args[0]), *args[1:]]
+    return subprocess.check_output(resolved, cwd=cwd, text=True, stderr=subprocess.PIPE).strip()
 
 
 def git(repo: Path, *args: str) -> str:
@@ -75,13 +96,37 @@ def identity(repo: Path, source: str) -> dict:
     return dict(zip(("author_name", "author_email", "committer_name", "committer_email"), values))
 
 
+def supports_merge_tree() -> bool:
+    """Report whether Git can write a merge tree directly, which needs 2.38 or newer."""
+    version = re.search(r"(\d+)\.(\d+)", command(["git", "--version"]))
+    return version is not None and tuple(map(int, version.groups())) >= (2, 38)
+
+
+def merge_tree(repo: Path, base: str, source: str) -> str:
+    """Return the merged tree, rejecting conflicts and leaving the current checkout untouched."""
+    if supports_merge_tree():
+        return git(repo, "merge-tree", "--write-tree", base, source).splitlines()[0]
+    # Older Git merges only in a working tree, so use a disposable one sharing this object store.
+    with tempfile.TemporaryDirectory(prefix="ut-merge-") as temporary:
+        checkout = Path(temporary) / "checkout"
+        git(repo, "worktree", "add", "--quiet", "--detach", str(checkout), base)
+        try:
+            git(
+                checkout, "-c", "user.name=UT Framework", "-c", "user.email=ut@localhost",
+                "merge", "--quiet", "--no-ff", "--no-commit", source,
+            )
+            return git(checkout, "write-tree")
+        finally:
+            git(repo, "worktree", "remove", "--force", str(checkout))
+
+
 def inputs(repo: Path, source: str, base: str, target: str, fork: str) -> dict:
     """Bind evidence to the exact source, target, merge tree, and dependency lock."""
     if target not in ("develop", "dev-stable"):
         raise ValueError("Unsupported target branch")
     source = git(repo, "rev-parse", "--verify", f"{source}^{{commit}}")
     base = git(repo, "rev-parse", "--verify", f"{base}^{{commit}}")
-    tree = git(repo, "merge-tree", "--write-tree", base, source).splitlines()[0]
+    tree = merge_tree(repo, base, source)
     return {
         "source": source, "base": base, "target": target, "fork": fork,
         "merge_tree": tree, "identity": identity(repo, source),
@@ -103,7 +148,8 @@ def statistics(directory: Path) -> dict:
         raise ValueError("JUnit has unsuccessful test cases")
     record = json.loads((directory / "collection.json").read_text(encoding="utf-8"))
     subtests = record.get("subtests", {"passed": 0, "failed": 0, "skipped": 0})
-    if set(subtests) != {"passed", "failed", "skipped"} or any(type(value) is not int or value < 0 for value in subtests.values()):
+    invalid_counts = any(type(value) is not int or value < 0 for value in subtests.values())
+    if set(subtests) != {"passed", "failed", "skipped"} or invalid_counts:
         raise ValueError("Invalid subtest counters")
     if subtests["failed"] or result["tests"] != len(cases) + sum(subtests.values()):
         raise ValueError("Failed or inconsistent JUnit subtest accounting")
@@ -116,7 +162,8 @@ def statistics(directory: Path) -> dict:
     collections = list(record["workers"].values())
     if len(collections) != 2 or not collections[0] or any(ids != collections[0] for ids in collections):
         raise ValueError("Missing, empty, or inconsistent worker collections")
-    collection_skips = [case for case in cases if case.find("skipped") is not None and case.find("skipped").get("message") == "collection skipped"]
+    skips = [skip for case in cases if (skip := case.find("skipped")) is not None]
+    collection_skips = [skip for skip in skips if skip.get("message") == "collection skipped"]
     if len(collection_skips) != len(set(record["skipped_modules"])):
         raise ValueError("Collection skips disagree with JUnit")
     if len(collections[0]) + len(collection_skips) != result["tests"] or result["tests"] <= result["skipped"]:
@@ -140,7 +187,10 @@ def run(args: argparse.Namespace) -> None:
         command(["git", "clone", "--quiet", str(args.bundle), str(repo)])
         bound = inputs(repo, args.source, args.base, args.target, args.fork)
         git(repo, "checkout", "--detach", bound["base"])
-        git(repo, "-c", "user.name=UT Framework", "-c", "user.email=ut@localhost", "merge", "--no-ff", "--no-edit", "--no-gpg-sign", bound["source"])
+        git(
+            repo, "-c", "user.name=UT Framework", "-c", "user.email=ut@localhost",
+            "merge", "--no-ff", "--no-edit", "--no-gpg-sign", bound["source"],
+        )
         if git(repo, "rev-parse", "HEAD^{tree}") != bound["merge_tree"]:
             raise ValueError("Unexpected merge tree")
         env = os.environ.copy()
@@ -149,7 +199,10 @@ def run(args: argparse.Namespace) -> None:
         env.update(UT_OUTPUT=str(directory), UT_FRAMEWORK=str(FRAMEWORK), UT_TARGET=args.target)
         log = directory / "execution.log"
         with log.open("wb") as stream:
-            result = subprocess.run(["bash", str(FRAMEWORK / "run_tests.sh")], cwd=repo, env=env, stdout=stream, stderr=subprocess.STDOUT, check=False)
+            result = subprocess.run(
+                [executable("bash"), str(FRAMEWORK / "run_tests.sh")],
+                cwd=repo, env=env, stdout=stream, stderr=subprocess.STDOUT, check=False,
+            )
         with log.open("rb") as source, gzip.open(directory / "execution.log.gz", "wb") as destination:
             shutil.copyfileobj(source, destination)
         log.unlink()
@@ -164,7 +217,7 @@ def run(args: argparse.Namespace) -> None:
             "finished": datetime.now(timezone.utc).isoformat(), "exit_code": 0,
             "statistics": stats, "artifacts": {name: digest(directory / name) for name in ARTIFACTS},
         })
-        print(f"UT evidence generated: {directory}; {stats}")
+        LOGGER.info("UT evidence generated: %s; %s", directory, stats)
 
 
 def verify_directory(args: argparse.Namespace, directory: Path) -> dict:
@@ -174,9 +227,10 @@ def verify_directory(args: argparse.Namespace, directory: Path) -> dict:
     expected = inputs(args.repo, args.source, args.base, args.target, args.fork)
     if manifest["schema"] != 1 or manifest["inputs"] != expected:
         raise ValueError("Evidence does not match the current PR inputs")
-    if manifest["policy_sha256"] != digest(args.policy) or manifest["image"] != policy["profiles"].get(manifest["platform"]):
+    approved_image = policy["profiles"].get(manifest["platform"])
+    if manifest["policy_sha256"] != digest(args.policy) or manifest["image"] != approved_image:
         raise ValueError("Evidence uses an unapproved policy or runner image")
-    if manifest["platform"] not in policy["profiles"] or manifest["scope"] != policy["scope"] or manifest["exit_code"] != 0:
+    if approved_image is None or manifest["scope"] != policy["scope"] or manifest["exit_code"] != 0:
         raise ValueError("Wrong platform, test scope, or unsuccessful execution")
     now = datetime.now(timezone.utc)
     started = datetime.fromisoformat(manifest["started"])
@@ -198,7 +252,10 @@ def verify(args: argparse.Namespace) -> None:
         # The caller supplies the fork URL and SHAs from trusted PR metadata.
         with tempfile.TemporaryDirectory(prefix="ut-evidence-") as temporary:
             checkout = Path(temporary) / "evidence"
-            command(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--depth=1", "--single-branch", "--branch", EVIDENCE_BRANCH, args.fork, str(checkout)])
+            command([
+                "git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--depth=1",
+                "--single-branch", "--branch", EVIDENCE_BRANCH, args.fork, str(checkout),
+            ])
             git(checkout, "sparse-checkout", "set", f"proofs/{args.source}/{args.base}")
             git(checkout, "checkout", "--quiet", EVIDENCE_BRANCH)
             candidates = sorted((checkout / "proofs" / args.source / args.base).glob("*/manifest.json"), reverse=True)
@@ -213,13 +270,17 @@ def verify(args: argparse.Namespace) -> None:
                     failures.append(str(exc))
             else:
                 raise ValueError(f"No valid evidence: {failures}")
-    print(json.dumps({"verified": True, "run_id": manifest["run_id"], "identity": manifest["inputs"]["identity"], "statistics": manifest["statistics"]}, sort_keys=True))
+    LOGGER.info("%s", json.dumps({
+        "verified": True, "run_id": manifest["run_id"],
+        "identity": manifest["inputs"]["identity"], "statistics": manifest["statistics"],
+    }, sort_keys=True))
 
 
 def publish(args: argparse.Namespace) -> None:
     """Append evidence on the fork branch without force pushes or branch switching."""
     verify_directory(args, args.evidence)
-    bound = json.loads((args.evidence / "manifest.json").read_text())["inputs"]
+    manifest = json.loads((args.evidence / "manifest.json").read_text(encoding="utf-8"))
+    bound = manifest["inputs"]
     signer = identity(args.repo, args.source)
     for attempt in range(3):
         with tempfile.TemporaryDirectory(prefix="ut-publish-") as temporary:
@@ -232,18 +293,21 @@ def publish(args: argparse.Namespace) -> None:
                 git(repo, "checkout", "--quiet", "-B", EVIDENCE_BRANCH, "FETCH_HEAD")
             else:
                 git(repo, "checkout", "--orphan", EVIDENCE_BRANCH)
-            destination = repo / "proofs" / bound["source"] / bound["base"] / json.loads((args.evidence / "manifest.json").read_text())["run_id"]
+            destination = repo / "proofs" / bound["source"] / bound["base"] / manifest["run_id"]
             if destination.exists():
                 if (destination / "manifest.json").read_bytes() == (args.evidence / "manifest.json").read_bytes():
-                    print(f"Evidence already published to {EVIDENCE_BRANCH}")
+                    LOGGER.info("Evidence already published to %s", EVIDENCE_BRANCH)
                     return
                 raise ValueError("Evidence run ID already exists with different contents")
             shutil.copytree(args.evidence, destination)
             git(repo, "add", "proofs")
-            git(repo, "-c", f"user.name={signer['committer_name']}", "-c", f"user.email={signer['committer_email']}", "commit", "--quiet", "--no-gpg-sign", "-m", f"test(ut): record evidence for {bound['source']}")
+            git(
+                repo, "-c", f"user.name={signer['committer_name']}", "-c", f"user.email={signer['committer_email']}",
+                "commit", "--quiet", "--no-gpg-sign", "-m", f"test(ut): record evidence for {bound['source']}",
+            )
             try:
                 git(repo, "push", "origin", f"HEAD:refs/heads/{EVIDENCE_BRANCH}")
-                print(f"Evidence published to {EVIDENCE_BRANCH}")
+                LOGGER.info("Evidence published to %s", EVIDENCE_BRANCH)
                 return
             except subprocess.CalledProcessError:
                 if attempt == 2:
@@ -280,7 +344,7 @@ def main() -> None:
         selected = policy_data(args.policy)["profiles"].get(args.platform)
         if not selected:
             raise ValueError(f"No approved native runner for {args.platform}")
-        print(selected)
+        LOGGER.info("%s", selected)
         return
     if args.command == "policy":
         profiles = {}
@@ -294,17 +358,21 @@ def main() -> None:
         dump(args.output, {
             "schema": 2, "profiles": profiles,
             "scope": "tests/unit_tests", "max_age_days": 90,
-            "framework": {name: digest(FRAMEWORK / name) for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile")},
+            "framework": {
+                name: digest(FRAMEWORK / name)
+                for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile")
+            },
         })
         return
     {"run": run, "verify": verify, "publish": publish}[args.command](args)
 
 
 if __name__ == "__main__":
+    configure_logging()
     try:
         main()
     except (ValueError, KeyError, OSError, ET.ParseError, subprocess.CalledProcessError) as error:
-        print(f"UT evidence rejected: {error}", file=sys.stderr)
+        LOGGER.error("UT evidence rejected: %s", error)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
-            print(error.stderr, file=sys.stderr)
+            LOGGER.error("%s", error.stderr)
         sys.exit(1)
