@@ -749,6 +749,19 @@ if ($FrontendOnly) {
     } else {
         Write-Warning "gitcode-cli has no bundled Windows binary; the GitCode connector will use its existing pip fallback"
     }
+
+    if ($PtcBuildEnabled) {
+        $PtcVerifier = Join-Path $ProjectRoot "scripts\verify_ptc_bundle.py"
+        $PtcVerifyProcess = Start-Process `
+            -FilePath $FrozenExe `
+            -ArgumentList @("`"$PtcVerifier`"") `
+            -Wait `
+            -PassThru `
+            -NoNewWindow
+        if ($PtcVerifyProcess.ExitCode -ne 0) {
+            throw "Frozen PTC native bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+        }
+    }
 }
 
 # Also check reused backends so an older bundle with missing Memory modules
