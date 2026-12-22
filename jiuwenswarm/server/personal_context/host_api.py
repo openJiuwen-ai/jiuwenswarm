@@ -24,6 +24,7 @@ import yaml
 
 from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 from openjiuwen.harness.personal_context import PersonalContext
+from jiuwenswarm.server.personal_context import maintenance_control
 
 from jiuwenswarm.common.config import get_config, get_default_models
 from jiuwenswarm.common.model_retry import build_model_anomaly_detection_rail
@@ -508,6 +509,7 @@ def _project_stored_config(stored: dict[str, object]) -> dict[str, object]:
     projected.pop("native_image_support", None)
     projected.setdefault("vision_mode", "auto")
     projected.setdefault("vision_model_ref", None)
+    projected["maintenance_supported"] = callable(getattr(PersonalContext, "_start_knowledge_maintenance", None))
     services = projected.get("fetch_services", [])
     if not isinstance(services, list) or any(
         not isinstance(service, dict) for service in services
@@ -525,6 +527,8 @@ def _build_core_config(
     raw.pop("provider_credentials", None)
     # 总开关是 Host 侧 UI 状态，Core 配置不感知（extra=forbid）
     raw.pop("master_enabled", None)
+    for field in maintenance_control.FIELDS:
+        raw.pop(field, None)
     raw.pop("model_index", None)
     raw.pop("model_id", None)
     raw.pop("model_client", None)
@@ -642,6 +646,10 @@ def _prepare_stored_config(
         normalized["model_index"] = stored["model_index"]
     normalized["model_id"] = stored.get("model_id")
     normalized["provider_credentials"] = provider_credentials
+    try:
+        normalized.update(maintenance_control.options(stored, profile=candidate.strategy_profile))
+    except ValueError as exc:
+        _raise_host_error(str(exc), reason="parameter_invalid")
     return normalized, candidate
 
 
@@ -769,7 +777,7 @@ async def _validate_repository_pat_for_write(
 class PersonalContextHostAPI:
     """The only JiuwenSwarm API for configuring and controlling embedded PersonalContext."""
 
-    def __init__(self, *, home: str | Path) -> None:
+    def __init__(self, *, home: str | Path, foreground_busy: Callable[[], bool] | None = None) -> None:
         self._home = Path(home).expanduser().resolve()
         self._config_path = self._home / _CONFIG_FILENAME
         self._personal_context = PersonalContext(
@@ -786,6 +794,10 @@ class PersonalContextHostAPI:
         self._operation_lock = asyncio.Lock()
         self._fetch_run_stop_tasks: dict[str, asyncio.Task[None]] = {}
         self._vision_selection_revision = 0
+        self._maintenance_foreground_busy = foreground_busy or (lambda: False)
+        self._maintenance_open = True
+        self._maintenance_driver: asyncio.Task[None] | None = None
+        self._maintenance_wake = asyncio.Event()
         self._refresh_error_language()
 
     @property
@@ -813,6 +825,74 @@ class PersonalContextHostAPI:
 
     def localize_error(self, error: object) -> str:
         return localize_error(error, self._error_language)
+
+    def _maintenance_master_enabled(self) -> bool:
+        return bool(self._maintenance_open and (self._stored_config or {}).get("master_enabled"))
+
+    def _automatic_maintenance_enabled(self) -> bool:
+        return self._maintenance_master_enabled() and bool((self._stored_config or {}).get("maintenance_enabled"))
+
+    def _set_maintenance_access(self, enabled: bool) -> bool:
+        setter = getattr(self._personal_context, "_set_knowledge_maintenance_access", None)
+        if not callable(setter):
+            return False  # Older locked Core keeps its previous behavior.
+        setter(enabled, automatic=self._automatic_maintenance_enabled,
+               foreground_busy=self._maintenance_foreground_busy)
+        return True
+
+    def _sync_knowledge_maintenance(self) -> None:
+        if not self._set_maintenance_access(self._maintenance_master_enabled()):
+            return
+        task = self._maintenance_driver
+        if self._automatic_maintenance_enabled():
+            if task is None or task.done():
+                self._maintenance_driver = asyncio.create_task(
+                    maintenance_control.supervise(self), name="personal-context-maintenance-scheduler",
+                )
+            else:
+                self._maintenance_wake.set()
+        else:
+            self._maintenance_wake.set()
+
+    async def _try_automatic_maintenance(self) -> None:
+        if not self._automatic_maintenance_enabled() or self._maintenance_foreground_busy():
+            return
+        core = self._personal_context
+        if await core._automatic_knowledge_maintenance_due() and self._automatic_maintenance_enabled():
+            await self._begin_knowledge_maintenance(automatic=True)
+
+    async def _begin_knowledge_maintenance(self, *, automatic: bool) -> dict[str, object]:
+        stored = self._stored_config or {}
+        options = maintenance_control.options(stored, profile=stored.get("strategy_profile"))
+        status = await self._personal_context._start_knowledge_maintenance(
+            max_directories=options["maintenance_max_directories"],
+            max_documents=options["maintenance_max_documents"],
+            automatic=automatic, foreground_busy=self._maintenance_foreground_busy,
+            automation_enabled=self._automatic_maintenance_enabled,
+        )
+        return maintenance_control.public_status(status)
+
+    async def start_knowledge_maintenance(self) -> dict[str, object]:
+        """Manually start maintenance even when automatic collection is off."""
+        if not self._maintenance_master_enabled():
+            _raise_host_error("PersonalContext maintenance is disabled", reason="maintenance_disabled")
+        if not self._set_maintenance_access(True):
+            _raise_host_error("Core has no knowledge maintenance capability", reason="maintenance_unavailable")
+        # Optional admission performs disk I/O and must not own the Host lock
+        # used to start or finish ordinary collection.
+        return await self._begin_knowledge_maintenance(automatic=False)
+
+    async def stop_knowledge_maintenance(self) -> dict[str, object]:
+        stop = getattr(self._personal_context, "_stop_knowledge_maintenance", None)
+        if not callable(stop):
+            return {"supported": False}
+        return maintenance_control.public_status(await stop())
+
+    async def get_knowledge_maintenance_status(self) -> dict[str, object]:
+        status = getattr(self._personal_context, "_knowledge_maintenance_status", None)
+        if not callable(status):
+            return {"supported": False}
+        return maintenance_control.public_status(await status())
 
     def _refresh_embedding_configuration(self) -> None:
         model_name, base_url, api_key = _global_embedding_values()
@@ -907,6 +987,7 @@ class PersonalContextHostAPI:
         if same_runtime_configuration and (candidate.collection_enabled or not shutdown_pending):
             _publish_yaml(self._config_path, payload)
             self._stored_config = deepcopy(stored)
+            self._sync_knowledge_maintenance()
             return
 
         if previous is not None and previous.max_context_size_mb != candidate.max_context_size_mb:
@@ -991,6 +1072,7 @@ class PersonalContextHostAPI:
 
             self._config = candidate
             self._stored_config = deepcopy(stored)
+            self._sync_knowledge_maintenance()
         except BaseException as exc:
             if disabled_yaml_published and phase == "stop":
                 if isinstance(exc, asyncio.CancelledError):
@@ -1102,6 +1184,7 @@ class PersonalContextHostAPI:
                 published = True
             self._config = candidate
             self._stored_config = deepcopy(stored)
+            self._sync_knowledge_maintenance()
         except BaseException as exc:
             if preserve_disabled_intent and published:
                 if isinstance(exc, asyncio.CancelledError):
@@ -1178,7 +1261,7 @@ class PersonalContextHostAPI:
             "max_context_size_mb",
             "vision_mode",
             "vision_model_ref",
-        }
+        } - maintenance_control.FIELDS
         if unknown:
             _raise_host_error(
                 "runtime patch contains unsupported fields", reason="parameter_invalid"
@@ -1225,6 +1308,12 @@ class PersonalContextHostAPI:
             stored = deepcopy(self._stored_config)
             stored.update(deepcopy(patch))
             stored, candidate = _prepare_stored_config(stored, selected_vision=selected, swarm_config=snapshot)
+            if patch and set(patch) <= maintenance_control.FIELDS:
+                # Workload and scheduler settings belong to the Host and need not restart collection.
+                _publish_yaml(self._config_path, _serialize_config(stored))
+                self._stored_config = stored
+                self._sync_knowledge_maintenance()
+                return await self.get_runtime_config()
             if set(patch) == {"max_context_size_mb"} and self._config is not None:
                 candidate = _preserve_vision_snapshot(candidate, self._config)
             await self._apply_configuration_locked(
@@ -1381,6 +1470,7 @@ class PersonalContextHostAPI:
                         await self._start_collection_with_embedding()
                         await self._personal_context.start_agent_use()
                     else:
+                        self._set_maintenance_access(False)
                         await self._personal_context.stop_agent_use()
                         await self._personal_context.stop_collection(
                             timeout_seconds=_STOP_TIMEOUT_SECONDS
@@ -2144,6 +2234,7 @@ class PersonalContextHostAPI:
         """Load the file once when needed and start the configured Core."""
 
         async with self._operation_lock:
+            self._maintenance_open = True
             if self._config is None:
                 raw = await asyncio.to_thread(_read_yaml, self._config_path)
                 if raw is None:
@@ -2165,6 +2256,7 @@ class PersonalContextHostAPI:
                     ) from None
                 self._config = config
                 self._stored_config = stored
+            self._sync_knowledge_maintenance()
             config = self._config
             if config is None or not config.collection_enabled:
                 return
@@ -2214,6 +2306,12 @@ class PersonalContextHostAPI:
 
         cancel_authorization(self._bilibili_state)
         async with self._operation_lock:
+            self._maintenance_open = False
+            self._sync_knowledge_maintenance()
+            if self._maintenance_driver is not None:
+                self._maintenance_driver.cancel()
+                await asyncio.gather(self._maintenance_driver, return_exceptions=True)
+                self._maintenance_driver = None
             try:
                 await self._personal_context.deactivate_runtime(
                     timeout_seconds=timeout_seconds
@@ -2248,6 +2346,7 @@ class PersonalContextHostAPI:
                 discard()
             self._config = None
             self._stored_config = None
+            self._sync_knowledge_maintenance()
             return
         await self._personal_context.set_configuration(previous)
         if was_active and previous.collection_enabled:
@@ -2255,3 +2354,4 @@ class PersonalContextHostAPI:
             await self._personal_context.activate_runtime()
         self._config = previous
         self._stored_config = deepcopy(previous_stored)
+        self._sync_knowledge_maintenance()

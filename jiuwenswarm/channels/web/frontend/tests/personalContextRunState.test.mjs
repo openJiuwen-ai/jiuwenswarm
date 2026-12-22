@@ -33,6 +33,7 @@ await build({
           [
             '../../services/personalContextApi',
             `
+          export const pcApi = {};
           export const PROVIDER_ORDER = ['local_files', 'bilibili'];
           export const PROVIDER_LABEL_KEYS = { local_files: 'local', bilibili: 'bilibili' };
           export const FREQUENCY_SECONDS = { hour: 3600, day: 86400 };
@@ -223,7 +224,7 @@ test('missing local Bilibili components return to PCS while external ASR keeps i
   }
 });
 
-test('unchanged collections hide capacity results without overwriting collection status', async () => {
+test('collection cards exclude capacity results without overwriting collection status', async () => {
   const result = {
     no_new_content: true,
     capacity_maintenance: { status: 'succeeded', removed_count: 3 },
@@ -236,7 +237,7 @@ test('unchanged collections hide capacity results without overwriting collection
     assert.equal(unchanged.result, 'personalContext.services.noNewContent');
     const incomplete = await renderStatus({ runState: 'succeeded', result: { capacity_maintenance: { status } } });
     assert.equal(incomplete.card, 'personalContext.services.stateCompleted');
-    assert.equal(incomplete.result, 'personalContext.services.capacityIncomplete');
+    assert.equal(incomplete.result, undefined);
   }
 });
 
@@ -491,8 +492,6 @@ test('successful and partially successful runs append their token usage to the e
     assert.equal(card.result, [
       'personalContext.services.createdNodes:18/18',
       'personalContext.services.updatedNodes:3',
-      'personalContext.services.capacityRemoved:2',
-      'personalContext.services.capacityIncomplete',
       'personalContext.services.tokenUsage:12.4K',
     ].join(' · '));
     assert.equal(card.card, runState === 'partial_succeeded'

@@ -149,8 +149,15 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
             self._personal_context_host_instance = PersonalContextHostAPI(
                 home=get_personal_context_dir(),
+                foreground_busy=self._pcs_foreground_busy,
             )
         return self._personal_context_host_instance
+
+    def _pcs_foreground_busy(self) -> bool:
+        """Do not schedule optional PCS work while a user conversation is streaming."""
+        return any(
+            not task.done() for tasks in self._session_stream_tasks.values() for task in tasks
+        )
 
     @_personal_context_host.setter
     def _personal_context_host(self, host: Any) -> None:

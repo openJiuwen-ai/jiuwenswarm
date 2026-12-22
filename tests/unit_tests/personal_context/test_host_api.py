@@ -1496,6 +1496,9 @@ async def test_repository_pat_first_authorization_creates_minimal_stopped_config
     assert [name for name, _value in core.calls] == ["set_configuration"]
     saved = yaml.safe_load(host._config_path.read_text(encoding="utf-8"))
     expected = {
+        "maintenance_enabled": False,
+        "maintenance_max_directories": 5,
+        "maintenance_max_documents": 50,
         "vision_mode": "auto",
         "vision_model_ref": None,
         "master_enabled": False,
@@ -3383,6 +3386,7 @@ async def test_previous_stop_failure_preserves_old_configuration(
     old_yaml = (host._home / "personal_context.yaml").read_bytes()
     core.calls.clear()
     core.snapshot_result = SimpleNamespace(state="RUNNING")
+
     core.deactivate_error = RuntimeError("stop failed")
     with pytest.raises(Exception) as caught:
         await host.configure(_config(enabled=True, root_dir=tmp_path, interval=120.0))
@@ -3508,6 +3512,10 @@ async def test_replace_failure_restores_old_configuration_and_active_runtime(
     core.calls.clear()
     core.snapshot_result = SimpleNamespace(state="RUNNING")
 
+    maintenance_access = []
+    monkeypatch.setattr(core, "_set_knowledge_maintenance_access",
+        lambda enabled, **kwargs: maintenance_access.append(enabled), raising=False)
+
     def fail_replace(_source: object, _target: object) -> None:
         raise OSError("replace failed")
 
@@ -3529,6 +3537,7 @@ async def test_replace_failure_restores_old_configuration_and_active_runtime(
     assert host._stored_config == old_stored_config
     assert (host._home / "personal_context.yaml").read_bytes() == old_yaml
     assert caught.value.status.name == "CONTEXT_PROACTIVE_FILE_EXECUTION_ERROR"
+    assert maintenance_access and maintenance_access[-1] is True
 
 
 @pytest.mark.asyncio

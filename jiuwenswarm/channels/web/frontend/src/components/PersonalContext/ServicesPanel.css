@@ -894,3 +894,54 @@
     transform: rotate(360deg);
   }
 }
+
+.pc-services__maintenance {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 8px;
+  padding: 14px 18px;
+  border: 1px solid var(--color-settings-border);
+  border-radius: 16px;
+}
+
+.pc-services__maintenance-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.pc-services__maintenance-details {
+  display: grid;
+  gap: 8px;
+  max-height: min(32vh, 280px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--color-settings-border);
+}
+
+.pc-services__maintenance-batch {
+  padding: 8px 0 0;
+  border-top: 1px solid var(--color-settings-border);
+}
+
+.pc-services__maintenance-details p {
+  margin: 0;
+}
+
+.pc-services__maintenance-task {
+  padding: 12px;
+  border: 1px solid var(--color-settings-border);
+  border-radius: 12px;
+}
+
+.pc-services__maintenance-task h4 {
+  margin: 0 0 8px;
+}
+
+.pc-services__maintenance-history {
+  display: grid;
+  gap: 10px;
+}

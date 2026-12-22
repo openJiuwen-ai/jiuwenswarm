@@ -17,6 +17,7 @@ import { SettingRow } from '../../features/settings/components/SettingRow';
 import { SettingItemRenderer } from '../../features/settings/components/SettingItemRenderer';
 import { personalContextCapacitySetting } from '../../features/settings/modules/personalContext/capacitySetting';
 import { personalContextAgentUseSetting } from '../../features/settings/modules/personalContext/agentUseSetting';
+import { personalContextMaintenanceSettings } from '../../features/settings/modules/personalContext/maintenanceSettings';
 import ModelPicker from '../ModelPicker';
 import { usePersonalContextStore } from '../../stores';
 import { useSessionStore } from '../../stores';
@@ -318,6 +319,25 @@ export function PersonalContextSettingsPanel({
     );
   }
 
+  const modelSetting = (
+    <SettingRow
+      title={t('personalContext.settings.model')}
+      description={t('personalContext.settings.modelHint')}
+    >
+      <ModelPicker
+        testIdPrefix="personal-context-model"
+        excludeFreeModels
+        value={currentModelName}
+        onChange={(modelName) => {
+          const idx = availableModels.findIndex((m) => m.model_name === modelName);
+          if (idx >= 0) handleModel(idx);
+        }}
+        includeModelGroups={false}
+        disabled={!isConnected || !!pendingWrites.model_index || visibleModels.length === 0}
+      />
+    </SettingRow>
+  );
+
   return (
     <div className="pc-settings" data-testid="personal-context-settings">
       {error && (
@@ -408,23 +428,7 @@ export function PersonalContextSettingsPanel({
               onEditingChange={handleCapacityEditingChange}
             />
 
-            {/* 上下文整理模型 */}
-            <SettingRow
-              title={t('personalContext.settings.model')}
-              description={t('personalContext.settings.modelHint')}
-            >
-              <ModelPicker
-                testIdPrefix="personal-context-model"
-                excludeFreeModels
-                value={currentModelName}
-                onChange={(modelName) => {
-                  const idx = availableModels.findIndex((m) => m.model_name === modelName);
-                  if (idx >= 0) handleModel(idx);
-                }}
-                includeModelGroups={false}
-                disabled={!isConnected || !!pendingWrites.model_index || visibleModels.length === 0}
-              />
-            </SettingRow>
+            {modelSetting}
 
             {/* 内容采集授权 */}
             <div className="pc-settings__card-row pc-settings__card-row--auth">
@@ -526,6 +530,14 @@ export function PersonalContextSettingsPanel({
             </div>
           </>
         )}
+        {!config.collection_enabled && config.maintenance_supported && modelSetting}
+        {config.maintenance_supported && personalContextMaintenanceSettings.map((item) => (
+          <SettingItemRenderer
+            key={item.id}
+            item={item}
+            disabled={!isConnected || configNeedsReconciliation || runtimeStopping}
+          />
+        ))}
           </>
         )}
       </div>

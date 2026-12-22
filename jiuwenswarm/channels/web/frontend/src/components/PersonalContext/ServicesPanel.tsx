@@ -40,6 +40,7 @@ import feishuIcon from '../../assets/settings/channels/feishu.svg';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import bilibiliIcon from '../../assets/pcs-bilibili.svg';
+import { KnowledgeMaintenancePanel } from './KnowledgeMaintenancePanel';
 import './ServicesPanel.css';
 
 const POLL_INTERVAL_MS = 5000;
@@ -118,6 +119,12 @@ export function PersonalContextServicesPanel({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<FetchServiceConfig | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<FetchProvider>(PROVIDER_ORDER[0]);
+  const refreshAfterMaintenance = useCallback(async () => {
+    if (usePersonalContextStore.getState().loadingGraph) return false;
+    await loadGraph();
+    return true;
+  }, [loadGraph]);
+  const [maintenanceSelected, setMaintenanceSelected] = useState(false);
   /** 用户是否手动点过分类；为 true 后不再自动切换默认分类。 */
   const [userTouched, setUserTouched] = useState(false);
   /** 上次轮询时是否有采集活动，用于运行→空闲边界补一次图谱刷新。 */
@@ -332,20 +339,20 @@ export function PersonalContextServicesPanel({
           </div>
         </div>
 
-                <div className="pc-services__layout">
+        <div className="pc-services__layout">
           {/* 左侧：内容源分类 */}
           <aside className="pc-services__categories">
             <div className="pc-services__categories-title">{t('personalContext.services.knowledgeSource')}</div>
             {PROVIDER_ORDER.map((p) => {
               const count = services.filter((s) => s.provider === p).length;
-              const active = p === selectedProvider;
+              const active = !maintenanceSelected && p === selectedProvider;
               const authorized = isProviderAuthorized(p);
               return (
                 <button
                   key={p}
                   type="button"
                   className={`pc-services__cat${active ? ' is-active' : ''}${!authorized ? ' is-disabled' : ''}`}
-                  onClick={() => { setSelectedProvider(p); setUserTouched(true); }}
+                  onClick={() => { setSelectedProvider(p); setMaintenanceSelected(false); setUserTouched(true); }}
                 >
                   <span className={'pc-services__cat-icon' + (p === 'gitcode' ? ' pc-services__cat-icon--gitcode' : '')}>
                     <img src={PROVIDER_ICON[p]} alt="" />
@@ -365,10 +372,23 @@ export function PersonalContextServicesPanel({
                 </button>
               );
             })}
+            <button type="button" className={`pc-services__cat${maintenanceSelected ? ' is-active' : ''}`}
+              data-testid="personal-context-maintenance-category"
+              onClick={() => { setMaintenanceSelected(true); setUserTouched(true); }}>
+              <span className="pc-services__cat-name">{t('personalContext.maintenance.title')}</span>
+            </button>
           </aside>
 
           {/* 右侧：当前分类内容 */}
           <section className="pc-services__list">
+            {maintenanceSelected ? <KnowledgeMaintenancePanel isConnected={isConnected} refreshKnowledge={refreshAfterMaintenance}
+              collectionSettled={(run) => !run.collection || !config?.fetch_services.some(
+                (service) => service.service_id === run.collection?.service_id,
+              ) || (runHistories[run.collection.service_id] ?? []).some(
+                (record) => !!record.finished_at && (record.run_id === run.collection?.run_id || (
+                  !!run.collection?.finished_at && runTimestampValue(record.finished_at) >= runTimestampValue(run.collection.finished_at)
+                )),
+              )} /> : <>
             <div className="pc-services__list-head">
               <div className="pc-services__list-head-left">
                 <span className={'pc-services__list-icon' + (selectedProvider === 'gitcode' ? ' pc-services__list-icon--gitcode' : '')}>
@@ -435,6 +455,7 @@ export function PersonalContextServicesPanel({
                 ))}
               </div>
             )}
+            </>}
           </section>
         </div>
         </div>
@@ -649,17 +670,16 @@ const ServiceCard = memo(function ServiceCard({
     const amount = total >= 1000 ? `${Number((total / 1000).toFixed(1))}K` : String(total);
     usageText = t('personalContext.services.tokenUsage', { amount });
   }
-  const capacity = terminalRun && resultRun.no_new_content !== true ? resultRun.capacity_maintenance : undefined;
   const resultText = [
     collectionResultText,
     resultRun?.collection_coverage?.pending_items ? t('personalContext.bilibili.pendingItems', { count: resultRun.collection_coverage.pending_items }) : '',
     resultRun?.collection_coverage?.incomplete_lanes?.length ? t('personalContext.bilibili.discoveryIncomplete') : '',
-    capacity?.removed_count ? t('personalContext.services.capacityRemoved', { count: capacity.removed_count }) : '',
-    capacity && capacity.status !== 'succeeded' ? t('personalContext.services.capacityIncomplete') : '',
     usageText,
   ].filter(Boolean).join(' · ');
 
   const percent = progress?.progress_percent;
+  const auditPhase = progress?.phase?.startsWith('reviewing') ? 'reviewing'
+    : progress?.phase?.startsWith('repairing') ? 'correcting' : progress?.phase === 'queued' ? 'queued' : null;
   const visionResultText = terminalRun
     ? visionRunResultMessages(resultRun).map((message) => t(message.key, { count: message.count })).join(' · ')
     : '';
@@ -844,6 +864,8 @@ const ServiceCard = memo(function ServiceCard({
           )}
         </div>
       )}
+      {hasProgress && auditPhase && <div className="pc-services__result">{t(`personalContext.services.phases.${auditPhase}`)}</div>}
+      {terminalRun && resultRun.collection_audit === 'incomplete' && <div className="pc-services__result">{t('personalContext.services.auditIncomplete')}</div>}
       {visionResultText && (
         <div className="pc-services__result" data-testid="personal-context-service-vision-result">{visionResultText}</div>
       )}
