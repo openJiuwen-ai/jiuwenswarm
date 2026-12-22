@@ -148,6 +148,13 @@ async def test_init_failure_evicts_cache_for_retry(tmp_path):
     # 剔除契约: 初始化失败仅剔除缓存, 不主动关闭 backend(其可能由
     # _ensure_initialized 兜底自愈, 已装配 rail 代理仍持有引用)
     assert evicted.closed is False
+    # 后台 close Task 的登记与回收跨事件循环调度；全量并行跑测时它可能尚未
+    # 执行完 done callback。显式等待收敛后再断言，避免与被测逻辑无关的假红。
+    for close_task in tuple(m._SSAS_CLOSE_TASKS):
+        if not close_task.done():
+            await asyncio.wait_for(
+                asyncio.gather(close_task, return_exceptions=True), timeout=5.0
+            )
     with m._SSAS_INIT_TASKS_LOCK:
         assert len(m._SSAS_CLOSE_TASKS) == 0
 
