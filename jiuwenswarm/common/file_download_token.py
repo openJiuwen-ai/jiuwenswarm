@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 _DEFAULT_EXPIRES_SECONDS = 600
 _SECRET_ENV_KEY = "JIUWENSWARM_FILE_DOWNLOAD_SECRET"
 _SECRET_FILE_NAME = ".file_download_secret"
+_SECRET_RECORD_ID = "jiuwenswarm/config/file_download_secret"
+_SECRET_RECORD_KIND = "file_download_secret"
+_SECRET_LOCK_TIMEOUT = 10.0
 _MAX_SECRET_FILE_CHARS = 4096
 _DOWNLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_DOWNLOAD_HTTP_BASE"
 _UPLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_UPLOAD_HTTP_BASE"
@@ -56,42 +59,312 @@ PURPOSE_SKILL_CONTENT_IMAGE = "skill_content_image"
 PURPOSE_ASSET_EXPORT = "asset_export"
 
 
-def _get_secret_file_path() -> Path:
-    workspace = os.getenv("JIUWENSWARM_WORKSPACE")
+_EPHEMERAL_SECRETS: dict[str, str] = {}
+
+
+def _secret_file_path_for_env(env) -> Path:
+    workspace = env.get("JIUWENSWARM_WORKSPACE")
     if workspace:
         return Path(workspace) / "config" / _SECRET_FILE_NAME
+    data_dir = env.get("JIUWENSWARM_DATA_DIR")
+    if data_dir:
+        return Path(data_dir) / "config" / _SECRET_FILE_NAME
     return Path.home() / ".jiuwenswarm" / "config" / _SECRET_FILE_NAME
 
 
-def _load_or_create_secret() -> str:
-    secret = os.getenv(_SECRET_ENV_KEY)
-    if secret and len(secret) >= 32:
-        return secret
+def _get_secret_file_path() -> Path:
+    return _secret_file_path_for_env(os.environ)
 
-    secret_file = _get_secret_file_path()
+
+def _candidate_secret_file_paths(env=None) -> list[Path]:
+    env = os.environ if env is None else env
+    workspace = env.get("JIUWENSWARM_WORKSPACE")
+    if workspace:
+        return [Path(workspace) / "config" / _SECRET_FILE_NAME]
+    paths: list[Path] = []
+    data_dir = env.get("JIUWENSWARM_DATA_DIR")
+    if data_dir:
+        paths.append(Path(data_dir) / "config" / _SECRET_FILE_NAME)
+    legacy = Path.home() / ".jiuwenswarm" / "config" / _SECRET_FILE_NAME
+    if legacy not in paths:
+        paths.append(legacy)
+    return paths
+
+
+def _security_gateway_available() -> bool:
+    try:
+        from jiuwenswarm.common.security.security_gateway import security_gateway_enabled
+
+        return bool(security_gateway_enabled())
+    except Exception:  # noqa: BLE001 - optional dependency / startup import must stay light
+        return False
+
+
+def _security_gateway_reference() -> str:
+    from jiuwenswarm.common.security.security_gateway import reference_for_record
+
+    return reference_for_record(_SECRET_RECORD_ID)
+
+
+def _load_secret_from_vault() -> str | None:
+    if not _security_gateway_available():
+        return None
+    try:
+        from jiuwenswarm.common.security.security_gateway import get_secret
+
+        value = get_secret(
+            _security_gateway_reference(),
+            field_path="file_download_secret",
+        )
+    except Exception:  # noqa: BLE001 - missing record is the normal first-run path
+        return None
+    value = str(value or "").strip()
+    return value if len(value) >= 32 else None
+
+
+def _write_secret_file(secret_file: Path, contents: str) -> bool:
+    try:
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        secret_file.write_text(contents, encoding="utf-8")
+        os.chmod(secret_file, 0o600)
+        return True
+    except Exception:  # noqa: BLE001 - callers keep the in-memory secret
+        logger.warning("[WebFileDownload] 写入密钥文件失败，使用内存密钥（重启后失效）")
+        return False
+
+
+def _store_secret_in_vault(secret: str) -> str | None:
+    try:
+        from jiuwenswarm.common.security.security_gateway import put_secret
+
+        return put_secret(
+            _SECRET_RECORD_ID,
+            secret,
+            kind=_SECRET_RECORD_KIND,
+            meta={"purpose": "file_download"},
+        )
+    except Exception as exc:  # noqa: BLE001 - keep file fallback when vault is unavailable
+        logger.warning("[WebFileDownload] 写入 security gateway 失败，回退明文密钥文件: %s", exc)
+        return None
+
+
+def _read_secret_file_state(secret_file: Path) -> tuple[str | None, str]:
+    """Return ``(secret, state)`` for one secret file.
+
+    States: ``ok``, ``plaintext``, ``missing``, ``invalid`` and
+    ``reference_unresolved``.  An unresolved reference must not be treated as
+    a missing secret: rotating it would invalidate every previously issued
+    download link, so callers keep the file untouched and use an ephemeral
+    in-memory secret until the vault is available again.
+    """
     try:
         with secret_file.open(encoding="utf-8") as handle:
             contents = handle.read(_MAX_SECRET_FILE_CHARS + 1)
-        if len(contents) > _MAX_SECRET_FILE_CHARS:
-            logger.warning("[WebFileDownload] 密钥文件超过 %d 个字符，将重新生成密钥", _MAX_SECRET_FILE_CHARS)
-        else:
-            existing = contents.strip()
-            if len(existing) >= 32:
-                return existing
     except FileNotFoundError:
-        pass
-    except Exception:
+        return None, "missing"
+    except Exception:  # noqa: BLE001 - unreadable file is replaced below
         logger.debug("[WebFileDownload] 读取密钥文件失败，将重新生成")
+        return None, "invalid"
+    if len(contents) > _MAX_SECRET_FILE_CHARS:
+        logger.warning("[WebFileDownload] 密钥文件超过 %d 个字符，将重新生成密钥", _MAX_SECRET_FILE_CHARS)
+        return None, "invalid"
+    existing = contents.strip()
+    if existing.startswith("sg://"):
+        try:
+            from jiuwenswarm.common.security.security_gateway import get_secret
 
-    new_secret = secrets.token_hex(32)
+            resolved = get_secret(existing, field_path="file_download_secret").strip()
+        except Exception as exc:  # noqa: BLE001 - keep the reference for a later retry
+            logger.warning("[WebFileDownload] 密钥引用解析失败: %s", exc)
+            return None, "reference_unresolved"
+        if len(resolved) >= 32:
+            return resolved, "ok"
+        logger.warning("[WebFileDownload] 密钥引用内容无效")
+        return None, "reference_unresolved"
+    if len(existing) >= 32:
+        return existing, "plaintext"
+    return None, "invalid"
+
+
+def _load_existing_secret(primary: Path | None = None) -> tuple[str | None, str, Path | None]:
+    paths = _candidate_secret_file_paths()
+    if primary is not None and primary not in paths:
+        paths = [primary, *paths]
+    first_state = "missing"
+    for path in paths:
+        secret, state = _read_secret_file_state(path)
+        if state == "missing":
+            continue
+        if path != primary and state == "reference_unresolved":
+            logger.warning(
+                "[WebFileDownload] 旧路径密钥引用无法解析，按当前数据根重新初始化: %s",
+                path,
+            )
+            continue
+        if state in ("ok", "plaintext", "reference_unresolved"):
+            return secret, state, path
+        first_state = state
+    return None, first_state, None
+
+
+def _ephemeral_secret(secret_file: Path) -> str:
+    key = str(secret_file)
+    cached = _EPHEMERAL_SECRETS.get(key)
+    if not cached:
+        cached = secrets.token_hex(32)
+        _EPHEMERAL_SECRETS[key] = cached
+    return cached
+
+
+def _migrate_plaintext_secret(source: Path, target: Path, secret: str) -> None:
+    if not _security_gateway_available():
+        return
+    reference = _store_secret_in_vault(secret)
+    if not reference:
+        return
+    _write_secret_file(target, reference)
+    if source != target:
+        logger.warning(
+            "[WebFileDownload] 旧明文密钥文件属于另一数据根，保留原文件以免其他实例无法解析: %s",
+            source,
+        )
+
+
+def _load_or_create_secret_locked(secret_file: Path) -> str:
+    existing, state, source = _load_existing_secret(secret_file)
+    if state == "ok":
+        if source is not None and source != secret_file:
+            raw = source.read_text(encoding="utf-8").strip()
+            if raw.startswith("sg://"):
+                _write_secret_file(secret_file, raw)
+        return existing
+    if state == "plaintext":
+        if existing:
+            _migrate_plaintext_secret(source or secret_file, secret_file, existing)
+            return existing
+    if state == "reference_unresolved":
+        logger.warning("[WebFileDownload] 密钥引用暂时无法解析，本次使用内存密钥且不改写文件")
+        return _ephemeral_secret(secret_file)
+
     try:
         secret_file.parent.mkdir(parents=True, exist_ok=True)
-        secret_file.write_text(new_secret, encoding="utf-8")
-        os.chmod(secret_file, 0o600)
-    except Exception:
-        logger.warning("[WebFileDownload] 写入密钥文件失败，使用内存密钥（重启后失效）")
+    except Exception:  # noqa: BLE001 - keep the file fallback best effort
+        logger.debug("[WebFileDownload] 创建密钥目录失败", exc_info=True)
 
+    existing = _load_secret_from_vault()
+    if existing:
+        if _security_gateway_available():
+            _write_secret_file(secret_file, _security_gateway_reference())
+        return existing
+
+    new_secret = secrets.token_hex(32)
+    if _security_gateway_available():
+        reference = _store_secret_in_vault(new_secret)
+        if reference:
+            _write_secret_file(secret_file, reference)
+        else:
+            logger.warning("[WebFileDownload] 写入 security gateway 失败，本次使用内存密钥且不写明文")
+            return _ephemeral_secret(secret_file)
+        return new_secret
+    _write_secret_file(secret_file, new_secret)
     return new_secret
+
+
+def _migrate_plaintext_file_if_present(env=None) -> None:
+    secret_file = _secret_file_path_for_env(os.environ if env is None else env)
+    existing, state = _read_secret_file_state(secret_file)
+    if state != "plaintext" or not existing:
+        return
+    try:
+        import portalocker
+
+        lock_path = secret_file.with_name(secret_file.name + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(str(lock_path), mode="a+", timeout=_SECRET_LOCK_TIMEOUT):
+            existing, state = _read_secret_file_state(secret_file)
+            if state == "plaintext" and existing:
+                _migrate_plaintext_secret(secret_file, secret_file, existing)
+    except Exception:  # noqa: BLE001 - env key still wins; migration is best effort
+        logger.debug("[WebFileDownload] 迁移环境变量覆盖下的明文密钥文件失败", exc_info=True)
+
+
+def _load_or_create_secret(secret_file: Path | None = None) -> str:
+    secret = os.getenv(_SECRET_ENV_KEY)
+    if secret and len(secret) >= 32:
+        _migrate_plaintext_file_if_present()
+        return secret
+
+    secret_file = secret_file or _get_secret_file_path()
+    try:
+        import portalocker
+
+        lock_path = secret_file.with_name(secret_file.name + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(str(lock_path), mode="a+", timeout=_SECRET_LOCK_TIMEOUT):
+            return _load_or_create_secret_locked(secret_file)
+    except Exception:  # noqa: BLE001 - locking is best effort, keep the file fallback
+        logger.debug("[WebFileDownload] 获取密钥文件锁失败，降级无锁处理", exc_info=True)
+        return _load_or_create_secret_locked(secret_file)
+
+
+def _read_raw_secret_file(secret_file: Path) -> str | None:
+    try:
+        with secret_file.open(encoding="utf-8") as handle:
+            contents = handle.read(_MAX_SECRET_FILE_CHARS + 1)
+    except Exception:  # noqa: BLE001 - missing/unreadable is not a reference
+        return None
+    if len(contents) > _MAX_SECRET_FILE_CHARS:
+        return None
+    return contents.strip()
+
+
+def inject_file_download_secret_env(
+    env: dict[str, str], *, create: bool = False
+) -> None:
+    """Expose the resolved secret to child processes such as Gateway.
+
+    Gateway carries a copy of this module that cannot resolve ``sg://``
+    references; passing the plaintext through the environment keeps its
+    signing/validation in sync with AgentServer and the Web app.  This helper
+    is read-only unless ``create=True``; launchers that may run before the
+    workspace is initialized must stay read-only.
+    """
+    if env.get(_SECRET_ENV_KEY) and len(env[_SECRET_ENV_KEY]) >= 32:
+        if create:
+            _migrate_plaintext_file_if_present(env)
+        return
+    try:
+        paths = _candidate_secret_file_paths(env)
+        for secret_file in paths:
+            raw = _read_raw_secret_file(secret_file)
+            if raw is None:
+                continue
+            if raw.startswith("sg://"):
+                try:
+                    from jiuwenswarm.common.security.security_gateway import get_secret
+
+                    secret = get_secret(raw, field_path="file_download_secret").strip()
+                except Exception:  # noqa: BLE001 - do not create a competing secret
+                    logger.warning(
+                        "[WebFileDownload] 无法解析密钥引用，Gateway 子进程将不会获得下载密钥: %s",
+                        secret_file,
+                    )
+                    if not create or secret_file == paths[0]:
+                        return
+                    continue
+                if len(secret) >= 32:
+                    env[_SECRET_ENV_KEY] = secret
+                return
+            if len(raw) >= 32:
+                env[_SECRET_ENV_KEY] = raw
+                return
+        if not create:
+            return
+        secret = _load_or_create_secret(secret_file=paths[0])
+        if len(secret) >= 32:
+            env[_SECRET_ENV_KEY] = secret
+    except Exception:  # noqa: BLE001 - env injection is best effort
+        logger.debug("[WebFileDownload] 注入下载密钥环境变量失败", exc_info=True)
 
 
 class WebFileDownloadManager:

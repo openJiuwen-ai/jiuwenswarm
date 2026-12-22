@@ -692,6 +692,13 @@ def _start_process(
     logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
     env = os.environ.copy()
     _inherit_system_proxy(env)
+    if name == "web-dev":
+        try:
+            from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
+
+            inject_file_download_secret_env(env, create=True)
+        except Exception:  # noqa: BLE001 - dev server secret injection is best effort
+            logging.debug("[start_services] could not inject file download secret", exc_info=True)
     env["JIUWENSWARM_START_CMD"] = json.dumps(sys.argv[:])
     if ports:
         # Inject the resolved port group and mark the child so
