@@ -265,13 +265,15 @@ def apply_landlock(payload: dict) -> None:
         _fail_or_continue(payload, "Landlock is not supported")
         return
     read_only_access, read_write_access = _access_masks(abi)
+    write_only = bool(payload.get("write_only"))
+    handled_access = read_write_access & ~read_only_access if write_only else read_write_access
 
     if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
         _fail_or_continue(payload, "Failed to set no_new_privs")
         return
 
     attr = LandlockRulesetAttr()
-    attr.handled_access_fs = read_write_access
+    attr.handled_access_fs = handled_access
     ruleset_fd = _syscall(
         LANDLOCK_CREATE_RULESET,
         ctypes.addressof(attr),
@@ -283,11 +285,15 @@ def apply_landlock(payload: dict) -> None:
         return
 
     try:
+        axes = (
+            (("read_write", handled_access),)
+            if write_only
+            else (("read_only", read_only_access), ("read_write", read_write_access))
+        )
         try:
-            for path in payload["read_only"]:
-                _add_rule(ruleset_fd, path, read_only_access)
-            for path in payload["read_write"]:
-                _add_rule(ruleset_fd, path, read_write_access)
+            for axis, access in axes:
+                for path in payload.get(axis, ()):
+                    _add_rule(ruleset_fd, path, access)
         except OSError as exc:
             _fail_or_continue(payload, str(exc))
             return
