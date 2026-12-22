@@ -30,7 +30,10 @@ def _reset_ssas_globals():
         m._SSAS_INIT_TASK_KEYS.clear()
         m._SSAS_CLOSE_TASKS.clear()
         m._SSAS_PENDING_INIT.clear()
-    yield
+    # 独立作用域避免用例中的 monkeypatch.undo() 提前恢复旧循环的缓存。
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(m, "_SSAS_BACKEND_CACHE", {})
+        yield
 
 
 def _cfg(tmp_path, **overrides):
@@ -113,9 +116,7 @@ def test_fingerprint_excludes_rail_knobs_and_is_order_insensitive():
 
 
 @pytest.mark.asyncio
-async def test_init_failure_evicts_cache_for_retry(tmp_path, monkeypatch):
-    # 隔离旧事件循环的缓存，避免装配时为其他用例的 backend 派发关闭任务。
-    monkeypatch.setattr(m, "_SSAS_BACKEND_CACHE", {})
+async def test_init_failure_evicts_cache_for_retry(tmp_path):
     cfg = _cfg(tmp_path)
     rail = m.JiuWenSwarmDeepAdapter._build_ssas_rail(cfg)
     await m._await_ssas_init_tasks()
