@@ -4,11 +4,15 @@ The bundled **Agent Memory** plugin provides memory for single-agent Work and Co
 
 ## Configuration
 
-In WorkSwarm personal edition, the memory plugin uses only the built-in HTTP service. WorkSwarm starts the authenticated listener on loopback during startup and stops it during shutdown. The plugin connects automatically; its detail page shows whether the service is running. SDK mode, custom service URLs and saved client API keys no longer apply. Enterprise does not start this single-identity listener.
+The personal-edition plugin uses the published `JiuwenMemory==0.2.2` package through Swarm's managed HTTP listener, restoring the transport used before the Local integration. Run `uv sync` to install dependencies; a sibling agent-memory checkout is not required.
 
-`memory.plugin.default_enabled` controls the default for new sessions; existing sessions keep their saved choice. New sessions default to on regardless of legacy memory settings such as `memory.engine: none`. The listener starts independently of this setting. `modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`. In `team.work` and `team.code`, `memory.builtin.provider=jiuwen` selects the plugin route and the session extension switch controls its use. `team.design` and an empty provider retain their original behavior.
+The listener starts with AgentServer, binds to loopback on a dynamically allocated port, and uses a generated token. Plugin preflight resolves its live URL and credentials, overriding legacy `mode`, `base_url`, and `api_key` settings. The historical `mode: sdk` host setting does not switch the plugin to SDK.
 
-The service still reads model settings from `memory.builtin.jiuwen.sdk`, with overrides under `plugins.agent-memory-plugin.sdk`. This historical key configures server-side models, not an SDK connection. The repository template uses local hashing for embeddings. Model-based extraction requires a real LLM; without explicitly configured credentials, the service uses the default Swarm model.
+Legacy `connection: local`, `mode: local`, and installation IDs do not activate Local. Local implementation files are retained, but startup does not initialize or repair a Local home, register an installation, discover or start its service, synchronize its models, or execute Local task hooks. Local data is not automatically migrated or deleted.
+
+`memory.builtin.jiuwen.sdk` remains the managed HTTP server's model and storage configuration; `plugins.agent-memory-plugin.sdk` may override it. This historical configuration key does not enable SDK transport. The template uses hashing embeddings and inherits Swarm's default model when LLM credentials are empty. The managed listener retains its existing model update behavior.
+
+`memory.plugin.default_enabled` controls the default for new sessions; existing sessions keep their saved choice. Turning off the session plugin stops recall and writeback. Listener availability controls whether memory mounts on the current turn. `modes.code.memory.enabled` independently controls `ProjectMemoryRail`; Team session switches keep their current behavior. Enterprise and explicitly enabled external HTTP connections retain their existing configuration and credentials.
 
 ## Tools and Call Flow
 
@@ -19,7 +23,11 @@ The service still reads model settings from `memory.builtin.jiuwen.sdk`, with ov
 | Jiuwen | `agent_memory_coding_memory_edit` | `md_filename/old_text/new_text`; replace a unique match after reading |
 | Jiuwen | `agent_memory_coding_memory_search` | `query`, optional `top_k` (default 5, range 1–50); search only the current project |
 
-Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`; heartbeat and cron tasks do not trigger this extraction. An error or an empty extraction does not confirm a saved memory.
+Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`. Heartbeat and cron tasks skip this extraction.
+
+When a Work, Code, or Team memory plugin closes, it waits up to 10 seconds for background writes. It then cancels local tasks and waits for them to exit before closing the provider. Writes accepted by the built-in HTTP service can still finish. New plugin writes to the same memory scope wait for them.
+
+Call write or edit tools only when the user explicitly asks to save or change memory. A write response of `{"success": true}` means the service completed the call, including when extraction found no new entries. Successful searches return a list of hits, which can be empty. Failed calls return `success: false` with a reason.
 
 ## Identity and Storage
 

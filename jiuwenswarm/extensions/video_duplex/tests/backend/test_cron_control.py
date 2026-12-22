@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agent_gateway.cron.controller import CronController
-from agent_gateway.cron.models import CronJob
+from agent_gateway.runtime.cron.models import CronJob
 
 from jiuwenswarm.extensions.video_duplex.backend import cron_control, queue_manager
 from jiuwenswarm.extensions.video_duplex.backend.cron_control import (
@@ -17,7 +17,7 @@ from jiuwenswarm.extensions.video_duplex.backend.cron_control import (
     CronControl,
     parse_cron_arguments,
 )
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
 
 
 def job(job_id="job-1", *, user_id="alice", mode="agent", enabled=True):

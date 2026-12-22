@@ -61,6 +61,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("session.switch", "POST", "/sessions/{session_id}/actions/switch"),
     # 企业版模型下拉持久化：与 Gateway southbound rest_map / 北向 mapped 对齐。
     ("session.selection.set", "POST", "/sessions/{session_id}/actions/selection"),
+    ("recommendation.job", "POST", "/sessions/{session_id}/recommendation"),
     ("session.fork", "POST", "/sessions/{session_id}/actions/fork"),
     ("session.rewind", "POST", "/sessions/{session_id}/actions/rewind"),
     ("session.rewind_and_restore", "POST", "/sessions/{session_id}/actions/rewind-restore"),
@@ -99,6 +100,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("mcp.disconnect", "POST", "/mcp/actions/disconnect"),
     ("mcp.register_custom", "POST", "/mcp/actions/register-custom"),
     ("mcp.delete_custom", "POST", "/mcp/actions/delete-custom"),
+    ("mcp.import_local", "POST", "/mcp/actions/import-local"),
     ("mcp.save_credentials", "POST", "/mcp/actions/save-credentials"),
     # Enterprise connector square needs source_id from providers before mcp.list.
     ("mcp.sources.providers", "POST", "/mcp/actions/sources-providers"),
@@ -150,6 +152,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("team.quota.get", "GET", "/teams/quota"),
     ("team.delete", "DELETE", "/teams/{team_name}"),
     ("skills.list", "GET", "/skills"),
+    ("skills.list_page", "GET", "/skills/query"),
     ("skills.installed", "GET", "/skills/installed"),
     ("skills.marketplace.list", "GET", "/skills/marketplace"),
     ("skills.marketplace.add", "POST", "/skills/marketplace"),
@@ -192,16 +195,12 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("skills.source.install", "POST", "/skills/sources/install"),
     ("skills.updates.check", "GET", "/skills/updates"),
     ("skills.update", "POST", "/skills/actions/update"),
-    ("skills.enterprise.list", "GET", "/skills/enterprise"),
-    ("skills.enterprise.install", "POST", "/skills/enterprise/install"),
-    ("skills.enterprise.uninstall", "POST", "/skills/enterprise/actions/uninstall"),
-    ("skills.enterprise.source.providers", "GET", "/skills/enterprise/sources"),
-    ("skills.enterprise.source.search", "GET", "/skills/enterprise/sources/search"),
     ("skills.files.list", "GET", "/skills/{name}/files"),
     ("skills.files.get", "GET", "/skills/{name}/files/content"),
     ("skills.versions.list", "GET", "/skills/{name}/versions"),
     ("skills.get", "GET", "/skills/{name}"),
     ("skills.uninstall", "DELETE", "/skills/{name}"),
+    ("skills.uninstall_batch", "POST", "/skills/actions/uninstall-batch"),
     ("skills.toggle", "POST", "/skills/{name}/actions/toggle"),
     ("extensions.list", "GET", "/extensions"),
     ("extensions.import", "POST", "/extensions"),
@@ -252,6 +251,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.rules.create", "POST", "/permissions/rules"),
     ("permissions.rules.update", "PATCH", "/permissions/rules/{rule_id}"),
     ("permissions.rules.delete", "DELETE", "/permissions/rules/{rule_id}"),
+    ("permissions.policy.get", "GET", "/permissions/policy"),
+    ("permissions.policy.set", "PUT", "/permissions/policy"),
     ("permissions.approval_overrides.get", "GET", "/permissions/approval-overrides"),
     ("permissions.approval_overrides.delete", "DELETE", "/permissions/approval-overrides/{override_id}"),
     ("permissions.file_guard.workspace.rw_enabled.get", "GET", "/permissions/file-guard/workspace"),
@@ -259,7 +260,6 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.file_guard.workspace.access.get", "GET", "/permissions/file-guard/workspace/access"),
     ("permissions.file_guard.workspace.access.set", "PUT", "/permissions/file-guard/workspace/access"),
     ("config.cache_clear", "POST", "/config/actions/cache-clear"),
-    ("hub.expert_packages.catalog", "GET", "/hub/expert-packages/catalog"),
     ("agent.reload_config", "POST", "/config/actions/agent-reload"),
     ("sync_agents_configs", "POST", "/config/actions/sync-agents"),
     ("agent.prewarm_sync", "POST", "/config/actions/prewarm-sync"),
@@ -338,6 +338,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("cron.command.ack", "POST", "/cron/command-ack"),
     ("cron.run_now.ack", "POST", "/cron/run-now-ack"),
     ("cron.jobs.sync", "POST", "/cron/jobs-sync"),
+    # 删除定时任务时级联清执行会话。个人版走 WebSocket，企业版 Gateway→Pod 走 HTTP。
+    ("cron.sessions.delete", "DELETE", "/cron/{cron_id}/sessions"),
     # 语言配置在 AgentServer 的 ConfigAdapter。个人版 WebSocket 客户端仍由 Gateway 本地读写。
     ("locale.get_conf", "GET", "/locale"),
     ("locale.set_conf", "PUT", "/locale"),
@@ -382,6 +384,11 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
     ``channel_context.routing``（``group_id`` / ``bot_id`` / ``gateway_id``）
     必须经 ``X-*`` 头传到 Agent，由 Agent HTTP 入口重建。
 
+    Web 逻辑路由同理：``channel_context.app_id`` / ``agent_ref`` 经
+    ``X-App-Id`` / ``X-Agent-Ref-Mode`` / ``X-Agent-Ref-Id`` 透传（A4P 授权
+    依赖它们与发单路由对齐）。键存在时即使值为空也发送，以便区分
+    「显式省略维度」与「缺失后填 default」。
+
     企业租户顶层字段同理：``service_id`` / ``agent_id`` / ``workspace_key``
     （Gateway ``apply_invoke_ids_to_envelope`` 写入）经
     ``X-Service-Id`` / ``X-Agent-Id`` / ``X-Workspace-Key`` 透传。
@@ -395,11 +402,9 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
     - ``channel_context.cron`` → ``X-Cron-Meta`` → ``metadata["cron"]``
     Agent 侧用同一套 ``metadata.get("cron")`` 识别无人值守执行（与个人版一致）。
 
-    平台展示身份 ``channel_context.agent_identity`` 中只透传 ``agent_id`` /
-    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``，
-    且仅企业版透传（个人版请求即使携带也不下发）；``agent_name`` 仅保留在
-    metadata，供 Gateway 本地展示/技能上传判定使用，不进入 AgentServer 的
-    HTTP 头（避免非 ASCII/控制字符导致请求失败）。
+    模板引用 ``channel_context.agent_identity`` 中只透传 ``runtime_template_id`` /
+    ``agent_template_id``（``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``），
+    且仅企业版透传（个人版请求即使携带也不下发）。``agent_name`` 不属于身份链路。
 
     企业版另附 ``X-Jiuwenswarm-Expert-Packages``。值按这只 bot 的专家包模板展开，
     不用 ``channel_context`` 里客户端自带的字段。
@@ -448,6 +453,15 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
     channel_context = (
         envelope.channel_context if isinstance(envelope.channel_context, dict) else {}
     )
+    if "app_id" in channel_context:
+        headers["X-App-Id"] = str(channel_context.get("app_id") or "")
+    agent_ref = channel_context.get("agent_ref")
+    if isinstance(agent_ref, dict) and ("mode" in agent_ref or "id" in agent_ref):
+        headers["X-Agent-Ref-Mode"] = str(agent_ref.get("mode") or "")
+        headers["X-Agent-Ref-Id"] = str(agent_ref.get("id") or "")
+    ws_id = str(channel_context.get("ws_id") or "").strip()
+    if ws_id:
+        headers["X-Ws-Id"] = ws_id
     cron_targets = str(channel_context.get("targets") or "").strip()
     if cron_targets:
         headers["X-Cron-Targets"] = cron_targets
@@ -456,20 +470,18 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
         headers["X-Cron-Meta"] = json.dumps(
             cron_meta, ensure_ascii=True, separators=(",", ":"),
         )
-    # 展示身份只透传可用于跨进程的 id / 模板 id，且仅企业版透传：个人版请求
-    # 即使 channel_context 携带 agent_identity 也不下发。``X-Agent-Id`` 已被
-    # 路由层 Agent id 占用，展示 id 改用 ``X-Agent-Identity-Id``。``agent_name``
-    # 是人类可读展示名，可能含非 ASCII/控制字符，只保留在 metadata，不进入 HTTP 头。
+    # 模板引用只透传模板 id，且仅企业版透传：个人版请求即使 channel_context
+    # 携带 agent_identity 也不下发。``X-Agent-Id`` 已被路由层 Agent id 占用，
+    # 模板 id 用独立的 ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id`` 头。
     from agent_gateway.enterprise.edition import is_enterprise
 
     if is_enterprise():
-        display_identity = read_agent_identity(channel_context)
+        template_identity = read_agent_identity(channel_context)
         for field, header_name in (
-            ("agent_id", "X-Agent-Identity-Id"),
             ("runtime_template_id", "X-Runtime-Template-Id"),
             ("agent_template_id", "X-Agent-Template-Id"),
         ):
-            value = display_identity.get(field)
+            value = template_identity.get(field)
             if value:
                 headers[header_name] = value
     encoded_ext = encode_internal_header(channel_context.get(METADATA_KEY))

@@ -23,7 +23,13 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     SlotScope,
     slot_spec,
 )
-from jiuwenswarm.extensions_v2.webui.component_rules import COMPONENT_RULES, finite_number, validate_props
+from jiuwenswarm.extensions_v2.webui.component_rules import (
+    COMPONENT_RULES,
+    finite_number,
+    node_children,
+    validate_props,
+)
+from jiuwenswarm.extensions_v2.webui.forms import validate_forms
 from jiuwenswarm.extensions_v2.webui.models import (
     RenderFrame,
     RenderMode,
@@ -37,8 +43,11 @@ _SLOT_ROOT_COMPONENTS: Mapping[str, tuple[str, ...]] = {
     "conversation.panel.right": ("Panel", "Iframe"),
     "application.menu.main": ("Iframe",),
     "task.function.main": ("Iframe",),
+    "task.mode.menu": ("ModeItem",),
+    "task.mode.main": ("Iframe",),
 }
-_ROOT_ONLY_COMPONENTS: frozenset[str] = frozenset({"Panel", "Iframe"})
+_STRICT_ROOT_SLOTS: frozenset[str] = frozenset({"conversation.panel.right", "task.mode.menu"})
+_ROOT_ONLY_COMPONENTS: frozenset[str] = frozenset({"Panel", "Iframe", "ModeItem"})
 _MAX_OPEN_WHEN_ITEMS = 16
 _OPEN_WHEN_TOKEN_RE = re.compile(
     r"^(?:file|(?:tool\.call|tool\.done|subagent):(?:\*|[A-Za-z0-9_.:/-]+\*?)|mode:[A-Za-z0-9_-]+)$"
@@ -180,9 +189,11 @@ def validate_request(request: UiRenderInput) -> ValidationReport:
     if not report.ok:
         return report
     slot_roots = _SLOT_ROOT_COMPONENTS.get(request.target.slot_id, ())
-    if request.target.slot_id == "conversation.panel.right":
+    if request.target.slot_id in _STRICT_ROOT_SLOTS:
         if request.root.component not in slot_roots:
-            return _fail(f"right panel requires one of: {', '.join(slot_roots)}")
+            if request.target.slot_id == "conversation.panel.right":
+                return _fail(f"right panel requires one of: {', '.join(slot_roots)}")
+            return _fail(f"{request.target.slot_id} requires one of: {', '.join(slot_roots)}")
     elif request.root.component in _ROOT_ONLY_COMPONENTS and request.root.component not in slot_roots:
         return _fail(f"{request.root.component} is only allowed in slots that accept it as the render root")
     return _OK
@@ -194,6 +205,10 @@ def validate_root(root: RenderNode) -> ValidationReport:
     counter = _Counter()
     try:
         report = _validate_node(root, depth=1, counter=counter)
+        if report.ok:
+            error = validate_forms(root)
+            if error:
+                return _fail(error)
     except (ValueError, TypeError, RecursionError):
         return _fail("render tree contains invalid data")
     if not report.ok:
@@ -252,7 +267,7 @@ def _validate_node(node: RenderNode, *, depth: int, counter: _Counter) -> Valida
     if not report.ok:
         return report
 
-    if node.component in {"Panel", "Iframe"} and depth > 1:
+    if node.component in _ROOT_ONLY_COMPONENTS and depth > 1:
         return _fail(f"{node.component} is only allowed at the tree root")
     if node.component == "Panel" and not node.children:
         return _fail("Panel requires body children")
@@ -267,25 +282,18 @@ def _validate_node(node: RenderNode, *, depth: int, counter: _Counter) -> Valida
             return _fail("Divider title sources are mutually exclusive")
         if node.props.get("orientation") == "vertical":
             return _fail("vertical Divider cannot have a title")
-    if node.component == "Tabs":
-        for item in node.props["items"]:
-            for child in item.get("children", ()):
-                report = _validate_node(child, depth=depth + 1, counter=counter)
-                if not report.ok:
-                    return report
-
     if node.children:
         if not component_rule.get("children", False):
             return _fail(f"component {node.component} does not accept children")
-        for child in node.children:
-            child_components = component_rule.get("childComponents")
-            if child_components and (
-                not isinstance(child, RenderNode) or child.component not in child_components
-            ):
-                return _fail(f"invalid child component for {node.component}")
-            report = _validate_node(child, depth=depth + 1, counter=counter)
-            if not report.ok:
-                return report
+        child_components = component_rule.get("childComponents")
+        if child_components and any(
+            not isinstance(child, RenderNode) or child.component not in child_components for child in node.children
+        ):
+            return _fail(f"invalid child component for {node.component}")
+    for child in node_children(node):
+        report = _validate_node(child, depth=depth + 1, counter=counter)
+        if not report.ok:
+            return report
     return _OK
 
 

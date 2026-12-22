@@ -226,3 +226,46 @@ test('selecting a predefined option after custom input submits only the option',
     await act(async () => root.unmount());
   }
 });
+
+test('confirming without a selection submits an explicit skip instead of the first option', async () => {
+  const submissions = [];
+  const pending = {
+    request_id: 'empty-confirm-1',
+    source: 'ask_user_interrupt',
+    questions: [
+      {
+        header: '分析目标',
+        question: '选择目标程序',
+        options: [{ label: '程序A', value: 'a' }],
+      },
+    ],
+  };
+  const { root } = await renderSlot(pending, async (...args) => {
+    submissions.push(args);
+    return true;
+  });
+  try {
+    const confirm = document.querySelector('[data-testid="interaction-slot-ix-confirm-button"]');
+    await act(async () => confirm.click());
+
+    assert.deepEqual(submissions, [
+      [
+        'empty-confirm-1',
+        [
+          {
+            question: '选择目标程序',
+            selected_options: [],
+            custom_input: '[ASK_USER_SKIPPED]',
+            disposition: 'skipped',
+          },
+        ],
+        'ask_user_interrupt',
+      ],
+    ]);
+    const summary = useChatStore.getState().runtimes[SESSION_ID].messages[0]?.content ?? '';
+    assert.match(summary, /已跳过/);
+    assert.doesNotMatch(summary, /"answers":\["程序A"\]/);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

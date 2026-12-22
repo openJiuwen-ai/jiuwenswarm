@@ -17,7 +17,6 @@ const promptGraph = {
 test('a built graph stays locked until every node finishes', () => {
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: promptGraph,
       nodeStates: { n1: { status: 'completed' }, n2: { status: 'pending' } },
       runStatus: 'paused',
@@ -26,7 +25,6 @@ test('a built graph stays locked until every node finishes', () => {
   );
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: promptGraph,
       nodeStates: { n1: { status: 'completed' }, n2: { status: 'completed' } },
       runStatus: 'completed',
@@ -35,19 +33,9 @@ test('a built graph stays locked until every node finishes', () => {
   );
 });
 
-test('building and an active run lock the graph', () => {
+test('an active run locks the graph', () => {
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: true,
-      graph: null,
-      nodeStates: {},
-      runStatus: null,
-    }),
-    true,
-  );
-  assert.equal(
-    isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: { graph_id: 'g2', source: 'manual', nodes: [{ id: 'n1' }] },
       nodeStates: { n1: { status: 'pending' } },
       runStatus: 'running',
@@ -60,7 +48,6 @@ test('the graph stays locked while the leader answers the first prompt', () => {
   const emptyPromptGraph = { graph_id: 'g3', source: 'prompt', nodes: [] };
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       leaderBusy: true,
       graph: emptyPromptGraph,
       nodeStates: {},
@@ -70,7 +57,6 @@ test('the graph stays locked while the leader answers the first prompt', () => {
   );
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       leaderBusy: true,
       graph: { graph_id: 'g2', source: 'manual', nodes: [{ id: 'n1' }] },
       nodeStates: {},
@@ -80,7 +66,6 @@ test('the graph stays locked while the leader answers the first prompt', () => {
   );
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       leaderBusy: false,
       graph: emptyPromptGraph,
       nodeStates: {},
@@ -136,7 +121,6 @@ test('chat stop stays available while a leader-triggered canvas run continues af
 test('a failed built graph unlocks so it can be edited', () => {
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: promptGraph,
       nodeStates: { n1: { status: 'completed' }, n2: { status: 'failed' } },
       runStatus: 'failed',
@@ -148,7 +132,6 @@ test('a failed built graph unlocks so it can be edited', () => {
 test('a manual canvas stays editable before the first run', () => {
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: { graph_id: 'g2', source: 'manual', nodes: [{ id: 'n1' }] },
       nodeStates: {},
       runStatus: null,
@@ -162,7 +145,6 @@ test('nodes added after a completed run keep the graph editable', () => {
   const finished = { n1: { status: 'completed' }, n2: { status: 'completed' } };
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: grown,
       nodeStates: finished,
       runStatus: 'completed',
@@ -171,7 +153,6 @@ test('nodes added after a completed run keep the graph editable', () => {
   );
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: grown,
       nodeStates: finished,
       runStatus: null,
@@ -180,7 +161,6 @@ test('nodes added after a completed run keep the graph editable', () => {
   );
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: grown,
       nodeStates: { ...finished, n3: { status: 'pending' } },
       runStatus: 'completed',
@@ -193,7 +173,6 @@ test('a single-node rerun after a failed run keeps the graph editable', () => {
   const nodeStates = { n1: { status: 'completed' }, n2: { status: 'failed' } };
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: promptGraph,
       nodeStates,
       runStatus: 'running',
@@ -202,7 +181,6 @@ test('a single-node rerun after a failed run keeps the graph editable', () => {
   );
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: promptGraph,
       nodeStates,
       runStatus: 'completed',
@@ -211,7 +189,6 @@ test('a single-node rerun after a failed run keeps the graph editable', () => {
   );
   assert.equal(
     isDesignerGraphEditingLocked({
-      bootstrapInProgress: false,
       graph: promptGraph,
       nodeStates: { n1: { status: 'completed' }, n2: { status: 'cancelled' } },
       runStatus: 'completed',

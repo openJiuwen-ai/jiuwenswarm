@@ -1,5 +1,15 @@
+import { stripAssetReferenceNotes } from '../features/sessionAssets/assetReferences';
+import { detectQueryLanguage } from './queryLanguage';
+
 /** Agent-facing hint block listing this turn's uploaded documents. */
-export const UPLOAD_DOCUMENT_BLOCK_HEADER = '【上传文档】';
+export const UPLOAD_DOCUMENT_BLOCK_HEADER_ZH = '【上传文档】';
+export const UPLOAD_DOCUMENT_BLOCK_HEADER_EN = '[Uploaded documents]';
+/** @deprecated Prefer the language-specific headers. Kept for the Chinese marker. */
+export const UPLOAD_DOCUMENT_BLOCK_HEADER = UPLOAD_DOCUMENT_BLOCK_HEADER_ZH;
+
+function uploadDocumentHeader(language: 'zh' | 'en'): string {
+  return language === 'en' ? UPLOAD_DOCUMENT_BLOCK_HEADER_EN : UPLOAD_DOCUMENT_BLOCK_HEADER_ZH;
+}
 
 export interface UploadDocumentHint {
   filename: string;
@@ -18,7 +28,7 @@ export function formatAtPath(path: string): string {
 
 /** Strip agent document-hint blocks from user-visible bubble text. */
 export function stripUploadDocumentBlocks(content: string): string {
-  if (!content || !content.includes('【上传文档')) {
+  if (!content || (!content.includes('【上传文档') && !content.includes(UPLOAD_DOCUMENT_BLOCK_HEADER_EN))) {
     return content;
   }
   // Document hints are always appended after the user query — drop from the
@@ -28,9 +38,11 @@ export function stripUploadDocumentBlocks(content: string): string {
     // keeps ordinary query text containing the marker intact.
     .replace(/(?:^|\r?\n)【上传文档】(?:\r?\n|$)[\s\S]*$/u, '')
     .replace(/(?:^|\r?\n)【上传文档[:：][^\r\n]*(?:\r?\n|$)[\s\S]*$/u, '')
+    .replace(/(?:^|\r?\n)\[Uploaded documents\](?:\r?\n|$)[\s\S]*$/u, '')
     // `_auto_title` collapses newlines to spaces before persist; also cover
     // already-written bad titles: `【上传文档】 @...` or `query 【上传文档】 @...`.
     .replace(/(?:^|\s)【上传文档】\s+@[\s\S]*$/u, '')
+    .replace(/(?:^|\s)\[Uploaded documents\]\s+@[\s\S]*$/u, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -69,7 +81,7 @@ export function toQueueContentPreview(
   content: string,
   options?: QueueContentPreviewOptions,
 ): string {
-  const stripped = stripUploadDocumentBlocks(content || '').replace(/\s+/g, ' ').trim();
+  const stripped = stripAssetReferenceNotes(stripUploadDocumentBlocks(content || '')).replace(/\s+/g, ' ').trim();
   if (stripped) return stripped;
 
   const fromMedia = (options?.mediaItems ?? [])
@@ -94,7 +106,11 @@ export function toQueueContentPreview(
  * freshly persisted records replaces incomplete lines with real `@path` refs.
  * Entries without a path are skipped.
  */
-export function withUploadDocumentBlock(text: string, docs: UploadDocumentHint[]): string {
+export function withUploadDocumentBlock(
+  text: string,
+  docs: UploadDocumentHint[],
+  language?: 'zh' | 'en',
+): string {
   const base = stripUploadDocumentBlocks(text);
   if (!docs.length) {
     return base;
@@ -108,7 +124,10 @@ export function withUploadDocumentBlock(text: string, docs: UploadDocumentHint[]
   if (!lines.length) {
     return base;
   }
-  return [base, UPLOAD_DOCUMENT_BLOCK_HEADER, ...lines].filter(Boolean).join('\n');
+  // Query letters decide the header. `language` is only the preference fallback
+  // when the query has no detectable letters (upload-only turns).
+  const header = uploadDocumentHeader(detectQueryLanguage(base) ?? language ?? 'zh');
+  return [base, header, ...lines].filter(Boolean).join('\n');
 }
 
 function readString(value: unknown): string | undefined {

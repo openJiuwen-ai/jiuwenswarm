@@ -795,3 +795,47 @@ def test_historical_acceptance_at_startup(catalogue, monkeypatch, case):
     restarted = multimodal_store.MultimodalStore()
     restarted.initialize()
     assert yaml.safe_load(path.read_text())["multimodal"] == current
+
+
+@pytest.mark.parametrize("failure", ["dotenv", "decrypt", "defaults", "partial"])
+def test_optional_realtime_import_failure_preserves_catalogue_and_can_retry(catalogue, monkeypatch, caplog, failure):
+    path, store = catalogue
+    store.initialize()
+    model = model_for(["vision"])
+    upsert(store, model)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["multimodal"].pop("realtime_imported", None)
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    before = store.read()
+    monkeypatch.setenv("QWEN_OMNI_API_KEY", "private-key")
+    monkeypatch.setenv("DOUBAO_REALTIME_API_KEY", "")
+    monkeypatch.delenv("VIDEO_REALTIME_MODEL_ID", raising=False)
+    with monkeypatch.context() as broken:
+        if failure == "dotenv":
+            def read_failed(*args):
+                raise OSError("private-key")
+            broken.setattr(multimodal_store, "dotenv_values", read_failed)
+        elif failure == "decrypt":
+            original = multimodal_store._credentials
+
+            def decrypt(value, **kwargs):
+                if isinstance(value, dict) and "QWEN_OMNI_API_KEY" in value:
+                    raise MultimodalError("MM_CONFIG_READ_FAILED")
+                return original(value, **kwargs)
+            broken.setattr(multimodal_store, "_credentials", decrypt)
+        elif failure == "defaults":
+            broken.setattr(multimodal_store, "REALTIME_FIELD_DEFAULTS", {})
+        else:
+            def partial(path, state):
+                state["models"].clear()
+                state["realtime_imported"] = True
+                raise ValueError("private-key")
+            broken.setattr(store, "_import_realtime_models", partial)
+        store.initialize()
+    assert store.read() == before
+    assert not yaml.safe_load(path.read_text(encoding="utf-8"))["multimodal"].get("realtime_imported")
+    assert "private-key" not in caplog.text
+    store.initialize()
+    assert len(store.read()["models"]) == len(before["models"]) + 1
+    store.initialize()
+    assert len(store.read()["models"]) == len(before["models"]) + 1

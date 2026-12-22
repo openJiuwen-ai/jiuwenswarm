@@ -155,12 +155,14 @@ def test_config_parses_falsy_switch(raw):
     assert parse_input_guard_config({"enabled": raw}).enabled is False
 
 
-@pytest.mark.parametrize("raw", [0, -0.1, 1.1, "abc", None, True])
+@pytest.mark.parametrize(
+    "raw", [0, -0.1, 1.1, "abc", None, True, float("inf"), 10**400]
+)
 def test_config_rejects_invalid_ratio(raw):
     assert parse_input_guard_config({"max_input_ratio": raw}).max_input_ratio == 0.95
 
 
-@pytest.mark.parametrize("raw", [-1, "abc", None, True])
+@pytest.mark.parametrize("raw", [-1, "abc", None, True, float("inf")])
 def test_config_rejects_invalid_limits(raw):
     config = parse_input_guard_config(
         {"max_input_tokens": raw, "reserved_output_tokens": raw}
@@ -421,6 +423,7 @@ async def test_adapter_rejects_oversized_input_with_formatted_message():
     assert "1,000" in str(error)
     assert "990" in str(error)
     assert "已拦截" in str(error)
+    assert "请拆分为多次发送" in str(error)
 
 
 async def test_adapter_passes_input_within_limit():

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import os
 import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
@@ -22,8 +24,9 @@ from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
-from jiuwenswarm.server.ipc.protocol import request_scope
+from jiuwenswarm.server.ipc.protocol import load_agent_request, request_scope
 
+logger = logging.getLogger(__name__)
 
 _SESSION_INSPECTION_METHODS = frozenset({
     ReqMethod.HISTORY_GET,
@@ -37,6 +40,7 @@ _SESSION_INSPECTION_METHODS = frozenset({
     ReqMethod.COMMAND_WORKFLOWS,
     ReqMethod.A4P_AUTHORIZATION_PENDING,
 })
+_MAX_REPLAY_SCOPES = 4096
 
 
 @dataclass
@@ -50,12 +54,17 @@ class DispatchRecord:
     is_processing: bool = False
     # Set only by events carrying an explicit is_processing payload; distinguishes
     # the stream's own processing claim from busy flags set by other bookkeeping.
-    stream_processing_claim: bool = False
+    # A round can finish before its persistent handler finishes memory cleanup.
+    # Keep that fact independently of segment finals and the execution ledger.
+    round_settled: bool = False
     entered_at_ns: int | None = None
     interactions: dict[str, dict[str, Any]] = field(default_factory=dict)
     terminal: dict[str, Any] | None = None
     delivery_generation: int | None = None
     completion: dict[str, Any] | None = None
+    # A returned stream can still have a Front waiting for its terminal frame.
+    awaiting_completion_ack: bool = False
+    admitted_generation: int | None = None
     expired_sequence: int = 0
 
     @property
@@ -75,6 +84,8 @@ class DispatchRecord:
         terminals: the failure handler may still be writing the last frame, but
         the conversation must not be reported as processing again.
         """
+        if self.round_settled:
+            return True
         terminal = self.terminal
         if not isinstance(terminal, dict):
             return False
@@ -93,6 +104,13 @@ class DispatchRecord:
             return action != "get"
         return True
 
+    def retain_pending_user_questions(self) -> None:
+        """Keep questions for authoritative recovery after a quiet round."""
+        self.interactions = {
+            key: value for key, value in self.interactions.items()
+            if value.get("event_type") == "chat.ask_user_question"
+        }
+
 
 class WorkerEventStore:
     def __init__(self, *, max_events: int = 2048, max_bytes: int = 8 * 1024 * 1024) -> None:
@@ -102,7 +120,9 @@ class WorkerEventStore:
         self._bytes = 0
         self._max_events = max_events
         self._max_bytes = max_bytes
-        self._expired_sequence = 0
+        self._expired_by_scope: OrderedDict[tuple[str, ...], int] = OrderedDict()
+        self._cursor_by_scope: OrderedDict[tuple[str, ...], int] = OrderedDict()
+        self._unknown_before = 0
         self.records: OrderedDict[str, DispatchRecord] = OrderedDict()
         self._active: dict[tuple[str, ...], str] = {}
 
@@ -115,9 +135,14 @@ class WorkerEventStore:
             raise ValueError("duplicate active request_id")
         # Returned handlers can still own pending interactions and keep their
         # duplicate guard, but they no longer need a dispatch slot.
-        if sum(record.active for record in self.records.values()) >= 256:
+        cancelling = request.req_method == ReqMethod.CHAT_CANCEL
+        active = sum(record.active for record in self.records.values()
+                     if (record.request.req_method == ReqMethod.CHAT_CANCEL) == cancelling)
+        if active >= (8 if cancelling else 256):
             raise ValueError("worker dispatch limit reached")
-        if len(self.records) >= 2048:
+        # Stop must remain admissible even while every normal retained record
+        # awaits completion acknowledgement. These extra slots are bounded.
+        if len(self.records) >= (2056 if cancelling else 2048):
             raise ValueError("worker retained interaction limit reached")
         record = DispatchRecord(dispatch_id, request, scope)
         self.records[dispatch_id] = record
@@ -130,11 +155,19 @@ class WorkerEventStore:
             return
         record.active = False
         key = (*record.scope[:4], str(record.request.request_id or ""))
-        if not record.is_processing and not record.interactions and self._active.get(key) == dispatch_id:
+        # The duplicate guard covers live delivery and pending interactions
+        # only; stale frame bookkeeping must not block a new dispatch.
+        if not record.active and not record.interactions and self._active.get(key) == dispatch_id:
             del self._active[key]
         while len(self.records) > 512:
-            removable = next((key for key, value in self.records.items()
-                              if not value.active and not value.is_processing and not value.interactions), None)
+            removable: str | None = None
+            for key, value in self.records.items():
+                if value.active or value.is_processing:
+                    continue
+                if value.interactions or value.awaiting_completion_ack:
+                    continue
+                removable = key
+                break
             if removable is None:
                 break
             del self.records[removable]
@@ -155,7 +188,6 @@ class WorkerEventStore:
         if record is None:
             return
         record.is_processing = False
-        record.stream_processing_claim = False
         record.interactions.clear()
         record.terminal = {"event_type": "runtime.completed", "state": state, "error": error}
         self.finish(dispatch_id)
@@ -165,6 +197,17 @@ class WorkerEventStore:
         """Resolve a server push target before acquiring its publication lock."""
         metadata = wire.get("metadata") or {}
         target = str(wire.get("session_id") or "")
+        body = wire.get("body") or {}
+        if (metadata.get(E2A_WIRE_SERVER_PUSH_KEY) and isinstance(body, dict)
+                and body.get("event_type") == "team.permission.retired"):
+            event = body.get("delta") or {}
+            if not isinstance(event, dict) or event.get("session_id") != target or not wire.get("channel"):
+                raise ValueError("Team permission retirement has no verified session route")
+            if "user_id" not in metadata or "app_id" not in metadata or "agent_ref" not in wire:
+                raise ValueError("Team permission retirement has no original caller scope")
+            # The publishing task can inherit an unrelated dispatch or outlive it.
+            return load_agent_request({"session_id": target, "channel_id": wire["channel"],
+                                       "agent_ref": wire["agent_ref"], "metadata": metadata})
         if metadata.get(E2A_WIRE_SERVER_PUSH_KEY) and target:
             if record is not None and target == record.scope[-1]:
                 return None
@@ -223,15 +266,25 @@ class WorkerEventStore:
         }
         size = len(json.dumps(frame, ensure_ascii=False).encode("utf-8"))
         self._frames.append((scope, frame, size))
+        self._cursor_by_scope[scope] = self._sequence
+        self._cursor_by_scope.move_to_end(scope)
+        if len(self._cursor_by_scope) > _MAX_REPLAY_SCOPES:
+            self._cursor_by_scope.popitem(last=False)
         self._bytes += size
         while self._frames and (len(self._frames) > self._max_events or self._bytes > self._max_bytes):
             _expired_scope, expired, expired_size = self._frames.popleft()
-            self._expired_sequence = expired["sequence"]
+            self._expired_by_scope[_expired_scope] = expired["sequence"]
+            self._expired_by_scope.move_to_end(_expired_scope)
+            if len(self._expired_by_scope) > _MAX_REPLAY_SCOPES:
+                _, forgotten = self._expired_by_scope.popitem(last=False)
+                self._unknown_before = max(self._unknown_before, forgotten)
             self._bytes -= expired_size
             expired_record = self.records.get(expired["dispatch_id"])
             if expired_record is not None:
                 expired_record.expired_sequence = expired["sequence"]
         if record:
+            previous_state = (record.is_processing, len(record.interactions))
+            previous_active = record.active
             body = wire.get("body") or wire.get("payload") or {}
             if isinstance(body, dict):
                 # E2A custom chunks and terminal results wrap the native event.
@@ -239,29 +292,50 @@ class WorkerEventStore:
                 if isinstance(nested, dict):
                     body = {**body, **nested}
                 record.last_execution_id = str(body.get("execution_id") or record.last_execution_id)
-                if "is_processing" in body:
-                    record.is_processing = bool(body["is_processing"])
-                    # The stream's own claim survives ledger pruning in
-                    # dispatcher._reconcile_execution_state; only the stream's
-                    # false or a terminal event retires it.
-                    record.stream_processing_claim = bool(body["is_processing"])
+                processing_value = bool(body["is_processing"]) if "is_processing" in body else None
+                if processing_value is not None:
+                    record.is_processing = processing_value
+                    if processing_value:
+                        record.round_settled = False
+                        record.terminal = None
                 event = str(body.get("event_type") or wire.get("response_kind") or "")
+                round_terminal = (
+                    event == "chat.processing_status"
+                    and processing_value is False
+                    and body.get("is_complete") is True
+                )
+                if round_terminal:
+                    record.round_settled = True
                 interaction = str(body.get("interaction_id") or body.get("control_id")
                                   or (body.get("request_id") if "ask_user" in event else "") or "")
                 if interaction and any(kind in event for kind in ("ask_user", "permission", "approval", "interrupted")):
                     record.interactions[interaction] = copy.deepcopy(body)
                     record.is_processing = True
-                # A suspended interaction emits chat.final for the output
-                # segment. Only execution completion clears its pending input.
-                final_segment = "chat.final" in event and body.get("final_mode") != "patch_segment"
-                if "runtime.completed" in event or "chat.error" in event or final_segment:
+                execution_terminal = "runtime.completed" in event or "chat.error" in event
+                if execution_terminal or round_terminal:
                     record.terminal = copy.deepcopy(body)
                     record.is_processing = False
-                    record.stream_processing_claim = False
-                    record.interactions.clear()
+                    if round_terminal:
+                        record.retain_pending_user_questions()
+                    else:
+                        record.interactions.clear()
                     if not record.active:
                         self.finish(dispatch_id)
             record.last_sequence = self._sequence
+            current_state = (record.is_processing, len(record.interactions))
+            if isinstance(body, dict) and (current_state != previous_state or "is_processing" in body):
+                logger.info(
+                    "[Worker] session_state_event worker_instance=%s pid=%s session_id=%s request_id=%s "
+                    "dispatch_id=%s sequence=%s event=%s round_id=%s before_active=%s after_active=%s "
+                    "before_processing=%s after_processing=%s "
+                    "before_interactions=%s after_interactions=%s terminal_settles_turn=%s passive=%s",
+                    self.instance, os.getpid(), record.request.session_id, record.request.request_id,
+                    dispatch_id, self._sequence, event, body.get("round_id") or body.get("rid"),
+                    previous_active, record.active, previous_state[0], current_state[0],
+                    previous_state[1], current_state[1],
+                    record.terminal_settles_turn,
+                    record.is_passive_subscription,
+                )
         return frame
 
     def snapshot(self, request: AgentRequest, *, after: int = 0) -> dict[str, Any]:
@@ -269,8 +343,8 @@ class WorkerEventStore:
         records = [record for record in self.records.values() if record.scope == scope]
         return {
             "worker_instance": self.instance,
-            "cursor": self._sequence,
-            "history_required": after < self._expired_sequence,
+            "cursor": max(after, self._cursor_by_scope.get(scope, 0)),
+            "history_required": after < max(self._unknown_before, self._expired_by_scope.get(scope, 0)),
             # Management RPCs can queue during startup without doing session
             # work. A busy snapshot here can strand the first UI input in its
             # task queue before chat.send is ever submitted.
@@ -327,7 +401,6 @@ class WorkerEventStore:
                 continue
             record.interactions.clear()
             record.is_processing = False
-            record.stream_processing_claim = False
             if not record.active:
                 retired.append(record.dispatch_id)
         # finish() may trim self.records, so it runs after the iteration;

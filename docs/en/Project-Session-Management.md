@@ -49,6 +49,16 @@ In both personal and enterprise editions, Gateway forwards `session.list`, `sess
 
 ---
 
+### Use multiple folders in one project
+
+Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name and select **Add folder**. The first folder becomes the primary working directory. You can add more folders or provide only a name to have WorkSwarm create a default directory.
+
+![Edit project with the promotion action visible on the hovered folder](../images/web-project-folders.png)
+
+Open **Edit project** and hover over an additional folder to select **Use as primary**. Select the × at the end of a row to remove that folder. New projects appear first in the sidebar’s Projects list. Save and start a new chat in the project to use the updated folders. Existing chats keep their original directories, including after a page refresh or session restore.
+
+For example, promoting `orders-web` above `orders-api` starts new chats in `orders-web` with `orders-api` as an additional folder. Ordinary Web chats read `AGENTS.md` from their primary directory. File operations continue to use the session’s permissions.
+
 ## 2. Data Structures
 
 ### ProjectInfo
@@ -185,7 +195,7 @@ Adds optional `project_dir`, `project_id`, and `work_mode`. When omitted, behavi
 
 ### session.delete - Delete session
 
-Deletes the session directory and runtime state.
+Permanent deletion cleans up the session directory, runtime state, tool-revert history, pending confirmations and backup files. Archiving preserves them. For example, deleting a chat leaves the current project order file in place and removes the copies that chat used to restore earlier versions.
 
 **Request params:** `session_id` (string, required)
 
@@ -224,6 +234,31 @@ Pinned sessions are detached from project groups into the global pinned area. Pi
 
 ---
 
+### Tool revert
+
+With `JIUWENSWARM_TOOL_REVERT=1` and a Core SDK that supports tool revert, the chat toolbar opens the operation list below its revert button. Expand an operation to inspect its recorded command and paths. A person can select operations while the session is idle. The model can request a revert during a turn. Both flows require human confirmation.
+
+Chats in both agent mode and code mode are recorded. When the Gateway and the AgentServer are started separately, set the variable for both processes; with only one set, the page shows no revert button. Revert records are kept on disk and survive a restart, but after a restart the list reappears only once the chat has run a round; until then `revert.rounds` returns `available: false` with a reason.
+
+| Web request | Additional parameters (all requests require `session_id`) | Successful response |
+| --- | --- | --- |
+| `revert.rounds` | None | Availability, workspace `root`, and recorded `rounds`. When unavailable, the response includes `reason`. A workspace held by another session also returns `reason_code: "WORKSPACE_ALREADY_RECORDING"`. |
+| `revert.plan` | `op_ids` | A `plan` listing selected and dependent operations, actions, and later edits the actions will overwrite |
+| `revert.apply` | `plan_id`, optional `cancelled_actions` and `verified_actions` | A `result` with individual outcomes and a summary |
+| `revert.decline` | `plan_id` | The declined `plan` |
+
+When the feature is disabled, all four requests return only `{"enabled": false}`.
+
+A failed request carries a `code`: `BAD_REQUEST` for a malformed request; `REVERT_UNAVAILABLE` when the chat cannot revert right now, for example before its first round since the service started; `REVERT_REFUSED` when the revert is refused, with the reason in `error`, for example while the agent is running; `REVERT_FAILED` when the service failed. The Gateway itself answers `SERVICE_UNAVAILABLE` when it cannot reach the AgentServer, `AGENT_SERVER_TIMEOUT` when no answer comes within 10 minutes, and `INTERNAL_ERROR` when the AgentServer fails without a code. The reasons an operation cannot be reverted appear in the page's language.
+
+When two sessions share a workspace, only one can record operations at a time. A session holds the workspace while one of its rounds, or a revert a person started, is running, and lets go when it ends. For example, a round that chat B starts while a round of chat A is still running can edit files but records nothing, and B's panel says so. B's later rounds record as usual. Operations that went unrecorded are not added retroactively. Cron job runs record nothing and do not hold the workspace.
+
+Recording scans the workspace before and after each call, so it cannot tell who made a change. When chat B runs a tool that may change files while one of chat A's calls is running, that call of A still lists its changes but cannot be reverted, and the list says why. For example, A runs `printf A > a.txt && sleep 7` and meanwhile B creates `b.txt`: A's call lists `a.txt` and `b.txt`, is marked as not revertible, and neither file is deleted. A's later calls that did not overlap B are reverted as usual. Reverting an earlier call of A also leaves the directories and files where those files are: if A ran `mkdir reports` and B later wrote into `reports` during one of A's calls, reverting `mkdir reports` keeps `reports` and the list says why; once those files are deleted, the directory can be reverted. Files that a cron job run, a manual edit, or a background process changes while a call runs still count as that call's changes; check the paths in the list before you confirm a revert.
+
+The confirmation and result views shorten long paths, keeping the beginning and the filename suffix visible. Click a shortened path or overwrite notice to see the full text, and click again to collapse it.
+
+For example, if you edit a quantity after the agent changes an order file, confirmation identifies the file. Applying the plan restores the contents from before the agent's call, including the original quantity. The revert record remains visible and is final. A lost command receipt produces an unknown outcome. After checking its effect, a person can mark that command complete on a new plan. The result identifies cancelled commands, remaining external effects, and requests awaiting a receipt. A model-initiated revert can only be accepted or rejected as a whole; to skip one of its commands, select the operations in the revert panel yourself. A model-initiated revert returns its result in the same turn. A human-initiated revert adds a note to the next turn.
+
 ## 5. Project Interfaces
 
 ### project.list - List projects
@@ -255,14 +290,15 @@ Returns non-pinned sessions for a project. `default` returns unbound/fallback wo
 
 ### project.create - Create project
 
-Creates a project with an optional working directory. Duplicate directories or names within the same work mode return CONFLICT.
+Creates a project with an optional working directory. A directory may be shared by several projects within the same work mode, and names need not be unique, so same-name projects in different directories can coexist. Only a visible project with the same name and directory in the same work mode returns CONFLICT.
 
 **Request params:**
 
 | Param | Type | Required | Description |
 |-------|------|----------|-------------|
-| `name` | string | yes | Display name; unique within the same `work_mode` |
-| `project_dir` | string | no | Absolute directory; empty path projects are allowed |
+| `name` | string | yes | Display name; not required to be unique within the same `work_mode` |
+| `project_dir` | string | no | Absolute primary directory. Omit to create a default directory using the project name. |
+| `additional_dirs` | string[] | no | Ordered additional folders. Each must be an existing absolute server path. |
 | `work_mode` | string | no | `work` / `code`; inferred from channel when omitted |
 
 **Response payload:**
@@ -271,24 +307,26 @@ Creates a project with an optional working directory. Duplicate directories or n
 |-------|------|-------------|
 | `project_id` | string | New project ID |
 | `project_dir` | string | Project path |
-| `restored` | boolean | Always `false` (compatibility field) |
+| `restored` | boolean | `true` when a removed project with the same name and directory in the same work mode was restored; otherwise `false` |
 | `project` | ProjectInfo | Full project object |
 | `work_mode` | string | Project work mode |
 | `git` | object | Git snapshot for code projects; disabled/empty for work projects |
 
-**Error codes:** `BAD_REQUEST`, `CONFLICT`
+**Error codes:** `BAD_REQUEST`, `CONFLICT` (a visible project with the same name already uses the directory in the same work mode)
 
 ---
 
-### project.rename - Rename project
+### project.rename - Edit project
 
-Renames the display name only. Name conflicts are checked within the same `work_mode`.
+Updates the display name and optional folders for future chats. Names need not be unique; a project may be renamed to a name another project already uses, except that a visible project cannot take the name of another visible project in the same directory and work mode.
 
 **Request params:** `project_id` (string, required), `name` (string, required)
 
-**Response payload:** empty object.
+Pass `project_dir` to change the primary folder and `additional_dirs` to replace the additional folders. An empty list clears them. Pass the project's `edit_revision` as `expected_revision` to detect concurrent edits to its name or folders. Pinning and Git refreshes preserve this revision. A stale version returns `PROJECT_REVISION_CONFLICT`.
 
-**Error codes:** `BAD_REQUEST`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT`
+The response includes `project_id`, `name`, `project_dir` and `work_mode`.
+
+**Error codes:** `BAD_REQUEST`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT` (another visible project in the same directory and work mode already uses that name)
 
 ---
 
@@ -310,7 +348,7 @@ Toggles project pin state and compacts pin order.
 - `session.archived.list`: optional `project_id`, `work_mode`, `keyword`, `limit` (default 20, maximum 200), `offset`; returns `{sessions,total,limit,offset,has_more}`. Sorts by `archived_at DESC, session_id ASC`. Each item carries `project_hidden`, marking whether its project has been removed; an archive whose directory move is still pending carries `finalizing`/`stop_pending`.
 - `session.delete`: accepts `session_id` or batch `session_ids`; both active and archived sessions can be permanently deleted. The deleted state is persisted immediately and hidden from every list; stopping running work, flushing writes and removing the directory happen in the background. The response carries `accepted`/`finalizing` and no longer returns `SESSION_BUSY`.
 - `project.remove`: `{project_id:string}`; hide the project without deleting sessions, cron jobs or the working directory. The Gateway still stops the project's cron jobs first (disables them and cancels in-flight runs; the job records are kept) and aborts the removal if that fails, so a hidden project never has running or firing cron jobs. Running sessions no longer block removal; the AgentServer stops them in the background with a bounded retry budget. Returns `{project_id,hidden:true,affected_sessions,stopped_sessions}`, where `affected_sessions` counts the active conversations hidden with the project (pinned conversations included, cron execution sessions excluded) and `stopped_sessions` lists the running conversations whose background stop was scheduled.
-- `project.restore`: `{project_id:string}`; restore a hidden project. Returns `{project_id,restored:true,work_mode,affected_sessions}`. Stopped cron jobs stay stopped after the restore and must be re-enabled manually. `project.list` / `project.info` accept `include_hidden:true`.
+- `project.restore`: `{project_id:string}`; restore a hidden project. Returns `{project_id,restored:true,work_mode,affected_sessions}`. Returns `PROJECT_NAME_CONFLICT` (the same code the unarchive-linked restore uses) when another visible project already uses the same name in the same directory and work mode; the project stays hidden. Stopped cron jobs stay stopped after the restore and must be re-enabled manually. `project.list` / `project.info` accept `include_hidden:true`.
 - `project.sessions.archive`: `{project_id:string}`; archives a snapshot of all eligible active sessions. Running sessions are accepted too; stopping and directory moves happen in the background. Cron jobs stay unchanged.
 - `project.sessions.delete_archived`: `{project_id:string}`; permanently deletes only archived sessions in the project. Deletion is accepted immediately and cleaned up in the background.
 
@@ -322,9 +360,9 @@ An already archived session returns `accepted=true`, `finalizing=false` and `sto
 
 When project batch archive includes the conversation currently open in the browser, the page returns to a new chat. Conversations outside the successful archive results stay open.
 
-Project removal sets `hidden=true` and clears its pin. The project's active sessions disappear from the workspace with it: they are listed under neither the project nor the default project (default project lists and session counts exclude them), and pinned conversations leave the pinned area as well. Stored project IDs are unchanged. Archived sessions are unaffected and stay in the archive page under the real project name, flagged with `project_hidden` so the page can explain that the project was removed. Restoring the project, or creating it again with the same directory and work mode, brings those sessions back, pinned ones included. The project's cron jobs are stopped when it is removed — disabled, with in-flight runs cancelled — and remain in the store invisible to the cron list; after a restore they stay stopped by default. The working directory is preserved.
+Project removal sets `hidden=true` and clears its pin. The project's active sessions disappear from the workspace with it: they are listed under neither the project nor the default project (default project lists and session counts exclude them), and pinned conversations leave the pinned area as well. Stored project IDs are unchanged. Archived sessions are unaffected and stay in the archive page under the real project name, flagged with `project_hidden` so the page can explain that the project was removed. Restoring the project, or creating it again with the same directory, name, and work mode, brings those sessions back, pinned ones included; creating a differently named project on the same directory is allowed, leaves the removed project removed, and starts a project without those sessions. The project's cron jobs are stopped when it is removed — disabled, with in-flight runs cancelled — and remain in the store invisible to the cron list; after a restore they stay stopped by default. The working directory is preserved.
 
-Archiving and pinning are independent: archiving keeps the session's pinned state, and unarchiving restores it and renumbers the pinned ordering. Undoing the archive of a session whose project was removed restores that project too; when another project already holds the name, the call fails with `PROJECT_NAME_CONFLICT` and the session stays archived until the user resolves the clash.
+Archiving and pinning are independent: archiving keeps the session's pinned state, and unarchiving restores it and renumbers the pinned ordering. Undoing the archive of a session whose project was removed restores that project too. Project names need not be unique, so same-name projects in other directories are unaffected; if a visible project already holds the same name in the same directory and work mode, the linked restore returns `PROJECT_NAME_CONFLICT` and the archive is left untouched until the user renames the conflicting project.
 
 ---
 ### project.pinned_sessions - List pinned sessions
@@ -355,6 +393,8 @@ These methods use the regular `/ws` request envelope. They are only available fo
 | `generated_at` | number | Generation timestamp |
 
 > `project.git.status` reads the live worktree without persisting or waking watchers. `project.git.probe` re-detects Git state, persists `ProjectInfo.git`, and wakes `/ws/git` watchers.
+
+Project Git operations report `GIT_NOT_FOUND` when Git is missing or cannot run. Project creation and probing store `git.status = "git_missing"` in this case. On macOS, use `git --version` to check whether Git runs and check the Xcode Command Line Tools configuration if it fails. If the tools are missing, run `xcode-select --install`.
 
 ### DiffSummary / DiffFileEntry / Hunk
 
@@ -616,6 +656,12 @@ Symmetric to `discard_turn_changes`: re-applies the file changes that were disca
 | `project.git.diff_unwatch` | `/ws/git` | Cancel watches |
 | `project.git.discard_turn_changes` | `/ws/git` | Discard the current session's last turn code changes |
 | `project.git.redo_turn_changes` | `/ws/git` | Redo the current session's last turn discarded changes |
+
+## Sending queued input to a running task
+
+During a single-Agent task, new input enters the message queue. The send button on a queued item submits it to the current execution while the original task continues.
+After a tool approval has been answered and execution resumes, supplemental input is allowed. Other unanswered approvals or newly raised questions must still be answered first.
+Failed sends retain their content and display the reason; use the existing send button to retry manually. Unconfirmed delivery displays a waiting notice and is not resent automatically. Acceptance does not mean the model has consumed the input.
 
 ## Cross-session Agent messages and steering
 

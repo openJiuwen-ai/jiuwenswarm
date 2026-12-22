@@ -15,11 +15,18 @@ def test_product_defaults_are_explicit_and_preserve_core_defaults(monkeypatch, t
     # 默认 artifact_root 经 paths.get_symphony_dir() 派生（= agent workspace
     # 下 symphony/），函数内局部 import，patch 需覆盖 paths 层
     monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_workspace_dir", lambda: tmp_path)
+    local_experts = tmp_path / "plugins" / "agent_templates" / "local"
+    builtin_experts = local_experts.with_name("built_in")
+    local_experts.mkdir(parents=True)
+    builtin_experts.mkdir()
     cfg = symphony_config.symphony_config_from_dict({})
     assert isinstance(cfg, SymphonyConfig)
     assert [source.model_dump() for source in cfg.capability.sources] == [
         {"type": "skill", "root": str(tmp_path / "skills")},
+        {"type": "expert", "root": str(local_experts)},
+        {"type": "expert", "root": str(builtin_experts)},
     ]
+    assert symphony_config.require_graph_skill_root(cfg) == tmp_path / "skills"
     assert cfg.capability.scan.max_depth == 1
     assert cfg.storage.artifact_root == str(tmp_path / "symphony" / "runtime")
     assert not cfg.retrieval.enabled and not cfg.orchestration.enabled and not cfg.orchestration.experience.enabled
@@ -43,7 +50,9 @@ def test_product_defaults_are_explicit_and_preserve_core_defaults(monkeypatch, t
 
 
 def test_explicit_yaml_sources_replace_default_and_resolve_each_path(monkeypatch, tmp_path):
-    monkeypatch.setattr(symphony_config, "get_agent_workspace_dir", lambda: tmp_path / "workspace")
+    workspace = tmp_path / "workspace"
+    (workspace / "plugins" / "agent_templates" / "local").mkdir(parents=True)
+    monkeypatch.setattr(symphony_config, "get_agent_workspace_dir", lambda: workspace)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("SYMPHONY_SKILL_SOURCE", str(tmp_path / "skills"))
     raw = yaml.safe_load("""
@@ -247,7 +256,8 @@ def test_legacy_artifacts_stay_separate_from_runtime(tmp_path, monkeypatch, sect
     assert not (old_root / "runtime").exists()
 
 
-def test_legacy_empty_paths_and_body_limit_use_current_defaults(monkeypatch):
+def test_legacy_empty_paths_and_body_limit_use_current_defaults(monkeypatch, tmp_path):
+    monkeypatch.setattr(symphony_config, "get_agent_workspace_dir", lambda: tmp_path)
     monkeypatch.delenv("SYMPHONY_LEGACY_ROOT", raising=False)
     cfg = symphony_config.symphony_config_from_dict({
         "paths": {"skills_root": "", "graph_dir": ""},

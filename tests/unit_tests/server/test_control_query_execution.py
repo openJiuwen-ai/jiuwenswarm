@@ -114,7 +114,7 @@ async def test_session_scan_and_projection_leave_front_loop_running(monkeypatch)
     scan_threads = []
     projection_threads = []
 
-    def scan(limit=20, offset=0):
+    def scan(limit=20, offset=0, channel_id=None):
         scan_threads.append(threading.get_ident())
         assert (limit, offset) == (7, 3)
         return [{"session_id": "one"}], 11
@@ -360,7 +360,7 @@ async def test_router_queries_keep_enterprise_workspace_in_background(monkeypatc
         time.sleep(0.02)
         assert plane._PLANE is not None
         tenant = TenantContext.current_tenant_key()
-        seen[tenant] = (utils.get_agent_sessions_dir(), threading.get_ident())
+        seen[tenant] = (paths.get_agent_sessions_dir(), threading.get_ident())
         if method == ReqMethod.SESSION_GET_METADATA:
             return {"session_id": "one"}
         return ({"projects": []}, None, None) if method == ReqMethod.PROJECT_LIST else ([], 0)
@@ -565,6 +565,6 @@ async def test_background_directory_lookup_does_not_assemble_enterprise_plane(mo
         pytest.fail("A directory lookup must not assemble the enterprise plane")
 
     monkeypatch.setattr(plane, "try_build_enterprise_plane", unexpected_assembly)
-    session_dirs = await asyncio.gather(*(run_control_query(utils.get_agent_sessions_dir) for _ in range(4)))
+    session_dirs = await asyncio.gather(*(run_control_query(paths.get_agent_sessions_dir) for _ in range(4)))
     assert all(path.is_relative_to(tmp_path) and path.name == "sessions" for path in session_dirs)
     assert plane._PLANE is None and not plane._BUILD_ATTEMPTED

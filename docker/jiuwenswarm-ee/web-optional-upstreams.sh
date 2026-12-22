@@ -19,15 +19,26 @@ case "$port" in ''|*[!0-9]*) echo "Invalid WEB_HTTP_PORT" >&2; exit 1;; esac
 conf_dir=/etc/nginx/optional-upstreams
 : > "$conf_dir/user-web-redirect.inc" || exit 1
 if [ "${JIUWENSWARM_EDITION:-personal}" = enterprise ]; then
-    cat > "$conf_dir/user-web-listen.inc" <<EOF_LISTEN || exit 1
+    forwarded_proto='$scheme'
+    case "${WEB_TLS_VERIFY-true}" in
+        [Tt][Rr][Uu][Ee])
+            cat > "$conf_dir/user-web-listen.inc" <<EOF_LISTEN || exit 1
 listen $port ssl;
 http2 on;
 ssl_protocols TLSv1.2 TLSv1.3;
 ssl_certificate /etc/nginx/web-tls/tls.crt;
 ssl_certificate_key /etc/nginx/web-tls/tls.key;
-proxy_set_header X-Forwarded-Proto \$scheme;
-proxy_set_header X-Forwarded-Host \$http_host;
 EOF_LISTEN
+            ;;
+        [Ff][Aa][Ll][Ss][Ee])
+            printf 'listen %s;\n' "$port" > "$conf_dir/user-web-listen.inc" || exit 1
+            # Only the deployment-managed edge Route terminates public TLS.
+            if [ "${USER_WEB_EDGE_TLS:-false}" = true ]; then forwarded_proto=https; fi
+            ;;
+        *) echo "WEB_TLS_VERIFY must be true or false" >&2; exit 1;;
+    esac
+    printf 'proxy_set_header X-Forwarded-Proto %s;\n' "$forwarded_proto" >> "$conf_dir/user-web-listen.inc" || exit 1
+    echo 'proxy_set_header X-Forwarded-Host $http_host;' >> "$conf_dir/user-web-listen.inc" || exit 1
     echo 'absolute_redirect off;' > "$conf_dir/user-web-redirect.inc" || exit 1
 else
     printf 'listen %s;\n' "$port" > "$conf_dir/user-web-listen.inc" || exit 1
@@ -43,7 +54,7 @@ qualify_service_target() {
     esac
 }
 
-web_surface_header=
+idp_headers=
 idp_target=${USER_WEB_IDP_TARGET:-}
 if [ "${JIUWENSWARM_EDITION:-personal}" = "enterprise" ]; then
     dns_resolver=${USER_WEB_RESOLVER:-}
@@ -66,12 +77,20 @@ if [ "${JIUWENSWARM_EDITION:-personal}" = "enterprise" ]; then
         manager_target=$(qualify_service_target "$manager_target")
         backend_target=$(qualify_service_target "$backend_target")
     fi
+    # Location-level proxy_set_header replaces the server's entire header set.
+    idp_headers="proxy_set_header Host \$http_host;
+    proxy_set_header Accept-Encoding \"\";
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    proxy_set_header X-Forwarded-Host \$http_host;"
     if [ -n "$backend_target" ]; then
         printf 'set $web_server_target "%s";\n' "${backend_target%/}" >> "$CONF"
-        cat >> "$CONF" <<'EOF_BACKEND'
+        cat >> "$CONF" <<EOF_IDP
 location ^~ /idp/ {
-    proxy_pass $web_server_target;
+    ${idp_headers}
+    proxy_pass \$web_server_target;
 }
+EOF_IDP
+        cat >> "$CONF" <<'EOF_BACKEND'
 location ^~ /manager-api/v1/user-console/ {
     rewrite ^/manager-api/(.*)$ /api/$1 break;
     proxy_pass $web_server_target;
@@ -85,8 +104,8 @@ EOF_BACKEND
             printf 'proxy_pass $web_server_target;\n' > "/etc/nginx/optional-upstreams/$file"
         done
         # The WebSocket locations set Upgrade locally and do not inherit server headers.
-        printf '%s\n' 'proxy_set_header X-Forwarded-Proto $scheme;' \
-            'proxy_set_header X-Forwarded-Host $http_host;' >> /etc/nginx/optional-upstreams/user-ws.inc
+        printf 'proxy_set_header X-Forwarded-Proto %s;\n' "$forwarded_proto" >> "$conf_dir/user-ws.inc"
+        echo 'proxy_set_header X-Forwarded-Host $http_host;' >> "$conf_dir/user-ws.inc"
         exit 0
     fi
     cat >> "$CONF" <<EOF_TARGETS
@@ -95,7 +114,6 @@ set \$user_manager_target "${manager_target%/}";
 EOF_TARGETS
     if [ -n "$idp_target" ]; then
         idp_target='$user_idp_target'
-        web_surface_header="proxy_set_header X-Jiuwen-Web-Surface user;"
     fi
 fi
 
@@ -103,12 +121,12 @@ if [ -n "$idp_target" ]; then
     cat >> "$CONF" <<EOF
 location = /idp {
     rewrite ^ / break;
-    ${web_surface_header}
+    ${idp_headers}
     proxy_pass ${idp_target};
 }
 location ^~ /idp/ {
     rewrite ^/idp/(.*)\$ /\$1 break;
-    ${web_surface_header}
+    ${idp_headers}
     proxy_pass ${idp_target};
 }
 EOF
@@ -185,7 +203,9 @@ error_page 401 = @user_auth401;
 proxy_pass $gateway_http;
 EOF_HTTP
     printf 'include %s;\n' "$HTTP_CONF" > "$WEBCHANNEL_HTTP_CONF"
-    cat > "$WS_CONF" <<'EOF_WS'
+    printf 'proxy_set_header X-Forwarded-Proto %s;\n' "$forwarded_proto" > "$WS_CONF"
+    cat >> "$WS_CONF" <<'EOF_WS'
+proxy_set_header X-Forwarded-Host $http_host;
 auth_request /_resolve_user_face;
 auth_request_set $gateway_ws $upstream_http_x_gateway_ws_upstream;
 error_page 401 = @user_auth401;

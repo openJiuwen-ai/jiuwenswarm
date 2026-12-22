@@ -10,92 +10,64 @@
 
 from __future__ import annotations
 
-import json
-import uuid
-from concurrent.futures import Future
 import asyncio
-from contextlib import aclosing
-from copy import deepcopy
-from dataclasses import replace
 import inspect
+import json
 import logging
 import re
 import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future
+from contextlib import aclosing
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Tuple
+from typing import Any, Tuple  # noqa: UP035 - legacy typing alias kept intentionally
 
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE
-from agent_gateway.extensions.registry import ExtensionRegistry
+from agent_gateway.common.mode_matrix import (
+    canonicalize_mode_text,
+    is_code_profile_mode,
+    is_team_plan_mode,
+    is_web_composable_mode,
+    read_request_work_mode,
+    resolve_new_canonical_mode,
+)
+from agent_gateway.common.mode_matrix import (
+    is_team_mode as is_team_runtime_mode,
+)
 from agent_gateway.common.session_message import (
     SESSION_MESSAGE_INTERNAL_KEY,
     SESSION_MESSAGE_ORIGIN,
     with_cross_session_history_metadata,
 )
-from agent_gateway.common.mode_matrix import (
-    canonicalize_mode_text,
-    is_code_profile_mode,
-    is_team_mode as is_team_runtime_mode,
-    is_team_plan_mode,
-    is_web_composable_mode,
-    read_request_work_mode,
-)
-
+from agent_gateway.extensions.registry import ExtensionRegistry  # noqa: F401 - facade import kept for compatibility
 from e2a.constants import (
     E2A_CANCEL_SOURCE_CLIENT_DISCONNECT,
     E2A_INTERNAL_CANCEL_SOURCE_KEY,
 )
-from e2a.hooks import AgentServerHookEvents
-from e2a.hooks import MemoryHookContext
-from jiuwenswarm.common.utils import get_agent_home_dir
-from jiuwenswarm.common.utils import mask_sensitive
-from jiuwenswarm.enterprise import is_enterprise
-from jiuwenswarm.runtime.client_tools import client_tool_answers
-from jiuwenswarm.runtime.session.model import TEAM_EXECUTION_CONTEXT_METADATA_KEY
-from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import USER_INTERACTION_EVENTS
-from jiuwenswarm.dotenv_early import load_dotenv_runtime
-from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
-    AgentAdapter,
-    create_adapter,
-    resolve_sdk_choice,
-)
-from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
-    _SKILLDEV_METHODS,
-    _SKILL_ROUTES,
-    _SESSION_ASSET_ROUTES,
-    _SKILL_VISIBILITY_WRITE_HANDLERS as _SKILL_VISIBILITY_WRITE_HANDLERS,
-    _SKILL_SYNC_HANDLERS as _SKILL_SYNC_HANDLERS,
-    _SKILL_SYNC_WS_REJECTED,
-    _PLUGIN_ROUTES,
-    _PACKAGE_ROUTES,
-    _AGENT_GROUP_PACKAGE_METHODS as _AGENT_GROUP_PACKAGE_METHODS,
-)
-from jiuwenswarm.agents.harness.common.memory.config import get_memory_mode, is_auto_memory_enabled, is_memory_enabled
-from jiuwenswarm.agents.harness.common.memory.plugin import supported_memory_session
-from jiuwenswarm.server.runtime.session.history_io import run_history_io as _run_history_io
-from jiuwenswarm.server.runtime.session.history_context import history_context_request, history_context_stream
-from jiuwenswarm.server.runtime.session.session_history import (
-    append_compact_history_records,
-    append_history_record,
-    collapse_file_content_blocks,
-)
-from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
-from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
-    STATUSLINE_SETUP_SYSTEM_PROMPT,
-    build_statusline_setup_dispatch,
-)
-from jiuwenswarm.server.runtime.session.session_manager import SessionManager
-from jiuwenswarm.runtime.session.model import (
-    TEAM_ATTACH_ONLY_PARAM,
-)
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
-from jiuwenswarm.server.utils.utils import is_team_params
-from jiuwenswarm.common.config import get_config
+from e2a.hooks import AgentServerHookEvents, MemoryHookContext  # noqa: F401 - facade import kept for compatibility
+
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
     PLAN_EXECUTE_OPTION_VALUES,
     PLAN_REMINDER_ORIGINAL_QUERY_KEY,
     PLAN_REVISE_OPTION_VALUES,
     PLAN_SKIP_OPTION_VALUES,
     plan_skip_feedback,
+)
+from jiuwenswarm.agents.harness.common.auto_memory import (
+    _execute_auto_memory_extraction,
+)
+from jiuwenswarm.agents.harness.common.memory.config import (
+    get_memory_mode,
+    is_auto_memory_enabled,
+    is_memory_enabled,
+)
+from jiuwenswarm.agents.harness.common.memory.plugin import supported_memory_session
+from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+    EVOLUTION_INTERRUPT_METADATA_SOURCES,
+    is_interrupt_resume_payload,
 )
 from jiuwenswarm.agents.harness.common.rails.interrupt.permission_options import (
     ALLOW_ONCE,
@@ -113,33 +85,98 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
     SKILLS_REBUILD_SILENT,
 )
+from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import (
+    USER_INTERACTION_EVENTS,
+)
 from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
-from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
+from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.context_keys import (
     JIUWENSWARM_CHANNEL_CONTEXT_KEY,
     JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY,
 )
-from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
-from jiuwenswarm.server.runtime.agent_adapter.method_guard import (
-    is_chat_turn_method, method_not_found_response, req_method_value,
+from jiuwenswarm.common.eval_mode import (
+    NORMAL_MODE,
+    is_eval_mode,
+    is_normal_mode,
+    is_single_use_evaluation,
 )
-from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.server.runtime.agent_adapter.prompt_context import prepare_prompt_context
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
 from jiuwenswarm.common.input_guard import InputTooLongError
-from jiuwenswarm.common.utils import (
-    apply_free_search_runtime_defaults,
+from jiuwenswarm.common.paths import (
+    get_agent_home_dir,  # noqa: F401 - facade import kept for compatibility
     get_agent_workspace_dir,
     get_env_file,
 )
+from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
+from jiuwenswarm.common.schema.agent import (
+    AgentRequest,
+    AgentResponse,
+    AgentResponseChunk,
+)
+from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.utils import apply_free_search_runtime_defaults, mask_sensitive
+from jiuwenswarm.dotenv_early import load_dotenv_runtime
+from jiuwenswarm.enterprise import is_enterprise
+from jiuwenswarm.runtime.client_tools import client_tool_answers
+from jiuwenswarm.runtime.session.model import (
+    TEAM_ATTACH_ONLY_PARAM,
+    TEAM_EXECUTION_CONTEXT_METADATA_KEY,  # noqa: F401 - facade import kept for compatibility
+)
+from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
+    AgentAdapter,
+    create_adapter,
+    resolve_sdk_choice,
+)
 from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import deferred
-from jiuwenswarm.agents.harness.common.auto_memory import (
-    _execute_auto_memory_extraction,
+from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
+    _AGENT_GROUP_PACKAGE_METHODS as _AGENT_GROUP_PACKAGE_METHODS,  # noqa: PLC0414 - intentional facade re-export alias
 )
-from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
-    EVOLUTION_INTERRUPT_METADATA_SOURCES,
-    is_interrupt_resume_payload,
+from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
+    _PACKAGE_ROUTES,
+    _PLUGIN_ROUTES,
+    _SESSION_ASSET_ROUTES,
+    _SESSION_EQUIPMENT_DEFAULTS_ROUTES,
+    _SKILL_ROUTES,
+    _SKILL_SYNC_WS_REJECTED,
+    _SKILLDEV_METHODS,
 )
+from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
+    _SKILL_SYNC_HANDLERS as _SKILL_SYNC_HANDLERS,  # noqa: PLC0414 - intentional facade re-export alias
+)
+from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
+    _SKILL_VISIBILITY_WRITE_HANDLERS as _SKILL_VISIBILITY_WRITE_HANDLERS,  # noqa: PLC0414 - facade re-export alias
+)
+from jiuwenswarm.server.runtime.agent_adapter.method_guard import (
+    is_chat_turn_method,
+    method_not_found_response,
+    req_method_value,
+)
+from jiuwenswarm.server.runtime.agent_adapter.prompt_context import (
+    prepare_prompt_context,
+)
+from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
+    STATUSLINE_SETUP_SYSTEM_PROMPT,
+    build_statusline_setup_dispatch,
+)
+from jiuwenswarm.server.runtime.agent_adapter.user_turn import (
+    TEAM_USER_TURN_KEY,
+    UserTurn,
+)
+from jiuwenswarm.server.runtime.session.history_context import (
+    history_context_request,
+    history_context_stream,
+)
+from jiuwenswarm.server.runtime.session.history_io import (
+    run_history_io as _run_history_io,
+)
+from jiuwenswarm.server.runtime.session.history_io import skips_process_history
+from jiuwenswarm.server.runtime.session.session_history import (
+    append_compact_history_records,
+    append_history_record,
+    collapse_file_content_blocks,
+)
+from jiuwenswarm.server.runtime.session.session_manager import SessionManager
+from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError  # noqa: F401 - facade import
+from jiuwenswarm.server.utils.utils import is_team_params
 
 TeamA2UIBlockBuffer = deferred("jiuwenswarm.server.runtime.a2ui.integration", "TeamA2UIBlockBuffer")
 should_finalize_a2ui_content = deferred(
@@ -147,7 +184,9 @@ should_finalize_a2ui_content = deferred(
 
 
 async def finalize_assistant_response_if_a2ui(*args, **kwargs):
-    from jiuwenswarm.server.runtime.a2ui.integration import finalize_assistant_response_if_a2ui as finalize
+    from jiuwenswarm.server.runtime.a2ui.integration import (
+        finalize_assistant_response_if_a2ui as finalize,
+    )
 
     return await finalize(*args, **kwargs)
 
@@ -184,6 +223,8 @@ async def persist_cancelled_llm_usage(
     chunk: AgentResponseChunk, *, request: AgentRequest, session_id: str,
 ) -> None:
     """Preserve an accepted usage event when its output consumer has closed."""
+    if skips_process_history("chat.usage_metadata"):
+        return
     payload = chunk.payload
     extra = {key: value for key, value in payload.items() if key not in ("event_type", "content")}
     params = request.params if isinstance(request.params, dict) else {}
@@ -232,8 +273,10 @@ def _cross_session_marker_from_params(params: Any) -> Any:
 
 
 from jiuwenswarm.server.runtime.agent_adapter.request_completion import (
-    _session_message_owns_completion, _await_history_receipt,
-    _announce_durable_completion, _complete_history_request,
+    _announce_durable_completion,  # noqa: F401 - facade import kept for compatibility
+    _await_history_receipt,
+    _complete_history_request,
+    _session_message_owns_completion,
 )
 
 
@@ -245,7 +288,7 @@ def _person_drove_turn(request: AgentRequest, *, is_team_mode: bool) -> bool:
     """
     if request.channel_id == "ag-ui" or is_team_mode or _session_message_owns_completion(request):
         return False
-    if is_interrupt_resume_payload(request.params):
+    if is_interrupt_resume_payload(request.params, request.channel_id):
         return True
     return is_external_user_authored_dispatch(
         request.params, channel_id=request.channel_id, request_method=request.req_method, metadata=request.metadata,
@@ -397,14 +440,25 @@ def compute_chat_send_mcp_needed(params: dict[str, Any] | None) -> list[str]:
     return out
 
 
-def restore_chat_send_equipment_params(
+def restore_chat_send_equipment_params_sync(
     session_id: str | None,
     params: dict[str, Any],
+    *,
+    seed_defaults: bool = True,
 ) -> dict[str, Any]:
-    """Fill omitted equipment fields from the session's persisted snapshot.
+    """Synchronous core of :func:`restore_chat_send_equipment_params`.
 
-    Explicit empty values are never overwritten: omission means "keep", while
-    ``""`` / ``[]`` mean "clear".
+    Same tri-state contract: explicit empty values ("") / ([]) mean "clear",
+    omission means "keep", and a fresh session without a snapshot gets the
+    global default MCP set seeded once. Performs direct disk reads — use it
+    only from worker threads (contexts without an event loop), such as the
+    team/assembly resolution in ``agents/swarm/config.py`` that already runs
+    inside ``asyncio.to_thread``.
+
+    ``seed_defaults=False`` keeps only the snapshot backfill. The team
+    assembly path uses it: defaults do not apply to team sessions (SDD-0030
+    §2.5), and that path never persists a snapshot, so seeding there could
+    not be "once" nor opted out of.
     """
     if not session_id:
         return params
@@ -420,7 +474,130 @@ def restore_chat_send_equipment_params(
         if key not in params and key in saved:
             value = saved[key]
             params[key] = list(value) if isinstance(value, list) else value
+    if seed_defaults and not saved and "mcp" not in params:
+        from jiuwenswarm.common.config import get_default_equipment_mcp_names
+
+        default_mcp = get_default_equipment_mcp_names()
+        if default_mcp:
+            params["mcp"] = list(default_mcp)
     return params
+
+
+async def restore_chat_send_equipment_params(
+    session_id: str | None,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Fill omitted equipment fields from the session's persisted snapshot.
+
+    Explicit empty values are never overwritten: omission means "keep", while
+    ``""`` / ``[]`` mean "clear".
+
+    Third-level source: when the session has no equipment snapshot at all
+    (``get_session_equipment`` returns ``{}`` — a fresh session that never
+    persisted one) and ``mcp`` is omitted, the global default equipment set
+    (state.json ``is_default`` flags, live-filtered) seeds the field once. The first successful mount
+    persists it as the session snapshot, so later default-list changes never
+    retro-apply to this session. A snapshot that exists but is empty
+    (explicit clear) is truthy here, so the escape hatch is preserved.
+
+    Async entry for the chat.send wire: the whole synchronous core (both disk
+    reads included) runs in a worker thread via ``asyncio.to_thread``, so the
+    event loop never blocks on disk IO (review CR-10708-SF-001). Callers must
+    ``await`` this coroutine.
+    """
+    return await asyncio.to_thread(
+        restore_chat_send_equipment_params_sync, session_id, params
+    )
+
+
+def get_session_language(session_id: str | None) -> str | None:
+    """Return the stored team lock, or ``None`` when nothing is locked.
+
+    Reads the persistable team lock first, then session metadata. Does not
+    choose a language and does not write metadata. Non-team callers must not
+    use this to apply an old ``session_language``.
+    """
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        persistable_session_language,
+    )
+
+    bound = persistable_session_language()
+    if bound:
+        return bound
+    if not session_id:
+        return None
+    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    try:
+        stored = try_normalize_preferred_language(
+            (get_session_metadata(session_id) or {}).get("session_language")
+        )
+    except Exception:  # noqa: BLE001 — 元数据不可读时交给决议函数决定
+        logger.debug("[Language] read session_language failed", exc_info=True)
+        stored = None
+    return stored or None
+
+
+def _resolved_turn(
+    request: Any,
+    preferred_lang: str,
+    *,
+    model_response_language: str | None = None,
+    detect: bool | None = None,
+):
+    """Resolve this request. Non-team sessions do not read a stored lock.
+
+    The first call at a request entry passes the prefetched model preference.
+    Later calls inside the request language context omit it and read the same
+    value back.
+    Answer turns (interrupt resume) pass ``detect=False`` so card text is not
+    treated as a language and a missing team lock is not created.
+    """
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_turn_language_state,
+    )
+
+    params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+    if detect is None:
+        detect = not is_interrupt_resume_payload(
+            params, str(getattr(request, "channel_id", "") or ""),
+        )
+    team_session = is_team_params(params)
+    stored = (
+        get_session_language(getattr(request, "session_id", None))
+        if team_session
+        else None
+    )
+    kwargs: dict[str, Any] = {
+        "team_session": team_session,
+        "session_language": stored,
+        "detect": detect,
+    }
+    if model_response_language is not None:
+        kwargs["model_response_language"] = model_response_language
+    return resolve_turn_language_state(request, preferred_lang, **kwargs)
+
+
+async def _request_language_context(request: Any, preferred_lang: str, user_id: str | None):
+    """Prefetch the model language preference once, then resolve once."""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        RequestLanguageContext,
+        resolve_model_response_language_async,
+    )
+
+    model_language = await resolve_model_response_language_async(user_id)
+    resolved = _resolved_turn(
+        request,
+        preferred_lang,
+        model_response_language=model_language,
+    )
+    return RequestLanguageContext(
+        turn_language=resolved.language,
+        session_lock=resolved.session,
+        preference_language=preferred_lang,
+        model_response_language=model_language,
+    )
 
 
 def _permission_card_ids_from_answers(answers: list[dict]) -> list[str]:
@@ -527,7 +704,7 @@ def is_external_user_authored_dispatch(
         return False
     if params.get("attach_goal") is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     if request_method == ReqMethod.COMMAND_GOAL:
         return False
@@ -536,7 +713,7 @@ def is_external_user_authored_dispatch(
     return not str(params.get("source") or "").strip()
 
 
-def _should_record_user_history(params: Any) -> bool:
+def _should_record_user_history(params: Any, channel_id: str = "") -> bool:
     # History visibility is not permission authority: retain Heartbeat turns.
     if not isinstance(params, dict):
         return True
@@ -549,7 +726,7 @@ def _should_record_user_history(params: Any) -> bool:
     # leave a dangling user turn that makes the frontend wait forever.
     if params.get(TEAM_ATTACH_ONLY_PARAM) is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     return str(params.get("source") or "") != "proactive_recommendation"
 
@@ -586,7 +763,7 @@ async def _reload_workspace_quota_policies_if_enabled() -> None:
     await reload_quota_policies_from_gateway_db()
 
 
-def _is_ask_user_answer_resume(params: Any) -> bool:
+def _is_ask_user_answer_resume(params: Any, channel_id: str = "") -> bool:
     """问题澄清答案 resume：source=ask_user_interrupt 且带非空 answers 数组。
 
     这类 resume 被 _should_record_user_history 排除（不写 user 消息），但答案需要
@@ -594,6 +771,12 @@ def _is_ask_user_answer_resume(params: Any) -> bool:
     """
     if not isinstance(params, dict):
         return False
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        is_subagent_approval_answer,
+    )
+
+    if is_subagent_approval_answer(params, channel_id):
+        return True
     if str(params.get("source") or "").strip() != "ask_user_interrupt":
         return False
     answers = params.get("answers")
@@ -805,7 +988,9 @@ async def _team_preflight_failure_chunks(
     sending its fallback ``processing=false`` for this request, so when no Team
     work remains to settle the Session the terminal status is sent here.
     """
-    from jiuwenswarm.agents.harness.team.team_manager import team_session_has_active_work
+    from jiuwenswarm.agents.harness.team.team_manager import (
+        team_session_has_active_work,
+    )
     from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 
     logger.warning(
@@ -815,10 +1000,19 @@ async def _team_preflight_failure_chunks(
         exc,
     )
     if not isinstance(exc, HistoryReplayError):
+        error_payload: dict[str, Any] = {
+            "event_type": "chat.error",
+            "error": mask_sensitive(str(exc)),
+        }
+        wire_fields = getattr(exc, "wire_fields", None)
+        if callable(wire_fields):
+            extra = wire_fields()
+            if isinstance(extra, dict):
+                error_payload.update(extra)
         yield AgentResponseChunk(
             request_id=request_id,
             channel_id=channel_id,
-            payload={"event_type": "chat.error", "error": mask_sensitive(str(exc))},
+            payload=error_payload,
             is_complete=False,
         )
     if not team_session_has_active_work(session_id):
@@ -850,7 +1044,7 @@ async def _persist_ask_user_answer_history(
     params: dict[str, Any],
 ) -> None:
     """Persist an answered question under the original question request ID."""
-    if not _is_ask_user_answer_resume(params):
+    if not _is_ask_user_answer_resume(params, request.channel_id):
         return
     answer_request_id = str(params.get("request_id") or "").strip()
     if not answer_request_id:
@@ -870,8 +1064,80 @@ async def _persist_ask_user_answer_history(
         timestamp=time.time(),
         extra={
             "request_id": answer_request_id,
-            "source": "ask_user_interrupt",
+            "source": params.get("source", "ask_user_interrupt"),
             "answers": redact_sensitive_answers(params["answers"]),
+        },
+        mode=params.get("mode", "unknown"),
+    )
+
+
+def _swarmflow_question_text(session_id: str, interaction_id: str) -> str:
+    """Return the recorded question text of a workflow human turn.
+
+    The reply request carries only correlation ids, so the question a person
+    answered is recovered from its own ``chat.ask_user_question`` record; an
+    empty string means the question could not be recovered.
+    """
+    from jiuwenswarm.server.runtime.session.session_history import (
+        flush_history_writes,
+        load_history_records,
+    )
+
+    flush_history_writes()
+    for record in reversed(load_history_records(session_id)):
+        if record.get("event_type") != "chat.ask_user_question":
+            continue
+        if str(record.get("request_id") or "") != interaction_id:
+            continue
+        questions = record.get("questions")
+        if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+            return str(questions[0].get("question") or "")
+    return ""
+
+
+async def _persist_swarmflow_answer_history(
+    request: AgentRequest,
+    session_id: str,
+    response: AgentResponse,
+) -> None:
+    """Persist a workflow human turn's answer under its question's request ID.
+
+    Regular clarifications record ``chat.ask_user_answer`` on their answer path;
+    ``chat.swarmflow_reply`` hands the reply straight to the Team, so without this
+    the question keeps a history entry with no answer beside it. The answer is
+    redacted with the question's own text so credential inputs mask the same way
+    regular clarifications do; a question that cannot be recovered masks the
+    typed answer as a precaution.
+    """
+    payload = response.payload if isinstance(response.payload, dict) else {}
+    request_id = str(payload.get("interaction_id") or "").strip()
+    params = request.params if isinstance(request.params, dict) else {}
+    answer = str(params.get("answer") or "")
+    if not request_id or not (answer or params.get("skip")):
+        return
+    from .sensitive_answers import redact_sensitive_answers, redact_unverified_answers
+
+    question = await _run_history_io(_swarmflow_question_text, session_id, request_id)
+    answers = [{"question": question, "selected_options": [], "custom_input": answer}]
+    answers = (
+        redact_sensitive_answers(answers)
+        if question
+        else redact_unverified_answers(answers)
+    )
+    await _run_history_io(
+        append_history_record,
+        session_id=session_id,
+        request_id=request_id,
+        channel_id=request.channel_id,
+        role="assistant",
+        event_type="chat.ask_user_answer",
+        content="",
+        timestamp=time.time(),
+        extra={
+            "request_id": request_id,
+            "source": "swarmflow_human",
+            "answers": answers,
+            **({"skipped": True} if params.get("skip") else {}),
         },
         mode=params.get("mode", "unknown"),
     )
@@ -977,6 +1243,18 @@ def _with_heartbeat_history_metadata(
     return result
 
 
+def _stamp_cross_session_framework_language(extra: dict[str, Any]) -> None:
+    """Record the framework language actually used for this cross-session turn."""
+    cross_session = extra.get("cross_session")
+    if not isinstance(cross_session, dict):
+        return
+    from jiuwenswarm.enterprise.config.preferred_language import current_turn_language
+
+    language = current_turn_language()
+    if language:
+        cross_session["framework_language"] = language
+
+
 def _history_user_extra(params: Any) -> dict[str, Any] | None:
     """Extract media/files/skills from ``params`` for the history extra.
 
@@ -993,6 +1271,7 @@ def _history_user_extra(params: Any) -> dict[str, Any] | None:
     extra = with_cross_session_history_metadata(
         None, _cross_session_marker_from_params(params)
     ) or {}
+    _stamp_cross_session_framework_language(extra)
     automation = params.get("automation")
     typed_by_person = "message_origin" not in extra and not (
         isinstance(automation, dict) and automation.get("kind") == "heartbeat"
@@ -1157,7 +1436,9 @@ def _with_cross_session_history_metadata(
 
 
 async def _revoke_template_memory(template: str) -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_memory_members import revoke_expert_template_memory
+    from jiuwenswarm.agents.harness.common.memory.team_memory_members import (
+        revoke_expert_template_memory,
+    )
 
     try:
         await revoke_expert_template_memory(template)
@@ -1288,10 +1569,19 @@ def _contains_a2ui_marker(value: Any) -> bool:
 _A2UI_STREAM_PROBE_WINDOW = 512
 _A2UI_STREAM_PARTIAL_MARKERS = (
     "<a2ui-json>",
+    "```a2ui-json",
+    "```a2ui",
     "beginRendering",
     "surfaceUpdate",
     "dataModelUpdate",
     "deleteSurface",
+)
+_A2UI_STREAM_PROTOCOL_START_RE = re.compile(
+    r"(?im)^(?P<marker>[ \t]*(?:[\[{,][ \t]*)*\"?"
+    r"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)\"?[ \t]*(?::|$))"
+)
+_A2UI_STREAM_FENCE_START_RE = re.compile(
+    r"(?im)^(?P<marker>[ \t]*```(?:a2ui-json|a2ui)[ \t]*(?:\r?\n|$))"
 )
 _A2UI_PENDING_RENDER_DELTA = "<a2ui-json>\n"
 
@@ -1362,23 +1652,32 @@ def _extend_a2ui_stream_probe(previous: str, content: str) -> str:
     return probe[-_A2UI_STREAM_PROBE_WINDOW:]
 
 
+def _matches_partial_a2ui_token(candidate: str) -> bool:
+    match = re.match(r"(?:```|<)?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
+    if match is None:
+        return False
+    token = match.group(0)
+    if token.startswith("```"):
+        if len(token) < 5:
+            return False
+    elif len(token) < 2:
+        return False
+    rest = candidate[len(token):].strip()
+    if rest and not any(marker.startswith(token + rest) for marker in _A2UI_STREAM_PARTIAL_MARKERS):
+        return False
+    return any(marker.startswith(token) and token != marker for marker in _A2UI_STREAM_PARTIAL_MARKERS)
+
+
 def _looks_like_partial_a2ui_marker(value: Any) -> bool:
     if not isinstance(value, str) or not value:
         return False
     tail = value[-_A2UI_STREAM_PROBE_WINDOW:]
+    if _A2UI_STREAM_FENCE_START_RE.search(tail) is not None:
+        return True
     recent_lines = tail.splitlines()[-3:] or [tail]
     for line in recent_lines:
         candidate = line.strip().lstrip("[{,").strip().lstrip('"')
-        match = re.match(r"<?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
-        if match is None:
-            continue
-        token = match.group(0)
-        if len(token) < 2:
-            continue
-        rest = candidate[len(token):].strip()
-        if rest and not any(marker.startswith(token + rest) for marker in _A2UI_STREAM_PARTIAL_MARKERS):
-            continue
-        if any(marker.startswith(token) and token != marker for marker in _A2UI_STREAM_PARTIAL_MARKERS):
+        if _matches_partial_a2ui_token(candidate):
             return True
     return False
 
@@ -1390,12 +1689,6 @@ def _stream_probe_has_a2ui_marker(value: Any) -> bool:
 def _should_probe_a2ui_stream(*, is_team_mode: bool) -> bool:
     """Use request-wide buffering only for streams with a finite boundary."""
     return not is_team_mode
-
-
-_A2UI_STREAM_PROTOCOL_START_RE = re.compile(
-    r"(?im)^(?P<marker>[ \t]*(?:[\[{,][ \t]*)*\"?"
-    r"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)\"?[ \t]*(?::|$))"
-)
 
 
 def _recent_line_offsets(value: str) -> list[tuple[int, str]]:
@@ -1417,9 +1710,11 @@ def _a2ui_marker_start(value: Any) -> int | None:
         return None
 
     tag_index = value.find("<a2ui-json")
+    fence_match = _A2UI_STREAM_FENCE_START_RE.search(value)
+    fence_index = fence_match.start("marker") if fence_match is not None else -1
     protocol_match = _A2UI_STREAM_PROTOCOL_START_RE.search(value)
     protocol_index = protocol_match.start("marker") if protocol_match is not None else -1
-    indexes = [index for index in (tag_index, protocol_index) if index >= 0]
+    indexes = [index for index in (tag_index, fence_index, protocol_index) if index >= 0]
     if indexes:
         return min(indexes)
 
@@ -1429,16 +1724,7 @@ def _a2ui_marker_start(value: Any) -> int | None:
             continue
         leading = len(line) - len(line.lstrip())
         candidate = stripped_line.lstrip("[{,").strip().lstrip('"')
-        match = re.match(r"<?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
-        if match is None:
-            continue
-        token = match.group(0)
-        if len(token) < 2:
-            continue
-        rest = candidate[len(token):].strip()
-        if rest and not any(marker.startswith(token + rest) for marker in _A2UI_STREAM_PARTIAL_MARKERS):
-            continue
-        if any(marker.startswith(token) and token != marker for marker in _A2UI_STREAM_PARTIAL_MARKERS):
+        if _matches_partial_a2ui_token(candidate):
             return line_start + leading
     return None
 
@@ -1484,7 +1770,9 @@ def _trigger_auto_memory_extraction(
 
     # Directly read messages from session history file
     try:
-        from jiuwenswarm.server.runtime.session.session_history import read_session_history_records
+        from jiuwenswarm.server.runtime.session.session_history import (
+            read_session_history_records,
+        )
         history_records = read_session_history_records(session_id)
 
         # Convert history records to message format for memory extraction
@@ -1655,6 +1943,13 @@ def _validate_application_channel(request: AgentRequest) -> None:
         validate_application_request(request, metadata)
 
 
+def _session_approval_feedback(message_id: str, **params: Any) -> str:
+    """Plan-approval feedback follows the locked session language, then preference."""
+    from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+    return t(message_id, language=resolved_runtime_language(), **params)
+
+
 class JiuWenSwarm:
     """JiuWenSwarm 统一门面.
 
@@ -1691,6 +1986,7 @@ class JiuWenSwarm:
         self._sdk_name: str | None = None
         self._skill_manager = SkillManager(workspace_dir=str(get_agent_workspace_dir()))
         self._management_requests = None
+        self._connector_source_manager = self._build_connector_source_manager()
         self._session_manager = SessionManager()
         self._heartbeat_service: Any | None = None
         self._permissions_changed_notifier: Callable[[], None] | None = None
@@ -1701,7 +1997,7 @@ class JiuWenSwarm:
             dict[str, Any] | None,
             str,
             str | None,
-            dict[str, Any],
+            dict[str, Any] | None,
         ] | None = None
 
     def set_hook_services(self, services) -> None:
@@ -1715,7 +2011,9 @@ class JiuWenSwarm:
     def _get_hook_services(self):
         services = getattr(self, "_hook_services", None)
         if services is None:
-            from jiuwenswarm.server.runtime.agent_adapter.adapter_hooks import ExtensionAdapterHookServices
+            from jiuwenswarm.server.runtime.agent_adapter.adapter_hooks import (
+                ExtensionAdapterHookServices,
+            )
 
             services = self._hook_services = ExtensionAdapterHookServices()
         return services
@@ -1723,7 +2021,9 @@ class JiuWenSwarm:
     def _get_management_requests(self):
         provider = getattr(self, "_management_requests", None)
         if provider is None:
-            from jiuwenswarm.server.runtime.agent_adapter.management_requests import ManagementRequests
+            from jiuwenswarm.server.runtime.agent_adapter.management_requests import (
+                ManagementRequests,
+            )
 
             provider = ManagementRequests(self)
             self._management_requests = provider
@@ -1748,6 +2048,22 @@ class JiuWenSwarm:
     def _skilldev_service(self, service):
         # pylint: disable-next=protected-access
         self._get_management_requests()._skilldev_service = service
+
+    @staticmethod
+    def _build_connector_source_manager():
+        """Create facade-owned ConnectorSourceManager (enterprise registers defaults)."""
+        from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
+
+        manager = ConnectorSourceManager()
+        if is_enterprise():
+            manager.register_default_sources()
+        return manager
+
+    def _ensure_connector_source_manager(self):
+        """Return the facade ConnectorSourceManager, creating it if needed."""
+        if self._connector_source_manager is None:
+            self._connector_source_manager = self._build_connector_source_manager()
+        return self._connector_source_manager
 
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the AgentServer-owned Heartbeat runtime before adapter creation."""
@@ -1777,16 +2093,28 @@ class JiuWenSwarm:
         # pylint: disable-next=protected-access
         return self._get_management_requests()._get_skilldev_service()
 
-    def _ensure_adapter(self, *, mode: str = "agent") -> AgentAdapter:
+    def _ensure_adapter(
+        self,
+        *,
+        mode: str = "agent",
+        sub_mode: str | None = None,
+    ) -> AgentAdapter:
         """确保 adapter 已初始化，如果未初始化则根据环境变量和 mode 创建."""
         if self._adapter is None:
             self._sdk_name = resolve_sdk_choice()
-            self._adapter = create_adapter(self._sdk_name, mode=mode)
+            if mode == "ptc":
+                self._adapter = create_adapter(self._sdk_name, mode=mode, sub_mode=sub_mode)
+            else:
+                self._adapter = create_adapter(self._sdk_name, mode=mode)
             hook_setter = getattr(self._adapter, "set_hook_services", None)
             if callable(hook_setter):
                 hook_setter(self._get_hook_services())
             if hasattr(self._adapter, "set_skill_manager"):
                 self._adapter.set_skill_manager(self._skill_manager)
+            if hasattr(self._adapter, "set_connector_source_manager"):
+                self._adapter.set_connector_source_manager(
+                    self._ensure_connector_source_manager()
+                )
             if hasattr(self._adapter, "set_heartbeat_service"):
                 self._adapter.set_heartbeat_service(self._heartbeat_service)
             setter = getattr(
@@ -1807,6 +2135,20 @@ class JiuWenSwarm:
             )
             logger.info("[JiuWenSwarm] Initialized adapter: sdk=%s, mode=%s", self._sdk_name, mode)
         return self._adapter
+
+    @staticmethod
+    def _begin_enterprise_a2ui(adapter: Any):
+        """企业版本轮开始时挂上当前 Agent 的 A2UI 快照。个人版返回 None。"""
+        from jiuwenswarm.server.runtime.a2ui.integration import begin_enterprise_a2ui
+
+        return begin_enterprise_a2ui(adapter)
+
+    @staticmethod
+    def _refresh_enterprise_a2ui(adapter: Any) -> None:
+        """企业版本轮中途就地更新同一份快照。个人版不改读源。"""
+        from jiuwenswarm.server.runtime.a2ui.integration import refresh_enterprise_a2ui
+
+        refresh_enterprise_a2ui(adapter)
 
     def set_personal_context_runtime_enabled(self, enabled: bool) -> None:
         """Store and forward the PersonalContext Host runtime switch."""
@@ -1867,11 +2209,43 @@ class JiuWenSwarm:
         work_mode = read_request_work_mode(params)
         raw_mode = params.get("mode", "")
         mode = canonicalize_mode_text(raw_mode)
+        if is_normal_mode(mode):
+            return NORMAL_MODE
         if work_mode is not None and is_web_composable_mode(mode or "agent"):
             return "code" if work_mode == "code" else "agent"
         if is_code_profile_mode(mode) or mode == "code":
             return "code"
         return "agent"
+
+    @staticmethod
+    def _adapter_kwargs_for_request(request: AgentRequest) -> dict[str, str | None]:
+        """Preserve PTC composition when lazily selecting the SDK adapter.
+
+        PTC's code profile uses the CodeAdapter implementation, but its
+        ``mode`` must remain ``ptc`` so the adapter installs ``PTCRail``.  The
+        ordinary profile selector intentionally returns ``code`` for code
+        profiles, which is correct for non-PTC requests but loses the PTC rail
+        when a control or deferred entry point initializes the adapter first.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        work_mode = read_request_work_mode(params)
+        resolved = resolve_new_canonical_mode(params.get("mode", ""))
+        if resolved is not None and resolved[0] == "ptc":
+            requested_sub_mode = str(work_mode or "").strip().lower()
+            if requested_sub_mode not in {"work", "code", "code.plan"}:
+                requested_sub_mode = resolved[1]
+            return {"mode": "ptc", "sub_mode": requested_sub_mode}
+        return {"mode": JiuWenSwarm._adapter_mode_for_request(request)}
+
+    @staticmethod
+    def _adapter_kwargs_for_mode(mode: str) -> dict[str, str | None]:
+        """Keep canonical PTC modes intact for non-request initialization paths."""
+        resolved = resolve_new_canonical_mode(mode)
+        if resolved is not None and resolved[0] == "ptc":
+            return {"mode": "ptc", "sub_mode": resolved[1]}
+        if is_normal_mode(mode):
+            return {"mode": NORMAL_MODE}
+        return {"mode": "code" if str(mode or "").startswith("code") else "agent"}
 
     async def create_instance(
         self,
@@ -1895,10 +2269,13 @@ class JiuWenSwarm:
                 sub_mode,
                 deepcopy(agent_definition),
             )
-            if agent_definition is not None
+            if agent_definition is not None or is_normal_mode(mode)
             else None
         )
-        adapter = self._ensure_adapter(mode=mode)
+        if mode == "ptc":
+            adapter = self._ensure_adapter(mode=mode, sub_mode=sub_mode)
+        else:
+            adapter = self._ensure_adapter(mode=mode)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
             create_kwargs["agent_definition"] = dict(agent_definition)
@@ -1942,7 +2319,9 @@ class JiuWenSwarm:
             session_id: Restrict the reload to one session; None reloads all.
         """
         try:
-            from jiuwenswarm.agents.harness.team import reload_team_skill_views_across_managers
+            from jiuwenswarm.agents.harness.team import (
+                reload_team_skill_views_across_managers,
+            )
 
             await reload_team_skill_views_across_managers(session_id)
         except Exception as exc:
@@ -2004,7 +2383,7 @@ class JiuWenSwarm:
         from jiuwenswarm.server.worker.profile_prewarm import prewarm_checkpoint
 
         await prewarm_checkpoint()
-        adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_mode(mode))
         await prewarm_checkpoint()
         prepare = getattr(adapter, "prepare_kernel", None)
         if callable(prepare):
@@ -2020,9 +2399,10 @@ class JiuWenSwarm:
         channel_id: str,
         mode: str,
         project_dir: str | None = None,
+        speculative_prewarm: bool = False,
     ) -> None:
         """Initialize and start the session-owned DeepAgent without sending input."""
-        adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_mode(mode))
         prepare = getattr(adapter, "prepare_session", None)
         if not callable(prepare):
             raise RuntimeError("active adapter does not support session prewarming")
@@ -2031,6 +2411,7 @@ class JiuWenSwarm:
             channel_id=channel_id,
             mode=mode,
             project_dir=project_dir,
+            **({"speculative_prewarm": True} if speculative_prewarm else {}),
         )
 
     def build_inputs(self, request: AgentRequest) -> Tuple[dict[str, Any], str, UserTurn]:
@@ -2062,11 +2443,17 @@ class JiuWenSwarm:
             if "render_prompt" not in str(exc):
                 raise
             inputs, memory_mode, turn = self._build_inputs(request)
-        if inputs.get("query") is _DEFERRED_PROMPT:
+        if inputs.get("query") is _DEFERRED_PROMPT or (
+            is_normal_mode((request.params or {}).get("mode")) and not is_eval_mode()
+        ):
             raw_cwd = inputs.get("cwd")
             cwd = raw_cwd if isinstance(raw_cwd, str) else None
             turn = await prepare_prompt_context(turn, request, cwd=cwd)
-            inputs["query"] = turn.render()
+            if is_normal_mode((request.params or {}).get("mode")):
+                inputs["query"] = turn.text
+                inputs[TEAM_USER_TURN_KEY] = turn
+            else:
+                inputs["query"] = turn.render()
             if isinstance(turn.text, str) and "/statusline" in turn.text:
                 logger.info(
                     "[_build_inputs][STATUSLINE] 原始 query=%s, 最终 prompt 长度=%d, "
@@ -2091,14 +2478,43 @@ class JiuWenSwarm:
             ``(inputs, memory_mode, turn)`` — ``turn`` is the rendered user turn;
             ``turn.text`` keeps the user's own words for callers that parse them.
         """
-        from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
-        from jiuwenswarm.server.runtime.agent_adapter.request_context import RequestContext
-        from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
+        # retry / control-input / management 等路径也会直接进 _build_inputs。
+        # 这里按已存会话锁重新决议，不读 memo 里可能过期的回合语言。
+        # fallback 用配置偏好（系统回合语义）。
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            configured_preferred_language,
+        )
 
-        config_base = get_config()
-        memory_mode = get_memory_mode(config_base)
-        from jiuwenswarm.runtime.app_role import app_role_instructions, validate_app_role_request
-        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+        single_use = (
+            is_single_use_evaluation((request.params or {}).get("mode"))
+            and not (request.params or {}).get("team")
+        )
+        system_language = configured_preferred_language()
+        resolved = _resolved_turn(
+            request,
+            system_language,
+            detect=False if is_normal_mode((request.params or {}).get("mode")) else None,
+        )
+        from openjiuwen.core.session.interaction.interactive_input import (
+            InteractiveInput,
+        )
+
+        from jiuwenswarm.server.runtime.agent_adapter.request_context import (
+            RequestContext,
+        )
+        from jiuwenswarm.server.runtime.debug_trace.directives import (
+            strip_debug_directive,
+        )
+
+        config_base = None if single_use else get_config()
+        memory_mode = "off" if single_use else get_memory_mode(config_base)
+        from jiuwenswarm.runtime.app_role import (
+            app_role_instructions,
+            validate_app_role_request,
+        )
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+        )
 
         session_metadata = (
             get_session_metadata(request.session_id, enable_writeback=False) if request.session_id else {}
@@ -2111,12 +2527,22 @@ class JiuWenSwarm:
             if query is None or query == "":
                 query = params.get("message", "")
             validate_app_role_request(session_metadata, params)
-            turn = UserTurn(text=query, channel=request.channel_id or "web", language="zh", files={})
+            turn = UserTurn(
+                text=query,
+                channel=request.channel_id or "web",
+                language=resolved.language,
+                envelope_response_language=resolved.envelope,
+                files={},
+            )
             return {
                 "conversation_id": request.session_id, "query": query,
                 "enable_memory": False, "supports_user_interaction": False,
             }, "off", turn
-        context = RequestContext.from_request(request, strip_debug=strip_debug_directive)
+        context = RequestContext.from_request(
+            request,
+            strip_debug=strip_debug_directive,
+            turn_language=resolved.language,
+        )
         params, query, metadata = context.params, context.query, context.metadata
         starter_context = _starter_interaction_context(params, query)
         if starter_context:
@@ -2127,6 +2553,10 @@ class JiuWenSwarm:
         request_channel, channel, language = context.request_channel, context.channel, context.language
         trusted_dirs, skills = context.trusted_dirs, context.skills
         project_dir, cwd = context.project_dir, context.cwd
+        snapshot = session_metadata.get("workspace_snapshot") if channel == "web" else None
+        if snapshot:
+            project_dir = cwd = snapshot["cwd"]
+            trusted_dirs = []
         _request_debug = context.request_debug
         if self._is_malformed_team_plan_approval_payload(params):
             raise _TeamPlanApprovalPayloadError(self._team_plan_approval_payload_error_message())
@@ -2152,14 +2582,18 @@ class JiuWenSwarm:
             and not isinstance(params.get(SESSION_MESSAGE_INTERNAL_KEY), dict)
             and isinstance(files, dict)
         ):
-            from jiuwenswarm.server.runtime.attachments.video_attachments import video_upload_prompt_files
+            from jiuwenswarm.server.runtime.attachments.video_attachments import (
+                video_upload_prompt_files,
+            )
 
             files = video_upload_prompt_files(files, request.session_id)
         turn = UserTurn(
             text=query,
             channel=channel,
             language=language,
+            envelope_response_language=resolved.envelope,
             files=files,
+            system_language=system_language,
             trusted_dirs=trusted_dirs,
             skills=skills,
             metadata=metadata,
@@ -2215,15 +2649,24 @@ class JiuWenSwarm:
         skip_a2ui = request_channel == "ag-ui" or bool(
             request.metadata and request.metadata.get("skip_a2ui") is True
         )
+        if (
+            is_eval_mode()
+            and isinstance(query, str)
+            and not (params.get("team") or is_team_runtime_mode(params.get("mode")))
+        ):
+            # Unattended text turns do not consume interactive UI prompts.
+            skip_a2ui = True
         if skip_a2ui:
             inputs["skip_a2ui"] = True
 
         # 传递 enable_memory 参数
         enable_memory = request.metadata.get("enable_memory", True) if request.metadata else True
-        inputs["enable_memory"] = enable_memory
+        inputs["enable_memory"] = False if single_use else enable_memory
 
         # 传递 trusted_dirs 参数（用于 RuntimePromptRail 添加路径限制策略）
-        if trusted_dirs:
+        if snapshot:
+            inputs["trusted_dirs"] = list(snapshot["workspace_roots"][1:])
+        elif trusted_dirs:
             inputs["trusted_dirs"] = trusted_dirs
         if project_dir:
             inputs["project_dir"] = project_dir
@@ -2256,10 +2699,21 @@ class JiuWenSwarm:
         # Only Host-authenticated provenance may select Agent/tool input. Never
         # trust a client-supplied copy inside the SDK's extensible run context.
         run_extra = inputs["run"]["context"]["extra"]
+        from jiuwenswarm.common.schema.chat_params import (
+            CHAT_PARAMS_RUN_KEY,
+            read_chat_params,
+        )
+
+        # Replace even an empty snapshot so reused runs cannot inherit old values.
+        run_extra[CHAT_PARAMS_RUN_KEY] = read_chat_params(request)
         # Explicit selectors belong to this turn, not history or a reused run
         # context. Keep the prompt and routing on the same parsing rules, and
         # clear stale nested selections even when this turn selects nothing.
         run_extra["skills"] = turn.resolved_skills
+        run_extra.pop("__jiuwenswarm_chat_send_source__", None)
+        source = str(params.get("source") or "").strip()
+        if source:
+            run_extra["__jiuwenswarm_chat_send_source__"] = source
         run_extra.pop(SESSION_MESSAGE_INTERNAL_KEY, None)
         cross_session = metadata.get(SESSION_MESSAGE_INTERNAL_KEY)
         if isinstance(cross_session, dict):
@@ -2291,6 +2745,11 @@ class JiuWenSwarm:
         # The turn carries both the user's own words (``turn.text``, needed by
         # the team path for directive / ``$member`` / slash parsing) and the
         # single renderer that produced ``inputs["query"]``.
+        if is_normal_mode(params.get("mode")):
+            inputs["query"] = turn.text
+            inputs["enable_memory"] = False
+            inputs[TEAM_USER_TURN_KEY] = turn
+            memory_mode = "off"
         return inputs, memory_mode, turn
 
     def _make_retry_without_a2ui_call(
@@ -2350,6 +2809,19 @@ class JiuWenSwarm:
 
 
     @staticmethod
+    def build_interactive_input_from_answers(
+            request_id: str,
+            answers: list[dict],
+            source: str = "",
+            *,
+            interrupt_id: str = "",
+    ) -> Any:
+        """Build an answer through the shared host interaction wire contract."""
+        return JiuWenSwarm._build_interactive_input_from_answers(
+            request_id, answers, source, interrupt_id=interrupt_id,
+        )
+
+    @staticmethod
     def _build_interactive_input_from_answers(
             request_id: str,
             answers: list[dict],
@@ -2371,9 +2843,20 @@ class JiuWenSwarm:
         Returns:
             InteractiveInput 实例
         """
-        from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+        from openjiuwen.core.session.interaction.interactive_input import (
+            InteractiveInput,
+        )
 
         interactive_input = InteractiveInput()
+
+        if source == "permission_interrupt" and answers and isinstance(answers[0], dict):
+            from jiuwenswarm.runtime.interaction import read_skill_approval_action
+
+            skill_action = read_skill_approval_action(answers[0])
+            if skill_action is not None:
+                # The Skill gate's callback is located by the original tool call.
+                interactive_input.update(request_id, {"action": skill_action})
+                return interactive_input
 
         def address(value: Any) -> None:
             if interrupt_id:
@@ -2509,12 +2992,14 @@ class JiuWenSwarm:
             confirm_payload = {
                 "approved": False,
                 "auto_confirm": False,
-                "feedback": custom_input or "用户希望继续规划",
+                "feedback": custom_input or _session_approval_feedback("plan.approval.continue"),
                 "plan_revise": True,
             }
         elif action == REJECT:
             feedback = custom_input or (
-                "用户希望继续规划" if is_keep_planning_value(value) else "用户拒绝"
+                _session_approval_feedback("plan.approval.continue")
+                if is_keep_planning_value(value)
+                else _session_approval_feedback("plan.approval.rejected")
             )
             confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
         elif custom_input:
@@ -2528,7 +3013,11 @@ class JiuWenSwarm:
             _warn_unrecognised_approval_option(
                 "PermissionRail", source, request_id, value, "rejected_as_unknown_option"
             )
-            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": f"未知选项: {value}"}
+            confirm_payload = {
+                "approved": False,
+                "auto_confirm": False,
+                "feedback": _session_approval_feedback("plan.approval.unknown", value=value),
+            }
 
         if source == "permission_interrupt" and _validate_permission_card_alias(request_id, answers):
             # The Smart queue reserves its head by tool call id.
@@ -2544,6 +3033,65 @@ class JiuWenSwarm:
         # pylint: disable-next=protected-access
         return await self._get_management_requests()._handle_skilldev_request(request)
 
+    async def _handle_mcp_request(self, request: AgentRequest) -> AgentResponse | None:
+        """Handle mcp.* marketplace and connection RPCs before _ensure_adapter."""
+        from types import SimpleNamespace as _SNS
+
+        from jiuwenswarm.server.runtime.mcp.ops_dispatch import (
+            MCP_PLAZA_METHODS,
+            execute_mcp_method,
+        )
+
+        method = request.req_method
+        if method not in MCP_PLAZA_METHODS:
+            return None
+
+        params = dict(request.params) if isinstance(request.params, dict) else {}
+        metadata = request.metadata if isinstance(request.metadata, dict) else None
+        manager = self._ensure_connector_source_manager()
+        # Catalog reads use the facade ConnectorSourceManager. Live-agent
+        # side effects (credential sync, unregister, skill-rail refresh) must
+        # fan out through the request-bound AgentManager. The stateless
+        # Runtime fallback is a bare JiuWenSwarm with no adapter, so using
+        # ``self`` here would silently skip those updates.
+        from jiuwenswarm.runtime.context import get_current_agent_manager
+
+        services = _SNS(agent_manager=get_current_agent_manager() or self)
+
+        try:
+            ok, payload = await execute_mcp_method(
+                method,
+                services=services,
+                params=params,
+                metadata=metadata,
+                manager=manager,
+                request=request,
+            )
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=ok,
+                payload=payload,
+                metadata=request.metadata,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "[JiuWenSwarm] mcp request failed: method=%s error=%s",
+                method,
+                exc,
+            )
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "type": "internal_error",
+                    "error": str(exc),
+                    "code": "MCP_INTERNAL",
+                },
+                metadata=request.metadata,
+            )
+
     async def _handle_skills_request(self, request: AgentRequest) -> AgentResponse | None:
         """Delegate to the optional management provider."""
         if request.req_method not in (_SKILL_ROUTES.keys() | _SKILL_SYNC_WS_REJECTED):
@@ -2558,6 +3106,67 @@ class JiuWenSwarm:
         # pylint: disable-next=protected-access
         return await self._get_management_requests()._handle_session_asset_request(request)
 
+    async def _handle_session_equipment_defaults_request(
+        self, request: AgentRequest
+    ) -> AgentResponse | None:
+        """Handle ``session_equipment.defaults.*`` on the WS wire; None = not ours.
+
+        Stateless (config/state.json reads + one atomic swap) and must be
+        answered before the chat fallthrough. Shares the payload core with
+        the dispatch.py HTTP handlers (``handlers/session.py``), so the two
+        transports can never drift apart.
+        """
+        if request.req_method not in _SESSION_EQUIPMENT_DEFAULTS_ROUTES:
+            return None
+        from jiuwenswarm.server.handlers.session import (
+            apply_session_equipment_defaults_payload,
+            read_session_equipment_defaults_payload,
+        )
+
+        try:
+            if request.req_method == ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET:
+                payload = await read_session_equipment_defaults_payload()
+            else:
+                params = request.params if isinstance(request.params, dict) else {}
+                payload = await apply_session_equipment_defaults_payload(params)
+        except KeyError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={"error": str(exc), "code": "MCP_NOT_FOUND"},
+                metadata=request.metadata,
+            )
+        except ValueError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={"error": str(exc), "code": "BAD_REQUEST"},
+                metadata=request.metadata,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "[JiuWenSwarm] session_equipment.defaults request failed: "
+                "method=%s error=%s",
+                request.req_method,
+                exc,
+            )
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={"error": str(exc), "code": "INTERNAL"},
+                metadata=request.metadata,
+            )
+        return AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload=payload,
+            metadata=request.metadata,
+        )
+
     async def _handle_assets_package_request(self, request: AgentRequest) -> AgentResponse | None:
         if request.req_method not in (
             ReqMethod.ASSETS_EXPORT,
@@ -2570,7 +3179,9 @@ class JiuWenSwarm:
     @staticmethod
     def _is_skills_rebuild_followup(payload: Any) -> bool:
         """Delegate to the optional management provider."""
-        from jiuwenswarm.server.runtime.agent_adapter.management_requests import ManagementRequests
+        from jiuwenswarm.server.runtime.agent_adapter.management_requests import (
+            ManagementRequests,
+        )
 
         # pylint: disable-next=protected-access
         return ManagementRequests._is_skills_rebuild_followup(payload)
@@ -2578,7 +3189,9 @@ class JiuWenSwarm:
     @staticmethod
     def _is_skills_create_from_knowledge_followup(payload: Any) -> bool:
         """Delegate to the optional management provider."""
-        from jiuwenswarm.server.runtime.agent_adapter.management_requests import ManagementRequests
+        from jiuwenswarm.server.runtime.agent_adapter.management_requests import (
+            ManagementRequests,
+        )
 
         # pylint: disable-next=protected-access
         return ManagementRequests._is_skills_create_from_knowledge_followup(payload)
@@ -2607,7 +3220,9 @@ class JiuWenSwarm:
     @staticmethod
     def _coerce_optional_str_list(raw: Any) -> list[str]:
         """Delegate to the optional management provider."""
-        from jiuwenswarm.server.runtime.agent_adapter.management_requests import ManagementRequests
+        from jiuwenswarm.server.runtime.agent_adapter.management_requests import (
+            ManagementRequests,
+        )
 
         # pylint: disable-next=protected-access
         return ManagementRequests._coerce_optional_str_list(raw)
@@ -2622,7 +3237,9 @@ class JiuWenSwarm:
         input_file: str,
     ) -> AgentRequest:
         """Delegate to the optional management provider."""
-        from jiuwenswarm.server.runtime.agent_adapter.management_requests import ManagementRequests
+        from jiuwenswarm.server.runtime.agent_adapter.management_requests import (
+            ManagementRequests,
+        )
 
         # pylint: disable-next=protected-access
         return ManagementRequests._build_skills_knowledge_followup_request(
@@ -2633,7 +3250,9 @@ class JiuWenSwarm:
     @staticmethod
     def _cleanup_knowledge_upload_file(input_file: str) -> None:
         """Delegate to the optional management provider."""
-        from jiuwenswarm.server.runtime.agent_adapter.management_requests import ManagementRequests
+        from jiuwenswarm.server.runtime.agent_adapter.management_requests import (
+            ManagementRequests,
+        )
 
         # pylint: disable-next=protected-access
         return ManagementRequests._cleanup_knowledge_upload_file(input_file)
@@ -2662,7 +3281,9 @@ class JiuWenSwarm:
         """Delegate to the optional management provider."""
         if request.req_method not in _PACKAGE_ROUTES:
             return None
-        from jiuwenswarm.server.runtime.agent_adapter.management_requests import ManagementRequests
+        from jiuwenswarm.server.runtime.agent_adapter.management_requests import (
+            ManagementRequests,
+        )
 
         # Catalog read operations also support the legacy unbound entry point.
         provider = self._get_management_requests() if isinstance(self, JiuWenSwarm) else ManagementRequests(self)
@@ -2697,7 +3318,7 @@ class JiuWenSwarm:
                 session_id=session_id,
             )
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         external_session_checker = getattr(
             adapter,
             "is_external_harness_session",
@@ -2795,7 +3416,9 @@ class JiuWenSwarm:
         """
         from jiuwenswarm.agents.harness.team import get_team_manager
         from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
-        from jiuwenswarm.extensions.video_duplex.backend.tasks.design_execution import control_target
+        from jiuwenswarm.server.runtime.video_task.design_execution import (
+            control_target,
+        )
 
         voice_round = control_target(request)
 
@@ -2894,9 +3517,17 @@ class JiuWenSwarm:
                 if cancel_source == E2A_CANCEL_SOURCE_CLIENT_DISCONNECT
                 else "stop"
             )
+            recovery_stopped = False
+            if workflow_disposition == "stop":
+                from jiuwenswarm.server.runtime.team_recovery import (
+                    stop as stop_recovery,
+                )
+
+                recovery_stopped = await asyncio.to_thread(stop_recovery, session_id, "cancelled")
             cancelled = await team_manager.cancel_session_runtime(
                 session_id, reason=reason, workflow_disposition=workflow_disposition
             )
+            cancelled = cancelled or recovery_stopped
             if workflow_disposition == "stop":
                 from jiuwenswarm.enterprise.team.session_live import (
                     stop_team_session_live,
@@ -2967,44 +3598,45 @@ class JiuWenSwarm:
     @history_context_request
     async def process_message(self, request: AgentRequest) -> AgentResponse:
         """Process a request through the facade-owned Session scheduler."""
-        from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
+        from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
+            bind_request_subject,
+        )
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
-            bind_preferred_language_memo,
+            bind_turn_language,
             current_preferred_language_user_id,
-            framework_language_from_params,
         )
 
         with bind_request_subject(request.metadata):
             async with bind_preferred_language(request) as preferred_lang:
-                with bind_preferred_language_memo(
-                    user_id=current_preferred_language_user_id(),
-                    language=framework_language_from_params(
-                        request.params, preferred_lang
-                    ),
-                ):
+                user_id = current_preferred_language_user_id()
+                context = await _request_language_context(
+                    request, preferred_lang, user_id,
+                )
+                with bind_turn_language(user_id=user_id, context=context):
                     return await self._process_message(
                         request, schedule_session=True
                     )
 
+    @history_context_request
     async def execute_message(self, request: AgentRequest) -> AgentResponse:
         """Execute one request when scheduling is owned by AgentRuntime."""
-        from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
+        from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
+            bind_request_subject,
+        )
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
-            bind_preferred_language_memo,
+            bind_turn_language,
             current_preferred_language_user_id,
-            framework_language_from_params,
         )
 
         with bind_request_subject(request.metadata):
             async with bind_preferred_language(request) as preferred_lang:
-                with bind_preferred_language_memo(
-                    user_id=current_preferred_language_user_id(),
-                    language=framework_language_from_params(
-                        request.params, preferred_lang
-                    ),
-                ):
+                user_id = current_preferred_language_user_id()
+                context = await _request_language_context(
+                    request, preferred_lang, user_id,
+                )
+                with bind_turn_language(user_id=user_id, context=context):
                     return await self._process_message(
                         request, schedule_session=False
                     )
@@ -3035,10 +3667,12 @@ class JiuWenSwarm:
         if request.req_method == ReqMethod.CHAT_ANSWER:
             if (request.channel_id == "video_tool" and (request.params or {}).get("mode") == "team.design"
                     and (request.params or {}).get("managed_task_request")):
-                from jiuwenswarm.extensions.video_duplex.backend.tasks.design_execution import answer_design_task
+                from jiuwenswarm.server.runtime.video_task.design_execution import (
+                    answer_design_task,
+                )
 
                 return await answer_design_task(request, self._build_inputs)
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             validator = getattr(
                 adapter, "validate_auto_permission_workspace_request", None
             )
@@ -3047,13 +3681,32 @@ class JiuWenSwarm:
             return await adapter.handle_user_answer(request)
 
         if request.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY:
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
-            return await adapter.handle_swarmflow_reply(request)
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
+            response = await adapter.handle_swarmflow_reply(request)
+            if response.ok:
+                try:
+                    await _persist_swarmflow_answer_history(
+                        request,
+                        self._session_manager.get_session_id(request.session_id),
+                        response,
+                    )
+                except Exception:
+                    # The receipt owns the reply outcome: a failed history write
+                    # must not surface as the turn's error, which would also skip
+                    # the runtime's settle of the answered interaction.
+                    logger.warning(
+                        "[JiuWenSwarm] swarmflow answer history write failed; "
+                        "keeping the reply receipt: session_id=%s request_id=%s",
+                        request.session_id,
+                        request.request_id,
+                        exc_info=True,
+                    )
+            return response
 
         # Non-stream goal command (GET, PAUSE, CLEAR)
         if request.req_method == ReqMethod.COMMAND_GOAL:
             try:
-                adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+                adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
                 params = request.params if isinstance(request.params, dict) else {}
                 action = params.get("action", "get")
                 session_id = self._session_manager.get_session_id(request.session_id)
@@ -3162,9 +3815,21 @@ class JiuWenSwarm:
         if skills_response is not None:
             return skills_response
 
+        mcp_response = await self._handle_mcp_request(request)
+        if mcp_response is not None:
+            return mcp_response
+
         session_asset_response = await self._handle_session_asset_request(request)
         if session_asset_response is not None:
             return session_asset_response
+
+        # Session default equipment RPCs must be answered before adapter
+        # creation and the chat fallthrough (stateless, no session runtime).
+        equipment_defaults_response = await self._handle_session_equipment_defaults_request(
+            request
+        )
+        if equipment_defaults_response is not None:
+            return equipment_defaults_response
 
         assets_package_response = await self._handle_assets_package_request(request)
         if assets_package_response is not None:
@@ -3185,7 +3850,7 @@ class JiuWenSwarm:
             )
             return method_not_found_response(request)
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         validator = getattr(adapter, "validate_auto_permission_workspace_request", None)
         if callable(validator):
             validator(request)
@@ -3196,20 +3861,20 @@ class JiuWenSwarm:
 
         session_id = self._session_manager.get_session_id(request.session_id)
         if isinstance(request.params, dict):
-            restore_chat_send_equipment_params(session_id, request.params)
+            await restore_chat_send_equipment_params(session_id, request.params)
         from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion
-        prompt_suggestion.forks.request_started(
-            session_id,
-            person_turn=_person_drove_turn(
-                request,
-                is_team_mode=(
-                    request.params.get("team", False)
-                    or is_team_runtime_mode(request.params.get("mode", ""))
+        is_team_mode = is_team_params(request.params)
+        single_use = not is_team_mode and is_single_use_evaluation((request.params or {}).get("mode"))
+        if not single_use:
+            prompt_suggestion.forks.request_started(
+                session_id,
+                person_turn=_person_drove_turn(
+                    request,
+                    is_team_mode=is_team_mode,
                 ),
-            ),
-        )
+            )
         query = request.params.get("query", "")
-        feedback_scheduled = _session_message_owns_completion(request)
+        feedback_scheduled = single_use or _session_message_owns_completion(request)
         completion_receipt: Future[None] | None = None
         waiting_for_user = False
 
@@ -3231,25 +3896,27 @@ class JiuWenSwarm:
         # history——否则刷新页面会显示"[主动推荐指令] xxx"这种用户没说过的消息。
         # 配额身份由 bind_request_tenant 信封覆盖整轮请求，此处只刷新策略缓存。
         await _reload_workspace_quota_policies_if_enabled()
+        _a2ui_turn = None
         try:
-            if _should_record_user_history(request.params):
+            if _should_record_user_history(request.params, request.channel_id):
                 try:
                     await _check_user_input_guard(adapter, request, query)
                 except InputTooLongError:
                     _schedule_feedback_once("error")
                     raise
-                await _run_history_io(
-                    append_history_record,
-                    session_id=session_id,
-                    request_id=request.request_id,
-                    channel_id=request.channel_id,
-                    role="user",
-                    content=_history_user_content(request.params, query),
-                    timestamp=time.time(),
-                    extra=_history_user_extra(request.params),
-                    channel_metadata=request.metadata,
-                    mode=request.params.get("mode", "unknown"),
-                )
+                if not single_use:
+                    await _run_history_io(
+                        append_history_record,
+                        session_id=session_id,
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        role="user",
+                        content=_history_user_content(request.params, query),
+                        timestamp=time.time(),
+                        extra=_history_user_extra(request.params),
+                        channel_metadata=request.metadata,
+                        mode=request.params.get("mode", "unknown"),
+                    )
             # 注：ask_user_answer 的落盘在 deliver_control_input 里——ask_user_interrupt
             # resume 走 control-input 路径，不经过本方法。
 
@@ -3258,6 +3925,7 @@ class JiuWenSwarm:
                 request.request_id, request.channel_id, session_id, self._sdk_name,
             )
 
+            _a2ui_turn = self._begin_enterprise_a2ui(adapter)
             try:
                 inputs, memory_mode, user_turn = await self._build_inputs_async(request)
             except asyncio.CancelledError:
@@ -3309,20 +3977,23 @@ class JiuWenSwarm:
                 reconcile_kwargs.update(moa_access(request))
             reconcile_kwargs["execution_request"] = request
             try:
-                await self.reconcile_session_mcp(
-                    request.session_id,
-                    compute_chat_send_mcp_needed(params),
-                    **reconcile_kwargs,
-                )
+                if not single_use or callable(getattr(adapter, "reconcile_session_mcp", None)):
+                    await self.reconcile_session_mcp(
+                        request.session_id,
+                        compute_chat_send_mcp_needed(params),
+                        **reconcile_kwargs,
+                    )
             except asyncio.CancelledError:
                 _schedule_feedback_once("cancelled")
                 raise
             except Exception:
                 _schedule_feedback_once("error")
                 raise
+            # reconcile 可能换了当前 Agent 的企业快照；就地更新，不另开一份。
+            self._refresh_enterprise_a2ui(adapter)
 
             # cloud memory: before chat hook
-            plugin_owns_memory = supported_memory_session(request.params or {})
+            plugin_owns_memory = single_use or supported_memory_session(request.params or {})
             if memory_mode == "cloud" and not plugin_owns_memory:
                 try:
                     inputs["memory_block"] = await self._get_hook_services().before_memory(request)
@@ -3447,15 +4118,22 @@ class JiuWenSwarm:
                     metadata=request.metadata,
                 )
             raise
+        finally:
+            from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+
+            end_enterprise_a2ui(_a2ui_turn)
 
     async def deliver_session_input(
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Submit new text to this Session, independently of question answers."""
-        from jiuwenswarm.runtime.session_input import resolve_session_input_mode, validate_session_input
+        from jiuwenswarm.runtime.session_input import (
+            resolve_session_input_mode,
+            validate_session_input,
+        )
 
         input_mode = resolve_session_input_mode(request.params)
-        if is_interrupt_resume_payload(request.params) or input_mode is None:
+        if is_interrupt_resume_payload(request.params, request.channel_id) or input_mode is None:
             raise ValueError("supplemental input requires an explicit input mode")
         validate_session_input(request.params)
         adapter = self._adapter
@@ -3463,60 +4141,79 @@ class JiuWenSwarm:
         if not callable(deliver):
             raise RuntimeError("active agent does not support supplemental input")
         session_id = self._session_manager.get_session_id(request.session_id)
-        restore_chat_send_equipment_params(session_id, request.params)
+        await restore_chat_send_equipment_params(session_id, request.params)
         inputs, _memory_mode, _user_turn = await self._build_inputs_async(request)
         history_persisted = False
         async with aclosing(deliver(request, inputs)) as stream:
             async for chunk in stream:
                 payload = chunk.payload if isinstance(chunk.payload, dict) else {}
-                if not history_persisted and input_mode.value == "steer":
-                    if (
-                        payload.get("event_type") == "runtime.accepted"
-                        and payload.get("input_boundary") != "stream"
-                    ):
-                        params = request.params if isinstance(request.params, dict) else {}
-                        history_extra = _history_user_extra(params) or {}
-                        history_extra.update({
-                            "is_supplemental_input": True,
-                            "supplemental_input": {
-                                "execution_id": str(params.get("expected_execution_id") or ""),
-                                "stream_offset": 0,
-                            },
-                        })
-                        query = params.get("query") or params.get("content") or ""
-                        await _run_history_io(
-                            append_history_record,
-                            session_id=session_id,
-                            request_id=request.request_id,
-                            channel_id=request.channel_id,
-                            role="user",
-                            content=_history_user_content(params, query),
-                            timestamp=time.time(),
-                            extra=history_extra,
-                            channel_metadata=request.metadata,
-                            mode=params.get("mode", "unknown"),
-                        )
-                        history_persisted = True
+                is_steer_accepted = (
+                    not history_persisted
+                    and input_mode.value == "steer"
+                    and payload.get("event_type") == "runtime.accepted"
+                )
+                if is_steer_accepted and payload.get("input_boundary") != "stream":
+                    params = request.params if isinstance(request.params, dict) else {}
+                    history_extra = _history_user_extra(params) or {}
+                    history_extra.update({
+                        "is_supplemental_input": True,
+                        "supplemental_input": {
+                            "execution_id": str(params.get("expected_execution_id") or ""),
+                            "stream_offset": 0,
+                        },
+                    })
+                    query = params.get("query") or params.get("content") or ""
+                    await _run_history_io(
+                        append_history_record,
+                        session_id=session_id,
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        role="user",
+                        content=_history_user_content(params, query),
+                        timestamp=time.time(),
+                        extra=history_extra,
+                        channel_metadata=request.metadata,
+                        mode=params.get("mode", "unknown"),
+                    )
+                    history_persisted = True
                 yield chunk
 
     async def deliver_control_input(
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Inject an interaction answer into this Session's active execution."""
-        if not is_interrupt_resume_payload(request.params):
+        if not is_interrupt_resume_payload(request.params, request.channel_id):
             raise ValueError("control input must answer an active interaction")
-        from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
+        from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
+            bind_request_subject,
+        )
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            bind_preferred_language,
+            bind_turn_language,
+            current_preferred_language_user_id,
+        )
 
-        # 续聊不经过 process_message。这里绑定当次请求的名单，深研适配器里的 allows 才能放行已授权专家。
+        # 续聊不经过 process_message。作答轮不检测卡片正文。
+        # 团队只恢复已有锁；无锁不新建。非团队不读 metadata。
         # 不把 ContextVar token 留过 yield。关流可能发生在另一个 Task，跨上下文 reset 会抛 ValueError。
+        async with bind_preferred_language(request) as preferred_lang:
+            preferred_user_id = current_preferred_language_user_id()
+            context = await _request_language_context(
+                request, preferred_lang, preferred_user_id,
+            )
+
         stream = self._stream_control_input(request)
         try:
             while True:
                 with bind_request_subject(request.metadata):
-                    try:
-                        chunk = await anext(stream)
-                    except StopAsyncIteration:
-                        return
+                    with bind_turn_language(
+                        user_id=preferred_user_id,
+                        context=context,
+                    ):
+                        try:
+                            chunk = await anext(stream)
+                        except StopAsyncIteration:
+                            return
                 yield chunk
         finally:
             await stream.aclose()
@@ -3533,35 +4230,44 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """处理流式请求，并带上本次请求的用户身份。"""
-        from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
+        # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
+        # 每个分片重新绑定同一个上下文对象。
+        from jiuwenswarm.common.config import TurnConfigSnapshot
+        from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
+            bind_request_subject,
+        )
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
-            bind_preferred_language_memo,
+            bind_turn_language,
             current_preferred_language_user_id,
-            framework_language_from_params,
         )
 
-        # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
-        async with bind_preferred_language(request) as preferred_lang:
-            preferred_user_id = current_preferred_language_user_id()
-            framework_lang = framework_language_from_params(
-                request.params, preferred_lang
-            )
+        snapshot = TurnConfigSnapshot.for_stream()
+        with snapshot.bind():
+            async with bind_preferred_language(request) as preferred_lang:
+                preferred_user_id = current_preferred_language_user_id()
+                context = await _request_language_context(
+                    request, preferred_lang, preferred_user_id,
+                )
 
         stream = self._process_message_stream(request)
         try:
             while True:
-                with bind_request_subject(request.metadata):
-                    with bind_preferred_language_memo(
+                with (
+                    bind_request_subject(request.metadata),
+                    snapshot.bind(),
+                    bind_turn_language(
                         user_id=preferred_user_id,
-                        language=framework_lang,
-                    ):
-                        try:
-                            chunk = await anext(stream)
-                        except StopAsyncIteration:
-                            return
+                        context=context,
+                    ),
+                ):
+                    try:
+                        chunk = await anext(stream)
+                    except StopAsyncIteration:
+                        return
                 yield chunk
         finally:
+            snapshot.close()
             await stream.aclose()
 
 
@@ -3571,7 +4277,8 @@ class JiuWenSwarm:
         """Dispatch execution through request-owned projection/history services."""
         _validate_application_channel(request)
         from jiuwenswarm.server.runtime.agent_adapter.stream_execution import (
-            StreamExecutionPorts, StreamExecutionService,
+            StreamExecutionPorts,
+            StreamExecutionService,
         )
 
         ports = StreamExecutionPorts(
@@ -3658,6 +4365,42 @@ class JiuWenSwarm:
         if getter is None:
             return None
         return getter(session_id)
+
+    async def prepare_live_session_instance(self, request: AgentRequest) -> Any:
+        """Prepare the request-bound plan session only for a native MoA turn."""
+        requires = getattr(self._adapter, "requires_moa_plan_session", None)
+        if not callable(requires):
+            return NotImplemented
+        needs_preparation = requires(request)
+        if inspect.isawaitable(needs_preparation):
+            needs_preparation = await needs_preparation
+        if not needs_preparation:
+            return NotImplemented
+
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
+        prepare = getattr(adapter, "prepare_live_session_instance", None)
+        if not callable(prepare):
+            return NotImplemented
+        binding = None
+        resolver = getattr(adapter, "resolve_runtime_binding", None)
+        if request.req_method is ReqMethod.CHAT_SEND and callable(resolver):
+            params = request.params if isinstance(request.params, dict) else {}
+            binding = resolver(request.session_id or "default", params)
+            if inspect.isawaitable(binding):
+                binding = await binding
+            if isinstance(binding, dict) and binding.get("kind") == "external_harness":
+                return NotImplemented
+            request.trusted_runtime_binding = binding
+        try:
+            return await prepare(
+                request,
+                runtime_binding=binding,
+                mcp_needed=compute_chat_send_mcp_needed(request.params),
+            )
+        except Exception as exc:
+            from jiuwenswarm.runtime.events import MoARequestPreparationError
+
+            raise MoARequestPreparationError(str(exc), code=getattr(exc, "code", None)) from exc
 
     async def ensure_live_session_instance(self, session_id: str | None):
         """Start the session-scoped adapter if needed and return its DeepAgent.
@@ -3760,6 +4503,18 @@ class JiuWenSwarm:
             if retain_moa_snapshot and ("retain_moa_snapshot" in parameters or accepts_kwargs):
                 supported_kwargs["retain_moa_snapshot"] = True
         await reconcile(session_id, needed, **supported_kwargs)
+
+    async def probe_mcp_live_connection(self, name: str) -> tuple[bool, str]:
+        """Live-connect probe for one MCP (connect-time preflight).
+
+        Same entry point as ``AgentManager.probe_mcp_live_connection``; logic
+        lives in ``mcp_config`` and talks to process-level ``Runner.resource_mgr``.
+        """
+        from jiuwenswarm.common.mcp_config import (
+            probe_mcp_live_connection as _probe,
+        )
+
+        return await _probe(name)
 
     def sync_mcp_credentials(self) -> bool:
         """Sync connected MCPs' tokens into os.environ (skill scripts).
@@ -4140,8 +4895,29 @@ class JiuWenSwarm:
     ) -> AsyncIterator[AgentResponseChunk]:
         """Delegate continuation execution and persistence to its owned service."""
         _validate_application_channel(request)
+        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+            is_subagent_approval_answer,
+        )
+
+        params = request.params if isinstance(request.params, dict) else {}
+        if is_subagent_approval_answer(params, request.channel_id):
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
+            session_id = self._session_manager.get_session_id(request.session_id)
+            response = await adapter.handle_user_answer(request)
+            if response.payload.get("resolved") is True:
+                await _persist_ask_user_answer_history(request, session_id, params)
+            yield AgentResponseChunk(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                payload={"event_type": "runtime.accepted", **response.payload},
+                metadata=response.metadata,
+                is_complete=False,
+            )
+            return
+
         from jiuwenswarm.server.runtime.agent_adapter.control_input_execution import (
-            ControlInputExecutionService, ControlInputPorts,
+            ControlInputExecutionService,
+            ControlInputPorts,
         )
 
         service = ControlInputExecutionService(self, request, ControlInputPorts(

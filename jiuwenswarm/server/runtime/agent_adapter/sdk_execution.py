@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
 from typing import Any, Callable
 
 from openjiuwen.harness.goal.schema import GoalStatus
@@ -43,6 +44,102 @@ class SDKExecutionDriver:
     def __init__(self, backend: Any, *, create_session: Callable[..., Any]) -> None:
         self._owner = backend
         self._create_session = create_session
+        self._background_output_task: asyncio.Task | None = None
+
+    def _bind_background_output(self, request: AgentRequest) -> None:
+        from jiuwenswarm.runtime.background_notifications import background_output_dispatcher
+
+        dispatch = background_output_dispatcher.get()
+        instance = self._owner._instance
+        setter = getattr(instance, "set_background_turn_wakeup_callback", None)
+        if request.channel_id != "web" or dispatch is None or not callable(setter):
+            return
+
+        def wake(session_id: str) -> None:
+            if session_id != request.session_id or instance is not self._owner._instance:
+                return
+            if self._background_output_task is None or self._background_output_task.done():
+                self._background_output_task = asyncio.create_task(dispatch(self, instance, request))
+                self._background_output_task.add_done_callback(self._observe_background_task)
+
+        setter(wake)
+
+    @staticmethod
+    def _observe_background_task(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error("Background notification dispatch stopped", exc_info=error)
+
+    async def wait_background_output_released(self, instance: Any) -> None:
+        previous = getattr(self._owner, "_interaction_output_handoff", None)
+        if previous is not None and previous.owner is instance:
+            await previous.wait()
+
+    @asynccontextmanager
+    async def background_output(self, instance: Any, request: AgentRequest):
+        from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+            AUTHORIZATION_EXECUTION_CONTEXTS,
+            build_authorization_execution_context,
+        )
+        from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
+            cleanup_permission_context,
+            setup_permission_context,
+        )
+        from jiuwenswarm.runtime.background_notifications import BackgroundOutputAttachError
+        from jiuwenswarm.server.runtime.agent_adapter.output_handoff import OutputHandoff
+
+        owner = self._owner
+        previous = getattr(owner, "_interaction_output_handoff", None)
+        if instance is not owner._instance:
+            yield None
+            return
+        if previous is not None and previous.owner is instance and not previous.drained.is_set():
+            yield None
+            return
+        context = build_authorization_execution_context(
+            request, agent_id=owner._agent_name, mode=(request.params or {}).get("mode") or "agent",
+        )
+        with owner._bind_permission_request_context(request):
+            token = setup_permission_context(request)
+            handoff = None
+            drained = False
+            try:
+                AUTHORIZATION_EXECUTION_CONTEXTS.activate(context)
+                try:
+                    stream = await instance.attach_output(background_request_id=request.request_id)
+                except Exception as exc:
+                    # Core can raise after acquiring the lease. Only retry an unclaimed notice.
+                    if instance is not owner._instance or not instance.interaction_started:
+                        raise
+                    if instance.has_output_stream() or not instance.has_pending_background_notices():
+                        raise
+                    raise BackgroundOutputAttachError from exc
+                if stream is not None:
+                    handoff = OutputHandoff(instance, stream)
+                    owner._interaction_output_handoff = handoff
+                yield handoff
+                drained = True
+            finally:
+                try:
+                    if handoff is not None:
+                        await handoff.close(abort_active_round=not drained)
+                finally:
+                    AUTHORIZATION_EXECUTION_CONTEXTS.release(context.session_id, context.request_id)
+                    cleanup_permission_context(token)
+
+    @property
+    def background_owner(self) -> Any:
+        return self._owner
+
+    def parse_background_output(self, chunk: Any) -> Any:
+        from jiuwenswarm.server.utils.stream_utils import decode_session_output_phase
+
+        phase = decode_session_output_phase(chunk)
+        if phase is not None:
+            return phase
+        return self._owner._parse_stream_chunk(chunk, _parent_session_id=self._owner._parent_session_id)
 
     async def start(self, session_id: str) -> None:
         """Bind a product Session and start this adapter's DeepAgent interaction loop.
@@ -62,7 +159,10 @@ class SDKExecutionDriver:
         )
 
         config_base = getattr(owner, "_config_base_cache", None)
+        from openjiuwen.core.session.checkpointer.noop import NoopCheckpointer
+
         session = self._create_session(
+            checkpointer=NoopCheckpointer() if getattr(owner, "_single_use_evaluation", False) else None,
             session_id=session_id,
             card=getattr(owner._instance, "card", None),
             kv_cache_runtime=get_kv_cache_runtime(
@@ -86,6 +186,11 @@ class SDKExecutionDriver:
     async def stop(self) -> None:
         """Stop this adapter's DeepAgent interaction loop if it was started."""
         owner = self._owner
+        task = self._background_output_task
+        self._background_output_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if owner._instance is None:
             return
         session = (
@@ -133,6 +238,7 @@ class SDKExecutionDriver:
                     and not owner._goal_record_is_active()
                 ):
                     await previous.wait()
+            self._bind_background_output(request)
             stream = await owner._instance.attach_output()
             if stream is None and (answer is not None or not send_without_output):
                 if answer is not None:
@@ -294,7 +400,7 @@ class SDKExecutionDriver:
                     try:
                         return await cached.process_interrupt(request)
                     finally:
-                        await owner._evict_idle_session_adapters()
+                        owner._schedule_idle_session_eviction()
             else:
                 # pause/resume：需要 session-scoped adapter 的 StreamEventRail，按原逻辑创建。
                 session_adapter = await owner._get_or_create_session_adapter(
@@ -309,7 +415,7 @@ class SDKExecutionDriver:
                 try:
                     return await session_adapter.process_interrupt(request)
                 finally:
-                    await owner._evict_idle_session_adapters()
+                    owner._schedule_idle_session_eviction()
 
         if getattr(self, "_external_harness_binding", None) is not None:
             from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
@@ -320,6 +426,16 @@ class SDKExecutionDriver:
 
         intent = request.params.get("intent", "cancel")
         new_input = request.params.get("new_input")
+
+        if intent in ("cancel", "supplement"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                revoke_skill_authorization,
+            )
+
+            gate = getattr(owner, "_skill_authorization_rail", None)
+            await revoke_skill_authorization(
+                request.session_id, reason=f"interrupt_{intent}", sessions_root=getattr(gate, "sessions_root", None),
+            )
 
         # Interaction-managed sessions: route cancel/supplement through
         # DeepAgent.cancel_round instead of the global DeepAgent abort + raw
@@ -657,7 +773,7 @@ class SDKExecutionDriver:
         cua_cancel_requested = False
         if cua_active:
             from jiuwenswarm.server.runtime.video_task.execution import capture_task_execution
-            from jiuwenswarm.extensions.video_duplex.backend.tasks.diagnostics import trace_task
+            from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 
             executions = active_cua_executions(managed_task_request)
             for execution in executions:
@@ -674,9 +790,20 @@ class SDKExecutionDriver:
             request.session_id,
             reset_for_new_task=(intent == "cancel"),
         )
+        loop = asyncio.get_running_loop()
+        cancel_started = loop.time()
+        logger.info(
+            "[DeepAdapter] cancel_round_start session_id=%s request_id=%s stopping_tasks=%s",
+            request.session_id, request.request_id, len(stopping_tasks or ()),
+        )
         try:
+            await owner._stop_dll_guard(root_session_id)
             cancelled = await owner._instance.cancel_round(
                 reason="user_cancel",
+            )
+            logger.info(
+                "[DeepAdapter] cancel_round_returned session_id=%s request_id=%s cancelled=%s elapsed_ms=%.1f",
+                request.session_id, request.request_id, cancelled, (loop.time() - cancel_started) * 1000,
             )
             cancel_call_completed = True
             if request.channel_id == "video_tool":
@@ -704,7 +831,12 @@ class SDKExecutionDriver:
         if application_cancel:
             stopping_tasks.update(owner._cancel_scheduler_running_tasks())
             if stopping_tasks:
+                wait_started = loop.time()
                 _, remaining = await asyncio.wait(stopping_tasks, timeout=10)
+                logger.info(
+                    "[DeepAdapter] scheduler_drain session_id=%s request_id=%s remaining=%s elapsed_ms=%.1f",
+                    request.session_id, request.request_id, len(remaining), (loop.time() - wait_started) * 1000,
+                )
                 cancel_call_completed = cancel_call_completed and not remaining
             if await owner.pending_interactions(root_session_id):
                 from .permission_continuation import discard_pending_permission_interrupt_for_target

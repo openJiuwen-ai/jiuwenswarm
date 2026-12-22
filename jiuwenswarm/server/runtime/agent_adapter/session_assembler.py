@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 import inspect
 import time
@@ -17,6 +16,8 @@ from typing import Any, Callable
 
 from agent_gateway.common.mode_matrix import is_team_mode
 
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from jiuwenswarm.server.runtime.session.recovery_budget import LegacyGroupLimit, serialize_adapter_assembly
@@ -78,6 +79,7 @@ class SessionAssembler:
         retain_moa_snapshot: bool = False,
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
+        speculative_prewarm: bool = False,
     ) -> Any:
         """Return the session-owned adapter, creating and initializing it once."""
         owner = self._owner
@@ -108,6 +110,7 @@ class SessionAssembler:
 
             # Shared read stays keyword-free to match the persisted call sites
             # and session-scoped test doubles that expose the positional form.
+            routing_config = None
             role_metadata = get_session_metadata(sid)
             if required_app_role_member is not None:
                 from jiuwenswarm.server.runtime.session.lifecycle import guard
@@ -227,9 +230,12 @@ class SessionAssembler:
                     get_session_metadata, update_session_metadata,
                 )
 
-                metadata = get_session_metadata(sid)
+                metadata = (role_metadata if existing is not None and required_app_role_member is None
+                            else get_session_metadata(sid))
                 from agent_gateway.common.model_selection import ModelSelection
-                from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, resolve_moa_settings
+                from jiuwenswarm.server.runtime.moa_runtime import (
+                    effective_moa_enabled, resolve_authorized_moa_group, resolve_moa_settings,
+                )
 
                 # Explicit stable selections win; legacy ordinary names are also an
                 # explicit switch away from a persisted group. The old boolean is
@@ -245,6 +251,22 @@ class SessionAssembler:
                 if selection is not None and selection.type == "model_group" and owner._is_cron_execution_session(sid):
                     raise ValueError("Scheduled task sessions only support a single model")
                 mode = owner._session_instance_mode
+                previous_selection = metadata.get("model_selection")
+                previous_type = previous_selection.get("type") if isinstance(previous_selection, dict) else None
+                legacy_switch = (
+                    previous_type in ("model", "model_group")
+                    and selection is None
+                    and bool(model_name)
+                    and not is_team_mode(mode)
+                    and not owner._is_cron_execution_session(sid)
+                )
+                switches_from_group = legacy_switch and previous_type == "model_group"
+                switches_to_login_model = (
+                    legacy_switch
+                    and previous_type == "model"
+                    and not retain_moa_snapshot
+                    and owner._switches_to_login_model(execution_request, model_name, previous_selection)
+                )
                 moa_snapshot = None
                 moa_fingerprint = None
                 # Same-class children own their execution and permission lifetimes.
@@ -259,6 +281,7 @@ class SessionAssembler:
                     legacy_model_requested = selection is None and bool(model_name)
                     can_normalize_legacy_model = (
                         legacy_model_requested
+                        and not switches_to_login_model
                         and installed_selection is not None
                         and not getattr(existing, "_moa_enabled", False)
                     )
@@ -319,13 +342,13 @@ class SessionAssembler:
                     moa_fingerprint = getattr(existing, "_moa_fingerprint", None)
                     if effective_moa and moa_can_access is not None:
                         # Read the same-class child's installed snapshot, not global settings.
-                        resolve_moa_settings(
+                        resolve_authorized_moa_group(
                             existing._instance_overrides["moa_config_snapshot"],  # pylint: disable=protected-access
                             selection,
                             can_access=moa_can_access,
                         )
                 else:
-                    moa_snapshot = copy.deepcopy(self._configuration())
+                    routing_config = moa_snapshot = self._configuration()
                     restoring_saved_selection = model_selection is None and not model_name
                     if selection is not None and (
                         restoring_saved_selection or owner._is_cron_execution_session(sid)
@@ -349,29 +372,12 @@ class SessionAssembler:
                     if model_selection is not None and selection is not None:
                         from jiuwenswarm.server.runtime.session.session_metadata import update_session_model_selection
                         update_session_model_selection(sid, selection.model_dump())
-                    elif model_name and selection is None:
-                        previous_selection = metadata.get("model_selection")
-                        had_group_selection = (
-                            isinstance(previous_selection, dict)
-                            and previous_selection.get("type") == "model_group"
+                    elif selection is None and (switches_from_group or switches_to_login_model):
+                        from jiuwenswarm.server.runtime.session.session_metadata import (
+                            switch_session_to_legacy_model,
                         )
-                        if (
-                            had_group_selection
-                            and not is_team_mode(mode)
-                            and not owner._is_cron_execution_session(sid)
-                        ):
-                            # Login/free choices use a legacy name rather than a stable
-                            # resource DTO. Clear the old group so it cannot override
-                            # that explicit ordinary choice or return after a refresh.
-                            from jiuwenswarm.server.runtime.session.session_metadata import (
-                                update_session_model_selection,
-                            )
-                            update_session_model_selection(sid, None)
-                            update_session_metadata(
-                                session_id=sid, model=model_name, moa_enabled=False,
-                                touch_last_message_at=False, sync_write=True,
-                            )
-                            metadata["moa_enabled"] = False
+
+                        metadata = switch_session_to_legacy_model(sid, model_name)
                 if existing is not None and not busy:
                     if (
                         effective_moa != getattr(existing, "_moa_enabled", False)
@@ -488,6 +494,7 @@ class SessionAssembler:
                             await discard_restored_permission_batch(
                                 existing._instance, sid,  # pylint: disable=protected-access
                                 existing._deep_agent_loop_session_id(),  # pylint: disable=protected-access
+                                include_ask_user=execution_request.channel_id == "web",
                             )
                     except BaseException:
                         await existing._isolate_permission_instance()  # pylint: disable=protected-access
@@ -512,6 +519,10 @@ class SessionAssembler:
                 return existing
 
             adapter = owner._new_session_scoped_adapter(sid)
+            single_use = eval_sessions.contains(sid) or (
+                speculative_prewarm and is_single_use_evaluation(owner._session_instance_mode)
+            )
+            adapter._single_use_evaluation = single_use
             # Cron tools may run on a task/thread that never inherits the
             # per-turn contextvars (their route then carries no user_id, so the
             # Gateway persists an ownerless job and cannot route the command
@@ -550,14 +561,14 @@ class SessionAssembler:
                 )
                 return adapter
             if execution_request is not None:
-                model_name = owner._requested_model_name(execution_request)
+                model_name = owner._requested_model_name(execution_request, catalog_config=routing_config)
             # Execution selection is request-local, rather than a persisted
             # Skill retrieval budget's older model construction choice.
             adapter.configure_initial_execution(
                 model_name=model_name, request=execution_request,
                 can_access=getattr(owner, "_model_selection_can_access", None),
             )
-            restored_profile = owner._load_skill_retrieval_session_profile(sid)
+            restored_profile = None if single_use else owner._load_skill_retrieval_session_profile(sid)
             restored_mcp_names = (
                 {
                     str(name).strip()
@@ -587,8 +598,17 @@ class SessionAssembler:
             if moa_snapshot is not None:
                 config["moa_config_snapshot"] = moa_snapshot
                 config["moa_can_access"] = moa_can_access
+            # 企业版正常路径：与 AgentManager 建根实例相同，create_instance 的
+            # 企业配置 bootstrap 只认 config["request"]。父 _session_instance_config
+            # 可能残留建根时的旧 request；这里无论本次有无 execution_request 都显式
+            # 覆盖（无请求写 None），避免预热入口把错误身份送进企业配置加载。
+            from jiuwenswarm.enterprise import is_enterprise
+
+            if is_enterprise():
+                config = {**(config or {}), "request": execution_request}
             history_preparation = None
-            if history_before_request_id and (
+            needs_history_prefetch = not single_use and history_before_request_id
+            if needs_history_prefetch and (
                 prior_limit is None or prior_limit.before_request_id != history_before_request_id
             ):
                 from jiuwenswarm.agents.harness.common.session_ops_service import prefetch_session_history
@@ -607,7 +627,8 @@ class SessionAssembler:
                     # The same-class child retains the selection used to build its runtime.
                     adapter._collaboration_model_selection = selection  # pylint: disable=protected-access
                     adapter._collaboration_model_name = str(model_name or "")  # pylint: disable=protected-access
-                    adapter.persist_skill_retrieval_session_profile()
+                    if not single_use:
+                        await self._history_io(adapter.persist_skill_retrieval_session_profile)
                     instance_ready_at = time.monotonic()
                     await adapter.start_interaction(session_id=sid)
                 except BaseException:
@@ -621,7 +642,7 @@ class SessionAssembler:
                     restoring_permission = adapter._restored_permission_fresh_input(  # pylint: disable=protected-access
                         execution_request,
                     )
-                if metadata.get("moa_enabled") is not effective_moa:
+                if not speculative_prewarm and metadata.get("moa_enabled") is not effective_moa:
                     update_session_metadata(
                         session_id=sid, moa_enabled=effective_moa,
                         touch_last_message_at=False, sync_write=True,
@@ -652,7 +673,7 @@ class SessionAssembler:
                         warmup_session_context,
                     )
 
-                    restored = await warmup_session_context(
+                    restored = not single_use and await warmup_session_context(
                         deep_agent=getattr(adapter, "_instance", None),
                         session_id=sid,
                         history_before_request_id=history_before_request_id,
@@ -678,6 +699,7 @@ class SessionAssembler:
                     await discard_restored_permission_batch(
                         adapter._instance, sid,  # pylint: disable=protected-access
                         adapter._deep_agent_loop_session_id(),  # pylint: disable=protected-access
+                        include_ask_user=execution_request.channel_id == "web",
                     )
                     await owner._reload_session_adapter_if_stale(
                         sid, adapter, host_external_input=host_external_input, freshly_built=True,

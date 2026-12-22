@@ -10,14 +10,13 @@ await build({
   entryPoints: ['src/features/designer/designerEntry.ts'],
   outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external',
   plugins: [{ name: 'designer-conversation-ports', setup(builder) {
-    builder.onResolve({ filter: /stores$|stores\/(?:chatStore|sessionStore)$|designerStore$|designerChatStore$|designerGraphClient$|services\/webClient$|ApplicationPluginOutlet$/ }, ({ path }) => ({ path, namespace: 'ports' }));
+    builder.onResolve({ filter: /stores$|stores\/(?:chatStore|sessionStore)$|designerStore$|designerGraphClient$|services\/webClient$|ApplicationPluginOutlet$/ }, ({ path }) => ({ path, namespace: 'ports' }));
     builder.onLoad({ filter: /.*/, namespace: 'ports' }, ({ path }) => {
       let contents;
       if (path.endsWith('/stores')) contents = 'export const useWorkspaceStore = {getState: () => globalThis.designCreate.workspace};';
       else if (path.endsWith('stores/chatStore')) contents = 'export const useChatStore = {getState: () => globalThis.designCreate.chat};';
       else if (path.endsWith('stores/sessionStore')) contents = 'export const useSessionStore = {getState: () => globalThis.designCreate.session}; export const resolveChatModelSelection = () => null;';
       else if (path.endsWith('designerStore')) contents = 'export const useDesignerStore = {getState: () => ({applyGraph: graph => globalThis.designCreate.applied.push(graph)})};';
-      else if (path.endsWith('designerChatStore')) contents = 'export const useDesignerChatStore = {getState: () => ({replaceMessages: (...args) => globalThis.designCreate.history.push(args)})};';
       else if (path.endsWith('designerGraphClient')) contents = 'export const designerWorkspaceClient = {createSession: params => globalThis.designCreate.create(params)};';
       else if (path.endsWith('ApplicationPluginOutlet')) contents = 'export const flushApplicationConversationHistory = async () => {};';
       else contents = 'export const webRequest = () => {throw new Error("Must not send a fabricated prompt")}; export const webClient = {request: webRequest};';
@@ -33,7 +32,7 @@ function fixture() {
     workspace: { selectedProject: null, projects: [] },
     chat: { ensureRuntime: id => events.push(['ensure', id]), setActiveSessionId: id => events.push(['active', id]) },
     session: { ensureRuntime: id => events.push(['session-runtime', id]), getRuntime: () => null, setMode: (...args) => events.push(['mode', ...args]) },
-    applied: [], history: [], events,
+    applied: [], events,
     create: async params => {
       events.push(['create', params]);
       return {session: {session_id: 'design-new'}, graph: {graph_id: 'canvas', metadata: {session_id: 'design-new'}, nodes: []}, messages: []};
@@ -49,7 +48,6 @@ test('Design duplex creates and binds an empty saved canvas without sending a us
     assert.deepEqual(await createDesignerConversation(), {projectId: 'default', sessionId: 'design-new'});
     assert.deepEqual(state.events, [['create', {projectId: 'default', title: ''}], ['ensure', 'design-new'], ['session-runtime', 'design-new'], ['mode', 'design-new', 'team']]);
     assert.equal(state.applied[0].metadata.session_id, 'design-new');
-    assert.deepEqual(state.history, [['canvas', []]]);
   } finally { delete globalThis.designCreate; }
 });
 

@@ -328,6 +328,19 @@ describe('chatting', () => {
     expect(controller.state()).toMatchObject({ models: ['m-new', 'm-third'], model: 'm-new' });
   });
 
+  it('reads the models again after a reconnect, which may carry another login', async () => {
+    const controller = pane();
+    await controller.open();
+    await settle();
+    gateway.answer('models.list', { active_model: 'm-active', models: [{ model_name: 'm-other' }, { model_name: 'm-free' }] });
+    gateway.connection({ kind: 'down', attempt: 1, retryAt: 1000 });
+    gateway.connection({ kind: 'open' });
+    await settle();
+
+    expect(gateway.sent('models.list')).toHaveLength(2);
+    expect(controller.state()).toMatchObject({ models: ['m-active', 'm-other', 'm-free'], model: 'm-active' });
+  });
+
   it('shows the history again after a reconnect, and the turn as ended when the server no longer runs it', async () => {
     const controller = pane();
     await controller.open();
@@ -554,7 +567,7 @@ describe('undoing a turn', () => {
 });
 
 describe('approvals', () => {
-  it('answers the backend\'s approval card with the chosen option, as the web chat does', async () => {
+  it('answers the backend\'s approval card with the chosen option on the picked model, as the web chat does', async () => {
     const controller = pane();
     await controller.open();
     await settle();
@@ -563,8 +576,8 @@ describe('approvals', () => {
 
     await controller.answer([{ selected: [allow] }]);
     expect(gateway.sent('chat.send')).toEqual([{
-      session_id: 's1', query: '', mode: 'agent.work.normal', work_mode: 'work', request_id: 'call_7',
-      interrupt_id: 'int_7', source: 'permission_interrupt',
+      session_id: 's1', query: '', mode: 'agent.work.normal', work_mode: 'work', model_name: 'm-active',
+      request_id: 'call_7', interrupt_id: 'int_7', source: 'permission_interrupt',
       answers: [{ question: '允许发送任务吗？', selected_options: ['allow_once'], card_id: 'call_7' }],
     }]);
     expect(controller.state().conversation.prompt).toBeUndefined();

@@ -1,9 +1,11 @@
 import type { DropdownMenuAlign, DropdownMenuSide } from '../../../components/ui/DropdownMenu/DropdownMenu.tsx';
+import { PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE } from '../../../utils/presentationLauncherObstacle.ts';
 import { isRecord } from '../protocol/utils.ts';
 
 export const LAUNCHER_POSITION_STORAGE_KEY = 'workswarm.webui.presentation.launcherPosition';
 export const LAUNCHER_VIEWPORT_MARGIN = 12;
 export const LAUNCHER_DRAG_THRESHOLD_PX = 5;
+export const LAUNCHER_AVOID_SELECTOR = `[${PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE}]`;
 
 export interface LauncherPosition {
   x: number;
@@ -18,6 +20,42 @@ export interface LauncherSize {
 export interface LauncherViewport {
   width: number;
   height: number;
+}
+
+export interface LauncherRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function launcherRectsOverlap(left: LauncherRect, right: LauncherRect): boolean {
+  return left.left < right.left + right.width
+    && right.left < left.left + left.width
+    && left.top < right.top + right.height
+    && right.top < left.top + left.height;
+}
+
+/**
+ * Returns the `bottom` offset that keeps the default launcher corner clear of
+ * elements marked with LAUNCHER_AVOID_SELECTOR, or null when the corner is
+ * already clear or the obstacle leaves no room above it.
+ */
+export function getLauncherAvoidBottom(
+  launcher: LauncherRect,
+  obstacles: readonly LauncherRect[],
+  viewport: LauncherViewport,
+  margin = LAUNCHER_VIEWPORT_MARGIN,
+): number | null {
+  let topmost: number | null = null;
+  for (const obstacle of obstacles) {
+    if (!launcherRectsOverlap(launcher, obstacle)) continue;
+    if (topmost === null || obstacle.top < topmost) topmost = obstacle.top;
+  }
+  if (topmost === null) return null;
+  const bottom = viewport.height - topmost + margin;
+  if (viewport.height - bottom - launcher.height < margin) return null;
+  return bottom;
 }
 
 export function getLauncherStorage(): Storage | undefined {

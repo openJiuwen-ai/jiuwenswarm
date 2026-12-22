@@ -9,7 +9,7 @@ from typing import Any
 
 from openjiuwen.symphony import OrchestrationConfig, SymphonyConfig
 from pydantic import ValidationError
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 DEFAULT_SYMPHONY_ENABLED = False
 DEFAULT_EVOLUTION_ENABLED = OrchestrationConfig().experience.enabled
@@ -240,9 +240,16 @@ def symphony_config_from_dict(
     from jiuwenswarm.common.paths import get_symphony_dir
 
     workspace = get_agent_workspace_dir()
+    expert_root = workspace / "plugins" / "agent_templates"
+    default_sources = [{"type": "skill", "root": str(workspace / "skills")}]
+    # Workspace initialization creates these directories. Older or partial
+    # workspaces can still use the Skill inventory before that has happened.
+    for expert_dir in (expert_root / "local", expert_root / "built_in"):
+        if os.path.isdir(expert_dir):
+            default_sources.append({"type": "expert", "root": str(expert_dir)})
     defaults = {
         "capability": {
-            "sources": [{"type": "skill", "root": str(workspace / "skills")}],
+            "sources": default_sources,
             "scan": {"max_depth": 1},
             "fingerprint": {"extraction": {
                 "llm_enabled": True, "max_concurrency": 1, "batch_size": 1,

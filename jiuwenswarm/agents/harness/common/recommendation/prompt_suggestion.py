@@ -27,7 +27,7 @@ from openjiuwen.core.foundation.llm import ToolMessage, UserMessage
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
 
 from jiuwenswarm.common.schema.message import Message
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.session.history_replay import latest_completed_request_bounded
 
 from .topic_starter import TopicStarterStore
@@ -90,6 +90,11 @@ def consent_epoch() -> float | None:
     Suggestions answer to the same control as Topic Starter. Work started under one epoch writes
     nothing once it changes: turning recommendations off, or deleting their data, stops its writes.
     """
+    from jiuwenswarm.common.eval_mode import is_eval_mode
+
+    if is_eval_mode():
+        return None
+
     from .switches import is_prompt_suggestion_enabled
     from .topic_controls import load_recommendation_controls
     if not is_prompt_suggestion_enabled():

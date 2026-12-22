@@ -141,9 +141,10 @@ class UserTurn:
         text: The user's own words. ``str`` for ordinary turns, ``dict`` for an
             A2UI client event, or an ``InteractiveInput`` resuming an interrupt.
         channel: Originating channel id (``web`` / ``feishu`` / ``cron`` / ...).
-        language: UI / lead-in language (``zh`` / ``en``). Reply language is
+        language: Lead-in language (``zh`` / ``en``). The model's final reply is
             decided in the envelope as ``preferred_response_language``
-            (``match`` for user turns; ``language`` for system / cross-session).
+            (``auto``, ``zh`` or ``en``; system / cross-session turns keep the
+            configured preference).
         files: ``chat.send`` files mapping (``uploaded_documents`` / ``uploaded_images``).
         trusted_dirs: Directories the client declared as trusted, if any.
         skills: Skill names explicitly selected by the client, if any.
@@ -155,6 +156,8 @@ class UserTurn:
     channel: str
     language: str
     files: dict[str, Any]
+    system_language: str | None = None
+    envelope_response_language: str | None = None
     trusted_dirs: list[str] | None = None
     skills: list[str] | None = None
     metadata: dict[str, Any] | None = None
@@ -213,10 +216,15 @@ class UserTurn:
             build_user_prompt_if_a2ui_event,
         )
 
+        # A2UI events carry no user text for ``auto`` to follow, so a concrete
+        # envelope language wins; otherwise keep the framework language.
+        envelope_language = self._envelope_response_language(self._prompt_channel())
         a2ui_prompt = build_user_prompt_if_a2ui_event(
             self.text,
             channel=self.channel,
-            language=self.language,
+            language=envelope_language
+            if envelope_language in {"zh", "en"}
+            else self.language,
         )
         if a2ui_prompt is not None:
             return a2ui_prompt
@@ -286,6 +294,11 @@ class UserTurn:
                     "id": str(raw_cross_session.get("source_session_id") or ""),
                     "title": str(raw_cross_session.get("source_title") or ""),
                 }
+                if raw_cross_session.get("reply_requested") is True:
+                    envelope["reply"] = (
+                        "Your final answer of this turn goes back to the source session "
+                        "automatically; do not send it there yourself."
+                    )
         # Scheduled and heartbeat turns carry no user upload.
         if not is_system and not is_agent_session:
             envelope["files_updated_by_user"] = json.dumps(self.files or {}, ensure_ascii=False)
@@ -313,8 +326,13 @@ class UserTurn:
         self._add_prepared_context_carrier(envelope)
         return envelope
 
-    def _keeps_configured_response_language(self, prompt_channel: str) -> bool:
-        """Whether this turn keeps yaml/memo UI language instead of ``match``."""
+    def _uses_content_response_language(self, prompt_channel: str) -> bool:
+        """Whether this turn's envelope follows content when no explicit language is set.
+
+        Cron, heartbeat, ``__cron__`` and cross-session turns have no user
+        instruction for ``auto`` to follow, so the envelope uses the framework
+        language unless a model preference or an explicit ``zh`` / ``en`` applies.
+        """
         if prompt_channel in _SYSTEM_CHANNELS or prompt_channel in {
             "agent_session",
             "__cron__",
@@ -327,13 +345,28 @@ class UserTurn:
     def _envelope_response_language(self, prompt_channel: str) -> str:
         """Return envelope ``preferred_response_language``.
 
-        User-authored turns use ``match`` so the model follows ``content``.
-        System (cron / heartbeat / ``__cron__``) and cross-session turns keep
-        the configured UI language — they have no user utterance to match.
+        User turns use ``envelope_response_language``, then the model language
+        preference, then ``auto``. System and cross-session turns use a
+        concrete ``zh`` / ``en`` from that same value; otherwise they follow
+        the framework language of this turn.
         """
-        if self._keeps_configured_response_language(prompt_channel):
-            return self.language
-        return "match"
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            current_model_response_language,
+        )
+
+        envelope = self.envelope_response_language or current_model_response_language()
+        if self._uses_content_response_language(prompt_channel):
+            if envelope in {"zh", "en"}:
+                return envelope
+            return self.language or "en"
+        return envelope or "auto"
+
+    def with_language(self, language: str) -> "UserTurn":
+        """Return a copy with the lead-in language replaced.
+
+        The model envelope is left as it was set on this turn.
+        """
+        return replace(self, language=language)
 
     def _prompt_channel(self) -> str:
         """Return the model-visible channel for this turn."""
@@ -385,7 +418,7 @@ class UserTurn:
         if self._prompt_channel() == "agent_session":
             return []
         from jiuwenswarm.common.builtin_skills import with_builtin_catalog
-        from jiuwenswarm.common.utils import get_agent_skills_dir
+        from jiuwenswarm.common.paths import get_agent_skills_dir
 
         if self.skills:
             return with_builtin_catalog(list(self.skills), get_agent_skills_dir())
@@ -423,6 +456,15 @@ class UserTurn:
         target_skill_type = str(self.metadata.get("target_skill_type") or "").strip()
         if target_skill_type:
             fields["target_skill_type"] = target_skill_type
+        if scene == "use_builtin_capability":
+            capability = str(self.metadata.get("capability") or "").strip()
+            if (
+                capability
+                and capability not in {".", ".."}
+                and not any(char in capability for char in ("/", "\\", ":"))
+            ):
+                fields["capability"] = capability
+                fields["capability_path"] = f"references/capabilities/{capability}/SKILL.md"
         return fields
 
     def _prefer_mcp_field(self) -> dict[str, str]:
@@ -441,9 +483,21 @@ class UserTurn:
         if not name:
             return {}
         from jiuwenswarm.common.i18n import try_normalize_preferred_language
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            session_turn_language,
+        )
 
-        ui_lang = try_normalize_preferred_language(self.language) or "zh"
-        if ui_lang == "en":
+        # ``self.language`` is the turn / session language (``zh`` / ``en``),
+        # not the interface language. A value that does not normalize follows
+        # the session lock, then this turn's system language — never a hard ``zh``.
+        turn_lang = try_normalize_preferred_language(self.language)
+        if turn_lang is None:
+            turn_lang = (
+                try_normalize_preferred_language(session_turn_language())
+                or try_normalize_preferred_language(self.system_language)
+                or "en"
+            )
+        if turn_lang == "en":
             directive = (
                 f'For this task, prefer tools or skills from the enabled MCP "{name}"; '
                 "only fall back to other approaches if that MCP is insufficient."

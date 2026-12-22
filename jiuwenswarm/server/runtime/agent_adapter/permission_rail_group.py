@@ -15,6 +15,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue i
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
     RootPermissionCompletionRail, RootPermissionQueueRail,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls import SessionTrustedSearchUrls
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import ToolInvocationKeyV1
 
 
@@ -103,10 +104,13 @@ def build_permission_group(
     config: dict[str, Any], *, permission_builder: Callable[..., Any],
     permission_inputs: dict[str, Any], queue: RootPermissionQueue,
     answer_claimed: Callable[[ToolInvocationKeyV1], None], sandboxed: bool, language: str,
+    trusted_search_urls: SessionTrustedSearchUrls | None = None,
 ) -> PermissionRailGroup:
     """Return candidates only; the caller owns registration and publication."""
     smart = permission_inputs["enable_auto_permission"]
-    permission = permission_builder(config=config, **permission_inputs)
+    permission = permission_builder(
+        config=config, trusted_search_urls=trusted_search_urls if smart else None, **permission_inputs,
+    )
     return PermissionRailGroup(
         permission_rail=permission,
         root_permission_queue_rail=RootPermissionQueueRail(

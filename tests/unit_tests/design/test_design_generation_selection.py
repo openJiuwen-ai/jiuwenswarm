@@ -21,7 +21,7 @@ from jiuwenswarm.common.design_generation_selection import (
 from jiuwenswarm.common.multimodal_models import CAPABILITIES
 from jiuwenswarm.common.multimodal_projection import ALIASES, FIELDS
 from jiuwenswarm.common.multimodal_store import MultimodalStore
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.server.runtime.designer import media_generation as mg
 
 
@@ -208,6 +208,48 @@ def test_openrouter_catalogue_model_is_a_choice_despite_its_vendor_protocol_labe
     assert set_generation_selection(
         "video_gen", openrouter_model["model_id"],
     )["video_gen"] == openrouter_model["model_id"]
+
+
+def test_openai_visual_gen_model_is_selectable_for_design(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _prepare(monkeypatch)
+    openai_img = _create(store, _model(
+        "visual_gen",
+        "gpt-image-2",
+        provider="OpenAI",
+        protocol="openai",
+        api_base="https://az.gptplus5.com/v1",
+        api_key="sk-proxy",
+        model_name="gpt-image-2",
+    ))
+    assert generation_selection_view()["visual_gen"] == openai_img["model_id"]
+    assert set_generation_selection("visual_gen", openai_img["model_id"])["visual_gen"] == openai_img["model_id"]
+    slot = mg.slot_settings("image")
+    assert slot.backend == "openai"
+    assert slot.model == "gpt-image-2"
+    assert mg.generation_problem("image") is None
+
+
+def test_openai_protocol_image_model_is_not_a_choice_for_video_gen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The standard OpenAI Images API only exists for visual_gen; the same
+
+    protocol/host must not make a model selectable for video_gen, which stays
+    vendor-native-or-OpenRouter only (#design_openrouter).
+    """
+    store = _prepare(monkeypatch)
+    openai_img = _create(store, _model(
+        "video_gen",
+        "gpt-image-as-video",
+        provider="OpenAI",
+        protocol="openai",
+        api_base="https://api.openai.com/v1",
+        api_key="sk-proxy",
+        model_name="gpt-image-2",
+    ))
+    allowed = _create(store, _model("video_gen", "wan-a"))
+
+    assert generation_selection_view()["video_gen"] == allowed["model_id"]
+    with pytest.raises(DesignSelectionError, match="protocol is not supported"):
+        set_generation_selection("video_gen", openai_img["model_id"])
 
 
 def test_vllm_omni_catalogue_model_needs_only_the_url(monkeypatch: pytest.MonkeyPatch) -> None:

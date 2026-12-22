@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from os.path import lexists
 from pathlib import Path
@@ -14,6 +15,7 @@ from openjiuwen.symphony import GraphArtifactStore, SymphonyConfig
 from openjiuwen.symphony.inventory import RuntimeStorage
 
 from jiuwenswarm.common import paths
+from jiuwenswarm.common.config_persistence import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -23,12 +25,49 @@ _LEGACY_SNAPSHOT_SCHEMA = "JiuwenSwarm-symphony-graph-source-v2"
 _TARGET_RUNTIME_SCHEMA = "symphony.runtime.v1"
 
 
-def migrate_legacy_graph(config: SymphonyConfig, *, legacy_graph_dir: Path | None = None) -> None:
+def is_legacy_skill_graph(payload: dict[str, Any]) -> bool:
+    """Identify a Swarm graph that predates the Core skill inventory."""
+    snapshot = payload.get("source_snapshot")
+    return (
+        payload.get("schema_version") == _LEGACY_GRAPH_SCHEMA
+        and isinstance(snapshot, dict)
+        and snapshot.get("schema_version") == _LEGACY_SNAPSHOT_SCHEMA
+    )
+
+
+def _repair_profile_binding(storage: RuntimeStorage, binding: Path) -> None:
+    """Rebind only the personal Skill directory moved by the profile migration."""
+    old_skills = paths.get_user_workspace_dir().resolve() / paths.PERSONAL_SKILLS_RELATIVE_PATH
+    new_skills = paths.get_profile_data_dir().resolve() / paths.PERSONAL_SKILLS_RELATIVE_PATH
+    if new_skills == old_skills or paths.get_agent_workspace_dir().resolve() != new_skills.parent:
+        return
+    if storage.identity.get("capability_root") != str(new_skills) or not old_skills.is_dir():
+        return
+    if not new_skills.is_dir() or not old_skills.samefile(new_skills):
+        return
+
+    old_identity = {**storage.identity, "capability_root": str(old_skills)}
+
+    def has_old_binding() -> bool:
+        if binding.is_symlink() or not binding.is_file():
+            return False
+        return json.loads(binding.read_text(encoding="utf-8")) == old_identity
+
+    if has_old_binding():
+        with FileLock(str(storage.root / ".runtime.lock"), timeout=0):
+            if has_old_binding():
+                atomic_write(binding, json.dumps(storage.identity, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def migrate_legacy_graph(
+    config: SymphonyConfig, *, legacy_graph_dir: Path | None = None, binding_only: bool = False,
+) -> None:
     """Publish the prior Swarm graph during a workspace upgrade.
 
     Args:
         config: Active tenant and capability collection's Symphony configuration.
         legacy_graph_dir: Old graph path taken from the original configuration, when available.
+        binding_only: Repair a moved collection on same-version startup without importing a graph.
     """
     skill_sources = [source for source in config.capability.sources if source.type == "skill"]
     if len(skill_sources) != 1:
@@ -43,7 +82,9 @@ def migrate_legacy_graph(config: SymphonyConfig, *, legacy_graph_dir: Path | Non
         return
     binding = runtime_root / "runtime.json"
     pointer = graph_dir / "current.json"
-    if lexists(binding) and lexists(pointer):
+    if binding.is_file():
+        _repair_profile_binding(storage, binding)
+    if binding_only or (lexists(binding) and lexists(pointer)):
         return
 
     backup_dir = runtime_root.with_name(f".{runtime_root.name}-legacy-graph")
@@ -100,12 +141,7 @@ def _read_legacy_graph(graph_dir: Path) -> dict[str, Any] | None:
         logger.warning("Cannot read legacy Symphony graph in %s", graph_dir, exc_info=True)
         return None
 
-    snapshot = payload.get("source_snapshot")
-    if (
-        payload.get("schema_version") != _LEGACY_GRAPH_SCHEMA
-        or not isinstance(snapshot, dict)
-        or snapshot.get("schema_version") != _LEGACY_SNAPSHOT_SCHEMA
-    ):
+    if not is_legacy_skill_graph(payload):
         return None
     if not isinstance(payload.get("generated_at"), str) or any(
         not isinstance(payload.get(key), dict) for key in ("config", "lookup")

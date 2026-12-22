@@ -25,11 +25,12 @@
 > **update mode 跳过本节。** 已有包不要整文件重填；只改用户要求的字段/正文。
 
 
-| 文件                  | 参考                             | 要点                                                                                                            |
-| ------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `manifest.json`     | `@references/manifest-spec.md` | 展示字段填实；`display_name` / `category` 必填；`avatar` 固定 `""`；`name` = 目录名；禁止写 `agent_card` / `model` / `mcps` / `subagents` |
-| `README.md`         | —                              | 与核心能力一致                                                                                                       |
-| `persona/<name>.md` | `@references/persona-spec.md`  | 四段式；工作流程写清能力如何落地                                                                                              |
+| 文件                         | 参考                             | 要点                                                                                                            |
+| -------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `manifest.json`            | `@references/manifest-spec.md` | 展示字段填实；`display_name` / `category` 必填；`avatar` 固定 `""`；`name` = 目录名；禁止写 `agent_card` / `model` / `mcps` / `subagents` |
+| `README.md`                | —                              | 与核心能力一致                                                                                                       |
+| `persona/zh/<name>.md`     | `@references/persona-spec.md`  | 中文四段式；工作流程写清能力如何落地                                                                                            |
+| `persona/en/<name>.md`     | `@references/persona-spec.md`  | 英文四段式；与中文同结构，禁止用同一中文正文冒充双语                                                                                    |
 
 
 ---

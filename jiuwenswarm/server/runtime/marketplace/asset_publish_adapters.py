@@ -165,6 +165,32 @@ _PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SENSITIVE = re.compile(
     r"(token|secret|password|passwd|api[_-]?key|authorization|credential|cookie)", re.I
 )
+_NON_SECRET_TOKEN_COUNT_KEY = re.compile(
+    r"^(?:max|min|target|context|input|output|prompt|completion|budget|total|num|cached|avg)"
+    r"(?:_(?:input|output|prompt|completion|context|total|cached|reasoning|thinking))?_tokens?$"
+    r"|^tokens?_(?:limit|budget|count|window|per_request)$",
+    re.I,
+)
+_NUMERIC_VALUE_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+
+
+def _is_numeric_token_count_value(value) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, str):
+        return bool(_NUMERIC_VALUE_RE.fullmatch(value.strip()))
+    return False
+
+
+def _is_sensitive_entry(key: str, value) -> bool:
+    if not _SENSITIVE.search(key):
+        return False
+    normalized_key = key.lstrip("-").replace("-", "_")
+    if _NON_SECRET_TOKEN_COUNT_KEY.fullmatch(normalized_key) and _is_numeric_token_count_value(value):
+        return False
+    return True
 
 
 def _check_config(value, key=""):
@@ -193,24 +219,29 @@ def _check_config(value, key=""):
                 and item.startswith("-")
                 and _SENSITIVE.search(item)
             ):
+                flag_name = item.split("=", 1)[0]
                 secret = (
                     item.split("=", 1)[1]
                     if "=" in item
                     else (value[index + 1] if index + 1 < len(value) else "")
                 )
-                if secret and not _PLACEHOLDER.fullmatch(str(secret)):
+                if (
+                    secret
+                    and _is_sensitive_entry(flag_name, secret)
+                    and not _PLACEHOLDER.fullmatch(str(secret))
+                ):
                     _fail(
                         "SENSITIVE_CONTENT",
                         "integration",
                         "Replace credentials with declared placeholders",
                     )
-    elif not isinstance(value, str) and value is not None and _SENSITIVE.search(key):
+    elif not isinstance(value, str) and value is not None and _is_sensitive_entry(key, value):
         _fail(
             "SENSITIVE_CONTENT", "integration", "Credential values must be placeholders"
         )
     elif isinstance(value, str):
         if (
-            _SENSITIVE.search(key)
+            _is_sensitive_entry(key, value)
             and value
             and not re.fullmatch(
                 r"(?:Bearer |Basic )?\$\{[A-Za-z_][A-Za-z0-9_]*\}", value
@@ -339,6 +370,31 @@ def _skillpack(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     return details
 
 
+def _validate_agent_group_instruction(instruction) -> None:
+    """Accept plain text or ``{zh|en}`` (legacy ``cn``) maps; keep empty string allowed."""
+    if isinstance(instruction, str):
+        return
+    if isinstance(instruction, dict):
+        if not instruction:
+            _fail(field="instruction", message="Expert Team instruction map must not be empty")
+        for key, value in instruction.items():
+            if not isinstance(key, str) or key not in {"zh", "en", "cn"}:
+                _fail(
+                    field="instruction",
+                    message="Expert Team instruction keys must be zh, en, or legacy cn",
+                )
+            if not isinstance(value, str) or not value.strip():
+                _fail(
+                    field="instruction",
+                    message="Expert Team instruction values must be non-empty text",
+                )
+        return
+    _fail(
+        field="instruction",
+        message="Expert Team instruction must be text or a zh/en map",
+    )
+
+
 def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     """Validate and normalize an AgentGroup without changing its package kind."""
     group = _json(root / "manifest.json")
@@ -356,9 +412,7 @@ def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
         _fail(field="agents", message="Expert Team requires unique members and a leader")
     if len(set(agents)) != len(agents) or "leader" not in agents:
         _fail(field="agents", message="Expert Team requires unique members and a leader")
-    instruction = group.get("instruction", "")
-    if not isinstance(instruction, str):
-        _fail(field="instruction", message="Expert Team instruction must be text")
+    _validate_agent_group_instruction(group.get("instruction", ""))
     shared_skills = group.get("skills", [])
     if not isinstance(shared_skills, list) or any(
         not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)

@@ -20,6 +20,7 @@ from typing import Any, Callable, TypeAlias
 
 import openjiuwen.symphony as core_symphony  # type: ignore[import-untyped]
 
+from jiuwenswarm.common.legacy_graph_migration import is_legacy_skill_graph
 from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
 from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
@@ -154,6 +155,21 @@ def _candidate_question(
             "recipe_version": candidate.version,
         },
     }
+
+
+def _trace_member_snapshot(
+    skills_root: Path,
+    session_id: str,
+    members: list[str],
+) -> tuple[dict[str, str], str]:
+    """Hash a trace's member skills and resolve its owner (blocking read-only I/O)."""
+
+    snapshot = member_snapshot(
+        skills_root,
+        members,
+        load_execution_disabled_skills(skills_dir=skills_root),
+    )
+    return snapshot, trusted_session_user(session_id)
 
 
 def _candidate_payload(candidate: CombinationCandidateType) -> dict[str, Any]:
@@ -388,12 +404,17 @@ class SwarmSymphonyService:
                 "error": str(exc),
             }
         else:
+            # Imported graphs preserve the last display until a Core build replaces them.
+            installed_skills = None
+            if not is_legacy_skill_graph(artifact):
+                installed_skills = await asyncio.to_thread(_scan_graph_skills, config, skills_root)
             payload = _web_graph_payload(
                 artifact,
                 graph_dir=graph_dir,
                 min_edge_confidence=config.orchestration.min_edge_confidence,
                 disabled_skill_names=load_execution_disabled_skills(skills_dir=skills_root),
                 skills_root=skills_root,
+                installed_skills=installed_skills,
             )
         payload.update(_build_log_payload(graph_dir))
         _prefer_build_failure_detail(payload)
@@ -746,8 +767,8 @@ class SwarmSymphonyService:
             return
         runtime = self._runtime_for(config)
         if isinstance(execution_graph.get("graph"), dict):
-            execution_graph = annotate_member_types(
-                execution_graph, require_graph_skill_root(config),
+            execution_graph = await asyncio.to_thread(
+                annotate_member_types, execution_graph, require_graph_skill_root(config),
             )
         await runtime.submit_evolution(
             planned_graph,
@@ -759,17 +780,19 @@ class SwarmSymphonyService:
         trace_id = str(execution_graph.get("trace_id") or "")
         evidence = flow.store.find_evidence(trace_id) if flow is not None and trace_id else None
         trace_recorded = False
+        trace_user = ""
         if evidence is not None and session_id:
             try:
-                skills_root = require_graph_skill_root(config)
-                snapshot = member_snapshot(
-                    skills_root,
+                # Hashing reads every member file; keep it off the event loop.
+                # The small ownership write stays on the loop so in-process
+                # writers remain serialized against the fail-fast file lock.
+                snapshot, trace_user = await asyncio.to_thread(
+                    _trace_member_snapshot,
+                    require_graph_skill_root(config),
+                    session_id,
                     list(evidence.graph.get("nodes", {})),
-                    load_execution_disabled_skills(skills_dir=skills_root),
                 )
-                CandidateScopeStore(flow.store.root).record_trace(
-                    trace_id, session_id, snapshot, trusted_session_user(session_id),
-                )
+                CandidateScopeStore(flow.store.root).record_trace(trace_id, session_id, snapshot, trace_user)
                 trace_recorded = True
             except (OSError, ValueError):
                 logger.info("SkillPack evidence has no eligible local member snapshot")
@@ -798,8 +821,9 @@ class SwarmSymphonyService:
                 # Automatic discovery and the conversation Tool share the same
                 # owner-scoped review and server-owned confirmation receipts.
                 async with self._skillpack_candidate_lock:
+                    # Offer under the owner the trace was recorded for, read once above.
                     identity = CandidateEvidenceScope.resolve(
-                        session_id, trusted_session_user(session_id), "current_user", None,
+                        session_id, trace_user, "current_user", None,
                         flow_root=flow.store.root,
                     )
                     prepared = await self._prepare_skillpack_candidates(session_id=session_id, automatic=True)
@@ -932,7 +956,12 @@ class SwarmSymphonyService:
         flow: Any,
         recipe_id: str,
         recipe_version: int,
+        *,
+        shared_storage: bool,
     ) -> None:
+        if shared_storage:
+            # The request's persisted receipt acknowledges only its own session.
+            return
         try:
             flow.acknowledge_candidate(recipe_id, recipe_version)
         except Exception as exc:  # noqa: BLE001
@@ -951,25 +980,42 @@ class SwarmSymphonyService:
         return {"success": False, "reason": "scoped_skillpack_tool_required", "candidates": []}
 
     async def _skillpack_candidate_flow(
-        self, source: Any, config: Any, scope: CandidateEvidenceScope,
-    ) -> Any:
+        self, source: Any, config: Any, scope: CandidateEvidenceScope, *, storage_key: str | None = None,
+    ) -> Any | None:
         """Reuse at most eight idle/active scope workers under the candidate lock."""
         if self._closing:
             raise RuntimeError("Symphony service is closing")
         skills_root = require_graph_skill_root(config)
-        key = (str(source.store.root.resolve()), scope.key)
+        source_store = source.store
+        storage_key = storage_key if storage_key is not None else scope.storage_key
+        key = (str(source_store.root.resolve()), storage_key)
         cached = self._skillpack_candidate_flows.get(key)
         if cached is not None:
             self._skillpack_candidate_flows.move_to_end(key)
             return cached
+        candidate_root = source_store.root / "skillpack_candidates" / storage_key
+
+        def disabled_for() -> list[str]:
+            return load_execution_disabled_skills(skills_dir=skills_root)
+
+        initial_evidence = None
+        try:
+            if not candidate_root.is_dir():
+                initial_evidence = await asyncio.to_thread(
+                    ScopedCandidateStore.read_eligible_evidence, source_store, scope, skills_root, disabled_for,
+                )
+                if not initial_evidence:
+                    return None
+        except (OSError, ValueError) as exc:
+            logger.info("SkillPack candidate preflight evidence read failed (%s)", type(exc).__name__)
+            return None
         if len(self._skillpack_candidate_flows) >= 8:
             retired_key = next(iter(self._skillpack_candidate_flows))
             retired = self._skillpack_candidate_flows[retired_key]
             await retired.close()
             del self._skillpack_candidate_flows[retired_key]
         store = ScopedCandidateStore(
-            source.store, scope, skills_root,
-            disabled_for=lambda: load_execution_disabled_skills(skills_dir=skills_root),
+            source_store, scope, skills_root, disabled_for, root=candidate_root, initial_evidence=initial_evidence,
         )
         flow = source.create_scope(store=store)
         self._skillpack_candidate_flows[key] = flow
@@ -1006,6 +1052,8 @@ class SwarmSymphonyService:
         identity = CandidateEvidenceScope.resolve(session_id, user_id, scope, source_refs, flow_root=source.store.root)
         effective_scope = identity.scope
         flow = await self._skillpack_candidate_flow(source, config, identity)
+        if flow is None:
+            return {"success": True, "candidates": [], "scope": effective_scope}
         await flow.start()
         scope_store = CandidateScopeStore(source.store.root)
         previews: list[dict[str, Any]] = []
@@ -1017,15 +1065,22 @@ class SwarmSymphonyService:
             installed_count = sum(tuple(sorted(item.structure)) in installed_structures for item in candidates)
             if installed_count:
                 logger.info("SkillPack automatic discovery suppressed %s installed combinations", installed_count)
+            storage_key = identity.storage_key
+            shared_storage = storage_key != identity.key
             pending_candidates = []
             for item in candidates:
                 if tuple(sorted(item.structure)) in installed_structures:
                     continue
-                if flow.store.is_candidate_acknowledged(item.recipe_id, item.version):
+                request_id = candidate_request_id(item.recipe_id, item.version, session_id, storage_key)
+                if (item.recipe_id, item.version, request_id) in self._notified_candidates:
                     continue
-                request_id = candidate_request_id(item.recipe_id, item.version, session_id, identity.key)
-                if (item.recipe_id, item.version, request_id) not in self._notified_candidates:
-                    pending_candidates.append(item)
+                if shared_storage:
+                    receipt = _read_install_receipt(flow.store.root, request_id)
+                    if receipt is not None and receipt["installed"]:
+                        continue
+                elif flow.store.is_candidate_acknowledged(item.recipe_id, item.version):
+                    continue
+                pending_candidates.append(item)
             candidates = tuple(pending_candidates)
         # One preview batch must not rescan all evidence for every candidate.
         # Confirmation and installation still read fresh ownership/evidence.
@@ -1129,6 +1184,8 @@ class SwarmSymphonyService:
             return {"success": False, "reason": "flow_disabled"}
         recipe_id, recipe_version = preview["recipe_id"], preview["recipe_version"]
         flow = await self._skillpack_candidate_flow(source, load_symphony_config(), identity)
+        if flow is None:
+            return {"success": False, "reason": "candidate_not_available_in_session"}
         # Review validates the current recipe version. Its grade can advance
         # from draft to verified without replacing the historical snapshot.
         candidate = flow.get_candidate(recipe_id)
@@ -1152,7 +1209,8 @@ class SwarmSymphonyService:
         )
         if identity.key != current_identity.key:
             return {"success": False, "reason": "evidence_scope_changed_reconfirm"}
-        request_id = candidate_request_id(recipe_id, recipe_version, session_id, identity.key)
+        storage_key = identity.storage_key
+        request_id = candidate_request_id(recipe_id, recipe_version, session_id, storage_key)
         if not force and (recipe_id, recipe_version, request_id) in self._notified_candidates:
             return {"success": True, "request_id": request_id, "awaiting_user_confirmation": True}
         if not load_symphony_config().orchestration.experience.enabled:
@@ -1161,6 +1219,7 @@ class SwarmSymphonyService:
         approval["session_id"] = session_id
         approval["evidence_scope"] = identity.to_dict()
         approval["evidence_scope_key"] = identity.key
+        approval["candidate_store_key"] = storage_key
         CandidateScopeStore(source.store.root).grant(request_id, approval)
         await self._notify_candidate(
             candidate,
@@ -1169,15 +1228,15 @@ class SwarmSymphonyService:
         )
         return {"success": True, "request_id": request_id, "awaiting_user_confirmation": True}
 
+    @staticmethod
     async def request_experience_candidate(
-        self,
         *,
         recipe_id: str,
         recipe_version: int,
         session_id: str,
         channel_id: str | None,
     ) -> dict[str, Any]:
-        """Re-send one retained candidate through the existing Host question flow."""
+        """Reject unscoped confirmation requests through the legacy entry point."""
 
         config = load_symphony_config()
         if not config.orchestration.experience_enabled:
@@ -1220,6 +1279,7 @@ class SwarmSymphonyService:
             if flow is None:
                 return {"installed": False, "reason": "flow_disabled"}
             source_flow = flow
+            shared_storage = False
             if from_tool:
                 skills_root = require_graph_skill_root(config)
                 approval = CandidateScopeStore(flow.store.root).approval(request_id)
@@ -1247,7 +1307,14 @@ class SwarmSymphonyService:
                     return {"installed": False, "reason": "evidence_scope_changed_reconfirm"}
                 if identity.key != approval.get("evidence_scope_key"):
                     return {"installed": False, "reason": "evidence_scope_changed_reconfirm"}
-                if request_id != candidate_request_id(recipe_id, recipe_version, session_id, identity.key):
+                # Approvals written before sharing use the original session directory.
+                storage_key = identity.key
+                if "candidate_store_key" in approval:
+                    storage_key = identity.storage_key
+                    if approval["candidate_store_key"] != storage_key:
+                        return {"installed": False, "reason": "evidence_scope_changed_reconfirm"}
+                    shared_storage = storage_key != identity.key
+                if request_id != candidate_request_id(recipe_id, recipe_version, session_id, storage_key):
                     return {"installed": False, "reason": "invalid_request_id"}
                 try:
                     snapshot = member_snapshot(
@@ -1259,7 +1326,9 @@ class SwarmSymphonyService:
                     return {"installed": False, "reason": "members_changed_reconfirm"}
                 package_id = approval["package_id"]
                 integrity = approval["integrity"]
-                flow = await self._skillpack_candidate_flow(flow, config, identity)
+                flow = await self._skillpack_candidate_flow(flow, config, identity, storage_key=storage_key)
+                if flow is None:
+                    return {"installed": False, "reason": "evidence_changed_reconfirm"}
                 await flow.start()
                 if not flow.store.contains_evidence(approval.get("evidence_trace_ids", [])):
                     return {"installed": False, "reason": "evidence_changed_reconfirm"}
@@ -1267,14 +1336,16 @@ class SwarmSymphonyService:
             if previous is not None and previous.get("installed") is True:
                 if flow is not None:
                     self._acknowledge_installed_candidate(
-                        flow, recipe_id, recipe_version
+                        flow, recipe_id, recipe_version, shared_storage=shared_storage,
                     )
                 return {**previous, "newly_installed": False, "replayed": True}
             self._install_receipts.pop(request_id, None)
             persisted = _read_install_receipt(flow.store.root.resolve(), request_id)
             if persisted is not None and persisted.get("installed") is True:
                 self._install_receipts[request_id] = dict(persisted)
-                self._acknowledge_installed_candidate(flow, recipe_id, recipe_version)
+                self._acknowledge_installed_candidate(
+                    flow, recipe_id, recipe_version, shared_storage=shared_storage,
+                )
                 return {**persisted, "newly_installed": False, "replayed": True}
             preparation = await flow.review_and_prepare_install(
                 recipe_id,
@@ -1389,7 +1460,9 @@ class SwarmSymphonyService:
             if receipt["installed"]:
                 _save_install_receipt(flow_root, receipt)
                 self._install_receipts[request_id] = dict(receipt)
-                self._acknowledge_installed_candidate(flow, recipe_id, recipe_version)
+                self._acknowledge_installed_candidate(
+                    flow, recipe_id, recipe_version, shared_storage=shared_storage,
+                )
             return receipt
 
     async def close(self) -> None:
@@ -1524,6 +1597,41 @@ def _graph_needs_build(status: dict[str, Any]) -> bool:
     return False
 
 
+def _scan_graph_skills(config: SymphonyConfig, skills_root: Path) -> dict[str, Path] | None:
+    # Match the scanner options in Core's DirectoryInventory._scan_source.
+    scan = config.capability.scan
+    manifest = scan.manifest
+    limits = scan.limits
+    try:
+        result = core_symphony.SkillFolderScanner(
+            skills_root,
+            parser=core_symphony.SkillManifestParser(
+                max_manifest_bytes=manifest.max_manifest_bytes,
+                max_frontmatter_depth=manifest.max_frontmatter_depth,
+                max_frontmatter_items=manifest.max_frontmatter_items,
+            ),
+            max_depth=scan.max_depth,
+            max_asset_files=limits.max_asset_files,
+            max_asset_file_bytes=limits.max_asset_file_bytes,
+            max_total_asset_bytes=limits.max_total_asset_bytes,
+            max_scan_directories=limits.max_scan_directories,
+            max_directory_entries=limits.max_directory_entries,
+            max_entrypoints=limits.max_entrypoints,
+            max_scan_asset_files=limits.max_scan_asset_files,
+            max_scan_asset_bytes=limits.max_scan_asset_bytes,
+            excluded_paths=(Path(config.storage.artifact_root),),
+        ).scan()
+    except Exception as exc:  # noqa: BLE001 - a failed scan cannot establish absence.
+        code = getattr(exc, "code", None) or getattr(exc, "errno", None)
+        logger.warning("Failed to scan installed skills for the web graph: %s (code=%s)", type(exc).__name__, code)
+        return None
+    error = next((item for item in result.diagnostics if item.severity == "error"), None)
+    if error is not None:
+        logger.warning("Incomplete skill inventory for the web graph: %s", error.code)
+        return None
+    return {skill.capability_id: Path(skill.metadata["entrypoint"]) for skill in result.capabilities}
+
+
 def _web_graph_payload(
     artifact: dict[str, Any],
     *,
@@ -1531,6 +1639,7 @@ def _web_graph_payload(
     min_edge_confidence: float,
     disabled_skill_names: set[str] | list[str] | tuple[str, ...],
     skills_root: Path | None = None,
+    installed_skills: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     """Adapt the public capability graph for the existing Skill Graph panel."""
 
@@ -1538,6 +1647,14 @@ def _web_graph_payload(
 
     def artifact_ref(value: Any) -> str:
         return str(value or "") if mixed else _capability_id(value)
+
+    skills_dir = Path(skills_root) if skills_root is not None else graph_dir.parent.parent / "skills"
+    try:
+        skillpacks = scan_skillpacks(skills_dir)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to scan skillpacks for the web graph: %s", type(exc).__name__)
+        skillpacks = []
+    skillpack_ids = {definition.name for definition in skillpacks}
 
     skills = []
     web_skill_refs: dict[str, str] = {}
@@ -1548,7 +1665,7 @@ def _web_graph_payload(
         for value in disabled_skill_names
         if _normalize_capability_ref(value)
     }
-    disabled_ids: set[str] = set()
+    excluded_ids: set[str] = set()
     for raw_capability in artifact.get("capabilities") or []:
         if not isinstance(raw_capability, dict):
             continue
@@ -1563,11 +1680,18 @@ def _web_graph_payload(
         capability["type"] = capability_type
         layer = "expert" if capability_type == "expert" else "skill"
         artifact_id = f"{layer}:{capability_id}" if mixed else capability_id
-        if capability_type != "expert" and (
+        is_disabled = (
             _normalize_capability_ref(capability_id) in disabled_refs
             or _normalize_capability_ref(capability.get("name")) in disabled_refs
-        ):
-            disabled_ids.add(artifact_id)
+        )
+        is_uninstalled = (
+            installed_skills is not None
+            and capability_type == "skill"
+            and capability_id not in installed_skills
+        )
+        is_hidden = is_uninstalled or is_disabled or capability_id in skillpack_ids
+        if capability_type != "expert" and is_hidden:
+            excluded_ids.add(artifact_id)
             continue
         web_type = capability_type if capability_type in {"skill", "expert"} else "capability"
         web_ref = f"{web_type}:{capability_id}"
@@ -1582,7 +1706,7 @@ def _web_graph_payload(
         if not isinstance(node, dict):
             continue
         capability_id = artifact_ref(node.get("id"))
-        if capability_id in disabled_ids:
+        if capability_id in excluded_ids:
             continue
         web_node = dict(node)
         if capability_id in web_node_refs:
@@ -1596,9 +1720,7 @@ def _web_graph_payload(
             continue
         source_id = artifact_ref(edge.get("source"))
         target_id = artifact_ref(edge.get("target"))
-        if source_id in disabled_ids:
-            continue
-        if target_id in disabled_ids:
+        if source_id in excluded_ids or target_id in excluded_ids:
             continue
         web_edge = dict(edge)
         web_edge["source"] = web_node_refs.get(
@@ -1613,69 +1735,70 @@ def _web_graph_payload(
 
     graph = {"nodes": nodes, "edges": edges}
 
-    # Scan installed SkillPacks from the workspace skills directory; the graph,
-    # the skills page, and the execution-disabled check all read one source.
-    pack_nodes = []
-    pack_edges = []
-    pack_member_nodes = []  # Track member skill nodes that need to be added
-    try:
-        skills_dir = Path(skills_root) if skills_root is not None else graph_dir.parent.parent / "skills"
-        for definition in scan_skillpacks(skills_dir):
-            pack_id = definition.name
-            member_ids = list(definition.members)
-            pack_node_id = f"pack:{pack_id}"
-            description = definition.description or pack_id
-            # 节点 label 用包名（display_name 优先，frontmatter name 兜底），
-            # 描述保留在 properties 里由详情面板展示
-            label_source = definition.display_name or pack_id
-            label = label_source[:50] + "..." if len(label_source) > 50 else label_source
-            pack_dir = skills_dir / pack_id
-            pack_nodes.append({
-                "id": pack_node_id,
-                "type": "skill_pack",
-                "label": label,
-                "properties": {
-                    "pack_id": pack_id,
-                    "member_ids": member_ids,
-                    "description": description,
-                    "task_description": description,
-                    "execution_narrative": read_skillpack_section(
-                        pack_dir, "Execution Process"
-                    ),
-                },
-            })
-            # Create contains edges from pack to each member
-            for member_id in member_ids:
-                member_ref = web_skill_refs.get(member_id)
-                if not member_ref:
-                    # Member skill not in main graph, create a node for it
-                    member_ref = f"skill:{member_id}"
-                    pack_member_nodes.append({
-                        "id": member_ref,
-                        "type": "skill",
-                        "label": member_id,
-                        "properties": {"id": member_id, "name": member_id},
-                    })
-                pack_edges.append({
-                    "source": pack_node_id,
-                    "target": member_ref,
-                    "type": "contains",
-                    "confidence": 1.0,
+    # SkillPacks reference installed directory names, which can differ from graph IDs.
+    skill_ids_by_directory = {
+        entrypoint.parent.name: capability_id
+        for capability_id, entrypoint in (installed_skills or {}).items()
+        if len(entrypoint.parts) == 2
+    }
+    skillpack_nodes = []
+    skillpack_edges = []
+    skillpack_member_nodes = []
+    for definition in skillpacks:
+        skillpack_id = definition.name
+        member_ids = list(definition.members)
+        skillpack_node_id = f"pack:{skillpack_id}"
+        description = definition.description or skillpack_id
+        label_source = definition.display_name or skillpack_id
+        label = label_source[:50] + "..." if len(label_source) > 50 else label_source
+        try:
+            execution_narrative = read_skillpack_section(skills_dir / skillpack_id, "Execution Process")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to read execution narrative for skillpack %s: %s", skillpack_id, type(exc).__name__)
+            execution_narrative = ""
+        skillpack_nodes.append({
+            "id": skillpack_node_id,
+            "type": "skill_pack",
+            "label": label,
+            "properties": {
+                "pack_id": skillpack_id,
+                "member_ids": member_ids,
+                "description": description,
+                "task_description": description,
+                "execution_narrative": execution_narrative,
+            },
+        })
+        for member_id in member_ids:
+            if member_id in skillpack_ids:
+                continue
+            member_skill_id = member_id if installed_skills is None else skill_ids_by_directory.get(member_id)
+            if member_skill_id is None:
+                continue
+            member_ref = web_skill_refs.get(member_skill_id)
+            if not member_ref:
+                member_ref = f"skill:{member_skill_id}"
+                skillpack_member_nodes.append({
+                    "id": member_ref,
+                    "type": "skill",
+                    "label": member_id,
+                    "properties": {"id": member_skill_id, "name": member_id},
                 })
-    except Exception:  # noqa: BLE001
-        # If pack scanning fails, continue without packs
-        pass
+            skillpack_edges.append({
+                "source": skillpack_node_id,
+                "target": member_ref,
+                "type": "contains",
+                "confidence": 1.0,
+            })
 
-    result_graph = graph
-
-    # Add pack member nodes that are not in the main graph
-    existing_node_ids = {node.get("id") for node in result_graph.get("nodes", [])}
-    for member_node in pack_member_nodes:
+    # Add member skills that are missing from the ordinary graph.
+    existing_node_ids = {node.get("id") for node in nodes}
+    for member_node in skillpack_member_nodes:
         if member_node["id"] not in existing_node_ids:
-            result_graph["nodes"].append(member_node)
+            nodes.append(member_node)
+            existing_node_ids.add(member_node["id"])
 
-    result_graph["pack_nodes"] = pack_nodes
-    result_graph["pack_edges"] = pack_edges
+    graph["pack_nodes"] = skillpack_nodes
+    graph["pack_edges"] = skillpack_edges
 
     return {
         "success": True,
@@ -1683,7 +1806,7 @@ def _web_graph_payload(
         "graph_manifest": dict(artifact.get("config") or {}),
         "orchestration_min_edge_confidence": min_edge_confidence,
         "skills": skills,
-        "graph": result_graph,
+        "graph": graph,
         "diagnostics": {"diagnostics": list(artifact.get("diagnostics") or [])},
     }
 

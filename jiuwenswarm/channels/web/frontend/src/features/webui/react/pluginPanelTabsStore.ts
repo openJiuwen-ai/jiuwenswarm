@@ -6,6 +6,7 @@
  * with the previously opened plugin tabs. Discovery still controls which contributions can render.
  */
 
+import { supportsWebUIExtensions } from '../../../edition';
 import {
   EMPTY_WEBUI_PLUGIN_PANEL_TABS,
   selectNativeWebUIPanelTab,
@@ -16,6 +17,12 @@ import {
 const rightPanelSlot = 'conversation.panel.right';
 const storagePrefix = 'jiuwenswarm:conversation-panel:';
 
+function panelPreferenceStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
+  // Desktop preferences survive restarts; browser tabs keep independent session preferences.
+  return window.jiuwenDesktop?.isElectron ? window.localStorage : window.sessionStorage;
+}
+
 interface PanelPreference {
   expanded?: boolean;
   panelId: string | null;
@@ -25,7 +32,8 @@ interface PanelPreference {
 function loadPreference(sessionId?: string): PanelPreference {
   if (sessionId) {
     try {
-      const storage = window.sessionStorage;
+      const storage = panelPreferenceStorage();
+      if (!storage) return { panelId: null, panelIds: [] };
       const raw = storage.getItem(`${storagePrefix}state:${sessionId}`);
       if (raw !== null) {
         const saved = JSON.parse(raw) as Partial<PanelPreference> | null;
@@ -73,6 +81,8 @@ export interface WebUIPluginPanelTabsStore {
 
 export function createWebUIPluginPanelTabsStore(sessionId?: string): WebUIPluginPanelTabsStore {
   let preference = loadPreference(sessionId);
+  // Native panels share the expansion preference, but must not wait for an unavailable plugin.
+  if (!supportsWebUIExtensions()) preference = { expanded: preference.expanded, panelId: null, panelIds: [] };
   let temporarilyCollapsed = false;
   let state: WebUIPluginPanelTabsState = {
     ...EMPTY_WEBUI_PLUGIN_PANEL_TABS,
@@ -88,7 +98,8 @@ export function createWebUIPluginPanelTabsStore(sessionId?: string): WebUIPlugin
     preference = next;
     if (!sessionId) return;
     try {
-      const storage = window.sessionStorage;
+      const storage = panelPreferenceStorage();
+      if (!storage) return;
       storage.setItem(`${storagePrefix}state:${sessionId}`, JSON.stringify(preference));
       storage.removeItem(`${storagePrefix}expanded:${sessionId}`);
       storage.removeItem(`${storagePrefix}plugin:${sessionId}`);
@@ -205,8 +216,10 @@ export function clearConversationPluginPanelTabs(sessionId: string): void {
   stores.get(key)?.reset();
   stores.delete(key);
   try {
+    const storage = panelPreferenceStorage();
+    if (!storage) return;
     for (const field of ['state', 'expanded', 'plugin']) {
-      window.sessionStorage.removeItem(`${storagePrefix}${field}:${sessionId}`);
+      storage.removeItem(`${storagePrefix}${field}:${sessionId}`);
     }
   } catch {
     // The in-memory store has already been released.

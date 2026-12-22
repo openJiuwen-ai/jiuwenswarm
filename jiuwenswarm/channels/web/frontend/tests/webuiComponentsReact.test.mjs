@@ -28,6 +28,7 @@ dom.window.matchMedia = () => ({
 class ResizeObserver { observe() {} unobserve() {} disconnect() {} }
 for (const [name, value] of Object.entries({
   window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+  CustomEvent: dom.window.CustomEvent,
   Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, SVGElement: dom.window.SVGElement,
   HTMLInputElement: dom.window.HTMLInputElement,
   ShadowRoot: dom.window.ShadowRoot, Node: dom.window.Node, MutationObserver: dom.window.MutationObserver,
@@ -48,15 +49,20 @@ after(() => {
   dom.window.close();
 });
 
-const { act, createElement, useEffect, useState, useSyncExternalStore } = await import('react');
+const { act, createElement, useEffect, useRef, useState, useSyncExternalStore } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const { theme } = await import('antd');
 const {
   componentCatalog, componentRendererRegistry, createProtocolPipeline, WebUISchemaRenderer, FileTree, createComponentState,
   createWebUIRuntime, createWebUIAppRuntime, createMockTransport, WebUIHost, WebUIEntryHost, WebUIProvider, WebUIThemeProvider,
+  AnchoredMenu,
   WebUISlotProvider, WebUIContentActivity, resolveWebUITheme, i18n, buttonIcon, browserClientCapabilities, GatewayImage,
   usePluginSettings,
+  bindIframeMessageBridge, publishWebUIIframeMessage, sendWebUIIframeMessage,
+  TRAJECTORY_SWARMSKILL_PACKAGE_ID, TRAJECTORY_SWARMSKILL_SOURCE,
+  TRAJECTORY_SELECT_RANGES, TRAJECTORY_SELECTION_RESULT, WEBUI_IFRAME_MESSAGE_EVENT, WEBUI_IFRAME_SEND_EVENT,
+  usePluginTrajectorySelection,
   SettingsServicesProvider,
   clearPanelNavigationSession,
   panelNavigation,
@@ -82,8 +88,9 @@ const {
   WebUIPageHost,
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
-  setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate,
-  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
+  setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate, SplashGateContext,
+  NeutralBrand, WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
+  WebUIExtensionView, WebUIRegistry, useChatStore, SidebarFooterProvider,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
 const target = {
@@ -510,7 +517,7 @@ async function pressKey(element, name, code) {
   await act(async () => element.dispatchEvent(new window.KeyboardEvent('keydown', init)));
   await act(async () => element.dispatchEvent(new window.KeyboardEvent('keyup', init)));
 }
-async function setup(tree, scope = target, transportOptions = {}, frameExtra = {}) {
+async function setup(tree, scope = target, transportOptions = {}, frameExtra = {}, hostProps = {}) {
   const transport = createMockTransport(transportOptions);
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
   runtime.start();
@@ -519,7 +526,7 @@ async function setup(tree, scope = target, transportOptions = {}, frameExtra = {
   let active = true;
   const render = () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
     createElement(WebUIContentActivity, { active },
-      createElement(WebUIHost, { sessionId: scope.session_id, slotId: scope.slot_id }))));
+      createElement(WebUIHost, { sessionId: scope.session_id, slotId: scope.slot_id, ...hostProps }))));
   await act(async () => render());
   await act(async () => transport.injectRenderFrame({ ...frame(tree, 1, scope), ...frameExtra }));
   return {
@@ -592,6 +599,39 @@ test('a confirmed restore in settings removes the application presentation launc
   }
 });
 
+test('restore confirmation is positioned before it opens at the current scroll position', async (t) => {
+  const origin = 'http://127.0.0.1:8765';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ url: origin + '/system-plugin-recovery' }));
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(SystemPluginRecoverySettings)));
+    const iframe = container.querySelector('iframe');
+    const source = iframe.contentWindow;
+    const messages = [];
+    t.mock.method(source, 'postMessage', (data, targetOrigin) => messages.push({ data, targetOrigin }));
+    await act(async () => window.dispatchEvent(new window.MessageEvent('message', {
+      origin, source,
+      data: { type: 'jiuwenswarm.system-plugin-recovery.selected-record', recordId: 'record', restoreLabel: 'Restore' },
+    })));
+    for (const top of [-100, -2000]) {
+      iframe.getBoundingClientRect = () => ({ top, bottom: top + 5000 });
+      messages.length = 0;
+      await click(container.querySelector('[data-testid="settings-system-plugin-recovery-restore"]'));
+      assert.deepEqual(messages.map(item => item.data.type), [
+        'jiuwenswarm.system-plugin-recovery.dialog-position',
+        'jiuwenswarm.system-plugin-recovery.open-confirm',
+      ]);
+      assert.equal(messages[0].data.centerY, Math.round(window.innerHeight / 2 - top));
+      assert.ok(messages.every(item => item.targetOrigin === origin));
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test('Button opens only its own live panel after an accepted receipt; renders never navigate', async () => {
   const app = await setup(
     {
@@ -614,6 +654,11 @@ test('Button opens only its own live panel after an accepted receipt; renders ne
     assert.equal(navigation.getSnapshot(), null, 'no navigation while the action is unresolved');
     await act(async () => app.transport.resolveNextDispatch({ accepted: false, status: 'rejected' }));
     assert.equal(navigation.getSnapshot(), null);
+    await click(app.container.querySelector('button'));
+    await app.replace({ component: 'Button', props: { value: 'Details', openPanel: 'details' },
+      events: { 'ui.click': { id: 'details', args: {} } } });
+    await act(async () => app.transport.resolveNextDispatch({ accepted: true, status: 'delivered' }));
+    assert.equal(navigation.getSnapshot(), null, 'a receipt for the retired source frame cannot navigate');
     await click(app.container.querySelector('button'));
     await act(async () => app.transport.resolveNextDispatch({ accepted: true, status: 'delivered' }));
     const request = navigation.getSnapshot();
@@ -804,6 +849,7 @@ test('Iframe selects complete localized documents and keeps the fixed sandbox wi
       props: {
         title: { zh: '用量详情', en: 'Usage details' },
         srcDoc: documents,
+        hideRoute: false,
       },
     },
     { ...target, slot_id: 'conversation.panel.right' },
@@ -860,6 +906,239 @@ test('Iframe selects localized file URLs, releases the old document and retains 
   }
 });
 
+test('list instances beyond maxVisible render into the container the mounting UI provides', async () => {
+  const base = { session_id: 'sess-1', slot_id: 'conversation.header.actions', package_id: 'pkg.0', instance_key: 'main' };
+  const container = document.createElement('div');
+  document.body.append(container);
+  const counts = [];
+  const app = await setup({ component: 'Text', props: { value: '0' } }, base, {}, {}, {
+    maxVisible: 2,
+    overflow: { container, onCountChange: (count) => counts.push(count) },
+  });
+  try {
+    for (const index of [1, 2]) {
+      await act(async () => app.transport.injectRenderFrame(frame(
+        { component: 'Text', props: { value: String(index) } },
+        1,
+        { ...base, package_id: `pkg.${index}` },
+      )));
+    }
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 2);
+    // The third instance is not in the host but in the element the owner provided.
+    assert.equal(container.querySelectorAll('[data-testid="webui-host-instance"]').length, 1);
+    assert.equal(counts.at(-1), 1);
+  } finally {
+    await app.close();
+    container.remove();
+  }
+  assert.equal(counts.at(-1), 0, 'the owner is told when the host goes away');
+});
+
+test('list instances beyond maxVisible stay unmounted while the owner has no container', async () => {
+  const base = { session_id: 'sess-1', slot_id: 'conversation.header.actions', package_id: 'pkg.0', instance_key: 'main' };
+  const counts = [];
+  const app = await setup({ component: 'Text', props: { value: '0' } }, base, {}, {}, {
+    maxVisible: 0,
+    overflow: { container: null, onCountChange: (count) => counts.push(count) },
+  });
+  try {
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 0);
+    assert.equal(document.querySelectorAll('[data-testid="webui-host-instance"]').length, 0);
+    assert.equal(counts.at(-1), 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('activating an overflow instance triggers both onActivate and overflow.onActivate', async () => {
+  const base = { session_id: 'sess-1', slot_id: 'conversation.header.actions', package_id: 'pkg.0', instance_key: 'main' };
+  const container = document.createElement('div');
+  document.body.append(container);
+  const activated = [];
+  let overflowActivated = 0;
+  const app = await setup(
+    { component: 'Button', props: { value: 'Run' } },
+    base,
+    {},
+    {},
+    {
+      maxVisible: 0,
+      onActivate: (activatedTarget) => activated.push(activatedTarget),
+      overflow: {
+        container,
+        onCountChange: () => {},
+        onActivate: () => { overflowActivated += 1; },
+      },
+    },
+  );
+  try {
+    const button = container.querySelector('[data-testid="webui-host-instance"] button');
+    assert.ok(button);
+    await act(async () => button.click());
+    assert.equal(activated.length, 1);
+    assert.equal(activated[0].packageId, 'pkg.0');
+    assert.equal(overflowActivated, 1);
+  } finally {
+    await app.close();
+    container.remove();
+  }
+});
+
+test('AnchoredMenu handles Escape focus return, keyboard cycling, and outside clicks', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  let closed = 0;
+  let trigger = null;
+
+  function Harness() {
+    const anchorRef = useRef(null);
+    return createElement('div', null,
+      createElement('button', {
+        type: 'button',
+        ref: (node) => { anchorRef.current = node; trigger = node; },
+        'data-testid': 'menu-trigger',
+      }, 'More'),
+      createElement(AnchoredMenu, {
+        anchorRef,
+        onClose: () => { closed += 1; },
+        testId: 'test-anchored-menu',
+      },
+      createElement('button', { type: 'button', role: 'menuitem', 'data-testid': 'item-1' }, 'One'),
+      createElement('button', { type: 'button', role: 'menuitem', 'data-testid': 'item-2' }, 'Two'),
+      createElement('button', { type: 'button', role: 'menuitem', 'data-testid': 'item-3' }, 'Three'),
+      ));
+  }
+
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    const menu = document.body.querySelector('[data-testid="test-anchored-menu"]');
+    const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    assert.equal(items.length, 3);
+
+    // Trigger -> ArrowDown -> first item -> ArrowUp -> wrap to last item -> Home -> End
+    await act(async () => trigger.focus());
+    await pressKey(trigger, 'ArrowDown', 'ArrowDown');
+    assert.equal(document.activeElement, items[0]);
+    await pressKey(items[0], 'ArrowUp', 'ArrowUp');
+    assert.equal(document.activeElement, items[2]);
+    await pressKey(items[2], 'Home', 'Home');
+    assert.equal(document.activeElement, items[0]);
+    await pressKey(items[0], 'End', 'End');
+    assert.equal(document.activeElement, items[2]);
+
+    // Inside and trigger mousedown do not close; outside mousedown closes.
+    await act(async () => items[0].dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+    await act(async () => trigger.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+    assert.equal(closed, 0);
+    await act(async () => document.body.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+    assert.equal(closed, 1);
+
+    // Escape closes and returns focus to trigger.
+    await act(async () => items[1].focus());
+    await pressKey(items[1], 'Escape', 'Escape');
+    assert.equal(closed, 2);
+    assert.equal(document.activeElement, trigger);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('AnchoredMenu repositions and clamps to viewport when menu size grows via ResizeObserver', async () => {
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  const observers = [];
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.observed = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target) { this.observed.push(target); }
+    unobserve() {}
+    disconnect() { this.disconnected = true; }
+  };
+
+  const originalHeight = window.innerHeight;
+  const originalWidth = window.innerWidth;
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  let menuHeight = 100;
+  let menuWidth = 200;
+
+  function Harness() {
+    const anchorRef = useRef(null);
+    return createElement('div', null,
+      createElement('button', {
+        type: 'button',
+        ref: (node) => {
+          anchorRef.current = node;
+          if (node) {
+            node.getBoundingClientRect = () => ({ top: 450, right: 64, bottom: 498, left: 16, width: 48, height: 48 });
+          }
+        },
+      }, 'More'),
+      createElement(AnchoredMenu, {
+        anchorRef,
+        onClose: () => {},
+        testId: 'resize-anchored-menu',
+      }, createElement('button', { type: 'button', role: 'menuitem' }, 'Item')));
+  }
+
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    const menu = document.body.querySelector('[data-testid="resize-anchored-menu"]');
+    Object.defineProperty(menu, 'offsetHeight', { configurable: true, get: () => menuHeight });
+    Object.defineProperty(menu, 'offsetWidth', { configurable: true, get: () => menuWidth });
+
+    assert.equal(observers.length, 1);
+    assert.equal(observers[0].observed[0], menu);
+
+    // First resize callback with height 100 fits at anchor top 450 (450 + 100 <= 592).
+    await act(async () => observers[0].callback());
+    assert.equal(menu.style.top, '450px');
+    assert.equal(menu.style.left, '72px');
+
+    // Simulate async plugin content growing the menu to 420px tall; top clamps to 600 - 420 - 8 = 172px.
+    menuHeight = 420;
+    await act(async () => observers[0].callback());
+    assert.equal(menu.style.top, '172px');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    assert.equal(observers[0]?.disconnected, true);
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+    globalThis.ResizeObserver = OriginalResizeObserver;
+  }
+});
+
+test('Iframe hides the route by default and shows it only when hideRoute is false', async () => {
+  const url = '/extension-assets/_agent/route/set/page.html';
+  for (const [props, expectRoute] of [
+    [{ title: 'Details', src: url }, false],
+    [{ title: 'Details', src: url, hideRoute: true }, false],
+    [{ title: 'Details', src: url, hideRoute: false }, true],
+  ]) {
+    const app = await setup({
+      component: 'Iframe', props,
+    }, { ...target, slot_id: 'conversation.panel.right' });
+    try {
+      assert.equal(!!app.container.querySelector('[data-testid="webui-iframe-source"]'), expectRoute);
+      assert.equal(!!app.container.querySelector('[data-testid="webui-iframe-open-source"]'), expectRoute);
+      assert.ok(app.container.querySelector('iframe'));
+      assert.ok(app.container.querySelector('[data-testid="webui-iframe-actions"] button'));
+    } finally {
+      await app.close();
+    }
+  }
+});
+
 for (const { pageUrl, apiBase, expectedBase } of [
   {
     pageUrl: 'file:///Applications/Jiuwen/dist/index.html',
@@ -886,7 +1165,7 @@ for (const { pageUrl, apiBase, expectedBase } of [
     assert.equal(window.location.href, pageUrl);
     window.jiuwenDesktop = { apiBase };
     try {
-      app = await setup({ component: 'Iframe', props: { title: 'Details', src: resourcePath } },
+      app = await setup({ component: 'Iframe', props: { title: 'Details', src: resourcePath, hideRoute: false } },
         { ...target, slot_id: 'conversation.panel.right' });
       const iframe = app.container.querySelector('iframe');
       const expected = expectedBase + resourcePath;
@@ -1239,6 +1518,18 @@ const selectEvents = {
 };
 const selectTree = (props = {}, bindings = selectEvents) => ({
   component: 'Select', props: { options: selectOptions, showSearch: true, allowClear: true, ...props }, events: bindings,
+});
+
+test('Select passes a numeric popup width to the dropdown without resizing the control', async () => {
+  const app = await setup(selectTree({ popupMatchSelectWidth: 320 }));
+  try {
+    const control = app.container.querySelector('[data-testid="webui-select"]');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    assert.equal(document.querySelector('.ant-select-dropdown').style.width, '320px');
+    assert.equal(control.style.width, '180px');
+  } finally {
+    await app.close();
+  }
 });
 
 test('Select handles search, selection and clearing through the existing event bindings', async () => {
@@ -1685,6 +1976,353 @@ test('WebUIHost inherits the slot session and applies the requested layout', asy
   }
 });
 
+function popoverTree(props = {}) {
+  return {
+    component: 'Popover',
+    props: {
+      trigger: 'click',
+      content: [{ component: 'Button', props: { value: 'Choose' }, events: { 'ui.click': { id: 'choose' } } }],
+      ...props,
+    },
+    children: [{ component: 'Button', props: { value: 'Menu' } }],
+    events: { 'ui.change': { id: 'toggle' } },
+  };
+}
+
+test('Popover requests controlled changes and releases hidden content bindings', async () => {
+  const app = await setup(popoverTree({ open: false, defaultOpen: true }));
+  const trigger = () => app.container.querySelector('[data-testid="webui-popover-trigger"] button');
+  const child = () => document.querySelector('.ant-popover button');
+  try {
+    await click(trigger());
+    assert.equal(child(), null);
+    await app.replace(popoverTree({ open: true }));
+    await click(child());
+    await click(trigger());
+    const retained = child();
+    await app.activity(false);
+    await click(retained);
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.node_key, payload.data]),
+      [
+        ['ui.change', '0', { open: true }],
+        ['ui.click', '0.content.0', {}],
+        ['ui.change', '0', { open: false }],
+      ],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+function visiblePopoverButton() {
+  return document.querySelector('.ant-popover:not(.ant-popover-hidden) button');
+}
+
+test('Popover stays closed when a retained panel stops controlling open', async () => {
+  const panel = (props) => rightPanelTree(popoverTree(props));
+  const app = await setup(panel(), rightPanelTarget);
+  const trigger = app.container.querySelector('[data-testid="webui-popover-trigger"]');
+  try {
+    await click(trigger);
+    const retained = visiblePopoverButton();
+    assert.ok(retained);
+    await app.replace(panel({ open: false }));
+    await app.replace(panel(), 3);
+    assert.ok(trigger.isConnected);
+    assert.ok(!visiblePopoverButton());
+    assert.ok(retained.isConnected);
+    await click(retained);
+    assert.equal(app.business().length, 1);
+
+    await click(trigger);
+    await click(visiblePopoverButton());
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.action_id),
+      ['toggle', 'toggle', 'choose'],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Popover suspends retained content while inactive or disconnected without changing its open state', async () => {
+  const app = await setup(rightPanelTree(popoverTree({ defaultOpen: true })), rightPanelTarget);
+  try {
+    const retained = visiblePopoverButton();
+    assert.ok(retained);
+    await app.activity(false);
+    assert.ok(!visiblePopoverButton());
+    await click(retained);
+    await app.activity(true);
+    await click(visiblePopoverButton());
+    await act(async () => app.transport.setConnectionState('disconnected'));
+    assert.ok(!visiblePopoverButton());
+    await click(retained);
+    await act(async () => app.transport.setConnectionState('connected'));
+    await click(visiblePopoverButton());
+
+    // A plugin can close the popup while the panel is hidden, without a close animation.
+    await app.activity(false);
+    await app.replace(rightPanelTree(popoverTree({ open: false })));
+    await app.replace(rightPanelTree(popoverTree()), 3);
+    await app.activity(true);
+    assert.ok(!visiblePopoverButton());
+    assert.ok(retained.isConnected);
+    await click(retained);
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.action_id),
+      ['choose', 'choose'],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+for (const [state, setActive] of [
+  ['inactive', (app, active) => app.activity(active)],
+  [
+    'disconnected',
+    (app, active) => act(async () => app.transport.setConnectionState(active ? 'connected' : 'disconnected')),
+  ],
+]) {
+  test(`Popover accepts content clicks after its trigger was clicked while ${state}`, async () => {
+    const tree = { ...popoverTree(), children: [{ component: 'Text', props: { value: 'Menu' } }] };
+    const app = await setup(rightPanelTree(tree), rightPanelTarget);
+    try {
+      await setActive(app, false);
+      await click(app.container.querySelector('[data-testid="webui-popover-trigger"]'));
+      assert.ok(!visiblePopoverButton());
+      assert.equal(app.business().length, 0);
+
+      await setActive(app, true);
+      await click(visiblePopoverButton());
+      assert.deepEqual(
+        app.business().map(({ payload }) => payload.action_id),
+        ['choose'],
+      );
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('Popover manages unbound clicks locally until the slot remounts', async () => {
+  const tree = {
+    component: 'Popover',
+    props: { trigger: 'click', content: 'Details' },
+    children: [{ component: 'Text', props: { value: 'Menu' } }],
+  };
+  const app = await setup(tree);
+  try {
+    await click(app.container.querySelector('[data-testid="webui-popover-trigger"]'));
+    assert.equal(document.querySelector('.ant-popover-content').textContent, 'Details');
+    await app.replace(tree);
+    assert.equal(document.querySelector('.ant-popover-content'), null);
+    assert.equal(app.business().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Modal distinguishes omitted, null and custom footers and dispatches each button once', async () => {
+  const action = (id, props = {}) => ({
+    component: 'Button',
+    props: { value: id, ...props },
+    events: { 'ui.click': { id } },
+  });
+  const modal = (props) => ({
+    component: 'Modal',
+    props: { open: true, ...props },
+    children: [action('body')],
+    events: { 'ui.ok': { id: 'ok' }, 'ui.cancel': { id: 'cancel' } },
+  });
+  const app = await setup(
+    modal({
+      footer: [action('back'), { component: 'Box', children: [action('save'), action('later', { disabled: true })] }],
+    }),
+  );
+  const dialog = () => document.querySelector('[data-testid="webui-modal"]');
+  const foot = () => dialog().querySelector('.ant-modal-footer');
+  const buttons = () => foot().querySelectorAll('button');
+  try {
+    assert.equal(buttons().length, 3);
+    await click(dialog().querySelector('.ant-modal-body button'));
+    await click(buttons()[0]);
+    await click(buttons()[1]);
+    assert.ok(buttons()[2].disabled);
+    await click(buttons()[2]);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.node_key, payload.action_id]),
+      [
+        ['ui.click', '0.0', 'body'],
+        ['ui.click', '0.footer.0', 'back'],
+        ['ui.click', '0.footer.1.0', 'save'],
+        ['ui.cancel', '0', 'cancel'],
+      ],
+    );
+    await app.replace(modal({ footer: null }));
+    assert.equal(foot(), null);
+    await app.replace(modal({ footer: [] }), 3);
+    assert.equal(dialog().querySelectorAll('.ant-modal-footer button').length, 0);
+    await app.replace(
+      modal({
+        okText: { zh: '保存更改', en: 'Save changes' },
+        cancelText: 'Back',
+        okButtonProps: { disabled: true },
+        closable: false,
+        centered: true,
+        width: 610,
+      }),
+      4,
+    );
+    assert.equal(buttons().length, 2);
+    assert.equal(buttons()[0].textContent, 'Back');
+    assert.ok(buttons()[1].disabled);
+    assert.equal(dialog().querySelector('.ant-modal-close'), null);
+    assert.equal(dialog().querySelector('[role="dialog"]').style.width, '610px');
+    const lang = i18n.language;
+    try {
+      await act(async () => i18n.changeLanguage('en'));
+      assert.equal(buttons()[1].textContent, 'Save changes');
+      await act(async () => i18n.changeLanguage('zh'));
+      assert.equal(buttons()[1].textContent, '保存更改');
+    } finally {
+      await act(async () => i18n.changeLanguage(lang));
+    }
+    await app.replace(modal({ confirmLoading: true }), 5);
+    await click(buttons()[0]);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.equal(app.business().length, 4);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Modal retains children on open changes in a retained page', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const page = {
+    slotId: 'application.menu.main',
+    packageId: 'pkg.test',
+    instanceKey: 'main',
+    sessionId: '',
+    scope: 'application',
+  };
+  const target = {
+    slot_id: page.slotId,
+    package_id: page.packageId,
+    instance_key: page.instanceKey,
+    scope: 'application',
+  };
+  const modal = {
+    component: 'Modal',
+    props: { open: true },
+    events: { 'ui.cancel': { id: 'dismiss' } },
+    children: [{ component: 'Checkbox' }],
+  };
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WebUIPageHost, { target: page }),
+        ),
+      ),
+    );
+    await act(async () => transport.injectRenderFrame(frame(modal, 1, target)));
+    const checkbox = document.querySelector('.ant-modal-body input');
+    await act(async () => checkbox.click());
+    assert.equal(checkbox.checked, true);
+    await act(async () => transport.injectRenderFrame(frame({ ...modal, props: { open: false } }, 2, target)));
+    assert.equal(document.querySelector('.ant-modal-wrap').style.display, 'none');
+    await act(async () => transport.injectRenderFrame(frame(modal, 3, target)));
+    assert.equal(document.querySelector('.ant-modal-body input'), checkbox);
+    assert.equal(checkbox.checked, true);
+    assert.equal(transport.dispatches.filter((request) => request.event !== 'ui.ready').length, 0);
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    container.remove();
+  }
+});
+
+test('Modal notifies the plugin without closing or sending browser events', async () => {
+  const modal = {
+    component: 'Modal',
+    props: { open: true, title: { zh: '提示', en: 'Notice' } },
+    events: { 'ui.ok': { id: 'accept' }, 'ui.cancel': { id: 'dismiss' } },
+    children: [{ component: 'Text', props: { value: 'Body' } }],
+  };
+  const app = await setup({ component: 'Modal' });
+  const dialog = () => document.querySelector('[data-testid="webui-modal"]');
+  try {
+    assert.equal(dialog(), null);
+    await app.replace(modal);
+    assert.ok(dialog().textContent.includes('Body'));
+    await click(dialog().querySelector('.ant-btn-primary'));
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.action_id, payload.data]),
+      [
+        ['ui.ok', 'accept', {}],
+        ['ui.cancel', 'dismiss', {}],
+      ],
+    );
+    await app.replace({ component: 'Modal', props: { open: true } }, 3);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.ok(dialog());
+    await app.replace({ component: 'Modal', props: { open: false } }, 4);
+    assert.equal(dialog(), null);
+    assert.equal(app.business().length, 2);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Checkbox reports the requested value and waits for controlled renders', async () => {
+  const label = { zh: '选项', en: 'Option' };
+  const tree = (props) => ({
+    component: 'Checkbox', props: { label, ...props }, events: { 'ui.change': { id: 'option.change' } },
+  });
+  const previousLanguage = i18n.language;
+  const app = await setup(tree({ checked: false }));
+  const input = () => app.container.querySelector('input[type="checkbox"]');
+  try {
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(input().labels[0].textContent, '选项');
+    await click(input().labels[0]);
+    assert.equal(input().checked, false);
+    assert.deepEqual(app.business().map(({ event, payload }) => [event, payload.action_id, payload.data]), [
+      ['ui.change', 'option.change', { checked: true }],
+    ]);
+    await app.replace(tree({ checked: true }));
+    await act(async () => i18n.changeLanguage('en'));
+    assert.equal(input().labels[0].textContent, 'Option');
+    assert.equal(input().checked, true);
+    await click(input());
+    assert.deepEqual(app.business()[1].payload.data, { checked: false });
+    await app.replace(tree({ disabled: true }), 3);
+    assert.equal(input().disabled, true);
+    await click(input().labels[0]);
+    await app.replace({ component: 'Checkbox' }, 4);
+    assert.equal(input().labels[0].textContent, '');
+    assert.equal(input().disabled, false);
+    await click(input());
+    assert.equal(input().checked, true);
+    assert.equal(app.business().length, 2);
+  } finally {
+    await app.close();
+    await act(async () => i18n.changeLanguage(previousLanguage));
+  }
+});
+
 const switchTree = (props = {}, bindings = { 'ui.change': { id: 'toggle', args: { field: 'enabled' } } }) => ({
   component: 'Switch', props, events: bindings,
 });
@@ -1765,6 +2403,82 @@ test('Switch change respects replacement, unbound edits, disabled, loading and d
     assert.equal(app.business().at(-1).payload.revision, 5);
     assert.deepEqual(app.business().at(-1).payload.data, { checked: true });
   } finally { await app.close(); }
+});
+
+test('Title uses native heading levels and localizes its value', async () => {
+  const value = { zh: '账号', en: 'Account' };
+  const app = await setup({ component: 'Title', props: { value } });
+  const language = i18n.language;
+  try {
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(app.container.querySelector('h1').textContent, value.zh);
+    await act(async () => i18n.changeLanguage('en'));
+    assert.equal(app.container.querySelector('h1').textContent, value.en);
+    await app.replace({ component: 'Title', props: { value, level: 5 } });
+    assert.equal(app.container.querySelector('h5').textContent, value.en);
+  } finally {
+    await app.close();
+    await i18n.changeLanguage(language);
+  }
+});
+
+test('Input autoFocus only requests focus on mount and keeps the plain password input', async () => {
+  const tree = (autoFocus) => rightPanelTree({ component: 'Input', props: { autoFocus, type: 'password' } });
+  const app = await setup(tree(true), rightPanelTarget);
+  try {
+    const field = app.container.querySelector('input');
+    assert.equal(document.activeElement, field);
+    assert.equal(field.type, 'password');
+    assert.equal(app.container.querySelector('.ant-input-password-icon'), null);
+    await act(async () => field.blur());
+    await app.replace(tree(false));
+    await app.replace(tree(true), 3);
+    assert.equal(app.container.querySelector('input'), field);
+    assert.notEqual(document.activeElement, field);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Input.Password toggles locally and submits only the bound value through Form', async () => {
+  const app = await setup({
+    component: 'Form',
+    children: [
+      {
+        component: 'Form.Item',
+        props: { name: 'secret', initialValue: 'initial' },
+        children: [{ component: 'Input.Password', props: { autoFocus: true, autoComplete: 'current-password' } }],
+      },
+      { component: 'Button', props: { htmlType: 'submit', value: 'Submit' }, events },
+      { component: 'Button', props: { htmlType: 'reset', value: 'Reset' } },
+    ],
+  });
+  const field = () => app.container.querySelector('input');
+  const toggle = () => app.container.querySelector('.ant-input-password-icon');
+  try {
+    assert.equal(document.activeElement, field());
+    assert.equal(field().type, 'password');
+    assert.equal(field().autocomplete, 'current-password');
+    assert.equal(field().value, 'initial');
+    await changeInput(field(), 'draft');
+    await click(toggle());
+    assert.equal(field().type, 'text');
+    assert.equal(field().value, 'draft');
+    assert.deepEqual(app.business(), []);
+    await click(app.container.querySelector('button[type="submit"]'));
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ secret: 'draft' }],
+    );
+    await click(app.container.querySelector('button[type="reset"]'));
+    assert.equal(field().value, 'initial');
+    assert.equal(field().type, 'password');
+    await app.replace({ component: 'Input.Password', props: { visibilityToggle: false } });
+    assert.equal(toggle(), null);
+    assert.equal(field().type, 'password');
+  } finally {
+    await app.close();
+  }
 });
 
 const inputTree = (props = {}, bindings = inputEvents) => ({ component: 'Input', props, events: bindings });
@@ -1955,21 +2669,78 @@ test('Input ignores Enter during composition and keyCode 229, then submits after
   } finally { await app.close(); }
 });
 
-test('Input blocks Enter when disabled, read-only or disconnected and uses the replacement value after reconnect', async () => {
+for (const [component, selector, value] of [
+  ['Input', 'input', 'Read only'],
+  ['Input.Password', 'input', 'Read only'],
+  ['TextArea', 'textarea', 'one\ntwo'],
+]) {
+  test(`${component} preserves existing text when the plugin lowers maxLength`, async () => {
+    const long = '文'.repeat(600);
+    const events = { ...inputEvents, ...inputSubmitEvents };
+    const tree = (maxLength) => ({ component, props: { value: long, maxLength }, events });
+    const app = await setup(rightPanelTree(tree(600)), rightPanelTarget);
+    try {
+      await app.replace(rightPanelTree(tree(500)));
+      const field = app.container.querySelector(selector);
+      assert.equal(field.maxLength, 500);
+      assert.equal(field.value, long);
+      await pressEnter(field);
+      const shorter = long.slice(1);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, shorter);
+        field.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+      });
+      assert.equal(field.value, shorter);
+      assert.deepEqual(
+        app.business().map(({ event, payload }) => [event, payload.data]),
+        [
+          ['ui.press_enter', { value: long }],
+          ['ui.change', { value: shorter, isComposing: false }],
+        ],
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  test(`${component} reports Enter on a read-only field only when bound`, async () => {
+    const props = { readOnly: true, value };
+    const app = await setup({ component, props, events: inputEvents });
+    const field = () => app.container.querySelector(selector);
+    try {
+      await pressEnter(field());
+      assert.equal(app.business().length, 0);
+      await app.replace({ component, props, events: inputSubmitEvents });
+      await pressEnter(field(), { isComposing: true });
+      await pressEnter(field(), { keyCode: 229 });
+      assert.equal(app.business().length, 0);
+      await pressEnter(field());
+      assert.equal(field().value, value);
+      assert.deepEqual(
+        app.business().map(({ event, payload }) => [event, payload.data]),
+        [['ui.press_enter', { value }]],
+      );
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('Input blocks Enter when disabled or disconnected and uses the replacement value after reconnect', async () => {
   const app = await setup(inputTree({ value: 'Disabled', disabled: true }, inputSubmitEvents));
   try {
     await pressEnter(app.container.querySelector('input'));
-    await app.replace(inputTree({ value: 'Read only', readOnly: true }, inputSubmitEvents));
-    await pressEnter(app.container.querySelector('input'));
-    await app.replace(inputTree({ value: 'Server' }, inputSubmitEvents), 3);
+    await app.replace(inputTree({ value: 'Server' }, inputSubmitEvents));
     await act(async () => app.transport.setConnectionState('disconnected'));
     await pressEnter(app.container.querySelector('input'));
     assert.equal(app.business().length, 0);
     await act(async () => app.transport.setConnectionState('connected'));
     await pressEnter(app.container.querySelector('input'));
-    assert.equal(app.business().at(-1).payload.revision, 3);
+    assert.equal(app.business().at(-1).payload.revision, 2);
     assert.deepEqual(app.business().at(-1).payload.data, { value: 'Server' });
-  } finally { await app.close(); }
+  } finally {
+    await app.close();
+  }
 });
 
 async function verifyInputTransport(eventName) {
@@ -2017,6 +2788,301 @@ for (const eventName of ['ui.change', 'ui.press_enter', 'ui.click']) {
   test(`Input ${eventName} uses the WebClient transport envelope and applies returned render frames`,
     () => verifyInputTransport(eventName));
 }
+
+test('TextArea retains multiline drafts, ignores Enter during composition and commits once', async () => {
+  const page = (props) =>
+    rightPanelTree({ component: 'TextArea', props, events: { ...inputEvents, 'ui.press_enter': { id: 'enter' } } });
+  const app = await setup(page({ defaultValue: 'one\ntwo', rows: 3 }), rightPanelTarget);
+  const area = () => app.container.querySelector('textarea');
+  const edit = async (value, isComposing = false) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(area(), value);
+      area().dispatchEvent(new window.InputEvent('input', { bubbles: true, isComposing }));
+    });
+  const composition = async (type) =>
+    act(async () => area().dispatchEvent(new window.CompositionEvent(type, { bubbles: true })));
+  try {
+    assert.equal(area().rows, 3);
+    assert.equal(area().value, 'one\ntwo');
+    await edit('draft\n');
+    await app.replace(page({ defaultValue: 'one\ntwo', placeholder: 'Description' }));
+    assert.equal(area().value, 'draft\n');
+    await composition('compositionstart');
+    await edit('draft\n北', true);
+    await pressEnter(area());
+    await composition('compositionend');
+    await pressEnter(area(), { keyCode: 229 });
+    await pressEnter(area());
+    assert.deepEqual(
+      app.business().map((r) => [r.event, r.payload.data]),
+      [
+        ['ui.change', { value: 'draft\n', isComposing: false }],
+        ['ui.change', { value: 'draft\n北', isComposing: true }],
+        ['ui.change', { value: 'draft\n北', isComposing: false }],
+        ['ui.press_enter', { value: 'draft\n北' }],
+      ],
+    );
+    await app.replace(page({ defaultValue: 'next' }), 3);
+    assert.equal(area().value, 'next');
+    await app.replace(page({ defaultValue: 'old', value: '' }), 4);
+    assert.equal(area().value, '');
+    await edit('changed');
+    await app.replace(page({ value: '' }), 5);
+    assert.equal(area().value, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('TextArea reports the native read-only value on click and Enter and stays silent when unavailable', async () => {
+  const field = (props) => ({
+    component: 'TextArea',
+    props,
+    events: { ...inputClickEvents, ...inputEvents, 'ui.press_enter': { id: 'enter' } },
+  });
+  const app = await setup(field({ value: 'one\r\ntwo', readOnly: true }));
+  const area = () => app.container.querySelector('textarea');
+  try {
+    assert.equal(area().readOnly, true);
+    assert.equal(area().value, 'one\ntwo');
+    await click(area());
+    await pressEnter(area());
+    await app.replace(field({ disabled: true }));
+    assert.equal(area().disabled, true);
+    await click(area());
+    await pressEnter(area());
+    await app.replace(field({}), 3);
+    await act(async () => app.transport.setConnectionState('disconnected'));
+    assert.equal(area().disabled, true);
+    await pressEnter(area());
+    assert.deepEqual(
+      app.business().map((r) => [r.event, r.payload.data]),
+      [
+        ['ui.click', { value: 'one\ntwo' }],
+        ['ui.press_enter', { value: 'one\ntwo' }],
+      ],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Box style overrides legacy props and falls back to them when removed', async () => {
+  const props = {
+    width: 400,
+    height: 'auto',
+    minHeight: 18,
+    maxWidth: 600,
+    marginInline: 'auto',
+    padding: 'lg',
+    backgroundImage: '/before.svg',
+    backgroundFit: 'cover',
+    gap: 16,
+    flex: 2,
+  };
+  const style = {
+    width: 300,
+    height: 80,
+    minHeight: 0,
+    maxWidth: '100%',
+    marginInline: 0,
+    padding: 0,
+    backgroundImage: '/after.svg',
+    backgroundSize: 'contain',
+    backgroundColor: 'red',
+    gap: 0,
+    flex: 0,
+    flexDirection: 'column',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderRadius: 8,
+    fontSize: 14,
+  };
+  const app = await setup(rightPanelTree({ component: 'Box', props: { ...props, style } }), rightPanelTarget);
+  const box = () => app.container.querySelector('[data-testid="webui-box"]');
+  try {
+    const css = box().style;
+    assert.equal(css.width, '300px');
+    assert.equal(css.height, '80px');
+    assert.equal(Number.parseFloat(css.minHeight), 0);
+    assert.equal(css.maxWidth, '100%');
+    assert.equal(Number.parseFloat(css.marginInline), 0);
+    assert.equal(Number.parseFloat(css.padding), 0);
+    assert.match(css.backgroundImage, /after\.svg/);
+    assert.equal(css.backgroundSize, 'contain');
+    assert.equal(css.backgroundColor, 'red');
+    assert.equal(Number.parseFloat(css.gap), 0);
+    assert.equal(css.flexGrow, '0');
+    assert.equal(css.flexDirection, 'column');
+    assert.equal(css.borderRadius, '8px');
+    assert.equal(css.fontSize, '14px');
+    await app.replace(rightPanelTree({ component: 'Box', props }));
+    assert.equal(box().style.width, '400px');
+    assert.equal(box().style.marginInline, 'auto');
+    assert.match(box().style.backgroundImage, /before\.svg/);
+    assert.equal(box().style.backgroundSize, 'cover');
+    assert.equal(box().style.gap, '16px');
+    assert.equal(box().style.flexGrow, '2');
+    assert.equal(box().style.backgroundColor, '');
+    assert.equal(box().style.fontSize, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Box applies and clears the height limit and overflow settings independently', async () => {
+  const app = await setup({
+    component: 'Box',
+    props: { direction: 'column', style: { maxHeight: 180, overflowY: 'auto', overflowX: 'hidden' } },
+  });
+  const box = () => app.container.querySelector('[data-testid="webui-box"]');
+  try {
+    assert.equal(box().style.maxHeight, '180px');
+    assert.equal(box().style.overflowY, 'auto');
+    assert.equal(box().style.overflowX, 'hidden');
+    await app.replace({ component: 'Box', props: { style: { maxHeight: '50%', overflowX: 'scroll' } } });
+    assert.equal(box().style.maxHeight, '50%');
+    assert.equal(box().style.overflowX, 'scroll');
+    assert.equal(box().style.overflowY, '');
+    await app.replace({ component: 'Box' }, 3);
+    assert.equal(box().style.maxHeight, '');
+    assert.equal(box().style.overflowX, '');
+    assert.equal(box().style.overflowY, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Box retains native layout and host override priority on both scroll axes', async () => {
+  const result = createProtocolPipeline(componentCatalog).processRenderFrame(
+    frame({
+      component: 'Box',
+      props: { width: 400, style: { width: 300, maxHeight: '120px', overflowX: 'auto', overflowY: 'auto' } },
+    }),
+  );
+  assert.equal(result.ok, true);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(WebUISchemaRenderer, {
+          tree: result.value.tree,
+          registry: componentRendererRegistry,
+          renderGeneration: 1,
+          context: {
+            instanceKey: 'host',
+            connected: true,
+            styles: { Box: { unstyled: true, style: { width: 200, overflowX: 'clip' } } },
+          },
+        }),
+      ),
+    );
+    const box = container.querySelector('[data-testid="webui-box"]');
+    assert.equal(box.tagName, 'DIV');
+    assert.equal(box.style.width, '200px');
+    assert.equal(box.style.maxHeight, '120px');
+    assert.equal(box.style.overflowX, 'clip');
+    assert.equal(box.style.overflowY, 'auto');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('native inline and semantic styles reach their DOM regions on controls and a portal', async () => {
+  const app = await setup({
+    component: 'Box',
+    props: { className: 'panel' },
+    children: [
+      {
+        component: 'Button',
+        props: {
+          value: 'Run',
+          className: 'action',
+          classNames: { content: 'action-label' },
+          styles: { content: { fontSize: 17 } },
+          style: { width: 140 },
+        },
+      },
+      { component: 'Text', props: { value: 'Label', styles: { root: { fontSize: 24 } } } },
+      {
+        component: 'Slider',
+        props: { orientation: 'vertical', classNames: { root: 'height-control' }, styles: { root: { minHeight: 273 } } },
+      },
+      { component: 'Select', props: { options: [], styles: { root: { width: 240 } } } },
+      {
+        component: 'Input.Password',
+        props: { classNames: { input: 'password-input' }, styles: { input: { fontSize: 16 } } },
+      },
+      {
+        component: 'Modal',
+        props: {
+          open: true,
+          classNames: { body: 'dialog-body' },
+          styles: { body: { padding: 22 } },
+        },
+        children: [{ component: 'Text', props: { value: 'Dialog' } }],
+      },
+    ],
+  });
+  try {
+    const button = app.container.querySelector('.panel button.action');
+    assert.equal(button.style.width, '140px');
+    assert.equal(button.querySelector('.action-label').style.fontSize, '17px');
+    assert.equal(app.container.querySelector('[data-testid="webui-text"]').style.fontSize, '24px');
+    assert.equal(app.container.querySelector('.height-control').style.minHeight, '273px');
+    assert.equal(app.container.querySelector('[data-testid="webui-select"]').style.width, '240px');
+    assert.equal(app.container.querySelector('input.password-input').style.fontSize, '16px');
+    assert.equal(document.querySelector('.dialog-body').style.padding, '22px');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Select keeps host overrides, plugin classes and the view scope on its popup', async () => {
+  const result = createProtocolPipeline(componentCatalog).processRenderFrame(
+    frame(
+      selectTree({
+        className: 'city',
+        classNames: { root: 'city-control', popup: { root: 'city-options', listItem: 'city-option' } },
+        style: { width: 260 },
+        styles: { root: { width: 240 }, popup: { root: { padding: 12 } } },
+      }),
+    ),
+  );
+  assert.equal(result.ok, true);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(WebUISchemaRenderer, {
+          tree: result.value.tree,
+          registry: componentRendererRegistry,
+          renderGeneration: 1,
+          context: {
+            instanceKey: 'test',
+            connected: true,
+            styleScope: 'webui-view-scope-test webui-view-scope-boundary',
+            styles: { Select: { className: 'host-select', style: { width: 280 } } },
+          },
+        }),
+      ),
+    );
+    const control = container.querySelector('.host-select.city.city-control');
+    assert.equal(control.style.width, '280px');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    const popup = document.querySelector('.city-options.webui-view-scope-test.webui-view-scope-boundary');
+    assert.equal(popup.style.padding, '12px');
+    assert.ok(popup.querySelector('.city-option'));
+    assert.equal(container.contains(popup), false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
 
 test('host appearance supplies native layout, selection, icons and accessible icon-only buttons', async () => {
   const result = createProtocolPipeline(componentCatalog).processRenderFrame(frame({
@@ -2105,7 +3171,7 @@ test('Text respects theme sizes, semantic types and host style precedence', asyn
   try {
     await act(async () => root.render(createElement(componentRendererRegistry.get('Text'), {
       node: { props: { value: 'Status', type: 'danger', size: 'lg', strong: true, code: true, ellipsis: true } },
-      appearance: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
+      hostStyle: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
     })));
     const text = container.querySelector('[data-testid="webui-text"]');
     assert.equal(text.textContent, 'Status');
@@ -2181,8 +3247,155 @@ test('Text renders antd typography modifiers and ellipsis from normalized props'
   } finally { await app.close(); }
 });
 
+for (const packageId of ['pkg.demo', TRAJECTORY_SWARMSKILL_PACKAGE_ID]) {
+  test(`Iframe registers the message bridge only for SwarmSkill: ${packageId}`, async (context) => {
+    const addListener = context.mock.method(window, 'addEventListener');
+    const removeListener = context.mock.method(window, 'removeEventListener');
+    const sendEvent = WEBUI_IFRAME_SEND_EVENT;
+    const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+      ...target, package_id: packageId, slot_id: 'conversation.panel.right',
+    });
+    try {
+      assert.ok(app.container.querySelector('iframe'));
+      const registrations = addListener.mock.calls.filter(({ arguments: args }) => args[0] === sendEvent);
+      assert.equal(registrations.length, packageId === 'pkg.demo' ? 0 : 1);
+      if (registrations.length) {
+        const callback = registrations[0].arguments[1];
+        await app.activity(false);
+        assert.ok(removeListener.mock.calls.some(({ arguments: args }) => args[0] === sendEvent && args[1] === callback));
+      }
+    } finally { await app.close(); }
+  });
+}
+
+test('Iframe bridge checks the current source origin and targets replies to that origin', async (context) => {
+  const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+    ...target, slot_id: 'conversation.panel.right',
+  });
+  const frame = app.container.querySelector('iframe');
+  const send = context.mock.method(frame.contentWindow, 'postMessage', () => {});
+  const received = [];
+  const listener = (event) => received.push(event.detail);
+  const scope = { packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: 'sess-1', sourceOrigin: 'https://plugin.example', opaqueToken: null };
+  const release = bindIframeMessageBridge(frame, scope);
+  window.addEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener);
+  try {
+    for (const origin of ['https://third-party.example', 'null', scope.sourceOrigin]) {
+      window.dispatchEvent(new window.MessageEvent('message', { source: frame.contentWindow, origin, data: { request_id: 'r1' } }));
+    }
+    assert.equal(received.length, 1);
+    assert.equal(received[0].sessionId, 'sess-1');
+    sendWebUIIframeMessage({ ...scope, sessionId: 'another-session', message: { request_id: 'r1' } });
+    assert.equal(send.mock.calls.length, 0);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r1', ranges: [] } });
+    assert.equal(send.mock.calls.length, 1);
+    assert.equal(send.mock.calls[0].arguments[1], scope.sourceOrigin);
+  } finally {
+    release(); window.removeEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener); await app.close();
+  }
+});
+
+test('Iframe opaque bridge authenticates requests and replies only over the transferred document port', async (context) => {
+  const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+    ...target, slot_id: 'conversation.panel.right',
+  });
+  const frame = app.container.querySelector('iframe');
+  const send = context.mock.method(frame.contentWindow, 'postMessage', () => {});
+  const received = [];
+  const listener = (event) => received.push(event.detail);
+  const scope = { packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: 'sess-1', sourceOrigin: null, opaqueToken: 'document-token' };
+  const release = bindIframeMessageBridge(frame, scope);
+  const port = { messages: [], closed: false, postMessage(message) { this.messages.push(message); }, close() { this.closed = true; } };
+  const request = { request_id: 'r1', bridge_token: scope.opaqueToken };
+  const deliver = (data, ports = []) => window.dispatchEvent(new window.MessageEvent('message', {
+    source: frame.contentWindow, origin: 'null', data, ports,
+  }));
+  window.addEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener);
+  try {
+    deliver({ ...request, bridge_token: 'wrong' }, [port]);
+    deliver(request);
+    assert.equal(received.length, 0);
+    deliver(request, [port]);
+    assert.equal(received.length, 1);
+    assert.equal('bridge_token' in received[0].message, false);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r1', ranges: [] } });
+    assert.equal(port.messages.length, 1);
+    assert.equal(port.closed, true);
+    assert.equal(send.mock.calls.length, 0, 'no opaque reply is broadcast to a WindowProxy');
+    const pendingPort = { ...port, messages: [], closed: false };
+    deliver({ ...request, request_id: 'r2' }, [pendingPort]);
+    await act(async () => frame.dispatchEvent(new window.Event('load')));
+    assert.equal(pendingPort.closed, true);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r2', ranges: ['private'] } });
+    assert.equal(pendingPort.messages.length, 0);
+    deliver({ request_id: 'third-party' }, [pendingPort]);
+    assert.equal(received.length, 2, 'a navigated document without the token cannot request data');
+  } finally {
+    release(); window.removeEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener); await app.close();
+  }
+});
+
+async function selectionHarness(sessionId = 'sess-1', available = true) {
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const views = [];
+  const responses = [];
+  const select = (view) => views.push(view);
+  let current;
+  const receive = (event) => responses.push(event.detail);
+  window.addEventListener(WEBUI_IFRAME_SEND_EVENT, receive);
+  function Probe(props) { current = usePluginTrajectorySelection(props.sessionId, props.available, select); return null; }
+  const render = async (id, enabled) => act(async () => root.render(createElement(Probe, { sessionId: id, available: enabled })));
+  await render(sessionId, available);
+  return {
+    views, responses, render, current: () => current,
+    async request(requestId, id = sessionId) {
+      await act(async () => publishWebUIIframeMessage({ packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: id,
+        message: { source: TRAJECTORY_SWARMSKILL_SOURCE, type: TRAJECTORY_SELECT_RANGES, request_id: requestId } }));
+    },
+    async close() { await act(async () => root.unmount()); window.removeEventListener(WEBUI_IFRAME_SEND_EVENT, receive); container.remove(); },
+  };
+}
+
+test('plugin selection immediately settles unavailable entries and cancels when availability changes', async () => {
+  const app = await selectionHarness('sess-1', false);
+  try {
+    await app.request('blocked');
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses[0].message.cancelled, true);
+    assert.deepEqual(app.views, []);
+    await app.render('sess-1', true);
+    await app.request('active');
+    assert.equal(app.current().selection.requestId, 'active');
+    await app.render('sess-1', false);
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses[1].message.request_id, 'active');
+    assert.equal(app.responses[1].message.cancelled, true);
+  } finally { await app.close(); }
+});
+
+test('plugin selection cannot return new-session ranges through a stale completion', async () => {
+  const app = await selectionHarness();
+  try {
+    await app.request('old');
+    const staleComplete = app.current().complete;
+    await app.render('sess-2', true);
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses.length, 1);
+    assert.equal(app.responses[0].sessionId, 'sess-1');
+    assert.equal(app.responses[0].message.cancelled, true);
+    await act(async () => staleComplete({ requestId: 'old', ranges: [{ subject_id: 'sess-2-private' }] }));
+    assert.equal(app.responses.length, 1);
+    await app.request('new', 'sess-2');
+    await act(async () => app.current().complete({ requestId: 'new', ranges: [] }));
+    assert.equal(app.responses[1].sessionId, 'sess-2');
+    assert.equal(app.responses[1].message.type, TRAJECTORY_SELECTION_RESULT);
+    assert.equal(app.responses[1].message.cancelled, false);
+  } finally { await app.close(); }
+});
+
 test('Iframe releases inactive documents and resets loading on source changes and reconnection', async () => {
-  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
+  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview', hideRoute: false } });
   const app = await setup(tree('https://example.com/first'), { ...target, slot_id: 'conversation.panel.right' });
   const state = () => app.container.querySelector('[data-testid="webui-iframe-state"]');
   const iframe = () => app.container.querySelector('iframe');
@@ -2224,7 +3437,7 @@ test('Iframe releases inactive documents and resets loading on source changes an
 });
 
 test('Iframe keeps the browsing context when only the fragment changes', async () => {
-  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
+  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview', hideRoute: false } });
   const app = await setup(tree('https://example.com/panel#c=first'), { ...target, slot_id: 'conversation.panel.right' });
   const state = () => app.container.querySelector('[data-testid="webui-iframe-state"]');
   try {
@@ -2336,6 +3549,7 @@ test('Iframe reload keeps the URL and minimum width without adding permissions',
         src: 'https://example.com/retry',
         title: 'Retry page',
         minWidth: 720,
+        hideRoute: false,
       },
     },
     { ...target, slot_id: 'conversation.panel.right' },
@@ -2865,6 +4079,43 @@ test('keep-mounted panel resets form fields to the new frame before submission',
   } finally { await app.close(); }
 });
 
+async function localExtensionFixture(t, register, extra = {}, registrationError) {
+  const startup = { schemaVersion: 1, indexUrl: '/webui/releases/' + 'b'.repeat(64) + '/index.json' };
+  const descriptor = {
+    id: 'pkg.local', domain: 'webui', activation: 'c'.repeat(32), version: '1.0.0',
+    entry: 'assets/index.js', resources: ['assets/index.js'], dependencies: [],
+    views: [{ id: 'sample', slot: 'conversation.header.title.after', scope: 'session', order: 0 }], ...extra,
+  };
+  let packages = [descriptor];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url, options) => url === startup.indexUrl
+    ? Promise.resolve(Response.json({ schemaVersion: 1, packages })) : originalFetch(url, options);
+  const registry = new WebUIRegistry(async () => ({ register }));
+  t.after(() => { globalThis.fetch = originalFetch; registry.dispose(); });
+  await registry.loadInstalled(startup);
+  const view = registry.getSnapshot().views[0];
+  assert.equal(registry.getSnapshot().errors.get(descriptor.id), registrationError);
+  assert.equal(Boolean(view), !registrationError);
+  return {
+    registry, view,
+    async disable() { packages = []; await registry.loadInstalled(startup); },
+    async retain() { packages = [descriptor]; await registry.loadInstalled(startup); },
+  };
+}
+
+for (const [description, config, registerReady] of [
+  ['callback-only view', { render: noop }, false],
+  ['render callback alongside ui.ready', { render: noop }, true],
+  ['actions dictionary alongside ui.ready', { actions: { save: noop } }, true],
+]) {
+  test(`local view registration rejects a ${description}`, async (t) => {
+    await localExtensionFixture(t, (registrar) => {
+      if (registerReady) registrar.registerEventHandler('ui.ready', noop, { viewId: 'sample' });
+      registrar.view('sample', config);
+    }, {}, 'REGISTRATION_FAILED');
+  });
+}
+
 test('Form validates on blur and click locally, then sends exactly its current fields', async () => {
   const app = await setup(formTree());
   try {
@@ -2919,6 +4170,379 @@ test('Form fields use literal names, optional rules, and stay isolated from anot
     assert.equal(app.container.querySelector('input').value, '');
     assert.equal(app.container.querySelector('input').disabled, true);
   } finally { await app.close(); }
+});
+
+test('Form binds seven control types with native initial values, simultaneous events, submit and reset', async () => {
+  const field = (name, component, props = {}, item = {}, events) => ({
+    component: 'Form.Item',
+    props: { name, ...item },
+    children: [{ component, props, ...(events ? { events } : {}) }],
+  });
+  const button = (id, htmlType) => ({
+    component: 'Button',
+    props: { htmlType, value: id },
+    events: { 'ui.click': { id } },
+  });
+  const initial = {
+    text: 'from form',
+    notes: 'from item',
+    flag: false,
+    enabled: true,
+    count: 0,
+    choice: null,
+    tree: ['a'],
+  };
+  const tree = {
+    component: 'Form',
+    props: {
+      'aria-label': 'Edit',
+      size: 'large',
+      variant: 'filled',
+      initialValues: { text: initial.text, flag: false, choice: null },
+      className: 'edit-form',
+      classNames: { label: 'edit-label' },
+      style: { width: 300 },
+      requiredMark: 'optional',
+    },
+    events: { 'ui.values_change': { id: 'values' } },
+    children: [
+      field(
+        'text',
+        'Input',
+        { value: 'from control' },
+        { label: { zh: '名称', en: 'Name' }, initialValue: 'from item' },
+        { 'ui.change': { id: 'text' } },
+      ),
+      field(
+        'notes',
+        'TextArea',
+        { defaultValue: 'ignored', size: 'small', variant: 'borderless' },
+        { initialValue: initial.notes },
+      ),
+      field('flag', 'Checkbox', { checked: true }, { noStyle: true }, { 'ui.change': { id: 'flag' } }),
+      field('enabled', 'Switch', { defaultChecked: true }),
+      field('count', 'Slider', { defaultValue: 0 }),
+      field('choice', 'Select', { options: [{ value: 1, label: 'One' }], value: 1 }),
+      field(
+        'tree',
+        'TreeSelect',
+        { treeData: [{ value: 'a', title: 'A' }], multiple: true, value: ['a'] },
+        { hidden: true },
+      ),
+      {
+        component: 'Form.Item',
+        children: [button('save', 'submit'), button('copy', 'submit'), button('reset', 'reset')],
+      },
+    ],
+  };
+  const app = await setup(tree);
+  const get = (selector) => app.container.querySelector(selector);
+  const actions = () => app.business().map(({ payload }) => [payload.action_id, payload.data]);
+  try {
+    const form = get('form');
+    assert.equal(form.getAttribute('aria-label'), 'Edit');
+    assert.equal(form.style.width, '300px');
+    assert.ok(get('.edit-form .edit-label'));
+    const input = get('[data-testid="webui-input"]');
+    assert.equal(input.value, initial.text);
+    assert.ok(input.classList.contains('ant-input-lg'));
+    assert.ok(input.classList.contains('ant-input-filled'));
+    assert.equal(get('textarea').value, initial.notes);
+    assert.ok(get('textarea').classList.contains('ant-input-sm'));
+    assert.ok(get('textarea').classList.contains('ant-input-borderless'));
+    assert.equal(get('input[type="checkbox"]').checked, false);
+    assert.deepEqual(actions(), []);
+    await changeInput(input, 'draft');
+    const draft = { ...initial, text: 'draft' };
+    assert.deepEqual(actions(), [
+      ['values', { changedValues: { text: 'draft' }, allValues: draft }],
+      ['text', { value: 'draft', isComposing: false }],
+    ]);
+    await click(get('input[type="checkbox"]'));
+    assert.deepEqual(actions().slice(-2), [
+      ['values', { changedValues: { flag: true }, allValues: { ...draft, flag: true } }],
+      ['flag', { checked: true }],
+    ]);
+    await click(get('[role="switch"]'));
+    const edited = { ...draft, flag: true, enabled: false };
+    assert.deepEqual(actions().at(-1), ['values', { changedValues: { enabled: false }, allValues: edited }]);
+    const [save, copy, reset] = form.querySelectorAll('[data-testid="webui-button"]');
+    await click(copy);
+    await click(reset);
+    await click(save);
+    assert.deepEqual(actions().slice(5), [
+      ['copy', edited],
+      ['reset', {}],
+      ['save', initial],
+    ]);
+    assert.equal(get('[data-testid="webui-input"]').value, initial.text);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Button keeps its appearance while inactive without dispatching ordinary clicks', async () => {
+  const app = await setup({ component: 'Button', props: { value: 'Preview', type: 'primary' }, events });
+  try {
+    const button = app.container.querySelector('button');
+    await app.activity(false);
+    assert.equal(button.disabled, false);
+    await click(button);
+    assert.equal(app.business().length, 0);
+    await app.activity(true);
+    await click(button);
+    assert.equal(app.business().length, 1);
+    await act(async () => app.transport.setConnectionState('disconnected'));
+    assert.equal(button.disabled, true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form validates a submit without a submitter locally and keeps Button.form click-only', async () => {
+  const app = await setup({
+    component: 'Box',
+    children: [
+      {
+        component: 'Form',
+        props: { name: 'profile', validateTrigger: false },
+        children: [
+          {
+            component: 'Form.Item',
+            props: { name: 'title', rules: [{ required: true, message: 'Title required' }] },
+            children: [{ component: 'Input' }],
+          },
+        ],
+      },
+      { component: 'Button', props: { value: 'Save', form: 'profile' }, events },
+    ],
+  });
+  try {
+    const form = app.container.querySelector('form');
+    const save = app.container.querySelector('button');
+    assert.equal(save.type, 'button');
+    await act(async () => form.requestSubmit());
+    await untilDOM(form, () => form.textContent.includes('Title required'));
+    await changeInput(form.querySelector('input'), 'Draft');
+    await act(async () => form.requestSubmit());
+    assert.equal(form.querySelector('input').getAttribute('aria-invalid'), null);
+    assert.equal(app.business().length, 0);
+    await click(save);
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ title: 'Draft' }],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form in a retained hidden tab rejects external submissions and preserves its draft on reset', async () => {
+  const app = await setup({
+    component: 'Box',
+    children: [
+      {
+        component: 'Tabs',
+        props: {
+          items: [
+            {
+              key: 'edit',
+              label: 'Edit',
+              children: [
+                {
+                  component: 'Form',
+                  props: { name: 'editor' },
+                  children: [{ component: 'Form.Item', props: { name: 'title' }, children: [{ component: 'Input' }] }],
+                },
+              ],
+            },
+            { key: 'other', label: 'Other', children: [{ component: 'Text', props: { value: 'Other' } }] },
+          ],
+        },
+      },
+      { component: 'Button', props: { value: 'Publish', form: 'editor', htmlType: 'submit' }, events },
+      { component: 'Button', props: { value: 'Save', form: 'editor' }, events },
+      { component: 'Button', props: { value: 'Reset', form: 'editor', htmlType: 'reset' } },
+    ],
+  });
+  try {
+    const [publish, save, reset] = app.container.querySelectorAll('[data-testid="webui-button"]');
+    const [edit, other] = app.container.querySelectorAll('[data-testid="webui-tab-label"]');
+    await changeInput(app.container.querySelector('input'), 'Draft');
+    await click(other);
+    await click(publish);
+    await click(save);
+    await click(reset);
+    await click(edit);
+    assert.equal(app.business().length, 0);
+    assert.equal(app.container.querySelector('input').value, 'Draft');
+    await click(publish);
+    assert.deepEqual(app.business()[0].payload.data, { title: 'Draft' });
+    await click(reset);
+    assert.equal(app.container.querySelector('input').value, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form handles external buttons by id, explicit child overrides, inactivity and disabled submission', async () => {
+  const tree = (disabled) => ({
+    component: 'Box',
+    children: [
+      { component: 'Button', props: { form: 'editor', htmlType: 'submit', value: 'save' }, events },
+      { component: 'Button', props: { form: 'editor', htmlType: 'button', value: 'back' }, events },
+      {
+        component: 'Form',
+        props: { id: 'editor', name: 'profile', disabled },
+        events: { 'ui.values_change': { id: 'edit' } },
+        children: [
+          { component: 'Form.Item', props: { name: 'locked' }, children: [{ component: 'Input' }] },
+          {
+            component: 'Form.Item',
+            props: { name: 'text' },
+            children: [{ component: 'Input', props: { disabled: false } }],
+          },
+          {
+            component: 'Form.Item',
+            props: { name: 'empty' },
+            children: [{ component: 'Select', props: { options: [] } }],
+          },
+        ],
+      },
+    ],
+  });
+  const app = await setup(tree(true));
+  const buttons = () => app.container.querySelectorAll('button');
+  try {
+    const [locked, text] = app.container.querySelectorAll('input');
+    assert.ok(locked.disabled);
+    assert.equal(text.disabled, false);
+    assert.equal(buttons()[0].disabled, true);
+    assert.equal(buttons()[0].form, app.container.querySelector('form'));
+    assert.notEqual(buttons()[0].form.id, 'editor');
+    await changeInput(text, 'edited');
+    await click(buttons()[0]);
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ changedValues: { text: 'edited' }, allValues: { locked: '', text: 'edited', empty: null } }],
+    );
+    await app.replace(tree(false));
+    await app.activity(false);
+    await click(buttons()[0]);
+    assert.equal(app.business().length, 1);
+    await app.activity(true);
+    await click(buttons()[0]);
+    await click(buttons()[1]);
+    assert.deepEqual(
+      app
+        .business()
+        .slice(1)
+        .map(({ payload }) => payload.data),
+      [{ locked: '', text: '', empty: null }, {}],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form submits untouched native empty values and ignores unregistered or loading submitters', async () => {
+  const controls = [
+    ['Input'],
+    ['TextArea'],
+    ['Checkbox'],
+    ['Switch'],
+    ['Slider', { min: 5, max: 10 }],
+    ['Select', { options: [] }],
+    ['TreeSelect', { treeData: [], treeCheckable: true }],
+  ];
+  const makeButton = (id, props = {}) => ({
+    component: 'Button',
+    props: { value: id, htmlType: 'submit', ...props },
+    events: { 'ui.click': { id } },
+  });
+  const app = await setup({
+    component: 'Form',
+    children: [
+      ...controls.map(([component, props = {}]) => ({
+        component: 'Form.Item',
+        props: { name: component },
+        children: [{ component, props }],
+      })),
+      makeButton('first'),
+      makeButton('second'),
+      makeButton('loading', { loading: { delay: 10000 } }),
+      { component: 'Button', props: { value: 'unbound', htmlType: 'submit' } },
+    ],
+  });
+  try {
+    const form = app.container.querySelector('form');
+    const [first, second, loading, unbound] = form.querySelectorAll('[data-testid="webui-button"]');
+    await act(async () => {
+      form.requestSubmit();
+      form.requestSubmit(unbound);
+      loading.click();
+    });
+    assert.equal(app.business().length, 0);
+    await act(async () => {
+      first.click();
+      second.click();
+    });
+    const data = { Input: '', TextArea: '', Checkbox: false, Switch: false, Slider: 5, Select: null, TreeSelect: [] };
+    assert.deepEqual(
+      app.business().map(({ payload }) => [payload.action_id, payload.data]),
+      [['second', data]],
+    );
+    await click(first);
+    assert.equal(app.business().at(-1).payload.action_id, 'first');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form applies local rules only on the configured trigger and keeps field events independent', async () => {
+  const label = { zh: '名称', en: 'Name' };
+  const item = {
+    name: 'title',
+    label,
+    validateTrigger: false,
+    rules: [{ required: true, message: { zh: '必填', en: 'Required' } }],
+  };
+  const app = await setup({
+    component: 'Form',
+    props: { validateTrigger: ['onBlur', 'onChange'] },
+    children: [
+      {
+        component: 'Form.Item',
+        props: item,
+        children: [{ component: 'Input', events: { 'ui.press_enter': { id: 'enter' } } }],
+      },
+      { component: 'Button', props: { htmlType: 'submit', value: 'save' }, events },
+      { component: 'Button', props: { htmlType: 'submit', value: 'validate' } },
+    ],
+  });
+  try {
+    const input = app.container.querySelector('input');
+    const submit = app.container.querySelector('button');
+    await changeInput(input, 'x');
+    await changeInput(input, '');
+    await act(async () => input.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })));
+    assert.equal(input.getAttribute('aria-invalid'), null);
+    await click(app.container.querySelectorAll('button')[1]);
+    await untilDOM(app.container, () => /必填|Required/.test(app.container.textContent));
+    assert.equal(app.business().length, 0);
+    await changeInput(input, 'ok');
+    await pressEnter(input, { isComposing: true });
+    assert.equal(app.business().length, 0);
+    await pressEnter(input);
+    assert.deepEqual(
+      app.business().map(({ payload }) => [payload.action_id, payload.data]),
+      [['enter', { value: 'ok' }]],
+    );
+    await click(submit);
+    assert.deepEqual(app.business().at(-1).payload.data, { title: 'ok' });
+  } finally {
+    await app.close();
+  }
 });
 
 test('Dropdown expands locally and sends only the registered clicked menu key', async () => {
@@ -3028,6 +4652,51 @@ test('footer errors do not hide delivered contributions and recovered errors upd
       failed)));
     assert.match(app.container.textContent, /Recovered/);
     assert.doesNotMatch(app.container.textContent, /Three/);
+  } finally { await app.close(); }
+});
+
+test('conversation.input.model.before keeps three session contributions', async () => {
+  const scope = { session_id: 'chat-1', slot_id: 'conversation.input.model.before', package_id: 'pkg.one', instance_key: 'main' };
+  const app = await setup({ component: 'Text', props: { value: 'First' } }, scope);
+  try {
+    for (const [packageId, value] of [['pkg.two', 'Second'], ['pkg.three', 'Third']]) {
+      await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value } }, 1,
+        { ...scope, package_id: packageId })));
+    }
+    assert.match(app.container.textContent, /First/);
+    assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Fourth' } }, 1,
+      { ...scope, package_id: 'pkg.four' })));
+    assert.doesNotMatch(app.container.textContent, /Fourth/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+    assert.notEqual(app.transport.dispatches[0].target.scope, 'application');
+    assert.equal(app.transport.dispatches[0].target.sessionId, 'chat-1');
+    await act(async () => app.transport.injectClearFrame({ target: scope, revision: 2 }));
+    assert.doesNotMatch(app.container.textContent, /First/);
+    assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.match(app.container.textContent, /Fourth/, 'the next mounted contribution takes the freed slot');
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+  } finally { await app.close(); }
+});
+
+test('task.mode.menu accepts only ModeItem roots without a session', async () => {
+  const scope = { scope: 'application', slot_id: 'task.mode.menu', package_id: 'pkg.one', instance_key: 'main' };
+  const app = await setup({ component: 'ModeItem', props: { title: 'ModeOne', description: 'First mode', icon: 'database' } }, scope);
+  try {
+    await act(async () => app.transport.injectRenderFrame(frame(
+      { component: 'ModeItem', props: { title: 'ModeTwo' } }, 1,
+      { ...scope, package_id: 'pkg.two' },
+    )));
+    await act(async () => app.transport.injectRenderFrame(frame(
+      { component: 'Button', props: { value: 'RejectedButton' } }, 1,
+      { ...scope, package_id: 'pkg.rejected' },
+    )));
+    assert.equal(app.runtime.getScopeSnapshot('', 'task.mode.menu').instanceKeys.length, 2);
+    assert.equal(app.transport.dispatches[0].target.scope, 'application');
+    assert.equal(app.transport.dispatches[0].target.sessionId, '');
   } finally { await app.close(); }
 });
 
@@ -4263,7 +5932,8 @@ const providerList = (...entries) => ({ providers: entries.map(([packageId, skip
 const startupHint = (hint, appearance = null) => (typeof hint === 'string' ? { splash: hint, appearance } : hint);
 
 function splashSetup({
-  answers = {}, providers = providerList(), hint = 'candidates', launch = splashLaunch(), preferred, connected, appearance = false,
+  answers = {}, providers = providerList(), hint = 'candidates', launch = splashLaunch(), preferred, connected,
+  appearance = false, prepareLocal,
 } = {}) {
   const transport = splashTransport(answers, { connected });
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
@@ -4272,7 +5942,7 @@ function splashSetup({
   const requests = [];
   const preparation = appearance ? appearanceModule.createAppearancePreparation({ runtime, timers }) : undefined;
   const controller = splashModule.createSplashController({
-    runtime, launch, timers, reducedMotion: () => false, appearance: preparation,
+    runtime, launch, timers, reducedMotion: () => false, appearance: preparation, prepareLocal,
     preferredProvider: typeof preferred === 'function' ? preferred : preferred === undefined ? undefined : () => preferred,
     hint: async () => startupHint(hint),
     requestProviders: async () => { requests.push('providers'); return providers; },
@@ -4335,7 +6005,7 @@ test('after a "none" hint a splash the Gateway lists waits for the next start', 
   window.localStorage.removeItem('workswarm.splash.expected');
 });
 
-test('splash queue plays providers in order, skips non-players and closes each played splash once', async () => {
+test('startup attempts only the preferred Gateway splash and closes it once', async () => {
   const app = splashSetup({
     answers: { 'pkg.a': 'play', 'pkg.b': 'play', 'pkg.skip': 'skip', 'pkg.none': 'unhandled' },
     providers: providerList(['pkg.a', true], ['pkg.skip'], ['pkg.b', false], ['pkg.none']),
@@ -4354,14 +6024,10 @@ test('splash queue plays providers in order, skips non-players and closes each p
   assert.equal(app.controller.getState().provider.packageId, 'pkg.b', 'a non-skippable splash ignores skip');
   app.controller.surfaceEvent('ready');
   app.controller.surfaceEvent('complete');
-  await settle();
-  assert.deepEqual(app.readies(), ['pkg.b', 'pkg.a']);
-  app.controller.surfaceEvent('ready');
-  app.controller.skip();
   await done;
-  assert.deepEqual(app.readies(), ['pkg.b', 'pkg.a', 'pkg.skip', 'pkg.none']);
+  assert.deepEqual(app.readies(), ['pkg.b']);
   const closes = app.closes();
-  assert.deepEqual(closes.map(([packageId, reason]) => [packageId, reason]), [['pkg.b', 'complete'], ['pkg.a', 'skip']]);
+  assert.deepEqual(closes.map(([packageId, reason]) => [packageId, reason]), [['pkg.b', 'complete']]);
   assert.ok(closes.every(([, , revision]) => Number.isInteger(revision) && revision > 0));
   assert.equal(app.controller.getState().phase, 'open');
   assert.equal(app.launch.marks, 1);
@@ -4370,39 +6036,121 @@ test('splash queue plays providers in order, skips non-players and closes each p
   app.runtime.dispose();
 });
 
-test('splash time limits end preparation and playback without blocking the gate', async () => {
-  window.localStorage.removeItem('workswarm.splash.played');
+test('a skipped, failed, cleared or timed-out first splash never falls through to another one', async () => {
+  for (const scenario of ['skip', 'unhandled', 'hang', 'slow', 'silent', 'long', 'cleared', 'error', 'user-skip']) {
+    window.localStorage.removeItem('workswarm.splash.played');
+    const answer = ['skip', 'unhandled', 'hang'].includes(scenario) ? scenario : 'play';
+    const app = splashSetup({
+      answers: { first: answer, other: 'play' },
+      providers: providerList(['first', true, scenario === 'long' ? 4000 : 60000], ['other']),
+    });
+    const done = app.controller.start();
+    await settle();
+    if (scenario === 'hang') await app.timers.advance(splashModule.SPLASH_TIMEOUTS.answer);
+    if (scenario === 'slow') await app.timers.advance(splashModule.SPLASH_TIMEOUTS.mediaReady);
+    if (scenario === 'silent' || scenario === 'long') {
+      app.controller.surfaceEvent('ready');
+      await app.timers.advance(3000);
+      app.controller.surfaceEvent('heartbeat');
+      await app.timers.advance(scenario === 'long' ? 1000 : 3000);
+      if (scenario === 'silent') {
+        assert.equal(app.controller.getState().phase, 'playing');
+        await app.timers.advance(splashModule.SPLASH_TIMEOUTS.heartbeat);
+      }
+    }
+    if (scenario === 'cleared') app.transport.clear('first');
+    if (scenario === 'error') app.controller.surfaceEvent('error');
+    if (scenario === 'user-skip') app.controller.skip();
+    await done;
+    assert.deepEqual(app.readies(), ['first'], scenario);
+    assert.equal(app.controller.getState().phase, 'open');
+    assert.equal(app.launch.marks, 1);
+    const reason = scenario === 'error' ? 'error' : scenario === 'user-skip' ? 'skip' : 'timeout';
+    assert.deepEqual(app.closes().map(([id, result]) => [id, result]),
+      answer === 'play' && scenario !== 'cleared' ? [['first', reason]] : []);
+    assert.equal(window.localStorage.getItem('workswarm.splash.played'), scenario === 'user-skip' ? '1' : null);
+    app.controller.dispose();
+    app.runtime.dispose();
+  }
+});
+
+test('a selected WebUI splash never waits for Gateway or hands off after failure, skip, or timeout', async () => {
+  const local = {
+    packageId: 'page', localView: { id: 'welcome', instanceKey: 'welcome' }, skippable: true, maxDurationMs: 3000,
+  };
+  for (const result of ['failed', 'timeout', 'removed', 'skipped', 'complete']) {
+    const app = splashSetup({
+      providers: providerList(['gateway']), connected: false, appearance: true,
+      prepareLocal: async () => {
+        if (result === 'failed') throw new Error('failed to register splash');
+        return local;
+      },
+    });
+    const done = app.controller.start();
+    await settle();
+    if (result !== 'failed') {
+      assert.equal(app.controller.getState().provider, local);
+      if (result === 'timeout') await app.timers.advance(splashModule.SPLASH_TIMEOUTS.answer);
+      else {
+        app.controller.localFrame('html');
+        await settle();
+        if (result === 'removed') app.controller.localFrame(null);
+        else if (result === 'skipped') app.controller.skip();
+        else app.controller.surfaceEvent('complete');
+      }
+    }
+    await done;
+    app.transport.setConnectionState('connected');
+    await app.controller.start();
+    assert.deepEqual([app.readies(), app.requests], [[], []], result);
+    assert.equal(app.controller.getState().phase, 'open');
+    assert.equal(app.launch.marks, 1);
+    app.controller.dispose(); app.preparation.dispose(); app.runtime.dispose();
+  }
+});
+
+test('an absent WebUI declaration allows Gateway selection; a late result cannot restart a launch', async () => {
+  const none = splashSetup({
+    prepareLocal: async () => null, providers: providerList(['first'], ['second']), answers: { first: 'skip' },
+  });
+  await none.controller.start();
+  assert.deepEqual(none.readies(), ['first']);
+  none.controller.dispose(); none.runtime.dispose();
+  let complete;
+  let signal;
+  const late = splashSetup({ prepareLocal: (_, lifetime) => {
+    signal = lifetime;
+    return new Promise((resolve) => { complete = resolve; });
+  } });
+  const started = late.controller.start();
+  await late.timers.advance(splashModule.SPLASH_TIMEOUTS.connectHinted);
+  await started;
+  assert.equal(signal.aborted, true);
+  complete({ packageId: 'late', localView: { id: 'splash', instanceKey: 'main' } });
+  await settle();
+  assert.equal(late.controller.getState().phase, 'open');
+  assert.equal(late.launch.marks, 1);
+  assert.deepEqual(late.requests, []);
+  late.controller.dispose(); late.runtime.dispose();
+});
+
+test('unknown WebUI candidates get the short discovery deadline, independently of appearance', async () => {
   const app = splashSetup({
-    answers: { 'pkg.hang': 'hang', 'pkg.slow': 'play', 'pkg.silent': 'play', 'pkg.long': 'play', 'pkg.cleared': 'play' },
-    providers: providerList(['pkg.hang'], ['pkg.slow'], ['pkg.silent'], ['pkg.long', false, 4000], ['pkg.cleared']),
+    hint: 'none',
+    prepareLocal: async (hint, signal) => {
+      assert.equal((await hint()).webuiCandidates, undefined);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
   });
   const done = app.controller.start();
   await settle();
-  assert.equal(app.controller.getState().phase, 'preparing');
-  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.answer);      // no answer from pkg.hang
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.slow');
-  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.mediaReady);  // pkg.slow never became ready
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.silent');
-  app.controller.surfaceEvent('ready');
-  await app.timers.advance(4000);
-  app.controller.surfaceEvent('heartbeat');
-  await app.timers.advance(4000);
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.silent', 'heartbeats keep a splash alive');
-  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.heartbeat);  // heartbeats stopped
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.long');
-  app.controller.surfaceEvent('ready');
-  for (let elapsed = 0; elapsed < 4000; elapsed += 1000) {
-    app.controller.surfaceEvent('heartbeat');
-    await app.timers.advance(1000);                                   // reaches the declared maximum
-  }
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.cleared');
-  app.transport.clear('pkg.cleared');                                 // the provider ends its own splash
+  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.connectUnknown - 1);
+  assert.equal(app.controller.getState().phase, 'deciding');
+  await app.timers.advance(1);
   await done;
-  assert.deepEqual(app.closes().map(([packageId, reason]) => [packageId, reason]),
-    [['pkg.slow', 'timeout'], ['pkg.silent', 'timeout'], ['pkg.long', 'timeout']]);
   assert.equal(app.controller.getState().phase, 'open');
-  assert.equal(window.localStorage.getItem('workswarm.splash.played'), null, 'no splash was watched to its end');
-  app.runtime.dispose();
+  assert.deepEqual(app.readies(), []);
+  app.controller.dispose(); app.runtime.dispose();
 });
 
 test('splash gate stops waiting for an unreachable Gateway', async () => {
@@ -4603,17 +6351,21 @@ async function mounted(element) {
   const root = createRoot(container);
   await act(async () => root.render(element));
   await act(async () => settle());
-  return { container, async unmount() { await act(async () => root.unmount()); container.remove(); } };
+  return {
+    container,
+    async render(next) { await act(async () => root.render(next)); },
+    async unmount() { await act(async () => root.unmount()); container.remove(); },
+  };
 }
 
-test('a saved splash order plays as saved instead of putting the appearance provider first', async () => {
+test('a saved Gateway order selects only its first provider even when the appearance provider differs', async () => {
   const app = splashSetup({
     answers: { 'pkg.a': 'skip', 'pkg.b': 'skip' },
     providers: { ...providerList(['pkg.a'], ['pkg.b']), customized: true },
     preferred: 'pkg.b',
   });
   await app.controller.start();
-  assert.deepEqual(app.readies(), ['pkg.a', 'pkg.b']);
+  assert.deepEqual(app.readies(), ['pkg.a']);
   assert.equal(splashModule.parseCustomized({ customized: 'yes' }), false);
   assert.equal(splashModule.parseCustomized({ customized: true }), true);
   app.runtime.dispose();
@@ -4905,6 +6657,12 @@ async function withBrandRecords(run) {
 
 test('the startup hint reads splash candidates and appearance providers', async () => {
   const respond = (body, ok = true) => async () => ({ ok, json: async () => body });
+  for (const webuiCandidates of [true, false]) {
+    assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: false, webuiCandidates })),
+      { splash: 'none', appearance: null, webuiCandidates });
+  }
+  assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: true, webuiCandidates: null })),
+    { splash: 'candidates', appearance: null });
   assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: true, appearance: true })),
     { splash: 'candidates', appearance: true });
   assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: false })),
@@ -5094,7 +6852,7 @@ test('with a splash the appearance is prepared after the connection and before t
     await done;
     const order = app.transport.dispatches.filter((request) => request.event === 'ui.ready')
       .map((request) => (request.target.slotId === 'application.appearance' ? 'appearance' : request.target.packageId));
-    assert.deepEqual(order, ['appearance', 'pkg.a', 'pkg.b']);
+    assert.deepEqual(order, ['appearance', 'pkg.a']);
     assert.equal(app.controller.getState().phase, 'open');
     app.preparation.dispose(); app.runtime.dispose();
   });
@@ -5145,10 +6903,10 @@ test('WebUISplashGate shows the recorded brand, then the providers\' parts, and 
 
       await act(async () => transport.setConnectionState('connected'));
       await act(async () => settle());
-      assert.equal(overlay(), null, 'both splashes were skipped');
+      assert.equal(overlay(), null, 'the selected splash was skipped');
       const order = transport.dispatches.filter((request) => request.event === 'ui.ready'
         && request.target.slotId === 'application.splash').map((request) => request.target.packageId);
-      assert.deepEqual(order, ['pkg.b', 'pkg.a'], 'the current colors provider plays first, not the recorded one');
+      assert.deepEqual(order, ['pkg.b'], 'only the current colors provider is selected');
       assert.equal(document.title, 'Acme');
       assert.deepEqual(probe(), ['Acme', 'gets it done', mascot.src]);
       assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_PROVIDER_KEY), 'pkg.b');
@@ -5257,7 +7015,7 @@ function firstPaint() {
       window, document, window.localStorage, window.sessionStorage);
     return {
       kept: neutral.isConnected,
-      name: neutral.querySelector('.workswarm-neutral__name').textContent,
+      name: neutral.querySelector('.workswarm-neutral__name')?.textContent ?? null,
       logo: neutral.querySelector('img').getAttribute('src'),
       title: document.title,
       icon: icon.getAttribute('href'),
@@ -5289,6 +7047,13 @@ test('the first-paint script keeps the neutral layer for the appearance wait and
         kept: true, name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', title: 'Acme',
         icon: '/extension-assets/pkg.logo/g1/icon.png', iconType: 'image/png',
       });
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({ name: '' }));
+      const unnamed = firstPaint();
+      assert.deepEqual([unnamed.kept, unnamed.name, unnamed.title], [true, null, ''],
+        'a recorded empty name shows no name in the layer or in the tab');
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({
+        name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', favicon: '/extension-assets/pkg.logo/g1/icon.png',
+      }));
       window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '0');
       const removed = firstPaint();
       assert.deepEqual([removed.kept, removed.title, removed.icon], [false, 'Acme', '/extension-assets/pkg.logo/g1/icon.png'],
@@ -5350,6 +7115,143 @@ test('home-page brand spots show host defaults without an appearance', async () 
     } finally {
       await view.unmount();
       await act(async () => i18n.changeLanguage(previousLanguage));
+    }
+  });
+});
+
+test('page appearance parts preserve the Gateway boundary and reject invalid resources and selectors', () => {
+  const src = '/extension-assets/pkg.theme/g2/idle.webp';
+  const mascot = { src, hoverSrc: src, hoverMs: 30000, playOn: 'enter' };
+  // A page package may leave the brand name and the welcome text empty.
+  const identity = { name: '' };
+  const welcome = { default: { zh: '', en: '' } };
+  const surfaces = { sidebar: { backgroundImage: 'linear-gradient(45deg, red, blue)', backgroundSize: 'cover' } };
+  const change = {
+    identity,
+    welcome,
+    mascot,
+    colors: { surfaces },
+    teamMemberAvatars: [{ role: 'leader', default: src }, { default: src }],
+  };
+  const validate = (value) => appearanceModule.validateAppearance(value, 'page');
+  assert.deepEqual(validate(change), change);
+  assert.equal(appearanceModule.validateAppearance({ mascot }), null);
+  assert.equal(appearanceModule.validateAppearance({ identity }), null);
+  assert.equal(appearanceModule.validateAppearance({ welcome }), null);
+  assert.equal(
+    appearanceModule.readAppearanceFrame({
+      revision: 1,
+      parts: { identity: { package_id: 'pkg', value: identity } },
+    }),
+    null,
+  );
+  assert.equal(
+    appearanceModule.readAppearanceFrame({ revision: 1, parts: { welcome: { package_id: 'pkg', value: welcome } } }),
+    null,
+  );
+  for (const invalid of [
+    { welcome: { heading: { zh: '欢迎', en: 'Welcome' } } },
+    { mascot: { ...mascot, hoverMs: 30001 } },
+    { mascot: { src, playOn: 'enter' } },
+    { mascot: { ...mascot, playOn: 'mount' } },
+    { replyAvatar: { running: src } },
+    { subagentAvatar: { generating: src } },
+    { teamMemberAvatars: [{ role: 'developer', default: src }] },
+    { teamMemberAvatars: [{ role: 'leader', memberId: 'x', default: src }] },
+    {
+      teamMemberAvatars: [
+        { role: 'leader', default: src },
+        { role: 'leader', done: src },
+      ],
+    },
+    {
+      teamMemberAvatars: [
+        { memberId: 'x', default: src },
+        { memberId: 'x', done: src },
+      ],
+    },
+    { colors: { surfaces: { body: { backgroundColor: 'red' } } } },
+    { colors: { surfaces: { sidebar: { position: 'fixed' } } } },
+    ...[
+      'url(https://example.com/a.svg)',
+      'var(--external)',
+      'linear-gradient(red,blue), url(/secret)',
+      'image-set("external" 1x)',
+    ].map((backgroundImage) => ({ colors: { surfaces: { sidebar: { backgroundImage } } } })),
+  ])
+    assert.equal(validate(invalid), null, JSON.stringify(invalid));
+});
+
+test('a page package may leave out the brand name or the welcome text; entry playback ignores ordinary rerenders', async () => {
+  const view = await renderBrandSpots(splashTransport({}));
+  const language = i18n.language;
+  const src = '/extension-assets/pkg.theme/g2/idle.webp';
+  const hoverSrc = '/extension-assets/pkg.theme/g2/active.webp';
+  try {
+    await act(async () => i18n.changeLanguage('en'));
+    await act(async () =>
+      view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
+        identity: { name: '' },
+        welcome: { default: { zh: '欢迎', en: 'Welcome' } },
+        mascot: { src, hoverSrc, hoverMs: 500, playOn: 'enter' },
+      }),
+    );
+    assert.equal(view.query('chat-panel-welcome-heading-brand'), null, 'an empty brand name is not shown');
+    assert.equal(view.query('heading').textContent, 'Welcome');
+    assert.equal(view.query('chat-panel-welcome-banner').getAttribute('src'), hoverSrc);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 550)));
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(view.query('heading').textContent, '欢迎');
+    const img = view.query('chat-panel-welcome-banner');
+    await act(async () => img.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+    assert.equal(img.getAttribute('src'), src);
+    // An empty welcome text leaves the brand name alone; an empty name and text leave the line empty.
+    await act(async () =>
+      view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
+        identity: null,
+        welcome: { default: { zh: '', en: '' } },
+      }),
+    );
+    assert.equal(view.query('chat-panel-welcome-heading-suffix'), null, 'an empty welcome text is not shown');
+    assert.equal(view.query('chat-panel-welcome-heading-brand').textContent, 'WorkSwarm');
+    await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, { identity: { name: '' } }));
+    assert.equal(view.query('heading').childElementCount, 0, 'nothing is shown when both texts are empty');
+    await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, null));
+    assert.deepEqual(view.heading(), ['WorkSwarm', '轻松解决工作每个问题！'], 'withdrawn parts return to the host');
+  } finally {
+    await view.unmount();
+    await i18n.changeLanguage(language);
+  }
+});
+
+test('an empty brand name from a page package hides the name on the splash layer and in the tab', async () => {
+  await withBrandRecords(async () => {
+    const runtime = createWebUIRuntime({ transport: splashTransport({}), catalog: componentCatalog });
+    runtime.start();
+    const preparation = appearanceModule.createAppearancePreparation({ runtime, timers: fakeTimers() });
+    preparation.finish();
+    const container = document.createElement('div'); document.body.append(container);
+    const root = createRoot(container);
+    const title = document.title;
+    const splashName = () => container.querySelector('[data-testid="webui-splash-neutral-name"]');
+    try {
+      await act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+        createElement(brandModule.AppearanceBrandContext.Provider, { value: preparation },
+          createElement(NeutralBrand), createElement(WebUIAppearanceHost)))));
+      assert.equal(splashName().textContent, 'WorkSwarm', 'without a name the host brand shows');
+      assert.equal(document.title, 'WorkSwarm');
+      await act(async () => runtime.setLocalAppearance('view', 'pkg.theme', 0, { identity: { name: '' } }));
+      assert.equal(splashName(), null, 'a name the package left empty is not shown');
+      assert.equal(document.title, '', 'the tab shows no brand name either');
+      await act(async () => runtime.setLocalAppearance('view', 'pkg.theme', 0, null));
+      assert.equal(splashName().textContent, 'WorkSwarm', 'the host brand returns when the package withdraws');
+      assert.equal(document.title, 'WorkSwarm');
+    } finally {
+      await act(async () => root.unmount());
+      document.title = title;
+      container.remove();
+      preparation.dispose();
+      runtime.dispose();
     }
   });
 });
@@ -5638,6 +7540,185 @@ test('a fresh right panel restores its own plugin and keeps the saved choice aft
     for (const id of [sessionId, otherSessionId, lateSessionId]) {
       clearConversationPluginPanelTabs(id);
     }
+  }
+});
+
+test('right panel restore timer waits for splash gate and connection, and shutdown clear survives reconnect', async (t) => {
+  const sessionId = 'shutdown-reconnect-panel';
+  const slotId = 'conversation.panel.right';
+  const panelId = 'pkg.preview|web';
+  const previousStore = createWebUIPluginPanelTabsStore(sessionId);
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', panelId));
+  previousStore.setExpanded(true);
+
+  const setTimeout = window.setTimeout.bind(window);
+  let expireRestore = null;
+  let restoreTimerCount = 0;
+  t.mock.method(window, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 5000) {
+      restoreTimerCount += 1;
+      expireRestore = callback;
+    }
+    return setTimeout(callback, delay, ...args);
+  });
+
+  const transport = createMockTransport({ initialConnectionState: 'disconnected' });
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  let panel;
+  function Panel() {
+    const store = getWebUIPluginPanelTabsStore(slotId, sessionId);
+    const expanded = useSyncExternalStore(store.subscribe, store.getPreference).expanded ?? false;
+    const discovery = useWebUIPanels({ slotId, sessionId });
+    const tabs = useWebUIPluginPanelTabs({ slotId, sessionId, expanded, ...discovery });
+    panel = { expanded, ...tabs };
+    return expanded ? tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null : null;
+  }
+  const render = (splashOpen) => act(async () => {
+    root.render(createElement(
+      WebUIProvider,
+      { runtime, registry: componentRendererRegistry },
+      createElement(SplashGateContext.Provider, { value: splashOpen }, createElement(Panel)),
+    ));
+  });
+  const discover = (revision = 1) => act(async () => {
+    transport.injectRenderFrame({
+      target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+      revision,
+      mode: 'replace',
+      schema_version: 1,
+      root: {
+        component: 'Panel',
+        props: { title: 'Preview' },
+        children: [{ component: 'Text', props: { value: `Rev ${revision}` } }],
+      },
+    });
+  });
+  const clear = (revision, reason) => act(async () => {
+    transport.injectClearFrame({
+      target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+      revision,
+      reason,
+    });
+  });
+
+  try {
+    await render(false);
+    assert.equal(restoreTimerCount, 0, 'timer must not start while splash is closed and disconnected');
+
+    await act(async () => transport.setConnectionState('connected'));
+    assert.equal(restoreTimerCount, 0, 'timer must wait for splash gate to open');
+
+    await render(true);
+    assert.equal(restoreTimerCount, 1, 'timer starts once both splash gate and connection are ready');
+    assert.equal(typeof expireRestore, 'function');
+
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.match(container.textContent, /Rev 1/);
+
+    // Backend graceful shutdown clears the instance before dropping the connection.
+    await clear(2, 'shutdown');
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'shutdown clear preserves persisted preference');
+
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => transport.setConnectionState('connected'));
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`, 'shutdown tab restores after reconnect');
+    assert.match(container.textContent, /Rev 1/);
+
+    // A fast reconnect can finish before React processes the contribution removal.
+    await act(async () => {
+      transport.injectClearFrame({
+        target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+        revision: 2,
+        reason: 'shutdown',
+      });
+      transport.setConnectionState('disconnected');
+      transport.setConnectionState('connected');
+    });
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'a batched shutdown and reconnect preserves persisted preference');
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`, 'batched reconnect restores the active tab');
+    assert.match(container.textContent, /Rev 1/);
+
+    // Non-shutdown clear permanently removes the tab and persisted preference.
+    await clear(2, 'package_unloaded');
+    assert.equal(panel.activeTabKey, null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId: null, panelIds: [],
+    });
+
+    for (const timing of ['clear-before-disconnect', 'clear-during-reconnect']) {
+      await discover(1);
+      await act(async () => {
+        getWebUIPluginPanelTabsStore(slotId, sessionId)
+          .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+      });
+      assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+
+      if (timing === 'clear-during-reconnect') {
+        await act(async () => transport.setConnectionState('disconnected'));
+      }
+      await act(async () => {
+        transport.injectClearFrame({
+          target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+          revision: 2,
+          reason: 'package_unloaded',
+        });
+        transport.setConnectionState(timing === 'clear-before-disconnect' ? 'disconnected' : 'connected');
+      });
+      await act(async () => transport.setConnectionState('connected'));
+      assert.equal(panel.activeTabKey, null, timing);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: [],
+      }, `${timing} still removes the persisted tab`);
+    }
+
+    // Shutdown belongs to the old instance lifetime; later clears must use their own reason.
+    for (const reason of ['requested', 'session_closed', 'evicted', '', 'custom_cleanup']) {
+      await discover(1);
+      await act(async () => {
+        getWebUIPluginPanelTabsStore(slotId, sessionId)
+          .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+      });
+      await clear(2, reason);
+      assert.equal(panel.activeTabKey, null, `permanent clear: ${reason}`);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: [],
+      }, `permanent clear removes the saved tab: ${reason}`);
+    }
+
+    // Losing discovery without a clear is not proof of permanent removal.
+    await discover(1);
+    await act(async () => {
+      getWebUIPluginPanelTabsStore(slotId, sessionId)
+        .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+    });
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => runtime.resetRequestContext());
+    await act(async () => transport.setConnectionState('connected'));
+    await render(true);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'));
+    await act(async () => expireRestore());
+    assert.equal(panel.activeTabKey, null, 'missing discovery falls back to the native page');
+    assert.deepEqual(panel.tabs, [], 'fallback removes the loading placeholder from the tab bar');
+    assert.equal(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'missing discovery preserves the saved preference for a later reload');
+    await discover(1);
+    assert.equal(panel.activeTabKey, null, 'a late discovery does not override the native fallback');
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    clearConversationPluginPanelTabs(sessionId);
   }
 });
 

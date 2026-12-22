@@ -2,6 +2,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # WorkSwarm Electron macOS Build Script
 # Usage:
+# After a version change, run python scripts/build_config.py --sync and uv lock from the repo root, then review the lockfile.
 #   Local:      NOSIGN=1 bash scripts/build-electron-exe.sh
 #   Release:    NOTARIZE=1 bash scripts/build-electron-exe.sh
 #   Test:       bash scripts/build-electron-exe.sh --test

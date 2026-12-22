@@ -107,6 +107,32 @@ test('history becoming available during an open SSE stream does not drop subsequ
   assert.equal(control.received[1].payload.content, 'new output');
 }));
 
+test('a mid-turn segment final must not drop later live deltas for the same request', () => fixture(async control => {
+  control.showHistory();
+  useChatStore.getState().addMessage(control.sid, {
+    id: 'segment-half',
+    role: 'assistant',
+    content: 'half sentence:',
+    timestamp: new Date().toISOString(),
+    isStreaming: false,
+    outputOrder: { requestId: 'req-tool-turn', segmentIndex: 0 },
+  });
+  const stream = await control.start();
+  stream.send('chat.delta', {
+    content: ' the rest after the tool',
+    live_seq: 20,
+    request_id: 'req-tool-turn',
+  });
+  stream.send('chat.final', {
+    content: 'half sentence: the rest after the tool',
+    live_seq: 21,
+    request_id: 'req-tool-turn',
+  });
+  await settle();
+  assert.deepEqual(control.received.map(event => event.event), ['chat.delta', 'chat.final']);
+  assert.equal(control.received[0].payload.content, ' the rest after the tool');
+}));
+
 test('placeholder output is still ignored while a live question is retained after history', () => fixture(async control => {
   control.showHistory();
   const stream = await control.start();

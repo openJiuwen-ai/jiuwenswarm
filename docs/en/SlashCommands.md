@@ -3,6 +3,8 @@
 Commands are grouped by entry point: `TUI Local Parsing`, `Web Local Parsing`, and `Gateway / Agent Parsing`.
 For quick reference of current behavior; final implementation follows the code.
 
+Chat text that reaches AgentServer follows the 0.2.8 behavior: `/name` or `/name body` that neither a native command nor an extension claims is passed unchanged to the Agent, including scheduled-task text. The Agent handles any skill use. Recognized commands still parse arguments according to their own syntax; adding a body does not universally turn a command into chat. This does not change earlier TUI/Gateway routing or separate `command.*` requests.
+
 ---
 
 ## Overview: By Parsing Side
@@ -45,6 +47,21 @@ Executed locally in the terminal UI, not through Gateway control pipeline.
 > Note: `/mode` controlled switching logic is primarily on Gateway side, see "`/mode` and `/switch`" below. The TUI local command additionally supports `/mode plan` and `/mode team.normal`; see the TUI guide for details.
 
 ### Web Local Parsing (Chat Input)
+
+The single-agent chat composer preserves the existing 0.2.8 controls. Availability still follows the current mode and edition settings.
+
+| Command | Without a body | With a nonempty body |
+| --- | --- | --- |
+| `/fork` | Copy the current conversation and switch to it; requires an existing session | Send the original text as chat; the body is not a branch name |
+| `/plan` | Toggle Plan for the next message | Send the original text as chat; the prefix does not enable Plan |
+| `/compact` | Compact the current conversation; requires an existing session | Still compact, ignoring the body |
+| `/goal` | Arm the Goal tag so the next message supplies the objective | Exact pause/resume/clear control the goal; set followed by a body or other arguments set the objective, including get/stop |
+| `/persist` | On the welcome page, request a task body; in an existing session, reject changes | On the welcome page, create a Persist session and submit the task without the prefix; reject changes to existing sessions |
+
+Busy-state guards, Goal interlocks, overwrite confirmation, and argument errors do not fall back to chat.
+The Team composer skips these local controls, but welcome-page session creation still recognizes `/persist`.
+Scheduled tasks and API requests carrying a raw query bypass the composer; these names remain chat when neither a native backend handler nor an extension claims them.
+Registered extension commands execute according to their matching rules. A valid claim with no text still consumes the command without starting an ordinary Agent turn.
 
 Use `/extension` in a single-agent Web conversation to manage V2 extension packages.
 It also works immediately in a new conversation, before sending the first chat message.
@@ -695,7 +712,7 @@ Parsed **locally by the TUI**, this command sends a dedicated RPC `command.simpl
 
 - **Scope**: reuse / quality / efficiency **only**. Security vulnerabilities (injection, XSS, hard-coded secrets, auth flaws, etc.) are **out of scope** — do not fix or report them here. Use `/security-review` for a read-only security report.
 - **Alias**: None.
-- **Applicable modes**: **`code.*` only**. Non-code mode shows an error prompting `Run /mode code first`.
+- **Applicable modes**: **Coding environments only**. In a non-coding TUI session, use `/new --code [directory]` to create a coding session before `/simplify`. The original session remains available through `/resume`.
 - **Parsing location**: TUI local (not a Gateway controlled channel); unavailable in IM.
 
 #### Usage
@@ -760,7 +777,7 @@ Enter / leave jiuwenbox sandbox mode and tune its runtime policy. Calls `command
 - **Nested paths**: Supported: parent allow + child deny (e.g. allow `/tmp`, deny `/tmp/secret`). Not supported: child allow + parent deny (parent deny wins); the server rejects such configs.
 - **Effective write policy**: `files.allow_write` / `files.deny_write` in the status panel show the merged view of auto-managed and user-configured entries, each labeled `(rw)` or `(ro)`.
 - **preserve_file_sharing_mode**: Controlled by jiuwenswarm config, not by `/sandbox`. Only `mount` is supported: intrinsic files and `project_dir` are bind-mounted into the sandbox and `project_dir/config/config.yaml` is explicitly added to `deny_write`. Writing any other value into config.yaml is rejected by the server.
-- **excluded_commands**: `fnmatch` per simple-command leaf (full leaf text or command name). All matches → whole command on host; none → whole command in sandbox; mixed leaves → local bash orchestrates and wraps remote leaves with `jiuwenbox sandbox exec` (CLI required).
+- **excluded_commands** applies `fnmatch` to Bash simple-command leaves (full leaf text or command name). If every leaf matches, the command runs on the host. If none matches, it runs in the sandbox. For mixed matches, local Bash uses `jiuwenbox sandbox exec` for sandbox leaves. This requires the host CLI. Explicit PowerShell commands in a managed Windows sandbox stay in the sandbox.
 - **Add / remove are strict**: `exclude add` rejects a pattern that is already in the list; `exclude remove` rejects a pattern that is not in the list. `files allow|deny` rejects a path that is already in the same bucket, and rejects a path that exists in the opposite bucket (allow vs deny conflict) — run `files remove` first if you want to flip it. `files remove` rejects paths that have no matching user-configured entry.
 - **enable / disable**: Triggers an agent rebuild. The response lists `rebuilt_modes` (typically `agent.*` / `code.*`) and the jiuwenbox endpoint.
 

@@ -14,6 +14,28 @@ With the enterprise configuration source, Gateway persists Manager memory/task m
 
 Memory retains its DB overlay deep merge over YAML; Task Memory retains DB precedence. Deleting configuration restores YAML settings. Database read failures keep the last applied values and log a warning. The next configuration resolution reads the database even without a configured Runtime endpoint or after a failed notification. Running objects that do not resolve configuration again are not forcibly rebuilt. Community and YAML-only behavior remains unchanged.
 
+## External Agent Memory for single-agent Work and Code
+
+In either edition, set `JIUWEN_MEMORY_EXTERNAL_ENABLED=true` and `JIUWEN_MEMORY_BASE_URL` on AgentServer and restart it. The switch defaults to off even when an endpoint and credentials exist. With the switch off, personal installations keep Local or built-in HTTP and enterprise installations retain workspace memory without a shared single-user listener. With it on, the plugin skips memory for the turn if the external configuration is invalid. The legacy `memory.engine` setting is independent.
+
+For personal installations, also set `JIUWEN_MEMORY_API_KEY`. Bind the key on the server to `identity_org` and `identity_user` under `memory.builtin.jiuwen`, which default to `local` and `developer`. External connections serve single-agent sessions only and cannot provide local membership management for Team sessions.
+
+### Enterprise tenant credentials
+
+Deploy a separate Agent Memory HTTP service with persistent storage for each business cluster. Give every AgentServer Pod in that cluster the same switch, endpoint and credential mapping.
+
+| Environment variable | Deployment value |
+|---|---|
+| `JIUWEN_MEMORY_EXTERNAL_ENABLED` | Set to `true` to enable the external service |
+| `JIUWEN_MEMORY_BASE_URL` | Cluster HTTP or HTTPS endpoint without embedded credentials |
+| `JIUWEN_MEMORY_EE_KEY_DIR` | Absolute path to a read-only directory. Name each file with the result of `build_tenant_key(group_id, bot_id, user_id)`. Store the tenant's own key without the `Bearer ` prefix. |
+
+Bind each key on the server to a regular user with `org=group_id` and `user=tenant_key`. Limit each user to their own data. Keep credentials out of sessions, plugin settings and container template values. Use protected transport and production authentication. Provision the identity and key file before initializing a new tenant workspace.
+
+The shared `profile/` volume must support file locking across Pods so that only one Pod installs `agent-memory-plugin` when a configured tenant workspace is initialized. To keep tenant keys unambiguous, group, bot and user IDs must not contain `::` or start or end with `:`.
+
+New single-agent Work and Code sessions follow `memory.plugin.default_enabled`. Existing opt-outs and uninstalls are preserved. Missing credentials or tenant identity disable the integration. If credentials become unavailable after the initial check, the turn continues without memory and the session keeps its plugin selection. Sessions for the same tenant and project can recall memories across Pods after writeback completes. Explicit project keys depend on the path, so use consistent mount paths across Pods. Team sessions, automated service deployment and Manager Web credential management are outside this integration.
+
 ## Engine Switch
 
 Control memory engine mounting via `memory.engine` config:
@@ -78,6 +100,11 @@ memory:
 | `mem0` | Cloud fact extraction & semantic retrieval | `api_key` (from mem0.ai) |
 | `openviking` | ByteDance context database | `endpoint`, `api_key` |
 | `<plugin-name>` | Custom plugin | ~/.jiuwenswarm/plugins/memory/<name>/ |
+
+**Custom memory plugin contract**: place an entry module `plugin.py` under
+`~/.jiuwenswarm/plugins/memory/<name>/` exposing the factory
+`build_provider(config) -> provider | None`. The loader scans the directory,
+enforces the `allowed_plugins` whitelist, and maps any failure to a warning and None (fail-soft).
 
 #### External Memory Environment Variables
 

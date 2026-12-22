@@ -16,7 +16,15 @@ from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
 
 SESSION_QUERY_EVENTS = (
     "session.cwd", "session.root", "session.model", "session.repo",
-    "session.messages", "session.turns", "session.usage",
+    "session.messages", "session.turns", "session.usage", "session.metadata",
+)
+
+METADATA_FIELDS = (
+    "session_id", "title", "type", "mode", "work_mode", "project_id",
+    "channel_id", "project_dir", "model", "model_mode", "moa_enabled",
+    "team_name", "team_template_id", "round_id", "status", "persist_session", "cron_id",
+    "created_at", "last_message_at", "last_user_message_at", "message_count",
+    "pinned", "pin_order", "tags",
 )
 
 
@@ -183,6 +191,34 @@ def _usage(value: object) -> bool:
     )
 
 
+def _metadata(value: object) -> bool:
+    from jiuwenswarm.extensions_v2.event_types.session_tags import valid_tags
+
+    if value is None:
+        return True
+    if not isinstance(value, Mapping) or set(value) != set(METADATA_FIELDS):
+        return False
+    for field in (
+        "session_id", "title", "mode", "work_mode", "project_id", "channel_id", "project_dir",
+        "model", "team_name", "team_template_id", "status", "cron_id",
+    ):
+        if not isinstance(value[field], str):
+            return False
+    for field in ("created_at", "last_message_at", "last_user_message_at"):
+        if value[field] is not None and not _number(value[field]):
+            return False
+    for field in ("message_count", "pin_order", "round_id"):
+        if not isinstance(value[field], int) or isinstance(value[field], bool):
+            return False
+    if not all(isinstance(value[field], bool) for field in ("pinned", "moa_enabled", "persist_session")):
+        return False
+    return (
+        value["type"] in ("chat", "group_chat")
+        and value["model_mode"] in (None, "auto", "manual")
+        and valid_tags(value["tags"])
+    )
+
+
 def valid_query_output(event_type: str, value: object) -> bool:
     """Reject bare values, ambiguous envelopes and incompatible public views."""
     if not isinstance(value, Mapping):
@@ -204,11 +240,17 @@ def valid_query_output(event_type: str, value: object) -> bool:
         return answer is None or _repo(answer)
     if event_type == "session.messages":
         return _messages(answer)
+    if event_type == "session.state":
+        from jiuwenswarm.extensions_v2.event_types.session_state import valid_session_state_view
+
+        return valid_session_state_view(answer)
+    if event_type == "session.metadata":
+        return _metadata(answer)
     return event_type == "session.usage" and _usage(answer)
 
 
 def register_session_query_events(bus: ExtensionEventBus) -> None:
-    """Register all seven query types with one platform CORE per event."""
+    """Register session query types with one platform CORE per event."""
     from jiuwenswarm.extensions_v2.event_handlers.session_queries import session_query_core
 
     for event_type in SESSION_QUERY_EVENTS:

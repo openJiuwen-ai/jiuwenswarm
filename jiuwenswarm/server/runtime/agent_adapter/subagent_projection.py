@@ -233,6 +233,14 @@ class SubagentProjectionService:
         parent_session_id = str(projection.get("parent_session_id") or event.parent_session_id).strip()
         if parent_session_id:
             projection["parent_session_id"] = parent_session_id
+        if event.kind == "subagent_updated":
+            persisted = projection.pop("_persisted_roster", None)
+            if (
+                isinstance(persisted, dict)
+                and self._scope(persisted) == self._scope(projection)
+                and persisted.get("revision") == projection.get("revision")
+            ):
+                return persisted
         with self._transaction(parent_session_id):
             if event.kind == "subagent_updated":
                 previous = self._progress_batches.get(parent_session_id)

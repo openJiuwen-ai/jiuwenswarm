@@ -27,7 +27,10 @@ const bundle = await build({
   write: false,
   platform: 'node',
   format: 'esm',
-  define: { 'import.meta.env.VITE_JIUWENSWARM_EDITION': '"personal"' },
+  define: {
+    'import.meta.env.VITE_JIUWENSWARM_EDITION': '"personal"',
+    'import.meta.env.DEV': 'false',
+  },
   plugins: [
     {
       name: 'browser-infrastructure',
@@ -57,14 +60,19 @@ const error = frame('chat.error', { error: 'retry exhausted' });
 const final = frame('chat.final', { content: '' });
 const end = frame('chat.processing_status', { is_processing: false });
 
-async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEvent, failRead = false, paused = false } = {}) {
-  globalThis.window = { __JIUWENSWARM_EDITION__: edition };
+async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEvent, failRead = false, paused = false, prepare } = {}) {
+  globalThis.window = {
+    __JIUWENSWARM_EDITION__: edition,
+    setTimeout: (...args) => globalThis.setTimeout(...args),
+    clearTimeout: (...args) => globalThis.clearTimeout(...args),
+  };
   const client = new WebHttpClient();
   const abort = new AbortController();
   const events = [];
   const buffered = [];
   if (paused) client.setPauseBufferHook({ isActive: () => true, onBuffer: event => buffered.push(event) });
   if (filter) client.setStreamEventFilter(filter);
+  prepare?.(client);
   for (const name of eventNames)
     client.on(name, event => {
       events.push(event);
@@ -134,8 +142,44 @@ test('error EOF emits exactly one scoped fallback, including an unterminated fin
       is_processing: false,
       source: 'http_error_eof',
     });
+    const chatErrors = events.filter(e => e.event === 'chat.error');
+    assert.equal(chatErrors.length, 1);
+    assert.equal(chatErrors[0].payload.code, undefined);
+    assert.ok(events.indexOf(chatErrors[0]) < events.indexOf(statuses[0]));
     assert.equal(events[0].payload.error, 'retry exhausted');
   }
+});
+
+test('enterprise abnormal EOF synthesizes one chat.error before the idle status', async () => {
+  const delta = frame('chat.delta', { content: 'partial' });
+  for (const failRead of [false, true]) {
+    const { events } = await pump([delta], { failRead });
+    const chatErrors = events.filter(e => e.event === 'chat.error');
+    const statuses = events.filter(e => e.event === 'chat.processing_status');
+    assert.equal(chatErrors.length, 1);
+    assert.equal(chatErrors[0].payload.code, 'HTTP_ABNORMAL_EOF');
+    assert.equal(chatErrors[0].payload.error, 'network.connectionClosed');
+    assert.equal(chatErrors[0].payload.session_id, 's1');
+    assert.equal(chatErrors[0].payload.request_id, 'r1');
+    assert.equal(statuses.length, 1);
+    assert.equal(statuses[0].payload.source, 'http_abnormal_eof');
+    assert.equal(statuses[0].payload.is_processing, false);
+    assert.ok(events.indexOf(chatErrors[0]) < events.indexOf(statuses[0]));
+  }
+});
+
+test('pending runtime ack suppresses the abnormal EOF chat.error', async () => {
+  const delta = frame('chat.delta', { content: 'partial' });
+  const { events } = await pump([delta], {
+    prepare(client) {
+      client.runtimeAckPending.set('r1', { resolve() {}, reject() {} });
+    },
+  });
+  assert.equal(events.some(e => e.event === 'chat.error'), false);
+  const statuses = events.filter(e => e.event === 'chat.processing_status');
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].payload.source, 'http_abnormal_eof');
+  assert.equal(statuses[0].payload.is_processing, false);
 });
 
 test('normal EOF and real task end never synthesize an error fallback', async () => {
@@ -222,8 +266,8 @@ test('aborted and replaced streams never synthesize completion', async () => {
 
 test('read failure without a preceding chat error does not fabricate completion', async () => {
   // Personal: chat.final ends the pump before failRead. Enterprise keeps the
-  // stream open until processing_status(false), so connection loss after final
-  // intentionally synthesizes http_abnormal_eof (covered elsewhere).
+  // stream open until processing_status(false) and synthesizes HTTP_ABNORMAL_EOF
+  // before that status; see "enterprise abnormal EOF synthesizes one chat.error".
   const { events, warnings } = await pump([final], { failRead: true, edition: 'personal' });
   assert.deepEqual(
     events.map(e => e.event),
@@ -636,4 +680,36 @@ test('enterprise final after error preserves failure and waits for task end; oth
     assert.equal(h.runtime.executionError, failedEnterprise ? 'retry exhausted' : null);
     assert.equal(h.calls.includes('drain'), !failedEnterprise);
   }
+});
+
+test('session live reuses history recovery only for replies without a local stream', async () => {
+  const client = new WebHttpClient();
+  const controller = new AbortController();
+  const history = [];
+  const statuses = [];
+  client.on('runtime.history_required', event => history.push(event.payload.session_id));
+  client.on('chat.processing_status', event => statuses.push(event));
+  const recover = () => client.recoverSessionLive('s1', controller, client.sessionLiveGeneration);
+
+  client.request = async () => ({ runtime: { revision: 3, is_processing: true } });
+  client.sseInflight.set('original', { sessionId: 's1', controller });
+  await recover();
+  assert.deepEqual(history, []);
+  client.sseInflight.clear();
+  await recover();
+  assert.deepEqual(history, ['s1']);
+
+  client.request = async () => ({ runtime: { revision: 4, is_processing: false } });
+  await recover();
+  assert.deepEqual(history, ['s1']);
+  client.request = async () => ({ runtime: { revision: 4, is_processing: false, history_required: true } });
+  await recover();
+  assert.deepEqual(history, ['s1', 's1']);
+  client.request = async () => {
+    controller.abort();
+    return { runtime: { revision: 5, is_processing: true } };
+  };
+  await recover();
+  assert.equal(history.length, 2);
+  assert.deepEqual(statuses, []);
 });

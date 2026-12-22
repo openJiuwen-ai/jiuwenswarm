@@ -180,7 +180,16 @@ def load_dotenv_runtime(dotenv_path: str | Path | None, *, override: bool = True
         )
         preserved_keys += tuple(runtime_settings().get("preserve_env") or [])
     saved = {k: os.environ[k] for k in preserved_keys if k in os.environ}
-    loaded = load_dotenv(dotenv_path=dotenv_path, override=override)
+    # Explicit utf-8-sig strips a UTF-8 BOM if present; it is equivalent to plain
+    # utf-8 for BOM-less files. Note the scope: python-dotenv >= 1.2.3 already
+    # strips the BOM inside its own parser (Reader.__init__ removeprefix), so on
+    # current lock files this argument is defence-in-depth rather than a fix. It
+    # still matters for pinned/older python-dotenv (<= 1.2.2), where the BOM
+    # stays glued to the first key ("\ufeffOTEL_ENABLED") and that setting is
+    # silently ignored -- see issue #7896.
+    loaded = load_dotenv(
+        dotenv_path=dotenv_path, override=override, encoding="utf-8-sig"
+    )
     if saved:
         os.environ.update(saved)
     if preserve:
@@ -214,7 +223,7 @@ def parse_dotenv_early(component_name: str = "jiuwenswarm") -> Path | None:
         parse_dotenv_early("jiuwenswarm-app")
 
         # Now safe to import jiuwenswarm modules
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
     """
     global _parsed_dotenv, _component_name
     _component_name = component_name

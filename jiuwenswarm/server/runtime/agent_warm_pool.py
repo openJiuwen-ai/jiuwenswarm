@@ -20,7 +20,8 @@ from agent_gateway.common.work_mode import (
     DEFAULT_PROJECT_ID_WORK,
 )
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import project_store
 
 if TYPE_CHECKING:
@@ -30,9 +31,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Background prewarming is off by default and is only activated through the
-# environment. Once off, sessions are allocated an id immediately and initialize
-# lazily on their first request.
+# The personal worker enables full prewarming by default. Other pool callers
+# can opt in to the original shared-resource prewarm.
 _PREWARM_ENABLED_ENV_KEY = "JIUWENSWARM_AGENT_PREWARM"
 _PREWARM_ON_VALUES = frozenset({"1", "true", "yes", "on"})
 _PREWARM_OFF_VALUES = frozenset({"0", "false", "no", "off"})
@@ -57,6 +57,11 @@ def prewarm_enabled_by_env() -> bool:
     return False
 
 
+def prewarm_env_overridden() -> bool:
+    """Return whether the environment supplies any prewarm switch value."""
+    return bool(str(os.environ.get(_PREWARM_ENABLED_ENV_KEY, "") or "").strip())
+
+
 def _zero_stats() -> dict[str, int]:
     """Return the pool statistics reported when nothing is being warmed.
 
@@ -70,7 +75,7 @@ def _normalize_project_dir(value: str | None) -> str:
     raw = str(value or "").strip()
     if not raw:
         return ""
-    return os.path.normcase(os.path.abspath(os.path.expanduser(raw))).casefold()
+    return os.path.normcase(os.path.abspath(os.path.expanduser(raw)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,9 +85,12 @@ class WarmKey:
     project_dir: str
     work_mode: str
     is_swarm: bool = False
+    standalone_normal: bool = False
 
     @property
     def agent_mode(self) -> str:
+        if self.standalone_normal:
+            return NORMAL_MODE
         return "code" if self.work_mode == "code" else "agent"
 
     @property
@@ -127,9 +135,20 @@ class AgentWarmPool:
         max_foreground_concurrency: int = 8,
         background_cooldown_seconds: float = 0.25,
         enabled: bool | None = None,
+        default_web_work: bool = False,
+        full_sessions: bool = False,
     ) -> None:
         self._manager = manager
-        self._enabled = prewarm_enabled_by_env() if enabled is None else bool(enabled)
+        use_default = enabled is None and not os.environ.get(_PREWARM_ENABLED_ENV_KEY, "").strip()
+        self._default_web_only = use_default and default_web_work and not full_sessions
+        self._enabled = (
+            (use_default and (default_web_work or full_sessions)) or prewarm_enabled_by_env()
+        ) if enabled is None else enabled
+        self._full_sessions = full_sessions and self._enabled
+        normal_channel = os.environ.get("JIUWENSWARM_NORMAL_PREWARM_CHANNEL", "").strip().lower() or "default"
+        self._normal_channel = (
+            normal_channel if self._full_sessions and normal_channel not in self.EXCLUDED_CHANNELS | {"web"} else ""
+        )
         self._boot_id = uuid.uuid4().hex
         self._sequence = 0
         self._revision = WarmRevision(self._boot_id, "", 0)
@@ -141,6 +160,7 @@ class AgentWarmPool:
         self._task_session_ids: dict[WarmKey, str] = {}
         self._pending: dict[WarmKey, WarmRevision] = {}
         self._session_tasks: dict[str, asyncio.Task[None]] = {}
+        self._draining_preparations: set[asyncio.Task[None]] = set()
         self._promoted_sessions: set[str] = set()
         self._claimed_pins: dict[str, "JiuWenSwarm"] = {}
         self._pin_release_tasks: set[asyncio.Task[None]] = set()
@@ -157,8 +177,8 @@ class AgentWarmPool:
             max(1, int(max_foreground_concurrency))
         )
         self._foreground_count = 0
-        self._foreground_idle = asyncio.Event()
-        self._foreground_idle.set()
+        # Shares the pool lock so promotion can wake idle waiters atomically.
+        self._foreground_condition = asyncio.Condition(self._lock)
         self._background_cooldown_seconds = max(0.0, float(background_cooldown_seconds))
         self._background_pump_task: asyncio.Task[None] | None = None
         self._closed = False
@@ -169,6 +189,14 @@ class AgentWarmPool:
     def boot_id(self) -> str:
         return self._boot_id
 
+    @property
+    def defaults_to_web_work(self) -> bool:
+        return self._default_web_only
+
+    @property
+    def warms_full_sessions(self) -> bool:
+        return self._full_sessions
+
     @staticmethod
     def make_key(
         *,
@@ -177,13 +205,16 @@ class AgentWarmPool:
         project_dir: str | None,
         work_mode: str,
         is_swarm: bool = False,
+        mode: str | None = None,
     ) -> WarmKey:
+        standalone_normal = is_normal_mode(mode)
         return WarmKey(
             channel_id=str(channel_id or "default").strip() or "default",
             project_id=str(project_id or "").strip(),
             project_dir=_normalize_project_dir(project_dir),
-            work_mode="code" if str(work_mode).strip().lower() == "code" else "work",
+            work_mode="code" if not standalone_normal and str(work_mode).strip().lower() == "code" else "work",
             is_swarm=bool(is_swarm),
+            standalone_normal=standalone_normal,
         )
 
     @staticmethod
@@ -208,7 +239,11 @@ class AgentWarmPool:
     @staticmethod
     def _new_session_id(channel_id: str) -> str:
         prefix = str(channel_id or "default").strip() or "default"
-        return f"{prefix}_{int(time.time() * 1000):x}_{secrets.token_hex(6)}"
+        from jiuwenswarm.common.projectless_workspace import note_new_session
+
+        session_id = f"{prefix}_{int(time.time() * 1000):x}_{secrets.token_hex(6)}"
+        note_new_session(session_id)
+        return session_id
 
     def _marker_path(self, session_id: str) -> Path:
         return self._marker_dir / f"{session_id}.json"
@@ -244,26 +279,37 @@ class AgentWarmPool:
                 payload = json.loads(marker.read_text(encoding="utf-8"))
                 if payload.get("boot_id") != self._boot_id:
                     session_id = str(payload.get("session_id") or "").strip()
-                    session_dir = (get_agent_sessions_dir() / session_id).resolve()
-                    sessions_root = get_agent_sessions_dir().resolve()
-                    has_valid_path = (
-                        bool(session_id) and session_dir.parent == sessions_root
-                    )
-                    is_uninitialized = (
-                        session_dir.is_dir()
-                        and not (session_dir / "metadata.json").exists()
-                    )
-                    if has_valid_path and is_uninitialized:
-                        shutil.rmtree(session_dir)
-                    marker.unlink(missing_ok=True)
+                    if not session_id or marker.name != f"{session_id}.json":
+                        raise ValueError("warm marker does not match its session")
+                    self._discard_unclaimed_workspace(session_id)
             except (OSError, ValueError, TypeError):
                 logger.warning("Invalid prewarm marker left in place: %s", marker)
+
+    def _discard_unclaimed_workspace(self, session_id: str) -> None:
+        if not self._marker_path(session_id).is_file():
+            return
+        try:
+            root = get_agent_sessions_dir().resolve()
+            session_dir = root / session_id
+            # A marker owns only its direct workspace and never owns product metadata.
+            if session_dir.parent == root and session_dir.resolve() == session_dir:
+                if session_dir.is_dir() and not (session_dir / "metadata.json").exists():
+                    shutil.rmtree(session_dir)
+        except OSError:
+            logger.warning("Failed to remove unclaimed prewarm workspace: session_id=%s", session_id, exc_info=True)
+            return  # Keep its marker so a restart can retry.
+        self.clear_marker(session_id)
 
     def _desired_keys(self, enabled_channels: set[str] | None = None) -> set[WarmKey]:
         channels = (
             self._enabled_channels if enabled_channels is None else enabled_channels
         )
-        projects = list(project_store.list_projects(cache_bust=True))
+        if self._default_web_only:
+            if "web" not in channels:
+                return set()
+            return {self.make_key(channel_id="web", project_id=DEFAULT_PROJECT_ID_WORK,
+                                  project_dir=None, work_mode="work")}
+        projects = [project for project in project_store.list_projects(cache_bust=True) if not project.hidden]
         records = [
             (p.project_id, p.project_dir, p.work_mode) for p in projects
         ]
@@ -273,7 +319,7 @@ class AgentWarmPool:
                 (DEFAULT_PROJECT_ID_CODE, "", "code"),
             ]
         )
-        return {
+        keys = {
             self.make_key(
                 channel_id=channel,
                 project_id=project_id,
@@ -283,17 +329,34 @@ class AgentWarmPool:
             for channel in channels
             for project_id, project_dir, work_mode in records
         }
+        if self._normal_channel:
+            keys.update(
+                self.make_key(
+                    channel_id=self._normal_channel, project_id=project.project_id,
+                    project_dir=project.project_dir, work_mode=project.work_mode, mode=NORMAL_MODE,
+                )
+                for project in projects if project.project_dir
+            )
+        return keys
 
     @staticmethod
-    def _key_priority(key: WarmKey) -> tuple[int, int, int, str, str]:
-        """Prefer the normal Web work slot for the initial global READY slot."""
-        return (
-            0 if key.channel_id == "web" else 1,
-            0 if key.work_mode == "work" else 1,
-            0 if key.project_id == DEFAULT_PROJECT_ID_WORK else 1,
-            key.channel_id,
-            key.project_id,
-        )
+    def _key_priority(key: WarmKey) -> tuple[int, str, str]:
+        """Prioritize default Web sessions, then fixed-project Normal and Code."""
+        if AgentWarmPool._is_default_web_work(key):
+            return 0, key.channel_id, key.project_id
+        if key.channel_id == "web" and key.project_id == DEFAULT_PROJECT_ID_CODE and not key.project_dir:
+            return 1, key.channel_id, key.project_id
+        if key.standalone_normal:
+            return 2, key.channel_id, key.project_id
+        if key.channel_id == "web" and key.work_mode == "code":
+            return 3, key.channel_id, key.project_id
+        return 4, key.channel_id, key.project_id
+
+    @staticmethod
+    def _is_default_web_work(key: WarmKey) -> bool:
+        return (key.channel_id == "web" and key.work_mode == "work"
+                and key.project_id == DEFAULT_PROJECT_ID_WORK and not key.project_dir
+                and not key.standalone_normal)
 
     async def sync(
         self,
@@ -309,6 +372,8 @@ class AgentWarmPool:
             normalized_channel = str(channel).strip().lower()
             if normalized_channel and normalized_channel not in self.EXCLUDED_CHANNELS:
                 channels.add(normalized_channel)
+        if self._full_sessions:
+            channels.add("web")
         revision = self._next_revision(config, env)
         # Project discovery can touch persistent metadata. Keep it outside both
         # the AgentServer event loop and the pool lock, then reconcile against
@@ -356,8 +421,7 @@ class AgentWarmPool:
                     or task_revision is None
                     or task_revision.config_fingerprint != revision.config_fingerprint
                 ):
-                    if not task.done():
-                        task.cancel()
+                    self._cancel_background_locked(task)
                     self._tasks.pop(key, None)
                     self._task_revisions.pop(key, None)
                     self._task_session_ids.pop(key, None)
@@ -403,7 +467,31 @@ class AgentWarmPool:
             self._task_revisions[key] = revision
             self._task_session_ids[key] = sid
         self._session_tasks[sid] = task
+
+        def retire_if_unstarted(done: asyncio.Task[None]) -> None:
+            # A Task cancelled before its first dispatch never runs _prepare's finally.
+            if done.cancelled() and self._session_tasks.get(sid) is done:
+                self._retire_preparation(key, sid, revision, done, keep_as_slot=keep_as_slot, cancelled=True)
+
+        task.add_done_callback(retire_if_unstarted)
         return sid, task
+
+    def _retire_preparation(
+        self, key: WarmKey, session_id: str, revision: WarmRevision, task: asyncio.Task | None,
+        *, keep_as_slot: bool, cancelled: bool,
+    ) -> None:
+        if self._tasks.get(key) is task:
+            self._tasks.pop(key, None)
+            self._task_revisions.pop(key, None)
+            self._task_session_ids.pop(key, None)
+        if self._session_tasks.get(session_id) is task:
+            self._session_tasks.pop(session_id, None)
+        self._promoted_sessions.discard(session_id)
+        if keep_as_slot:
+            if cancelled and key in self._desired:
+                if revision.config_fingerprint == self._revision.config_fingerprint:
+                    self._enqueue_prepare_locked(key, self._revision, prioritize=True)
+            self._schedule_background_pump_locked()
 
     def _enqueue_prepare_locked(
         self,
@@ -443,7 +531,9 @@ class AgentWarmPool:
     def _schedule_background_pump_locked(self) -> None:
         """Leave an event-loop window between expensive background sessions."""
         task = self._background_pump_task
-        if self._closed or (task is not None and not task.done()):
+        if self._closed or not self._pending or self._foreground_count:
+            return
+        if task is not None and not task.done():
             return
 
         async def _delayed_pump() -> None:
@@ -459,28 +549,43 @@ class AgentWarmPool:
             _delayed_pump(), name="agent-prewarm-background-pump"
         )
 
+    def _cancel_background_locked(self, task: asyncio.Task[None]) -> None:
+        if task.done() or task in self._draining_preparations:
+            return
+        self._draining_preparations.add(task)
+        task.add_done_callback(self._draining_preparations.discard)
+        task.cancel()
+
     async def begin_foreground(self) -> None:
         """Preempt speculative preparation while a real chat is active."""
         if not self._enabled:
             return
-        cancelled = 0
         async with self._lock:
             self._foreground_count += 1
-            self._foreground_idle.clear()
-            for task in list(self._tasks.values()):
-                if not task.done():
-                    task.cancel()
-                    cancelled += 1
+            # Waiters re-check the count, so a notify is enough to pause them.
+            self._foreground_condition.notify_all()
+            for key, task in self._tasks.items():
+                if key not in self._slots:
+                    self._cancel_background_locked(task)
+            draining = tuple(self._draining_preparations)
+            promoted = tuple(task for sid, task in self._session_tasks.items()
+                             if sid in self._promoted_sessions)
             logger.info(
                 "Agent prewarm background paused: foreground=%s pending=%s cancelled=%s",
                 self._foreground_count,
                 len(self._pending),
-                cancelled,
+                len(draining),
             )
-        if cancelled:
-            # Deliver cancellation before the foreground path starts building a
-            # second DeepAgent and touching the shared OpenJiuwen registry.
-            await asyncio.sleep(0)
+        try:
+            if draining or promoted:
+                # The SDK can finish a registry mutation on a private loop
+                # after cancellation is requested. A promoted build is allowed
+                # to complete. Join either kind before starting a cold build.
+                await asyncio.gather(*(asyncio.shield(task) for task in (*draining, *promoted)),
+                                     return_exceptions=True)
+        except asyncio.CancelledError:
+            await self.end_foreground()
+            raise
 
     async def end_foreground(self) -> None:
         """Resume lazy background preparation after the final chat completes."""
@@ -489,12 +594,18 @@ class AgentWarmPool:
         async with self._lock:
             self._foreground_count = max(0, self._foreground_count - 1)
             if self._foreground_count == 0:
-                self._foreground_idle.set()
+                self._foreground_condition.notify_all()
                 self._schedule_background_pump_locked()
                 logger.info(
                     "Agent prewarm background resumed: pending=%s",
                     len(self._pending),
                 )
+
+    async def _wait_for_foreground(self, session_id: str) -> None:
+        """Wait for an idle foreground slot unless this session was promoted."""
+        async with self._foreground_condition:
+            while session_id not in self._promoted_sessions and self._foreground_count > 0:
+                await self._foreground_condition.wait()
 
     async def _prepare(
         self,
@@ -507,22 +618,23 @@ class AgentWarmPool:
         agent: "JiuWenSwarm | None" = None
         pinned = False
         published = False
+        disposed = False
         cancelled = False
         foreground_registered = False
-        if keep_as_slot:
-            self._write_marker(session_id, key)
-        else:
-            await self.begin_foreground()
-            foreground_registered = True
         started_at = time.monotonic()
         try:
+            if keep_as_slot:
+                self._write_marker(session_id, key)
+            else:
+                await self.begin_foreground()
+                foreground_registered = True
             semaphore = self._semaphore if keep_as_slot else self._foreground_semaphore
             if keep_as_slot:
-                await self._foreground_idle.wait()
+                await self._wait_for_foreground(session_id)
             async with semaphore:
                 async with self._initialization_lock:
                     if keep_as_slot:
-                        await self._foreground_idle.wait()
+                        await self._wait_for_foreground(session_id)
                     agent = await self._manager.get_agent(
                         channel_id=key.channel_id,
                         mode=key.agent_mode,
@@ -536,16 +648,18 @@ class AgentWarmPool:
                     # OpenJiuwen resources are mutated again.
                     await asyncio.sleep(0)
                     if keep_as_slot:
-                        await self._foreground_idle.wait()
+                        await self._wait_for_foreground(session_id)
                     prepare_kernel = getattr(agent, "prepare_kernel", None)
-                    if keep_as_slot and callable(prepare_kernel):
+                    full_session = self._full_sessions or self._default_web_only
+                    if keep_as_slot and not full_session and callable(prepare_kernel):
                         await prepare_kernel(mode=key.agent_mode)
                     else:
                         await agent.prepare_session(
                             session_id=session_id,
                             channel_id=key.channel_id,
-                            mode=("code.normal" if key.work_mode == "code" else "agent"),
+                            mode="code.normal" if key.agent_mode == "code" else key.agent_mode,
                             project_dir=key.project_dir or None,
+                            speculative_prewarm=keep_as_slot and full_session,
                         )
             logger.info(
                 "Agent prepare completed: session_id=%s foreground=%s duration_ms=%.1f",
@@ -589,15 +703,17 @@ class AgentWarmPool:
                     self._failed.pop(key, None)
             if stale:
                 await self._dispose_runtime(
-                    agent, key.channel_id, session_id, pinned=True
+                    agent, key.channel_id, session_id, pinned=pinned
                 )
                 pinned = False
+                disposed = True
         except asyncio.CancelledError:
             cancelled = True
             if agent is not None:
                 await self._dispose_runtime(
                     agent, key.channel_id, session_id, pinned=pinned
                 )
+                disposed = True
             raise
         except Exception as exc:
             logger.exception(
@@ -607,36 +723,33 @@ class AgentWarmPool:
                 await self._dispose_runtime(
                     agent, key.channel_id, session_id, pinned=pinned
                 )
+                disposed = True
             async with self._lock:
                 self._failed[key] = str(exc)
         finally:
             promoted = session_id in self._promoted_sessions
-            if keep_as_slot and not published and not promoted:
-                self.clear_marker(session_id)
+            if keep_as_slot and not published:
+                if not promoted:
+                    if agent is None or disposed:
+                        self._discard_unclaimed_workspace(session_id)
             async with self._lock:
-                current_task = asyncio.current_task()
-                if self._tasks.get(key) is current_task:
-                    self._tasks.pop(key, None)
-                    self._task_revisions.pop(key, None)
-                    self._task_session_ids.pop(key, None)
-                if self._session_tasks.get(session_id) is current_task:
-                    self._session_tasks.pop(session_id, None)
-                self._promoted_sessions.discard(session_id)
-                if cancelled and keep_as_slot:
-                    fingerprint_matches = (
-                        revision.config_fingerprint == self._revision.config_fingerprint
-                    )
-                    if key in self._desired and fingerprint_matches:
-                        self._enqueue_prepare_locked(
-                            key, self._revision, prioritize=True
-                        )
-                if keep_as_slot:
-                    self._schedule_background_pump_locked()
+                self._retire_preparation(
+                    key, session_id, revision, asyncio.current_task(),
+                    keep_as_slot=keep_as_slot, cancelled=cancelled,
+                )
             if foreground_registered:
                 await self.end_foreground()
 
-    async def claim(self, key: WarmKey) -> WarmClaim:
+    def _bypasses_claim(self, key: WarmKey) -> bool:
         if not self._enabled or key.is_swarm:
+            return True
+        if key.standalone_normal and (
+                not key.project_dir or key.channel_id != self._normal_channel):
+            return True
+        return self._default_web_only and not self._is_default_web_work(key)
+
+    async def claim(self, key: WarmKey) -> WarmClaim:
+        if self._bypasses_claim(key):
             return WarmClaim(self._new_session_id(key.channel_id), False, "bypassed")
         async with self._lock:
             if self._closed:
@@ -653,8 +766,11 @@ class AgentWarmPool:
                 pin_task.add_done_callback(self._pin_release_tasks.discard)
                 if key not in self._tasks:
                     self._enqueue_prepare_locked(key, self._revision, prioritize=True)
+                    # A create-only client may not start a foreground chat.
+                    # Refill during idle time; begin_foreground still preempts it.
+                    self._schedule_background_pump_locked()
                 return WarmClaim(slot.session_id, True, "ready")
-            if key in self._tasks:
+            if key in self._tasks and self._tasks[key] not in self._draining_preparations:
                 # The speculative instance already owns its final Session ID.
                 # Promote that exact task instead of creating a competing
                 # foreground DeepAgent against the shared tool registry.
@@ -662,10 +778,20 @@ class AgentWarmPool:
                 self._task_revisions.pop(key, None)
                 sid = self._task_session_ids.pop(key)
                 self._promoted_sessions.add(sid)
+                # A promoted preparation must leave the foreground pause even
+                # if it was already waiting when the claim arrived.
+                self._foreground_condition.notify_all()
                 self._session_tasks[sid] = task
                 if is_desired:
                     self._enqueue_prepare_locked(key, self._revision, prioritize=True)
             else:
+                if self._default_web_only or self._full_sessions:
+                    if is_desired and key in self._pending:
+                        # Prefer the just-requested mode on the next idle cycle.
+                        revision = self._pending.pop(key)
+                        self._pending = {key: revision, **self._pending}
+                        self._schedule_background_pump_locked()
+                    return WarmClaim(self._new_session_id(key.channel_id), False, "bypassed")
                 sid, _ = self._schedule_prepare_locked(
                     key, self._revision, keep_as_slot=False
                 )
@@ -720,12 +846,10 @@ class AgentWarmPool:
         finally:
             if pinned:
                 self._manager.unpin_agent(agent)
-            self.clear_marker(session_id)
 
     async def _dispose_slot(self, slot: WarmSlot) -> None:
-        await self._dispose_runtime(
-            slot.agent, slot.key.channel_id, slot.session_id, pinned=True
-        )
+        await self._dispose_runtime(slot.agent, slot.key.channel_id, slot.session_id, pinned=True)
+        self._discard_unclaimed_workspace(slot.session_id)
 
     async def stats(self) -> dict[str, int]:
         async with self._lock:
@@ -743,11 +867,12 @@ class AgentWarmPool:
     async def close(self) -> None:
         async with self._lock:
             self._closed = True
-            self._foreground_idle.set()
+            self._foreground_condition.notify_all()
             tasks = list(
                 {
                     *self._tasks.values(),
                     *self._session_tasks.values(),
+                    *self._draining_preparations,
                     *self._pin_release_tasks,
                     *(
                         [self._background_pump_task]
@@ -764,15 +889,16 @@ class AgentWarmPool:
             self._pending.clear()
             self._desired.clear()
             self._session_tasks.clear()
-            self._promoted_sessions.clear()
             self._slots.clear()
             self._claimed_pins.clear()
             self._pin_release_tasks.clear()
             self._background_pump_task = None
         for task in tasks:
-            task.cancel()
+            if task not in self._draining_preparations:
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        self._promoted_sessions.clear()
         for slot in slots:
             await self._dispose_slot(slot)
         for agent in claimed_agents:

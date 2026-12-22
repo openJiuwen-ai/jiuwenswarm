@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.agent_mode_rail import AgentModeRail
 from openjiuwen.core.single_agent.rail.base import AgentRail
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
@@ -123,6 +125,44 @@ class CodeAgentModeRail(AgentModeRail):
     ``exit_plan_mode`` with an immediate approval dialog (aligned with Claude Code).
     Mode restoration happens inside ``ExitPlanModeTool.invoke()`` on approval.
     """
+
+    _normal_sections: Callable[[str], tuple[PromptSection, PromptSection]] | None = None
+    _legacy_identity: PromptSection | None = None
+
+    def set_normal_prompt_sections(
+        self, build_sections: Callable[[str], tuple[PromptSection, PromptSection]],
+    ) -> None:
+        """Keep the existing mode-based assembly for hosts using a system string."""
+        self._normal_sections = build_sections
+
+    async def before_model_call(self, ctx: AgentCallbackContext) -> None:
+        await super().before_model_call(ctx)
+        builder = self.system_prompt_builder
+        if self._normal_sections is None or builder is None:
+            return
+        identity = builder.get_section("identity")
+        if identity is not None:
+            self._legacy_identity = identity
+        if self._agent.load_state(ctx.session).plan_mode.mode == "plan":
+            builder.remove_section("agent_role")
+            builder.remove_section("task_execution_and_verification")
+            if identity is None and self._legacy_identity is not None:
+                builder.add_section(self._legacy_identity)
+            return
+        sections = self._normal_sections(builder.language)
+        builder.remove_section("identity")
+        for section in sections:
+            builder.add_section(section)
+
+    def uninit(self, agent: "DeepAgent") -> None:
+        builder = self.system_prompt_builder
+        if self._normal_sections is not None and builder is not None:
+            builder.remove_section("agent_role")
+            builder.remove_section("task_execution_and_verification")
+            if not builder.has_section("identity") and self._legacy_identity is not None:
+                builder.add_section(self._legacy_identity)
+        self._legacy_identity = None
+        super().uninit(agent)
 
     def init(self, agent: "DeepAgent") -> None:
         """Register tools. No exit_plan_mode patching needed —

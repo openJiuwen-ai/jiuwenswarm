@@ -8,6 +8,8 @@ This document details each configuration option in the JiuwenSwarm frontend pane
 
 ## 1. Configuration Entry
 
+In the non-enterprise edition, the model setup guide opens automatically after the first successful configuration read when `setup_guide_enabled` is enabled (the default). Clicking **Skip** or **Got it** saves the disabled state so the guide does not open automatically on later visits.
+
 Click **More** → **Configuration** in the left navigation bar to view and edit settings for models, third-party services, free search, and more. Click **Save** after changes; whether you need to wait for services to become ready depends on your deployment.
 
 ![Configuration Panel](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
@@ -19,6 +21,10 @@ The configuration panel is organized into three tabs:
 - **Other**: Third-party services, self-evolution, context compression, skill symphony, etc.
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
+
+### Project instructions
+
+Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.
 
 ---
 
@@ -41,6 +47,8 @@ JiuwenSwarm supports multiple model types to meet diverse scenario requirements:
 > 💡 **Tip**: The default model is essential for system operation and must be configured correctly. Video, audio, vision, and image generation models are optional; configure them only when multimodal capabilities are needed. The image generation model is not shown in the frontend configuration panel yet; configure it via the main config (`models.image_gen`) or environment variables (`IMAGE_GEN_API_BASE`, etc.).
 
 ### 2.2 Configuration Fields
+
+For Alibaba Cloud Model Studio image and video generation, enter the OpenAI-compatible or native base URL for your Token Plan or pay-as-you-go workspace. Generation uses the native `/api/v1` path on the configured host. Use a key and a generation model supported by your plan.
 
 Each model type supports the following parameters:
 
@@ -293,7 +301,7 @@ Common self-evolution settings are listed below:
 - The Skill page shows saved experience and its change details.
 - `/evolve <skill_name> [user_intent]` starts an immediate evolution review for the named Skill.
 
-> 💡 **Note**: `react.evolution.auto_save` remains an advanced YAML-only approval setting and is not shown in the frontend. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
+> 💡 **Note**: `react.evolution.auto_save` follows the permission profile: Full Access sets it to true, and Default permissions or Smart Approval sets it to false. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
 
 > ⚠️ **Upgrade note**: An upgrade synchronizes the configuration structure with the new template, but it does not translate values from legacy `enabled`, `auto_scan`, `skill_create`, or related environment variables into `skill_evolution`. If those capabilities were previously enabled, check this switch again after upgrading.
 
@@ -307,6 +315,7 @@ TTSE is independent of Skill-body evolution and is controlled by `react.ttse` (a
 |---------|------|---------|-------------|
 | **Enable TTSE** | `react.ttse.enabled` | `false` | Mount `TTSERail` (Host skips if agent-core lacks it); also auto-acquires the observability provider for trajectory capture |
 | **Induce** | `react.ttse.evolve_enabled` | `true` | Induce FACT/TIP from trajectories |
+| **Self-check interval** | `react.ttse.review_interval` | `5` | Ordinary task iterations between self-checks; values below 1 fall back to 5 |
 | **Inject** | `react.ttse.inject_enabled` | `true` | Inject system-prompt guidance |
 | **Auto-dream** | `react.ttse.dream_enabled` | `true` | Silent bank hygiene |
 | **Embedding** | `react.ttse.embedding.*` | `${EMBED_*}` | Optional; hybrid recall when all three resolve |
@@ -447,7 +456,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 
 ### Directories and rebuilding
 
-If `capability.sources` is omitted, Swarm uses the workspace `skills` directory. An explicit list replaces that default. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`, overridable through `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>` inside that root. Existing single-Skill artifacts retain their paths.
+If `capability.sources` is omitted, Swarm uses the workspace `skills` directory and any existing `plugins/agent_templates/local` and `plugins/agent_templates/built_in` directories. An explicit list replaces these defaults. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`, overridable through `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>` inside that root. Existing single-Skill artifacts retain their paths.
 
 Old top-level `paths`, `fingerprint`, `build`, `skill_retrieval`, `evolution` and model-backend nodes are rejected. Old signatures and layouts are not reused. Rebuild with the new configuration; old directories are neither migrated nor deleted automatically. Failed refreshes preserve the last published version; cancellation prevents publication.
 
@@ -570,6 +579,10 @@ Generally, from highest to lowest: **values you save in the web Configuration UI
 
 ---
 
+### Enterprise link mTLS
+
+In an enterprise `full` deployment, `JIUWENSWARM_LINK_MTLS_MODE=enforce` uses mutual TLS for internal HTTP/SSE traffic. The user and management planes share Gateway port `19000`. When `enforce` is set, AgentServer requires an explicit edition. For the enterprise edition, AgentServer requires its TLS identity, and the user Web backend rejects WebSocket upgrades. Enterprise `off` and the personal edition follow their existing transport settings.
+
 ## 11. Skill Sync Configuration (Split Server / Client Deployment)
 
 When the Server and the Client are deployed separately, each side keeps its own skill library (`~/.jiuwenswarm/agent/workspace/skills/`). The skill sync API (`/skill-sync/*`: diff / package / apply) lets a client synchronize its local skills with the server. The capability is **off by default** and must be enabled explicitly.
@@ -664,6 +677,39 @@ Re-enabling the switch starts the writer again. Saving the file alone does not
 synchronously stop an idle process's provider or writer. Code shares the Agent
 lifecycle; it does not introduce a separate observability switch.
 
+## Starting local JiuwenBox from configuration
+
+Initialization copies the resource template to `config/config.yaml` in the data directory, which defaults to `~/.jiuwenswarm/config/config.yaml`. The template disables sandbox execution by default. Set `sandbox.enabled` to `true` in the new instance's config and restart Swarm.
+
+```yaml
+sandbox:
+  enabled: true
+  type: jiuwenbox
+  startup_mode: internal
+  url: http://127.0.0.1:8321
+  use_random_token: true
+```
+
+Swarm runs the JiuwenBox installed by `openjiuwen-security`. If `policy_file` is omitted, Windows uses the packaged `windows-policy.yaml` and Linux uses `code-agent-policy.yaml`. You can provide a packaged template name or an absolute path to a custom policy.
+
+In a managed Windows sandbox, `grep` uses ripgrep when it can run inside the sandbox. It checks paths configured through `OPENJIUWEN_RG` and `ICODE_RG`, as well as installed copies available to the sandbox. If none can run, it falls back to PowerShell `Select-String`. The `type` and `multiline` options require ripgrep.
+
+On Windows, Swarm shares its managed workspace by default. To share another directory, select it as the session project or set `JIUSWARM_SANDBOX_PROJECT_DIR`.
+
+The Windows service requires a Bearer token. The example generates one for the current Swarm process. To use a fixed token, set `use_random_token` to `false` and provide `sandbox.token`.
+
+Before starting a managed Windows sandbox, Swarm runs JiuwenBox's `win_setup ensure` with the effective policy. The same process applies when the configuration already enables the sandbox and when a user runs `/sandbox enable`. An unprivileged process requests administrator approval only if the account, network rules, or directory permissions need preparation. Swarm waits up to 180 seconds, including time for administrator approval. Cancellation, timeout, and setup failure prevent that startup and are reported in the startup log or the `/sandbox enable` response.
+
+For a normal stop on Windows, Swarm attempts to send `CTRL_BREAK_EVENT` so JiuwenBox can clean up its instances and permissions. If shutdown reaches the `atexit` fallback, Swarm calls `terminate()` on the child process, skipping JiuwenBox's normal cleanup. JiuwenBox attempts to reclaim stale ACLs on its next startup.
+
+To diagnose setup separately, run the official command from the Swarm repository with its synced environment.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m jiuwenbox.supervisor.win_setup ensure --policy-path .\.venv\Lib\site-packages\jiuwenbox\configs\windows-policy.yaml
+```
+
+If using a custom policy, pass that same policy to the setup command. To disable local sandbox startup and execution, set `sandbox.enabled` to `false` and restart. Template sync preserves the sandbox mode, address, and explicit authentication settings of existing instances.
+
 ## Keeping sessions and SQLite trajectories indefinitely
 
 Merge these fields into the existing sections in `config/config.yaml` under the data directory:
@@ -683,3 +729,23 @@ trajectory_ui:
 Restart services after editing. Session archival requires an explicit operation; there is no scheduled automatic archival. These settings leave manual archive/delete operations and ordinary log/OTel file-exporter rotation available. Disk usage grows as history accumulates.
 
 When the SQLite schema is incompatible, the SQLite backup API first saves the old database, including committed WAL contents, as a standalone database. Only a successful backup permits rebuilding the active store. Archives keep the original filename and schema inside a sibling directory named `<database-filename>.schema-<old-version>.<UTC-timestamp>.<unique-id>.archive/`. They are never automatically expired or overwritten by later upgrades. Archive failure stops initialization and preserves the original database. Read archived history offline with tools compatible with its old schema; the current trajectory UI reads only the new database.
+
+
+## Remote ADX tools
+
+AgentOS uses `sandbox.type: adx-environment`. Deployment prepares the runtime, rootfs template, mounts and network policy; AgentServer binds the current node endpoint and credentials. Tool user/group names are resolved to numeric IDs in AgentServer before ADX dispatch. Existing files and workspace ownership are preserved.
+
+### Dataset evaluation
+
+Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to enter evaluation mode. The switch controls both history writes and capability assembly:
+
+Server evaluation clients select the standalone mode with `mode="normal"` when creating a session and sending requests. All channels (including Web) accept the mode; the Web UI offers no mode entry yet, so callers must pass the parameter explicitly. The server resolves the legacy `minimal` value to `normal`. The evaluation switch applies independently to Work, Code, and Normal.
+
+- Each single-agent Normal, Work or Code evaluation uses a fresh session ID. Send `session.create` and `chat.send` to the same Worker. Evaluation clients with a unique session ID can also send `chat.send` directly with explicit mode and project parameters.
+- A turn can include multiple model and tool calls. Collect the answer and usage from live responses. The Worker keeps metadata and prompt state in memory until the turn ends. It saves no transcript, checkpoint, context snapshot or usage ledger for recovery. Tool changes to the workspace persist. Evaluation reduces routine logging while retaining warnings and errors.
+- In evaluation mode, new single-agent sessions retain base prompts, file and shell tools, streaming, and context compression. Work and Code use the built-in filesystem tools and `todo_write`, with their existing image-read settings. Code also loads its existing project instruction files (`agent.md` and `claude.md`). Normal exposes `bash` and `read_file`, including its existing image-read capability.
+- Work and Code honor `progressive_tool_enabled` and `progressive_tool_optimize`. When progressive disclosure is enabled, `tool_search` and `tool_call` operate on registered deferred tools within the evaluation allowlist. Normal exposes its tools directly.
+- The first request skips optional plugins, MCP, user Rails, subagents, long-term memory, review, and approval. Set up the evaluation workspace and its execution boundary before starting the agent.
+- Evaluation disables next-input suggestions. Single-agent Work and Code text requests skip interactive A2UI instructions. Explicit A2UI client events still follow the configured A2UI settings.
+
+The option is disabled by default. Evaluation results apply to the reduced set of prompts and tools.

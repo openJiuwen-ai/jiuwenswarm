@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { RuntimeOS } from '../../utils/frontendPlatform';
 
 let reaFeatureEnabled = true;
 const reaFeatureListeners = new Set<() => void>();
@@ -35,4 +36,8 @@ export function normalizeREAEnabled(value: unknown): boolean {
     .trim()
     .toLowerCase();
   return !['0', 'false', 'no', 'off'].includes(text);
+}
+
+export function isREAPlatformSupported(runtimeOS: RuntimeOS): boolean {
+  return runtimeOS !== 'linux';
 }

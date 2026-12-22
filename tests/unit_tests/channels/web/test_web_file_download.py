@@ -675,7 +675,7 @@ def test_verified_single_user_upload_persists_without_http_bridge(
     # app_web 为函数内局部 import（from common.utils import …），patch 需落
     # utils 命名空间；paths 层一并重定向保证边界校验根一致
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+        "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
     )
     monkeypatch.setattr(
         "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
@@ -815,6 +815,28 @@ def test_valid_asset_export_token_still_downloads(monkeypatch, tmp_path):
     assert handler.response_headers["Content-Disposition"] == (
         "attachment; filename*=UTF-8''my-expert-1.2.0.zip"
     )
+
+
+def test_asset_export_download_declares_canonical_zip_mime(
+    monkeypatch, tmp_path,
+) -> None:
+    """The response must not inherit the host registry MIME for .zip."""
+    manager = WebFileDownloadManager(secret="s" * 32)
+    monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
+    file_path = tmp_path / "my-expert.zip"
+    file_path.write_bytes(b"zip-bytes")
+    token = manager.generate_token(str(file_path), expires_in=600, purpose="asset_export")
+    monkeypatch.setattr(
+        app_web.mimetypes,
+        "guess_type",
+        lambda _name: ("application/x-zip-compressed", None),
+    )
+    handler = _DownloadHandlerStub(command="GET")
+
+    _SpaStaticHandler._handle_file_download(handler, {"token": token})
+
+    assert handler.status == 200
+    assert handler.response_headers["Content-Type"] == "application/zip"
 
 
 def test_expired_upload_remains_invalid_after_artifact_download(monkeypatch, tmp_path):

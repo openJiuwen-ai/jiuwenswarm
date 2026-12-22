@@ -4,6 +4,10 @@ set -euo >/dev/null 2>&1
 # gateway 就绪检查最大重试次数（服务健康检查与部署前端口检查共用）
 GATEWAY_MAX_RETRY=15
 
+# gateway 进程的 fd 上限。systemd 默认只给软限制 1024，实例上百后新连接报
+# [Errno 24] Too many open files；与 etcd / redis 单元的取值保持一致。
+GATEWAY_NOFILE_LIMIT=65536
+
 gateway_workspace_dir() {
     local instance_name="${DEPLOY_VARS["JIUWENSWARM_INSTANCE_NAME"]:-}"
     if [ -n "${instance_name}" ]; then
@@ -28,23 +32,62 @@ gateway_get_config_dir() {
     fi
 }
 
+# Gateway 配置模板来源，优先级：
+# 1. 显式 GATEWAY_CONFIG_TEMPLATE_FILE（部署机或目标机上的文件），找不到直接报错；
+# 2. 目标机已安装 agent-gateway 包内的 resources/config.agentos.yaml，
+#    Gateway 配置项以 agent-gateway 仓为准，新增键不需要再改部署模板；
+# 3. 随部署脚本提供的模板（兜底，可能缺少 agent-gateway 新增的键）。
 gateway_get_template_file() {
     local host="$1"
-    local template="${DEPLOY_VARS["GATEWAY_CONFIG_TEMPLATE_FILE"]:-${GATEWAY_CONFIG_TEMPLATE_FILE}}"
+    local explicit="${DEPLOY_VARS["GATEWAY_CONFIG_TEMPLATE_FILE"]:-${GATEWAY_CONFIG_TEMPLATE_FILE:-}}"
+    local py="python${DEPLOY_VARS["PYTHON_VERSION"]:-3.11}"
+    local path status=0
 
-    if [ -f "${template}" ]; then
-        echo "${template}"
+    if [ -n "${explicit}" ]; then
+        if [ -f "${explicit}" ]; then
+            echo "${explicit}"
+            return 0
+        fi
+        exec_on_host "${host}" "test -f '${explicit}'" >/dev/null 2>&1 || status=$?
+        case "${status}" in
+            0) printf '%s\n' "${explicit}" ;;
+            1) echo "Gateway template not found on ${host}: ${explicit}" >&2 ;;
+            *) echo "Failed to check Gateway template on ${host} (exit ${status}): ${explicit}" >&2 ;;
+        esac
+        return "${status}"
+    fi
+
+    # 诊断信息必须走 stderr：本函数在 $(...) 中调用，stdout 只允许输出路径。
+    # python 只在模板文件存在时输出路径；exit 1 表示包未安装或包内没有该模板。
+    # 子 shell 内取 PIPESTATUS[0] 传出 exec_on_host 的退出码，避免管道吞掉
+    # SSH/远程执行失败（同 gateway_check_jiuwenswarm_home 的写法）。
+    path=$(
+        exec_on_host "${host}" \
+            "${py} -c 'import agent_gateway, pathlib, sys; p = pathlib.Path(agent_gateway.__file__).resolve().parent / \"resources\" / \"config.agentos.yaml\"; print(p) if p.is_file() else sys.exit(1)'" \
+            2>/dev/null | tr -d '\r' | tail -n 1
+        exit "${PIPESTATUS[0]}"
+    ) || status=$?
+    case "${status}" in
+        0|1) ;;
+        *)
+            echo "Failed to check agent-gateway package template on ${host} (exit ${status})" >&2
+            return "${status}"
+            ;;
+    esac
+    # 路径可能在目标机上，本地不校验存在性，由 gateway_gen_config 统一拉回本地渲染。
+    if [ -n "${path}" ]; then
+        echo "${path}"
         return 0
     fi
 
-    local status=0
-    exec_on_host "${host}" "test -f '${template}'" >/dev/null 2>&1 || status=$?
-    case "${status}" in
-        0) printf '%s\n' "${template}" ;;
-        1) echo "Gateway template not found on ${host}: ${template}" >&2 ;;
-        *) echo "Failed to check Gateway template on ${host} (exit ${status}): ${template}" >&2 ;;
-    esac
-    return "${status}"
+    if [ -f "${GATEWAY_CONFIG_TEMPLATE_FALLBACK}" ]; then
+        warning "agent-gateway package template not found on ${host} (package missing or no resources/config.agentos.yaml); falling back to ${GATEWAY_CONFIG_TEMPLATE_FALLBACK} (keys added in agent-gateway may be missing)" >&2
+        echo "${GATEWAY_CONFIG_TEMPLATE_FALLBACK}"
+        return 0
+    fi
+
+    echo "AgentOS Gateway template not found on ${host}. Install agent-gateway or set GATEWAY_CONFIG_TEMPLATE_FILE." >&2
+    return 1
 }
 
 # ADX 部署固定使用 /root；若目标机 JIUWENSWARM_HOME（或 $HOME）不是 /root 则提示，
@@ -223,6 +266,7 @@ ${exec_start_pre}ExecStart=${gw_bin}
 Environment=HOME=/root
 Restart=on-failure
 RestartSec=3
+LimitNOFILE=${GATEWAY_NOFILE_LIMIT}
 
 [Install]
 WantedBy=multi-user.target"
@@ -321,7 +365,8 @@ gateway_start_nohup() {
     fi
 
     info "Starting jiuwenswarm-gateway on ${master_host} (nohup)..."
-    exec_on_host "${master_host}" "bash -c '${start_cmd}'"
+    # nohup 自身不能设置 fd 上限，在同一 shell 内先提高软限制再拉起进程。
+    exec_on_host "${master_host}" "bash -c 'ulimit -n ${GATEWAY_NOFILE_LIMIT}; ${start_cmd}'"
 
     local retry=0
     while [ ${retry} -lt ${GATEWAY_MAX_RETRY} ]; do

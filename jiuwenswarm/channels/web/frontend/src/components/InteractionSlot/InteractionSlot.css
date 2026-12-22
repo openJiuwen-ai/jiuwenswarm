@@ -49,17 +49,15 @@
   padding-bottom: 1px;
 }
 
-/* 顶部行：标题（左）+ 动作按钮（右）；整行可点击展开/收起 */
+/* 顶部行：展开详情与提交决定是独立按钮。 */
 .auth-prompt__bar {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 11px 16px 8px;
-  cursor: pointer;
-  outline: none;
 }
 
-.auth-prompt__bar:focus-visible {
+.auth-prompt__head:focus-visible {
   box-shadow: inset 0 0 0 2px rgba(var(--color-action-primary-rgb), 0.3);
   border-radius: 12px;
 }
@@ -70,6 +68,11 @@
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
   color: var(--color-text-strong);
 }
 

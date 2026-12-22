@@ -43,13 +43,10 @@ _ENV_PREFIX: dict[Kind, str] = {"image": "VISUAL_GEN", "video": "VIDEO_GEN"}
 _SETTINGS_LABEL: dict[Kind, str] = {"image": "Image generation", "video": "Video generation"}
 _VIDEO_POLL_SECONDS = 15.0
 _VIDEO_TIMEOUT_SECONDS = 1800.0
-# The agent tool budget stays under the node cap so a cloud job can still be
-# cancelled with a little time left on the node.
-_VIDEO_TOOL_TIMEOUT_SECONDS = 1500.0
 # A 50-step MiniMax-H3 render on a self-deployed server can take far longer.
 _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS = 7200.0
 # Design image generate wait (handlers.common wraps generate_image with this).
-_IMAGE_TOOL_TIMEOUT_SECONDS = 1200.0
+_IMAGE_TOOL_TIMEOUT_SECONDS = 600.0
 _SAVED_TO = re.compile(r"^Saved to: (.+)$", re.MULTILINE)
 _PENDING_JOB = re.compile(r"^Video job (\S+) (?:submitted and still|is still) ")
 
@@ -74,28 +71,31 @@ class SlotSettings:
 _CAPABILITY: dict[Kind, str] = {"image": "visual_gen", "video": "video_gen"}
 
 
+def _resolve_backend(kind: Kind, protocol: str, api_base: str) -> str | None:
+    return gen_toolkits.effective_backend_for_slot(protocol, api_base, _CAPABILITY[kind])
+
+
 def _env_slot_settings(kind: Kind) -> SlotSettings:
     prefix = _ENV_PREFIX[kind]
     api_base = os.environ.get(f"{prefix}_API_BASE", "").strip()
-    backend = gen_toolkits.effective_backend(os.environ.get(f"{prefix}_PROTOCOL", ""), api_base)
+    protocol = os.environ.get(f"{prefix}_PROTOCOL", "")
     return SlotSettings(
         api_key=os.environ.get(f"{prefix}_API_KEY", "").strip(),
         api_base=api_base,
         model=os.environ.get(f"{prefix}_MODEL_NAME", "").strip(),
-        backend=backend,
+        backend=_resolve_backend(kind, protocol, api_base),
     )
 
 
-def _slot_from_model(model: dict) -> SlotSettings:
+def _slot_from_model(model: dict, kind: Kind) -> SlotSettings:
     connection = model.get("connection") if isinstance(model.get("connection"), dict) else {}
     api_base = str(connection.get("api_base") or "").strip()
     protocol = str(connection.get("protocol") or "")
-    backend = gen_toolkits.effective_backend(protocol, api_base)
     return SlotSettings(
         api_key=str(connection.get("api_key") or "").strip(),
         api_base=api_base,
         model=str(connection.get("model_name") or "").strip(),
-        backend=backend,
+        backend=_resolve_backend(kind, protocol, api_base),
     )
 
 
@@ -112,7 +112,7 @@ def slot_settings(kind: Kind) -> SlotSettings:
         return _env_slot_settings(kind)
     if found.model is None:
         return SlotSettings("", "", "", None)
-    return _slot_from_model(found.model)
+    return _slot_from_model(found.model, kind)
 
 
 def configured_model(kind: Kind) -> str:
@@ -120,15 +120,14 @@ def configured_model(kind: Kind) -> str:
     return slot_settings(kind).model
 
 
-def video_tool_timeout_seconds() -> float:
-    """How long one clip video call may run.
+def _video_timeout_seconds(backend: str | None) -> float:
+    """Shared timeout for the worker round, generation tool and job polling."""
+    return _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS if backend == gen_toolkits.VLLM_OMNI else _VIDEO_TIMEOUT_SECONDS
 
-    vLLM-Omni shares the long poll budget. Other backends keep the shorter
-    tool budget that sits inside the 1800s node cap.
-    """
-    if slot_settings("video").backend == gen_toolkits.VLLM_OMNI:
-        return _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS
-    return _VIDEO_TOOL_TIMEOUT_SECONDS
+
+def video_tool_timeout_seconds() -> float:
+    """Resolve the video budget for the currently selected model."""
+    return _video_timeout_seconds(slot_settings("video").backend)
 
 
 def image_tool_timeout_seconds() -> float:
@@ -162,9 +161,15 @@ def _endpoint_problem(kind: Kind, settings: SlotSettings, where: str) -> str | N
     if not settings.complete:
         return f"{label} is not configured: set the API URL, API key and model in Settings > {where}."
     if settings.backend is None:
+        supported = (
+            "MiniMax, BytePlus ModelArk / Volcengine, Alibaba DashScope, "
+            "vLLM-Omni, OpenRouter or OpenAI-compatible image"
+            if kind == "image"
+            else "MiniMax, BytePlus ModelArk / Volcengine, Alibaba DashScope, "
+            "vLLM-Omni or OpenRouter"
+        )
         return (
-            f"{label} for Design needs a MiniMax, BytePlus ModelArk / Volcengine, Alibaba DashScope, "
-            f"vLLM-Omni or OpenRouter endpoint; {settings.api_base} is not one of them. "
+            f"{label} for Design needs a {supported} endpoint; {settings.api_base} is not one of them. "
             f"Change it in Settings > {where}."
         )
     return None
@@ -323,9 +328,7 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
         request.reference_mode, bool(request.reference_file),
     )
     result = await gen_toolkits.submit_video(target, video_request, save_dir)
-    timeout = (
-        _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS if target.backend == gen_toolkits.VLLM_OMNI else _VIDEO_TIMEOUT_SECONDS
-    )
+    timeout = _video_timeout_seconds(target.backend)
     deadline = time.monotonic() + timeout
     pending = _PENDING_JOB.match(result)
     while pending and time.monotonic() < deadline:

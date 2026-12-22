@@ -97,6 +97,43 @@ test('a non-native, non-OpenRouter endpoint stays unsupported', () => {
   assert.equal(designGenerationProtocolSupported('', ''), false);
 });
 
+test('the standard OpenAI Images API is selectable for visual_gen but not video_gen', () => {
+  // design_openrouter merge: the OpenRouter/host-fallback check above must
+  // combine with the visual_gen-only OpenAI Images API allowance, not replace
+  // it -- an "openai" row is a choice for images but never for video.
+  assert.equal(designGenerationProtocolSupported('openai', 'https://api.openai.com/v1', 'visual_gen'), true);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://api.openai.com/v1', 'video_gen'), false);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://api.openai.com/v1'), false);
+
+  const openaiImageModel = model({
+    model_id: 'visual-openai',
+    display_name: 'gpt-image-2',
+    protocol: 'openai',
+    provider: 'OpenAI',
+    api_base: 'https://api.openai.com/v1',
+  });
+  const supportedImages = supportedModelsForSlot([...models, openaiImageModel], 'visual_gen');
+  assert.ok(supportedImages.some((item) => item.model_id === 'visual-openai'));
+
+  const openaiAsVideoModel = model({
+    model_id: 'video-openai',
+    display_name: 'gpt-image-2-as-video',
+    capabilities: ['video_gen'],
+    protocol: 'openai',
+    provider: 'OpenAI',
+    api_base: 'https://api.openai.com/v1',
+  });
+  const supportedVideos = supportedModelsForSlot([...models, openaiAsVideoModel], 'video_gen');
+  assert.ok(!supportedVideos.some((item) => item.model_id === 'video-openai'));
+});
+
+test('an OpenRouter-routed openai/* model still goes through OpenRouter, not the Images API', () => {
+  // image_backend_from_protocol keeps OpenRouter endpoints on the OpenRouter
+  // path even when the model family prefix is "openai" -- the picker must
+  // agree, or an OpenRouter openai/* image model would wrongly look native.
+  assert.equal(designGenerationProtocolSupported('openai', 'https://openrouter.ai/api/v1', 'visual_gen'), true);
+});
+
 test('a native host is detected even when the saved protocol label is missing or wrong', () => {
   // connection.protocol is free text (no enum constraint), so a row can be
   // saved with a mismatched label (e.g. "openai") while api_base is a real

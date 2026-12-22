@@ -39,8 +39,13 @@ async def test_sdk_rule_reaches_enterprise_question_without_changing_approval(
     }
     rail = PermissionInterruptRail(config=config)
     args = {"path": "example.txt", "content": "example"}
-    result = await rail._engine.check_permission("write_file", args)
-    assert result.needs_approval and result.matched_rule == expected
+    # P3-2：rail 不再持有 _engine；判定经 manager 按 rail 的 key 寻址。
+    from agent_shield.tool_permission import get_permission_manager
+
+    result = await get_permission_manager().check_permission(
+        "write_file", args, key=rail.permission_key,
+    )
+    assert result.permission.value == "ask" and result.matched_rule == expected
     call = ToolCall(id="call-rule-display", name="write_file", type="function", arguments='{"path":"example.txt"}')
     interaction = permission_interaction(rail._build_interrupt_metadata(call, result))
     interaction["value"]["message"] = rail._build_message(call, result)
@@ -70,7 +75,9 @@ async def test_sdk_rule_reaches_enterprise_question_without_changing_approval(
     expected_question["question"] = personal_question["question"].split("；选择「永久记住」", 1)[0]
     assert enterprise == expected_enterprise
     assert interaction == original
-    assert result.needs_approval and result.matched_rule == expected
+    # shield PermissionResult 无 needs_approval 字段（旧引擎模型残留）；
+    # "需审批"语义由上方 result.permission.value == "ask" 锁定。
+    assert result.matched_rule == expected
 
 
 @pytest.mark.parametrize("edition", ["personal", ""])

@@ -19,7 +19,7 @@ description: 从自然语言创建可被 JiuwenSwarm 加载和安装的专家团
 
 完整读取 [references/package-spec.md](references/package-spec.md) 的包结构和成员内容规范，在当前任务的可写目录创建 `<group-id>/`。ID 使用小写 kebab-case，目录名必须等于顶层 manifest 的 `name`。
 
-包内包括根 `manifest.json`、`README.md`，以及每个角色的 `manifest.json` 和 persona。Leader 另有 `AGENT.md`，普通成员不得有 `AGENT.md`。成员专用技能放在 `agents/<角色 ID>/skills/<skill-id>/SKILL.md`，并在该成员 manifest 的 `skills` 中以相对成员目录的 `skills/<skill-id>` 声明。只有团队共享技能放在与 `agents/` 同级的根 `skills/` 下；根目录技能会共享给所有角色，不要把成员专用技能集中放在那里。没有实际需要时不创建技能。
+包内包括根 `manifest.json`、`README.md`，以及每个角色的 `manifest.json` 和 persona（按 [package-spec](references/package-spec.md) 使用 `persona/{zh,en}/` 双语目录）。Leader 另有成对的 `AGENT.zh.md` / `AGENT.en.md`，普通成员不得有任何 `AGENT.md` / `AGENT.*.md`。成员专用技能放在 `agents/<角色 ID>/skills/<skill-id>/SKILL.md`，并在该成员 manifest 的 `skills` 中以相对成员目录的 `skills/<skill-id>` 声明。只有团队共享技能放在与 `agents/` 同级的根 `skills/` 下；根目录技能会共享给所有角色，不要把成员专用技能集中放在那里。没有实际需要时不创建技能。
 
 不要直接写安装目录或 marketplace.json，不改内置资产。专家团与单专家路径不同：最终由运行时导入至 `<JiuwenSwarm 用户工作区>/.agent_teams/agent_groups/local/<group-id>/`。由运行环境确定用户工作区，不硬编码用户路径或借用 agent-creator 的注册脚本。
 

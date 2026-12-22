@@ -1,6 +1,6 @@
 """The Web UI proxy honours every override its ``_proxy_http`` signature accepts.
 
-The signature merges develop's target, path, login-surface and SSE options with release's
+The signature merges develop's target, path and SSE options with release's
 streaming; each option must take effect rather than be accepted and dropped.
 """
 
@@ -42,7 +42,7 @@ def _upstream(seen: list[dict], *, events: threading.Event | None = None):
             pass
 
         def do_GET(self) -> None:  # noqa: N802
-            seen.append({"path": self.path, "surface": self.headers.get_all("X-Jiuwen-Web-Surface") or []})
+            seen.append({"path": self.path, "host": self.headers.get("Host")})
             if events is None:
                 body = b"ok"
                 self.send_response(200)
@@ -91,15 +91,15 @@ def test_a_target_override_sends_the_request_to_that_backend(tmp_path):
     assert [item["path"] for item in other_seen] == ["/api/login"]
 
 
-def test_the_login_surface_replaces_a_header_sent_by_the_browser(tmp_path):
+def test_proxy_keeps_public_host_for_registered_callback_selection(tmp_path):
     seen: list[dict] = []
     with _serve(_upstream(seen)) as upstream_port:
-        with _proxy(upstream_port, tmp_path, login_surface="user") as port:
+        with _proxy(upstream_port, tmp_path) as port:
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-            connection.request("GET", "/idp/me", headers={"x-jiuwen-web-surface": "admin"})
+            connection.request("GET", "/idp/me")
             assert connection.getresponse().status == 200
             connection.close()
-    assert seen[0]["surface"] == ["user"], "only the host's login surface reaches the backend"
+    assert seen[0]["host"] == f"127.0.0.1:{port}"
 
 
 def test_an_event_stream_is_forwarded_as_it_arrives_and_then_closed(tmp_path):

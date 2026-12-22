@@ -27,9 +27,6 @@ from jiuwenswarm.extensions.runtime_management_extension.pod_rest_map import (
     assemble_rest_request,
 )
 
-_AGENT_ID = "EyMFedy4mZ0b8btF1gxJFjsq4FOl7Pj6m2EYP3Ecmu7"
-
-
 def _envelope(method: str, **kwargs) -> E2AEnvelope:
     return E2AEnvelope(
         request_id="req-1",
@@ -120,7 +117,7 @@ def test_identity_headers_carry_cron_meta_like_websocket_channel_context() -> No
     )
 
 
-def test_identity_headers_carry_agent_display_identity(
+def test_identity_headers_carry_template_references(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
@@ -130,21 +127,19 @@ def test_identity_headers_carry_agent_display_identity(
         channel_context={
             "routing": {"group_id": "g", "bot_id": "b"},
             "agent_identity": {
-                "agent_name": "agent_" + _AGENT_ID,
-                "agent_id": _AGENT_ID,
                 "runtime_template_id": "rt-1",
                 "agent_template_id": "tpl-1",
             },
         },
     )
     headers = assemble_rest_request(envelope, base_url="http://10.0.0.8:8766").headers
-    assert headers["X-Agent-Identity-Id"] == _AGENT_ID
     assert headers["X-Runtime-Template-Id"] == "rt-1"
     assert headers["X-Agent-Template-Id"] == "tpl-1"
+    assert "X-Agent-Identity-Id" not in headers
     assert "X-Agent-Name" not in headers
 
 
-def test_identity_headers_absent_without_display_identity(
+def test_identity_headers_absent_without_template_references(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
@@ -161,10 +156,10 @@ def test_identity_headers_absent_without_display_identity(
         assert name not in headers
 
 
-def test_identity_headers_personal_skips_display_identity(
+def test_identity_headers_personal_skips_template_references(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Personal edition drops display identity even when the envelope carries it."""
+    """Personal edition drops template references even when the envelope carries them."""
     monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     envelope = _envelope(
         "chat.send",
@@ -172,8 +167,6 @@ def test_identity_headers_personal_skips_display_identity(
         channel_context={
             "routing": {"group_id": "g", "bot_id": "b"},
             "agent_identity": {
-                "agent_name": "agent_" + _AGENT_ID,
-                "agent_id": _AGENT_ID,
                 "runtime_template_id": "rt-1",
                 "agent_template_id": "tpl-1",
             },
@@ -300,6 +293,25 @@ def test_skills_list_uses_the_dedicated_url() -> None:
     assert sent.used_rpc_fallback is False
     assert sent.query is not None
     assert sent.query["session_id"] == "sess-1"
+
+
+def test_skills_list_page_uses_the_query_url() -> None:
+    sent = assemble_rest_request(
+        E2AEnvelope(
+            request_id="req-1",
+            channel="web",
+            method="skills.list_page",
+            session_id="sess-1",
+            params={"session_id": "sess-1", "page": "2", "query": "weather"},
+        ),
+        base_url="http://10.0.0.8:8766",
+    )
+    assert sent.verb == "GET"
+    assert sent.url == "http://10.0.0.8:8766/api/v1/skills/query"
+    assert sent.used_rpc_fallback is False
+    assert sent.query is not None
+    assert sent.query["page"] == "2"
+    assert sent.query["query"] == "weather"
 
 
 def test_methods_without_handlers_are_not_sent_anywhere() -> None:
@@ -521,6 +533,18 @@ def test_session_delete_is_registered_for_rpc() -> None:
     dispatch = Path(__file__).resolve().parents[3] / "jiuwenswarm" / "server" / "dispatch.py"
     text = dispatch.read_text(encoding="utf-8")
     assert "ReqMethod.SESSION_DELETE: handle_session_delete" in text
+
+
+def test_cron_sessions_delete_uses_dedicated_url() -> None:
+    envelope = _envelope("cron.sessions.delete")
+    envelope.params = {"cron_id": "job-1"}
+    request = assemble_rest_request(envelope, base_url="http://10.0.0.8:8766")
+    assert request.verb == "DELETE"
+    assert request.url == "http://10.0.0.8:8766/api/v1/cron/job-1/sessions"
+    assert request.json_body == {}
+    dispatch = Path(__file__).resolve().parents[3] / "jiuwenswarm" / "server" / "dispatch.py"
+    text = dispatch.read_text(encoding="utf-8")
+    assert "ReqMethod.CRON_SESSIONS_DELETE: handle_cron_sessions_delete" in text
 
 
 @pytest.mark.parametrize(

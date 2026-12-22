@@ -16,6 +16,7 @@ import {
   toActivity,
   toChannelMessage,
   toChatRequest,
+  toStreamEvent,
   toColleague,
   toModelCatalog,
   upsertConversation,
@@ -584,6 +585,16 @@ test('a handed-off file becomes a download card and ignores foreign links', () =
   assert.equal(formatSharedFileSize(512), '512 B');
   assert.equal(formatSharedFileSize(1280), '1.3 KB');
   assert.equal(formatSharedFileSize(2 * 1024 * 1024), '2 MB');
+  assert.equal(formatSharedFileSize(0), '0 B');
+  assert.equal(formatSharedFileSize(1023), '1023 B');
+  assert.equal(formatSharedFileSize(1024), '1 KB');
+  assert.equal(formatSharedFileSize(1048575), '1 MB');
+  assert.equal(formatSharedFileSize(1048576), '1 MB');
+  assert.equal(formatSharedFileSize(1024 ** 3), '1 GB');
+  assert.equal(formatSharedFileSize(5 * 1024 ** 3), '5 GB');
+  assert.equal(formatSharedFileSize(1024 ** 4), '1 TB');
+  assert.equal(formatSharedFileSize(-1), '0 B');
+  assert.equal(formatSharedFileSize(Number.NaN), '0 B');
   assert.equal(toChatRequest({ ...wireRequest, recovery: { decision: 'rerun' } }).recovery, null);
 });
 
@@ -1011,3 +1022,133 @@ test('reply mode saves independently of a deleted model and never publishes pend
     assert.equal(saved.capabilities.model, 'removed#9');
   }
 });
+
+
+test('private reasoning stays separate from replies and stale polling cannot erase it', () => {
+  const list = [toChatRequest(running)];
+  const reason = (kind, seq, text = '', segmentId = 'execution:1') => step(kind, seq, text, {
+    segmentId, startedAt: 1796100000000, updatedAt: 1796100000000 + seq,
+  });
+  const thinking = replay(list, reason('reasoning', 1, '先分析'), reason('reasoning', 2, '地图规则'));
+  assert.equal(thinking[0].reasoning[0].text, '先分析地图规则');
+  assert.equal(thinking[0].draft, null);
+  assert.deepEqual(thinking[0].replies, []);
+  assert.equal(mergeChatRequest(thinking, toChatRequest(running))[0].reasoning[0].text, '先分析地图规则');
+  const done = replay(thinking, reason('reasoning_end', 3));
+  assert.equal(done[0].reasoning[0].closed, true);
+  assert.equal(replay(done, reason('reasoning', 1, '重复'))[0].reasoning[0].text, '先分析地图规则');
+  const final = mergeChatRequest(done, toChatRequest(wireRequest));
+  assert.equal(final[0].reasoning[0].closed, true);
+  assert.deepEqual(final[0].replies, ['进展如下']);
+});
+
+test('private history restores reasoning and terminal requests close unfinished segments', () => {
+  const restored = toChatRequest({ ...wireRequest, reasoning: [null, 42, 'invalid', [], {}, {
+    execution_id: 'exe-1', segment_id: 'execution:1',
+    seq: 4, text: '检查边界', started_at: 1796100000000, updated_at: 1796100000010, closed: false }] });
+  assert.equal(restored.reasoning.length, 1);
+  assert.equal(restored.reasoning[0].text, '检查边界');
+  assert.equal(restored.reasoning[0].closed, true);
+});
+
+for (const kind of ['ended', 'delta', 'segment']) {
+  test(`private ${kind} only closes reasoning from its own execution`, () => {
+    const polled = toChatRequest({ ...running, reasoning: [
+      { execution_id: 'exe-1', segment_id: 'exe-1:1', seq: 1, text: '上一轮思考', closed: false },
+      { execution_id: 'exe-2', segment_id: 'exe-2:1', seq: 1, text: '新轮思考', closed: false },
+    ] });
+    const updated = replay([polled], step(kind, 3, kind === 'delta' ? '上一轮回复' : ''));
+    assert.equal(updated[0].reasoning[0].closed, true);
+    assert.equal(updated[0].reasoning[1].closed, false);
+
+    const continued = replay(updated, step('reasoning', 2, '继续', {
+      executionId: 'exe-2', segmentId: 'exe-2:1', offset: 4,
+    }));
+    assert.equal(continued[0].reasoning[1].text, '新轮思考继续');
+    assert.equal(continued[0].reasoning[1].closed, false);
+  });
+}
+
+test('ending an already closed execution leaves another execution reasoning unchanged', () => {
+  const requests = [toChatRequest({ ...running, reasoning: [
+    { execution_id: 'exe-1', segment_id: 'exe-1:1', seq: 2, text: '上一轮思考', closed: true },
+    { execution_id: 'exe-2', segment_id: 'exe-2:1', seq: 1, text: '新轮思考', closed: false },
+  ] })];
+  assert.equal(applyStreamEvent(requests, step('ended', 3)), requests);
+});
+
+
+test('a coalesced private reasoning frame overlaps a polled prefix without duplicating text', () => {
+  const polled = toChatRequest({ ...running, reasoning: [{ execution_id: 'exe-1', segment_id: 'phase-1',
+    seq: 1, text: '先分析', closed: false, started_at: 1796100000000, updated_at: 1796100000001 }] });
+  const updated = applyStreamEvent([polled], step('reasoning', 2, '先分析地图规则', {
+    segmentId: 'phase-1', offset: 0, startedAt: 1796100000000, updatedAt: 1796100000002,
+  }));
+  assert.equal(updated[0].reasoning[0].text, '先分析地图规则');
+  const duplicate = applyStreamEvent(updated, step('reasoning', 2, '先分析地图规则', { segmentId: 'phase-1', offset: 0 }));
+  assert.equal(duplicate, updated);
+});
+
+
+test('private reasoning preserves emoji when applying browser character offsets', () => {
+  const list = [toChatRequest(running)];
+  const first = applyStreamEvent(list, step('reasoning', 1, '🧠', { segmentId: 'emoji', offset: 0 }));
+  const second = applyStreamEvent(first, step('reasoning', 2, '检查规则', { segmentId: 'emoji', offset: 2 }));
+  assert.equal(second[0].reasoning[0].text, '🧠检查规则');
+});
+
+test('private tool progress preserves completed results across stale queries and execution-local call IDs', () => {
+  const tool = { execution_id: 'exe-1', tool_call_id: 'read-1', seq: 2, tool_name: 'read_file',
+    args_summary: '{"file_path":"rules.txt"}', status: 'pending', result_summary: '',
+    started_at: 1000, updated_at: 1000 };
+  const initial = toChatRequest({ ...running, tools: [tool] });
+  assert.equal(initial.tools[0].status, 'pending');
+  const event = toStreamEvent({ kind: 'tool', agent_id: 'agent-1', request_id: 'req-1', execution_id: 'exe-1',
+    seq: 4, tool: { ...tool, seq: 4, status: 'succeeded', result_summary: '地图规则', started_at: 2000, updated_at: 2000 } });
+  assert.ok(event);
+  const completed = applyStreamEvent([initial], event);
+  assert.equal(completed[0].tools[0].status, 'succeeded');
+  assert.equal(completed[0].tools[0].startedAt, 1000);
+  assert.equal(completed[0].tools[0].resultSummary, '地图规则');
+  assert.equal(completed[0].draft, null, 'tool events must not become reply drafts');
+  const restored = mergeChatRequest(completed, initial);
+  assert.equal(restored[0].tools[0].status, 'succeeded');
+  assert.equal(restored[0].tools[0].seq, 4);
+  const retried = applyStreamEvent(restored, { ...event, executionId: 'exe-2', seq: 1,
+    tool: { ...event.tool, executionId: 'exe-2', seq: 1, status: 'failed', resultSummary: '文件不存在' } });
+  assert.equal(retried[0].tools.length, 2);
+  assert.equal(retried[0].tools[1].status, 'failed');
+  assert.equal(toStreamEvent({ ...event, kind: 'tool', tool: {} }), null);
+});
+
+test('private terminal history marks unfinished tool results unknown without inventing success', () => {
+  const request = toChatRequest({ ...wireRequest, tools: [
+    { execution_id: 'exe-1', tool_call_id: 'write-1', seq: 2, tool_name: 'write_file',
+      args_summary: 'redacted', status: 'pending', result_summary: '', started_at: 1000, updated_at: 1000 },
+  ] });
+  assert.equal(request.tools[0].status, 'unknown');
+  assert.equal(request.tools[0].resultSummary, '');
+});
+
+test('toModelCatalog parses placeholder_models with a strict reason_key whitelist', () => {
+  const catalog = toModelCatalog({
+    models: [],
+    placeholder_models: [
+      { alias: 'DeepSeek-V4-Flash', index: 0, reason_key: 'placeholder' },
+      { alias: 'broken', index: 1, reason_key: 'incomplete' },
+      { alias: 'bad-config', index: 2, reason_key: 'invalid' },
+      { alias: 'dropped-unknown', index: 3, reason_key: 'unknown-reason' },
+      { index: 4, reason_key: 'placeholder' },
+      { alias: 'dropped-nonnumeric', index: 'not-a-number', reason_key: 'placeholder' },
+    ],
+    current_selection: '',
+    current_display_name: '',
+  });
+  assert.deepEqual(catalog.placeholderModels, [
+    { alias: 'DeepSeek-V4-Flash', index: 0, reasonKey: 'placeholder' },
+    { alias: 'broken', index: 1, reasonKey: 'incomplete' },
+    { alias: 'bad-config', index: 2, reasonKey: 'invalid' },
+    { alias: 'dropped-nonnumeric', index: 0, reasonKey: 'placeholder' },
+  ], '合法三值映射保留；未知 reason_key 与 alias 缺失条目丢弃；index 数字归一');
+});
+

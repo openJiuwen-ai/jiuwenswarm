@@ -1395,7 +1395,7 @@ async def test_goal_get_does_not_apply_pending_session_reload(monkeypatch):
     goal_manager.peek.return_value = None
     monkeypatch.setattr(child, "_get_goal_manager", lambda: goal_manager)
     monkeypatch.setattr(child, "reload_agent_config", AsyncMock())
-    monkeypatch.setattr(parent, "_evict_idle_session_adapters", AsyncMock())
+    monkeypatch.setattr(parent, "_schedule_idle_session_eviction", MagicMock())
     parent._session_adapters["session-a"] = child
     parent._mark_session_adapters_stale_for_reload({}, {"FREE_SEARCH_BING_ENABLED": "true"})
 
@@ -1492,6 +1492,43 @@ async def test_session_admission_reservation_does_not_double_active_count():
 
     assert child._active_session_ids.get("session-a", 0) == 0
     assert child._is_session_active("session-a") is False
+
+
+@pytest.mark.asyncio
+async def test_smart_admission_does_not_conflict_with_own_equipment_change(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    child = interface_deep.JiuWenSwarmDeepAdapter()
+    child._is_session_scoped_adapter = True
+    child._parent_session_id = "session-a"
+    child._enable_auto_permission = True
+    monkeypatch.setattr(interface_deep, "get_config", lambda: {})
+    monkeypatch.setattr(child, "_uses_smart_permission_lifecycle", lambda config: True)
+    monkeypatch.setattr(child, "_validate_auto_permission_workspace_request", MagicMock())
+    monkeypatch.setattr(
+        child, "_capture_permission_version", lambda: (child._permission_state.permission_epoch, {}, {})
+    )
+    request = AgentRequest(
+        request_id="first-with-expert", channel_id="web", req_method=ReqMethod.CHAT_SEND,
+        session_id="session-a", params={"agent_template_name": "hive"},
+    )
+
+    async def peer_observes_conflict():
+        return child._has_conflicting_inflight_turn("session-a")
+
+    async with child._permission_request_admission(request, {}):
+        assert child._is_session_active("session-a")
+        assert not child._has_conflicting_inflight_turn("session-a")
+        assert await asyncio.create_task(peer_observes_conflict())
+        child._mark_session_active("session-a")
+        try:
+            assert child._has_conflicting_inflight_turn("session-a")
+        finally:
+            child._unmark_session_active("session-a")
+
+    assert not child._is_session_active("session-a")
+    assert not child._has_conflicting_inflight_turn("session-a")
+    assert not child._permission_admission_reservations
 
 
 @pytest.mark.asyncio

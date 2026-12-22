@@ -19,31 +19,35 @@
     },
     "linux-x64": {
       "archive_type": "tar.xz",
-      "url": "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz",
+      "version": "24.22.1",
+      "npm_version": "11.19.1",
+      "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz",
       "fallback_urls": [
-        "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v26.13.0/node-v26.13.0-linux-x64.tar.xz"
+        "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v24.22.1/node-v24.22.1-linux-x64.tar.xz"
       ],
-      "size_bytes": 34083252,
-      "sha256": "d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997",
-      "destination": "rea/cache/node-v26.13.0-linux-x64.tar.xz",
-      "extract_to": "rea/runtimes/node/26.13.0",
-      "node": "node-v26.13.0-linux-x64/bin/node",
-      "npx": "node-v26.13.0-linux-x64/bin/npx",
-      "npx_cli": "node-v26.13.0-linux-x64/lib/node_modules/npm/bin/npx-cli.js"
+      "size_bytes": 32026916,
+      "sha256": "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6",
+      "destination": "rea/cache/node-v24.22.1-linux-x64.tar.xz",
+      "extract_to": "rea/runtimes/node/24.22.1",
+      "node": "node-v24.22.1-linux-x64/bin/node",
+      "npx": "node-v24.22.1-linux-x64/bin/npx",
+      "npx_cli": "node-v24.22.1-linux-x64/lib/node_modules/npm/bin/npx-cli.js"
     },
     "linux-arm64": {
       "archive_type": "tar.xz",
-      "url": "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-arm64.tar.xz",
+      "version": "24.22.1",
+      "npm_version": "11.19.1",
+      "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-arm64.tar.xz",
       "fallback_urls": [
-        "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v26.13.0/node-v26.13.0-linux-arm64.tar.xz"
+        "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v24.22.1/node-v24.22.1-linux-arm64.tar.xz"
       ],
-      "size_bytes": 34932852,
-      "sha256": "406fe3fbde1c054adff8b297c16fdb5af6659db327c1ac8acd46b56ef1af9a92",
-      "destination": "rea/cache/node-v26.13.0-linux-arm64.tar.xz",
-      "extract_to": "rea/runtimes/node/26.13.0",
-      "node": "node-v26.13.0-linux-arm64/bin/node",
-      "npx": "node-v26.13.0-linux-arm64/bin/npx",
-      "npx_cli": "node-v26.13.0-linux-arm64/lib/node_modules/npm/bin/npx-cli.js"
+      "size_bytes": 30978868,
+      "sha256": "dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e",
+      "destination": "rea/cache/node-v24.22.1-linux-arm64.tar.xz",
+      "extract_to": "rea/runtimes/node/24.22.1",
+      "node": "node-v24.22.1-linux-arm64/bin/node",
+      "npx": "node-v24.22.1-linux-arm64/bin/npx",
+      "npx_cli": "node-v24.22.1-linux-arm64/lib/node_modules/npm/bin/npx-cli.js"
     },
     "macos-x64": {
       "archive_type": "tar.gz",

@@ -2,8 +2,8 @@
 
 """Agent HTTP 入口从 ``X-*`` 头重建 ``metadata.agent_identity``.
 
-Gateway 到 AgentServer 的 REST 正文只有业务参数，展示身份走独立头；
-重建结果供 ``MultiTenantStrategy.bind_request`` 写入租户工作区。
+Gateway 到 AgentServer 的 REST 正文只有业务参数，模板引用走独立头；
+重建结果供 scope 路由 / 装备包解析 / 技能上传消费。
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def _request(headers: dict[str, str]) -> Request:
     )
 
 
-def test_rebuilds_agent_identity_from_display_headers() -> None:
+def test_rebuilds_agent_identity_from_template_headers() -> None:
     user_id, metadata = _rebuild_identity_from_headers(
         _request(
             {
@@ -45,7 +45,6 @@ def test_rebuilds_agent_identity_from_display_headers() -> None:
 
     assert user_id == "u"
     assert metadata["agent_identity"] == {
-        "agent_id": _AGENT_ID,
         "runtime_template_id": "rt-1",
         "agent_template_id": "tpl-1",
     }

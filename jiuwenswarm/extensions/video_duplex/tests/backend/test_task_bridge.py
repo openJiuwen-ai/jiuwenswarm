@@ -16,12 +16,13 @@ from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.video_duplex.backend import task_adapter
 from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
-from jiuwenswarm.extensions.video_duplex.backend.tasks.checkpoint import TaskCheckpoint
+from jiuwenswarm.server.runtime.video_task.checkpoint import TaskCheckpoint
 from jiuwenswarm.server.runtime.video_task import bridge
 from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
 from jiuwenswarm.server.runtime.video_task.server_adapter import VoiceTaskServerAdapter
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import until
+from jiuwenswarm.common import paths
 
 
 @pytest.mark.parametrize("finished_before_cancel", [False, True])
@@ -163,8 +164,7 @@ def routed_task_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "send_runtime_push", push)
     server_root = tmp_path / "agent-server"
     server_root.mkdir()
-    from jiuwenswarm.common import utils
-    monkeypatch.setattr(utils, "get_agent_root_dir", lambda tenant_key=None: server_root)
+    monkeypatch.setattr(paths, "get_agent_root_dir", lambda tenant_key=None: server_root)
     yield SimpleNamespace(
         store=store, task=task, endpoint=endpoint, request=request, frames=frames,
         acks=acks, handler=handler, push=push, server_root=server_root,
@@ -388,7 +388,7 @@ async def test_saved_scope_queries_routed_metadata_and_checks_owner(monkeypatch,
         return SimpleNamespace(ok=True, payload={"user_id": "alice"})
 
     manager = task_adapter.VideoSearchManager(
-        None, SimpleNamespace(send_request=send), log_event=lambda _: None, qwen_active=lambda: True,
+        None, SimpleNamespace(send_request=send), log_event=lambda _: None,
     )
     ws = SimpleNamespace(_web_connection_user_id=owner)
     if owner == "alice":
@@ -693,18 +693,28 @@ async def test_starting_task_cancel_revokes_admission_without_scheduler_cancel(r
             pytest.fail("A cancelled admission must never start Core")
 
 
-async def test_transcript_append_routes_to_history_without_starting_agent(monkeypatch):
-    # Exercise the transport entry point without starting the server or Agent.
+@pytest.mark.parametrize("lazy", [False, True])
+async def test_transcript_append_routes_to_history_without_starting_agent(monkeypatch, lazy):
+    # Exercise the internal dispatch boundary; production exposes it through WebSocket messages.
     # pylint: disable=protected-access
     from e2a.wire_codec import parse_agent_server_wire_unary
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.handlers import video_conversation
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
     from jiuwenswarm.server.runtime.session import lifecycle
+    from jiuwenswarm.server.worker.management_adapters import LazyAdapterRegistry
 
     server = object.__new__(AgentWebSocketServer)
-    server._adapter_registry = AdapterRegistry()
-    server._adapter_registry.register(VoiceTaskServerAdapter())
+    if lazy:
+        server._adapter_registry = LazyAdapterRegistry(
+            SimpleNamespace(
+                _agent_manager=SimpleNamespace(session_has_pending_interrupt=Mock(return_value=False)),
+                _execution_runtime=None,
+            )
+        )
+    else:
+        server._adapter_registry = AdapterRegistry()
+        server._adapter_registry.register(VoiceTaskServerAdapter())
     server._handle_gateway_cron_callback = AsyncMock(return_value=False)
     server._handle_lifecycle_request = AsyncMock(return_value=False)
     server._trigger_before_chat_request_hook = AsyncMock(side_effect=AssertionError("History must not start chat"))

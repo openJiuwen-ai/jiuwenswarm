@@ -17,6 +17,9 @@ class HubSearchRequest:
     query: str = ""
     page: int = 1
     page_size: int = 100
+    category_id: str = ""
+    order_by: str = ""
+    desc: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +47,14 @@ class HubAssetSummary:
     tags: tuple[str, ...]
     package_name: str = ""
     category_name: str = ""
+    category_id: str = ""
+    update_time: int = 0
+    publisher_name: str = ""
+    install_count: int = 0
+    view_count: int = 0
+    like_count: int = 0
+    star_count: int = 0
+    hot_score: float = 0.0
 
 
 def hub_asset_matches_visible_query(item: HubAssetSummary, query: str) -> bool:
@@ -95,6 +106,13 @@ class HubAssetDetail:
     permissions: tuple[str, ...] = ()
     has_server_script: bool | None = None
     checksum_sha256: str = ""
+    update_time: int = 0
+    publisher_name: str = ""
+    install_count: int = 0
+    view_count: int = 0
+    like_count: int = 0
+    star_count: int = 0
+    hot_score: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,11 +148,16 @@ def create_default_hub_asset_port() -> HubAssetPort:
     return HubClient()
 
 
+def hub_tls_verification_enabled() -> bool:
+    """Read the AgentServer Hub TLS setting."""
+    return os.getenv("TEAM_SKILLS_HUB_VERIFY_SSL", "").strip().lower() not in {"false", "0", "no", "off"}
+
+
 def verify_package_hub_tls(kind: HubAssetKind) -> bool:
     """Apply the AgentServer Hub TLS setting to experts and expert teams."""
     if kind not in {"agent_template", "agent_group"}:
         return True
-    return os.getenv("TEAM_SKILLS_HUB_VERIFY_SSL", "").strip().lower() not in {"false", "0", "no", "off"}
+    return hub_tls_verification_enabled()
 
 
 def create_package_hub_port(kind: HubAssetKind) -> HubAssetPort:

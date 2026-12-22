@@ -31,11 +31,12 @@ def test_configure_appends_step_timings(tmp_path):
         line for line in log_path.read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
     ]
-    steps = [line.split("\t")[3] for line in lines]
+    steps = [line.split("\t")[4] for line in lines]
     assert steps == ["uplink.veth_host", "create"]
     for line in lines:
-        start_ms, elapsed_ms, sandbox_id, _step = line.split("\t")
+        start_ms, elapsed_ms, abs_ms, sandbox_id, _step = line.split("\t")
         assert float(start_ms) >= 0
         assert float(elapsed_ms) >= 0
+        assert float(abs_ms) >= float(start_ms)
         assert sandbox_id == "sb-1"
     assert perf_trace.enabled() is False

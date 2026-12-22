@@ -55,6 +55,45 @@ class ReferenceSlot:
     node_id: str | None = None
 
 
+def covered_names(
+    slots: list[ReferenceSlot] | None,
+    graph: dict[str, Any] | None = None,
+) -> frozenset[str]:
+    """Every name the character sheets of this call answer to, casefolded.
+
+    The slot label is what the attach order calls the character; the node's own
+    config may know her by another name, and the Director writes a look lock
+    under whichever name the analysis used. Everything that asks "is she drawn?"
+    reads this one set, so the clip context and the prompt cannot disagree about
+    who a sheet already covers.
+    """
+    by_id = {
+        str(other.get("id") or ""): other
+        for other in ((graph or {}).get("nodes") or [])
+        if isinstance(other, dict)
+    }
+    names: set[str] = set()
+    for slot in slots or []:
+        if slot.role != "character":
+            continue
+        label = str(slot.label or "").strip()
+        if label:
+            names.add(label.casefold())
+        node = by_id.get(str(slot.node_id or ""))
+        if not isinstance(node, dict):
+            continue
+        config = node.get("config") if isinstance(node.get("config"), dict) else {}
+        for key in ("character_name", "cast_name", "label"):
+            value = str(config.get(key) or (node.get("label") if key == "label" else "") or "")
+            if value.strip():
+                names.add(value.strip().casefold())
+        for key in ("character_names", "cast_names"):
+            values = config.get(key)
+            if isinstance(values, list):
+                names.update(str(item).strip().casefold() for item in values if str(item).strip())
+    return frozenset(names)
+
+
 class ClipReferenceError(RuntimeError):
     """The clip declares a reference whose image does not exist.
 

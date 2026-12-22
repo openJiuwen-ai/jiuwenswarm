@@ -26,6 +26,15 @@ ROOT_PERMISSION_ANSWER_KEY = "_jiuwenswarm_root_permission_answer"
 ROOT_PERMISSION_HANDOFF_KEY = "_jiuwenswarm_root_permission_handoff"
 
 
+def validate_permission_answer_items(answers: Any) -> None:
+    """Validate the original Web input before dispatching the one normalized answer."""
+    if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
+        raise RootPermissionQueueError("permission_queue_one_answer_required")
+    options = answers[0].get("selected_options", [])
+    if not isinstance(options, list) or len(options) > 1:
+        raise RootPermissionQueueError("permission_queue_one_answer_required")
+
+
 @dataclass(slots=True)
 class RootPermissionDispatchHandoff:
     lock: asyncio.Lock
@@ -34,6 +43,7 @@ class RootPermissionDispatchHandoff:
     accepted: bool = False
     closed: bool = False
     superseded_answer: RootPermissionAnswer | None = None
+    delivery_task: asyncio.Task[bool] | None = None
 
 
 class RootPermissionDispatch:
@@ -45,6 +55,7 @@ class RootPermissionDispatch:
     def prepare_resume(
         self, inputs: dict[str, Any], *, root_session_id: str, loop_session: Any,
         client_tool_resume: bool,
+        addressed_card: ToolInvocationKeyV1 | None = None,
     ) -> dict[str, Any]:
         """Reserve the exact head or prepare an ordinary SDK ask continuation.
 
@@ -64,7 +75,10 @@ class RootPermissionDispatch:
                 raise RootPermissionQueueError("permission_queue_session_mismatch")
         if client_tool_resume:
             return put_root_nonpermission_resume_in_inputs(inputs, None)
-        answer = self._reserve_card_answer(root_session_id, query)
+        answer = (
+            self.queue.reserve_answer(root_session_id, query, addressed_card=addressed_card)
+            if addressed_card is not None else self._reserve_card_answer(root_session_id, query)
+        )
         if answer is None:
             if self.queue.has_live(root_session_id=root_session_id):
                 raise RootPermissionQueueError("nonpermission_resume_permission_conflict")

@@ -220,6 +220,7 @@ def test_new_and_existing_session_children_share_injected_ports():
             self._is_cron_execution = False
             self._personal_context_runtime_enabled = False
             self._skill_manager = None
+            self._connector_source_manager = None
             self._heartbeat_service = None
             self._permissions_changed_notifier = None
 
@@ -228,6 +229,9 @@ def test_new_and_existing_session_children_share_injected_ports():
 
         def set_personal_context_runtime_enabled(self, enabled):
             self._personal_context_runtime_enabled = enabled
+
+        def set_connector_source_manager(self, manager):
+            self._connector_source_manager = manager
 
         def set_heartbeat_service(self, service):
             self._heartbeat_service = service
@@ -329,6 +333,7 @@ async def test_interrupt_cancels_round_before_port_closes_output_and_keeps_cutov
         _permission_dispatch=SimpleNamespace(start_cutover=AsyncMock(return_value=object()), complete_cutover=complete),
         _cancel_scheduler_running_tasks=lambda: calls.append("cancel-scheduler"),
         _collect_cancelled_tools_for_session=lambda *_args, **_kwargs: [],
+        _stop_dll_guard=AsyncMock(return_value=None),
         _instance=SimpleNamespace(cancel_round=cancel_round),
         _voice_agent_task_rail=object(),
         _get_hook_services=lambda: SimpleNamespace(close_task_output=close_output),

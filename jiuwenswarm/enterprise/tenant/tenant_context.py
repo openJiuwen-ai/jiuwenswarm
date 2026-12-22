@@ -111,7 +111,7 @@ class TenantContext:
         user_id: str | None = None,
     ) -> "TenantContext":
         """Bind ``tenant_key``, optional plaintext triple, and (enterprise) paths."""
-        from jiuwenswarm.common.utils import (
+        from jiuwenswarm.common.paths import (
             get_agent_root_dir,
             get_agent_workspace_dir,
         )

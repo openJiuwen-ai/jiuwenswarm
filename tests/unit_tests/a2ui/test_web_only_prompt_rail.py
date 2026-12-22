@@ -32,6 +32,9 @@ class _FakePromptBuilder:
     def remove_section(self, name: str) -> None:
         self.sections.pop(name, None)
 
+    def has_section(self, name: str) -> bool:
+        return name in self.sections
+
 
 @pytest.mark.asyncio
 async def test_response_prompt_rail_does_not_inject_a2ui_for_non_web_channel(monkeypatch):
@@ -45,7 +48,7 @@ async def test_response_prompt_rail_does_not_inject_a2ui_for_non_web_channel(mon
 
     await rail.before_model_call(SimpleNamespace(inputs={"channel": "feishu"}))
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
 
 
@@ -61,7 +64,7 @@ async def test_response_prompt_rail_keeps_a2ui_for_web_channel(monkeypatch):
 
     await rail.before_model_call(SimpleNamespace(inputs={"channel": "web"}))
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI in rail.system_prompt_builder.sections
     content = rail.system_prompt_builder.sections[LocalSectionName.A2UI].content
     assert "browser_preflight_submit" not in content["en"]
@@ -182,7 +185,7 @@ async def test_response_prompt_rail_removes_a2ui_when_request_skips_it(monkeypat
 
     await rail.before_model_call(SimpleNamespace(inputs={"channel": "web", "skip_a2ui": True}))
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
 
 
@@ -235,7 +238,7 @@ async def test_response_prompt_rail_does_not_infer_web_from_session_prefix(
         )
     )
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
 
 
@@ -312,7 +315,7 @@ async def test_response_prompt_rail_uses_runtime_channel_for_model_call_inputs(m
 
     await rail.before_model_call(SimpleNamespace(inputs=ModelCallInputs()))
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI in rail.system_prompt_builder.sections
 
 
@@ -329,7 +332,7 @@ async def test_response_prompt_rail_keeps_tui_runtime_channel_disabled(monkeypat
 
     await rail.before_model_call(SimpleNamespace(inputs=ModelCallInputs()))
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
 
 
@@ -394,7 +397,7 @@ async def test_response_prompt_rail_does_not_default_missing_channel_to_web(monk
         SimpleNamespace(inputs=InvokeInputs(query="generate a report", conversation_id="session1"))
     )
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
 
 
@@ -419,7 +422,7 @@ async def test_response_prompt_rail_does_not_infer_channel_from_tui_session_pref
         )
     )
 
-    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert {"message_sources_and_authority", "response_delivery"} <= rail.system_prompt_builder.sections.keys()
     assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
 
 

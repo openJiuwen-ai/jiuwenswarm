@@ -1112,6 +1112,8 @@ async def test_manager_marketplace_confirm_and_shared_member_lifecycle(tmp_path,
         "symphony": {"orchestration": {"experience": {"enabled": True}}},
     })
     monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", "https://localhost")
+    # HubFixture 使用 https://localhost/*.zip；CI 可能已设置不含 localhost 的白名单。
+    monkeypatch.setenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", "localhost")
     hub = HubFixture()
     manager = SkillManager(workspace_dir=str(tmp_path))
     monkeypatch.setattr(manager, "_get_mirror_skills_dirs", lambda: [])
@@ -1331,7 +1333,7 @@ async def test_skill_mutations_run_off_event_loop_and_report_lock_contention(
     monkeypatch.setattr(manager_module, "_SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS", 0)
     loop_thread = threading.get_ident()
     worker_threads = []
-    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_enterprise_skills_uninstall"
+    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_skills_uninstall"
     original = getattr(inventory_commit_manager, target)
 
     def record_thread(params):
@@ -1355,31 +1357,29 @@ async def test_skill_mutations_run_off_event_loop_and_report_lock_contention(
 
 @pytest.mark.asyncio
 async def test_skill_toggle_waits_out_a_short_inventory_lock(inventory_commit_manager, monkeypatch):
-    import threading
-
-    monkeypatch.setattr(manager_module, "_SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr(manager_module, "_SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS", 15)
     _write_skill(inventory_commit_manager._skills_dir / "first-skill", "first-skill")
-    held, release = threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    contended = asyncio.Event()
+    mutex = inventory_mutex(inventory_commit_manager.skills_dir)
+    acquire_once = mutex._acquire
 
-    def hold_lock():
-        with inventory_mutex(inventory_commit_manager._skills_dir):
-            held.set()
-            assert release.wait(2)
+    def observe_acquisition():
+        acquire_once()
+        if not mutex.is_locked:
+            loop.call_soon_threadsafe(contended.set)
 
-    holder = threading.Thread(target=hold_lock)
-    holder.start()
+    monkeypatch.setattr(mutex, "_acquire", observe_acquisition)
+    mutex.acquire()
+    task = asyncio.create_task(
+        inventory_commit_manager.handle_skills_toggle({"name": "first-skill", "enabled": False})
+    )
     try:
-        assert held.wait(2)
-        task = asyncio.create_task(
-            inventory_commit_manager.handle_skills_toggle({"name": "first-skill", "enabled": False})
-        )
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(contended.wait(), timeout=10)
         assert not task.done()
-        release.set()
-        result = await task
     finally:
-        release.set()
-        holder.join(timeout=2)
+        mutex.release()
+        result = await task
 
     assert result["success"] is True
     assert result["enabled"] is False
@@ -1401,7 +1401,7 @@ async def test_nonenterprise_mutation_does_not_block_event_loop(
         assert release.wait(5)
         return {"success": True}
 
-    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_enterprise_skills_uninstall"
+    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_skills_uninstall"
     monkeypatch.setattr(inventory_commit_manager, target, slow_mutation)
     task = asyncio.create_task(
         getattr(inventory_commit_manager, f"handle_skills_{operation}")({"name": "first-skill"})

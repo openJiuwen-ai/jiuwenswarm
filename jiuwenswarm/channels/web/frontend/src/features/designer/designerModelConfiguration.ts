@@ -9,15 +9,19 @@ export type DesignGenerationSelection = Record<DesignGenerationSlot, string | nu
 // Keep this aligned with gen_toolkits.NATIVE_BACKENDS.
 const DESIGN_NATIVE_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni']);
 // Mirrors gen_toolkits.py's _MINIMAX_HOST / _MODELARK_HOST / _DASHSCOPE_HOST /
-// _OPENROUTER_HOST exactly - a saved protocol label is free text (no enum
-// constraint in multimodal_models.py), so a row can have a missing or
-// mismatched protocol (e.g. "openai") while its api_base is still a real
-// vendor host; the backend falls back to host detection in that case, and
-// the picker must too or it disagrees with what a call actually supports.
+// _OPENROUTER_HOST / _OPENAI_HOST exactly - a saved protocol label is free
+// text (no enum constraint in multimodal_models.py), so a row can have a
+// missing or mismatched protocol (e.g. "openai") while its api_base is still
+// a real vendor host; the backend falls back to host detection in that case,
+// and the picker must too or it disagrees with what a call actually supports.
 const MINIMAX_HOST = /(^|\.)minimax(i)?\.(io|com)$/i;
 const MODELARK_HOST = /^ark\.[\w-]+\.(bytepluses\.com|volces\.com)$/i;
 const DASHSCOPE_HOST = /^dashscope(-intl)?\.aliyuncs\.com$/i;
 const OPENROUTER_HOST = /(^|\.)openrouter\.ai$/i;
+// Standard OpenAI Images API (/images/generations & /images/edits); image-only.
+// Keep aligned with gen_toolkits.OPENAI / image_backend_from_protocol and
+// design_generation_selection's visual_gen handling.
+const OPENAI_HOST = /^api\.openai\.com$/i;
 
 /** Mirrors gen_toolkits.py's _host_of: scheme is optional, unlike a plain URL parse. */
 function hostOf(apiBase: string): string {
@@ -53,6 +57,22 @@ function isOpenRouterConnection(protocol: string, apiBase: string): boolean {
 }
 
 /**
+ * The image-generation backend for a saved protocol and API URL, or null.
+ * Extends ``nativeBackendFromProtocol`` with the standard OpenAI Images API
+ * (``protocol === 'openai'`` or host ``api.openai.com``), while keeping an
+ * OpenRouter-routed connection on the OpenRouter path even for an
+ * ``openai/*`` model. Keep aligned with gen_toolkits.image_backend_from_protocol.
+ */
+function imageBackendFromProtocol(protocol: string, apiBase: string): string | null {
+  const native = nativeBackendFromProtocol(protocol, apiBase);
+  if (native !== null) return native;
+  const host = hostOf(apiBase);
+  if (protocol === 'openrouter' || OPENROUTER_HOST.test(host)) return null;
+  if (protocol === 'openai' || OPENAI_HOST.test(host)) return 'openai';
+  return null;
+}
+
+/**
  * The backend a generation call would actually use for this connection, or
  * null when none applies. Keep aligned with gen_toolkits.effective_backend.
  */
@@ -63,19 +83,38 @@ function effectiveBackend(protocol: string, apiBase: string): string | null {
 }
 
 /**
+ * Like ``effectiveBackend``, but ``slot === 'visual_gen'`` also recognizes
+ * the standard OpenAI Images API before falling back to the OpenRouter check.
+ * Every other slot stays vendor-native-or-OpenRouter only. Keep aligned with
+ * gen_toolkits.effective_backend_for_slot.
+ */
+function effectiveBackendForSlot(
+  protocol: string,
+  apiBase: string,
+  slot: DesignGenerationSlot | undefined,
+): string | null {
+  if (slot !== 'visual_gen') return effectiveBackend(protocol, apiBase);
+  const backend = imageBackendFromProtocol(protocol, apiBase);
+  if (backend === null && apiBase && isOpenRouterConnection(protocol, apiBase)) return 'openrouter';
+  return backend;
+}
+
+/**
  * True when Design can call this generation connection: a vendor-native
  * protocol/host, or an OpenRouter-routed one (Design's own generation call
  * drives OpenRouter natively, reference images included - see
- * ``media_generation.py``'s module docstring). Keep aligned with
- * gen_toolkits.effective_backend / design_generation_selection.py.
+ * ``media_generation.py``'s module docstring). ``slot === 'visual_gen'``
+ * additionally recognizes the standard OpenAI Images API. Keep aligned with
+ * gen_toolkits.effective_backend_for_slot / design_generation_selection.py.
  */
 export function designGenerationProtocolSupported(
   protocol: string | null | undefined,
   apiBase: string | null | undefined = '',
+  slot?: DesignGenerationSlot,
 ): boolean {
   const normalizedProtocol = String(protocol ?? '').trim().toLowerCase();
   const normalizedApiBase = String(apiBase ?? '').trim();
-  return effectiveBackend(normalizedProtocol, normalizedApiBase) !== null;
+  return effectiveBackendForSlot(normalizedProtocol, normalizedApiBase, slot) !== null;
 }
 
 /** Every multimodal model that can generate this modality, in catalogue order. */
@@ -92,7 +131,7 @@ export function supportedModelsForSlot(
   slot: DesignGenerationSlot,
 ): PublicMultimodalModel[] {
   return modelsForSlot(models, slot).filter(
-    (model) => designGenerationProtocolSupported(model.protocol, model.api_base),
+    (model) => designGenerationProtocolSupported(model.protocol, model.api_base, slot),
   );
 }
 

@@ -1437,7 +1437,7 @@ def _normalize_llm_analysis(
     # binding are built from it, and there is no honest place to invent here.
     named_scene_ids = {sc["id"] for sc in norm_scenes if sc["name"]}
     unnamed = sorted({str(sh["setting_id"]) for sh in norm_shots} - named_scene_ids)
-    if unnamed:
+    if unnamed and not (allow_empty_cast and not norm_scenes):
         logger.warning("Designer analysis has shots without a named scene: %s", ", ".join(unnamed))
         return None
     audio = parsed.get("audio") if isinstance(parsed.get("audio"), dict) else base.get("audio")
@@ -1696,8 +1696,12 @@ async def analyze_creative_brief(
             + duration_rule
             + (
                 "Attached images are image 1, image 2, ... in that order. Look at each one. "
+                "If nobody appears in the requested video, use characters: []. "
+                "If the image supplies the entire setting, "
+                "scenes may be empty. "
                 "reference_reads.subject is character when the image is a person who will "
-                "perform (set character_id to that characters[].id) — default is use the "
+                "perform (map each identified characters[].id to its visual cue "
+                "in character_matches) — default is use the "
                 "file as-is, not an automatic character-sheet pass; "
                 "scene when it is a place (set setting_id to the matching shot setting_id); "
                 "object when it is a prop or product that must appear inside the clips. "
@@ -1726,7 +1730,7 @@ async def analyze_creative_brief(
             + (f',"target_duration_sec":{duration_sec}' if duration_sec else "")
             + (
                 ',"reference_reads":[{"slot":1,"subject":"character",'
-                '"character_id":"char_1","setting_id":""}]'
+                '"character_matches":{"char_1":"person on the left"},"setting_id":""}]'
                 if reference_images
                 else ""
             )

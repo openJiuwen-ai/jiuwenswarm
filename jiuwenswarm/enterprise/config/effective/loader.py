@@ -8,23 +8,26 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
-from agent_gateway.common.request_identity import read_agent_identity
-
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 from . import db_queries
-from .agent_credentials import MANAGED_CLIENTS, select_agent_credentials
 from .schemas import (
     ADVANCED_CONFIG_ENTITY_TABLE,
     ADVANCED_CONFIG_SLOT,
+    A2UI_ENTITY_TABLE,
+    A2UI_SLOT,
+    RECOMMENDATION_ENTITY_TABLE,
+    RECOMMENDATION_SLOT,
     DEFAULT_AGENT_LOAD_SLOTS,
     EXECUTION_GUARD_ENTITY_TABLE,
     EXECUTION_GUARD_SLOT,
     MODEL_SLOT_KEYS,
     REACT_ENTITY_TABLE,
     REACT_SLOT,
+    SOURCE_CONFIG_ENTITY_TABLE,
+    SOURCE_CONFIG_SLOT,
     SLOT_ENTITY_TABLE,
     EffectiveEnterpriseConfig,
     RoutingContext,
@@ -59,6 +62,8 @@ def _apply_slot_entities(
         result.skill_prebuilt = entities
     elif slot == TemplateRefSlot.EXTENSION_CONFIG:
         result.extension_config = entities
+    elif slot == SOURCE_CONFIG_SLOT:
+        result.source_config = entities
     elif slot == TemplateRefSlot.MCP:
         result.mcp = entities
     elif slot == TemplateRefSlot.PERMISSIONS:
@@ -69,6 +74,10 @@ def _apply_slot_entities(
         result.execution_guard = entities
     elif slot == ADVANCED_CONFIG_SLOT:
         result.advanced_config = entities
+    elif slot == A2UI_SLOT:
+        result.a2ui = entities
+    elif slot == RECOMMENDATION_SLOT:
+        result.recommendation = entities
     elif slot == TemplateRefSlot.A2A_ACCESS_POLICY:
         result.a2a_access_policy = entities
 
@@ -86,6 +95,8 @@ def _any_requested_slot_loaded(
             return True
         if slot == TemplateRefSlot.EXTENSION_CONFIG and result.extension_config:
             return True
+        if slot == SOURCE_CONFIG_SLOT and result.source_config is not None:
+            return True
         if slot == TemplateRefSlot.MCP and result.mcp is not None:
             return True
         if slot == TemplateRefSlot.PERMISSIONS and result.permissions:
@@ -95,6 +106,10 @@ def _any_requested_slot_loaded(
         if slot == EXECUTION_GUARD_SLOT and result.execution_guard is not None:
             return True
         if slot == ADVANCED_CONFIG_SLOT and result.advanced_config is not None:
+            return True
+        if slot == A2UI_SLOT and result.a2ui is not None:
+            return True
+        if slot == RECOMMENDATION_SLOT and result.recommendation is not None:
             return True
         if (
             slot == TemplateRefSlot.A2A_ACCESS_POLICY
@@ -255,6 +270,15 @@ class TemplateEntityCache:
         elif slot == ADVANCED_CONFIG_SLOT:
             # e2a 协议包尚未登记 ADVANCED_CONFIG 槽位，仓内字符串接线。
             table = ADVANCED_CONFIG_ENTITY_TABLE
+        elif slot == SOURCE_CONFIG_SLOT:
+            # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
+            table = SOURCE_CONFIG_ENTITY_TABLE
+        elif slot == A2UI_SLOT:
+            # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
+            table = A2UI_ENTITY_TABLE
+        elif slot == RECOMMENDATION_SLOT:
+            # e2a 协议包尚未登记 RECOMMENDATION 槽位，仓内字符串接线。
+            table = RECOMMENDATION_ENTITY_TABLE
         else:
             try:
                 slot_key = TemplateRefSlot(slot)
@@ -376,7 +400,7 @@ async def _fetch_instance_agent_resource(resource_id: str) -> dict[str, Any] | N
     return await _resource_row_cache.get_or_fetch(f"iar:{rid}", _load)
 
 
-async def _fetch_agent_template_row(template_id: str, *, refresh: bool = False) -> dict[str, Any] | None:
+async def _fetch_agent_template_row(template_id: str) -> dict[str, Any] | None:
     tid = str(template_id or "").strip()
     if not tid:
         return None
@@ -388,18 +412,39 @@ async def _fetch_agent_template_row(template_id: str, *, refresh: bool = False) 
         )
         return rows[0] if rows else None
 
-    # Agent ID credentials may change while an off/routing process stays alive.
-    # A new request must not retain a removed secret for the template cache TTL.
-    if refresh or not is_enterprise():
+    if not is_enterprise():
         return await _load()
     return await _agent_template_cache.get_or_fetch(f"at:{tid}", _load)
+
+
+# 与 Manager ``SINGLE_VALUE_TEMPLATE_REF_SLOTS`` 对齐：高级配置 / A2UI / 推荐
+# 每个槽位至多一条 template_id；异常多引用时只保留首条，避免后续 apply 误读。
+_SINGLE_VALUE_TEMPLATE_REF_SLOTS = frozenset(
+    {
+        ADVANCED_CONFIG_SLOT,
+        A2UI_SLOT,
+        RECOMMENDATION_SLOT,
+    }
+)
 
 
 def _literal_slot_template_id_map(
     refs: dict[str, list[str]],
 ) -> dict[str, list[str]]:
-    """A2A 策略仅接受一个字面 policy_id，其余槽位保持原引用。"""
+    """A2A 策略仅接受一个字面 policy_id；单值槽位多引用时截断为首条。"""
     slot_template_id_map = dict(refs)
+    for slot in _SINGLE_VALUE_TEMPLATE_REF_SLOTS:
+        slot_refs = slot_template_id_map.get(slot)
+        if not isinstance(slot_refs, list) or len(slot_refs) <= 1:
+            continue
+        logger.warning(
+            "[enterprise_config] single-value template_ref slot %r has %d refs, "
+            "only the first takes effect: refs=%s",
+            slot,
+            len(slot_refs),
+            slot_refs,
+        )
+        slot_template_id_map[slot] = slot_refs[:1]
     policy_refs = slot_template_id_map.get(TemplateRefSlot.A2A_ACCESS_POLICY)
     if policy_refs is None:
         return slot_template_id_map
@@ -460,10 +505,7 @@ async def load_effective_enterprise_config(
         )
         return None
 
-    identity = read_agent_identity(getattr(request, "metadata", None))
-    agent_template_row = await _fetch_agent_template_row(
-        ref_template_id, refresh=bool(identity.get("agent_id")),
-    )
+    agent_template_row = await _fetch_agent_template_row(ref_template_id)
     if agent_template_row is None:
         logger.warning(
             "[enterprise_config] agent_template not found or disabled: "
@@ -473,11 +515,11 @@ async def load_effective_enterprise_config(
         )
         return None
 
-    agent_client_credentials = select_agent_credentials(agent_template_row, identity)
+    # Mixed-version gateways may still carry private registration data. Never expose it.
     data = agent_template_row.get("data")
-    if isinstance(data, dict) and MANAGED_CLIENTS in data:
+    if isinstance(data, dict) and "managed_agent_clients" in data:
         public_data = data.copy()
-        del public_data[MANAGED_CLIENTS]
+        del public_data["managed_agent_clients"]
         agent_template_row = {**agent_template_row, "data": public_data}
     merged_refs = normalize_template_ref(agent_template_row.get("template_ref"))
     filtered_refs = {
@@ -510,7 +552,6 @@ async def load_effective_enterprise_config(
         instance_agent_resource=resource_row,
         ref_template_id=ref_template_id,
         agent_template=agent_template_row,
-        agent_client_credentials=agent_client_credentials,
         template_ref=slot_template_id_map,
         debug={
             "load_slots": sorted(load_slots),
@@ -529,6 +570,9 @@ async def load_effective_enterprise_config(
                 REACT_SLOT,
                 EXECUTION_GUARD_SLOT,
                 ADVANCED_CONFIG_SLOT,
+                SOURCE_CONFIG_SLOT,
+                A2UI_SLOT,
+                RECOMMENDATION_SLOT,
             ):
                 raise
             logger.warning(
@@ -579,12 +623,18 @@ async def load_effective_enterprise_config(
         first = result.advanced_config[0]
         if isinstance(first, dict):
             a4p_enabled_log = first.get("a4p_enabled")
+    a2ui_enabled_log = None
+    if result.a2ui:
+        first_a2ui = result.a2ui[0]
+        if isinstance(first_a2ui, dict):
+            a2ui_enabled_log = first_a2ui.get("a2ui_enabled")
     logger.info(
         "[enterprise_config] loaded enterprise config by resource_id=%r slots=%s "
-        "a4p_enabled=%s",
+        "a4p_enabled=%s a2ui_enabled=%s",
         rid,
         sorted(load_slots),
         a4p_enabled_log,
+        a2ui_enabled_log,
     )
     return result
 

@@ -7,7 +7,7 @@ both halves talk only over the existing E2A push/ACK channel.
 import asyncio
 import uuid
 
-from jiuwenswarm.extensions.video_duplex.backend.tasks.diagnostics import trace_task
+from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 from jiuwenswarm.runtime.host_services import send_runtime_push
 
 _pending = {}

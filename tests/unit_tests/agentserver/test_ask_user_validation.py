@@ -130,6 +130,9 @@ _REJECTION_CASES = [
         "one_option",
         {"query": "Q", "questions": [{"question": "Q1", "options": [{"label": "A"}]}]},
     ),
+    ("missing_query_and_questions", {}),
+    ("empty_questions_without_query", {"questions": []}),
+    ("blank_query_without_questions", {"query": "   "}),
 ]
 
 # An instruction to do something, as opposed to a restatement of the rule that
@@ -223,3 +226,53 @@ async def test_a_valid_call_still_raises_an_interrupt():
     decision = await rail.resolve_interrupt(MagicMock(), tc, None)
 
     assert isinstance(decision, InterruptResult)
+
+
+@pytest.mark.asyncio
+async def test_query_only_still_interrupts():
+    """A free-text ask_user call needs query and may omit questions."""
+    rail = StructuredAskUserRail()
+    tc = _make_tool_call({"query": "What is your role?"})
+
+    decision = await rail.resolve_interrupt(MagicMock(), tc, None)
+
+    assert isinstance(decision, InterruptResult)
+
+
+@pytest.mark.asyncio
+async def test_questions_without_query_still_interrupt():
+    """Structured questions are enough; query is not required beside them."""
+    rail = StructuredAskUserRail()
+    tc = _make_tool_call(
+        {
+            "questions": [
+                {
+                    "question": "Which option?",
+                    "options": [{"label": "A"}, {"label": "B"}],
+                }
+            ],
+        }
+    )
+
+    decision = await rail.resolve_interrupt(MagicMock(), tc, None)
+
+    assert isinstance(decision, InterruptResult)
+
+
+@pytest.mark.asyncio
+async def test_unparseable_arguments_are_rejected():
+    """Broken JSON leaves neither query nor questions, so the call is rejected."""
+    rail = StructuredAskUserRail()
+    tc = ToolCall(
+        id="tc_ask",
+        type="function",
+        name="ask_user",
+        arguments="{not-json",
+    )
+
+    decision = await rail.resolve_interrupt(MagicMock(), tc, None)
+
+    assert isinstance(decision, RejectResult)
+    assert decision.tool_result.startswith("[INVALID_ARGUMENT]")
+    assert "query" in decision.tool_result
+    assert "questions" in decision.tool_result

@@ -22,16 +22,20 @@ parse_dotenv_early("jiuwenswarm-app")
 # --- Now safe to import jiuwenswarm modules ---
 from jiuwenswarm.common.debug_dump import install_async_dump_handler
 from jiuwenswarm.common.process_supervision import SUPERVISOR_PID_ENV, supervise
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.common.system_plugin_recovery import (
     SystemPluginRecovery,
     begin_system_plugin_recovery_session,
 )
 from jiuwenswarm.common.paths import get_gateway_config_dir
+from jiuwenswarm.common.paths import get_env_file
 from jiuwenswarm.common.utils import (
     apply_free_search_runtime_defaults,
     cleanup_stale_openjiuwen_descs,
     ensure_gateway_config,
-    get_env_file,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
 )
@@ -107,6 +111,10 @@ def main() -> None:
         # Early parsing failed - error was already printed
         raise SystemExit(1)
 
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
+
     # gateway 专属配置：config/config-gateway.yaml（get_gateway_config_file），
     # env 注入 config 目录（gateway 子进程读取 <env>/config-gateway.yaml）。
     gateway_config_dir = get_gateway_config_dir()
@@ -141,13 +149,11 @@ def main() -> None:
     os.environ["JIUWENSWARM_RECOVERY_SESSION_ID"] = recovery_session_id
 
     def _prepare_recovery_history() -> None:
-        # The first config read imports openjiuwen.symphony. Do it together with
-        # the startup record in a daemon thread so the backend children start
-        # immediately; each child also creates the record when it wins the race.
+        # Record this startup off the service-start path. The recovery bookkeeping
+        # reads only the extension directories, so it deliberately avoids the full
+        # get_config(): resolving Symphony here would import openjiuwen.symphony
+        # (~80 MB of heap) into a process that never serves configuration requests.
         try:
-            from jiuwenswarm.common.config import warm_up_config
-
-            warm_up_config()
             begin_system_plugin_recovery_session()
         except Exception:  # noqa: BLE001 - recovery history must not block service startup
             logger.warning("[SystemPluginRecovery] could not create startup record", exc_info=True)
@@ -170,12 +176,17 @@ def main() -> None:
         for key, value in child_env.items()
         if key != "JIUWENSWARM_GATEWAY_CONFIG_DIR"
     }
+    recovery_cmd = resolve_python_command(recovery_cmd, child_env)
+    agent_cmd = resolve_python_command(agent_cmd, agent_env)
+    gateway_cmd = resolve_python_command(gateway_cmd, gateway_env)
     _popen_kwargs: dict = {"env": child_env}
     if os.name != "nt":
         # Own process group per child so a crash respawn can killpg the dead
         # child's lingering descendants (see process_supervision). Ctrl-C and
         # SIGTERM still tear everything down through this supervisor's handlers.
         _popen_kwargs["start_new_session"] = True
+    elif child_env.get(HEADLESS_PROCESS_ENV_VAR) == "1":
+        _popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     gateway_popen_kwargs = {**_popen_kwargs, "env": gateway_env}
     agent_popen_kwargs = {**_popen_kwargs, "env": agent_env}
 

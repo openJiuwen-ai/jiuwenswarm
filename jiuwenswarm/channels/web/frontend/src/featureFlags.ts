@@ -9,3 +9,6 @@ export const FEATURE_APP_UPDATER_UI = true;
  * false 时从侧边栏与主区移除全部个人上下文入口。
  */
 export const FEATURE_PERSONAL_CONTEXT_UI = true;
+
+/** Show stop, resume and retry actions on SwarmChat execution cards. */
+export const FEATURE_GROUP_CHAT_TASK_CONTROLS_UI = false;

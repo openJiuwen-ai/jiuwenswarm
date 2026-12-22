@@ -24,10 +24,12 @@ async def test_confirm_materializes_owner_in_real_sqlite_before_any_chat(monkeyp
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
 
     monkeypatch.setattr(paths, "get_openjiuwen_home", lambda: tmp_path)
-    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_swarmflow_config"):
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_team_enable_hitt",
+                 "persist_session_swarmflow_config"):
         monkeypatch.setattr(team_helpers, name, Mock())
     monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "autonomous")
     monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
     monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", lambda *a, **k: {"enable_swarmflow": False})
     monkeypatch.setattr(batch, "update_session_metadata", Mock())
     monkeypatch.setattr(batch, "_validate_package", AsyncMock())
@@ -46,7 +48,7 @@ async def test_confirm_materializes_owner_in_real_sqlite_before_any_chat(monkeyp
         spec = SimpleNamespace(team_name="batch-owner", enable_organization=True, agents={},
                                metadata={}, leader=SimpleNamespace(prompt="Research expertise",
                                    model_copy=lambda *, update: SimpleNamespace(**update)),
-                               dispatch_mode="autonomous", bootstrap_mode="leader",
+                               dispatch_mode="autonomous", bootstrap_mode="leader", enable_hitt=True,
                                enable_swarmflow=False, swarmflow_budget=None)
         runtime = SimpleNamespace(pool=SimpleNamespace(get=AsyncMock(return_value=None)),
                                   activate=AsyncMock(return_value=SimpleNamespace(agent=agent)),

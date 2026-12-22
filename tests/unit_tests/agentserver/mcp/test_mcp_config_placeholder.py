@@ -241,12 +241,183 @@ def test_build_mcp_credential_resolver_falls_back_to_environ(monkeypatch) -> Non
     assert resolver("GMAIL_PASS") == "env-pass-123"
 
 
-def test_build_mcp_credential_resolver_none_when_no_store_entry(monkeypatch) -> None:
-    """Returns None when no credentials stored → placeholders stay literal."""
+def test_build_mcp_credential_resolver_empty_store_falls_back_to_environ(monkeypatch) -> None:
+    """Empty store must still yield an os.environ resolver (#8477): connect_mcp's
+    precheck counts env vars as provisioned, so returning None here would send
+    ${VAR} literal and 401 despite the precheck passing."""
     from jiuwenswarm.common.mcp_config import build_mcp_credential_resolver
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.mcp.credential.CredentialStore.get_all",
         lambda self, name: {},
     )
-    assert build_mcp_credential_resolver("unknown") is None
-    assert build_mcp_credential_resolver("") is None
+    monkeypatch.setenv("API_TOKEN", "env-token-123")
+    resolver = build_mcp_credential_resolver("custom-mcp")
+    assert resolver is not None
+    assert resolver("API_TOKEN") == "env-token-123"
+    # Keys found in neither store nor env stay None → placeholder stays literal.
+    assert resolver("NOT_SET_ANYWHERE") is None
+
+
+def test_build_mcp_credential_resolver_none_only_for_empty_name_or_dead_store(monkeypatch) -> None:
+    """None is reserved for: empty name, or store construction blowing up."""
+    from jiuwenswarm.common import mcp_config
+    assert mcp_config.build_mcp_credential_resolver("") is None
+
+    def _boom():
+        raise RuntimeError("no provider")
+
+    monkeypatch.setattr(mcp_config, "_credential_store", _boom)
+    assert mcp_config.build_mcp_credential_resolver("custom-mcp") is None
+
+
+def test_http_headers_resolve_from_environ_when_store_empty(monkeypatch) -> None:
+    """End-to-end shape of #8477: streamable-http entry whose Authorization
+    header uses ${API_TOKEN}, nothing stored for the connector, value only in
+    os.environ → resolved header must reach auth_headers."""
+    from jiuwenswarm.common.mcp_config import (
+        build_mcp_credential_resolver,
+        build_mcp_server_config,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.mcp.credential.CredentialStore.get_all",
+        lambda self, name: {},
+    )
+    monkeypatch.setenv("API_TOKEN", "env-token-123")
+    entry = {
+        "name": "custom-mcp",
+        "transport": "streamable-http",
+        "url": "https://api.example.com/mcp",
+        "headers": {
+            "Authorization": "Bearer ${API_TOKEN}",
+            "X-Debug": "${NOT_SET_ANYWHERE}",
+        },
+        "enabled": True,
+        "server_id_scope": "mcp:custom-mcp",
+    }
+    cfg = build_mcp_server_config(
+        entry, credential_resolver=build_mcp_credential_resolver("custom-mcp"),
+    )
+    assert cfg.auth_headers["Authorization"] == "Bearer env-token-123"
+    # Unresolvable placeholder stays literal (pre-existing contract).
+    assert cfg.auth_headers["X-Debug"] == "${NOT_SET_ANYWHERE}"
+
+
+# --- #8477 call-site wiring: paths that send real requests must use the
+#     shared resolver, not their own store-only copies. ---
+
+def _env_backed_http_entry() -> dict:
+    return {
+        "name": "custom-mcp",
+        "transport": "streamable-http",
+        "url": "https://api.example.com/mcp",
+        "headers": {"Authorization": "Bearer ${API_TOKEN}"},
+        "enabled": True,
+        "server_id_scope": "mcp:custom-mcp",
+    }
+
+
+def _empty_store_with_env(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.mcp.credential.CredentialStore.get_all",
+        lambda self, name: {},
+    )
+    monkeypatch.setenv("API_TOKEN", "env-token-123")
+
+
+@pytest.mark.anyio
+async def test_probe_live_connection_uses_env_when_store_empty(monkeypatch) -> None:
+    """probe_mcp_live_connection kept an inline copy of the resolver with the
+    empty-store guard, so the connect probe sent literal ${VAR} headers (401)
+    even though os.environ had the value (#8477, caught by desktop testing)."""
+    from jiuwenswarm.common import mcp_config
+
+    _empty_store_with_env(monkeypatch)
+    monkeypatch.setattr(
+        mcp_config, "get_mcp_server_config", lambda n: _env_backed_http_entry(),
+    )
+    probed: list = []
+
+    async def fake_preflight(cfg, **kwargs):
+        probed.append(cfg)
+        return True, "ok"
+
+    monkeypatch.setattr(mcp_config, "preflight_mcp_server_reachable", fake_preflight)
+    added: list = []
+
+    class _FakeResourceMgr:
+        async def add_mcp_server(self, cfg, tag=None):
+            added.append(cfg)
+            return True
+
+    class _FakeRunner:
+        resource_mgr = _FakeResourceMgr()
+
+    monkeypatch.setattr("openjiuwen.core.runner.Runner", _FakeRunner)
+
+    ok, reason = await mcp_config.probe_mcp_live_connection("custom-mcp")
+    assert ok, reason
+    assert probed[0].auth_headers["Authorization"] == "Bearer env-token-123"
+    assert added[0].auth_headers["Authorization"] == "Bearer env-token-123"
+
+
+@pytest.mark.anyio
+async def test_fetch_tools_temp_connection_uses_env_when_store_empty(monkeypatch) -> None:
+    """fetch_mcp_tools_via_temp_connection resolved from the store only, so an
+    env-backed ${VAR} stayed literal and the detail-page tools fetch 401'd
+    right after a successful connect (#8477)."""
+    from jiuwenswarm.common import mcp_config
+
+    _empty_store_with_env(monkeypatch)
+    captured: list = []
+
+    class _FakeClient:
+        async def connect(self):
+            return False
+
+        async def disconnect(self):
+            pass
+
+    class _FakeToolMgr:
+        @staticmethod
+        def _create_client(cfg):
+            captured.append(cfg)
+            return _FakeClient()
+
+    monkeypatch.setattr(
+        "openjiuwen.core.runner.resources_manager.tool_manager.ToolMgr",
+        _FakeToolMgr,
+    )
+
+    tools = await mcp_config.fetch_mcp_tools_via_temp_connection(_env_backed_http_entry())
+    assert tools == []
+    assert captured[0].auth_headers["Authorization"] == "Bearer env-token-123"
+
+
+@pytest.mark.anyio
+async def test_pre_check_http_auth_twins_use_env_when_store_empty(monkeypatch) -> None:
+    """Both register-time precheck twins (gateway handlers + agent management)
+    built the probe cfg with no credential_resolver, so the save-time probe
+    401'd on the literal ${VAR} header despite env holding the token (#8477)."""
+    from jiuwenswarm.common import mcp_config
+    from jiuwenswarm.server.handlers.mcp import (
+        _pre_check_mcp_http_auth as gateway_check,
+    )
+    from jiuwenswarm.server.management.mcp import McpManagement
+
+    _empty_store_with_env(monkeypatch)
+    probed: list = []
+
+    async def fake_preflight(cfg, **kwargs):
+        probed.append(cfg)
+        return True, "ok"
+
+    monkeypatch.setattr(mcp_config, "preflight_mcp_server_reachable", fake_preflight)
+
+    payload = _env_backed_http_entry()
+    ok_gw, msg_gw = await gateway_check(payload)
+    ok_mgmt, msg_mgmt = await McpManagement._pre_check_mcp_http_auth(payload)
+    assert ok_gw, msg_gw
+    assert ok_mgmt, msg_mgmt
+    assert len(probed) == 2
+    for cfg in probed:
+        assert cfg.auth_headers["Authorization"] == "Bearer env-token-123"

@@ -7,7 +7,7 @@
   },
   "description": "查看整张设计执行图，不执行具体画布节点。",
   "persona": {
-    "dir": "persona"
+    "dir": "./persona"
   },
   "metadata": {
     "node_type": null,

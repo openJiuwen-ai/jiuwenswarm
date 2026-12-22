@@ -69,6 +69,16 @@ async def append(channel, role, content, event_id="first"):
     session_metadata._METADATA_QUEUE.join()
 
 
+@pytest.mark.parametrize("timestamp", [True, False, None, "1800000000", float("nan"), float("inf"), 0, -1])
+def test_invalid_timestamp_never_reaches_history(channel, timestamp):
+    session_metadata.init_session_metadata(session_id="title-test", channel_id="web", user_id="alice")
+    with pytest.raises(ValueError, match="Invalid Full-duplex conversation event"):
+        append_video_conversation(SimpleNamespace(session_id="title-test", user_id="alice", params={
+            "event_id": "invalid-time", "role": "user", "content": "hello", "timestamp": timestamp,
+        }))
+    assert channel.records == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("initial_title", ["", "Full-duplex conversation"])
 async def test_first_user_turn_generates_and_publishes_native_title(channel, initial_title):
@@ -156,7 +166,7 @@ async def test_accepted_history_is_visible_once_before_and_after_storage(tmp_pat
     import asyncio
     import threading
     from openjiuwen.core.foundation.llm import UserMessage
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context
+    from jiuwenswarm.server.runtime.session import conversation_context
 
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE", {})
@@ -239,7 +249,9 @@ async def test_failed_write_keeps_session_order_when_retried(tmp_path, monkeypat
 
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE", {})
-    sid = "retry-voice"
+    from uuid import uuid4
+
+    sid = "retry-voice-" + uuid4().hex
     session_metadata.init_session_metadata(session_id=sid, channel_id="web", user_id="alice")
     original = session_history.commit_history_record
     fail = True

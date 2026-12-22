@@ -13,7 +13,7 @@ import uuid
 import portalocker
 
 from jiuwenswarm.common.filesystem_paths import extended_path
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.runtime.agent_definition import RuntimeAgentDefinition
 
 _BINDING_DIR = ".process_cli_bindings"

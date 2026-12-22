@@ -3,6 +3,8 @@ import { componentCatalog as contractCatalog } from '../../src/features/webui/ca
 import { componentRendererRegistry } from '../../src/features/webui/renderer/adapters/componentRegistry.ts';
 
 export { componentRendererRegistry };
+export * from '../../src/features/webui/iframeMessageBridge.ts';
+export { usePluginTrajectorySelection } from '../../src/features/trajectory/usePluginTrajectorySelection.ts';
 export { buttonIcon } from '../../src/features/webui/renderer/adapters/webuiButton/buttonIcon.tsx';
 export { browserClientCapabilities } from '../../src/features/webui/client/browserClient.ts';
 export { GatewayImage } from '../../src/features/webui/client/GatewayResources.tsx';
@@ -19,6 +21,9 @@ export { WebUISchemaRenderer, assertCatalogMatchesRegistry, WebUIContentActivity
 export { WebUIBox, resolveBoxLayout } from '../../src/features/webui/renderer/adapters/webuiBox/WebUIBox.tsx';
 export { webUIInstanceKey } from '../../src/features/webui/contracts/normalized.ts';
 export { createWebUIRuntime } from '../../src/features/webui/runtime/index.ts';
+export { WebUIExtensionView } from '../../src/features/webuiExtensionsV2/WebUIExtensionView.tsx';
+export { WebUIRegistry } from '../../src/features/webuiExtensionsV2/webuiRegistry.ts';
+export { useChatStore } from '../../src/stores/chatStore.ts';
 export { createWebUIAppRuntime } from '../../src/features/webui/assembly/index.ts';
 export { createMockTransport } from '../../src/features/webui/transport/index.ts';
 export { WebUIHost } from '../../src/features/webui/react/WebUIHost.tsx';
@@ -30,13 +35,15 @@ export * as splashModule from '../../src/features/webui/splash/index.ts';
 export * as brandModule from '../../src/features/webui/react/appearanceBrand.tsx';
 export { WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION } from '../../src/components/ChatPanel/WelcomeBrand.tsx';
 export { SidebarBrandLogo } from '../../src/components/SessionSidebar/SidebarBrandLogo.tsx';
-export { WebUISplashGate } from '../../src/features/webui/react/WebUISplashGate.tsx';
+export { NeutralBrand, WebUISplashGate } from '../../src/features/webui/react/WebUISplashGate.tsx';
+export { SplashGateContext } from '../../src/features/webui/react/splashGateContext.ts';
 export { MediaSurfacePolicyContext } from '../../src/features/webui/renderer/adapters/webuiMediaSurface/hostPolicy.ts';
 export { WebUIProvider } from '../../src/features/webui/react/WebUIProvider.tsx';
 export { ApplicationPresentationHost } from '../../src/features/webui/presentation/ApplicationPresentationHost.tsx';
 export { SystemPluginRecoverySettings } from '../../src/features/settings/modules/systemPluginRecovery/SystemPluginRecoverySettings.tsx';
 export { WebUISlotProvider } from '../../src/features/webui/react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from '../../src/features/webui/react/WebUINavigation.tsx';
+export { AnchoredMenu } from '../../src/features/webui/react/AnchoredMenu.tsx';
 export { WebUIThemeProvider, resolveWebUITheme } from '../../src/features/webui/react/WebUIThemeProvider.tsx';
 export { default as i18n } from '../../src/i18n/index.ts';
 export { FileTree } from '../../src/features/webui/renderer/adapters/webuiFileTree/FileTree.tsx';
@@ -44,7 +51,11 @@ export { createComponentState } from '../../src/features/webui/renderer/componen
 export { orderSettingsNodes, composePluginSettings } from '../../src/features/settings/registry/pluginLocations.ts';
 export { readSettingsCatalog } from '../../src/features/settings/registry/usePluginSettings.tsx';
 export { readPreference, writePreference } from '../../src/features/webui/client/preferences.ts';
-export { usePluginSettings } from '../../src/features/settings/registry/usePluginSettings.tsx';
+export { usePluginSettings, usePluginSettingsCatalogWarmup } from '../../src/features/settings/registry/usePluginSettings.tsx';
+export {
+  notifyPluginPackagesChanged,
+  pluginSettingsCatalogStore,
+} from '../../src/features/settings/registry/pluginSettingsCatalog.ts';
 export { SettingsServicesProvider } from '../../src/features/settings/services/SettingsServicesProvider.tsx';
 export {
   clearPanelNavigationSession,

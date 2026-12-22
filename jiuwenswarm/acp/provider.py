@@ -130,6 +130,8 @@ async def _run(gateway_url: str) -> None:
                     # Session entries are connection-local, so the bridge
                     # cannot provide a complete list of persisted sessions.
                     agent_caps.get("sessionCapabilities", {}).pop("list", None)
+                if self._persistent_sessions and capabilities.get("codeSession") is True:
+                    result.setdefault("_meta", {})[ACP_SESSION_EXTENSION] = {"codeSession": True}
                 await self._write_jsonrpc_result(rpc_id, result)
                 return
             if method == "session/set_config_option":
@@ -174,6 +176,10 @@ async def _run(gateway_url: str) -> None:
                     return
                 operation = "new" if method == "session/new" else "resume"
                 args = {"cwd": str(Path(cwd).resolve()), "sessionId": session_id}
+                meta = params.get("_meta")
+                extension = meta.get(ACP_SESSION_EXTENSION) if isinstance(meta, dict) else None
+                if operation == "new" and isinstance(extension, dict) and extension.get("workMode") == "code":
+                    args["workMode"] = "code"
             try:
                 result = await self._gateway_session(operation, **args)
             except (OSError, WebSocketException):

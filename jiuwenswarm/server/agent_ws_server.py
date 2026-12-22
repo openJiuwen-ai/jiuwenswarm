@@ -49,6 +49,8 @@ from jiuwenswarm.server.worker.execution_services import ProductionHostServices,
 from jiuwenswarm.server.ws_send import send_wire_payload
 
 logger = logging.getLogger(__name__)
+_wire_logger = logging.getLogger(f"{__name__}.wire")
+_wire_logger.setLevel(logging.INFO)
 _DIAGNOSIS_REQ_METHODS = frozenset(
     method for method in ReqMethod if method.value.startswith("diagnosis.")
 )
@@ -56,6 +58,34 @@ _SERVER_PLAN_CONTROLLER = PlanModeController()
 _session_mode_sync_locks = _SERVER_PLAN_CONTROLLER.sync_locks
 _plan_exited_sessions = _SERVER_PLAN_CONTROLLER.exited_sessions
 _plan_active_sessions = _SERVER_PLAN_CONTROLLER.active_sessions
+
+# Legacy ``websockets`` servers route pings through ``WebSocketServerProtocol.pong()``,
+# which writes the Pong frame and then awaits ``drain()``. A saturated outbound buffer
+# parks the read loop inside ``pong()``, so later pings stay unread and the gateway
+# eventually drops the connection on pong misses. Control frames must not queue behind
+# data frames, so the compatibility server binds a protocol that writes pongs
+# synchronously, matching how ``websockets`` closes and broadcasts control frames.
+_FastPongServerProtocol: type[Any] | None = None
+try:
+    from websockets.frames import OP_PONG
+    from websockets.legacy.protocol import prepare_ctrl
+    from websockets.legacy.server import WebSocketServerProtocol as _LegacyServerProtocol
+    from websockets.protocol import State as _WebSocketState
+except ImportError:  # pragma: no cover - websockets >= 16 drops the legacy API
+    logger.warning(
+        "[AgentWebSocketServer] websockets legacy protocol unavailable; "
+        "keeping the default pong handler"
+    )
+else:
+
+    class _FastPongServerProtocol(_LegacyServerProtocol):  # type: ignore[misc]
+        """Answer pings without waiting for the outbound buffer to drain."""
+
+        async def pong(self, data: bytes | str = b"") -> None:
+            """Write the Pong frame synchronously and never await the drain."""
+            if self.state is not _WebSocketState.OPEN:
+                return
+            self.write_frame_sync(True, OP_PONG, prepare_ctrl(data))
 
 
 def _renew_server_plan_controller() -> PlanModeController:
@@ -239,14 +269,19 @@ class AgentWebSocketServer(WorkerExecutionHost):
             from websockets.legacy.server import serve
         except ImportError:
             from websockets import serve
+        serve_kwargs: dict[str, Any] = {}
+        if _FastPongServerProtocol is not None:
+            serve_kwargs["create_protocol"] = _FastPongServerProtocol
         self._server = await serve(
             self._connection_handler,
             self._host,
             self._port,
+            logger=_wire_logger,
             process_request=self._process_request,
             ping_interval=self._ping_interval,
             ping_timeout=self._ping_timeout,
             max_size=AGENT_WS_MAX_MESSAGE_BYTES,
+            **serve_kwargs,
         )
 
     async def stop(self) -> None:
@@ -562,11 +597,11 @@ _COMPAT_EXPORTS = {
         "jiuwenswarm.agents.harness.common.tools.acp_output_tools",
         "get_acp_output_manager",
     ),
-    "get_user_workspace_dir": ("jiuwenswarm.common.utils", "get_user_workspace_dir"),
+    "get_user_workspace_dir": ("jiuwenswarm.common.paths", "get_user_workspace_dir"),
     "get_domain_data_dir": ("jiuwenswarm.common.paths", "get_workspace_root_dir"),
-    "get_agent_root_dir": ("jiuwenswarm.common.utils", "get_agent_root_dir"),
-    "get_agent_sessions_dir": ("jiuwenswarm.common.utils", "get_agent_sessions_dir"),
-    "get_config_file": ("jiuwenswarm.common.utils", "get_config_file"),
+    "get_agent_root_dir": ("jiuwenswarm.common.paths", "get_agent_root_dir"),
+    "get_agent_sessions_dir": ("jiuwenswarm.common.paths", "get_agent_sessions_dir"),
+    "get_config_file": ("jiuwenswarm.common.paths", "get_config_file"),
     "mask_sensitive": ("jiuwenswarm.common.utils", "mask_sensitive"),
     "SESSION_MESSAGE_INTERNAL_KEY": (
         "agent_gateway.common.session_message",
@@ -1129,11 +1164,11 @@ _COMPAT_EXPORTS = {
     ),
     "_build_agent_detail": ("jiuwenswarm.server.wire_truncate", "_build_agent_detail"),
     "_reset_active_browser_runtimes_if_available": (
-        "jiuwenswarm.server.management.agents",
+        "jiuwenswarm.server.handlers.ops",
         "_reset_active_browser_runtimes_if_available",
     ),
     "_reset_requested_browser_runtime_if_available": (
-        "jiuwenswarm.server.management.agents",
+        "jiuwenswarm.server.handlers.ops",
         "_reset_requested_browser_runtime_if_available",
     ),
     "_AGENT_CREATION_SYSTEM_PROMPT": (

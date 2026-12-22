@@ -45,6 +45,15 @@ else:
     _HAS_WIN32JOB = False
 
 
+def _is_windows() -> bool:
+    """Return whether the Windows process APIs should be used.
+
+    Kept as a small seam so platform-specific branches can be exercised on
+    non-Windows CI hosts without patching ``sys.platform`` globally.
+    """
+    return sys.platform == "win32"
+
+
 class ProcessSupervisor:
     """进程生命周期管理器 — 负责应用进程的启动、停止和追踪"""
 
@@ -312,7 +321,7 @@ class ProcessSupervisor:
     async def force_kill(self, pid: int) -> None:
         """强制终止进程及其子进程树"""
         try:
-            if sys.platform == "win32":
+            if _is_windows():
                 # Windows: 优先使用 Job Object 终止整个进程树
                 job_handle = self._tracked.get(pid)
                 if job_handle is not None and _HAS_WIN32JOB:
@@ -327,7 +336,8 @@ class ProcessSupervisor:
                 taskkill = os.path.join(
                     os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"
                 )
-                subprocess.run(
+                await asyncio.to_thread(
+                    subprocess.run,
                     [taskkill, "/F", "/T", "/PID", str(pid)],
                     capture_output=True,
                 )

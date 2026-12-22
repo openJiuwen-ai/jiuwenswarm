@@ -6,6 +6,51 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import verify_gateway_adapter_bundle as verifier
+from scripts.build_config import BuildConfigError, sync_gateway_build_config
+
+
+@pytest.fixture
+def gateway_archives():
+    module = ("agent_gateway.common._build_config", "old.py", "PYMODULE")
+    data = ("agent_gateway/common/_build_config.py", "old.py", "DATA")
+    return SimpleNamespace(pure=[module], datas=[data]), SimpleNamespace(pure=[module])
+
+
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_sync_gateway_build_config_updates_both_archives_and_source(gateway_archives, separator):
+    main, mcp = gateway_archives
+    original = main.pure
+    other = ("other", "other.py", "PYMODULE")
+    main.pure.append(other)
+    name = main.datas[0][0].replace("/", separator)
+    main.datas = [(name, "old.py", "DATA")]
+
+    sync_gateway_build_config(main, mcp, Path("host.py"))
+
+    expected = ("agent_gateway.common._build_config", "host.py", "PYMODULE")
+    assert main.pure == [expected, other]
+    assert mcp.pure == [expected]
+    assert main.datas == [(name, "host.py", "DATA")]
+    assert original[0][1] == "old.py"
+
+
+@pytest.mark.parametrize("archive, field", [("main", "pure"), ("mcp", "pure"), ("main", "datas")])
+def test_sync_gateway_build_config_rejects_missing_entry(gateway_archives, archive, field):
+    main, mcp = gateway_archives
+    getattr({"main": main, "mcp": mcp}[archive], field).clear()
+    with pytest.raises(BuildConfigError) as error:
+        sync_gateway_build_config(*gateway_archives, Path("host.py"))
+    assert f"{archive}.{field}" in str(error.value)
+
+
+def test_gateway_distribution_name_accepts_pypi_wheel(monkeypatch):
+    def installed_version(name):
+        if name == "openjiuwen-agent-gateway":
+            return "0.1.1"
+        raise verifier.PackageNotFoundError(name)
+
+    monkeypatch.setattr(verifier, "version", installed_version)
+    assert verifier.gateway_distribution_name() == "openjiuwen-agent-gateway"
 
 
 def test_verifier_requires_a_frozen_process(monkeypatch):
@@ -24,6 +69,10 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
     def import_module(name):
         if name == "jiuwenswarm.server.runtime.gateway_adapter":
             return exports
+        if name == "jiuwenswarm.common._build_config":
+            return SimpleNamespace(VERSION="1.2.3.beta1")
+        if name == "agent_gateway.common.version":
+            return SimpleNamespace(__version__="1.2.3.beta1")
         imports.append(name)
     monkeypatch.setattr(verifier, "import_module", import_module)
     monkeypatch.setattr(verifier, "verify_gateway_extensions", lambda: imports.append("extensions"))
@@ -39,13 +88,30 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
         assert imports[-1] == "extensions"
 
 
-def test_spec_collects_lazy_gateway_adapters():
+def test_verifier_rejects_stale_gateway_version(monkeypatch):
+    monkeypatch.setattr(verifier.sys, "frozen", True, raising=False)
+    modules = {
+        "jiuwenswarm.server.runtime.gateway_adapter": SimpleNamespace(__all__=[]),
+        "jiuwenswarm.common._build_config": SimpleNamespace(VERSION="1.2.3.beta1"),
+        "agent_gateway.common.version": SimpleNamespace(__version__="1.2.2"),
+    }
+    monkeypatch.setattr(verifier, "import_module", modules.get)
+    with pytest.raises(RuntimeError, match="1[.]2[.]2 differs from host 1[.]2[.]3[.]beta1"):
+        verifier.verify_gateway_adapter_bundle()
+
+
+def test_spec_collects_lazy_gateway_modules():
     source = (Path(__file__).resolve().parents[2] / "scripts/jiuwenswarm.spec").read_text(encoding="utf-8")
     compact = "".join(source.split())
     assert 'collect_submodules("jiuwenswarm.server.runtime.gateway_adapter")' in compact
     assert compact.count("gateway_adapter_submodules=") == 1
     assert "+gateway_adapter_submodules" in compact
     assert '"jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",' in compact
+    assert '"jiuwenswarm.gateway.channel_manager.web.speech_handlers",' in compact
+    assert '"jiuwenswarm.common.service_errors",' in compact
+    assert '"jiuwenswarm.common.speech",' in compact
+    assert '"jiuwenswarm.runtime.tool_calls",' in compact
+    assert '"jiuwenswarm.server.runtime.video_task.files",' in compact
 
 
 def test_verifier_rejects_missing_rea_handler(monkeypatch):
@@ -198,7 +264,7 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
         "    import traceback\n"
         "    Path(os.environ['JIUWENSWARM_DATA_DIR'], 'probe-error.log').write_text(traceback.format_exc(), encoding='utf-8')\n"
         "    raise\n"
-        "from jiuwenswarm.common.utils import get_user_workspace_dir\n"
+        "from jiuwenswarm.common.paths import get_user_workspace_dir\n"
         "from agent_gateway.common.paths import get_config_dir\n"
         "root = Path(os.environ['JIUWENSWARM_DATA_DIR'])\n"
         "assert get_user_workspace_dir() == root\n"

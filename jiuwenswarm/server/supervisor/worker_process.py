@@ -13,6 +13,10 @@ import time
 import uuid
 from pathlib import Path
 
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.server.ipc.loopback import FrontLoopbackListener
 
 logger = logging.getLogger(__name__)
@@ -50,6 +54,11 @@ def _make_runtime_dir(base: Path) -> Path:
         raise RuntimeError("Runtime IPC directory has an unexpected owner")
     directory.chmod(0o700)
     return directory
+
+
+# After ``kill`` the process is gone on every supported platform; this cap
+# only stops a stuck handle from holding Front's shutdown past its budget.
+_KILL_WAIT_SECONDS = 1.0
 
 
 def default_socket_path() -> str:
@@ -174,6 +183,7 @@ class WorkerProcess:
         stub_ready_delay: float = 0.0,
         stub_exit_on_request: bool = False,
         ipc_listener: FrontLoopbackListener | None = None,
+        recorder: object = None,
     ) -> None:
         self.socket_path = socket_path
         self._host = host
@@ -182,6 +192,8 @@ class WorkerProcess:
         self._stub_ready_delay = stub_ready_delay
         self._stub_exit_on_request = stub_exit_on_request
         self._ipc_listener = ipc_listener
+        self._recorder = recorder
+        self._launch = uuid.uuid4().hex
         self._proc: subprocess.Popen[bytes] | None = None
         self.launch_identity: str | None = None
         from jiuwenswarm.server.worker.output_logs import worker_stderr_name
@@ -190,6 +202,11 @@ class WorkerProcess:
         log_dir = Path(configured_log_dir) if configured_log_dir else Path(socket_path).parent / "worker-logs"
         self._stderr_path = log_dir / worker_stderr_name(uuid.uuid4().hex)
         self._diagnostic_path = log_dir / "latest-worker-error.log"
+
+    @property
+    def launch(self) -> str:
+        """This run's opaque launch id (not the Worker instance id)."""
+        return self._launch
 
     @property
     def stderr_path(self) -> Path:
@@ -234,6 +251,7 @@ class WorkerProcess:
         logger.info("[Supervisor] spawning runtime worker: %s", " ".join(command))
         # Resident Workers outlive the Front. Attached Workers share its
         # process session and also stop on IPC EOF.
+        handle = None
         try:
             self._stderr_path.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -243,18 +261,64 @@ class WorkerProcess:
             worker_env = os.environ.copy()
             worker_env["JIUWEN_WORKER_DIAGNOSTIC_PATH"] = str(self._diagnostic_path)
             worker_env[STDERR_LOG_ENV] = str(self._stderr_path.resolve())
+            command = resolve_python_command(command, worker_env)
+            if self._recorder is not None:
+                handle = self._recorder.start(
+                    "worker.spawn",
+                    level="event",
+                    mono_start=time.monotonic_ns(),
+                    attributes={"runtime.launch": self._launch},
+                )
+                span = getattr(handle, "span", None)
+                if span is not None:
+                    from jiuwenswarm.runtime_trace.recorder import (
+                        format_traceparent,
+                    )
+
+                    traceparent = format_traceparent(span.get_span_context())
+                    if traceparent:
+                        # The Worker's startup root becomes a child of this spawn.
+                        worker_env["TRACEPARENT"] = traceparent
             with open_worker_stderr(self._stderr_path) as stderr:
+                creation_kwargs = (
+                    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+                    if os.name == "nt"
+                    and worker_env.get(HEADLESS_PROCESS_ENV_VAR) == "1"
+                    else {}
+                )
+                # Keep the resident Worker out of the launcher's console Ctrl+C.
+                # The application owner retires it over IPC after Front detaches.
+                if self._ipc_listener is None and sys.platform == "win32":
+                    creation_kwargs["creationflags"] = (
+                        creation_kwargs.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+                    )
                 self._proc = subprocess.Popen(
                     command,
                     env=worker_env,
                     start_new_session=self._ipc_listener is None,
                     stdin=subprocess.PIPE,
                     stderr=stderr,
+                    **creation_kwargs,
                 )
-        except OSError as exc:
-            if self._ipc_listener is not None:
+        except BaseException as exc:
+            if handle is not None:
+                self._recorder.end(
+                    handle,
+                    "error",
+                    attributes={"runtime.reason_code": "bring_up_failed"},
+                )
+            if isinstance(exc, OSError) and self._ipc_listener is not None:
                 raise OSError(exc.errno, f"runtime_ipc=front_loopback stage=spawn errno={exc.errno}") from None
             raise
+        if handle is not None:
+            self._recorder.end(
+                handle,
+                "success",
+                attributes={
+                    "runtime.launch": self._launch,
+                    "runtime.worker_pid": self.pid,
+                },
+            )
         try:
             # The child can import code while the private launch identity is
             # calculated. It cannot migrate configuration or execute yet.
@@ -309,5 +373,14 @@ class WorkerProcess:
         if code is None:
             logger.warning("[Supervisor] worker did not exit after SIGTERM; killing")
             proc.kill()
-            if await self.wait(timeout=max(0.0, deadline - time.monotonic())) is None:
-                logger.error("[Supervisor] worker exit could not be observed within the shutdown deadline")
+            # The kill wait shares the caller's single budget; never open a new
+            # one when SIGTERM already consumed it.
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                code = await self.wait(timeout=min(_KILL_WAIT_SECONDS, remaining))
+            if code is None:
+                logger.error(
+                    "[Supervisor] worker pid=%s exit could not be observed "
+                    "within the shutdown deadline",
+                    getattr(proc, "pid", None),
+                )

@@ -1,3 +1,5 @@
+const { basename } = require('node:path');
+
 // Download history for the shared browser partition — the data source behind
 // the Chrome-style download bubble in the built-in browser pane. The bubble
 // semantics are "recent downloads", so records live in memory only and are
@@ -119,8 +121,9 @@ function createBrowserDownloadService({ openPath, getDownloadsPath, getFileIcon 
   // its UI opens. The coalesced-notify path uses the default cached listing.
   const list = ({ freshPresence = false } = {}) => records.map((record, index) => {
     const copy = { ...record };
-    // Chrome-style "deleted" marker — runtime-only, never persisted.
     if (copy.state === 'completed' && copy.path) {
+      copy.filename = basename(copy.path) || copy.filename;
+      // Chrome-style "deleted" marker — runtime-only, never persisted.
       if (freshPresence) presenceCache.delete(record.path);
       copy.fileMissing = isFileMissing(record, index);
     }

@@ -118,7 +118,7 @@ export type TeamAreaProps = BaseTeamAreaProps &
 export type TabType = 'planning' | 'team' | 'organization' | 'artifacts' | 'review' | 'browser';
 export type TeamDetailTab = 'members' | 'group';
 export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'error';
-export type TaskColumnKey = 'waiting' | 'running' | 'completed' | 'cancelled';
+export type TaskColumnKey = 'waiting' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 const GENERIC_TASK_TITLES = new Set(['task', '任务', '任务 task']);
 
@@ -147,10 +147,16 @@ export const BOARD_COLUMNS: Array<{
       dotClassName: 'bg-[var(--color-team-status-completed)]',
     },
     {
+      key: 'failed',
+      labelKey: 'team.planning.columns.failed',
+      pillClassName: 'bg-danger-subtle text-danger',
+      dotClassName: 'bg-danger',
+    },
+    {
       key: 'cancelled',
       labelKey: 'team.planning.columns.cancelled',
-      pillClassName: 'bg-[var(--color-team-status-cancelled-surface)] text-[var(--color-team-status-cancelled)]',
-      dotClassName: 'bg-[var(--color-team-status-cancelled)]',
+      pillClassName: 'bg-[var(--color-source-selected-surface)] text-text-muted',
+      dotClassName: 'bg-text-muted',
     },
   ];
 
@@ -346,10 +352,15 @@ export const getMemberStatusKey = (member: TeamMember): string => {
   const status = normalizeMemberRuntimeState(member);
   if (status.includes('execut') || status.includes('running') || status.includes('busy') || status.includes('working')) return 'running';
   if (status.includes('ready') || status.includes('idle')) return 'idle';
+  // PAUSED 是持久化团队两轮之间的 idle 态（后端 MemberStatus.PAUSED），归到 idle 避免落到 unknown。
+  if (status.includes('paused')) return 'idle';
   if (status.includes('restart')) return 'restarting';
+  // STARTING 是 UNSTARTED→READY 的过渡态（后端 MemberStatus.STARTING），RESTARTING 已被上面的 'restart' 匹配走。
+  if (status.includes('starting')) return 'restarting';
   // 休眠成员已退场但仍在名册上，被点名即可唤醒，不能归到 shutdown。
   if (status.includes('dormant')) return 'dormant';
-  if (status.includes('shutdown') || status.includes('down')) return 'shutdown';
+  // STOPPED 是外部 stop_team 拆掉 runtime 但 team 仍 live（后端 MemberStatus.STOPPED），与 SHUTDOWN 同属退场态。
+  if (status.includes('stopped') || status.includes('shutdown') || status.includes('down')) return 'shutdown';
   if (status.includes('error') || status.includes('fail')) return 'error';
   if (status.includes('unstarted')) return 'unstarted';
   return 'unknown';
@@ -601,7 +612,7 @@ export function buildProcessItems(
 
   // 处理所有 execution 事件
   executionEvents
-    .filter(event => event.member_id === memberId && event.kind !== 'final')
+    .filter(event => event.member_id === memberId && event.kind !== 'final' && !event.tool_update_only)
     .forEach(event => {
       // 如果是 tool_call，尝试关联其 tool_result
       if (event.kind === 'tool_call' && event.tool_call_id) {

@@ -1,0 +1,138 @@
+"""Exercise selection through the same CLI used by CodeArts."""
+
+import json
+from pathlib import Path
+from shutil import copyfile, which
+import subprocess
+import sys
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[3]
+RULES = json.loads((ROOT / 'scripts/ut_selection.json').read_text(encoding='utf-8'))
+BASELINE = set(RULES['baseline'])
+FULL = {'tests/unit_tests'}
+ICON = 'jiuwenswarm/channels/web/frontend/public/favicon.png'
+SVG = 'jiuwenswarm/channels/web/frontend/public/slack.svg'
+MODELS = 'jiuwenswarm/resources/realtime_models.json'
+FIXTURE = 'tests/unit_tests/agentserver/fixtures/diagnostic_worker.py'
+
+
+@pytest.fixture
+def select_changes(tmp_path):
+    executable = which('git')
+    assert executable
+    git_path = str(Path(executable).absolute())
+
+    def git(*args):
+        subprocess.run(
+            [git_path, '-c', 'user.name=UT', '-c', 'user.email=ut@example.invalid', *args],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
+
+    def commit():
+        git('add', '-A')
+        git('commit', '--no-gpg-sign', '-qm', 'fixture')
+
+    def select(files):
+        for name, content in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if content is None:
+                path.unlink()
+            else:
+                path.write_bytes(content)
+        commit()
+        result = subprocess.run(
+            [sys.executable, 'scripts/select_ut.py', 'HEAD^'], cwd=tmp_path,
+            capture_output=True, text=True, check=True,
+        )
+        paths = set(result.stdout.splitlines())
+        assert ('UT full suite:' in result.stderr) == (paths == FULL)
+        return paths
+
+    git('init', '-q', '--template=')
+    for name in (
+        'scripts/select_ut.py', 'scripts/ut_resources.py', 'scripts/ut_imports.py',
+        'scripts/ut_selection.json', 'scripts/build_config.py', 'jiuwenswarm/common/_build_config.py',
+        'packages/jiuwenswarm-tui/pyproject.toml', 'pyproject.toml', ICON, MODELS, FIXTURE,
+    ):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(ROOT / name, target)
+    for name in BASELINE.union(
+        RULES['features']['dependency-metadata']['tests'],
+        RULES['features']['diagnostic-worker-fixture']['tests'],
+        RULES['features']['translation-catalog']['tests'],
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (tmp_path / SVG).write_bytes(b'<svg><path fill="#FFFFFF"/></svg>')
+    (tmp_path / 'uv.lock').write_bytes(b'version = 1\n')
+    commit()
+    return select
+
+
+def test_image_does_not_hide_catalog_changes(select_changes):
+    assert select_changes({
+        ICON: (ROOT / 'jiuwenswarm/channels/browser/frontend/icons/icon-32.png').read_bytes(),
+        'jiuwenswarm/common/i18n/catalog/zh.yaml': b'key: value',
+    }) == BASELINE | {'tests/unit_tests/common/test_i18n_translate.py'}
+
+
+def test_fixture_selects_both_worker_consumers(select_changes):
+    assert select_changes({FIXTURE: b'# updated'}) == BASELINE | {
+        'tests/unit_tests/agentserver/test_ipc_backpressure.py',
+        'tests/unit_tests/agentserver/test_inflight_stream_recovery.py',
+    }
+
+
+def test_description_and_lock_format_select_build_checks(select_changes):
+    project = (ROOT / 'pyproject.toml').read_bytes()
+    updated = project.replace(b'description = "', b'description = "New ', 1)
+    assert select_changes({'pyproject.toml': updated, 'uv.lock': b'version=1\n'}) == (
+        BASELINE | set(RULES['features']['dependency-metadata']['tests'])
+    )
+
+
+def test_model_whitespace_uses_baseline(select_changes):
+    assert select_changes({MODELS: b'\n' + (ROOT / MODELS).read_bytes()}) == BASELINE
+
+
+def test_image_alone_uses_baseline(select_changes):
+    image = ROOT / 'jiuwenswarm/channels/browser/frontend/icons/icon-32.png'
+    assert select_changes({ICON: image.read_bytes()}) == BASELINE
+
+
+def test_image_with_shared_change_runs_full(select_changes):
+    image = ROOT / 'jiuwenswarm/channels/browser/frontend/icons/icon-32.png'
+    assert select_changes({ICON: image.read_bytes(), 'jiuwenswarm/common/config.py': b'# shared'}) == FULL
+
+
+def test_changed_svg_color_uses_baseline(select_changes):
+    updated = b'<svg><path fill="#aabbcc"/></svg>'
+    assert select_changes({SVG: updated}) == BASELINE
+
+
+def test_missing_build_marker_runs_full(select_changes):
+    original = (ROOT / 'pyproject.toml').read_bytes()
+    assert select_changes({'pyproject.toml': original.replace(b'# build-config: tui-source', b'')}) == FULL
+
+
+@pytest.mark.parametrize('changes', [
+    {ICON: None},
+    {ICON: b'broken'},
+    {SVG: b'<svg><script/></svg>'},
+    {SVG: b'<svg'},
+    {FIXTURE: None},
+    {FIXTURE: b'# updated', 'tests/unit_tests/conftest.py': b'# shared'},
+    {'tests/fixtures/unknown.json': b'{}'},
+    {'uv.lock': b'version = true'},
+    {'uv.lock': b'['},
+    {MODELS: b'{"provider": 1, "provider": 2}'},
+    {MODELS: b'{"provider": 1}'},
+])
+def test_unsafe_changes_run_full_suite(select_changes, changes):
+    assert select_changes(changes) == FULL

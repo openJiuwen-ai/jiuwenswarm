@@ -3,16 +3,24 @@
 | 项 | 说明 |
 | --- | --- |
 | 类型 | 开发指南；系统插件包（`package_type: extension`）的清单与说明文档写法 |
-| 最近修订 | 2026-11-10 |
+| 最近修订 | 2026-12-19 |
 | 所属模块 | `jiuwenswarm/extensions_v2/` |
 | 字段契约 | [S_02 §1.2、§1.3](../specs/S_02_backend-package-management.md) |
 | 界面项 | [F_07](../features/F_07_ui-contributions.md)、[S_17](../specs/S_17_webui-component-props.md) |
-| Gateway 请求绑定 | [S_06](../../../gateway/extensions_v2/docs/specs/S_06_local-browser-bridge.md) |
-| 示例包 | [token_weather_glass](../../examples/token_weather_glass)、[auth_login_demo](../../examples/auth_login_demo) |
+| Gateway 请求绑定 | [请求与连接](../../../resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/guides/gateway-development.md#请求与连接) |
+| 示例 | [后端插件](../../../../examples/extensions_v2/)、[页内 WebUI 插件](../../webui/README.md#编写页内-webui-插件) |
 
 本文面向插件包作者，说明一个系统插件包由哪些文件组成、`manifest.json` 各段如何填写、`README.md` 应说明哪些内容。字段语义以 S_02 为准，本文给出可直接改用的写法与交付前自检项。
 
+## 扩展能力变更时的维护要求
+
+新增或调整扩展能力时，设计阶段应先评估对内置[系统插件开发与转换 Skill](../../../resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/SKILL.md) 的影响。重点核对运行域、清单字段、事件与操作接口、前端槽位以及安装和验证方式。
+
+变更影响插件开发方式时，在同一变更中更新对应指南、模板或脚本，并补充受影响的回归测试。发布资源发生变化时，按[内置能力目录规约](../../../../.agents/agent-docs/specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md)核对旧版指纹及升级行为。仅调整内部实现且插件用法未变时，无需修改 Skill。
+
 ## 1. 包结构
+
+以下示例为单个后端插件。独立前端插件和组合包的入口差异见第 2.2 节。
 
 ```text
 example.fs-probe/
@@ -29,9 +37,9 @@ example.fs-probe/
 - 发布形态为 `.zip`，解压后根目录直接是包内容，不再套一层目录；根目录只能有一份 `manifest.json`。
 - 包内路径不得越出包根，不接受符号链接、绝对路径和 `..`。
 - 安装后落在 `~/.jiuwenswarm/extension_pkgs/<package.id>/<version>/`，包标识与版本须与目录一致。
-- 本地预置包放在 `extensions_v2/examples/` 下；修改源目录不会更新已安装副本，需重新安装或重载。
+- 修改源码或 ZIP 不会更新安装副本。正式升级应安装新版本，重载只读取当前安装副本。
 
-安装后平台依次完成：解压到安装副本 → 解析 `manifest.json` → 加载 `extensions` 模块并执行注册 → 按 `ui` 段发布界面项。事件到达时只调用已注册的 Handler，README 描述的事件必须在代码中真实注册。
+后端插件由所属服务加载 `extensions` 模块并注册处理函数。独立前端插件由宿主发布资源，浏览器加载 `frontend.entry`。事件到达时只调用已注册的处理函数。
 
 ## 2. manifest.json
 
@@ -54,6 +62,7 @@ example.fs-probe/
       "en": "Scans the session workspace and reads or writes files."
     },
     "tags": [{ "zh": "文件系统", "en": "Filesystem" }],
+    "category": "Software Development",
     "avatar": "assets/avatar.png",
     "details": {
       "zh": "## 用法\n安装后在右侧面板点击扫描。",
@@ -91,14 +100,16 @@ example.fs-probe/
 | `schemaVersion`、`package_type` | 是 | 固定为 `1`、`extension` |
 | `package.id` | 是 | 1～128 字符，字母或数字开头，可含点、下划线、连字符；不含 `.` 结尾与 `..` |
 | `package.version` | 是 | 语义化版本，与安装目录一致 |
-| `package.domain` | 是 | `agentserver` 或 `gateway`，缺失或其它值安装失败 |
+| `package.domain` | 独立包和成员 | `agentserver`、`gateway` 或 `webui`。组合包根不填，成员只支持前两个域 |
+| `is_bundle`、`members[]` | 组合包根 | `is_bundle` 为 `true`，成员的 `path` 指向各自的包目录 |
 | `expose` | 否 | 仅本地预置包使用；为 `true` 才进入广场。对外分发的包不写该字段 |
 | `display` | 否 | 见 2.3 |
-| `extensions[]` | 是 | `id`、`runtime=backend`、`module`（包内相对路径） |
+| `extensions[]` | 后端插件 | `id`、`runtime=backend`、`module`（包内相对路径）。独立前端包和组合包根省略 |
+| `frontend.entry` | 独立前端插件 | 指向 `assets/` 内的 `.js` 或 `.mjs` 浏览器模块 |
 | `ui` | 否 | `apiVersion=1`，`items[]` 见 2.4 |
-| `client` | 否 | 仅 `package.domain: gateway`：`requestBindings`，格式见 S_06 |
+| `client` | 否 | Gateway 通过 `requestBindings` 声明请求绑定 |
 
-`package.domain` 决定由 AgentServer 还是 Gateway 安装并加载，同一个包只归属一个宿主。清单只描述包身份、展示信息、入口与界面位置；运行参数和事件注册关系由扩展代码在注册时声明。
+后端插件也可以通过 `ui` 渲染页面，无需额外的前端包。多个后端插件需一同管理时，参见[组合包清单](../../../resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/guides/bundle-development.md#根清单)。
 
 ### 2.3 display
 
@@ -107,6 +118,7 @@ example.fs-probe/
 | `name` | `{zh, en}`，缺省回退包 ID |
 | `description` | `{zh, en}`，一句话说明能力范围 |
 | `tags` | 双语文本数组，2～4 个为宜 |
+| `category` | 可选分类标签，用于市场分类筛选与 facet；缺省为空并归入“其他”。建议使用与 Hub 一致的英文标签，例如 `Software Development` |
 | `avatar` | 包内相对路径，推荐 `assets/avatar.png`；本地加载支持 png、svg、jpg、jpeg、webp，发布到 SkillHub 时仅 PNG 会生成市场图标，≤ 1 MB |
 | `details` | `{zh, en}` Markdown，补充用法与配置说明 |
 | `events` | `[{name, description}]`，列出插件注册的事件 |
@@ -172,7 +184,7 @@ example.fs-probe/
 
 1. ZIP 根目录只有一份 `manifest.json`，解压后目录层级与本文第 1 节一致。
 2. `package.id`、`package.version` 与安装目录、分发记录一致，版本已递增。
-3. `extensions[].module` 指向的文件存在，且位于包根内。
+3. 根据包类型核对 `extensions[].module`、`frontend.entry` 或 `members[].path` 对应的文件和目录。
 4. `display.events` 与代码注册的事件一致；`ui.items[].slot` 在白名单内。
 5. 中英文案齐备，`README.md` 与 `README_EN.md` 章节对应。
 6. 资源文件未超过第 4 节限制。

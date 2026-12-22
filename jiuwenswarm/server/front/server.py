@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -17,6 +18,8 @@ from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
 
 logger = logging.getLogger(__name__)
+_wire_logger = logging.getLogger(f"{__name__}.wire")
+_wire_logger.setLevel(logging.INFO)
 
 
 class AgentServerFront:
@@ -54,6 +57,7 @@ class AgentServerFront:
             forwarder=self.forwarder,
         )
         self._server: Any = None
+        self._websocket_shutdown_deadline: float | None = None
 
     @property
     def host(self) -> str:
@@ -75,6 +79,7 @@ class AgentServerFront:
         if self._server is not None:
             logger.warning("[Front] 服务端已在运行")
             return
+        self._websocket_shutdown_deadline = None
         try:
             from websockets.legacy.server import serve as legacy_serve
 
@@ -82,6 +87,7 @@ class AgentServerFront:
                 self.connection,
                 self._host,
                 self._port,
+                logger=_wire_logger,
                 process_request=process_handshake,
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
@@ -94,11 +100,17 @@ class AgentServerFront:
                 self.connection,
                 self._host,
                 self._port,
+                logger=_wire_logger,
                 process_request=process_handshake,
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
                 max_size=AGENT_WS_MAX_MESSAGE_BYTES,
             )
+        self.activate_control()
+        logger.info("[Front] 已启动: ws://%s:%s", self._host, self._port)
+
+    def activate_control(self) -> None:
+        """Start control queries once the first Gateway transport is bound."""
         # A resident Worker can finish reattachment before Front's import/bind.
         # Only initialize Front state; never erase an already received ready,
         # degraded or capability-progress signal.
@@ -109,12 +121,28 @@ class AgentServerFront:
             self.readiness.mark_control_ready()
             self.readiness.mark_runtime_warming()
         self.router.start_control_warmup()
-        logger.info("[Front] 已启动: ws://%s:%s", self._host, self._port)
 
     def begin_drain(self) -> None:
         """Reject new execution while keeping transport/control responses."""
         self.readiness.mark_draining()
-        self.admission.detach_backend()
+        from jiuwenswarm.server.worker.websocket_drain import close_for_drain
+
+        if self._server is not None:
+            close_for_drain(self._server)
+
+    async def drain(self, *, timeout: float = 5.0) -> None:
+        """Keep accepted requests and their reply transport alive until the deadline."""
+        self.begin_drain()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(timeout, 0.0)
+        if self._websocket_shutdown_deadline is not None:
+            deadline = min(deadline, self._websocket_shutdown_deadline)
+        self._websocket_shutdown_deadline = deadline
+        try:
+            while self.registry.snapshot() and loop.time() < deadline:
+                await asyncio.sleep(min(0.01, max(deadline - loop.time(), 0.0)))
+        finally:
+            self.admission.detach_backend()
 
     async def send_push(self, payload: dict[str, Any]) -> bool:
         """Encode a business push and report whether its original frame was sent."""
@@ -126,10 +154,19 @@ class AgentServerFront:
             return False
 
     async def stop(self) -> None:
+        from jiuwenswarm.server.agent_http_server import stop_http_server
+
+        deadline = asyncio.get_running_loop().time() + 2.5
+        if self._websocket_shutdown_deadline is not None:
+            deadline = min(deadline, self._websocket_shutdown_deadline)
+        await stop_http_server()
         await self.router.close_control_warmup()
         if self._server is None:
             return
+        from jiuwenswarm.server.worker.websocket_drain import drain_server, wait_closed
+
+        await drain_server(self._server, timeout=0.0, deadline=deadline)
         self._server.close()
-        await self._server.wait_closed()
+        await wait_closed(self._server, deadline=deadline)
         self._server = None
         logger.info("[Front] 已停止")

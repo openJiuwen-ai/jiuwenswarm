@@ -161,7 +161,9 @@ class UnaryHTTPSink:
 class SSESink:
     """把每一片放进队列，路由按 SSE 往外推。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, defer_terminal: bool = False) -> None:
+        self._defer_terminal = defer_terminal
+        self._terminal_frame: dict[str, Any] | None = None
         self._deltas: ChatDeltaWindow | None = None
         self._queue: asyncio.Queue[str | dict[str, Any] | PendingDelta | None] = asyncio.Queue(
             maxsize=_SSE_FRAME_QUEUE_LIMIT,
@@ -172,13 +174,29 @@ class SSESink:
     async def send_response(self, response: AgentResponse) -> None:
         if self._deltas is not None:
             self._deltas.finish()
-        await self._emit(response_to_dict(response))
+        if self._terminal_frame is None:
+            await self._emit(response_to_dict(response))
         await self.close()
 
     async def send_chunk(self, chunk: AgentResponseChunk, *, sequence: int) -> bool:
         if self._closed:
             return False
+        if self._terminal_frame is not None:
+            # Front can publish the committed projection after the Worker EOF.
+            # Only the transport marker is deferred, never the state frame.
+            payload = chunk.payload or {}
+            revision = payload.get("runtime_state_revision", (chunk.metadata or {}).get("runtime_state_revision"))
+            if payload.get("event_type") == "chat.processing_status" and type(revision) is int:
+                await self._emit(chunk_to_dict(chunk, sequence=sequence))
+            return True
         frame = chunk_to_dict(chunk, sequence=sequence)
+        if self._defer_terminal and chunk.is_complete:
+            # Gateway can close on the terminal frame. Drain Runtime's iterator
+            # first so its coordinator can commit the outstanding approval.
+            self._terminal_frame = frame
+            if self._deltas is not None:
+                self._deltas.finish()
+            return True
         if self._deltas is None:
             await self._emit(frame)
         else:
@@ -230,6 +248,8 @@ class SSESink:
     async def close(self) -> None:
         if self._closed:
             return
+        if self._terminal_frame is not None:
+            await self._queue.put(self._terminal_frame)
         self._closed = True
         if self._deltas is not None:
             self._deltas.finish()
@@ -286,17 +306,25 @@ async def deliver_runtime_event(
             )
         return True
     if not event.ok and event_type == "runtime.error":
-        error_value = event.payload.get("error") if isinstance(event.payload, dict) else None
+        source = event.payload if isinstance(event.payload, dict) else {}
+        error_value = source.get("error")
+        payload: dict[str, Any] = {
+            "error": str(error_value if error_value is not None else "Runtime execution failed"),
+        }
+        # Enterprise preset registration failures travel on this unary frame.
+        # Keep the code and names so the browser can turn those switches off.
+        code = source.get("code")
+        if isinstance(code, str) and code:
+            payload["code"] = code
+        mcp_names = source.get("mcp_names")
+        if isinstance(mcp_names, list) and all(isinstance(name, str) and name.strip() for name in mcp_names):
+            payload["mcp_names"] = list(mcp_names)
         await sink.send_response(
             AgentResponse(
                 request_id=event.request_id,
                 channel_id=event.channel_id,
                 ok=False,
-                payload={
-                    "error": str(
-                        error_value if error_value is not None else "Runtime execution failed"
-                    )
-                },
+                payload=payload,
                 metadata=getattr(event, "metadata", None),
             )
         )

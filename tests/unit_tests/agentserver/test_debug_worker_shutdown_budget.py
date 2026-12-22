@@ -48,6 +48,7 @@ if 'jiuwenswarm.server.worker.main' in sys.orig_argv:
         signals: Any,
         dispatcher: Any,
         loaded: dict[str, Any],
+        trace_state: Any = None,
     ) -> ControlledRuntime:
         runtime = ControlledRuntime()
         loaded['runtime'] = runtime
@@ -151,7 +152,9 @@ async def test_debug_stop_observes_persistence_and_actual_worker_exit(
                 assert (exit_code == 0) is successful
                 assert (debug_launcher.read_debug_state() is None) is successful
                 if not successful:
-                    assert "forced to exit" in stopped.stdout + stopped.stderr
+                    # A short deadline can expire while proving lease release
+                    # after exit; persistence failure must still be reported.
+                    assert "shutdown incomplete" in stopped.stdout + stopped.stderr
             finally:
                 if connection is not None:
                     await connection.close()

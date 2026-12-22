@@ -46,7 +46,7 @@ async def test_host_installs_task_rail_only_for_managed_session_before_start(
     session = SimpleNamespace(pre_run=AsyncMock())
     monkeypatch.setattr(interface_deep, "create_agent_session", lambda **_: session)
     monkeypatch.setattr(
-        kv_cache_application_runtime, "get_kv_cache_runtime", lambda: None
+        kv_cache_application_runtime, "get_kv_cache_runtime", lambda _config=None: None
     )
 
     async def start(**kwargs):

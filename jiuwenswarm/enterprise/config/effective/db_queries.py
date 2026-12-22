@@ -10,7 +10,7 @@ from typing import Any
 
 from agent_gateway.storage.backends.db import reader as _db_reader
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from .schemas import (
     ADVANCED_CONFIG_ENTITY_TABLE,
     ADVANCED_CONFIG_SLOT,
@@ -18,6 +18,12 @@ from .schemas import (
     EXECUTION_GUARD_SLOT,
     REACT_ENTITY_TABLE,
     REACT_SLOT,
+    SOURCE_CONFIG_ENTITY_TABLE,
+    SOURCE_CONFIG_SLOT,
+    A2UI_ENTITY_TABLE,
+    A2UI_SLOT,
+    RECOMMENDATION_ENTITY_TABLE,
+    RECOMMENDATION_SLOT,
     SLOT_ENTITY_TABLE,
     TemplateRefSlot,
 )
@@ -33,6 +39,15 @@ def _resolve_slot_storage(slot: str) -> tuple[str, str]:
     if slot == ADVANCED_CONFIG_SLOT:
         # e2a 协议包尚未登记 ADVANCED_CONFIG 槽位，仓内字符串接线。
         return ADVANCED_CONFIG_ENTITY_TABLE, "template_id"
+    if slot == SOURCE_CONFIG_SLOT:
+        # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
+        return SOURCE_CONFIG_ENTITY_TABLE, "template_id"
+    if slot == A2UI_SLOT:
+        # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
+        return A2UI_ENTITY_TABLE, "template_id"
+    if slot == RECOMMENDATION_SLOT:
+        # e2a 协议包尚未登记 RECOMMENDATION 槽位，仓内字符串接线。
+        return RECOMMENDATION_ENTITY_TABLE, "template_id"
     try:
         slot_key = TemplateRefSlot(slot)
     except ValueError as exc:

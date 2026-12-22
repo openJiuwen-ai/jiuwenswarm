@@ -36,6 +36,8 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
 from .managed_subagent_control import (
     register_cua_execution,
     unregister_cua_execution,
@@ -176,6 +178,22 @@ class _SyncActivityEmitter:
         for activity in pending:
             await self._emit_activity(activity)
 
+    async def emit_final_todos(self, todos: list[dict[str, str]]) -> None:
+        """Forward a host-side todo_write result after the child stream has drained."""
+        from openjiuwen.harness.subagent_runtime.models import SubagentActivity
+
+        await self._emit_activity(SubagentActivity(
+            subagent_id=self._subagent_id,
+            task_id=self._subagent_id,
+            seq=0,  # Assigned by the same per-subagent registry as streamed activities.
+            kind="tool_result",
+            tool_name="todo_write",
+            summary="todo_write",
+            todo_snapshot=todos,
+            at_ms=time.time() * 1000,
+            ok=True,
+        ))
+
     async def _emit_activity(self, activity: Any) -> None:
         try:
             from openjiuwen.core.session.stream.base import OutputSchema
@@ -276,6 +294,8 @@ async def _invoke_with_event_forwarding(
     original_invoke: Any,
     subagent: Any,
     kwargs: dict[str, Any],
+    *,
+    persist_roster_history: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> Any:
     """Run one synchronous delegation with roster, activity, and heartbeat frames."""
     from openjiuwen.harness.subagent_runtime.models import SubagentStatus
@@ -300,7 +320,12 @@ async def _invoke_with_event_forwarding(
         display_name_value = display_name_i18n.get("en" if language == "en" else "zh") or display_name_value
     started_ms = time.time() * 1000
 
-    async def emit_status(status: SubagentStatus, *, include_avatar: bool = False) -> None:
+    async def emit_status(
+        status: SubagentStatus,
+        *,
+        include_avatar: bool = False,
+        persist_history: bool = False,
+    ) -> None:
         projection = _build_projection(
             subagent_id=sub_session_id,
             normalized_type=normalized_type,
@@ -315,6 +340,15 @@ async def _invoke_with_event_forwarding(
             projection["display_name_i18n"] = display_name_i18n
         if include_avatar and avatar:
             projection["avatar"] = avatar
+        if persist_history and persist_roster_history is not None:
+            # Stop can close the parent stream before it consumes this status.
+            try:
+                persisted = await run_history_io(persist_roster_history, projection)
+            except Exception as exc:
+                _logger.warning("[task-tool-events] cancelled roster persistence failed: %s", exc)
+            else:
+                if persisted is not None:
+                    projection = {**projection, "_persisted_roster": persisted}
         await _emit_roster_event(parent_session, projection)
 
     await emit_status(SubagentStatus.pending_init(), include_avatar=True)
@@ -349,15 +383,30 @@ async def _invoke_with_event_forwarding(
     except BaseException as exc:
         unregister_cua_execution(cua_execution)
         await _stop_heartbeat(heartbeat)
-        await emit_status(SubagentStatus.errored(str(exc) or "subagent failed"), include_avatar=True)
+        if normalized_type == "cua_agent" and isinstance(exc, asyncio.CancelledError):
+            notification = asyncio.create_task(
+                emit_status(SubagentStatus.interrupted(), include_avatar=True, persist_history=True),
+            )
+            # A repeated stop must still let the terminal status reach an open stream.
+            while not notification.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(notification)
+            notification.result()
+        else:
+            await emit_status(SubagentStatus.errored(str(exc) or "subagent failed"), include_avatar=True)
         raise
     unregister_cua_execution(cua_execution)
     await _stop_heartbeat(heartbeat)
+    final_todos = getattr(task_tool, "final_todo_snapshot", None)
+    if final_todos is not None:
+        await emitter.emit_final_todos(final_todos)
     await emit_status(SubagentStatus.completed(), include_avatar=True)
     return result
 
 
-def apply_task_tool_event_patch() -> None:
+def apply_task_tool_event_patch(
+    persist_roster_history: Callable[[dict[str, Any]], dict[str, Any] | None],
+) -> None:
     """Patch TaskTool so synchronous delegations emit observable events."""
     global _PATCH_APPLIED
     if _PATCH_APPLIED:
@@ -381,7 +430,9 @@ def apply_task_tool_event_patch() -> None:
         return
 
     async def _invoke_created_subagent_with_events(self: Any, subagent: Any, **kwargs: Any) -> Any:
-        return await _invoke_with_event_forwarding(self, original_invoke, subagent, kwargs)
+        return await _invoke_with_event_forwarding(
+            self, original_invoke, subagent, kwargs, persist_roster_history=persist_roster_history,
+        )
 
     setattr(TaskTool, "_invoke_created_subagent", _invoke_created_subagent_with_events)
     TaskTool.roster_event_patch_applied = True

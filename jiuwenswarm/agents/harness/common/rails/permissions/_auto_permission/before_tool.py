@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import replace
 from collections.abc import Mapping
 from typing import Any
 
 from openjiuwen.core.foundation.tool import is_client_tool
-from openjiuwen.harness.security.tiered_policy import evaluate_tiered_policy
+from openjiuwen.harness.security import PermissionLevel
+from openjiuwen.harness.security.permission_checks import check_tool_permission
 from openjiuwen.harness.tools.subagent.subagent_tools import (
     SubagentCloseTool,
     SubagentListTool,
@@ -18,6 +20,7 @@ from openjiuwen.harness.tools.subagent.subagent_tools import (
     SubagentWaitTool,
 )
 
+from jiuwenswarm.agents.harness.common.tools.windows_elevation import elevation_approval_block
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import plan_hard_rejected
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.code_tool_bindings import trusted_code_route
 
@@ -108,6 +111,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     tool_invocation_key_from_context,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
+    ActionDisplay,
     DecisionRoute,
     ToolDecisionFacts,
     build_tool_decision_facts,
@@ -189,6 +193,10 @@ class AutoPermissionBeforeToolMixin:
         native_token = NATIVE_PATH_ACCESS.set(None)
         try:
             invocation = _extract_invocation(args, kwargs)
+            from ..skill_authorization.permission_bridge import gate_handled
+
+            if invocation.ctx is not None and gate_handled(invocation.ctx):
+                return None
             if plan_hard_rejected(invocation.ctx):
                 return await self._before_tool_call_impl(*args, **kwargs)
             capture = getattr(self.base_rail, "permission_check_context", None)
@@ -196,7 +204,9 @@ class AutoPermissionBeforeToolMixin:
                 capture(_resolve_session_id(invocation.ctx, kwargs))
                 if callable(capture) else nullcontext()
             )
-            with shell_path_call() as scope, context:
+            skill_capture = getattr(self.base_rail, "skill_check_context", None)
+            skill_context = skill_capture(invocation.ctx) if callable(skill_capture) else nullcontext()
+            with shell_path_call() as scope, skill_context, context:
                 return await self._before_tool_call_impl(*args, shell_path_scope=scope, **kwargs)
         except asyncio.CancelledError:
             invocation = _extract_invocation(args, kwargs)
@@ -224,8 +234,15 @@ class AutoPermissionBeforeToolMixin:
         """
         written = self._written_permissions() if self._written_permissions is not None else self.permission_config
         tool_args = normalize_invocation_tool_args(invocation.tool_name, invocation.tool_args)
-        level, _ = evaluate_tiered_policy(overlay_run_permissions(written), invocation.tool_name, tool_args)
-        if level == ALLOW_LEVEL and (await self.policy_evaluator.evaluate(invocation)).level != DENY_LEVEL:
+        # Q2 裁决：确定性放行路由的"允许"结论必须过 manager（check_tool_permission
+        # 即 manager 判定 + fetch URL 列表适配），不再直接调 tiered 内部函数。
+        result = await check_tool_permission(
+            invocation.tool_name, tool_args, config=overlay_run_permissions(written),
+        )
+        if (
+            result.permission == PermissionLevel.ALLOW
+            and (await self.policy_evaluator.evaluate(invocation)).level != DENY_LEVEL
+        ):
             return None
         return await self._call_base_rail(args, kwargs, invocation)
 
@@ -277,11 +294,11 @@ class AutoPermissionBeforeToolMixin:
             invocation.tool_args
         )
         invocation = _repair_invocation_args_for_execution(invocation)
-        invocation, command_contract_error = (
-            _normalize_command_invocation_for_execution(invocation, kwargs, shell_path_scope=shell_path_scope)
+        invocation, command_contract_error = await _normalize_command_invocation_for_execution(
+            invocation, kwargs, shell_path_scope=shell_path_scope,
         )
         invocation, native_contract_error = _normalize_native_path_invocation_for_execution(
-            invocation, kwargs, workspace_root=self.workspace_root,
+            invocation, kwargs, workspace_root=self.native_workspace_root,
         )
         command_contract_error = command_contract_error or native_contract_error
         normalized_args = normalize_invocation_tool_args(
@@ -340,11 +357,12 @@ class AutoPermissionBeforeToolMixin:
             kwargs=kwargs,
         )
         native_answer = self._native_permission_answer(invocation.ctx, tool_call_id)
-        if native_answer is not None:
-            user_input = native_answer.value
-        manual_resume = invocation_resume is not None or native_answer is not None
         if invocation_resume is not None:
             request_id = invocation_resume.card.key.request_id
+            user_input = invocation_resume.user_input
+        elif native_answer is not None:
+            user_input = native_answer.value
+        manual_resume = invocation_resume is not None or native_answer is not None
 
         def runtime_result(
             result: Any,
@@ -352,6 +370,8 @@ class AutoPermissionBeforeToolMixin:
             decision_source: str,
             explicit_send_authorization: bool = False,
         ) -> Any:
+            if decision_source == "manual_approval" and classify_permission_result(result) == "user_rejection":
+                elevation_approval_block(invocation.tool_name, normalized_args, rejected=True)
             if result is None or classify_permission_result(result) == "allow":
                 if no_host_fallback:
                     require_no_host_fallback()
@@ -412,7 +432,7 @@ class AutoPermissionBeforeToolMixin:
                 if result is None or classify_permission_result(result) == "allow":
                     self.session_artifact_paths.stage(
                         artifact_key, tool_name=facts.tool_name,
-                        tool_args=facts.untrusted_args, facts=facts,
+                        tool_args=facts.untrusted_args, facts=facts, writer=self.artifact_writer,
                     )
             if (
                 manual_resume
@@ -462,6 +482,10 @@ class AutoPermissionBeforeToolMixin:
                 platform_trusted_root=self.platform_trusted_root,
                 original_args_were_valid_object=original_args_were_valid_object,
             )
+            if invocation_resume is not None and invocation_resume.card.request is not None:
+                display = ActionDisplay.from_permission_card(invocation_resume.card.request.metadata or {})
+                if display is not None:
+                    facts = replace(facts, action_display=display)
             no_host_fallback = requires_no_host_fallback(
                 facts.tool_name,
                 tool_category=facts.tool_category,
@@ -492,10 +516,18 @@ class AutoPermissionBeforeToolMixin:
             external_paths=policy_evaluation.external_paths,
             send_paths=send_paths,
         )
+        if policy_evaluation.action_display is not None:
+            facts = replace(facts, action_display=policy_evaluation.action_display)
         no_host_fallback = requires_no_host_fallback(
             facts.tool_name,
             tool_category=facts.tool_category,
         )
+        elevation_error = elevation_approval_block(invocation.tool_name, normalized_args)
+        if elevation_error:
+            self._emit_audit(facts, decision=DENY_LEVEL, reason="windows_elevation_retry", degraded=False)
+            return runtime_result(
+                build_denied_permission_response(elevation_error), decision_source="deterministic_guard",
+            )
         subagent_runtime_control_verified = bool(
             facts.capability.operation_family == "subagent_runtime_control"
             and _trusted_subagent_runtime_control_binding(invocation)
@@ -765,6 +797,7 @@ class AutoPermissionBeforeToolMixin:
             facts,
             subagent_runtime_control_verified=subagent_runtime_control_verified,
             readonly_binding_verified=readonly_binding_verified,
+            bound_internal_action=policy_evaluation.bound_internal_action,
         ) is not None:
             self._record_reviewer_success_metadata(
                 invocation.ctx,

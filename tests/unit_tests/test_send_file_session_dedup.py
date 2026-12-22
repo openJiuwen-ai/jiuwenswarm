@@ -6,6 +6,7 @@ import pytest
 from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sfu
 from jiuwenswarm.agents.harness.common.tools.web_file_download import (
     build_file_download_info,
+    generate_file_download_token,
     validate_file_download_token,
 )
 
@@ -31,6 +32,46 @@ def test_partition_and_mark_sent_files():
     new_paths, skipped = sfu._partition_sent_files("s1", [r"C:\tmp\a.md"])
     assert new_paths == [r"C:\tmp\a.md"]
     assert skipped == []
+
+
+def test_partition_resends_when_file_bytes_change(tmp_path):
+    file_path = tmp_path / "demo.skill"
+    file_path.write_bytes(b"version-1")
+    path = str(file_path)
+
+    new_paths, skipped = sfu._partition_sent_files("s-digest", [path])
+    assert new_paths == [path]
+    assert skipped == []
+    sfu._mark_files_sent("s-digest", [path])
+
+    unchanged, skipped = sfu._partition_sent_files("s-digest", [path])
+    assert unchanged == []
+    assert skipped == [path]
+
+    file_path.write_bytes(b"version-2")
+    changed, skipped = sfu._partition_sent_files("s-digest", [path])
+    assert changed == [path]
+    assert skipped == []
+
+
+def test_download_token_tracks_file_bytes(tmp_path):
+    file_path = tmp_path / "demo.skill"
+    file_path.write_bytes(b"version-1")
+
+    first = build_file_download_info(str(file_path), "demo.skill", "session-1")
+    file_path.write_bytes(b"version-2")
+    second = build_file_download_info(str(file_path), "demo.skill", "session-1")
+    legacy = generate_file_download_token(str(file_path), "session-1")
+
+    assert first["download_token"] != second["download_token"]
+    first_payload = validate_file_download_token(first["download_token"])
+    second_payload = validate_file_download_token(second["download_token"])
+    legacy_payload = validate_file_download_token(legacy)
+    assert first_payload is not None and second_payload is not None
+    assert first_payload["digest"] != second_payload["digest"]
+    assert "exp" not in first_payload
+    assert legacy_payload is not None
+    assert "digest" not in legacy_payload
 
 
 def test_download_info_includes_agentos_user_id_in_url(tmp_path):
@@ -72,6 +113,36 @@ def test_send_file_skips_duplicate_after_success(tmp_path):
     assert "最终交付文件已位于当前项目目录" not in first
     assert "跳过重复投递" in second
     assert len(pushed) == 1
+
+
+def test_send_file_resends_when_content_changes(tmp_path):
+    file_path = tmp_path / "demo.skill"
+    file_path.write_bytes(b"version-1")
+    toolkit = sfu.SendFileToolkit(
+        request_id="r-digest",
+        session_id="sess-digest",
+        channel_id="web",
+    )
+    pushed: list[dict] = []
+
+    async def _push(message: dict) -> bool:
+        pushed.append(message)
+        return True
+
+    with patch.object(sfu, "send_runtime_push", _push), patch(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+    ):
+        first = asyncio.run(toolkit.send_file(str(file_path)))
+        file_path.write_bytes(b"version-2")
+        second = asyncio.run(toolkit.send_file(str(file_path)))
+
+    assert "成功发送" in first
+    assert "成功发送" in second
+    assert "跳过重复投递" not in second
+    assert len(pushed) == 2
+    first_token = pushed[0]["payload"]["files"][0]["download_token"]
+    second_token = pushed[1]["payload"]["files"][0]["download_token"]
+    assert first_token != second_token
 
 
 def test_history_failure_after_push_does_not_duplicate_delivery(tmp_path):

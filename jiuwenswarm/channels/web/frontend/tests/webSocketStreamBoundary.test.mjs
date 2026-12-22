@@ -15,6 +15,7 @@ const fullContent = prefix + tail;
 let useWebSocket;
 let useChatStore;
 let useSessionStore;
+let useTeamSelectorStore;
 let webClient;
 let loadTeamHistoryPanelState;
 let settleUnavailableTeamRuntime;
@@ -30,6 +31,7 @@ before(async () => {
       { in: 'src/hooks/useWebSocket.ts', out: 'hook' },
       { in: 'src/stores/chatStore.ts', out: 'chatStore' },
       { in: 'src/stores/sessionStore.ts', out: 'sessionStore' },
+      { in: 'src/stores/teamSelectorStore.ts', out: 'teamSelector' },
       { in: 'src/services/webClient.ts', out: 'webClient' },
       { in: 'src/features/teamHistoryPanelRestore.ts', out: 'teamHistory' },
       { in: 'src/features/teamRuntimeInterruption.ts', out: 'teamInterruption' },
@@ -49,6 +51,7 @@ before(async () => {
   ({ useWebSocket } = await import(pathToFileURL(join(cacheDir, 'hook.js')).href));
   ({ useChatStore } = await import(pathToFileURL(join(cacheDir, 'chatStore.js')).href));
   ({ useSessionStore } = await import(pathToFileURL(join(cacheDir, 'sessionStore.js')).href));
+  ({ useTeamSelectorStore } = await import(pathToFileURL(join(cacheDir, 'teamSelector.js')).href));
   ({ webClient } = await import(pathToFileURL(join(cacheDir, 'webClient.js')).href));
   ({ loadTeamHistoryPanelState } = await import(pathToFileURL(join(cacheDir, 'teamHistory.js')).href));
   ({ settleUnavailableTeamRuntime } = await import(pathToFileURL(join(cacheDir, 'teamInterruption.js')).href));
@@ -631,6 +634,23 @@ for (const intent of ['pause', 'cancel', 'resume']) {
   });
 }
 
+test('a cancel acknowledgement with pending cancellation keeps processing until a real terminal frame', async (context) => {
+  const sid = 'cancel-pending-projection';
+  const connection = await mountConnection(context, [sid]);
+  try {
+    useChatStore.getState().setProcessing(sid, true);
+    // 取消已受理但执行仍在退出（#12412 权威状态投影）：不能置闲。
+    connection.receive('chat.interrupt_result', {
+      session_id: sid, intent: 'cancel', success: false,
+      cancellation_pending: true, has_active_task: true,
+    });
+    assert.equal(connection.runtime().isProcessing, true);
+
+    connection.receive('chat.processing_status', { session_id: sid, is_processing: false, runtime_state_revision: 2 });
+    assert.equal(connection.runtime().isProcessing, false);
+  } finally { await connection.dispose(); }
+});
+
 for (const queueState of ['ready', 'paused', 'switching']) {
   test(`cold Team resume preserves lost work while its queue is ${queueState}`, async (context) => {
     const sid = `cold-team-resume-queue-${queueState}`;
@@ -948,6 +968,155 @@ function rosterSnapshot(source, runtimeAvailable) {
   };
 }
 
+for (const activation of ['resume', 'cold_recover']) {
+  test(`an empty Team panel recovers its roster on ${activation} without a leader identity`, async (context) => {
+    const sid = `roster-ready-${activation}`;
+    const connection = await mountConnection(context, [sid], () => {
+      useSessionStore.getState().setMode(sid, 'team');
+      if (activation === 'resume') {
+        useSessionStore.getState().addTeamMember(sid, { member_id: 'team_leader', status: 'idle', timestamp: 1 });
+      }
+    });
+    try {
+      connection.receive('team.runtime_ready', { session_id: sid, activation_kind: activation });
+      connection.receive('team.runtime_ready', { session_id: sid, activation_kind: activation });
+      await act(async () => {});
+      const requests = connection.requests.filter(frame => frame.method === 'team.snapshot');
+      assert.equal(requests.length, 1);
+      connection.receive('team.member', { session_id: sid, event: {
+        type: 'team.member.registered', member_id: 'writer', status: 'idle',
+      } });
+      await connection.respond(requests[0], {
+        members_source: 'live', members_live: true,
+        members: [{ member_id: 'reviewer', status: 'idle' }],
+        departed_members: [{ member_id: 'writer', status: 'shut_down' }],
+      });
+      const runtime = useSessionStore.getState().getRuntime(sid);
+      assert.deepEqual(runtime.teamMembers.map(member => member.member_id).sort(), ['reviewer', 'writer']);
+      assert.equal(runtime.teamDepartedMembers.some(member => member.member_id === 'writer'), false);
+      connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'resume' });
+      await act(async () => {});
+      assert.equal(connection.requests.filter(frame => frame.method === 'team.snapshot').length, 1);
+    } finally { await connection.dispose(); }
+  });
+}
+
+test('activity received before a member identity is applied only to confirmed teammates', async (context) => {
+  const sid = 'team-activity-before-roster';
+  const connection = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, 'team'));
+  try {
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    for (const member_id of ['writer', 'former', 'unknown']) {
+      connection.receive('team.member', { session_id: sid, event: {
+        type: 'team.member.status_changed', member_id, new_status: 'busy',
+      } });
+      connection.receive('team.member', { session_id: sid, event: {
+        type: 'team.member.execution_changed', member_id, execution_status: 'running',
+      } });
+    }
+    const request = connection.requests.find(frame => frame.method === 'team.snapshot');
+    await connection.respond(request, {
+      members_source: 'live', members_live: true,
+      members: [{ member_id: 'writer', name: 'Writer', status: 'idle' }],
+      departed_members: [{ member_id: 'former', status: 'shut_down' }],
+    });
+    const runtime = useSessionStore.getState().getRuntime(sid);
+    assert.deepEqual(runtime.teamMembers.map(member => [member.name, member.status, member.execution_status]),
+      [['Writer', 'busy', 'running']]);
+    assert.deepEqual(runtime.teamDepartedMembers.map(member => member.member_id), ['former']);
+  } finally { await connection.dispose(); }
+});
+
+test('a late team list redirects roster recovery to the confirmed owner', async (context) => {
+  const sid = 'roster-late-owner';
+  const originalSession = useSessionStore.getState().currentSession;
+  const connection = await mountConnection(context, [sid], () => {
+    useSessionStore.getState().setMode(sid, 'team');
+    useSessionStore.setState({ currentSession: { session_id: sid, team_name: 'old-team' } });
+  });
+  try {
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    const first = connection.requests.find(frame => frame.method === 'team.snapshot');
+    assert.equal(first.params.team_name, 'old-team');
+    useTeamSelectorStore.setState(state => ({ runtimes: {
+      ...state.runtimes, [sid]: { teams: [{ team_id: 'current-team', is_owner: true }] },
+    } }));
+    await connection.respond(first, { members_source: 'live', members: [{ member_id: 'expert', status: 'idle' }] });
+    assert.deepEqual(useSessionStore.getState().getRuntime(sid).teamMembers, []);
+    const next = connection.requests.find(frame => frame.method === 'team.snapshot' && frame !== first);
+    assert.equal(next.params.team_name, 'current-team');
+    await connection.respond(next, rosterSnapshot('live', true));
+    assert.deepEqual(useSessionStore.getState().getRuntime(sid).teamMembers.map(member => member.member_id),
+      ['writer', 'reviewer']);
+  } finally {
+    useSessionStore.setState({ currentSession: originalSession });
+    useTeamSelectorStore.getState().removeRuntime(sid);
+    await connection.dispose();
+  }
+});
+
+test('a shutdown confirmed by a tool is preserved when an older roster arrives', async (context) => {
+  const sid = 'team-tool-shutdown';
+  const connection = await mountConnection(context, [sid], () => {
+    const store = useSessionStore.getState();
+    store.setMode(sid, 'team');
+    store.addTeamMember(sid, { member_id: 'writer', status: 'idle', timestamp: 1 });
+  });
+  try {
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    const request = connection.requests.find(frame => frame.method === 'team.snapshot');
+    connection.receive('chat.tool_result', { session_id: sid, tool_result: {
+      tool_name: 'shutdown_member', rendered_result: 'Member shutdown: member_name=writer', success: true,
+    } });
+    await connection.respond(request, rosterSnapshot('live', true));
+    const runtime = useSessionStore.getState().getRuntime(sid);
+    assert.deepEqual(runtime.teamMembers.map(member => member.member_id), ['reviewer']);
+    assert.deepEqual(runtime.teamDepartedMembers.map(member => member.member_id), ['writer']);
+  } finally { await connection.dispose(); }
+});
+
+test('a shutdown received before roster hydration records the departure time for that session', async (context) => {
+  const sessions = ['visible-team', 'reopened-team'];
+  const connection = await mountConnection(context, sessions, () => {
+    for (const sid of sessions) useSessionStore.getState().setMode(sid, 'team');
+  });
+  try {
+    const seconds = 1789000000;
+    connection.receive('team.member', { session_id: sessions[1], event: {
+      type: 'team.member.shutdown', member_id: 'writer', timestamp: seconds,
+    } });
+    const store = useSessionStore.getState();
+    assert.deepEqual(store.getRuntime(sessions[0]).teamDepartedMembers, []);
+    const [writer] = store.getRuntime(sessions[1]).teamDepartedMembers;
+    assert.equal(writer.member_id, 'writer');
+    assert.equal(writer.timestamp, seconds * 1000);
+  } finally { await connection.dispose(); }
+});
+
+test('runtime activation replaces a pending snapshot of the stopped team', async (context) => {
+  const sid = 'roster-overlapping-activations';
+  const connection = await mountConnection(context, [sid], () => {
+    useSessionStore.getState().setMode(sid, 'team');
+    useSessionStore.getState().setTeamConnectionPresentation(sid, { memberIds: ['writer'] });
+  });
+  try {
+    const previous = connection.requests.find(frame => frame.method === 'team.snapshot');
+    assert.ok(previous);
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    const fresh = connection.requests.filter(frame => frame.method === 'team.snapshot' && frame !== previous);
+    assert.equal(fresh.length, 1);
+    await connection.respond(fresh[0], rosterSnapshot('live', true));
+    await connection.respond(previous, { members_source: 'empty', members: [], runtime_available: false });
+    const runtime = useSessionStore.getState().getRuntime(sid);
+    assert.deepEqual(runtime.teamMembers.map(member => member.member_id), ['writer', 'reviewer']);
+    assert.equal(runtime.teamConnectionPresentation, null);
+  } finally { await connection.dispose(); }
+});
+
 for (const [source, available] of [['db', null], ['db', true], ['live-scoped', true], ['live', true]]) {
   for (const partial of [false, true]) {
     test(`roster ${source}/${available} preserves lost execution after partial activity ${partial}`, async (context) => {
@@ -1024,3 +1193,117 @@ for (const activity of ['member', 'task']) {
     } finally { await connection.dispose(); }
   });
 }
+
+
+test('retired Team Smart close consumes only its explicit session and card identity', async (context) => {
+  const first = 'smart-retirement-first';
+  const second = 'smart-retirement-other';
+  const connection = await mountConnection(context, [first, second]);
+  const store = () => useChatStore.getState();
+  const smart = (id) => ({ request_id: id, source: 'permission_interrupt',
+    questions: [{ card_id: id, tool_call_id: 'same-sdk-call' }] });
+  const old = smart('smart-old');
+  const newer = smart('smart-new');
+  const ordinary = { request_id: 'ordinary', source: 'ask_user_interrupt', questions: [{ question: 'Keep?' }] };
+  const legacy = { request_id: 'legacy', source: 'permission_interrupt', questions: [{ question: 'Approve?' }] };
+  const close = { session_id: first, source: 'permission_interrupt', team_smart_permission_retired: true,
+    question_request_ids: ['smart-old'] };
+  try {
+    act(() => {
+      for (const question of [old, newer, ordinary, legacy]) store().enqueuePendingQuestion(first, question);
+      store().enqueuePendingQuestion(second, old);
+    });
+    const ids = (sessionId) => connection.runtime(sessionId).pendingQuestions.map((item) => item.request_id);
+    for (const invalid of [
+      { ...close, session_id: undefined }, { ...close, session_id: '' },
+      { ...close, question_request_ids: [] }, { ...close, question_request_ids: [' ', null] },
+      { ...close, source: 'ask_user_interrupt' }, { ...close, team_smart_permission_retired: false },
+    ]) {
+      connection.receive('team.permission.retired', invalid);
+      assert.deepEqual(ids(first), ['smart-old', 'smart-new', 'ordinary', 'legacy']);
+    }
+    connection.receive('team.permission.retired', close);
+    connection.receive('team.permission.retired', close); // Idempotent and safe when delayed past a new card.
+    assert.deepEqual(ids(first), ['smart-new', 'ordinary', 'legacy']);
+    assert.deepEqual(ids(second), ['smart-old']);
+    connection.receive('team.permission.retired', { ...close, question_request_ids: ['ordinary', 'legacy'] });
+    assert.deepEqual(ids(first), ['smart-new', 'ordinary', 'legacy']);
+  } finally {
+    await connection.dispose();
+  }
+});
+
+test('heartbeat start shows the prompt and refreshes once without owning processing state', async (context) => {
+  const sessionId = 'heartbeat-session';
+  const connection = await mountConnection(context, [sessionId]);
+  const refreshed = [];
+  window.addEventListener('heartbeat-list-refresh', (event) => refreshed.push(event.detail.sessionId));
+  try {
+    const start = {
+      session_id: sessionId,
+      request_id: 'run-1',
+      is_processing: true,
+      content: 'Check progress',
+      metadata: { automation: { kind: 'heartbeat', job_id: 'job-1', run_id: 'run-1' } },
+    };
+    connection.receive('chat.processing_status', {
+      session_id: sessionId, request_id: 'other', is_processing: true, runtime_state_revision: 1,
+    });
+    useChatStore.getState().appendReasoning(sessionId, 'Current turn');
+    connection.receive('chat.processing_status', { ...start, runtime_event: { replayed: true } });
+    assert.equal(connection.runtime().messages.length, 0);
+    assert.equal(connection.runtime().reasoningSegments.at(-1).closed, false);
+    assert.deepEqual(refreshed, []);
+    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: false, runtime_state_revision: 2 });
+
+    connection.receive('chat.processing_status', start);
+    assert.equal(connection.runtime().isProcessing, false);
+    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: true, runtime_state_revision: 3 });
+    connection.receive('chat.processing_status', start);
+    assert.equal(connection.runtime().isProcessing, true);
+    assert.deepEqual(refreshed, [sessionId]);
+    assert.deepEqual(connection.runtime().messages.map((m) => [m.role, m.content]), [['user', start.content]]);
+
+    connection.receive('chat.processing_status', {
+      session_id: sessionId, request_id: 'run-2', is_processing: true, runtime_state_revision: 4,
+    });
+    const replay = {
+      ...start, request_id: 'run-2', content: 'Missed prompt', runtime_event: { replayed: true },
+      metadata: { automation: { ...start.metadata.automation, run_id: 'run-2' } },
+    };
+    connection.receive('chat.processing_status', replay);
+    connection.receive('chat.processing_status', replay);
+    assert.deepEqual(connection.runtime().messages.map(m => m.content), [start.content, replay.content]);
+    assert.deepEqual(refreshed, [sessionId, sessionId]);
+  } finally {
+    await connection.dispose();
+  }
+});
+
+test('reconnect restores only the active heartbeat when the start was missed', async (context) => {
+  const sessionId = 'offline-heartbeat';
+  const connection = await mountConnection(context, [sessionId]);
+  const refreshed = [];
+  window.addEventListener('heartbeat-list-refresh', (event) => refreshed.push(event.detail.sessionId));
+  try {
+    const snapshot = {
+      session_id: sessionId, revision: 6, is_processing: true, execution_id: 'current',
+      executions: [{
+        execution_id: 'current', request_id: 'run-2', work_kind: 'heartbeat', state: 'running',
+        heartbeat_start: { content: 'Current', automation: { kind: 'heartbeat', job_id: 'job', run_id: 'run-2' } },
+      }],
+    };
+    useChatStore.getState().appendReasoning(sessionId, 'Already streaming');
+    await act(async () => connection.receive('runtime.snapshot', snapshot));
+    const [message] = connection.runtime().messages;
+    assert.equal(message.content, 'Current');
+    useChatStore.getState().updateMessage(sessionId, message.id, { content: '' });
+    await act(async () => connection.receive('runtime.snapshot', snapshot));
+    assert.deepEqual(connection.runtime().messages.map(m => m.content), ['Current']);
+    assert.equal(connection.runtime().reasoningSegments.at(-1).closed, false);
+    assert.deepEqual(refreshed, [sessionId]);
+    assert.ok(!connection.requests.some(frame => frame.method === 'heartbeat.job.list'));
+  } finally {
+    await connection.dispose();
+  }
+});

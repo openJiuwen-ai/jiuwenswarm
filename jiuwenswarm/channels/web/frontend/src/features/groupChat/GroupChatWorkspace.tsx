@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '../../utils/uuid';
 import { colleaguePortrait, customAvatarHue } from '../jiuwenmate/colleaguePortraits';
 import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
@@ -17,7 +18,7 @@ import { Dialog } from '../../components/ui/Dialog/Dialog';
 import type { GroupDirectory } from './useGroupDirectory';
 import { FileDownloadList } from '../../components/ChatPanel/MessageItem';
 import { getFileIdentityKey } from '../../utils/fileDownloadDedup';
-import { groupChatClient, type GroupAutoReply, type GroupExecution, type GroupInfo, type GroupMember, type GroupMessage, type GroupQuestion } from './client';
+import { groupChatClient, type GroupAutoReply, type GroupExecution, type GroupInfo, type GroupMember, type GroupMessage, type GroupQuestion, type GroupTaskControlAction } from './client';
 import { AutoReplySettings } from './AutoReplySettings';
 import { MemberPicker } from './MemberPicker';
 import { createAgentGroupManagementClient } from '../agentManagement/groupClient';
@@ -69,6 +70,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
   }, [expertTeamIds, i18n.language]);
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [executions, setExecutions] = useState<GroupExecution[]>([]);
+  const [pendingControls, setPendingControls] = useState<Map<string, GroupTaskControlAction>>(() => new Map());
   const [questions, setQuestions] = useState<GroupQuestion[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -408,7 +410,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
       ...useSessionStore.getState().getOutgoingModelParams(groupId),
     };
     const signature = JSON.stringify(body);
-    if (request.current?.signature !== signature) request.current = { signature, token: crypto.randomUUID() };
+    if (request.current?.signature !== signature) request.current = { signature, token: generateUuidV4() };
     const token = request.current.token;
     sessionSentIds.add(token);
     const draft = input;
@@ -445,6 +447,37 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     setMentions((value) => [...new Set([...value, member.member_name])]);
     setMentionMenu(false);
     textarea.current?.focus();
+  }
+
+  async function handleControlTask(executionId: string, action: GroupTaskControlAction) {
+    if (pendingControls.has(executionId)) return;
+    setError('');
+    setPendingControls((current) => {
+      const next = new Map(current);
+      next.set(executionId, action);
+      return next;
+    });
+    try {
+      const response = await groupChatClient.controlTask(groupId, {
+        execution_id: executionId,
+        action,
+      });
+      if (alive.current && response?.execution) {
+        setExecutions((current) => mergeExecutions(current, [response.execution]));
+      }
+    } catch (reason) {
+      if (alive.current) {
+        setError(reason instanceof Error && reason.message ? reason.message : t('groupChat.taskActions.failed'));
+      }
+    } finally {
+      if (alive.current) {
+        setPendingControls((current) => {
+          const next = new Map(current);
+          next.delete(executionId);
+          return next;
+        });
+      }
+    }
   }
 
   function quoteFile(reference: string) {
@@ -521,7 +554,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     try {
       const targetName = removingMember.member_name;
       if (removeAttempt.current?.memberName !== targetName) {
-        removeAttempt.current = { memberName: targetName, token: crypto.randomUUID() };
+        removeAttempt.current = { memberName: targetName, token: generateUuidV4() };
       }
       await groupChatClient.removeMember(group.group_id, targetName, removeAttempt.current.token);
       removeAttempt.current = null;
@@ -629,7 +662,9 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
             <h2>{t('groupChat.start')}</h2><p>{t('groupChat.startHint')}</p>
           </div>}
           {timeline.map((item) => item.execution ? <ExecutionCard key={item.id} execution={item.execution}
-            result={executionResult(item.execution, messages)} renderAvatar={memberAvatar} /> : item.message && (
+            result={executionResult(item.execution, messages)} renderAvatar={memberAvatar}
+            onControlTask={(executionId, action) => { void handleControlTask(executionId, action); }}
+            pendingControls={pendingControls} /> : item.message && (
             <Fragment key={item.id}>
               <article id={`group-chat-message-${item.id}`} className={`group-chat-message${item.message.sender === 'user' ? ' is-user' : ''}`}
                 data-testid="group-chat-message" data-variant={item.id}>

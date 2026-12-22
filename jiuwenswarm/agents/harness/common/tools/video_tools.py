@@ -16,7 +16,8 @@ import requests
 from openjiuwen.core.foundation.tool import tool
 
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.utils import env_url, get_config_file
+from jiuwenswarm.common.paths import get_config_file
+from jiuwenswarm.common.utils import env_url
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import apply_video_model_config_from_yaml
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 

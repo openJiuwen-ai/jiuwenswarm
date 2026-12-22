@@ -26,6 +26,14 @@ from .hub_verify import HubTrustPolicy, verify_hub_skill_artifact
 SWARM_SKILL_HUB_SOURCE_ID = "swarmskillhub"
 
 
+class SwarmSkillHubResponseError(RuntimeError):
+    """HTTP 成功但目录或制品描述不满足契约时抛出，携带稳定错误码。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
@@ -61,6 +69,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         display_name: str = "SwarmSkillHub",
         timeout: float = 60.0,
         verify_ssl: bool = True,
+        allow_insecure_http: bool = False,
         trust_policy: HubTrustPolicy | None = None,
     ) -> None:
         self.source_id = _text(source_id)
@@ -70,6 +79,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
             raise ValueError("SwarmSkillHub base_url is required")
         self._timeout = timeout
         self.verify_ssl = verify_ssl
+        self.allow_insecure_http = bool(allow_insecure_http)
         self._trust_policy = trust_policy or HubTrustPolicy()
         self._client: httpx.AsyncClient | None = None
 
@@ -153,7 +163,10 @@ class SwarmSkillHubProvider(SkillSourceProvider):
             name = _text(raw.get("name")) or skill_id
             version_id = _text(raw.get("latest_version_id") or raw.get("version_id") or raw.get("latest_version"))
             if not skill_id or not version_id or not name:
-                raise RuntimeError("SwarmSkillHub item 缺少 asset_id/latest_version/name")
+                raise SwarmSkillHubResponseError(
+                    "source_response_invalid",
+                    "SwarmSkillHub item 缺少 asset_id/latest_version/name",
+                )
             tags_raw = raw.get("labels", raw.get("tags", []))
             tags: list[str] = []
             for item in tags_raw if isinstance(tags_raw, list) else []:
@@ -187,6 +200,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
                 ("updated_at", raw.get("updated_at", raw.get("update_time"))),
                 ("previous_version", raw.get("previous_version")),
                 ("accessible", raw.get("accessible") if "accessible" in raw else None),
+                ("downloadable", raw.get("downloadable") if "downloadable" in raw else None),
                 ("asset_type", raw.get("asset_type")),
             ):
                 if value is not None and value != "":
@@ -249,9 +263,14 @@ class SwarmSkillHubProvider(SkillSourceProvider):
             accessible = meta.get("accessible")
             if accessible is not None:
                 accessible = _bool_value(accessible, True)
+            downloadable = meta.get("downloadable")
+            if downloadable is not None:
+                downloadable = _bool_value(downloadable, True)
             remote_status = "available"
             if accessible is False:
                 remote_status = "no_access"
+            elif downloadable is False:
+                remote_status = "not_downloadable"
             fingerprint_matched = None
             candidate_fp = _text(meta.get("fingerprint"))
             if current.fingerprint and candidate_fp:
@@ -289,7 +308,10 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         )
         download_url = _text(data.get("download_url"))
         if not download_url:
-            raise RuntimeError("SwarmSkillHub 未返回 download_url")
+            raise SwarmSkillHubResponseError(
+                "artifact_descriptor_invalid",
+                "SwarmSkillHub 未返回 download_url",
+            )
         metadata: dict[str, Any] = {}
         for key in (
             "display_name",

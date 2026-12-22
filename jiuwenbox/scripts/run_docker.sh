@@ -21,8 +21,8 @@ PROXY_PORT="${JIUWENBOX_PROXY_PORT:-8322}"
 # 管理 API listen URI: 默认与 Dockerfile 一致走 HTTP; 设成 unix:///abs/path
 # 即切到 UDS, 容器内 uvicorn 监听 socket 文件, 由下面 ``-v`` 把宿主目录挂进去。
 LISTEN_URI="${JIUWENBOX_LISTEN:-http://0.0.0.0:8321}"
-# UDS chmod (lifespan 会读); 默认 0666 便于宿主非 root 直接访问, 多租户场景
-# 可显式 ``JIUWENBOX_UDS_MODE=0660`` + ``docker run --user`` 收紧。
+# UDS chmod (lifespan 会读); 默认 0600, 仅属主可连接。需要其他 uid 访问时
+# 显式设置 ``JIUWENBOX_UDS_MODE`` (例如 0660) 并 ``docker run --user`` 对齐。
 UDS_MODE="${JIUWENBOX_UDS_MODE:-}"
 # 宿主侧 socket 目录 / 容器侧挂载点; 容器路径必须与 JIUWENBOX_LISTEN 里
 # socket 所在目录一致, 否则 uvicorn 在容器内 bind 不到。

@@ -52,6 +52,14 @@ _TARGET_DELETE_STOP_TIMEOUT_SECONDS = 10.0
 EXECUTION_WATCHDOG_TIMEOUT_SECONDS = 60 * 60
 
 
+# The outcomes after which a message whose result was requested gets its reply. ``unknown``
+# too: the source is told the outcome is uncertain instead of waiting for a reply forever.
+_REPLY_STATUSES = frozenset({"succeeded", "delivered", "failed", "cancelled", "unknown"})
+_REPLY_TRUNCATED = "\n\n[Truncated. Read the rest with session_read.]"
+# How many history pages to search back for the answer, newest first.
+_ANSWER_PAGES = 20
+
+
 class SessionMessagingError(RuntimeError):
     """A stable tool-facing messaging failure."""
 
@@ -493,6 +501,7 @@ class SessionMessageService:
         target_session_id: str,
         message: str,
         input_mode: str = "steer",
+        reply_requested: bool = False,
     ) -> dict[str, Any]:
         await self.start()
         target_session_id = str(target_session_id or "").strip()
@@ -501,7 +510,9 @@ class SessionMessageService:
             raise SessionMessagingError("INVALID_ARGUMENT", "unsupported input_mode")
         # Keep the existing durable representation and replay identity for
         # independent tasks, including messages persisted before this default changed.
-        if input_mode == "follow_up":
+        # A message whose result is returned runs as its own task: one steered into a
+        # running task ends at delivery, before there is a result to return.
+        if input_mode == "follow_up" or reply_requested:
             input_mode = ""
         if not is_valid_session_id(target_session_id):
             raise SessionMessagingError("INVALID_ARGUMENT", "invalid target_session_id")
@@ -541,6 +552,8 @@ class SessionMessageService:
             raise SessionMessagingError(
                 "UNSUPPORTED_TARGET", "target Session does not support Agent messaging"
             )
+        if _document_closed(target_session_id, target_metadata):
+            raise SessionMessagingError("TARGET_DOCUMENT_CLOSED", _DOCUMENT_CLOSED_ERROR)
 
         from jiuwenswarm.server.runtime.session.session_message_events import route_session_message
 
@@ -548,6 +561,7 @@ class SessionMessageService:
             return await self._enqueue_message(
                 source, target_session_id=target_session_id, content=text,
                 input_mode=input_mode, hop_count=hop_count, source_metadata=source_metadata,
+                reply_requested=reply_requested,
             )
 
         return await route_session_message(
@@ -565,6 +579,7 @@ class SessionMessageService:
         input_mode: str,
         hop_count: int,
         source_metadata: dict[str, Any],
+        reply_requested: bool = False,
     ) -> dict[str, Any]:
         """Keep the original mailbox operation behind both delivery hooks."""
         owner_scope_id = str(source.user_id or "local").strip() or "local"
@@ -608,6 +623,7 @@ class SessionMessageService:
                     parent_message_id=source.parent_message_id,
                     hop_count=hop_count,
                     input_mode=input_mode,
+                    reply_requested=reply_requested,
                     effective_input_mode=(
                         ""
                         if input_mode == "steer"
@@ -637,6 +653,7 @@ class SessionMessageService:
             "status": record.status,
             "deduplicated": not created,
             "input_mode": record.input_mode,
+            "reply_requested": record.reply_requested,
         }
 
     async def list_messages(
@@ -745,6 +762,7 @@ class SessionMessageService:
             "status": record.status,
             "created_at": record.created_at,
             "input_mode": record.input_mode,
+            "reply_requested": record.reply_requested,
             "started_at": record.started_at,
             "finished_at": record.finished_at,
             "updated_at": record.updated_at,
@@ -1092,14 +1110,63 @@ class SessionMessageService:
             self._ensure_delivery_worker(target_session_id, input_mode)
 
     async def _notify(self, record: SessionMessageRecord) -> None:
-        if self._status_callback is None:
-            return
-        try:
-            await asyncio.wait_for(
-                self._status_callback(record), timeout=_STATUS_PUSH_TIMEOUT_SECONDS
+        if self._status_callback is not None:
+            try:
+                await asyncio.wait_for(
+                    self._status_callback(record), timeout=_STATUS_PUSH_TIMEOUT_SECONDS
+                )
+            except Exception:
+                logger.debug("[SessionMessaging] status push failed", exc_info=True)
+        if record.reply_requested and record.status in _REPLY_STATUSES:
+            # A status push never raises; neither does the reply that rides on it.
+            try:
+                await self._return_result(record)
+            except Exception:
+                logger.warning(
+                    "[SessionMessaging] could not return the result: message_id=%s",
+                    record.message_id, exc_info=True,
+                )
+
+    async def _return_result(self, record: SessionMessageRecord) -> None:
+        """Send the target's outcome of ``record`` back to its source as a new message.
+
+        The target's agent need not do anything: its last answer of the turn, or why
+        the turn did not finish, reaches the source, which then runs on it. The reply
+        asks for no reply of its own and stays on the original hop, so it cannot loop.
+        Each outcome is returned once: an ``unknown`` the user later resolves as
+        ``succeeded`` sends the answer after the first reply said it was uncertain.
+        """
+        answer = ""
+        if record.status in {"succeeded", "delivered"}:
+            try:
+                answer = await asyncio.to_thread(_final_answer, record)
+            except (OSError, InvalidHistoryCursor, HistorySnapshotChanged):
+                logger.warning(
+                    "[SessionMessaging] could not read the answer to return: message_id=%s",
+                    record.message_id, exc_info=True,
+                )
+        reply_key = f"reply:{record.message_id}:{record.status}"
+        source = SessionMessageSource(
+            session_id=record.target_session_id,
+            request_id=reply_key,
+            tool_call_id=reply_key,
+            idempotency_key=reply_key,
+            user_id="" if record.owner_scope_id == "local" else record.owner_scope_id,
+            chain_id=record.chain_id,
+            parent_message_id=record.message_id,
+            hop_count=record.hop_count - 1,
+        )
+        sent = await self.send_message(
+            source,
+            target_session_id=record.source_session_id,
+            message=_reply_text(record, answer),
+            input_mode="follow_up",
+        )
+        if sent.get("accepted") is False:
+            logger.warning(
+                "[SessionMessaging] the result was not returned: message_id=%s code=%s error=%s",
+                record.message_id, sent.get("code"), sent.get("error"),
             )
-        except Exception:
-            logger.debug("[SessionMessaging] status push failed", exc_info=True)
 
     async def _consume_target(self, target_session_id: str, input_mode: str = "") -> None:
         while not self._stopping:
@@ -1171,9 +1238,16 @@ class SessionMessageService:
                 self._executing_workers[claimed.message_id] = asyncio.current_task()
                 await self._notify(claimed)
                 try:
-                    result = await asyncio.wait_for(
-                        self._execute(claimed),
-                        timeout=self._execution_watchdog_timeout,
+                    # The document may have closed while the message waited in the queue.
+                    result = (
+                        SessionMessageExecutionResult(
+                            status="failed", error_code="TARGET_DOCUMENT_CLOSED", error=_DOCUMENT_CLOSED_ERROR
+                        )
+                        if _document_closed(target_session_id, metadata)
+                        else await asyncio.wait_for(
+                            self._execute(claimed),
+                            timeout=self._execution_watchdog_timeout,
+                        )
                     )
                 except SessionInputRejectedError as exc:
                     result = SessionMessageExecutionResult(
@@ -1352,3 +1426,84 @@ __all__ = [
     "SessionMessageSource",
     "SessionMessagingError",
 ]
+
+
+# Seconds this far out are past the year 5000: such a timestamp is in milliseconds.
+_MILLISECOND_TIMESTAMPS = 1e11
+
+
+def _history_seconds(value: Any) -> float | None:
+    """A saved history timestamp in seconds. A turn resumed after a task pane's tool call saves in milliseconds."""
+    try:
+        timestamp = float(value or 0)
+    except (TypeError, ValueError):
+        return None
+    return timestamp / 1000 if timestamp > _MILLISECOND_TIMESTAMPS else timestamp
+
+
+def _final_answer(record: SessionMessageRecord) -> str:
+    """The target's last answer in the turn that ran ``record``, from its saved history."""
+
+    started = record.started_at or record.created_at
+    finished = record.finished_at or record.updated_at
+    cursor: str | None = None
+    for _ in range(_ANSWER_PAGES):
+        page = read_history_cursor_page(
+            record.target_session_id,
+            cursor=cursor,
+            limit=50,
+            is_restorable=lambda item: item.get("role") == "assistant"
+            and item.get("event_type") == "chat.final"
+            and bool(str(item.get("content") or "").strip()),
+        )
+        for item in page["messages"]:
+            timestamp = _history_seconds(item.get("timestamp"))
+            if timestamp is None:
+                continue
+            if timestamp < started:
+                return ""
+            if timestamp <= finished:
+                return str(item["content"]).strip()
+        if not page["has_more"]:
+            return ""
+        cursor = page["next_cursor"]
+    return ""
+
+
+def _reply_text(record: SessionMessageRecord, answer: str) -> str:
+    if record.status in {"succeeded", "delivered"}:
+        text = (
+            f"Result of your message {record.message_id}: this session finished it. "
+            f"Its final answer:\n\n{answer}"
+            if answer
+            else f"Result of your message {record.message_id}: this session finished it without "
+            "a final answer. Read its history with session_read for what it did."
+        )
+    else:
+        reason = f": {record.last_error}" if record.last_error else ""
+        text = (
+            f"Your message {record.message_id} did not finish in this session "
+            f"({record.status}{reason}). Read its history with session_read for what it did."
+        )
+    encoded = text.encode("utf-8")
+    if len(encoded) <= MAX_SESSION_MESSAGE_BYTES:
+        return text
+    room = MAX_SESSION_MESSAGE_BYTES - len(_REPLY_TRUNCATED.encode("utf-8"))
+    return encoded[:room].decode("utf-8", errors="ignore") + _REPLY_TRUNCATED
+
+
+_DOCUMENT_CLOSED_ERROR = (
+    "the target conversation's document is not open; it can work only while its document is open, "
+    "so ask the user to open it first"
+)
+
+
+def _document_closed(session_id: str, metadata: dict[str, Any]) -> bool:
+    """A conversation a client app created works on its document only while the document is attached."""
+    from jiuwenswarm.server.client_attachments import get_attachment_directory
+    from jiuwenswarm.server.client_attachments.registry import conversation_app
+
+    return (
+        conversation_app(metadata) is not None
+        and get_attachment_directory().connection_for_session(session_id) is None
+    )

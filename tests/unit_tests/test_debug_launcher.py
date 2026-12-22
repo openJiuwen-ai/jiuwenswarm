@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -232,12 +233,13 @@ def test_wait_for_port_banner_stops_when_service_dies(tmp_path: Path):
     log_path = tmp_path / "swarm.log"
     log_path.write_text("boom\n", encoding="utf-8")
 
+    clock = MagicMock(time=debug_launcher.time.time, sleep=MagicMock())
     with patch.object(debug_launcher, "is_process_alive", return_value=False):
-        with patch.object(debug_launcher.time, "sleep") as sleeper:
+        with patch.object(debug_launcher, "time", clock):
             banner = debug_launcher._wait_for_port_banner(log_path, 4242, timeout=30.0)
 
     assert banner is None
-    sleeper.assert_not_called()
+    clock.sleep.assert_not_called()
 
 
 def test_wait_for_port_banner_falls_back_to_partial(tmp_path: Path):
@@ -377,7 +379,16 @@ def test_run_debug_happy_path(debug_root: Path, caplog: pytest.LogCaptureFixture
     assert executed[0] == ["/usr/bin/npm", "install"]
     assert executed[1] == ["/usr/bin/npm", "run", "build"]
     assert executed[2] == ["/usr/bin/uv", "sync"]
-    assert executed[3] == [sys.executable, "-m", "jiuwenswarm.start_services", "all"]
+    expected_executable = getattr(sys, "_base_executable", sys.executable)
+    if os.name != "nt" or not Path(expected_executable).is_file():
+        expected_executable = sys.executable
+    expected_service_command = [
+        expected_executable,
+        "-m",
+        "jiuwenswarm.start_services",
+        "all",
+    ]
+    assert executed[3] == expected_service_command
 
     # npm steps run inside the frontend project, uv sync at the repo root.
     assert calls[0][1] == str(debug_launcher.WEB_DEV_DIR)
@@ -461,9 +472,28 @@ def test_run_debug_skip_build_omits_npm_steps(debug_root: Path):
 
     executed = [cmd for cmd, _cwd in calls]
     assert executed[0] == ["/usr/bin/uv", "sync"]
-    assert executed[1] == [sys.executable, "-m", "jiuwenswarm.start_services", "all"]
+    expected_executable = getattr(sys, "_base_executable", sys.executable)
+    if os.name != "nt" or not Path(expected_executable).is_file():
+        expected_executable = sys.executable
+    expected_service_command = [
+        expected_executable,
+        "-m",
+        "jiuwenswarm.start_services",
+        "all",
+    ]
+    assert executed[1] == expected_service_command
     assert not any("npm" in part for cmd in executed for part in cmd)
     assert read_debug_state() is not None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_ptc_native_build_uses_shared_runtime_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+):
+    monkeypatch.setattr(debug_launcher, "is_ptc_enabled", lambda: enabled)
+
+    assert debug_launcher._ptc_native_build_enabled() is enabled
 
 
 def test_run_debug_syncs_extras_for_enabled_external_cli_agents(debug_root: Path):
@@ -747,29 +777,57 @@ def test_stop_resident_worker_reports_incomplete_shutdown(result):
 # --------------------------------------------------------------------------
 
 
+def _patch_process_tree_clock():
+    """Advance the wait loop without burning wall clock.
+
+    These tests patch ``os.killpg`` globally. A real 0.5s busy-wait leaves a
+    window where unrelated killpg traffic (other fixtures/threads) can be
+    recorded and flake the assertion. A synthetic clock keeps the loop tight.
+    """
+    clock = {"t": 0.0}
+
+    def _time() -> float:
+        return clock["t"]
+
+    def _sleep(seconds: float) -> None:
+        clock["t"] += float(seconds)
+
+    return (
+        patch.object(debug_launcher.time, "time", side_effect=_time),
+        patch.object(debug_launcher.time, "sleep", side_effect=_sleep),
+    )
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups only")
 def test_stop_process_tree_signals_whole_group():
     """The group, not just the leader, must receive SIGTERM."""
     import signal
 
+    target_pgid = 7000
     signalled: list[tuple[int, int]] = []
     # killpg(pgid, 0) probes: alive once, then gone.
     probes = iter([True, False])
 
     def _fake_killpg(pgid: int, sig: int) -> None:
+        if pgid != target_pgid:
+            # Ignore stray process-group signals from other activity in-process.
+            if sig == 0:
+                raise ProcessLookupError()
+            return
         if sig == 0:
             if not next(probes):
                 raise ProcessLookupError()
             return
         signalled.append((pgid, sig))
 
+    time_patch, sleep_patch = _patch_process_tree_clock()
     with patch.object(debug_launcher.platform, "system", return_value="Linux"):
-        with patch.object(debug_launcher.os, "getpgid", return_value=7000):
+        with patch.object(debug_launcher.os, "getpgid", return_value=target_pgid):
             with patch.object(debug_launcher.os, "killpg", side_effect=_fake_killpg):
-                with patch.object(debug_launcher.time, "sleep", return_value=None):
-                    assert debug_launcher._stop_process_tree(7000, timeout=1.0) is True
+                with time_patch, sleep_patch:
+                    assert debug_launcher._stop_process_tree(target_pgid, timeout=1.0) is True
 
-    assert signalled == [(7000, signal.SIGTERM)]
+    assert signalled == [(target_pgid, signal.SIGTERM)]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups only")
@@ -777,11 +835,17 @@ def test_stop_process_tree_escalates_to_sigkill():
     """A group that ignores SIGTERM gets SIGKILL before we report success."""
     import signal
 
+    target_pgid = 7000
     signalled: list[tuple[int, int]] = []
     # Stays alive through the SIGTERM window, dies after SIGKILL.
     state = {"killed": False}
 
     def _fake_killpg(pgid: int, sig: int) -> None:
+        if pgid != target_pgid:
+            # Ignore stray process-group signals from other activity in-process.
+            if sig == 0:
+                raise ProcessLookupError()
+            return
         if sig == 0:
             if state["killed"]:
                 raise ProcessLookupError()
@@ -790,13 +854,14 @@ def test_stop_process_tree_escalates_to_sigkill():
         if sig == signal.SIGKILL:
             state["killed"] = True
 
+    time_patch, sleep_patch = _patch_process_tree_clock()
     with patch.object(debug_launcher.platform, "system", return_value="Linux"):
-        with patch.object(debug_launcher.os, "getpgid", return_value=7000):
+        with patch.object(debug_launcher.os, "getpgid", return_value=target_pgid):
             with patch.object(debug_launcher.os, "killpg", side_effect=_fake_killpg):
-                with patch.object(debug_launcher.time, "sleep", return_value=None):
-                    assert debug_launcher._stop_process_tree(7000, timeout=0.5) is True
+                with time_patch, sleep_patch:
+                    assert debug_launcher._stop_process_tree(target_pgid, timeout=0.5) is True
 
-    assert signalled == [(7000, signal.SIGTERM), (7000, signal.SIGKILL)]
+    assert signalled == [(target_pgid, signal.SIGTERM), (target_pgid, signal.SIGKILL)]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups only")
@@ -826,29 +891,35 @@ def test_stop_process_tree_sweeps_group_of_dead_leader():
     """A dead leader still gets its group swept, so children are not orphaned."""
     import signal
 
+    target_pgid = 7000
     signalled: list[tuple[int, int]] = []
     probes = iter([True, False])
 
     def _fake_killpg(pgid: int, sig: int) -> None:
+        if pgid != target_pgid:
+            if sig == 0:
+                raise ProcessLookupError()
+            return
         if sig == 0:
             if not next(probes):
                 raise ProcessLookupError()
             return
         signalled.append((pgid, sig))
 
+    time_patch, sleep_patch = _patch_process_tree_clock()
     with patch.object(debug_launcher.platform, "system", return_value="Linux"):
         # getpgid on a dead PID would raise; assume_group_leader must skip it.
         with patch.object(debug_launcher.os, "getpgid", side_effect=ProcessLookupError()):
             with patch.object(debug_launcher.os, "killpg", side_effect=_fake_killpg):
-                with patch.object(debug_launcher.time, "sleep", return_value=None):
+                with time_patch, sleep_patch:
                     assert (
                         debug_launcher._stop_process_tree(
-                            7000, timeout=1.0, assume_group_leader=True
+                            target_pgid, timeout=1.0, assume_group_leader=True
                         )
                         is True
                     )
 
-    assert signalled == [(7000, signal.SIGTERM)]
+    assert signalled == [(target_pgid, signal.SIGTERM)]
 
 
 def test_stop_process_tree_preserves_workers_on_windows():

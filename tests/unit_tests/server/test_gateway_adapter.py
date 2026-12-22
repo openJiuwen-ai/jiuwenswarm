@@ -316,7 +316,7 @@ def patched_sessions(monkeypatch: pytest.MonkeyPatch):
     def _patch(sessions, total):
         monkeypatch.setattr(
             "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
-            lambda limit=20, offset=0: (sessions, total),
+            lambda limit=20, offset=0, channel_id=None: (sessions, total),
         )
         return sessions, total
 
@@ -1112,6 +1112,10 @@ class TestWorkspaceFileAdapter:
 
 
 class TestMemoryAdapter:
+    @pytest.fixture(autouse=True)
+    def native_memory(self, monkeypatch):
+        monkeypatch.setattr("jiuwenswarm.common.memory_config.get_builtin_memory_provider", lambda config: "native")
+
     async def test_list_uses_agentserver_workspace(self, monkeypatch, tmp_path) -> None:
         captured: dict[str, object] = {}
 

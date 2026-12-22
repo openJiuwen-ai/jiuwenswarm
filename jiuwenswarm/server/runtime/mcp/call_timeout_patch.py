@@ -32,6 +32,11 @@ This patch is applied once at process startup (from
 
 Both transforms are idempotent: a module-level ``_PATCHED`` guard makes the
 whole function a no-op on repeat calls.
+
+The connector value is also copied onto the ability-manager tool card as
+``properties["resilience"]["timeout_s"]`` after ``list_tool_info``. That path
+builds MCP cards without properties, and ``AbilityManager`` otherwise uses a
+300s call budget, so a configured connector timeout never reached the call.
 """
 from __future__ import annotations
 
@@ -48,7 +53,93 @@ _wrapped_methods: set[tuple[type, str]] = set()
 #: Fallback per-call timeout (seconds) when ``--timeout_s`` is not supplied.
 DEFAULT_CALL_TIMEOUT = 30.0
 
-__all__ = ["apply_mcp_call_timeout_patch", "DEFAULT_CALL_TIMEOUT"]
+__all__ = [
+    "apply_mcp_call_timeout_patch",
+    "DEFAULT_CALL_TIMEOUT",
+    "stamp_mcp_tool_card_timeouts",
+]
+
+
+def _positive_timeout_s(server: Any) -> float | None:
+    """Return a connector's configured call timeout, or None when unset."""
+    params = getattr(server, "params", None)
+    if not isinstance(params, dict):
+        return None
+    raw = params.get("timeout_s")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        return None
+    return float(raw)
+
+
+def stamp_mcp_tool_card_timeouts(manager: Any) -> None:
+    """Copy each MCP server's ``timeout_s`` onto its ability-manager tool cards.
+
+    No-op for servers that did not configure a positive timeout, so standalone
+    connectors keep the 300s call budget. An already-equal value is left as-is.
+    A card that rejects the write is skipped and logged so discovery still
+    returns the tool list.
+    """
+    servers = getattr(manager, "_mcp_servers", None) or {}
+    tools = getattr(manager, "_tools", None)
+    if not isinstance(servers, dict) or not isinstance(tools, dict):
+        return
+    for server_key, server in servers.items():
+        timeout_s = _positive_timeout_s(server)
+        if timeout_s is None:
+            continue
+        server_id = str(getattr(server, "server_id", "") or "")
+        if not server_id:
+            continue
+        names = {
+            str(server_key or ""),
+            str(getattr(server, "server_name", "") or ""),
+        }
+        prefixes = tuple(f"{server_id}.{name}." for name in names if name)
+        if not prefixes:
+            continue
+        for card in list(tools.values()):
+            card_id = "?"
+            try:
+                card_id = str(getattr(card, "id", "") or "")
+                if not card_id.startswith(prefixes):
+                    continue
+                properties = getattr(card, "properties", None)
+                if not isinstance(properties, dict):
+                    properties = {}
+                resilience = properties.get("resilience")
+                if not isinstance(resilience, dict):
+                    resilience = {}
+                if resilience.get("timeout_s") == timeout_s:
+                    continue
+                card.properties = {
+                    **properties,
+                    "resilience": {**resilience, "timeout_s": timeout_s},
+                }
+            except Exception as exc:  # noqa: BLE001 — best-effort, must not break discovery
+                logger.warning(
+                    "[mcp-timeout] failed to stamp timeout_s=%.1fs onto tool card %r: %r",
+                    timeout_s,
+                    card_id,
+                    exc,
+                )
+
+
+def _wrap_ability_manager_card_timeout() -> None:
+    """Stamp connector timeouts onto the cards AbilityManager actually reads."""
+    from openjiuwen.core.single_agent.ability_manager import AbilityManager
+
+    key = (AbilityManager, "list_tool_info")
+    if key in _wrapped_methods or not hasattr(AbilityManager, "list_tool_info"):
+        return
+    _wrapped_methods.add(key)
+    orig_list = getattr(AbilityManager, "list_tool_info")
+
+    async def list_tool_info(self, *args, **kwargs):
+        result = await orig_list(self, *args, **kwargs)
+        stamp_mcp_tool_card_timeouts(self)
+        return result
+
+    setattr(AbilityManager, "list_tool_info", list_tool_info)
 
 
 def apply_mcp_call_timeout_patch(default_timeout: float = DEFAULT_CALL_TIMEOUT) -> None:
@@ -205,6 +296,7 @@ def apply_mcp_call_timeout_patch(default_timeout: float = DEFAULT_CALL_TIMEOUT) 
     # an mypy [assignment] error; setattr keeps the monkeypatch lint-clean
     # (no type: ignore needed).
     setattr(ToolMgr, "_create_client", staticmethod(_create_client_with_timeout))
+    _wrap_ability_manager_card_timeout()
 
     logger.info(
         "[mcp-timeout] patch applied (default_timeout=%.1fs, covered=StreamableHttpClient,SseClient)",

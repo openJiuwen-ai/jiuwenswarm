@@ -18,6 +18,10 @@ from jiuwenswarm.start_services import (
     _start_process,
     _wait_for_services_ready,
 )
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 
 
 def _open_ports(*open_ports: int):
@@ -93,7 +97,7 @@ def test_start_process_passes_resolved_ports_to_child(
 
     captured: dict[str, object] = {}
 
-    def fake_popen(cmd, *, cwd, env):
+    def fake_popen(cmd, *, cwd, env, **kwargs):
         captured.update({"cmd": cmd, "cwd": cwd, "env": env})
         return MagicMock()
 
@@ -120,8 +124,69 @@ def test_start_process_passes_resolved_ports_to_child(
     assert "AGENT_SERVER_URL" not in child_env
 
 
+def test_start_process_hides_windows_python_service_console(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    captured: dict[str, object] = {}
+
+    def fake_popen(cmd, *, cwd, env, **kwargs):
+        captured.update({"cmd": cmd, "cwd": cwd, "env": env, **kwargs})
+        return MagicMock()
+
+    monkeypatch.setattr(start_services.sys, "platform", "win32")
+    monkeypatch.setattr(start_services.subprocess, "Popen", fake_popen)
+    monkeypatch.setenv(HEADLESS_PROCESS_ENV_VAR, "1")
+
+    _start_process("app", ["python.exe", "-m", "jiuwenswarm.app"], tmp_path)
+
+    assert captured["creationflags"] == getattr(
+        start_services.subprocess, "CREATE_NO_WINDOW", 0
+    )
+
+
+def test_start_process_keeps_foreground_windows_python_console(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    captured: dict[str, object] = {}
+
+    def fake_popen(cmd, *, cwd, env, **kwargs):
+        captured.update({"cmd": cmd, "cwd": cwd, "env": env, **kwargs})
+        return MagicMock()
+
+    monkeypatch.setattr(start_services.sys, "platform", "win32")
+    monkeypatch.setattr(start_services.subprocess, "Popen", fake_popen)
+    monkeypatch.delenv(HEADLESS_PROCESS_ENV_VAR, raising=False)
+
+    _start_process("app", ["python.exe", "-m", "jiuwenswarm.app"], tmp_path)
+
+    assert "creationflags" not in captured
+
+
+def test_resolve_python_launcher_preserves_virtualenv(tmp_path):
+    launcher = tmp_path / "Scripts" / "python.exe"
+    base = tmp_path / "uv-python.exe"
+    launcher.parent.mkdir()
+    launcher.write_bytes(b"launcher")
+    base.write_bytes(b"base")
+    env: dict[str, str] = {}
+
+    command = resolve_python_command(
+        [str(launcher), "-m", "jiuwenswarm.app"],
+        env,
+        windows=True,
+        executable=str(launcher),
+        base_executable=str(base),
+    )
+
+    assert command == [str(base), "-m", "jiuwenswarm.app"]
+    assert env["__PYVENV_LAUNCHER__"] == str(launcher)
+
+
 def test_service_stop_uses_the_existing_worker_preserving_service_helper(monkeypatch):
     stopped = []
+    monkeypatch.setattr(start_services, "_GRACEFUL_STOP_SECONDS", 0.0)
     monkeypatch.setattr(start_services, "terminate_service_tree", lambda pid, **kwargs: stopped.append(pid))
     start_services._terminate_processes({
         "app": SimpleNamespace(pid=100, poll=lambda: None),
@@ -130,15 +195,28 @@ def test_service_stop_uses_the_existing_worker_preserving_service_helper(monkeyp
     assert stopped == [100]
 
 
-def test_application_worker_is_retired_only_after_front_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("os_name", [
+    pytest.param("nt", id="windows"),
+    pytest.param("posix", id="macos-and-linux"),
+])
+def test_application_worker_is_retired_only_after_front_cleanup(tmp_path, monkeypatch, os_name):
     from jiuwenswarm.server.supervisor import shutdown
 
     order = []
+    monkeypatch.setattr(start_services, "os", SimpleNamespace(name=os_name))
     monkeypatch.setattr(start_services, "_terminate_processes", lambda processes: order.append("services-stopped"))
-    monkeypatch.setattr(shutdown, "shutdown_application_worker",
-                        lambda **kwargs: order.append(("worker-retired", kwargs["workspace"])) or True)
+    def retire(*, workspace, timeout=None):
+        order.append(("worker-retired", workspace, timeout))
+        return True
+
+    monkeypatch.setattr(shutdown, "shutdown_application_worker", retire)
     assert start_services._shutdown_services({}, [("app", [], tmp_path)], tmp_path)
-    assert order == ["services-stopped", ("worker-retired", tmp_path)]
+    assert order == [
+        "services-stopped", (
+            "worker-retired", tmp_path,
+            start_services._WINDOWS_WORKER_SHUTDOWN_TIMEOUT if os_name == "nt" else None,
+        ),
+    ]
 
 
 def test_failed_front_cleanup_prevents_worker_retirement(tmp_path, monkeypatch):

@@ -144,10 +144,14 @@ def test_english_notice_and_prompt_agree(monkeypatch, status, wording, vision_to
 def test_supported_images_and_text_only_requests_have_no_fallback():
     request = _request()
     inputs = Adapter._prepare_multimodal_image_inputs(request, {"query": "解释图片"})
-    assert Adapter._prepare_react_image_tool_prompt(
+    native_inputs = Adapter._prepare_react_image_tool_prompt(
         request, inputs, enable_read_image_multimodal=True,
         vision_tool_available=False, image_input_status="supported",
-    ) is inputs
+    )
+    assert native_inputs["query"] == inputs["query"]
+    assert native_inputs["_multimodal_image_files"] == inputs["_multimodal_image_files"]
+    assert "run" in native_inputs
+    assert "run" not in inputs
     assert Adapter._build_image_tool_fallback_notice(
         request, model=_model(), vision_tool_available=False,
         image_input_status="supported",
@@ -156,9 +160,11 @@ def test_supported_images_and_text_only_requests_have_no_fallback():
     assert Adapter._build_image_tool_fallback_notice(
         request, model=_model(), vision_tool_available=False,
     ) is None
-    assert Adapter._prepare_react_image_tool_prompt(
+    text_inputs = Adapter._prepare_react_image_tool_prompt(
         request, {"query": "hello"}, enable_read_image_multimodal=False, vision_tool_available=False,
-    ) == {"query": "hello"}
+    )
+    assert text_inputs["query"] == "hello"
+    assert "_multimodal_image_files" not in text_inputs
 
 
 @pytest.mark.parametrize("reader", ["read_file", "visual_question_answering"])

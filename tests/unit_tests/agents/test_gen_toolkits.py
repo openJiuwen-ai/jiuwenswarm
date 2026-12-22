@@ -594,6 +594,8 @@ async def test_modelark_image_explicit_size_and_references(monkeypatch, tmp_path
 
 _DS_CN = "https://dashscope.aliyuncs.com/api/v1"
 _DS_INTL = "https://dashscope-intl.aliyuncs.com/api/v1"
+_TOKEN_PLAN = "https://token-plan.cn-beijing.maas.aliyuncs.com"
+_WORKSPACE = "https://workspace-id.cn-beijing.maas.aliyuncs.com"
 
 
 @pytest.mark.parametrize(
@@ -602,6 +604,11 @@ _DS_INTL = "https://dashscope-intl.aliyuncs.com/api/v1"
         ("dashscope", "https://anything.example/v1", "dashscope"),
         ("vllm-omni", "http://127.0.0.1:8091/v1", "vllm-omni"),
         ("", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "dashscope"),
+        ("", f"{_TOKEN_PLAN}/compatible-mode/v1", "dashscope"),
+        ("", f"{_WORKSPACE}/api/v1", "dashscope"),
+        ("", "https://single.maas.aliyuncs.com/v1", None),
+        ("", "https://team.workspace.cn-beijing.maas.aliyuncs.com/v1", None),
+        ("", "https://coding-intl.dashscope.aliyuncs.com/v1", None),
         ("", "http://127.0.0.1:8091/v1", None),  # a local server is only vLLM-Omni when the 协议 says so
     ],
 )
@@ -616,11 +623,47 @@ def test_detect_new_backends(monkeypatch, protocol, base, expected):
         ("https://dashscope.aliyuncs.com/compatible-mode/v1", _DS_CN),
         ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/", _DS_INTL),
         (_DS_INTL, _DS_INTL),
+        (_TOKEN_PLAN, f"{_TOKEN_PLAN}/api/v1"),
+        (f"{_TOKEN_PLAN}/v1", f"{_TOKEN_PLAN}/api/v1"),
+        (f"{_WORKSPACE}:8443/compatible-mode", f"{_WORKSPACE}:8443/api/v1"),
+        (f"{_WORKSPACE}/other/path", f"{_WORKSPACE}/api/v1"),
+        (f"{_TOKEN_PLAN}/compatible-mode/v1/", f"{_TOKEN_PLAN}/api/v1"),
+        (f"{_TOKEN_PLAN}/api/v1", f"{_TOKEN_PLAN}/api/v1"),
+        (f"{_WORKSPACE}/apps/anthropic", f"{_WORKSPACE}/api/v1"),
+        ("https://coding-intl.dashscope.aliyuncs.com/v1", "https://coding-intl.dashscope.aliyuncs.com/v1"),
         ("", _DS_CN),
     ],
 )
 def test_dashscope_base(configured, expected):
-    assert gt._dashscope_base(configured) == expected
+    assert gt.dashscope_generation_base(configured) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile,expected_profile,expected_base", [
+    ("", "dashscope", f"{_TOKEN_PLAN}/api/v1"),
+    ("dashscope", "dashscope", f"{_TOKEN_PLAN}/api/v1"),
+    ("generic", "generic", f"{_TOKEN_PLAN}/v1"),
+])
+async def test_legacy_image_tool_configures_agent_core(monkeypatch, tmp_path, profile, expected_profile, expected_base):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from openjiuwen.core.foundation import llm
+    from jiuwenswarm.agents.harness.common.tools import image_tools
+    from jiuwenswarm.common import config
+
+    settings = {"client_provider": "OpenAI", "model_name": "qwen-image-3.0-pro",
+                "api_key": "test-key", "api_base": f"{_TOKEN_PLAN}/v1", "endpoint_profile": profile}
+    monkeypatch.setattr(config, "get_config", lambda: {"models": {"image_gen": {"model_client_config": settings}}})
+    monkeypatch.setattr(image_tools, "get_agent_workspace_dir", lambda: tmp_path)
+    client_config = Mock()
+    monkeypatch.setattr(llm, "ModelClientConfig", client_config)
+    generate = AsyncMock(return_value=SimpleNamespace(images_base64=[base64.b64encode(_PNG)]))
+    monkeypatch.setattr(llm, "Model", Mock(return_value=SimpleNamespace(generate_image=generate)))
+    result = await image_tools._invoke_model_image_generation("a fox")
+    assert Path(result["image_path"]).read_bytes() == _PNG
+    assert client_config.call_args.kwargs["endpoint_profile"] == expected_profile
+    assert client_config.call_args.kwargs["api_base"] == expected_base
 
 
 def _ds_video_handler(statuses: list[str], *, rejected_host: str = "") -> Handler:
@@ -647,14 +690,17 @@ def _ds_video_handler(statuses: list[str], *, rejected_host: str = "") -> Handle
 
 
 @pytest.mark.asyncio
-async def test_dashscope_wan3_reference_video(monkeypatch, tmp_path):
+@pytest.mark.parametrize("native_base", [_DS_CN, f"{_TOKEN_PLAN}/api/v1"])
+async def test_dashscope_wan3_reference_video(monkeypatch, tmp_path, native_base):
     seen = _patch_client(monkeypatch, _ds_video_handler(["RUNNING", "SUCCEEDED"]))
     request = _ref_request(size="1280*720", generate_audio=True)
-    target = gt.GenerationTarget("dashscope", "sk", _DS_CN, "wan3.0-video")
+    api_base = native_base.removesuffix("/api/v1") + "/compatible-mode/v1"
+    target = gt.GenerationTarget("dashscope", "sk", api_base, "wan3.0-video")
     result = await gt.submit_video(target, request, str(tmp_path))
     assert result.startswith("Video generated successfully!")
     assert (tmp_path / "video_ds-1.mp4").read_bytes() == _MP4
     submit = seen[0]
+    assert str(submit.url) == f"{native_base}/services/aigc/video-generation/video-synthesis"
     assert submit.headers["x-dashscope-async"] == "enable"
     body = _body(submit)
     assert body["model"] == "wan3.0-video"
@@ -662,7 +708,7 @@ async def test_dashscope_wan3_reference_video(monkeypatch, tmp_path):
         {"type": "reference_image", "url": _REF_A}, {"type": "reference_image", "url": _REF_B},
     ]
     assert body["parameters"] == {"duration": 5, "audio": True, "size": "1280*720", "ratio": "16:9"}
-    assert str(seen[1].url) == f"{_DS_CN}/tasks/ds-1"
+    assert str(seen[1].url) == f"{native_base}/tasks/ds-1"
 
 
 @pytest.mark.parametrize(
@@ -731,7 +777,8 @@ async def test_dashscope_region_failover_pending_and_failed(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_dashscope_qwen_image_with_references(monkeypatch, tmp_path):
+@pytest.mark.parametrize("native_base", [_DS_CN, f"{_TOKEN_PLAN}/api/v1", f"{_WORKSPACE}/api/v1"])
+async def test_dashscope_qwen_image_with_references(monkeypatch, tmp_path, native_base):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/services/aigc/multimodal-generation/generation"):
             content = [{"image": "https://cdn.example/i.png"}]
@@ -740,11 +787,11 @@ async def test_dashscope_qwen_image_with_references(monkeypatch, tmp_path):
 
     seen = _patch_client(monkeypatch, handler)
     options = gt.ImageOptions(size="1K", reference_image_uris=(_REF_A,))
-    compatible_mode = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    target = gt.GenerationTarget("dashscope", "sk", compatible_mode, "qwen-image-3.0")
+    compatible_mode = native_base.removesuffix("/api/v1") + "/compatible-mode/v1"
+    target = gt.GenerationTarget(gt.backend_from_protocol("", compatible_mode), "sk", compatible_mode, "qwen-image-3.0")
     result = await gt.generate_image(target, "a fox", "16:9", str(tmp_path), options)
     assert _saved_path(result).read_bytes() == _PNG
-    assert str(seen[0].url) == f"{_DS_CN}/services/aigc/multimodal-generation/generation"
+    assert str(seen[0].url) == f"{native_base}/services/aigc/multimodal-generation/generation"
     body = _body(seen[0])
     assert body["input"]["messages"][0]["content"] == [{"image": _REF_A}, {"text": "a fox"}]
     assert body["parameters"] == {"size": "1024*1024", "n": 1, "watermark": False}
@@ -1053,3 +1100,94 @@ async def test_openrouter_silent_clip_audio_rejection_is_not_retried(monkeypatch
     result = await gt.submit_video(_OR_VIDEO_TARGET, gt.VideoRequest("p", "16:9", "720p", 5), str(tmp_path))
     assert result.startswith("[ERROR]: video job job-1 ended with status failed")
     assert len(submitted) == 1
+
+
+# --------------------------------------------------------------------------- #
+# OpenAI Images API (/images/generations + /images/edits)
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize(
+    "protocol,base,expected",
+    [
+        ("openai", "https://az.gptplus5.com/v1", "openai"),
+        ("", "https://api.openai.com/v1", "openai"),
+        ("openai", "https://openrouter.ai/api/v1", None),
+        ("google", "https://az.gptplus5.com/v1", None),
+        ("dashscope", "https://az.gptplus5.com/v1", "dashscope"),
+    ],
+)
+def test_image_backend_from_protocol(protocol, base, expected):
+    assert gt.image_backend_from_protocol(protocol, base) == expected
+
+
+@pytest.mark.asyncio
+async def test_openai_image_generations_and_edits(monkeypatch, tmp_path):
+    seen = _patch_client(
+        monkeypatch,
+        lambda req: (
+            httpx.Response(200, content=_PNG)
+            if req.method == "GET"
+            else httpx.Response(
+                200,
+                json={"data": [{"b64_json": base64.b64encode(_PNG).decode()}]},
+            )
+            if req.url.path.endswith("/images/generations")
+            else httpx.Response(200, json={"data": [{"url": "https://cdn.example/edited.png"}]})
+        ),
+    )
+    target = gt.GenerationTarget(gt.OPENAI, "sk-proxy", "https://az.gptplus5.com/v1", "gpt-image-2")
+
+    gen_result = await gt.generate_image(target, "a fox", "16:9", str(tmp_path), gt.ImageOptions(size="1424x800"))
+    assert _saved_path(gen_result).read_bytes() == _PNG
+    assert str(seen[0].url) == "https://az.gptplus5.com/v1/images/generations"
+    gen_body = _body(seen[0])
+    assert gen_body == {"model": "gpt-image-2", "prompt": "a fox", "n": 1, "size": "1424x800"}
+    assert "response_format" not in gen_body
+
+    ref_a = tmp_path / "a.png"
+    ref_b = tmp_path / "b.png"
+    ref_a.write_bytes(_PNG)
+    ref_b.write_bytes(_PNG)
+    edit_result = await gt.generate_image(
+        target,
+        "merge them",
+        "9:16",
+        str(tmp_path),
+        gt.ImageOptions(size="800x1424", reference_image_uris=(str(ref_a), str(ref_b))),
+    )
+    assert _saved_path(edit_result).read_bytes() == _PNG
+    assert str(seen[1].url) == "https://az.gptplus5.com/v1/images/edits"
+    raw_edit = seen[1].content
+    assert b'name="image[]"' in raw_edit
+    assert b"800x1424" in raw_edit
+    assert b"response_format" not in raw_edit
+
+
+@pytest.mark.asyncio
+async def test_openai_image_guards_non_string_b64_and_warns_on_skipped_ref(monkeypatch, tmp_path, caplog):
+    target = gt.GenerationTarget(gt.OPENAI, "sk-proxy", "https://az.gptplus5.com/v1", "gpt-image-2")
+    _patch_client(monkeypatch, lambda _req: httpx.Response(200, json={"data": [{"b64_json": 12345}]}))
+    bad_b64 = await gt.generate_image(target, "a fox", "1:1", str(tmp_path))
+    assert bad_b64.startswith("[ERROR]: OpenAI returned no images")
+
+    ref_ok = tmp_path / "ok.png"
+    ref_ok.write_bytes(_PNG)
+    _patch_client(
+        monkeypatch,
+        lambda req: (
+            httpx.Response(404)
+            if req.method == "GET"
+            else httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(_PNG).decode()}]})
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        partial = await gt.generate_image(
+            target,
+            "edit",
+            "1:1",
+            str(tmp_path),
+            gt.ImageOptions(reference_image_uris=("https://cdn.example/missing.png", str(ref_ok))),
+        )
+    assert _saved_path(partial).read_bytes() == _PNG
+    assert "skipped unreadable reference" in caplog.text
+

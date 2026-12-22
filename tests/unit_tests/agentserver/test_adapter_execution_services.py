@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -58,6 +59,48 @@ async def test_full_handoff_queue_cannot_block_producer_cleanup():
     assert driver.queue.get_nowait() == ("chunk", "first")
     with pytest.raises(asyncio.CancelledError):
         driver.raise_if_cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_error", [False, True], ids=["chunk", "error"])
+@pytest.mark.parametrize("capacity", [1, 2], ids=["full", "space"])
+async def test_close_rejects_output_after_stream_swallows_cancellation(
+    capacity: int, late_error: bool,
+) -> None:
+    reading, closed = asyncio.Event(), asyncio.Event()
+
+    async def produce() -> AsyncIterator[str]:
+        try:
+            yield "accepted"
+            reading.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # The SDK may suppress cancellation while cleaning up a child.
+                if late_error:
+                    raise RuntimeError("late provider error") from None
+                yield "late"
+        finally:
+            closed.set()
+
+    driver = ExecutionDriver(produce, capacity=capacity)
+    driver.start()
+    await asyncio.wait_for(reading.wait(), 1)
+    closing = asyncio.create_task(driver.close())
+    try:
+        # wait_for(close()) would itself hang if close shields a blocked writer.
+        done, _ = await asyncio.wait({closing}, timeout=1)
+        assert closing in done
+        await closing
+        assert closed.is_set() and driver.done.is_set()
+        assert driver.queue.get_nowait() == ("chunk", "accepted")
+        assert driver.queue.empty()
+        with pytest.raises(asyncio.CancelledError):
+            driver.raise_if_cancelled()
+    finally:
+        if not closing.done():
+            driver.queue.get_nowait()
+            await closing
 
 
 @pytest.mark.asyncio
@@ -165,7 +208,7 @@ def make_assembler(monkeypatch, children, *, can_access=None):
         _reload_session_adapter_if_stale=AsyncMock(),
         _drain_history_preparation=AsyncMock(),
         _model_selection_can_access=can_access,
-        _requested_model_name=lambda request: request.params["model_name"],
+        _requested_model_name=lambda request, catalog_config=None: request.params["model_name"],
         _is_cron_execution_session=lambda _sid: False,
     )
     assembler = SessionAssembler(owner, configuration=lambda: {}, load_binding=lambda _sid: None)
@@ -369,6 +412,7 @@ async def test_sdk_stop_failure_retains_model_lease_until_stop_succeeds():
 
     child = object.__new__(JiuWenSwarmDeepAdapter)
     child._is_session_scoped_adapter = True
+    child._idle_eviction_task = None
     child._parent_session_id = "stop-barrier"
     child._cleanup_evolution_background_tasks = AsyncMock()
     child.release_subagent_runtime_for_session = AsyncMock()
@@ -679,7 +723,7 @@ async def test_injected_memory_hooks_own_before_execution_and_completed_turn(
 
     monkeypatch.setattr(ExtensionRegistry, "get_instance", forbid_registry)
     monkeypatch.setattr(
-        module, "restore_chat_send_equipment_params", lambda *_args: None
+        module, "restore_chat_send_equipment_params", AsyncMock()
     )
     monkeypatch.setattr(module, "_run_history_io", history_io)
     monkeypatch.setattr(
@@ -752,7 +796,7 @@ async def test_plugin_memory_skips_legacy_hooks_and_extraction(monkeypatch, mode
     async def history_io(function, **record):
         function(**record)
 
-    monkeypatch.setattr(module, "restore_chat_send_equipment_params", lambda *_args: None)
+    monkeypatch.setattr(module, "restore_chat_send_equipment_params", AsyncMock())
     monkeypatch.setattr(module, "_run_history_io", history_io)
     monkeypatch.setattr(module, "append_history_record", lambda **record: writes.append(record))
     monkeypatch.setattr(module, "is_auto_memory_enabled", lambda *_args: True)

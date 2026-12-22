@@ -75,8 +75,13 @@ class ListFilesQuery(BaseModel):
     include_dirs: bool = True
 
 
-@router.post("/sandboxes", response_model=SandboxRef, status_code=201)
-async def create_sandbox(request: CreateSandboxRequest, response: Response):
+@router.post("/sandboxes", status_code=201)
+async def create_sandbox(request: CreateSandboxRequest, response: Response) -> JSONResponse:
+    """Create a sandbox and return the in-memory ref as JSON.
+
+    The body is dumped once here. ``response_model`` would validate that
+    dict again on the event loop before the client is released.
+    """
     response.headers["X-Jiuwenbox-Public-Error"] = "true"
     if request.sandbox_id is None or request.sandbox_id.strip() == "":
         sandbox_id = None
@@ -89,10 +94,15 @@ async def create_sandbox(request: CreateSandboxRequest, response: Response):
         stdout=request.stdout,
         stderr=request.stderr,
     )
-    return await _mgr().create_sandbox(
+    ref = await _mgr().create_sandbox(
         spec,
         policy_data=request.policy,
         policy_mode=request.policy_mode,
+    )
+    return JSONResponse(
+        status_code=201,
+        content=ref.model_dump(mode="json"),
+        headers={"X-Jiuwenbox-Public-Error": "true"},
     )
 
 

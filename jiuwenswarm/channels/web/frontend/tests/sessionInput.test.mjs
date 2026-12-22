@@ -155,7 +155,18 @@ async function mount(context) {
   await act(async () => root.render(createElement(Probe)));
   const socket = sockets[0];
   const runtime = () => useChatStore.getState().getRuntime(sid);
-  const receive = (event, payload = {}) => act(() => socket.receive(event, { session_id: sid, ...payload }));
+  // Authoritative processing frames carry a revision; tests that pin legacy
+  // unversioned behavior pass legacy_frame to opt out of the injection.
+  let autoRevision = 0;
+  const receive = (event, payload = {}) => act(() => {
+    const frame = { session_id: sid, ...payload };
+    if (event === 'chat.processing_status' && frame.runtime_state_revision === undefined
+        && !frame.legacy_frame) {
+      autoRevision += 1;
+      frame.runtime_state_revision = autoRevision;
+    }
+    socket.receive(event, frame);
+  });
   receive('chat.processing_status', { is_processing: true, request_id: 'original' });
   receive('chat.delta', { content: 'original answer', request_id: 'original', execution_id: 'execution-A' });
   act(() => context.mock.timers.tick(16));
@@ -212,6 +223,148 @@ function addOriginalUser(c, content = 'original question') {
   }));
 }
 
+test('background output uses its own phase without taking over a newer user turn', async (context) => {
+  const c = await mount(context);
+  try {
+    addOriginalUser(c);
+    c.receive('chat.output_phase', { request_id: 'original', output_phase_id: 'user-phase' });
+    c.receive('chat.final', { request_id: 'original', output_phase_id: 'user-phase', content: 'original answer' });
+    c.receive('chat.processing_status', {
+      event_type: 'chat.processing_status', request_id: 'original', is_processing: false, is_complete: true,
+    });
+
+    const background = {
+      request_id: 'bg-turn-1', turn_request_id: 'bg-turn-1',
+      source: 'system', message_origin: 'background_tool_notification', output_phase_id: 'background-phase',
+    };
+    c.receive('chat.processing_status', { ...background, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', { ...background, applied_input_ids: [] });
+    c.receive('chat.delta', { ...background, content: 'background result' });
+    c.receive('chat.final', { ...background, content: 'background result' });
+    c.receive('chat.processing_status', {
+      ...background, event_type: 'chat.processing_status', is_processing: false, is_complete: true,
+    });
+    await c.flush();
+    assert.deepEqual(c.runtime().messages.map(message => [message.role, message.content]), [
+      ['assistant', 'original answer'],
+      ['user', 'original question'],
+      ['assistant', 'background result'],
+    ]);
+    assert.equal(c.runtime().outputPhaseId, 'background-phase');
+    assert.equal(c.runtime().isProcessing, false);
+
+    const newer = { request_id: 'new-user', output_phase_id: 'new-user-phase' };
+    c.receive('chat.processing_status', { ...newer, event_type: 'chat.processing_status', is_processing: true });
+    // The new foreground request owns the lifecycle even before its phase arrives.
+    c.receive('chat.final', { ...background, content: 'late background result' });
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.output_phase', newer);
+    const late = { ...background, request_id: 'bg-turn-late', turn_request_id: 'bg-turn-late', output_phase_id: 'late-phase' };
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', late);
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: false, is_complete: true });
+    assert.equal(c.runtime().outputPhaseId, 'new-user-phase');
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.final', { ...newer, content: 'new user result' });
+    assert.ok(c.runtime().messages.some(message => message.content === 'new user result'));
+    assert.ok(!c.runtime().messages.some(message => message.content === 'late background result'));
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('committed status revision rejects stale live frames', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', {
+      is_processing: false, request_id: 'original', runtime_state_revision: 2,
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().messages.some((message) => message.isStreaming), false);
+    c.receive('chat.processing_status', {
+      is_processing: true, request_id: 'stale', runtime_state_revision: 1,
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    c.receive('chat.processing_status', {
+      is_processing: true, request_id: 'legacy',
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    c.receive('chat.processing_status', {
+      is_processing: true, request_id: 'next', runtime_state_revision: 3,
+    });
+    assert.equal(c.runtime().isProcessing, true);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('committed snapshot settles state and rejects an older live frame', async (context) => {
+  const c = await mount(context);
+  try {
+    assert.equal(c.runtime().messages.some((message) => message.isStreaming), true);
+    act(() => webClient.dispatchEvent({
+      type: 'event', event: 'runtime.snapshot',
+      payload: { session_id: c.sid, revision: 4, is_processing: false },
+    }));
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().messages.some((message) => message.isStreaming), false);
+    c.receive('chat.processing_status', {
+      is_processing: true, request_id: 'old', runtime_state_revision: 3,
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    act(() => webClient.dispatchEvent({
+      type: 'event', event: 'runtime.snapshot',
+      payload: { session_id: c.sid, is_processing: true },
+    }));
+    assert.equal(c.runtime().isProcessing, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('interrupted execution snapshot keeps another running execution busy', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => webClient.dispatchEvent({
+      type: 'event', event: 'runtime.snapshot',
+      payload: {
+        session_id: c.sid, revision: 5, is_processing: true,
+        execution_state: 'interrupted', history_required: true,
+      },
+    }));
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.processing_status', {
+      request_id: 'old', runtime_state_revision: 4, is_processing: false,
+    });
+    assert.equal(c.runtime().isProcessing, true);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('unresolved previous worker snapshot does not relight the UI', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', {
+      request_id: 'original', is_processing: false, runtime_state_revision: 2,
+    });
+    act(() => webClient.dispatchEvent({
+      type: 'event', event: 'runtime.snapshot',
+      payload: {
+        session_id: c.sid, revision: 3, is_processing: true,
+        recovery_pending: true, recovery_reason: 'previous_worker_unresolved',
+      },
+    }));
+    assert.equal(c.runtime().isProcessing, false);
+    c.receive('chat.processing_status', {
+      request_id: 'new', is_processing: true, runtime_state_revision: 3,
+    });
+    assert.equal(c.runtime().isProcessing, true);
+  } finally {
+    await c.dispose();
+  }
+});
+
 function receiveGoalTerminal(c, { requestId, goal, goalId = goal?.goal_id, revision = goal?.revision }) {
   c.receive('goal.updated', {
     request_id: requestId,
@@ -254,13 +407,18 @@ test('a restored unanswered question renders only when no live prompt owns it', 
   }
 });
 
-test('terminal forwarding error settles the current stream without sending queued input', async (context) => {
+test('terminal forwarding error keeps execution state until a committed terminal arrives', async (context) => {
   const c = await mount(context);
   try {
     const queued = c.queue('keep this queued');
     c.receive('chat.error', {
       request_id: 'original', code: 'GATEWAY_FORWARD_FAILED',
       error: 'Gateway forwarding queue is full', is_complete: true, cron_session_stream: true,
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.processing_status', {
+      request_id: 'original', is_processing: false, is_complete: true,
+      runtime_state_revision: 2,
     });
     assert.equal(c.runtime().isProcessing, false);
     assert.equal(c.runtime().isThinking, false);
@@ -269,23 +427,6 @@ test('terminal forwarding error settles the current stream without sending queue
     assert.equal(c.runtime().executionError, 'Gateway forwarding queue is full');
     assert.ok(c.runtime().taskQueue.some(task => task.id === queued));
     assert.equal(c.requests().length, 0);
-  } finally {
-    await c.dispose();
-  }
-});
-
-test('a replayed idle restores the UI without marking an in-flight metadata snapshot stale', async (context) => {
-  const c = await mount(context);
-  try {
-    const before = c.runtime().processingEndRevision;
-    c.receive('chat.processing_status', {
-      request_id: 'previous', is_processing: false,
-      runtime_event: { worker_instance: 'worker', sequence: 18, replayed: true },
-    });
-    assert.equal(c.runtime().isProcessing, false);
-    assert.equal(c.runtime().processingEndRevision, before);
-    c.receive('chat.processing_status', { request_id: 'original', is_processing: false });
-    assert.equal(c.runtime().processingEndRevision, before + 1);
   } finally {
     await c.dispose();
   }
@@ -474,7 +615,7 @@ test('MoA status is routed to its session and disappears on disconnect', async (
 });
 
 for (const event of ['chat.final', 'chat.interrupt_result']) {
-  test(`MoA hints stay cleared after ${event}`, async (context) => {
+  test(`MoA hints follow the committed state after ${event}`, async (context) => {
     const c = await mount(context);
     try {
       const status = {
@@ -485,6 +626,12 @@ for (const event of ['chat.final', 'chat.interrupt_result']) {
       c.receive(event, event === 'chat.final'
         ? { execution_id: 'execution-A', content: '' }
         : { execution_id: 'execution-A', intent: 'cancel', success: true, has_active_task: false });
+      if (event === 'chat.final') {
+        assert.equal(c.runtime().moaOperations.reference.status, 'started');
+        c.receive('chat.processing_status', {
+          request_id: 'original', is_processing: false, runtime_state_revision: 2,
+        });
+      }
       c.receive('chat.moa_status', status);
       assert.deepEqual(c.runtime().moaOperations, {});
     } finally {
@@ -580,6 +727,10 @@ for (const event of ['runtime.accepted', 'chat.output_phase']) {
         timestamp: serverInputTimestamp + 2_500,
         content: 'finished answer',
       });
+      c.receive('chat.processing_status', {
+        request_id: sent.requestId,
+        is_processing: false,
+      });
       assert.equal(status(), 'finished');
       assert.equal(elapsed(), '2.50s', 'completion must retain the existing timestamp-based calculation');
     } finally {
@@ -648,6 +799,188 @@ for (const mode of ['team', 'team.plan']) {
       const label = document.querySelector('[data-testid="chat-panel-completed-work-chip-label"]')
         ?? document.querySelector('[data-testid="chat-panel-turn-elapsed-label"]');
       assert.match(label.textContent, /任务用时.*\d/);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
+test('a Team leader streams after switching from a single agent in the same session', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    const single = await sendNormalMessage(c);
+    const singlePhase = { request_id: single.requestId, output_phase_id: 'single-agent-phase' };
+    c.receive('chat.output_phase', singlePhase);
+    c.receive('chat.delta', { ...singlePhase, content: 'Single-agent reply' });
+    await c.tick(16);
+    c.receive('chat.final', { ...singlePhase, content: 'Single-agent reply' });
+    c.receive('chat.processing_status', { request_id: single.requestId, is_processing: false });
+    assert.equal(c.runtime().outputPhaseId, singlePhase.output_phase_id);
+
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    const team = await sendNormalMessage(c);
+    const id = 'team-leader-segment-after-switch';
+    const leader = { request_id: team.requestId, role: 'leader', output_phase_id: id };
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    c.receive('chat.delta', { ...leader, output_suppressed: true, content: 'Hidden text' });
+    assert.equal(reply(), undefined);
+
+    c.receive('chat.delta', { ...leader, content: 'Team reply' });
+    assert.equal(reply()?.content, 'Team reply');
+    assert.equal(reply()?.isStreaming, true);
+    c.receive('chat.delta', { ...leader, content: ' keeps streaming' });
+    assert.equal(reply()?.content, 'Team reply keeps streaming');
+    c.receive('chat.final', { request_id: team.requestId, role: 'leader', segment_id: id, content: 'Team reply keeps streaming' });
+    assert.equal(reply()?.isStreaming, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a second Team model call keeps the previous leader bubble after the final', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    act(() => {
+      c.store.clearMessages(c.sid);
+      useSessionStore.getState().setMode(c.sid, 'team');
+    });
+    const sent = await sendNormalMessage(c);
+    const leader = { request_id: sent.requestId, role: 'leader' };
+    const diagram = '```mermaid\nflowchart TD\nA-->B\n```';
+    // E2A deltas carry output_phase_id. The Gateway final carries segment_id.
+    c.receive('chat.delta', { ...leader, output_phase_id: 'team-leader-segment-diagram', content: diagram });
+    c.receive('chat.llm_call_start', {
+      ...leader, segment_id: 'team-leader-segment-diagram', team_output_segment_id: 'diagram',
+    });
+    c.receive('chat.delta', { ...leader, output_phase_id: 'team-leader-segment-summary', content: 'Delivered' });
+    c.receive('chat.final', { ...leader, segment_id: 'team-leader-segment-summary', content: 'Delivery confirmed' });
+    c.receive('chat.processing_status', { ...leader, is_processing: false });
+
+    const replies = c.runtime().messages.filter((message) => message.id.startsWith('team-leader-'));
+    assert.deepEqual(replies.map((message) => message.id), [
+      'team-leader-segment-diagram', 'team-leader-segment-summary',
+    ]);
+    assert.equal(replies[0].content, diagram);
+    assert.equal(replies[0].isStreaming, false);
+    assert.match(replies[1].content, /Delivery confirmed/);
+    assert.equal(replies[1].isStreaming, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Team history overlap leaves a resumed reply streaming until its matching final', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    act(() => {
+      c.store.clearMessages(c.sid);
+      useSessionStore.getState().setMode(c.sid, 'team');
+    });
+    const sent = await sendNormalMessage(c);
+    const id = 'team-leader-segment-resumed';
+    const timestamp = Date.now();
+    const history = (batch) => parseHistoryJsonFileToPreviewMessages([{
+      id: 'segment-resumed', event_type: 'chat.final', role: 'assistant', mode: 'team',
+      content: 'Archived', timestamp: (timestamp - 500) / 1000, completed_at: timestamp / 1000,
+    }], c.sid).map((message) => ({ ...message, historyBatchSeq: batch }));
+    const frame = (sequence, replayed = false) => ({
+      request_id: sent.requestId, role: 'leader', timestamp: timestamp + sequence,
+      runtime_event: { worker_instance: 'team-worker', sequence, replayed },
+    });
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    act(() => c.store.replaceHistoryMessages(c.sid, history(1), true));
+    const originalRenderKey = reply().renderKey;
+    c.receive('chat.delta', { ...frame(1, true), timestamp, output_phase_id: id, content: 'Archived' });
+    assert.equal(reply().isStreaming, undefined);
+
+    c.receive('chat.delta', { ...frame(2), output_phase_id: id, content: ' and live' });
+    assert.equal(reply().content, 'Archived and live');
+    assert.equal(reply().isStreaming, true);
+    act(() => c.store.prependMessages(c.sid, history(2)));
+    assert.equal(reply().content, 'Archived and live');
+    assert.ok(reply().teamStream);
+    assert.equal(reply().isStreaming, true);
+    act(() => c.store.replaceHistoryMessages(c.sid, history(1), true));
+    c.receive('chat.delta', { ...frame(2, true), output_phase_id: id, content: ' and live' });
+    c.receive('chat.delta', { ...frame(3), output_phase_id: id, content: ' text' });
+    assert.equal(reply().content, 'Archived and live text');
+    assert.equal(reply().renderKey, originalRenderKey);
+
+    c.receive('chat.final', { ...frame(4), segment_id: id, content: 'The complete final answer' });
+    c.receive('chat.final', { ...frame(3, true), segment_id: id, content: 'Archived' });
+    c.receive('chat.delta', { ...frame(5), output_phase_id: id, content: ' late text' });
+    act(() => c.store.prependMessages(c.sid, history(2)));
+    assert.match(reply().content, /The complete final answer/);
+    assert.doesNotMatch(reply().content, /late text/);
+    assert.equal(reply().isStreaming, false);
+    assert.equal(c.runtime().messages.filter((message) => message.id === id).length, 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Team replay can complete history and a later live final still updates the same reply', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    const id = 'team-leader-segment-restored';
+    const history = parseHistoryJsonFileToPreviewMessages([{
+      id: 'segment-restored', event_type: 'chat.final', role: 'assistant', mode: 'team',
+      content: 'Archived', timestamp: Date.now() / 1000,
+    }], c.sid);
+    act(() => {
+      useSessionStore.getState().setMode(c.sid, 'team');
+      c.store.replaceHistoryMessages(c.sid, history.map((message) => ({ ...message, historyBatchSeq: 1 })), true);
+    });
+    const final = { request_id: 'team-turn', role: 'leader', segment_id: id };
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    c.receive('chat.final', { ...final, content: 'Archived and completed', runtime_event: { replayed: true } });
+    assert.match(reply().content, /Archived and completed/);
+    c.receive('chat.final', { ...final, content: 'Corrected final' });
+    c.receive('chat.final', { ...final, content: 'Final revision' });
+    c.receive('chat.final', { ...final, content: 'Final revision from an older replay', runtime_event: { replayed: true } });
+    assert.match(reply().content, /Final revision/);
+    assert.doesNotMatch(reply().content, /older replay/);
+    assert.equal(c.runtime().messages.filter((message) => message.id === id).length, 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
+for (const withDelta of [true, false]) {
+  test(`a Team reply adopts its file placeholder with ${withDelta ? 'a delta' : 'a final'}`, async (context) => {
+    const c = await mount(context);
+    try {
+      c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+      act(() => {
+        c.store.clearMessages(c.sid);
+        useSessionStore.getState().setMode(c.sid, 'team');
+      });
+      const sent = await sendNormalMessage(c);
+      const leader = { request_id: sent.requestId, role: 'leader' };
+      const file = { name: 'diagram.svg', size: 128, download_url: '/files/diagram.svg' };
+      const id = 'team-leader-segment-with-file';
+      const replies = () => c.runtime().messages.filter((message) => message.id.startsWith('team-leader-'));
+      c.receive('chat.file', { ...leader, files: [file] });
+      const [placeholder] = replies();
+      assert.equal(placeholder.content, '');
+
+      if (withDelta) {
+        c.receive('chat.delta', { ...leader, output_phase_id: id, content: 'Drawing ready' });
+        assert.deepEqual(replies().map((message) => message.id), [id]);
+      }
+      c.receive('chat.final', { ...leader, segment_id: id, content: 'Drawing ready' });
+
+      assert.deepEqual(replies().map((message) => message.id), [id]);
+      const [reply] = replies();
+      assert.equal(reply.renderKey, placeholder.renderKey);
+      assert.match(reply.content, /Drawing ready/);
+      assert.deepEqual(reply.fileItems, [file]);
+      assert.equal(reply.isStreaming, false);
+      assert.equal(document.querySelectorAll('[data-testid="chat-panel-file-download-item"]').length, 1);
     } finally {
       await c.dispose();
     }
@@ -1128,6 +1461,9 @@ test('the original final completes one task without duplicating text around the 
     assert.equal(c.runtime().currentStreamId, streamId);
     assert.equal(c.runtime().activeExecutionId, 'execution-A');
     c.receive('chat.final', { request_id: 'original', content: 'original answer in space' });
+    c.receive('chat.processing_status', {
+      request_id: 'original', is_processing: false, runtime_state_revision: 2,
+    });
     await c.flush();
     const visible = [...document.querySelectorAll('[data-testid="chat-panel-message-bubble"]')].map(node => node.textContent.trim());
     assert.deepEqual(visible, ['original question', 'original answer in space', 'space theme']);
@@ -1139,6 +1475,92 @@ test('the original final completes one task without duplicating text around the 
     await c.dispose();
   }
 });
+
+for (const language of ['zh', 'en']) {
+  for (const delivery of ['ordinary', 'queued', 'request-rejection']) {
+    test(`chat parameter rejection retains its ${language} reason (${delivery})`, async (context) => {
+      const c = await mount(context);
+      const previousLanguage = i18n.language;
+      try {
+        await act(async () => i18n.changeLanguage(language));
+        const payload = {
+          code: 'CHAT_PARAMS_DENIED', error: 'EXAMPLE_REPORT_INVALID_COUNT',
+          detail_key: 'chatParams.denied', detail_params: { reason: 'EXAMPLE_REPORT_INVALID_COUNT' },
+        };
+        const expected = language === 'zh'
+          ? '扩展拒绝了本次聊天请求：EXAMPLE_REPORT_INVALID_COUNT'
+          : 'An extension rejected this chat request: EXAMPLE_REPORT_INVALID_COUNT';
+        if (delivery === 'ordinary') {
+          c.receive('chat.error', { request_id: 'original', ...payload });
+          await c.flush();
+          assert.equal(c.runtime().executionError, expected);
+          assert.ok(document.body.textContent.includes(expected));
+        } else {
+          const id = c.queue('Generate a report');
+          await c.click(id, 'send');
+          const requestId = c.requests()[0].id;
+          if (delivery === 'request-rejection') {
+            act(() => c.socket.response(requestId, false, { error: payload.error, code: payload.code, payload }));
+          } else {
+            c.receive('chat.error', { request_id: requestId, ...payload });
+          }
+          await c.flush();
+          assert.equal(c.receipt(id).error, expected);
+          assert.ok(c.find(id, 'feedback').textContent.includes(expected));
+        }
+        for (const record of [payload, { event_payload: payload }]) {
+          const restored = parseHistoryJsonFileToPreviewMessages([{
+            id: 'chat-params-error', role: 'assistant', event_type: 'chat.error',
+            content: payload.error, timestamp: 1, ...record,
+          }], c.sid);
+          assert.equal(restored[0].content, expected);
+        }
+      } finally {
+        await act(async () => i18n.changeLanguage(previousLanguage));
+        await c.dispose();
+      }
+    });
+  }
+}
+
+for (const language of ['zh', 'en']) {
+  for (const withImage of [false, true]) {
+    test(`queue rejection shows its reason and allows manual retry (${language}, image=${withImage})`, async (context) => {
+      const c = await mount(context);
+      const previousLanguage = i18n.language;
+      try {
+        await act(async () => i18n.changeLanguage(language));
+        const media = withImage ? [{
+          type: 'image', path: '/uploads/shot.png', filename: 'shot.png', mime_type: 'image/png',
+        }] : undefined;
+        const id = c.queue('keep this body', media);
+        const originalStream = c.runtime().currentStreamId;
+        await c.click(id, 'send');
+        const request = c.requests()[0];
+        assert.equal(request.params.input_mode, 'steer');
+        const error = 'session is waiting for an interaction answer; supplemental input was not sent';
+        c.receive('chat.error', { request_id: request.id, code: 'SESSION_INPUT_REJECTED', error });
+        await c.flush();
+        const feedback = c.find(id, 'feedback');
+        assert.equal(feedback.textContent, i18n.t('chat.taskDeliveryFailed', { error }));
+        assert.equal(feedback.getAttribute('role'), 'status');
+        assert.equal(c.runtime().taskQueue[0].status, 'failed');
+        assert.equal(c.runtime().currentStreamId, originalStream);
+        assert.equal(c.runtime().isProcessing, true);
+        await c.click(id, 'send');
+        assert.equal(c.requests().length, 2);
+        assert.equal(c.find(id, 'feedback'), null, 'retry clears the previous failure');
+        c.receive('runtime.accepted', { request_id: c.requests()[1].id });
+        await c.flush();
+        assert.equal(c.runtime().taskQueue.length, 0);
+        assert.equal(c.runtime().isProcessing, true);
+      } finally {
+        await act(async () => i18n.changeLanguage(previousLanguage));
+        await c.dispose();
+      }
+    });
+  }
+}
 
 test('Host rejection preserves original output, pending question and Goal, and requires manual retry', async (context) => {
   const c = await mount(context);
@@ -1165,6 +1587,7 @@ test('Host rejection preserves original output, pending question and Goal, and r
     assert.equal(c.runtime().interruptResult, null, 'request feedback does not overwrite interrupt feedback');
     assert.equal(c.receipt(id).status, 'failed');
     assert.equal(c.receipt(id).error, "session is waiting for an interaction answer");
+    assert.ok(c.find(id, 'feedback').textContent.includes(c.receipt(id).error));
     assert.equal(c.requests().length, 1);
     assert.equal(c.find(id, 'send').disabled, false);
     assert.equal(c.find(id, 'requeue'), null, 'no additional UI controls');
@@ -1190,6 +1613,7 @@ test('unknown delivery is retained and never drained/retried; late ACK only sett
     await c.flush();
     assert.equal(c.runtime().taskQueue[0].status, 'unknown');
     assert.equal(c.receipt(id).status, 'unknown');
+    assert.equal(c.find(id, 'feedback').textContent, i18n.t('chat.taskDeliveryUnknown'));
     assert.equal(c.receipt(id).error, "delivery uncertain");
     assert.equal(c.runtime().taskInputReceipts[id].errorCode, 'SESSION_INPUT_DELIVERY_UNKNOWN');
     assert.equal(c.find(id, 'send').disabled, false);
@@ -1799,6 +2223,7 @@ test('server reissues an unseen arithmetic answer with the image answer once in 
     emit('chat.delta', 'carry-new', { content: answer });
     await c.tick(16);
     emit('chat.final', 'carry-new', { content: answer });
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false, runtime_state_revision: 2 });
     await assertVisibleAnswer(answer, 1);
     assert.equal(document.querySelectorAll('[data-testid="chat-panel-msg-file-card"]').length, 1);
   } finally {
@@ -1818,6 +2243,7 @@ test('an explicit replacement does not restore the cancelled arithmetic answer i
     emit('chat.delta', 'replace-new', { content: answer });
     await c.tick(16);
     emit('chat.final', 'replace-new', { content: answer });
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false, runtime_state_revision: 2 });
     await assertVisibleAnswer(answer, 0);
   } finally {
     await c.dispose();
@@ -1843,6 +2269,7 @@ test('consecutive supplemented phases carry the unseen answer only into the fina
     emit('chat.delta', 'multi-final', { content: answer });
     await c.tick(16);
     emit('chat.final', 'multi-final', { content: answer });
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false, runtime_state_revision: 2 });
     await assertVisibleAnswer(answer, 1);
     assert.equal(c.requests().length, 2);
     assert.equal(document.querySelectorAll('[data-testid="chat-panel-msg-file-card"]').length, 2);
@@ -1865,6 +2292,7 @@ test('the native supplemented answer streams immediately and finishes without a 
     assert.equal(c.runtime().isProcessing, true);
     assert.ok(document.body.textContent.includes('PROOF-NATIVE'), 'native output is visible before its final');
     emit('chat.final', 'native-current', { content: answer });
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false, runtime_state_revision: 2 });
     await assertVisibleAnswer(answer, 1);
     assert.equal(document.querySelectorAll('[data-testid="chat-panel-msg-file-card"]').length, 1);
   } finally {
@@ -1961,6 +2389,9 @@ for (const ackFirst of [true, false]) {
       emit('chat.final', 'phase-1', { content: 'late old final' });
       assert.equal(c.runtime().isProcessing, true);
       emit('chat.final', 'phase-2', { content: 'new answer' });
+      c.receive('chat.processing_status', {
+        request_id: 'original', is_processing: false, runtime_state_revision: 2,
+      });
       await c.flush();
       assert.deepEqual(c.runtime().messages.filter(m => m.role === 'assistant').map(m => m.content), ['original answer visible prefix', 'new answer']);
       const visible = [...document.querySelectorAll('[data-testid="chat-panel-message-bubble"]')].map(n => n.textContent.trim());
@@ -1985,7 +2416,9 @@ test('a late supplement rejection preserves the message without starting a new t
     const requestId = c.requests()[0].id;
     c.receive('chat.final', { request_id: 'original', content: 'original finished' });
     c.receive('chat.error', { request_id: requestId, error: 'the targeted execution has ended' });
-    c.receive('chat.processing_status', { request_id: requestId, is_processing: false });
+    c.receive('chat.processing_status', {
+      request_id: 'original', is_processing: false, runtime_state_revision: 2,
+    });
     await c.flush();
     const messages = c.runtime().messages;
     assert.equal(messages.filter((message) => message.role === 'user').length, 0);
@@ -2112,11 +2545,9 @@ test('command Goal waits for its explicit terminal and preserves the last nonemp
     assert.equal(c.runtime().isProcessing, true, 'a second final under the Goal request still waits for terminal');
     assert.equal(c.runtime().lastFinalReply?.content, 'goal answer', 'empty Goal final keeps the visible reply cache');
 
-    const beforeTerminalRevision = c.runtime().processingEndRevision;
     receiveGoalTerminal(c, { requestId: goalRequest.id, goal: completedGoal });
     assert.equal(c.runtime().isProcessing, false);
     assert.equal(c.runtime().isThinking, false);
-    assert.equal(c.runtime().processingEndRevision, beforeTerminalRevision + 1);
     assert.notEqual(c.runtime().interruptSettledEpoch, null);
   } finally {
     await c.dispose();
@@ -2509,18 +2940,20 @@ test('a pending ordinary send wins over the previous Goal terminal', async (cont
   }
 });
 
-test('ordinary whole-turn chat.final keeps its existing idle fallback', async (context) => {
+test('ordinary whole-turn chat.final waits for the processing terminal', async (context) => {
   const c = await mount(context);
   try {
     c.receive('chat.final', { request_id: 'original', content: 'ordinary answer complete' });
-    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().isProcessing, true);
     assert.equal(c.runtime().isThinking, false);
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false, is_complete: true });
+    assert.equal(c.runtime().isProcessing, false);
   } finally {
     await c.dispose();
   }
 });
 
-test('ordinary patch_segment chat.final keeps its existing idle fallback', async (context) => {
+test('ordinary patch_segment chat.final does not settle processing', async (context) => {
   const c = await mount(context);
   try {
     c.receive('chat.final', {
@@ -2528,7 +2961,7 @@ test('ordinary patch_segment chat.final keeps its existing idle fallback', async
       content: 'ordinary patched answer',
       final_mode: 'patch_segment',
     });
-    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().isProcessing, true);
     assert.equal(c.runtime().isThinking, false);
   } finally {
     await c.dispose();
@@ -3019,6 +3452,41 @@ test('team mode Stop pauses the queue instead of sending the next prompt', async
     assert.equal(c.requests().length, 0);
     assert.equal(c.runtime().taskQueue.length, 1);
     assert.ok(document.querySelector('[data-testid="chat-panel-task-queue-resume"]'), 'Resume is offered in Team mode');
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('chat.send omits enable_swarmflow until the user touches the toggle', async (context) => {
+  const c = await mount(context);
+  try {
+    // 直接走主 sendMessage 路径：queue + click 在 processing 态下是 steer
+    // 重放（sessionInput.sendQueuedTaskInput），那条路径本就不带 swarmflow 字段。
+    const sending = c.api().sendMessage('plain message', c.sid);
+    await c.flush();
+    const req = c.requests()[0];
+    assert.equal(req.method, 'chat.send');
+    // 未表态：省略 enable_swarmflow，后端按 persisted > 企业 default_enabled > config.yaml 兜底。
+    assert.equal(req.params.enable_swarmflow, undefined);
+    c.receive('runtime.accepted', { request_id: req.id });
+    await c.flush();
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('chat.send carries enable_swarmflow once the user touched the toggle', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => useSessionStore.getState().setSwarmflowTouched(c.sid, true));
+    act(() => useSessionStore.getState().setSwarmflowActive(c.sid, true));
+    const sending = c.api().sendMessage('message after touching the toggle', c.sid);
+    await c.flush();
+    const req = c.requests()[0];
+    assert.equal(req.method, 'chat.send');
+    assert.equal(req.params.enable_swarmflow, true);
+    c.receive('runtime.accepted', { request_id: req.id });
+    await c.flush();
   } finally {
     await c.dispose();
   }

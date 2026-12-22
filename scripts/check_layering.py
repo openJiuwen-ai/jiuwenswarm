@@ -71,11 +71,6 @@ KNOWN_R1_COMMON_BACKREFS: dict[str, set[str]] = {
         "jiuwenswarm.enterprise.tenant.tenant_context",
     },
     "jiuwenswarm.common.projectless_workspace": {"jiuwenswarm.enterprise"},
-    # develop: 企业版模型选择目录经 common/config_panel 延迟引用 enterprise。
-    "jiuwenswarm.common.config_panel.model_resource_handlers": {
-        "jiuwenswarm.enterprise",
-        "jiuwenswarm.enterprise.config.config_provider",
-    },
     # profile 布局重构（数据目录收敛）把租户感知的路径解析从 utils 迁入
     # paths：enterprise 引用随代码迁移，utils 的 tenant_context 引用消除。
     "jiuwenswarm.common.paths": {
@@ -136,9 +131,6 @@ KNOWN_R3_GATEWAY_FOREIGN: dict[str, set[str]] = {
     },
     "gateway.enterprise.config.manager_config.core.application_config.task_memory_config": {
         "jiuwenswarm.agents.harness.common.memory.config",
-    },
-    "gateway.enterprise.config.manager_config.routers.application_config_routers": {
-        "jiuwenswarm.server.runtime.equipment_hub_catalog",
     },
     "gateway.storage_assembly.setup": {
         "jiuwenswarm.agents.harness.common.memory.config",

@@ -7,16 +7,18 @@ import { IconAvatar } from './Buttons';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DefinitionFilePreview, findDefaultDefinitionFile } from '../AgentManagementPanel/DefinitionFilePreview';
 import type { AgentFileContent, DefinitionFileEntry, RequestStatus } from '../../features/agentManagement';
-import { EXTENSION_PACKAGE_BUSY, systemPluginApi } from '../../services/extensionsV2Api';
+import { CONFLICT_INSTALL_CANCELLED, systemPluginApi } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { toast } from '../ui/Toast/toastStore';
 import { localizedText } from '../../types/localized';
-import type { SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
+import { formatUpdateTime } from '../../features/equipmentMarketplace';
+import type { SystemPluginDetail, SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { SystemPluginSwitch } from './SystemPluginSwitch';
 import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
+import { systemPluginFailureText } from './systemPluginErrors';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import './ConnectorMarket.css';
 
@@ -41,6 +43,9 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const { t, i18n } = useTranslation();
   const detail = useSystemPluginStore((s) => s.detailCache[id]);
   const packageId = detail?.packageId || id;
+  // Installed packages are addressed by package id; Hub cards open by asset id,
+  // whose version files may not exist. Prefer the local copy once it is installed.
+  const fileSourceId = detail?.installed && detail.packageId ? detail.packageId : id;
   const busy = useSystemPluginStore((s) => !!s.busyIds[id] || !!s.busyIds[packageId]);
   const installingIds = useSystemPluginStore((s) => s.installingIds);
   const loadDetail = useSystemPluginStore((s) => s.loadDetail);
@@ -50,6 +55,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const setEnabled = useSystemPluginStore((s) => s.setEnabled);
   const [loading, setLoading] = useState(!detail);
   const [failed, setFailed] = useState(false);
+  const [pendingDetail, setPendingDetail] = useState<SystemPluginDetail | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [uninstallFallback, setUninstallFallback] = useState<string | null>(null);
   const [fallbackVersion, setFallbackVersion] = useState('');
@@ -85,7 +91,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       setFileStatus('loading');
       setFileError(null);
       try {
-        const content = await systemPluginApi.file(id, path, versionRef.current);
+        const content = await systemPluginApi.file(fileSourceId, path, versionRef.current);
         if (revision !== fileRevisionRef.current) return;
         setFileContent(content);
         setFileStatus('success');
@@ -96,7 +102,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
         setFileStatus('error');
       }
     },
-    [id],
+    [fileSourceId],
   );
 
   const requestFiles = useCallback(async () => {
@@ -104,7 +110,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     setFilesStatus('loading');
     setFilesError(null);
     try {
-      const tree = await systemPluginApi.files(id, versionRef.current);
+      const tree = await systemPluginApi.files(fileSourceId, versionRef.current);
       if (revision !== filesRevisionRef.current) return;
       setFiles(tree);
       setFilesStatus('success');
@@ -115,7 +121,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       setFilesError(messageOf(error));
       setFilesStatus('error');
     }
-  }, [id, selectFile]);
+  }, [fileSourceId, selectFile]);
 
   const requestDetail = () => {
     setLoading(true);
@@ -151,6 +157,12 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     requestDetail();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, loadDetail, resetPanes]);
+
+  useEffect(() => {
+    if (!pendingDetail || pendingDetail === detail) return;
+    setPendingDetail(null);
+    if (!detail) (onDeleted ?? onBack)();
+  }, [pendingDetail, detail, onDeleted, onBack]);
 
   useEffect(() => {
     if (selectedVersion !== null || !detail) return;
@@ -227,6 +239,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   }
 
   const title = localizedText(detail.displayName, i18n.language);
+  const updatedAt = formatUpdateTime(detail.updateTime, i18n.language);
   const description = localizedText(detail.displayDescription, i18n.language);
   const details = localizedText(detail.details, i18n.language);
   const readme = localizedText(detail.readme, i18n.language);
@@ -242,9 +255,11 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           : t('connectorMarket.systemPlugin.statusInstalled');
   const source = detail.source === 'hub'
     ? t('connectorMarket.systemPlugin.sourceHub')
-    : detail.source === 'local'
-      ? t('connectorMarket.systemPlugin.sourceLocal')
-      : '';
+    : detail.source === 'builtin'
+      ? t('connectorMarket.sourceFilter.builtin')
+      : detail.source === 'local'
+        ? t('connectorMarket.systemPlugin.sourceLocal')
+        : '';
   const busyBlocked = busy || loading || versionLoading || installCheckPending;
   // 与 agent 插件详情页一致：安装（含冲突预检）期间按钮显示“安装中…”。
   const installing = installCheckPending || !!installingIds[packageId] || !!installingIds[id];
@@ -271,11 +286,9 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     .filter((version) => version !== uninstallTarget
       && versionStates.some((state) => state.version === version && state.status !== 'failed'));
   // 已安装但没有生效实例（被禁用，或切换版本后剩余的 standby 副本）时标记未生效。
-  const standbyOnly = !isBundle && detail.installed && !detail.active
-    && versionStates.some((state) => state.status === 'standby');
-  const notEffective = detail.installed && !detail.active && (standbyOnly || !detail.enabled);
-  // standby 副本的台账可能仍记为启用，但它确实没有生效，开关显示为关闭。
-  const effectiveEnabled = isBundle ? detail.enabled : (standbyOnly ? false : detail.enabled);
+  // 开关状态只认后端返回的 enabled，列表页与详情页共用同一判定。
+  const notEffective = detail.installed && !detail.active && !detail.enabled;
+  const effectiveEnabled = detail.enabled;
   // 卸载弹窗按钮取决于本地实际安装的版本数：Hub 上架多个版本但工作区只装一个时仍走单版本确认。
   const installedVersionCount = versionStates.length > 0
     ? new Set(versionStates.map((state) => state.version)).size
@@ -292,9 +305,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     }));
 
   const failureText = (failure: { error?: string; code?: string }) =>
-    failure.code === EXTENSION_PACKAGE_BUSY
-      ? t('connectorMarket.systemPlugin.busyMessage')
-      : failure.error ?? t('connectorMarket.common.loadFailed');
+    systemPluginFailureText(failure.code, failure.error, t);
 
   async function runAction(
     action: () => Promise<{ ok: boolean; error?: string; code?: string }>,
@@ -357,13 +368,47 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     void handleUninstall(version);
   }
 
+  async function activateVersion(target: string, previous: string) {
+    setVersionLoading(true);
+    try {
+      const result = await install(id, target, { reportError: false });
+      if (!result.ok && result.code !== CONFLICT_INSTALL_CANCELLED) return result;
+
+      // Installing a disabled copy is a success, but it cannot take over from a running version.
+      // Query the local package ID because the Hub asset may omit the installed version states.
+      const local = result.ok ? await systemPluginApi.show(packageId).catch(() => null) : null;
+      const status = local?.versionStates?.find((item) => item.version === target)?.status;
+      const selected = local?.active && local.installedVersion === target;
+      if (selected && (status === 'active' || status === 'partial')) {
+        return result;
+      }
+
+      setSelectedVersion(null);
+      versionRef.current = undefined;
+      resetPanes();
+      await loadDetail(id);
+      const unconfirmed = result.ok && status !== 'disabled' && status !== 'standby';
+      toast.open({
+        id: 'system-plugin-version-unchanged',
+        content: t(unconfirmed
+          ? 'connectorMarket.systemPlugin.versionNotConfirmed'
+          : 'connectorMarket.systemPlugin.versionNotSwitched', { version: target, previous }),
+        variant: unconfirmed ? 'warning' : 'info',
+      });
+      return null;
+    } finally {
+      setVersionLoading(false);
+    }
+  }
+
   async function handleUninstall(version?: string, fallback?: string) {
     setConfirmUninstall(false);
     setUninstallFallback(null);
     setActionError(null);
     if (fallback && version) {
       // 先切换用户选择的版本；切换失败时保持现状，不卸载当前生效版本。
-      const switched = await install(id, fallback, { reportError: false });
+      const switched = await activateVersion(fallback, version);
+      if (!switched) return;
       if (!switched.ok) {
         setActionError(failureText(switched));
         return;
@@ -417,7 +462,8 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     resetPanes();
     setActionError(null);
     // 失败由下面的专用提示统一说明，不再让全局错误 Toast 重复弹一次。
-    const result = await install(id, version, { reportError: false });
+    const result = await activateVersion(version, previous);
+    if (!result) return;
     if (result.ok) {
       await loadDetail(id, version);
       return;
@@ -431,7 +477,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       content: t('connectorMarket.systemPlugin.versionLoadFailed', {
         version,
         previous,
-        error: result.error || t('connectorMarket.common.loadFailed'),
+        error: failureText(result),
       }),
       variant: 'error',
       duration: 6,
@@ -444,7 +490,8 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       // 详情页的开关跟随当前查看的版本：多版本下不指定版本会命中“最新安装版本”，
       // 出现切到老版本后开关却操作新版本的问题。
       const result = await setEnabled(packageId, enable, isBundle ? currentVersion : undefined);
-      if (result.ok) await loadDetail(id, currentVersion);
+      if (result.ok && result.pendingConflict) setPendingDetail(detail);
+      else if (result.ok) await loadDetail(id, currentVersion);
       return result;
     });
   }
@@ -614,6 +661,16 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
         >
           <p>{description || '—'}</p>
         </DetailSection>
+
+        {updatedAt && (
+          <DetailSection
+            testId="connector-market-system-plugin-detail-update-time"
+            titleTestId="connector-market-system-plugin-detail-update-time-title"
+            title={t('connectorMarket.detail.updateTime')}
+          >
+            <p>{updatedAt}</p>
+          </DetailSection>
+        )}
 
         {readme && (
           <DetailSection

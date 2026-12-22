@@ -27,7 +27,7 @@ async def test_team_plan_answer_resumes_parked_execution(monkeypatch, tmp_path, 
     mode = f"team.{profile}.plan"
     sessions = tmp_path / "agent" / "sessions"
     sessions.mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
         lambda *args, **kwargs: {"mode": mode, "work_mode": profile},

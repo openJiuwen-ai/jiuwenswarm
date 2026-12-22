@@ -6,6 +6,7 @@ import threading
 import tracemalloc
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -85,8 +86,8 @@ async def test_missing_snapshot_reference_does_not_fail_an_already_committed_win
 
     engine = ContextEngine()
     await engine.create_context(session=stored.session, history_messages=[UserMessage(content="COMMITTED")])
-    monkeypatch.setattr(snapshots, "prepare_context_snapshot", AsyncMock(side_effect=lambda **kwargs: kwargs["states"]))
-    assert await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
+    monkeypatch.setattr(snapshots, "prepare_history_boundary", Mock(return_value=nullcontext()))
+    assert await snapshots.commit_context(context_engine=engine, session=stored.session)
     assert stored.session.disk["context"]["default_context_id"]["messages"][0].content == "COMMITTED"
 
 
@@ -133,7 +134,7 @@ async def test_warmup_rolls_back_and_preserves_process_control_exceptions(stored
 
 @pytest.mark.asyncio
 async def test_voice_import_accepts_a_reader_without_a_durable_cursor(stored, monkeypatch):
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context as voice
+    from jiuwenswarm.server.runtime.session import conversation_context as voice
 
     engine = ContextEngine()
     context = await engine.create_context(session=stored.session)
@@ -146,7 +147,7 @@ async def test_voice_import_accepts_a_reader_without_a_durable_cursor(stored, mo
 @pytest.mark.parametrize("signal", [KeyboardInterrupt, SystemExit])
 async def test_voice_import_rolls_back_and_preserves_process_control_exceptions(stored, monkeypatch, signal):
     from jiuwenswarm.agents.harness.common import session_ops_service as service
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context as voice
+    from jiuwenswarm.server.runtime.session import conversation_context as voice
 
     engine = ContextEngine()
     context = await engine.create_context(session=stored.session, history_messages=[UserMessage(content="PRIOR")])

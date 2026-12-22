@@ -1,11 +1,7 @@
 """Recovery reads the installed window; audit projections are not checkpoint authority."""
-import asyncio
 import copy
-import errno
+import hashlib
 import json
-import os
-import shutil
-import threading
 import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +18,15 @@ from jiuwenswarm.server.runtime.session import history_stream as streaming
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+
+
+@pytest.mark.parametrize("offset", [0, 8, 65536, 65537])
+def test_snapshot_anchor_keeps_the_persisted_hash_format(tmp_path, offset):
+    path = tmp_path / "history.jsonl"
+    data = bytes(range(256)) * 257
+    path.write_bytes(data)
+    expected = data[: min(offset, 65536)] + data[max(0, offset - 65536):offset]
+    assert snapshots._anchor(path, offset) == hashlib.sha256(expected).hexdigest()
 
 
 async def native_session(stored, monkeypatch):
@@ -110,262 +115,74 @@ def final(rid, content="answer"):
 async def save(stored, messages):
     engine = ContextEngine()
     await engine.create_context(session=stored.session, history_messages=messages)
-    assert await snapshots.save_context_snapshot(context_engine=engine, session=stored.session,
+    assert await snapshots.commit_context(context_engine=engine, session=stored.session,
                                                  consumed_request_ids={"old"})
     return engine
 
 
-@pytest.fixture
-def pause_snapshot(monkeypatch):
-    """Pause a real snapshot writer, leaving other history I/O untouched."""
-    entered, release = threading.Event(), threading.Event()
-    chunks, fsync = snapshots.json_chunks, snapshots.os.fsync
-    writer = None
-    fsyncs = 0
-
-    def install(phase):
-        def pause():
-            entered.set()
-            if not release.wait(20):
-                raise TimeoutError("test did not release snapshot writer")
-
-        def paused_chunks(value):
-            nonlocal writer
-            writer = threading.get_ident()
-            if phase == "serialize":
-                pause()
-            yield from chunks(value)
-
-        def paused_fsync(fd):
-            nonlocal fsyncs
-            if threading.get_ident() == writer:
-                fsyncs += 1
-                if (phase, fsyncs) in (("fsync", 1), ("hint_fsync", 2)):
-                    pause()
-            return fsync(fd)
-
-        monkeypatch.setattr(snapshots, "json_chunks", paused_chunks)
-        monkeypatch.setattr(snapshots.os, "fsync", paused_fsync)
-
-    return SimpleNamespace(install=install, entered=entered, release=release)
-
-
-def start_snapshot(stored, *, voice_cursor=None):
-    cursor = snapshots._advance_boundary(stored.sid, None, {"old"}, None, set())
-    states = {"default_context_id": {"messages": [UserMessage(content="saved window")]}}
-    return asyncio.create_task(asyncio.to_thread(
-        snapshots._write_snapshot, stored.sid, states, cursor, {"old"}, "0123456789abcdef", voice_cursor, set(),
-    ))
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("layout", ["sessions_mount", "readonly_agent_parent"])
-async def test_snapshot_stages_on_sessions_volume_without_creating_a_session(stored, tmp_path, monkeypatch, layout):
-    """Model EXDEV/EROFS at the sessions boundary while using real file writes."""
-    sessions = stored.path.parent.parent
-    directory = snapshots.snapshot_directory(stored.sid)
-    replace, mkdir = snapshots.os.replace, Path.mkdir
-    published_from = []
-
-    def mounted_replace(source, destination):
-        source, destination = Path(source), Path(destination)
-        if destination.parent == directory:
-            if layout == "sessions_mount" and source.parent != sessions:
-                raise OSError(errno.EXDEV, "controlled separate sessions filesystem")
-            published_from.append(source)
-        return replace(source, destination)
-
-    def readonly_parent_mkdir(path, *args, **kwargs):
-        if (layout == "readonly_agent_parent" and not path.exists()
-                and path.is_relative_to(tmp_path) and not path.is_relative_to(sessions)):
-            raise OSError(errno.EROFS, "controlled read-only agent parent")
-        return mkdir(path, *args, **kwargs)
-
+async def test_native_checkpoint_keeps_only_metadata_with_the_core_window(stored):
     stored.write([user("old")])
-    with monkeypatch.context() as patch:
-        patch.setattr(snapshots.os, "replace", mounted_replace)
-        patch.setattr(Path, "mkdir", readonly_parent_mkdir)
-        await save(stored, [UserMessage(content="COMMITTED ON SESSIONS VOLUME")])
-    assert len(published_from) == 2
-    assert all(path.parent == sessions and path.name.startswith(".context-snapshot-") for path in published_from)
-    assert {path.name for path in sessions.iterdir() if path.is_dir()} == {stored.sid}
-    assert not list(sessions.glob("*context-snapshot-*.tmp"))
-    loaded = snapshots.load_checkpoint_snapshot(stored.sid, stored.session.disk[snapshots.SNAPSHOT_KEY])
-    assert loaded.contexts["default_context_id"]["messages"][0].content == "COMMITTED ON SESSIONS VOLUME"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["serialize", "fsync", "hint_fsync"])
-async def test_slow_snapshot_allows_native_append_and_other_session_read(stored, pause_snapshot, phase):
-    from openjiuwen.core.events import Event, ExtensionEventBus, SessionContext
-    from jiuwenswarm.extensions_v2.event_types.session_history import register_session_history_events
-    from jiuwenswarm.server.runtime.session.history_events import dispatch_session_append
-    from jiuwenswarm.server.runtime.session.session_history_ops import original_fingerprint, read_session_messages
-
-    stored.write([user("old")])
-    lc.claim_runtime("other-session")
-    other = history.get_write_history_path("other-session")
-    other.parent.mkdir(parents=True, exist_ok=True)
-    other.write_text(json.dumps(user("other")) + "\n", encoding="utf-8")
-    bus = ExtensionEventBus()
-    register_session_history_events(bus)
-    await bus.trigger(Event("ops.build", None))
-    prepared = history.prepare_history_record(
-        session_id=stored.sid, request_id="next", channel_id="web", role="assistant",
-        content="durable answer", event_type="chat.final", timestamp=1,
-    )
-    pause_snapshot.install(phase)
-    task = start_snapshot(stored)
-    try:
-        assert await asyncio.to_thread(pause_snapshot.entered.wait, 3)
-        receipt = await asyncio.wait_for(dispatch_session_append(
-            bus, SessionContext(session_id=stored.sid), prepared, source="history",
-            message_id=prepared.record["id"], append_key="platform:snapshot-concurrency",
-            fingerprint=original_fingerprint(prepared.record), update_metadata=False,
-        ), timeout=2)
-        assert receipt.status == "persisted"
-        assert "durable answer" in stored.path.read_text(encoding="utf-8")
-        page = await asyncio.wait_for(asyncio.to_thread(read_session_messages, "other-session", 10, None), 2)
-        assert page["messages"][0]["content"] == "question"
-    finally:
-        pause_snapshot.release.set()
-        reference = await task
-    loaded = snapshots.load_checkpoint_snapshot(stored.sid, reference)
-    assert loaded.contexts["default_context_id"]["messages"][0].content == "saved window"
-    assert loaded.cursor.offset < stored.path.stat().st_size
-    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["generation", "replace", "truncate", "rewrite", "voice_rewrite"])
-async def test_staged_snapshot_rejects_changed_history(stored, pause_snapshot, change):
-    stored.write([user("old"), user("queued", "question")])
-    voice_cursor = None
-    if change == "voice_rewrite":
-        voice_cursor = snapshots._advance_boundary(stored.sid, None, {"old", "queued"}, None, set())
-    pause_snapshot.install("fsync")
-    task = start_snapshot(stored, voice_cursor=voice_cursor)
-
-    def mutate():
-        with lc.resource_lock("session", stored.sid):
-            if change == "generation":
-                state = lc.state("session", stored.sid)
-                lc.save_locked("session", stored.sid, {**state, "generation": state.get("generation", 0) + 1})
-            elif change == "replace":
-                replacement = stored.path.with_suffix(".replacement")
-                replacement.write_bytes(stored.path.read_bytes())
-                os.replace(replacement, stored.path)
-            elif change == "truncate":
-                stored.path.write_bytes(b"")
-            else:
-                data = stored.path.read_bytes()
-                # Preserve inode and length; the voice case changes only the
-                # queued tail beyond the main checkpoint's covered prefix.
-                target = data.rfind(b"question") if change == "voice_rewrite" else data.find(b"question")
-                with stored.path.open("r+b") as stream:
-                    stream.seek(target)
-                    stream.write(b"changed!")
-
-    try:
-        assert await asyncio.to_thread(pause_snapshot.entered.wait, 3)
-        await asyncio.wait_for(asyncio.to_thread(mutate), 2)
-    finally:
-        pause_snapshot.release.set()
-        outcome = (await asyncio.gather(task, return_exceptions=True))[0]
-    assert isinstance(outcome, HistoryReplayError)
-    assert outcome.code == "HISTORY_RESTORE_CHANGED"
+    large = "message" * 50000
+    engine = await save(stored, [UserMessage(content=large)])
+    first = stored.session.disk[snapshots.SNAPSHOT_KEY]
+    assert first["version"] == 2
+    assert len(json.dumps(first)) < 2048
+    assert "file" not in first and "contexts" not in first
+    assert stored.session.disk["context"]["default_context_id"]["messages"][0].content == large
     assert not snapshots.snapshot_directory(stored.sid).exists()
-    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
+    with stored.path.open("a", encoding="utf8") as stream:
+        stream.write(json.dumps(final("old")) + "\n")
+    await snapshots.commit_context(context_engine=engine, session=stored.session)
+    assert stored.session.disk[snapshots.SNAPSHOT_KEY]["source"]["offset"] == stored.path.stat().st_size
+    assert not snapshots.snapshot_directory(stored.sid).exists()
+
+
+def install_legacy_checkpoint(stored):
+    """Construct a real v1 file, independently of the v2 reader."""
+    import hashlib
+
+    data = {**stored.session.get_state(snapshots.SNAPSHOT_KEY), "version": 1,
+            "contexts": {"default_context_id": {"messages": [{"role": "user", "content": "saved"}]}}}
+    raw = json.dumps(data).encode()
+    directory = snapshots.snapshot_directory(stored.sid)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / ("a" * 16 + "-" + "b" * 32 + ".json")
+    path.write_bytes(raw)
+    ref = {"version": 1, "file": path.name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    stored.session.update_state({snapshots.SNAPSHOT_KEY: ref})
+    return ref, path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["delete", "archive"])
-async def test_open_snapshot_staging_does_not_block_session_removal(stored, tmp_path, pause_snapshot, action):
+async def test_legacy_file_is_read_only_and_next_commit_migrates_to_core(stored):
     stored.write([user("old")])
-    pause_snapshot.install("fsync")
-    task = start_snapshot(stored)
-    directory = stored.path.parent
-    archived = tmp_path / "sessions_archived" / stored.sid
-
-    def remove_session():
-        lc.begin("session", stored.sid, action)
-        lc.mark_finalizing("session", stored.sid, deleted=action == "delete")
-        lc.set_visibility("session", stored.sid, blocked=True, write_blocked=True, deleted=action == "delete")
-        with lc.resource_lock("session", stored.sid):
-            assert directory.resolve().is_relative_to(tmp_path.resolve())
-            assert archived.resolve().is_relative_to(tmp_path.resolve())
-            if action == "delete":
-                shutil.rmtree(directory)
-            else:
-                archived.parent.mkdir(parents=True)
-                directory.rename(archived)
-
-    try:
-        assert await asyncio.to_thread(pause_snapshot.entered.wait, 3)
-        await asyncio.wait_for(asyncio.to_thread(remove_session), 2)
-        assert not directory.exists()
-    finally:
-        pause_snapshot.release.set()
-        outcome = (await asyncio.gather(task, return_exceptions=True))[0]
-    assert isinstance(outcome, lc.LifecycleError)
-    assert outcome.code == "OPERATION_IN_PROGRESS"
-    assert not directory.exists()
-    assert archived.exists() == (action == "archive")
-    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
+    await save(stored, [UserMessage(content="superseded")])
+    _, path = install_legacy_checkpoint(stored)
+    old = path.read_bytes()
+    engine = ContextEngine()
+    assert await snapshots.restore_checkpoint_context(
+        context_engine=engine, session=stored.session, processors=[], before_request_id=None,
+    )
+    assert engine.get_context(session_id=stored.sid).get_messages()[0].content == "saved"
+    await snapshots.commit_context(context_engine=engine, session=stored.session)
+    assert stored.session.disk[snapshots.SNAPSHOT_KEY]["version"] == 2
+    assert path.read_bytes() == old and list(path.parent.iterdir()) == [path]
+    path.unlink()
+    assert await snapshots.restore_checkpoint_context(
+        context_engine=ContextEngine(), session=stored.session, processors=[], before_request_id=None,
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["serialize", "fsync", "budget"])
-async def test_failed_staging_cleans_temp_and_keeps_committed_snapshot(stored, monkeypatch, failure):
+async def test_missing_core_window_cannot_fall_back_to_an_unrelated_file(stored):
     stored.write([user("old")])
-    engine = await save(stored, [UserMessage(content="COMMITTED")])
-    original = copy.deepcopy(stored.session.disk)
-    engine.get_context(session_id=stored.sid).set_messages([UserMessage(content="UNCOMMITTED")])
-
-    def fail(*_args):
-        raise OSError("controlled staging failure")
-
-    with monkeypatch.context() as patch:
-        if failure == "serialize":
-            patch.setattr(snapshots, "json_chunks", fail)
-        elif failure == "fsync":
-            patch.setattr(snapshots.os, "fsync", fail)
-        else:
-            patch.setattr(snapshots, "MAX_SNAPSHOT_BYTES", 1)
-        with pytest.raises(HistoryReplayError):
-            await snapshots.save_context_snapshot(context_engine=engine, session=stored.session,
-                                                   consumed_request_ids={"old"})
-    assert stored.session.disk == original
-    assert stored.session.values[snapshots.SNAPSHOT_KEY] == original[snapshots.SNAPSHOT_KEY]
-    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
-    loaded = snapshots.load_checkpoint_snapshot(stored.sid, original[snapshots.SNAPSHOT_KEY])
-    assert loaded.contexts["default_context_id"]["messages"][0].content == "COMMITTED"
-
-
-@pytest.mark.asyncio
-async def test_cancelled_staging_drains_then_keeps_previous_checkpoint(stored, pause_snapshot):
-    stored.write([user("old")])
-    engine = await save(stored, [UserMessage(content="COMMITTED")])
-    original = copy.deepcopy(stored.session.disk)
-    engine.get_context(session_id=stored.sid).set_messages([UserMessage(content="CANCELLED")])
-    pause_snapshot.install("serialize")
-    task = asyncio.create_task(snapshots.save_context_snapshot(
-        context_engine=engine, session=stored.session, consumed_request_ids={"old"},
-    ))
-    try:
-        assert await asyncio.to_thread(pause_snapshot.entered.wait, 3)
-        task.cancel()
-        await asyncio.sleep(0)
-        assert not task.done()
-    finally:
-        pause_snapshot.release.set()
-        outcome = (await asyncio.gather(task, return_exceptions=True))[0]
-    assert isinstance(outcome, asyncio.CancelledError)
-    assert stored.session.disk == original
-    assert stored.session.values[snapshots.SNAPSHOT_KEY] == original[snapshots.SNAPSHOT_KEY]
-    loaded = snapshots.load_checkpoint_snapshot(stored.sid, original[snapshots.SNAPSHOT_KEY])
-    assert loaded.contexts["default_context_id"]["messages"][0].content == "COMMITTED"
-    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
+    await save(stored, [UserMessage(content="saved")])
+    stored.session.update_state({"context": None})
+    with pytest.raises(HistoryReplayError, match="missing or invalid"):
+        await snapshots.restore_checkpoint_context(
+            context_engine=ContextEngine(), session=stored.session, processors=[], before_request_id=None,
+        )
 
 
 @pytest.mark.asyncio
@@ -386,7 +203,7 @@ async def test_restart_preserves_exact_compacted_window_and_tool_pairs(stored):
     assert isinstance(actual[1], AssistantMessage) and actual[1].tool_calls[0].id == "tc"
     assert isinstance(actual[2], ToolMessage) and actual[2].tool_call_id == "tc"
     assert "ORIGINAL" not in str(actual)
-    assert reference["bytes"] < 65536
+    assert "contexts" not in reference and "file" not in reference
 
 
 @pytest.mark.asyncio
@@ -412,12 +229,12 @@ async def test_failed_commit_never_adopts_an_orphan_snapshot(stored):
     context.set_messages([UserMessage(content="UNCOMMITTED")])
     stored.session.commit = AsyncMock(side_effect=OSError("injected checkpoint failure"))
     with pytest.raises(OSError, match="injected"):
-        await snapshots.save_context_snapshot(context_engine=engine, session=stored.session,
+        await snapshots.commit_context(context_engine=engine, session=stored.session,
                                                consumed_request_ids={"old"})
     assert stored.session.disk == original
-    loaded = snapshots.load_checkpoint_snapshot(stored.sid, original[snapshots.SNAPSHOT_KEY])
+    loaded = snapshots.load_checkpoint_snapshot(stored.sid, original[snapshots.SNAPSHOT_KEY], original["context"])
     assert loaded.contexts["default_context_id"]["messages"][0].content == "COMMITTED"
-    assert len(list(snapshots.snapshot_directory(stored.sid).glob("*.json"))) >= 3
+    assert not snapshots.snapshot_directory(stored.sid).exists()
 
 
 @pytest.mark.asyncio
@@ -425,8 +242,7 @@ async def test_failed_commit_never_adopts_an_orphan_snapshot(stored):
 async def test_invalid_committed_snapshot_fails_closed(stored, damage):
     stored.write([user("old")])
     await save(stored, [UserMessage(content="saved")])
-    ref = stored.session.get_state(snapshots.SNAPSHOT_KEY)
-    path = snapshots.snapshot_directory(stored.sid) / ref["file"]
+    ref, path = install_legacy_checkpoint(stored)
     if damage == "missing":
         path.unlink()
     elif damage == "checksum":
@@ -450,7 +266,7 @@ async def test_history_replacement_invalidates_old_context(stored):
     await save(stored, [UserMessage(content="stale")])
     ref = stored.session.get_state(snapshots.SNAPSHOT_KEY)
     history._write_records_to_path(stored.path, [user("rewound")])
-    assert snapshots.load_checkpoint_snapshot(stored.sid, ref) is None
+    assert snapshots.load_checkpoint_snapshot(stored.sid, ref, stored.session.get_state("context")) is None
     assert not snapshots.has_snapshot_hint(stored.sid)
 
 
@@ -618,7 +434,7 @@ async def test_native_checkpoint_is_consistent_before_outer_after_invoke(stored,
     if commit:
         await stored.session.commit()
     disk = delegate.disk
-    loaded = snapshots.load_checkpoint_snapshot(stored.sid, disk[snapshots.SNAPSHOT_KEY])
+    loaded = snapshots.load_checkpoint_snapshot(stored.sid, disk[snapshots.SNAPSHOT_KEY], disk["context"])
     contents = [item.content for item in loaded.contexts["default_context_id"]["messages"]]
     assert contents == (["NATIVE_INPUT", ""] if commit else ["OLD_WINDOW"])
     assert (disk.get("pending_permission") is not None) == commit
@@ -627,14 +443,12 @@ async def test_native_checkpoint_is_consistent_before_outer_after_invoke(stored,
 
 
 @pytest.mark.asyncio
-async def test_committed_snapshot_rotation_is_bounded(stored):
+async def test_repeated_commits_never_publish_context_files(stored):
     stored.write([user("old")])
     engine = await save(stored, [UserMessage(content="window")])
     for _ in range(10):
-        await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
-    files = [path for path in snapshots.snapshot_directory(stored.sid).glob("*.json") if snapshots._NAME.fullmatch(path.name)]
-    assert len(files) <= 4
-    assert snapshots.load_checkpoint_snapshot(stored.sid, stored.session.disk[snapshots.SNAPSHOT_KEY]) is not None
+        await snapshots.commit_context(context_engine=engine, session=stored.session)
+    assert not snapshots.snapshot_directory(stored.sid).exists()
 
 
 @pytest.mark.asyncio
@@ -643,6 +457,8 @@ async def test_hint_without_checkpoint_reference_has_no_authority(stored):
     await save(stored, [UserMessage(content="ORPHAN_CANDIDATE")])
     stored.session.values = {}
     engine = ContextEngine()
+    snapshots.snapshot_directory(stored.sid).mkdir(parents=True, exist_ok=True)
+    (snapshots.snapshot_directory(stored.sid) / "checkpoint-hint.json").write_text("{}")
     assert snapshots.has_snapshot_hint(stored.sid)
     assert not await snapshots.restore_checkpoint_context(context_engine=engine, session=stored.session,
                                                           processors=[], before_request_id="new")
@@ -737,9 +553,9 @@ async def test_checkpoint_does_not_recollect_completed_request_metadata(stored, 
     await stored.session.commit()
     await engine.save_contexts(stored.session)
     await stored.session.commit()
-    loaded = snapshots.load_checkpoint_snapshot(stored.sid, delegate.disk[snapshots.SNAPSHOT_KEY])
+    loaded = snapshots.load_checkpoint_snapshot(stored.sid, delegate.disk[snapshots.SNAPSHOT_KEY], delegate.disk["context"])
     assert not loaded.covered_requests
-    assert all(message.metadata["jiuwenswarm_recovery_recorded"]
+    assert all("jiuwenswarm_recovery_recorded" not in message.metadata
                for message in delegate.disk["context"]["default_context_id"]["messages"])
 
 
@@ -792,7 +608,7 @@ async def test_legacy_array_bookmark_keeps_unconsumed_input_once(stored):
 
 @pytest.mark.asyncio
 async def test_legacy_voice_ids_survive_compaction_and_restart(stored):
-    from jiuwenswarm.extensions.video_duplex.backend.conversation_context import sync_conversation_context
+    from jiuwenswarm.server.runtime.session.conversation_context import sync_conversation_context
     legacy = stored.path.with_suffix(".json")
     stored.path.unlink()
     rows = [{**user("voice", "OLD_VOICE"), "channel_id": "video_duplex", "id": "voice:user"},
@@ -801,7 +617,7 @@ async def test_legacy_voice_ids_survive_compaction_and_restart(stored):
     engine = ContextEngine()
     context = await engine.create_context(session=stored.session, history_messages=[UserMessage(content="VOICE_SUMMARY")])
     context.duplex_history_ids = {"voice:user", "voice:assistant"}
-    await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
+    await snapshots.commit_context(context_engine=engine, session=stored.session)
     restored = ContextEngine()
     assert await snapshots.restore_checkpoint_context(context_engine=restored, session=stored.session,
                                                       processors=[], before_request_id="next")
@@ -873,7 +689,8 @@ async def test_empty_native_context_pool_preserves_loaded_checkpoint(stored, mon
     ref = copy.deepcopy(delegate.disk[snapshots.SNAPSHOT_KEY])
     await engine.clear_context(session_id=stored.sid)
     await engine.save_contexts(stored.session)
-    await stored.session.commit()
+    with pytest.raises(HistoryReplayError, match="empty context pool"):
+        await stored.session.commit()
     assert delegate.disk[snapshots.SNAPSHOT_KEY] == ref
     assert delegate.disk["context"]["default_context_id"]["messages"][0].content == "KEEP_CHECKPOINT"
 

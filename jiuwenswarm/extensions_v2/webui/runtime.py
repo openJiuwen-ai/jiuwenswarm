@@ -30,7 +30,7 @@ from jiuwenswarm.extensions_v2.webui.call_context import (
     bind_connection,
     current_connection,
 )
-from jiuwenswarm.extensions_v2.webui.constants import SlotScope, WebUIEvent, slot_spec
+from jiuwenswarm.extensions_v2.webui.constants import CLEAR_REASON_SHUTDOWN, SlotScope, WebUIEvent, slot_spec
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.core_handlers.action_core import build_action_core_handler
 from jiuwenswarm.extensions_v2.webui.core_handlers.render_core import build_render_core_handler, clear_frame
@@ -218,10 +218,21 @@ class WebUIRuntime:
         """Reuse a delivered frame from the other render path of this action."""
 
         action, automatic = self._current_render_action(frame.target.key)
-        if action is None or action.delivery is None:
-            return False
-        previous_instance, revision, previous_automatic = action.delivery
-        if previous_instance is not instance or revision != instance.revision or automatic == previous_automatic:
+        paired = False
+        if action is not None and action.delivery is not None:
+            previous_instance, revision, previous_automatic = action.delivery
+            paired = (
+                previous_instance is instance
+                and revision == instance.revision
+                and automatic != previous_automatic
+            )
+        dependencies = self._state_dependencies
+        render_id = dependencies.current_build if dependencies is not None else None
+        same_reads = False
+        if automatic and dependencies is not None and render_id is not None:
+            reads = dict(dependencies.reads(render_id))
+            same_reads = bool(reads) and reads == dependencies.target_reads().get(frame.target.key)
+        if not paired and not same_reads:
             return False
         delivered = replace(
             frame,
@@ -232,7 +243,8 @@ class WebUIRuntime:
         )
         if not _same_json(frame.to_payload(), delivered.to_payload()):
             return False
-        action.delivery = None
+        if paired and action is not None:
+            action.delivery = None
         try:
             await self._commit_state_reads(frame.target, ops)
         except Exception:  # noqa: BLE001 - the equivalent frame was already delivered
@@ -480,6 +492,11 @@ class WebUIRuntime:
             delivered = sent or delivered
         return delivered
 
+    async def notify_publication_changed(self) -> None:
+        """Ask each registered browser to reread the committed WebUI publication."""
+        for connection_id in dict.fromkeys(connection_id for connection_id, _ in self._ready_clients):
+            await self.transport.notify_publication_changed(connection_id)
+
     async def drop_connection(self, connection_id: str) -> None:
         """Release application views and prevent pending calls from recreating them."""
         for key in tuple(self._ready_clients):
@@ -544,7 +561,7 @@ class WebUIRuntime:
         for connection in tuple(self._connections.values()):
             connection.closed = True
         for instance in self.registry.snapshot():
-            await self.transport.send_clear(clear_frame(instance, reason="shutdown"))
+            await self.transport.send_clear(clear_frame(instance, reason=CLEAR_REASON_SHUTDOWN))
             self.registry.drop_instance(instance.target)
             self._drop_state_target(instance.target)
         self.registry.clear()

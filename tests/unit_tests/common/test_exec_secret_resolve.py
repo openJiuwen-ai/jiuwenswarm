@@ -10,7 +10,9 @@ the save round-trip, duplicate-key semantics, and the pending claim.
 
 from __future__ import annotations
 
+import os
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -81,6 +83,108 @@ def _echo_command(text: str) -> str:
 
 def _walk_resolved(cfg):
     return cfg["models"]["defaults"][0]["model_client_config"]["api_key"]
+
+
+class TestExecCommandLine:
+    """The Windows command line keeps its backslash paths intact."""
+
+    def test_windows_keeps_backslash_paths(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command(r"C:\tools\op.exe read op://x") == [
+            r"C:\tools\op.exe", "read", "op://x",
+        ]
+
+    def test_windows_quoted_path_with_space(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        command = r'"C:\Program Files\1Password\op.exe" read op://Vault/Item'
+        assert resolver._split_windows_command(command) == [
+            r"C:\Program Files\1Password\op.exe", "read", "op://Vault/Item",
+        ]
+
+    def test_windows_keeps_posix_quotes_working(self, monkeypatch):
+        """Existing command lines use ``shlex.quote``; single quotes must
+        still group a token instead of reaching the executable verbatim."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command("op read 'op://My Vault/x'") == [
+            "op", "read", "op://My Vault/x",
+        ]
+
+    def test_windows_keeps_apostrophe_inside_a_path(self, monkeypatch):
+        """Windows only treats ``"`` as a quote; ``O'Neil`` is a plain name."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command(r"op read C:\Users\O'Neil\key.txt") == [
+            "op", "read", r"C:\Users\O'Neil\key.txt",
+        ]
+
+    def test_windows_rejects_an_unterminated_quote(self, monkeypatch):
+        """The baseline shlex.split raised; a silent argv hides the mistake."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        with pytest.raises(ValueError):
+            resolver._split_windows_command('op read "unclosed')
+        assert resolver._exec_secret_command('exec:op read "unclosed') == (
+            None,
+            "unparsable command (ValueError)",
+        )
+
+    def test_posix_splits_argv_without_a_shell(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", False)
+        assert resolver._build_exec_command("op read op://Vault/Item") == [
+            "op", "read", "op://Vault/Item",
+        ]
+
+    def test_windows_runs_the_line_subprocess_receives(self, monkeypatch):
+        """A quoted absolute path must reach subprocess unsplit by shlex:
+        rewriting it produced ``spawn failed (FileNotFoundError)``."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        captured: dict = {}
+
+        def fake_run(args, **kwargs):
+            captured["args"] = args
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout=b"sk-ok", stderr=b"")
+
+        monkeypatch.setattr(resolver.subprocess, "run", fake_run)
+        command = r'"C:\Program Files\1Password\op.exe" read op://Vault/Item'
+        assert resolver._exec_secret_command("exec:" + command) == ("sk-ok", "")
+        assert captured["args"] == [r"C:\Program Files\1Password\op.exe", "read", "op://Vault/Item"]
+
+
+class TestExecStdoutDecoding:
+    """stdout is decoded as bytes; non-UTF-8 output keeps the secret."""
+
+    def test_utf8_stdout_decodes(self):
+        assert resolver._decode_secret_stdout("sk-live\n".encode()) == "sk-live\n"
+
+    def test_non_utf8_output_is_rejected_when_no_code_page_decodes_it(self, monkeypatch):
+        """A replaced byte would become a "valid" secret and hide the failure."""
+        monkeypatch.setattr(resolver, "_platform_stdout_encoding", lambda: "ascii")
+        assert resolver._decode_secret_stdout(b"\xff\xfe\x00") is None
+
+    def test_windows_code_page_stdout_keeps_the_secret(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_platform_stdout_encoding", lambda: "gbk")
+        assert resolver._decode_secret_stdout("密钥".encode("gbk")) == "密钥"
+
+    def test_utf8_bom_is_not_part_of_the_secret(self):
+        assert resolver._decode_secret_stdout("密钥".encode("utf-8-sig")) == "密钥"
+
+    def test_run_reads_bytes_without_text_mode(self, monkeypatch):
+        """text=True made a non-UTF-8 locale set stdout to None, and the
+        following ``.strip()`` raised AttributeError inside the resolver."""
+        captured: dict = {}
+
+        def fake_run(args, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout=b"sk-bytes", stderr=b"")
+
+        monkeypatch.setattr(resolver.subprocess, "run", fake_run)
+        assert resolver._exec_secret_command("exec:op read op://Vault/Item") == ("sk-bytes", "")
+        assert captured.get("text") is not True
+
+    def test_missing_stdout_reports_empty(self, monkeypatch):
+        def fake_run(args, **kwargs):
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout=None, stderr=b"")
+
+        monkeypatch.setattr(resolver.subprocess, "run", fake_run)
+        assert resolver._exec_secret_command("exec:op read op://Vault/Item") == (None, "empty stdout")
 
 
 class TestExecResolution:
