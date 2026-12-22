@@ -1613,18 +1613,6 @@ function AppContent({
 
   useEffect(() => () => disposeInFlightHistoryHandles(), [disposeInFlightHistoryHandles]);
 
-  useEffect(() => webClient.on('chat.error', ({ payload }) => {
-    if (payload?.code !== 'SSE_OUTBOUND_OVERFLOW') return;
-    const targetSessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
-    if (!targetSessionId) return;
-    // 本页新建会话默认不重拉 history；出站过载后内存里是残缺流，必须强制恢复完整落库结果。
-    disposeInFlightHistoryHandles(targetSessionId);
-    setHistoryPagerMeta(targetSessionId, null);
-    forcedHistoryRefreshRef.current.add(targetSessionId);
-    historyRefreshQueueRef.current.request(targetSessionId);
-    setHistoryRecoveryRevision((revision) => revision + 1);
-  }), [disposeInFlightHistoryHandles, setHistoryPagerMeta]);
-
   const todos = useTodoStore((s) => s.runtimes[sessionId]?.todos ?? []);
   const subagentCount = useSubagentStore((s) => Object.keys(s.runtimes[sessionId]?.subagentsById ?? {}).length);
   const subagentStatusSignature = useSubagentStore((s) => Object.values(s.runtimes[sessionId]?.subagentsById ?? {})
