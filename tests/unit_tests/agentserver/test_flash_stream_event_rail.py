@@ -636,9 +636,10 @@ async def test_flash_task_batch_validation_precedes_any_write():
     "both", "release", "write_failure", "delivery_only", "refusal", "refusal_delivery_only",
 ])
 async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch, scenario):
-    """使用实际守卫和协调器，判定模型与发送台账留在本地。"""
+    """当前 Flash 的待办催办与文件补发共用一次正文暂存。"""
     from openjiuwen.core.single_agent.rail.base import ModelCallInputs
 
+    from jiuwenswarm.agents.harness.common.rails.todo_close_gate import RoundHoldCoordinator
     from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import record_turn_artifacts
     from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import TodoCloseTextHold
 
@@ -670,9 +671,6 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
     write = s.write_stream
 
     async def control(frame):
-        if frame.type == "flash_todo_hold_check":
-            assert todo.confirm_answer_drop(frame.payload["flash_drop"], hold.armed)
-            return
         if frame.type == "todo_close_drop":
             if scenario == "write_failure":
                 raise OSError("injected")
@@ -696,11 +694,13 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
     try:
         await todo.before_model_call(ctx)
         await guard.before_model_call(ctx)
+        assert s.kinds().count("todo_close_hold") == 1
         if scenario.startswith("refusal"):
             assert hold.armed
             hold.push({"content": response.content})
         await todo.after_model_call(ctx)
         await guard.after_model_call(ctx)
+        assert not any(isinstance(value, RoundHoldCoordinator) for value in outer.extra.values())
         if scenario.startswith("refusal"):
             await guard.after_invoke(outer)
             events = s.kinds()

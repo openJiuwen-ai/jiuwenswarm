@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Flash 待办续接。只在交付守卫也暂存正文时，交由回合协调器统一提交。"""
+"""Flash 待办续接与文件补发共用一次正文暂存。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class FlashCloseGate(TodoCloseGate):
-    """单独暂存时直接确认丢弃。双守卫暂存时等统一写入成功再替换模型答复。"""
+    """默认由 FlashTurnGuardRail 统一收尾，兼容旧版独立交付守卫。"""
 
     def __init__(self):
         super().__init__("todo")
@@ -53,7 +53,10 @@ class FlashCloseGate(TodoCloseGate):
         return True
 
     def join_delivery_hold(self, ctx):
-        # 仅双方都成功 HOLD 时才接入共同提交。单方仍使用带票据的丢弃确认。
+        """仅兼容单独挂载 FlashArtifactDeliveryRail 的旧组合。
+
+        当前 FlashTurnGuardRail 复用本 gate，交付侧不会登记第二次 HOLD。
+        """
         self._coordinator = None
         if not self._hold_pending:
             return

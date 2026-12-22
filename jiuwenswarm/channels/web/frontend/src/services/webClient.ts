@@ -34,7 +34,7 @@ export const PAUSABLE_STREAM_EVENTS = new Set([
   // 暂停期间 reasoning 增量也需缓冲，否则 shouldRecoverProcessingFromReasoning
   // 会把 processing 翻回 true，暂停中的 thinking 面板"复活"。
   'chat.reasoning',
-  'todo.updated', 'context.compressed', 'context.usage',
+  'todo.updated', 'task.update', 'context.compressed', 'context.usage',
   'chat.subtask_update', 'chat.subagent_activity', 'chat.usage_summary',
 ]);
 
