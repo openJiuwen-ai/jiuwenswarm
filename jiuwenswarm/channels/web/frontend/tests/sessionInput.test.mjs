@@ -322,6 +322,50 @@ test('committed snapshot settles state and rejects an older live frame', async (
   }
 });
 
+for (const [event, output] of [
+  ['chat.delta', { content: 'Recovered text' }],
+  ['chat.reasoning', { content: 'Recovered reasoning' }],
+  ['chat.tool_call', { tool_call_id: 'old-call', name: 'grep', arguments: { pattern: 'old' } }],
+]) {
+  test('replaying ' + event + ' cannot reopen a session settled by a snapshot', async (context) => {
+    const c = await mount(context);
+    try {
+      c.receive('runtime.snapshot', { revision: 4, is_processing: false });
+      assert.equal(c.runtime().isProcessing, false);
+      c.receive(event, {
+        ...output, request_id: 'original', execution_id: 'execution-A',
+        runtime_event: { worker_instance: 'snapshot-' + event, sequence: 18, replayed: true },
+      });
+      await c.tick(16);
+      if (event === 'chat.delta') assert.equal(c.runtime().messages.at(-1).content, output.content);
+      assert.equal(c.runtime().isProcessing, false);
+      c.receive('chat.processing_status', { is_processing: true, request_id: 'next', runtime_state_revision: 5 });
+      assert.equal(c.runtime().isProcessing, true);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
+test('replayed text respects committed idle while fresh output still restores processing', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original', runtime_state_revision: 2 });
+    c.receive('chat.delta', {
+      content: 'Last chunk', request_id: 'original',
+      runtime_event: { worker_instance: 'idle-status', sequence: 7, replayed: true },
+    });
+    await c.tick(16);
+    assert.equal(c.runtime().messages.at(-1).content, 'Last chunk');
+    assert.equal(c.runtime().isProcessing, false);
+    c.receive('chat.delta', { request_id: 'next', content: 'New reply' });
+    await c.tick(16);
+    assert.equal(c.runtime().isProcessing, true);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('interrupted execution snapshot keeps another running execution busy', async (context) => {
   const c = await mount(context);
   try {

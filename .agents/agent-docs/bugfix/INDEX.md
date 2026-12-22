@@ -580,6 +580,7 @@ generated: true
 | [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
 | [B_20261217_1159_permission-switch-silent-failure](jiuwenswarm/B_20261217_1159_permission-switch-silent-failure.md) | B | Web 权限档位切换静默失败无反馈、提交失败后乐观档位残留 | GYHHelloworld | 无独立 D：无独立 D；会话权限档（permission_selection）契约沿用 12-14 会话权限档隔离提交的既有设计，本修复不改契约只补失败反馈与显示回滚。 |
 | [B_20261217_2012_expert-plaza-search](jiuwenswarm/channels/web/frontend/B_20261217_2012_expert-plaza-search.md) | B | 专家广场按关键词搜索时混入无关的已安装专家 | dingchi | 无独立 D：修复现有广场搜索与个人目录的展示边界，沿用 agent_templates.list 契约，无独立设计。 |
+| [B_20261222_0938_session-idle-output-replay](jiuwenswarm/channels/web/frontend/B_20261222_0938_session-idle-output-replay.md) | B | 已结束的单智能体会话在回放旧输出后又显示运行中 | xiaoxd16 | 无独立 D：沿用运行时快照和带版本号的处理状态作为会话状态依据，保持现有消息回放协议。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src"></a>
 
