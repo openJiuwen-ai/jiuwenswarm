@@ -36,7 +36,7 @@ def _token_from_encoded(encoded: Any) -> dict[str, Any] | None:
 
 
 def _db_now() -> datetime:
-    """Gateway ``datetime`` 列按秒级 UTC 写入，和 ``cron_job`` 对齐。"""
+    """Return naive UTC now truncated to seconds, matching Gateway datetime columns."""
     return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
 
 
@@ -127,10 +127,16 @@ class GatewayCronIntentTokenStore:
         if current is None:
             return
         mapping = _row_mapping(current)
-        if not _same_token_payload(mapping.get("token_json"), encoded):
+        current_encoded = mapping.get("token_json")
+        if not _same_token_payload(current_encoded, encoded):
             return
+        # Compare-and-delete: a concurrent put() may replace the row after this
+        # read. Filter by the payload we observed so a newer grant is kept.
+        filters: dict[str, Any] = {"job_id": job_id}
+        if current_encoded is not None:
+            filters["token_json"] = current_encoded
         try:
-            await handler.delete(A4P_CRON_INTENT_TOKEN_TABLE, {"job_id": job_id})
+            await handler.delete(A4P_CRON_INTENT_TOKEN_TABLE, filters)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[A4P] failed to prune expired cron token job_id=%s: %s",
