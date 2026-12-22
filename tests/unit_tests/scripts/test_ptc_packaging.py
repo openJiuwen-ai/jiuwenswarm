@@ -118,6 +118,68 @@ def test_ptc_marker_is_written_only_after_native_build_and_consumed_by_frozen_en
     assert 'if not os.environ.get(variable, "").strip()' in entry
 
 
+@pytest.mark.parametrize("build_enabled", [True, False])
+def test_electron_reuse_backend_preserves_packaged_ptc_capability(
+    tmp_path: Path, build_enabled: bool,
+) -> None:
+    powershell = _powershell()
+    if not powershell:
+        pytest.skip("PowerShell is required to verify backend reuse")
+
+    source = (PROJECT_ROOT / "scripts" / "build-electron-exe.ps1").read_text(encoding="utf-8")
+    # Run the actual build/reuse and copy branches without invoking PyInstaller or the bundle verifiers.
+    build_branch = source[
+        source.index('$BackendDist = Join-Path'):source.index('    # Verify the actual frozen runtime')
+    ] + "\n}"
+    copy_branch = source[
+        source.index('if (-not $FrontendOnly) {', source.index('# Create resources/backend directory')):
+        source.index('    # Node/uv', source.index('# Create resources/backend directory'))
+    ] + "\n}"
+
+    backend_dist = tmp_path / "dist" / "workswarm"
+    backend_dist.mkdir(parents=True)
+    marker = backend_dist / ".ptc-enabled"
+    if not build_enabled:
+        marker.write_text("stale\n", encoding="ascii")
+
+    env = os.environ.copy()
+    env["PTC_TEST_ROOT"] = str(tmp_path)
+    enabled = "$true" if build_enabled else "$false"
+    command = (
+        "$ErrorActionPreference = 'Stop';\n"
+        "$ProjectRoot = $env:PTC_TEST_ROOT;\n"
+        "$BuildDistDirName = 'workswarm';\n"
+        "$BuildExecutableNameWindows = 'workswarm.exe';\n"
+        "$FrontendOnly = $false;\n"
+        "function uv {\n"
+        "    New-Item -ItemType File -Path (Join-Path $BackendDist $BuildExecutableNameWindows) -Force | Out-Null;\n"
+        "    $global:LASTEXITCODE = 0;\n"
+        "}\n"
+        f"$PtcBuildEnabled = {enabled};\n"
+        "$PtcRuntimeEnabled = $false;\n"
+        "$ReuseBackend = $false;\n"
+        "$ElectronAppDir = Join-Path $ProjectRoot 'fresh';\n"
+        f"{build_branch}\n{copy_branch}\n"
+        "$PtcBuildEnabled = -not $PtcBuildEnabled;\n"
+        "$PtcRuntimeEnabled = $false;\n"
+        "$ReuseBackend = $true;\n"
+        "$ElectronAppDir = Join-Path $ProjectRoot 'reused';\n"
+        f"{build_branch}\n{copy_branch}\n"
+        "exit 0\n"
+    )
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+        check=False, capture_output=True, text=True, env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert marker.is_file() == build_enabled
+    for output in ("fresh", "reused"):
+        backend = tmp_path / output / "resources" / "backend"
+        assert (backend / "workswarm.exe").is_file()
+        assert (backend / ".ptc-enabled").is_file() == build_enabled
+
+
 def test_electron_ptc_marker_enables_backend_environment(tmp_path: Path) -> None:
     node = shutil.which("node")
     if not node:

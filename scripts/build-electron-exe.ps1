@@ -662,6 +662,14 @@ if ($FrontendOnly) {
         throw "PyInstaller output not found: $BackendDist\$BuildExecutableNameWindows"
     }
 
+    # Persist the capability on the PyInstaller output for subsequent -ReuseBackend builds.
+    $PtcMarkerPath = Join-Path $BackendDist ".ptc-enabled"
+    if ($PtcRuntimeEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } elseif (Test-Path -LiteralPath $PtcMarkerPath -PathType Leaf) {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force
+    }
+
     # Verify the actual frozen runtime, not only the source configuration
     # (same self-check as the Python packaging build in build-exe.ps1).
     $FrozenExe = Join-Path $BackendDist $BuildExecutableNameWindows
@@ -853,8 +861,7 @@ if (-not $FrontendOnly) {
     New-Item -ItemType Directory -Path $BackendDir -Force | Out-Null
     Copy-Item -Path (Join-Path $BackendDist "*") -Destination $BackendDir -Recurse -Force
 
-    # The native build is the source of truth for the packaged PTC capability.
-    # Do not infer this from the presence of stale files in BackendDist.
+    # Mirror the capability recorded by the backend build or recovered from its marker.
     $PtcMarkerPath = Join-Path $BackendDir ".ptc-enabled"
     if ($PtcRuntimeEnabled) {
         Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
