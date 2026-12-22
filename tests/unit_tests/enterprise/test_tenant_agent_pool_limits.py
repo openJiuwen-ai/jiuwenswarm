@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import time
 
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
 from jiuwenswarm.enterprise.tenant.tenant_agent_pool import (
@@ -229,3 +230,64 @@ async def test_pool_default_slot_survives_ttl_and_capacity(
     await asyncio.sleep(0)
     other.cleanup.assert_awaited_once()
     seed.cleanup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_touch_managers_hosting_team_runs_touches_only_hosting_slots():
+    """保活 touch 只续约宿主存活会话的 Manager 槽位（B_20261221_2120 缺陷 B）。"""
+    import time
+
+    pool = TenantAgentPool(cache_max_size=None, cache_ttl=600)
+    hosting = SimpleNamespace(managed_session_ids=lambda: {"sess-1"})
+    idle = SimpleNamespace(managed_session_ids=lambda: {"sess-2"})
+
+    await pool._agent_wrappers.put("t-host", hosting)
+    await pool._agent_wrappers.put("t-idle", idle)
+    # 两个槽都打到临过期，hosting 槽被 touch 后应重置时间戳
+    stale = time.time() - 590
+    pool._agent_wrappers._cache["t-host"] = (hosting, stale)
+    pool._agent_wrappers._cache["t-idle"] = (idle, stale)
+
+    assert await pool.touch_managers_hosting_team_runs({"sess-1"}) == 1
+    _, host_ts = pool._agent_wrappers._cache["t-host"]
+    _, idle_ts = pool._agent_wrappers._cache["t-idle"]
+    assert host_ts > stale
+    assert idle_ts == stale
+
+
+@pytest.mark.asyncio
+async def test_touch_managers_hosting_team_runs_handles_duck_typed_managers():
+    """无 managed_session_ids 的 Manager（单测 fake / 旧实例）安全跳过。"""
+    pool = TenantAgentPool(cache_max_size=None, cache_ttl=None)
+    legacy = SimpleNamespace()  # 无该方法
+    await pool._agent_wrappers.put("t-legacy", legacy)
+    assert await pool.touch_managers_hosting_team_runs({"sess-1"}) == 0
+
+
+@pytest.mark.asyncio
+async def test_touch_managers_hosting_team_runs_skips_empty_live_set():
+    """空存活集（无 run）不触碰任何槽位。"""
+    pool = TenantAgentPool(cache_max_size=None, cache_ttl=600)
+    hosting = SimpleNamespace(managed_session_ids=lambda: {"sess-1"})
+    await pool._agent_wrappers.put("t-host", hosting)
+    stale = time.time() - 590
+    pool._agent_wrappers._cache["t-host"] = (hosting, stale)
+
+    assert await pool.touch_managers_hosting_team_runs(set()) == 0
+    _, ts = pool._agent_wrappers._cache["t-host"]
+    assert ts == stale
+
+
+def test_agent_manager_managed_session_ids():
+    """AgentManager 聚合 facade 的会话清单（供池保活与存活集求交）。"""
+    from jiuwenswarm.server.runtime.agent_manager import AgentManager
+
+    manager = AgentManager()
+    manager.agents["web"] = {
+        "k1": SimpleNamespace(managed_session_ids=lambda: {"sess-1", "sess-2"}),
+        "k2": SimpleNamespace(managed_session_ids=lambda: {"sess-2"}),
+    }
+    assert manager.managed_session_ids() == {"sess-1", "sess-2"}
+    # 无该方法的 facade 安全跳过
+    manager.agents["web"] = {"k": SimpleNamespace()}
+    assert manager.managed_session_ids() == set()
