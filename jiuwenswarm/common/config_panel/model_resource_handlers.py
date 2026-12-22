@@ -149,7 +149,11 @@ async def model_resource_handler(
     except ModelSelectionError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload())
     except Exception as exc:  # noqa: BLE001
-        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
+        from jiuwenswarm.common.credentials.fields import credential_error_payload
+
+        error_payload = credential_error_payload(exc)
+        error_kwargs = {"payload": error_payload} if error_payload else {}
+        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST", **error_kwargs)
 
 
 async def session_selection_handler(

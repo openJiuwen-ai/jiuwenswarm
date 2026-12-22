@@ -244,7 +244,7 @@ for (const provider of ['openrouter', 'typesafe', 'custom']) {
       assert.equal(writes[0].params.decision_display_name, '');
       assert.equal(writes[0].params.decision_model, undefined);
       assert.equal(writes[0].params.decision_api_base, undefined);
-      assert.deepEqual(writes[1].params.config, { [preset.keyField]: '' });
+      assert.deepEqual(writes[1].params.config, { [preset.keyField]: '', [`${preset.keyField}_action`]: 'clear' });
       await click('settings-models-jev-empty-add-btn');
       assert.equal(field('provider').textContent, 'settingsPanel.models.vendorPlaceholder');
       assert.equal(field('model').value, '');

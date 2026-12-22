@@ -108,10 +108,11 @@ def test_model_detail_is_editable_without_exposing_write_only_values():
     assert detail["read_only"] is False
     assert detail["source"] == "defaults"
     assert detail["model_detail"]["fallback_tag"] == "a"
-    assert "api_key" not in detail["model_client_config"]
+    assert detail["model_client_config"]["api_key"] == "****"
+    assert detail["model_client_config"]["api_key_credential_configured"] == "true"
+    assert detail["model_client_config"]["api_key_credential_is_reference"] == "false"
     assert "custom_headers" not in detail["model_client_config"]
     assert detail["write_only_fields"] == [
-        "model_client_config.api_key",
         "model_client_config.custom_headers",
     ]
 

@@ -535,20 +535,14 @@ def get_panel() -> dict[str, Any]:
         param_key: (environment.get(env_key) or "")
         for param_key, env_key in _CONFIG_SET_ENV_MAP.items()
     }
-    # Decrypt at the configuration owner; Gateway may use a different provider.
-    asr_key = payload.get("asr_api_key")
-    if asr_key:
-        from jiuwenswarm.common.security.base_crypto import get_crypto_provider
+    # External display projection: configured credentials always show the
+    # fixed mask, never their ciphertext / env expression / command
+    # reference. No decryption happens at the configuration owner or
+    # anywhere on this read path, and no *_decrypted / *_credential_error
+    # state fields are emitted any more.
+    from jiuwenswarm.common.credentials.fields import apply_config_panel_projection
 
-        crypto = get_crypto_provider()
-        if crypto is not None:
-            try:
-                payload["asr_api_key"] = str(crypto.decrypt(asr_key))
-            except Exception:
-                payload["asr_api_key"] = ""
-                payload["asr_credential_error"] = "ASR credential decryption failed at AgentServer"
-            else:
-                payload["asr_api_key_decrypted"] = True
+    apply_config_panel_projection(payload)
 
     payload["app_version"] = get_runtime_version()
     runtime_platform = (

@@ -1700,7 +1700,11 @@ async def test_jev_credential_save_read_and_provider_switch(monkeypatch, tmp_pat
     assert current["browser"]["decision"]["provider"] == "openrouter"
     assert "synthetic-provider-key" not in repr(saved.payload)
     read = await adapter.handle(_request(ReqMethod.CONFIG_GET))
-    assert read.payload["jev_typesafe_api_key"] == "synthetic-provider-key"
+    # Config-panel GET projects stored credentials to the fixed mask;
+    # only the *_credential_configured status travels with the panel.
+    assert read.payload["jev_typesafe_api_key"] == "****"
+    assert read.payload["jev_typesafe_api_key_credential_configured"] == "true"
+    assert "synthetic-provider-key" not in repr(read.payload)
     switched = await adapter.handle(_set(decision_mode="hybrid", decision_provider="typesafe"))
     assert switched.ok and switched.payload["decision_provider"] == "typesafe"
     assert switched.payload["jev_key_configured"] is True
@@ -1751,7 +1755,9 @@ async def test_custom_jev_model_and_endpoint_round_trip_through_front(monkeypatc
     assert reopened.payload["jev_key_configured"] is True
     assert "synthetic-custom-key" not in repr(reopened.payload)
     keys = await config_service.handle_config_request(_request(ReqMethod.CONFIG_GET))
-    assert keys.payload["jev_custom_api_key"] == "synthetic-custom-key"
+    assert keys.payload["jev_custom_api_key"] == "****"
+    assert keys.payload["jev_custom_api_key_credential_configured"] == "true"
+    assert "synthetic-custom-key" not in repr(keys.payload)
 
 
 @pytest.mark.asyncio

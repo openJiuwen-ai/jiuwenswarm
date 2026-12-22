@@ -124,8 +124,12 @@ export function useSettingsConfig() {
       if ('prompt_suggestion_enabled' in payload.config) {
         onRecommendationEnabledChange?.(parseConfigBoolean(payload.config.prompt_suggestion_enabled));
       }
-      // Do not retain write-only credentials or one-shot clear actions in settings state.
+      // Do not retain write-only credentials, one-shot clear actions or
+      // field-level credential actions in settings state.
       const { moa_jev_api_key: newJevKey, moa_jev_api_key_clear: clearJevKey, ...visibleUpdates } = payload.config;
+      Object.keys(visibleUpdates).forEach((key) => {
+        if (key.endsWith('_action')) delete visibleUpdates[key];
+      });
       if (newJevKey) visibleUpdates.moa_jev_api_key_configured = 'true';
       if (clearJevKey === 'true') {
         visibleUpdates.moa_jev_api_key_configured = 'false';

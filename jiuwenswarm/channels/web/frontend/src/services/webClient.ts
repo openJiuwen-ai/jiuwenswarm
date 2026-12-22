@@ -9,7 +9,7 @@ import {
   WsRequest,
   WsResponse,
 } from '../types';
-import { getWebTransport, getWsBase } from '../utils/env';
+import { getWebTransport, getWsBase, resolveAuthSessionUrl } from '../utils/env';
 import { isEnterprise } from '../edition';
 import { resolveUserId } from '../utils/userId';
 import { WebHttpClient } from './webHttpClient';
@@ -51,6 +51,31 @@ const MAX_RECOVERY_ATTEMPTS = 3;
 const MIN_RECOVERY_RETRY_MS = 1000;
 
 const MAX_RECOVERY_RETRY_MS = 30_000;
+
+// S1 连接准入：握手前/失败后向同源会话状态接口复查的上限与节奏。
+const AUTH_SESSION_CHECK_TIMEOUT_MS = 5000;
+const MAX_AUTH_RECONNECT_ATTEMPTS = 8;
+const MAX_AUTH_CHECK_FAILURES = 8;
+
+/** GET /ws/auth/session 的返回：只含状态与有效期，不含实例凭据 */
+interface WsAuthSessionStatus {
+  authenticated?: boolean;
+  auth_required?: boolean;
+  expires_in?: number | null;
+}
+
+type AuthSessionCheckResult =
+  | { kind: 'ok'; status: WsAuthSessionStatus }
+  | { kind: 'unsupported' }
+  | { kind: 'error' };
+
+type HandshakeCheckOutcome = 'allowed' | 'auth-required' | 'check-failed' | 'aborted';
+
+interface ActiveAuthSessionCheck {
+  generation: number;
+  controller: AbortController;
+  promise: Promise<AuthSessionCheckResult>;
+}
 
 /** 暂停期间暂存、恢复后回放的流式事件 */
 export const PAUSABLE_STREAM_EVENTS = new Set([
@@ -171,7 +196,12 @@ class WebClient {
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
   private manualClose = false;
+  private connectionGeneration = 0;
   private connectPromise: Promise<void> | null = null;
+  // S1 连接准入：null 表示尚未探测；探测到不需要凭据后跳过后续复查。
+  private authRequired: boolean | null = null;
+  private authCheckFailureCount = 0;
+  private authSessionCheck: ActiveAuthSessionCheck | null = null;
   private lastConnectOptions: WebConnectOptions = {};
   private readonly nextRequestId = createRequestIdGenerator();
   private readonly sessionEventGate = createSessionEventGate((event) => {
@@ -221,6 +251,11 @@ class WebClient {
   }
 
   async connect(options: WebConnectOptions = {}): Promise<void> {
+    this.authCheckFailureCount = 0;
+    return this.startConnect(options);
+  }
+
+  private async startConnect(options: WebConnectOptions = {}): Promise<void> {
     this.lastConnectOptions = options;
     if (this.ws?.readyState === WebSocket.OPEN) {
       return;
@@ -229,6 +264,7 @@ class WebClient {
       return this.connectPromise;
     }
 
+    const generation = ++this.connectionGeneration;
     const owner = resolveUserId() || '';
     if (owner !== this.resumeOwner) this.runtimeResume.clear();
     this.resumeOwner = owner;
@@ -238,7 +274,183 @@ class WebClient {
     const url = this.buildWsUrl(options);
     if (this.startupStartedAt === null) this.startupStartedAt = performance.now();
 
-    this.connectPromise = new Promise<void>((resolve, reject) => {
+    const attempt = this.openAuthenticatedSocket(url, generation);
+    this.connectPromise = attempt;
+
+    return attempt;
+  }
+
+  /**
+   * S1 连接准入（设计 §5.1 客户端接入）：需认证的部署先经会话状态接口确认状态，
+   * 会话有效才创建 WebSocket；旧服务不支持该接口（404/405/501）时保持既有行为
+   * 直接握手，临时网络失败在上限内继续尝试并带退避，达到上限后暂停并提示重试。
+   */
+  private openAuthenticatedSocket(url: string, generation: number): Promise<void> {
+    const attempt = this.prepareAuthenticatedHandshake(generation).then((outcome) => {
+      if (generation !== this.connectionGeneration || outcome === 'aborted') {
+        throw this.createWebError(i18n.t('network.connectionClosed'), 'WS_CLOSED', undefined, false);
+      }
+      if (outcome === 'auth-required') {
+        this.updateState('closed');
+        this.dispatchEventNow({
+          type: 'event',
+          event: 'connection.auth_required',
+          payload: {},
+        });
+        throw this.createWebError(i18n.t('network.wsAuthRequired'), 'WS_AUTH_REQUIRED', undefined, false);
+      }
+      if (outcome === 'check-failed') {
+        this.updateState('closed');
+        this.dispatchEventNow({
+          type: 'event',
+          event: 'connection.auth_required',
+          payload: { reason: 'session_check_failed' },
+        });
+        throw this.createWebError(i18n.t('network.wsAuthCheckFailed'), 'WS_AUTH_CHECK_FAILED', undefined, false);
+      }
+      return this.openSocket(url, generation);
+    });
+    void attempt.catch(() => {
+      if (this.connectPromise === attempt) {
+        this.connectPromise = null;
+      }
+    });
+    return attempt;
+  }
+
+  private async prepareAuthenticatedHandshake(generation: number): Promise<HandshakeCheckOutcome> {
+    if (generation !== this.connectionGeneration) {
+      return 'aborted';
+    }
+    if (this.authRequired === false) {
+      return 'allowed';
+    }
+    const result = await this.checkAuthSession(generation);
+    if (generation !== this.connectionGeneration) {
+      return 'aborted';
+    }
+    if (result.kind === 'unsupported') {
+      this.authCheckFailureCount = 0;
+      return 'allowed';
+    }
+    if (result.kind === 'error') {
+      this.authCheckFailureCount += 1;
+      return this.authCheckFailureCount >= MAX_AUTH_CHECK_FAILURES ? 'check-failed' : 'allowed';
+    }
+    this.authCheckFailureCount = 0;
+    this.authRequired = result.status.auth_required === true;
+    return this.authRequired && result.status.authenticated !== true ? 'auth-required' : 'allowed';
+  }
+
+  private authSessionUrl(): string {
+    return resolveAuthSessionUrl(getWsBase());
+  }
+
+  private checkAuthSession(generation: number): Promise<AuthSessionCheckResult> {
+    if (this.authSessionCheck && this.authSessionCheck.generation === generation) {
+      return this.authSessionCheck.promise;
+    }
+    const controller = new AbortController();
+    const timerId = window.setTimeout(() => controller.abort(), AUTH_SESSION_CHECK_TIMEOUT_MS);
+    let responsePromise: Promise<Response>;
+    try {
+      const targetUrl = this.authSessionUrl();
+      responsePromise = fetch(targetUrl, {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+    } catch (error) {
+      responsePromise = Promise.reject(error);
+    }
+    const promise: Promise<AuthSessionCheckResult> = responsePromise
+      .then(async (response): Promise<AuthSessionCheckResult> => {
+        if (response.status === 404 || response.status === 405 || response.status === 501) {
+          return { kind: 'unsupported' };
+        }
+        if (response.status === 401 || response.status === 403) {
+          return { kind: 'ok', status: { auth_required: true, authenticated: false } };
+        }
+        if (!response.ok) {
+          return { kind: 'error' };
+        }
+        const data: unknown = await response.json();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+          return { kind: 'error' };
+        }
+        return { kind: 'ok', status: data as WsAuthSessionStatus };
+      })
+      .catch((): AuthSessionCheckResult => ({ kind: 'error' }))
+      .finally(() => {
+        window.clearTimeout(timerId);
+        if (this.authSessionCheck?.promise === promise) {
+          this.authSessionCheck = null;
+        }
+      });
+    this.authSessionCheck = { generation, controller, promise };
+    return promise;
+  }
+
+  /**
+   * 握手失败后只复查一次会话：明确过期或未登录时暂停自动重连并派发
+   * connection.auth_required 事件提示认证；旧服务不支持接口时保持既有重连节奏；
+   * 连续查询失败时按有界退避重试并在达到上限后暂停。用户 disconnect() 即取消复查。
+   */
+  private async handleHandshakeFailureReconnect(generation: number): Promise<void> {
+    if (generation !== this.connectionGeneration || this.manualClose) {
+      return;
+    }
+    const result = await this.checkAuthSession(generation);
+    if (generation !== this.connectionGeneration || this.manualClose) {
+      return;
+    }
+    if (result.kind === 'ok') {
+      this.authCheckFailureCount = 0;
+      this.authRequired = result.status.auth_required === true;
+      if (this.authRequired && result.status.authenticated !== true) {
+        this.updateState('closed');
+        this.dispatchEventNow({
+          type: 'event',
+          event: 'connection.auth_required',
+          payload: {},
+        });
+        return;
+      }
+    } else if (result.kind === 'unsupported') {
+      this.authCheckFailureCount = 0;
+    } else {
+      this.authCheckFailureCount += 1;
+      if (this.authCheckFailureCount >= MAX_AUTH_CHECK_FAILURES) {
+        this.updateState('closed');
+        this.dispatchEventNow({
+          type: 'event',
+          event: 'connection.auth_required',
+          payload: { reason: 'session_check_failed' },
+        });
+        return;
+      }
+    }
+    if (this.authRequired === true && this.reconnectAttempts >= MAX_AUTH_RECONNECT_ATTEMPTS) {
+      this.updateState('closed');
+      // 会话检查通过但握手持续失败（如 Origin 不受信、代理丢弃 Cookie）：与
+      // session_check_failed 一样派发事件，避免用户只见断开、无提示无重试入口。
+      this.dispatchEventNow({
+        type: 'event',
+        event: 'connection.auth_required',
+        payload: { reason: 'handshake_failed' },
+      });
+      return;
+    }
+    this.scheduleReconnect(generation);
+  }
+
+  private openSocket(url: string, generation: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (generation !== this.connectionGeneration) {
+        reject(this.createWebError(i18n.t('network.connectionClosed'), 'WS_CLOSED', undefined, false));
+        return;
+      }
+      let opened = false;
       const ws = new WebSocket(url);
       this.ws = ws;
       this.frameLifetime = new AbortController();
@@ -258,7 +470,7 @@ class WebClient {
       };
 
       ws.onopen = () => {
-        if (this.ws !== ws) {
+        if (generation !== this.connectionGeneration || this.ws !== ws) {
           rejectClosedConnection();
           return;
         }
@@ -266,7 +478,9 @@ class WebClient {
           direction: 'lifecycle',
           data: { event: 'open' },
         });
+        opened = true;
         this.reconnectAttempts = 0;
+        this.authCheckFailureCount = 0;
         this.updateState('ready');
         this.connectPromise = null;
         settleOpen();
@@ -275,12 +489,12 @@ class WebClient {
       };
 
       ws.onmessage = (event) => {
-        if (this.ws !== ws) return;
+        if (generation !== this.connectionGeneration || this.ws !== ws) return;
         this.handleIncoming(event.data);
       };
 
       ws.onerror = () => {
-        if (this.ws !== ws) {
+        if (generation !== this.connectionGeneration || this.ws !== ws) {
           rejectClosedConnection();
           return;
         }
@@ -297,7 +511,7 @@ class WebClient {
       };
 
       ws.onclose = (closeEvent) => {
-        if (this.ws !== ws) {
+        if (generation !== this.connectionGeneration || this.ws !== ws) {
           rejectClosedConnection();
           return;
         }
@@ -328,11 +542,14 @@ class WebClient {
           this.updateState('closed');
           return;
         }
-        this.scheduleReconnect();
+        // 握手失败的形态（未 open 即 close）：复查一次会话再决定重连或暂停。
+        if (!opened) {
+          void this.handleHandshakeFailureReconnect(generation);
+          return;
+        }
+        this.scheduleReconnect(generation);
       };
     });
-
-    return this.connectPromise;
   }
 
   /**
@@ -350,9 +567,14 @@ class WebClient {
   }
 
   disconnect(reason = 'User disconnect'): Promise<void> {
+    this.connectionGeneration += 1;
     this.manualClose = true;
     this.clearReconnectTimer();
     this.clearExecutionRecovery();
+    const activeCheck = this.authSessionCheck;
+    this.authSessionCheck = null;
+    activeCheck?.controller.abort();
+    this.authCheckFailureCount = 0;
     this.rejectAllPending(this.createWebError(i18n.t('network.connectionClosed'), 'WS_CLOSED', undefined, false));
     const currentWs = this.ws;
     let closedPromise = Promise.resolve();
@@ -543,26 +765,40 @@ class WebClient {
     this.ws.send(JSON.stringify(message));
   }
 
+  private abortConnectAttempt(generation: number, reason: string): void {
+    if (generation !== this.connectionGeneration) {
+      return;
+    }
+    this.connectionGeneration += 1;
+    const activeCheck = this.authSessionCheck;
+    if (activeCheck && activeCheck.generation === generation) {
+      this.authSessionCheck = null;
+      activeCheck.controller.abort();
+    }
+    this.clearReconnectTimer();
+    const currentWs = this.ws;
+    this.ws = null;
+    this.connectPromise = null;
+    const closedState = WebSocket.CLOSED ?? 3;
+    if (currentWs && currentWs.readyState !== closedState) {
+      currentWs.close(4000, reason);
+    }
+    this.updateState('closed');
+  }
+
   private async ensureReady(): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN && this.state === 'ready') {
       return;
     }
     let timer: number | undefined;
     const connecting = this.connect(this.lastConnectOptions);
-    const connectingWs = this.ws;
+    const connectingGeneration = this.connectionGeneration;
     try {
       await Promise.race([
         connecting,
         new Promise<void>((_, reject) => {
           timer = window.setTimeout(() => {
-            if (this.ws === connectingWs) {
-              this.ws = null;
-              this.connectPromise = null;
-              if (connectingWs && connectingWs.readyState !== WebSocket.CLOSED) {
-                connectingWs.close(4000, 'connect timeout');
-              }
-              this.updateState('closed');
-            }
+            this.abortConnectAttempt(connectingGeneration, 'connect timeout');
             reject(
               this.createWebError(
                 i18n.t('network.requestTimeout'),
@@ -953,21 +1189,32 @@ class WebClient {
     });
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(generation: number): void {
+    if (generation !== this.connectionGeneration || this.manualClose) {
+      return;
+    }
     this.clearReconnectTimer();
     this.reconnectAttempts += 1;
     this.updateState('reconnecting');
 
-    const delay = connectionRetryDelay(
+    const baseDelay = connectionRetryDelay(
       this.reconnectAttempts,
       this.buildWsUrl(this.lastConnectOptions),
       this.connectedOnce,
       performance.now() - (this.startupStartedAt ?? performance.now()),
     );
+    const delay =
+      this.authCheckFailureCount > 0
+        ? Math.max(baseDelay, Math.min(1000 * 2 ** (this.authCheckFailureCount - 1), 30_000))
+        : baseDelay;
 
     this.reconnectTimer = window.setTimeout(() => {
+      if (generation !== this.connectionGeneration || this.manualClose) {
+        return;
+      }
+      this.reconnectTimer = null;
       // onclose schedules further attempts; automatic callers do not await them.
-      void this.connect(this.lastConnectOptions).catch(() => {});
+      void this.startConnect(this.lastConnectOptions).catch(() => {});
     }, delay);
   }
 

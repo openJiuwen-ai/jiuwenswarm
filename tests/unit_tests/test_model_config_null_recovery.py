@@ -184,7 +184,10 @@ async def test_migrate_then_add_edit_delete_preserves_valid_configuration(config
     assert created["ok"], created
     edited = await _resource("models.upsert", {"model": {"model_id": "mdl_existing", "alias": "edited"}})
     assert edited["ok"], edited
-    assert "api_key" not in edited["payload"]["model"]["model_client_config"]
+    client = edited["payload"]["model"]["model_client_config"]
+    assert client["api_key"] == "****"
+    assert client["api_key_credential_configured"] == "true"
+    assert client["api_key_credential_is_reference"] == "false"
     deleted = await _resource("models.delete", {"model_id": "mdl_new"})
     assert deleted["ok"], deleted
     refused = await _resource("models.delete", {"model_id": "mdl_backup"})
@@ -295,7 +298,10 @@ async def test_model_sync_round_trips_execution_fields(config_file, monkeypatch,
         "verify_ssl": True,
         "stream_first_chunk_timeout": 275.5,
         "stream_idle_timeout": None,
-        "custom_headers": {"X-Token": "exec:test-header-reference", "X-Env": "configured-header"},
+        # S2 display projection: the exec: reference name shows the fixed
+        # mask (nested auth header values are never echoed); a plain custom
+        # header keeps its resolved display value.
+        "custom_headers": {"X-Token": "****", "X-Env": "configured-header"},
         "supports_vision": False,
         "max_tokens": 8192,
     }
@@ -307,8 +313,13 @@ async def test_model_sync_round_trips_execution_fields(config_file, monkeypatch,
         expected["verify_ssl"] = False
         expected["custom_headers"]["X-Extra"] = "added"
     else:
+        # A fresh row carries a new credential value and a real reference —
+        # display masks are keep-signals and must not pass required-field
+        # validation for a new record.
         row.pop("model_id")
         row.pop("origin_index")
+        row["api_key"] = "sk-fresh-value"
+        row["custom_headers"]["X-Token"] = "exec:new-header-reference"
 
     channel = SimpleNamespace(send_response=AsyncMock())
     reload_config = AsyncMock(side_effect=RuntimeError("reload failed"))
@@ -583,13 +594,15 @@ async def test_flat_model_strings_and_null_values_remain_supported(config_file):
     config_file.write_text(yaml.safe_dump({"models": {"defaults": []}}), encoding="utf-8")
     response = await _resource("models.upsert", {"model": {
         "model_id": "mdl_flat", "model_name": "flat-model", "api_base": "https://model.test/v1",
-        "model_provider": "OpenAI", "api_key": None, "model_config_obj": None,
+        "model_provider": "OpenAI", "api_key": "flat-key", "model_config_obj": None,
     }})
     assert response["ok"], response
     rows = await _list_models()
     assert rows[0]["model_name"] == "flat-model"
     assert rows[0]["model_provider"] == "OpenAI"
-    assert rows[0]["api_key"] == ""
+    # S2 display projection: the stored declaration shows the fixed mask.
+    assert rows[0]["api_key"] == "****"
+    assert rows[0]["api_key_credential_configured"] == "true"
 
 
 @pytest.mark.asyncio

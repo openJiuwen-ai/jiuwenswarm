@@ -39,6 +39,7 @@ from openjiuwen.core.foundation.llm import ProviderType
 from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
 from jiuwenswarm.common.login_model_name import strip_login_model_suffix
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
+from jiuwenswarm.common.credentials.fields import CredentialFieldError
 from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.team_session_control import (
     TEAM_SESSION_CONTROL_DEFAULTS,
@@ -1629,6 +1630,24 @@ def apply_config_payload(
         except ValueError as exc:
             raise ConfigPanelBadRequest(str(exc)) from exc
     # Collaboration writes only its switches and interval; Jev credentials use the shared env fields.
+    # Consume field-level credential actions (<field>_action) before any
+    # encryption / merge / persistence; the action fields themselves never
+    # reach the environment or config.yaml. Old clients without actions keep
+    # their stored declaration on missing / empty / mask / exact stored
+    # match values and replace it otherwise.
+    from jiuwenswarm.common.config import credential_stored_value_matches
+    from jiuwenswarm.common.credentials.fields import (
+        is_credential_param_key,
+        resolve_credential_param_writes,
+        stored_credential_env_values,
+    )
+
+    credential_param_keys = [key for key in params if is_credential_param_key(key)]
+    if credential_param_keys:
+        stored_values = stored_credential_env_values(CONFIG_SET_ENV_MAP, credential_param_keys)
+        params = resolve_credential_param_writes(
+            params, stored_values, stored_matches=credential_stored_value_matches
+        )
     params = encrypt_config_params({key: value for key, value in params.items() if key not in MOA_CONFIG_KEYS})
     env_updates: dict[str, str] = {}
     yaml_updated: list[str] = []
@@ -2073,11 +2092,6 @@ async def config_get_handler(
         payload["rea_enabled"] = (
             "true" if coerce_config_bool(rea_cfg.get("enabled"), True) else "false"
         )
-        crypto_provider = _get_crypto_provider()
-        if crypto_provider is not None:
-            for key, val in list(payload.items()):
-                if "api_key" in key.lower() or "token" in key.lower():
-                    payload[key] = crypto_provider.decrypt(val)
         payload.update(flatten_moa_for_config_panel(raw, resolve_value=resolve_env_vars))
         react_cfg = raw.get("react") or {}
         payload["cua_agent_enabled"] = (
@@ -2225,6 +2239,13 @@ async def config_get_handler(
         payload.setdefault("enable_free_models", "false")
         payload.setdefault("design_generation_video_gen", "")
         payload.setdefault("design_generation_visual_gen", "")
+    # External display projection (single shared implementation): credential
+    # fields become the fixed mask plus configured/is_reference status,
+    # business identifiers stay plaintext, unclassified credential-like keys
+    # are dropped. No decryption and no exec: command on this read path.
+    from jiuwenswarm.common.credentials.fields import apply_config_panel_projection
+
+    apply_config_panel_projection(payload)
     await channel.send_response(ws, req_id, ok=True, payload=payload)
 
 
@@ -2252,8 +2273,12 @@ async def config_set_handler(
             ensure_claude_dependency=ensure_claude_dependency,
         )
         commit_pending_permission_profile(apply_result)
-    except ConfigPanelBadRequest as exc:
-        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
+    except (ConfigPanelBadRequest, CredentialFieldError) as exc:
+        from jiuwenswarm.common.credentials.fields import credential_error_payload
+
+        error_payload = credential_error_payload(exc)
+        error_kwargs = {"payload": error_payload} if error_payload else {}
+        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST", **error_kwargs)
         return
     except ConfigPanelInternalError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
@@ -2446,8 +2471,12 @@ async def config_save_all_handler(
             ok=True,
             payload=payload,
         )
-    except ConfigPanelBadRequest as exc:
-        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
+    except (ConfigPanelBadRequest, CredentialFieldError) as exc:
+        from jiuwenswarm.common.credentials.fields import credential_error_payload
+
+        error_payload = credential_error_payload(exc)
+        error_kwargs = {"payload": error_payload} if error_payload else {}
+        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST", **error_kwargs)
     except ConfigPanelInternalError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
     except Exception as exc:  # noqa: BLE001

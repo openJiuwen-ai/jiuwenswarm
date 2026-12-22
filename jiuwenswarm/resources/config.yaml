@@ -5,6 +5,31 @@ config_version: ""
 # 前端显示语言：zh（中文）/ en（英文），与 Web 界面语言切换同步
 preferred_language: zh
 
+# WS 接口鉴权（两个 WebSocket 入口 Front 与兼容入口共用的连接准入策略，
+# 只保留这一个模式开关；非法取值会拒绝启动）。
+security:
+  ws_auth:
+    # 连接准入模式，三选一：
+    #   strict          所有连接都必须携带有效凭据（Authorization: Bearer 头，
+    #                   或经同源认证引导接口换取的会话 Cookie）。
+    #   loopback-exempt 仅本机直连（对端为回环地址且无代理转发头）的连接免凭据，
+    #                   其余连接一律要求凭据。
+    #   disabled        显式关闭鉴权，任何客户端均可连接；启动与每次连接都会
+    #                   持续提示风险，出现异常时也不会自动切换到本模式。
+    # 未配置时按监听地址取默认：回环地址 → loopback-exempt；对外监听、
+    # 反向代理、端口转发等无法确认直连拓扑 → strict。
+    # mode: loopback-exempt
+    #
+    # 实例凭据：环境变量 WS_AUTH_TOKEN 由部署方直接提供；未提供时首次启动
+    # 用安全随机源自动生成 ≥128 位凭据，原子写入数据根 auth/ws_instance_token.json
+    # （POSIX 0600，Windows 限当前服务账户读取；属系统态，不写入共享卷 profile/）。
+    # 并发启动复用同一有效值；已存在的凭据文件损坏或不可读时不会静默重新生成，
+    # 需人工删除或修复后重启。启动日志只提示读取与重置方式，不输出凭据值。
+    # 浏览器接入走同源认证引导接口 GET /ws/auth/session：携带 Authorization:
+    # Bearer 头校验通过后签发短时会话 Cookie（HttpOnly; Secure; SameSite=Strict，
+    # 限定 /ws 路径），接口只返回状态与有效期，不下发实例凭据，响应禁止缓存，
+    # 并限制来源与尝试频率。凭据轮换后旧凭据与旧会话立即失效并关闭存量连接。
+
 # 当前 profile 的有界共享模型预热。默认开启；显式 false 保持关闭。
 # 不创建 Session、不发送模型请求；已开启时配置变化会重新准备，关闭会停止后续预热。
 # 命中仅表示共享模型资源已准备，真冷启动与 EXECUTION_MIN_READY 仍独立计量。

@@ -28,6 +28,39 @@ export function getWsBase(): string {
   return "";
 }
 
+/**
+ * 将 WS 基址解析为 HTTP(S) 的 `/ws/auth/session` 状态查询地址。
+ * 映射 ws/wss → http/https，保留主机、端口和部署前缀，
+ * 并统一剥离末尾的 `/ws` 或 `/ws/gateway` 后再拼接状态路径。
+ */
+export function resolveAuthSessionUrl(
+  wsBase: string = getWsBase(),
+  pageLocation?: { protocol?: string; host?: string },
+): string {
+  const protocol = pageLocation?.protocol ?? (typeof window !== 'undefined' ? window.location.protocol : 'http:');
+  const host = pageLocation?.host ?? (typeof window !== 'undefined' ? window.location.host : '');
+  const fallbackProtocol = protocol === 'https:' ? 'https:' : 'http:';
+  const fallbackOrigin = `${fallbackProtocol}//${host}`;
+  const raw = wsBase.trim();
+  if (!raw) {
+    return `${fallbackOrigin}/ws/auth/session`;
+  }
+  const parsed = new URL(raw, fallbackOrigin);
+  if (parsed.protocol === 'ws:') {
+    parsed.protocol = 'http:';
+  } else if (parsed.protocol === 'wss:') {
+    parsed.protocol = 'https:';
+  } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new TypeError(`Unsupported auth session protocol: ${parsed.protocol}`);
+  }
+  const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+  const prefix = trimmedPath.replace(/\/ws(?:\/gateway)?$/, '');
+  parsed.pathname = `${prefix}/ws/auth/session`;
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString();
+}
+
 export type WebTransport = "websocket" | "http";
 
 function parseWebTransportToken(raw: string): WebTransport | null {

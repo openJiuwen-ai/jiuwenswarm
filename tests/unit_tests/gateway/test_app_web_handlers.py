@@ -771,8 +771,16 @@ async def test_jev_clear_gateway_route_persists_and_reloads_in_agentserver(tmp_p
         }, "session", user_id="user-one",
     )
     assert channel.responses[-1]["ok"] is True
+    # S2 write protocol: an empty value without an action keeps the stored
+    # declaration; clearing uses the explicit clear action.
     await channel.methods["config.save_all"](
-        object(), "clear-key", {"config": {"jev_openrouter_api_key": ""}},
+        object(), "keep-key", {"config": {"jev_openrouter_api_key": ""}},
+        "session", user_id="user-one",
+    )
+    assert channel.responses[-1]["ok"] is True
+    reload.assert_not_awaited()
+    await channel.methods["config.save_all"](
+        object(), "clear-key", {"config": {"jev_openrouter_api_key": "", "jev_openrouter_api_key_action": "clear"}},
         "session", user_id="user-one",
     )
     assert channel.responses[-1]["ok"] is True
@@ -1179,7 +1187,9 @@ async def test_config_save_handlers_respond_before_agent_reload_finishes(monkeyp
     [
         ({"api_base": "https://example.com/one"}, {"API_BASE"}, ["model"]),
         ({"bocha_api_key": "test-key"}, {"BOCHA_API_KEY"}, ["search"]),
-        ({"serper_api_key": ""}, {"SERPER_API_KEY"}, ["search"]),
+        # S2: an explicit clear action writes the empty declaration and
+        # triggers the scoped reload; a bare empty value would keep it.
+        ({"serper_api_key": "", "serper_api_key_action": "clear"}, {"SERPER_API_KEY"}, ["search"]),
         ({"free_search_ddg_enabled": "true"}, {"FREE_SEARCH_DDG_ENABLED"}, ["search"]),
         ({"free_search_bing_enabled": "true"}, {"FREE_SEARCH_BING_ENABLED"}, ["search"]),
         (
@@ -1377,7 +1387,7 @@ async def test_config_get_returns_setup_guide_switch(monkeypatch, raw_config, ex
 
 @pytest.mark.asyncio
 async def test_config_get_returns_jev_credentials_like_model_settings(monkeypatch):
-    """The authorized settings editor can reload the existing provider credentials."""
+    """The authorized settings editor sees the Jev credentials as masked status."""
     channel = FakeWebChannel()
     monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-openrouter-secret")
     monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic-typesafe-secret")
@@ -1393,8 +1403,13 @@ async def test_config_get_returns_jev_credentials_like_model_settings(monkeypatc
     await channel.methods["config.get"](object(), "req-get-jev", {}, "sess-get-jev")
 
     payload = channel.responses[-1]["payload"]
-    assert payload["jev_openrouter_api_key"] == "synthetic-openrouter-secret"
-    assert payload["jev_typesafe_api_key"] == "synthetic-typesafe-secret"
+    # S2 display projection: credential values are the fixed mask plus status.
+    assert payload["jev_openrouter_api_key"] == "****"
+    assert payload["jev_openrouter_api_key_credential_configured"] == "true"
+    assert payload["jev_typesafe_api_key"] == "****"
+    assert payload["jev_typesafe_api_key_credential_configured"] == "true"
+    assert "synthetic-openrouter-secret" not in str(payload)
+    assert "synthetic-typesafe-secret" not in str(payload)
     assert config_set_handlers.CONFIG_SET_ENV_MAP["jev_openrouter_api_key"] == "OPENROUTER_API_KEY"
     assert config_set_handlers.CONFIG_SET_ENV_MAP["jev_typesafe_api_key"] == "TYPESAFE_API_KEY"
 

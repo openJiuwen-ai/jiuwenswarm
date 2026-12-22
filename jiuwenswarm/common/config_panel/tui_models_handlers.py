@@ -43,12 +43,13 @@ from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
     _duplicate_api_key_matches,
     coerce_config_bool,
+    credential_stored_value_matches,
     get_available_models,
     get_config,
     get_config_raw,
     get_default_models,
     get_model_names,
-    raw_api_keys_by_model_id,
+    stored_model_credential_values_by_id,
     resolve_env_vars,
     update_auto_recap_enabled_in_config,
     update_config,
@@ -59,6 +60,13 @@ from jiuwenswarm.common.config import (
     update_skill_evolution_enabled_in_config,
     update_swarmflow_budget_in_config,
     update_swarmflow_enabled_in_config,
+)
+from jiuwenswarm.common.credentials.fields import (
+    CredentialFieldError,
+    LEGACY_CREDENTIAL_MASKS,
+    project_credential,
+    resolve_credential_param_writes,
+    stored_credential_env_values,
 )
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -213,6 +221,19 @@ def _save_auto_harness_config(config: dict[str, Any]) -> None:
         yaml.dump(config, allow_unicode=True, sort_keys=False, default_flow_style=False),
         encoding="utf-8"
     )
+
+
+def _stored_auto_harness_access_token() -> str:
+    """Stored Auto-Harness GitCode token (env var first), for keep detection.
+
+    Used only to decide whether an incoming write exactly re-states the
+    stored declaration; the value itself never enters a response.
+    """
+    try:
+        gitcode_cfg = (get_auto_harness_config() or {}).get("gitcode") or {}
+    except Exception:  # noqa: BLE001
+        gitcode_cfg = {}
+    return str(os.getenv("GITCODE_ACCESS_TOKEN") or gitcode_cfg.get("access_token") or "")
 
 
 def _update_auto_harness_git_user_name(value: str) -> None:
@@ -487,11 +508,6 @@ async def config_get_handler(
     payload["app_version"] = get_runtime_version()
     try:
         raw = get_config_raw()
-        crypto_provider = _get_crypto_provider()
-        if crypto_provider is not None:
-            for key, val in list(payload.items()):
-                if "api_key" in key.lower() or "token" in key.lower():
-                    payload[key] = crypto_provider.decrypt(val)
         ctx_cfg = (raw.get("react") or {}).get("context_engine_config") or {}
         payload["context_engine_enabled"] = (
             "true" if ctx_cfg.get("enabled", False) else "false"
@@ -608,6 +624,13 @@ async def config_get_handler(
         payload.setdefault("auto_harness_gitcode_access_token", "")
 
     payload["schema"] = build_config_schema()
+    # External display projection (shared implementation): credential fields
+    # become the fixed mask plus configured/is_reference status, business
+    # identifiers stay plaintext, unclassified credential-like keys are
+    # dropped. No decryption and no exec: command on this read path.
+    from jiuwenswarm.common.credentials.fields import apply_config_panel_projection
+
+    apply_config_panel_projection(payload)
     await channel.send_response(ws, req_id, ok=True, payload=payload)
 
 
@@ -627,13 +650,40 @@ async def config_set_handler(
             ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST"
         )
         return
-    # Treat the read-back mask as unchanged, before the generic token encryption.
-    if params.get("auto_harness_gitcode_access_token") == "******":
-        params.pop("auto_harness_gitcode_access_token")
+    # Consume field-level credential actions (<field>_action) and old-client
+    # unchanged values before any encryption / persistence; the action fields
+    # themselves never reach .env / config.yaml. Old clients without actions
+    # keep their stored declaration on missing / empty / mask / exact stored
+    # match values and replace it otherwise.
+    from jiuwenswarm.common.credentials.fields import is_credential_param_key
+
+    try:
+        credential_param_keys = [key for key in params if is_credential_param_key(key)]
+        if credential_param_keys:
+            stored_values = stored_credential_env_values(CLI_CONFIG_SET_ENV_MAP, credential_param_keys)
+            # The Auto-Harness token is YAML-backed (not in the env map): add
+            # its stored declaration so the shared resolver applies the same
+            # keep / replace / clear protocol and old-client rules.
+            if "auto_harness_gitcode_access_token" in credential_param_keys:
+                stored_values["auto_harness_gitcode_access_token"] = _stored_auto_harness_access_token()
+            params = resolve_credential_param_writes(
+                params, stored_values, stored_matches=credential_stored_value_matches
+            )
+    except CredentialFieldError as exc:
+        await channel.send_response(
+            ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST",
+            payload={"detail_key": exc.detail_key, "detail_params": dict(exc.detail_params)},
+        )
+        return
     crypto_provider = _get_crypto_provider()
     if crypto_provider is not None:
         for key, val in list(params.items()):
             if "api_key" in key.lower() or "token" in key.lower():
+                # An empty value stays empty: an explicit clear passes ""
+                # through to the setter, and a generic write never encrypts
+                # an empty declaration.
+                if val is None or str(val).strip() == "":
+                    continue
                 params[key] = crypto_provider.encrypt(val)
 
     env_updates: dict[str, str] = {}
@@ -1117,9 +1167,9 @@ async def models_list_handler(
         # 放到线程池里跑：免费模型目录缓存过期、或凭据要续期时会同步请求 APIG，
         # 在事件循环上跑会卡住同一个Gateway上的所有连接
         models = await asyncio.to_thread(get_available_models, config)
-        # 回显 api_key：raw map 仅收 exec: 引用条目（引用原文），其余形态
-        # 回落解析链路值——与现状显示一致。
-        raw_keys = await asyncio.to_thread(raw_api_keys_by_model_id)
+        # 回显凭据走统一外部投影：raw map 覆盖所有存储形态（明文/${VAR}/密文/
+        # exec: 引用），展示层只见固定掩码与状态字段，不解密、不执行命令。
+        stored_credentials = await asyncio.to_thread(stored_model_credential_values_by_id)
         result = []
         for entry in models:
             if not isinstance(entry, dict):
@@ -1127,17 +1177,18 @@ async def models_list_handler(
             mcc = entry.get("model_client_config") or {}
             mco = entry.get("model_config_obj") or {}
             model_name = str(mcc.get("model_name", "") or "").strip()
+            login = is_login_model(entry)
+            stored_values = stored_credentials.get(str(entry.get("model_id") or ""), {})
+            raw_key = stored_values.get("api_key")
+            credential_value = raw_key if raw_key is not None else mcc.get("api_key")
+            key_projection = project_credential(None if login else credential_value)
             result_entry = {
                 "model_name": model_name,
                 "api_base": mcc.get("api_base", ""),
-                # 登录模型的api_key不下发；exec: 引用条目回显 raw 原文
-                # （get_config() 已把引用替换为解析后明文），其余形态回落
-                # 解析值（与现状一致）。
-                "api_key": (
-                    ""
-                    if is_login_model(entry)
-                    else raw_keys.get(str(entry.get("model_id") or ""), mcc.get("api_key", ""))
-                ),
+                # 登录模型的api_key不下发；其余形态按统一投影返回掩码与状态。
+                "api_key": key_projection["value"],
+                "api_key_credential_configured": "true" if key_projection["configured"] else "false",
+                "api_key_credential_is_reference": "true" if key_projection["is_reference"] else "false",
                 "model_provider": mcc.get("client_provider", ""),
                 "temperature": mco.get("temperature"),
                 "reasoning_level": "off" if mco.get("reasoning_level") is False else mco.get("reasoning_level", ""),
@@ -1529,6 +1580,11 @@ async def command_model_handler(
                             _client_cfg["vendor_key"] = _vendor
                         else:
                             _client_cfg.pop("vendor_key", None)
+                    elif mapped_k == "api_key":
+                        # A display mask echoed back means "unchanged" — keep
+                        # the stored declaration instead of persisting the mask.
+                        if str(v or "").strip() not in LEGACY_CREDENTIAL_MASKS:
+                            _client_cfg["api_key"] = v
                     else:
                         _client_cfg[mapped_k] = v
                         if mapped_k in MODEL_TIMEOUT_FIELDS:

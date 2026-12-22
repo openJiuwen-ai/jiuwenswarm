@@ -25,6 +25,7 @@ from agent_gateway.common.ws_diagnostics import (
 )
 from jiuwenswarm.common.log_context import bind_log_request, unbind_log_request
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.server.front import ws_auth
 from jiuwenswarm.server.front.admission import ExecutionAdmission
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.front.protocol import (
@@ -40,21 +41,36 @@ from jiuwenswarm.server.ws_send import send_wire_payload
 logger = logging.getLogger(__name__)
 
 
-async def process_handshake(*args: Any) -> Any:
+async def process_handshake(*args: Any, peer_address: Any = None) -> Any:
+    """Pre-upgrade handshake gate shared by both websockets server APIs.
+
+    The modern API receives ``(connection, request)`` and the legacy API
+    ``(path, request_headers)``; the legacy protocol subclass passes the real
+    transport peer through ``peer_address``. Order: same-port bootstrap
+    endpoint, existing Origin check, then the shared S1 admission policy.
+    """
     path, request_headers = extract_handshake_request(args)
+    if peer_address is None:
+        peer_address = ws_auth.extract_handshake_peer(args)
+    bootstrap = ws_auth.handle_auth_bootstrap(
+        path, request_headers, peer_address, args, entry="Front"
+    )
+    if bootstrap is not None:
+        return bootstrap
     origin = get_header_value(request_headers, "Origin")
     enable_origin_check = is_origin_check_enabled()
-    if not enable_origin_check:
-        return None
-    allowed = is_allowed_browser_origin(origin)
-    if allowed:
-        return None
-    logger.warning(
-        "[Front] 握手拒绝 path=%s origin=%s reason=origin_not_allowed",
-        path,
-        origin,
+    if enable_origin_check:
+        allowed = is_allowed_browser_origin(origin)
+        if not allowed:
+            logger.warning(
+                "[Front] 握手拒绝 path=%s origin=%s reason=origin_not_allowed",
+                path,
+                origin,
+            )
+            return forbidden_origin_response(args)
+    return ws_auth.handshake_admission(
+        path, request_headers, peer_address, args, entry="Front"
     )
-    return forbidden_origin_response(args)
 
 
 def connection_role(ws: Any) -> str:
@@ -146,6 +162,9 @@ class ConnectionHandler:
         role = connection_role(ws)
         is_rpc = role == CONNECTION_ROLE_RPC
         logger.info("[Front] 新连接: %s role=%s", remote, role or "gateway")
+        # Track credential-authenticated connections so a credential rotation
+        # can close them and force re-authentication.
+        ws_auth.register_credential_connection(ws)
         send_lock = asyncio.Lock()
         if not is_rpc:
             self._push_conns.append((ws, send_lock))

@@ -45,6 +45,12 @@ from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.plan import PlanModeController
+from jiuwenswarm.server.front.ws_auth import (
+    ensure_startup_auth,
+    extract_handshake_peer,
+    handle_auth_bootstrap,
+    handshake_admission,
+)
 from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 from jiuwenswarm.server.worker.execution_services import ProductionHostServices, TransportClosed
 from jiuwenswarm.server.ws_send import send_wire_payload
@@ -67,6 +73,7 @@ _plan_active_sessions = _SERVER_PLAN_CONTROLLER.active_sessions
 # data frames, so the compatibility server binds a protocol that writes pongs
 # synchronously, matching how ``websockets`` closes and broadcasts control frames.
 _FastPongServerProtocol: type[Any] | None = None
+_AuthFastPongServerProtocol: type[Any] | None = None
 try:
     from websockets.frames import OP_PONG
     from websockets.legacy.protocol import prepare_ctrl
@@ -87,6 +94,20 @@ else:
             if self.state is not _WebSocketState.OPEN:
                 return
             self.write_frame_sync(True, OP_PONG, prepare_ctrl(data))
+
+    class _AuthFastPongServerProtocol(_FastPongServerProtocol):  # type: ignore[misc]
+        """Legacy protocol subclass that carries the peer into admission.
+
+        The legacy ``serve`` option callback only receives ``(path, headers)``
+        and cannot see the transport peer, so the S1 admission runs here with
+        ``self.remote_address`` instead (origin check included in the same
+        flow, so the option callback is bypassed on the legacy API).
+        """
+
+        async def process_request(self, path: str, request_headers: Any) -> Any:
+            return await compat_handshake_admission(
+                path, request_headers, self.remote_address, (path, request_headers)
+            )
 
 
 def _renew_server_plan_controller() -> PlanModeController:
@@ -206,6 +227,46 @@ def _compat_binding(name: str) -> Any:
     return value if value is not None else __getattr__(name)
 
 
+async def compat_handshake_admission(
+    path: str,
+    request_headers: Any,
+    peer: Any,
+    args: tuple[Any, ...],
+) -> Any | None:
+    """Shared pre-upgrade gate of the compatibility entry.
+
+    Order: same-port bootstrap endpoint, existing Origin check (with the
+    historical log lines), then the shared S1 admission policy from
+    ``jiuwenswarm.server.front.ws_auth``. ``peer`` comes from the modern
+    ``process_request`` args or the legacy protocol subclass.
+    """
+    bootstrap = handle_auth_bootstrap(
+        path, request_headers, peer, args, entry="AgentWebSocketServer"
+    )
+    if bootstrap is not None:
+        return bootstrap
+    origin = get_header_value(request_headers, "Origin")
+    enable_origin_check = is_origin_check_enabled()
+    allowed = True if not enable_origin_check else is_allowed_browser_origin(origin)
+    logger.info(
+        "[AgentWebSocketServer] 握手检查 path=%s origin=%s enable_origin_check=%s allowed=%s",
+        path,
+        origin,
+        enable_origin_check,
+        allowed,
+    )
+    if not allowed:
+        logger.warning(
+            "[AgentWebSocketServer] 握手拒绝 path=%s origin=%s reason=origin_not_allowed",
+            path,
+            origin,
+        )
+        return forbidden_origin_response(args)
+    return handshake_admission(
+        path, request_headers, peer, args, entry="AgentWebSocketServer"
+    )
+
+
 class _CompatibilityHostServices(ProductionHostServices):
     """Keep the legacy socket's integration ports outside the execution host."""
 
@@ -266,13 +327,17 @@ class AgentWebSocketServer(WorkerExecutionHost):
 
     async def _bind_transport(self) -> None:
         """Only this compatibility adapter can allocate a listening socket."""
+        # Invalid security.ws_auth.mode values must refuse startup; a broken
+        # credential file is logged here and rejects credential-required
+        # handshakes afterwards.
+        ensure_startup_auth(self._host, "AgentWebSocketServer")
         try:
             from websockets.legacy.server import serve
         except ImportError:
             from websockets import serve
         serve_kwargs: dict[str, Any] = {}
-        if _FastPongServerProtocol is not None:
-            serve_kwargs["create_protocol"] = _FastPongServerProtocol
+        if _AuthFastPongServerProtocol is not None:
+            serve_kwargs["create_protocol"] = _AuthFastPongServerProtocol
         self._server = await serve(
             self._connection_handler,
             self._host,
@@ -357,40 +422,20 @@ class AgentWebSocketServer(WorkerExecutionHost):
         self._session_stream_tasks.clear()
 
     async def _process_request(self, *args: Any) -> Any:
-        """在握手阶段执行 Origin 校验，兼容 legacy/new websockets APIs。"""
+        """在握手阶段执行 Origin 校验与 S1 准入，兼容 legacy/new websockets APIs."""
         path, request_headers = extract_handshake_request(args)
-        origin = get_header_value(request_headers, "Origin")
-        enable_origin_check = is_origin_check_enabled()
-        if not enable_origin_check:
-            logger.info(
-                "[AgentWebSocketServer] 握手检查 path=%s origin=%s enable_origin_check=%s allowed=%s",
-                path,
-                origin,
-                enable_origin_check,
-                True,
-            )
-            return None
-        allowed = is_allowed_browser_origin(origin)
-        logger.info(
-            "[AgentWebSocketServer] 握手检查 path=%s origin=%s enable_origin_check=%s allowed=%s",
-            path,
-            origin,
-            enable_origin_check,
-            allowed,
-        )
-        if allowed:
-            return None
-        logger.warning(
-            "[AgentWebSocketServer] 握手拒绝 path=%s origin=%s reason=origin_not_allowed",
-            path,
-            origin,
-        )
-        return forbidden_origin_response(args)
+        peer = extract_handshake_peer(args)
+        return await compat_handshake_admission(path, request_headers, peer, args)
 
     async def _connection_handler(self, ws: Any) -> None:
         """处理单个 Gateway WebSocket 连接，同一连接可并发处理多个请求."""
         remote = ws.remote_address
         logger.info("[AgentWebSocketServer] 新连接: %s", remote)
+        # Track credential-authenticated connections so a credential rotation
+        # can close them and force re-authentication.
+        from jiuwenswarm.server.front.ws_auth import register_credential_connection
+
+        register_credential_connection(ws)
         send_lock = asyncio.Lock()
         self._current_ws = ws
         self._current_send_lock = send_lock

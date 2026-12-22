@@ -265,6 +265,7 @@ test('computer control localizes backend errors and falls back for unknown reaso
 
 test('experimental sections retain their order with a single computer control section', () => {
   assert.deepEqual(experimentalSectionIds, [
+    'acp-session-sidebar',
     'external-cli-custom-agents',
     'rsi',
     'rea',

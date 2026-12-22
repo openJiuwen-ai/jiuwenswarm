@@ -3811,6 +3811,14 @@
   },
   "config": {
     "enterValue": "Enter a configuration value",
+    "errors": {
+      "credentialActionInvalid": "Action {{action}} on {{field}} is invalid; only keep, replace and clear are supported.",
+      "credentialActionValueConflict": "{{field}} must keep the stored value, so a new value cannot be provided at the same time.",
+      "credentialRequired": "{{field}} requires a new non-empty credential value; the display placeholder cannot pass validation.",
+      "credentialClearNotAllowed": "{{field}} cannot be cleared: the credential is required for this provider.",
+      "credentialKeepWithoutStored": "{{field}} is a new entry with no stored credential to keep.",
+      "modelsBatchIdentityConflict": "The model list has changed (id: {{modelId}}). Refresh and retry."
+    },
     "keyHelp": {
       "modelProvider": "Provider/protocol type that determines request format and auth (e.g. OpenAI-compatible, DashScope)."
     },
@@ -6337,6 +6345,8 @@
     "wsError": "WebSocket connection error",
     "connectionClosedWithCode": "Connection closed ({{code}})",
     "connectionClosed": "Connection closed",
+    "wsAuthRequired": "This connection requires authentication: the session expired or authentication has not completed. Automatic reconnection is paused. Complete authentication and retry.",
+    "wsAuthCheckFailed": "Unable to verify connection authentication status: repeated session checks failed. Automatic reconnection is paused. Check the network and retry manually.",
     "workerExecutionInterrupted": "The runtime restarted and interrupted this task. Check its results before starting another run.",
     "connectionUnavailable": "Connection unavailable",
     "requestTimeout": "Request timed out",

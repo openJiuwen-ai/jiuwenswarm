@@ -2851,7 +2851,98 @@ def _clears_temperature(entry: dict[str, Any]) -> bool:
     return isinstance(value, str) and not value.strip()
 
 
+def _credential_field_error(
+    message: str,
+    *,
+    credential_field: str,
+    detail_key: str,
+    detail_params: dict[str, Any] | None = None,
+) -> Any:
+    """Build the localizable field error without importing fields at module load."""
+    from jiuwenswarm.common.credentials.fields import CredentialFieldError
+
+    return CredentialFieldError(
+        message, field=credential_field, detail_key=detail_key, detail_params=detail_params
+    )
+
+
+def _consume_model_credential_action(entry: dict[str, Any]) -> str | None:
+    """Pop ``api_key_action`` from a model payload and normalize it.
+
+    Accepts the action at the model top level or inside
+    ``model_client_config``; the action field itself never reaches the model
+    configuration or persistence.
+    """
+    from jiuwenswarm.common.credentials.fields import normalize_credential_action
+
+    raw = entry.pop("api_key_action", None)
+    client = entry.get("model_client_config")
+    if isinstance(client, dict) and "api_key_action" in client:
+        raw = client.pop("api_key_action") if raw is None else raw
+        client.pop("api_key_action", None)
+    if raw is None:
+        return None
+    return normalize_credential_action(raw, field="model.api_key")
+
+
+def _require_new_model_credential(saved: dict[str, Any], api_key_action: str | None) -> None:
+    """Reject a new model record whose required credential is missing.
+
+    A new record has no stored declaration to inherit, so an empty value or
+    a display placeholder must not pass validation. OAuth account providers
+    manage their credential in the token store and are exempt.
+    """
+    from jiuwenswarm.common.credentials.fields import LEGACY_CREDENTIAL_MASKS
+    from openjiuwen.core.foundation.llm.utils.provider_utils import is_openai_account_provider
+
+    client = saved.get("model_client_config") or {}
+    provider = str(client.get("client_provider") or saved.get("model_provider") or "")
+    if is_openai_account_provider(provider):
+        return
+    key_value = str(client.get("api_key") or "").strip()
+    if key_value and key_value not in LEGACY_CREDENTIAL_MASKS:
+        return
+    raise _credential_field_error(
+        "model.api_key is required for a new model",
+        credential_field="model.api_key",
+        detail_key="config.errors.credentialRequired",
+        detail_params={"field": "model.api_key"},
+    )
+
+
 def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
+    entry = dict(entry or {})
+    api_key_action = _consume_model_credential_action(entry)
+    from jiuwenswarm.common.credentials.fields import LEGACY_CREDENTIAL_MASKS as _LEGACY_CREDENTIAL_MASKS
+
+    # Copy nested containers before popping, so the caller's payload dict is
+    # never mutated as a side effect of the keep / clear consumption.
+    client_value = entry.get("model_client_config")
+    if isinstance(client_value, dict):
+        entry["model_client_config"] = dict(client_value)
+    incoming_client = entry.get("model_client_config") if isinstance(entry.get("model_client_config"), dict) else {}
+    incoming_key = str(incoming_client.get("api_key") or entry.get("api_key") or "").strip()
+    if api_key_action == "keep":
+        if incoming_key and incoming_key not in _LEGACY_CREDENTIAL_MASKS:
+            raise _credential_field_error(
+                "model.api_key_action is 'keep' but a new value was provided",
+                credential_field="model.api_key",
+                detail_key="config.errors.credentialActionValueConflict",
+                detail_params={"field": "model.api_key"},
+            )
+        incoming_client.pop("api_key", None)
+        entry.pop("api_key", None)
+    elif api_key_action == "replace":
+        if not incoming_key or incoming_key in _LEGACY_CREDENTIAL_MASKS:
+            raise _credential_field_error(
+                "model.api_key_action is 'replace' but no new credential value was provided",
+                credential_field="model.api_key",
+                detail_key="config.errors.credentialRequired",
+                detail_params={"field": "model.api_key"},
+            )
+    elif api_key_action == "clear":
+        incoming_client.pop("api_key", None)
+        entry.pop("api_key", None)
     saved = _normalize_model_entry(entry)
     clear_temperature = _clears_temperature(entry)
     clear_max_tokens = (
@@ -2882,10 +2973,23 @@ def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
             if current.get("model_id") == saved["model_id"]:
                 _protect_model_key(saved, current)
                 saved = _merge_model_update(current, saved)
+                if api_key_action == "clear":
+                    # Explicit clear deletes the stored declaration only;
+                    # external environment variables / reference sources stay.
+                    saved.get("model_client_config", {}).pop("api_key", None)
                 prepare_model_affinity_update(saved, current, entry)
                 defaults[index] = saved
                 break
         else:
+            # New record — no stored declaration to inherit: a required
+            # credential must not pass validation via a placeholder.
+            if api_key_action == "keep":
+                raise _credential_field_error(
+                    "model.api_key_action is 'keep' but the model has no stored credential",
+                    credential_field="model.api_key",
+                    detail_key="config.errors.credentialKeepWithoutStored",
+                )
+            _require_new_model_credential(saved, api_key_action)
             prepare_model_affinity_update(saved, {}, entry)
             defaults.append(saved)
             _remove_initial_model_placeholder(candidate, saved)
@@ -2927,19 +3031,59 @@ def _require_editable_model(models: dict[str, Any], model_id: str) -> None:
         raise ModelSelectionError(MODEL_SELECTION_FORBIDDEN, "AgentOS models are read-only")
 
 
-def _identity_api_key(mcc: dict[str, Any] | None) -> str:
-    """api_key in identity form for equality checks.
+def credential_identity_value(stored_api_key: str) -> str:
+    """Stored api_key in the in-process identity form for equality checks.
 
     Reference -> returned verbatim (the reference IS the declaration, and is
     stable across the raw/resolved link split); ciphertext -> decrypted when
-    a provider is installed; plaintext -> verbatim. Every code path that
-    compares api_key for entry identity (duplicate detection, delete
-    matching) must use this form — resolved plaintext drifts with the
-    background resolve, so it cannot serve as identity. The mapping itself
-    is the display form (public_api_key); this wrapper only adapts the
-    model_client_config container.
+    a provider is installed; plaintext -> verbatim; empty -> empty. This is
+    the only transformation comparison/delete/runtime/probe logic may
+    consume — resolved plaintext drifts with the background resolve and the
+    display projection (``public_api_key``) is a mask, so neither can serve
+    as identity.
     """
-    return public_api_key(str((mcc or {}).get("api_key") or ""))
+    key = str(stored_api_key or "")
+    if not key:
+        return ""
+    from jiuwenswarm.common.credentials.resolver import is_reference
+
+    if is_reference(key):
+        return key
+    crypto = get_crypto_provider()
+    if crypto is not None:
+        try:
+            return crypto.decrypt(key)
+        except Exception:
+            return key
+    return key
+
+
+def credential_stored_value_matches(stored: str, incoming: str) -> bool:
+    """Whether an incoming write exactly re-states the stored declaration.
+
+    Exact-match rules only (never "contains an asterisk"): equal to the
+    stored raw value, or equal to its in-process identity form — older TUI
+    surfaces echoed ciphertext as its decrypted plaintext. Unconfigured
+    stored declarations never match.
+    """
+    stored_text = str(stored or "")
+    incoming_text = str(incoming or "")
+    if not stored_text or not incoming_text:
+        return False
+    if stored_text == incoming_text:
+        return True
+    return credential_identity_value(stored_text) == incoming_text
+
+
+def _identity_api_key(mcc: dict[str, Any] | None) -> str:
+    """api_key in identity form for equality checks.
+
+    Thin adapter over :func:`credential_identity_value` for the
+    model_client_config container. Every code path that compares api_key for
+    entry identity (duplicate detection, delete matching) must use this form
+    — never the display mask.
+    """
+    return credential_identity_value(str((mcc or {}).get("api_key") or ""))
 
 
 def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: dict[str, Any] | None) -> bool | None:
@@ -2966,7 +3110,7 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
             return "", False
         if is_reference(stored) or is_secret_reference(stored):
             return stored, True
-        return resolve_env_vars(public_api_key(stored)), False
+        return resolve_env_vars(credential_identity_value(stored)), False
 
     stored_form, stored_is_ref = _form(stored_mcc)
     incoming_form, incoming_is_ref = _form(incoming_mcc)
@@ -2980,23 +3124,24 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
 
 
 def public_api_key(stored_api_key: str) -> str:
-    """api_key in the form shown to the frontend.
+    """api_key in the external display form shown to any caller.
 
-    Reference -> verbatim (the edit dialog manages the reference itself);
-    ciphertext -> decrypted when a provider is installed; plaintext ->
-    verbatim. Every surface that echoes api_key back to a user (models.get,
-    models.list, TUI config.get/models.list) must pass stored values through
-    this before display — and the save path recognizes the echoed reference
-    via ``is_reference`` / ``is_secret_reference`` so a round-trip preserves it.
+    Unconfigured -> empty string; configured -> the fixed ``****`` mask. The
+    mask never shows first/last characters, ciphertext, an environment
+    variable expression, an ``exec:`` / ``sg://`` command or vault
+    reference or a nested auth header value, and this projection never
+    decrypts ciphertext or resolves a reference. Callers that need the
+    configured / reference status use ``project_credential`` from
+    ``common.credentials.fields``. Identity comparisons (duplicate
+    detection, delete matching) must use :func:`credential_identity_value`
+    — never this masked display form.
     """
-    key = str(stored_api_key or "")
-    if not key:
-        return ""
-    from jiuwenswarm.common.credentials.resolver import is_reference
+    from jiuwenswarm.common.credentials.fields import CREDENTIAL_MASK, project_credential
 
-    if is_reference(key) or is_secret_reference(key):
-        return key
-    return _decrypt_model_api_key(key, field_path="models.api_key")
+    projection = project_credential(stored_api_key)
+    if not projection["available"]:
+        return ""
+    return CREDENTIAL_MASK if projection["configured"] else ""
 
 
 def raw_api_key_by_model_id(model_id: str) -> str | None:
@@ -3034,6 +3179,43 @@ def raw_api_keys_by_model_id() -> dict[str, str]:
 
 def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
     """Collect stored exec:/sg:// references so responses never return resolved values."""
+    result: dict[str, dict[str, Any]] = {}
+    for model_id, fields in _stored_model_credentials_by_id().items():
+        references: dict[str, Any] = {}
+        key = fields.get("api_key")
+        if isinstance(key, str) and (key.startswith(EXEC_PREFIX) or is_secret_reference(key)):
+            references["api_key"] = key
+        headers = fields.get("custom_headers")
+        if isinstance(headers, dict):
+            header_refs = {
+                name: value for name, value in headers.items()
+                if isinstance(value, str) and value.startswith(EXEC_PREFIX)
+            }
+            if header_refs:
+                references["custom_headers"] = header_refs
+        if references:
+            result[model_id] = references
+    return result
+
+
+def stored_model_credential_values_by_id() -> dict[str, dict[str, Any]]:
+    """Raw stored api_key declaration (any form) per model_id.
+
+    Unlike :func:`raw_model_credential_references_by_id` (references only),
+    this map carries every stored declaration form — plaintext, ``${VAR}``
+    expression, ciphertext or ``exec:`` / ``sg://`` reference — so display
+    projection can report configured / is_reference status without
+    decrypting ciphertext or resolving references.
+    """
+    return {
+        model_id: {"api_key": fields["api_key"]}
+        for model_id, fields in _stored_model_credentials_by_id().items()
+        if "api_key" in fields
+    }
+
+
+def _stored_model_credentials_by_id() -> dict[str, dict[str, Any]]:
+    """One raw-file walk collecting stored api_key / custom_headers per model."""
     raw = get_config_raw()
     models = raw.get("models") if isinstance(raw, dict) else None
     if not isinstance(models, dict):
@@ -3059,18 +3241,14 @@ def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
                 continue
             fields: dict[str, Any] = {}
             key = client.get("api_key")
-            if isinstance(key, str) and (
-                key.startswith(EXEC_PREFIX) or is_secret_reference(key)
-            ):
+            if isinstance(key, str):
                 fields["api_key"] = key
             headers = client.get("custom_headers")
             if isinstance(headers, dict):
-                references = {
+                fields["custom_headers"] = {
                     name: value for name, value in headers.items()
-                    if isinstance(value, str) and value.startswith(EXEC_PREFIX)
+                    if isinstance(name, str)
                 }
-                if references:
-                    fields["custom_headers"] = references
             if fields:
                 result[model_id] = fields
     return result
@@ -3085,10 +3263,17 @@ def _protect_model_key(update: dict[str, Any], current: dict[str, Any]) -> None:
     previous = (current.get("model_client_config") or {}).get("api_key")
     if key == previous or not key:
         return
+    from jiuwenswarm.common.credentials.fields import LEGACY_CREDENTIAL_MASKS
     from jiuwenswarm.common.credentials.resolver import is_reference
 
+    # A display mask echoed back by a client means "unchanged" — drop it from
+    # the update so the merge preserves the stored declaration; never persist
+    # the mask as a credential value.
+    if str(key) in LEGACY_CREDENTIAL_MASKS:
+        del client["api_key"]
+        return
     # A reference is a declaration, not a secret: exec: runs a command and
-    # sg:// reads a vault record.  Re-encrypting either would corrupt it.
+    # sg:// reads a vault record. Re-encrypting either would corrupt it.
     if is_reference(key) or is_secret_reference(key):
         return
     crypto = _model_crypto_provider()

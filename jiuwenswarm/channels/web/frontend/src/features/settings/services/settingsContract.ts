@@ -430,8 +430,43 @@ export async function addPermissionToolIfUnique(
   return 'added';
 }
 
+// Credential semantics mirror jiuwenswarm/common/credentials/fields.py
+// CONFIG_CREDENTIAL_FIELDS. Submitting the empty string for one of these
+// fields is an explicit clear from this client and must carry the field-level
+// ``<field>_action: 'clear'`` action; without it the backend old-client
+// compatibility rules keep the stored declaration and silently drop the clear.
+const CONFIG_CREDENTIAL_FIELDS: ReadonlySet<string> = new Set([
+  'api_key',
+  'video_api_key',
+  'video_gen_api_key',
+  'visual_gen_api_key',
+  'music_gen_api_key',
+  'audio_api_key',
+  'vision_api_key',
+  'asr_api_key',
+  'embed_api_key',
+  'jina_api_key',
+  'bocha_api_key',
+  'serper_api_key',
+  'perplexity_api_key',
+  'email_token',
+  'github_token',
+  'teamskills_user_token',
+  'teamskills_system_token',
+  'jev_openrouter_api_key',
+  'jev_typesafe_api_key',
+  'jev_custom_api_key',
+  'auto_harness_gitcode_access_token',
+]);
+
 export function buildConfigSavePayload(updates: Record<string, string>): { config: Record<string, string> } {
-  return { config: normalizeSettingsConfigUpdates(updates) };
+  const config = normalizeSettingsConfigUpdates(updates);
+  for (const [key, value] of Object.entries(config)) {
+    if (value === '' && CONFIG_CREDENTIAL_FIELDS.has(key)) {
+      config[`${key}_action`] = 'clear';
+    }
+  }
+  return { config };
 }
 
 export function buildModelsSavePayload(models: ModelEntry[]): Record<string, unknown> {

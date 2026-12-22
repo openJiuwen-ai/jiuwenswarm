@@ -29,6 +29,7 @@ import {
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { registerApplicationQuestionController } from '../applicationPlugins/taskProgressStore';
 import { toast } from '../components/ui/Toast/toastStore';
+import { isWsAuthPauseErrorCode, subscribeWsAuthNotice } from './wsAuthNotice';
 import { isSkillPackagePrompt } from '../components/InteractionSlot/promptRouting';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
@@ -7314,6 +7315,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         await webClient.connect(connectOptions);
       } catch (error) {
         const webError = error as WebError;
+        if (isWsAuthPauseErrorCode(webError.code)) {
+          return;
+        }
         onErrorRef.current?.(webError.message || 'WebSocket connection error');
       }
     };
@@ -7359,6 +7363,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       void webClient.disconnect('debug mode toggled').then(() => {
         void webClient.connect(connectOptions).catch((error) => {
           const webError = error as WebError;
+          if (isWsAuthPauseErrorCode(webError.code)) {
+            return;
+          }
           onErrorRef.current?.(webError.message || 'WebSocket reconnect error');
         });
       });
@@ -7368,6 +7375,23 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       window.removeEventListener(WS_RECONNECT_EVENT, reconnectByDebugToggle);
     };
   }, [apiBase, apiKey, model, projectDir, provider]);
+
+  useEffect(() => {
+    return subscribeWsAuthNotice({
+      client: webClient,
+      t,
+      getConnectOptions: () => ({
+        provider,
+        apiKey,
+        apiBase,
+        model,
+        projectDir,
+      }),
+      onError: (message) => {
+        onErrorRef.current?.(message);
+      },
+    });
+  }, [apiBase, apiKey, model, projectDir, provider, t]);
 
   useEffect(() => {
     const handleStateChange = (state: WebConnectionState) => {

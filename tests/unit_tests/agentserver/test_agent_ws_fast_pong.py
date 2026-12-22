@@ -48,7 +48,7 @@ def test_fast_pong_skips_closed_connections() -> None:
     agent_ws_server._FastPongServerProtocol is None,
     reason="websockets legacy server API is unavailable",
 )
-def test_bind_transport_uses_fast_pong_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bind_transport_uses_fast_pong_auth_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
     import websockets.legacy.server as legacy_server
 
     captured: dict[str, object] = {}
@@ -59,6 +59,11 @@ def test_bind_transport_uses_fast_pong_protocol(monkeypatch: pytest.MonkeyPatch)
         return object()
 
     monkeypatch.setattr(legacy_server, "serve", fake_serve)
+    # Startup admission validation is covered by the S1 tests; skip the real
+    # mode/credential resolution so this test never touches the data root.
+    monkeypatch.setattr(
+        agent_ws_server, "ensure_startup_auth", lambda bind_host, entry: "loopback-exempt"
+    )
     server = agent_ws_server.AgentWebSocketServer.__new__(agent_ws_server.AgentWebSocketServer)
     server._host = "127.0.0.1"
     server._port = 0
@@ -69,5 +74,5 @@ def test_bind_transport_uses_fast_pong_protocol(monkeypatch: pytest.MonkeyPatch)
 
     asyncio.run(server._bind_transport())
 
-    assert captured["create_protocol"] is agent_ws_server._FastPongServerProtocol
+    assert captured["create_protocol"] is agent_ws_server._AuthFastPongServerProtocol
     assert captured["ping_interval"] == 30.0

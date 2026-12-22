@@ -144,11 +144,18 @@ class ModelCatalog:
         return result
 
     def get_public_model_detail(self, model_id: str, *, include_api_key: bool = False) -> dict[str, Any]:
-        """Return model details, optionally including a user-configured API key.
+        """Return model details with the credential shown as display status.
 
         Updates are merge-based, so omitted write-only fields remain unchanged.
         AgentOS models are intentionally exposed as read-only catalog entries.
-        Editing may include the decrypted API key of a user-configured model.
+        For a user-configured (defaults) model the api_key field is the
+        external display projection: an empty string when unconfigured, the
+        fixed ``****`` mask otherwise, plus ``api_key_credential_configured``
+        / ``api_key_credential_is_reference`` status. The projection never
+        decrypts ciphertext and never runs an ``exec:`` command — plaintext,
+        ciphertext, env expressions and reference commands are never echoed.
+        ``include_api_key`` is kept for call compatibility but no longer
+        causes a credential value to be returned.
         """
         from jiuwenswarm.common.auth.model_catalog import is_login_model
 
@@ -157,7 +164,7 @@ class ModelCatalog:
         model_config = entry.get("model_config_obj")
         if isinstance(model_config, dict) and isinstance(model_config.get("reasoning_level"), bool):
             model_config["reasoning_level"] = "on" if model_config["reasoning_level"] else "off"
-        expose_api_key = include_api_key and hit["source"] == "defaults" and not is_login_model(entry)
+        expose_api_key = hit["source"] == "defaults" and not is_login_model(entry)
         client = entry.get("model_client_config") or {}
         # The edit dialog requires these strings even for an empty YAML model.
         # Normalize only the response; retain the original persisted values.
@@ -166,19 +173,20 @@ class ModelCatalog:
         for key in ("vendor_key", "plan"):
             if not client.get(key) and key in entry:
                 client[key] = entry[key]
-        # The catalog snapshot comes from get_config(), where resolve_env_vars
-        # has already replaced an exec: reference with its resolved plaintext.
-        # Echoing that would leak the secret, and a later save would overwrite
-        # the reference with stale plaintext. For reference entries only, the
-        # api_key shown to the edit dialog comes from the raw file (the
-        # reference string itself); every other form keeps the resolved-chain
-        # display it always had (see raw_api_key_by_model_id).
-        if expose_api_key and "api_key" in client:
-            from jiuwenswarm.common.config import raw_api_key_by_model_id
+        # Display projection: the stored raw declaration (any form) decides
+        # configured / is_reference status; the value itself is only ever the
+        # mask, so no save round-trip can turn the response back into a
+        # plaintext / ciphertext / reference write.
+        if expose_api_key:
+            from jiuwenswarm.common.config import stored_model_credential_values_by_id
+            from jiuwenswarm.common.credentials.fields import project_credential
 
-            raw_key = raw_api_key_by_model_id(model_id)
-            if raw_key is not None:
-                client["api_key"] = raw_key
+            stored_values = stored_model_credential_values_by_id().get(str(model_id), {})
+            raw_key = stored_values.get("api_key")
+            projection = project_credential(raw_key if raw_key is not None else client.get("api_key"))
+            client["api_key"] = projection["value"]
+            client["api_key_credential_configured"] = "true" if projection["configured"] else "false"
+            client["api_key_credential_is_reference"] = "true" if projection["is_reference"] else "false"
         entry["model_client_config"] = client
         write_only_fields: list[str] = []
         if isinstance(client, dict):

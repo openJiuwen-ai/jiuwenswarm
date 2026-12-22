@@ -323,10 +323,13 @@ def test_protect_model_key_stores_reference() -> None:
     ) == "sk-new"
 
 
-def test_public_api_key_echoes_reference() -> None:
+def test_public_api_key_masks_reference() -> None:
     reference = _store()
 
-    assert config_module.public_api_key(reference) == reference
+    # External display projects every configured declaration — plaintext,
+    # ciphertext, exec:/sg:// reference — to the fixed mask; identity
+    # comparisons must use credential_identity_value instead.
+    assert config_module.public_api_key(reference) == "****"
 
 
 def test_protect_model_key_does_not_re_encrypt_reference() -> None:

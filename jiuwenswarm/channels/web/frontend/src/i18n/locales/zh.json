@@ -3811,6 +3811,14 @@
   },
   "config": {
     "enterValue": "请输入配置值",
+    "errors": {
+      "credentialActionInvalid": "字段 {{field}} 的写入动作 {{action}} 无效，仅支持 keep、replace、clear。",
+      "credentialActionValueConflict": "字段 {{field}} 的动作要求保留原值，不能同时提供新值。",
+      "credentialRequired": "字段 {{field}} 需要一个新的非空凭据值，占位符不能通过校验。",
+      "credentialClearNotAllowed": "字段 {{field}} 不允许清空：该凭据为当前供应商的必填项。",
+      "credentialKeepWithoutStored": "字段 {{field}} 是新增配置，没有可保留的已存凭据。",
+      "modelsBatchIdentityConflict": "模型列表已发生变化（ID：{{modelId}}），请刷新后重试。"
+    },
     "keyHelp": {
       "modelProvider": "模型协议/供应商类型，决定请求格式与鉴权方式（如 OpenAI 兼容协议、DashScope 等）。"
     },
@@ -6334,6 +6342,8 @@
     "wsError": "WebSocket 连接异常",
     "connectionClosedWithCode": "连接已关闭 ({{code}})",
     "connectionClosed": "连接已关闭",
+    "wsAuthRequired": "连接需要认证：会话已过期或尚未完成认证，已暂停自动重连。完成认证后点击重试。",
+    "wsAuthCheckFailed": "无法确认连接认证状态：会话检查连续失败，已暂停自动重连。请检查网络后手动重试。",
     "workerExecutionInterrupted": "运行进程已重启，原任务已中断。请检查执行结果后重新发起。",
     "connectionUnavailable": "连接不可用",
     "requestTimeout": "请求超时",

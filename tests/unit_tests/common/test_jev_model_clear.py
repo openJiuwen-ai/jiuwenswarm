@@ -57,7 +57,10 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
     key = JEV_PROVIDER_DEFAULTS[provider]["api_key_env"]
     cleared = await adapter.handle(AgentRequest(
         request_id="clear-key", channel_id="web", session_id="session", req_method=ReqMethod.CONFIG_SAVE_ALL,
-        params={"config": {f"jev_{provider}_api_key": "", "moa_jev_enabled": "false"}},
+        params={"config": {
+            f"jev_{provider}_api_key": "", f"jev_{provider}_api_key_action": "clear",
+            "moa_jev_enabled": "false",
+        }},
     ))
     assert cleared.ok is True
     callback.assert_awaited_once()
@@ -95,7 +98,7 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
 
     template = tmp_path / "template.yaml"
     resource = Path(__file__).parents[3] / "jiuwenswarm/resources/config.yaml"
-    template.write_text(yaml.safe_dump({"browser": yaml.safe_load(resource.read_text())["browser"]}), encoding="utf-8")
+    template.write_text(yaml.safe_dump({"browser": yaml.safe_load(resource.read_text(encoding="utf-8"))["browser"]}), encoding="utf-8")
     config_module.migrate_config_from_template(template, config_path)
     migrated = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     for name, value in expected_decision.items():
@@ -166,7 +169,10 @@ async def test_clear_jev_with_crypto_provider_deletes_model(tmp_path, monkeypatc
     assert disabled.ok is True
     cleared = await adapter.handle(AgentRequest(
         request_id="clear-key", channel_id="web", session_id="session", req_method=ReqMethod.CONFIG_SAVE_ALL,
-        params={"config": {f"jev_{provider}_api_key": "", "moa_jev_enabled": "false"}},
+        params={"config": {
+            f"jev_{provider}_api_key": "", f"jev_{provider}_api_key_action": "clear",
+            "moa_jev_enabled": "false",
+        }},
     ))
     assert cleared.ok is True
     assert dotenv_values(env_path)[key_env] == ""

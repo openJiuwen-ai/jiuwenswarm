@@ -44,13 +44,17 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
     for row in (local, login):
         for field in ("model_name", "api_base", "api_key", "model_provider", "reasoning_level"):
             assert isinstance(row[field], str)
-    assert local["api_key"] == "test-local-key"
+    assert local["api_key"] == "****"
+    assert local["api_key_credential_configured"] == "true"
+    assert local["api_key_credential_is_reference"] == "false"
     assert local["model_id"] == "mdl_local"
     assert local["has_api_key"]
     assert login["api_key"] == ""
+    assert login["api_key_credential_configured"] == "false"
     assert login["read_only"]
     assert "custom_headers" not in login
     assert "test-login-key" not in str(response)
+    assert "test-local-key" not in str(response)
 
 
 @pytest.fixture
@@ -304,7 +308,11 @@ async def test_model_get_returns_plaintext_key_only_for_user_configured_models(c
     detail = payload["model"]
     client = detail["model_client_config"]
     if source == "defaults":
-        assert client["api_key"] == "old"
+        # S2 display projection: the stored declaration is shown as the fixed
+        # mask plus status fields — never the plaintext.
+        assert client["api_key"] == "****"
+        assert client["api_key_credential_configured"] == "true"
+        assert client["api_key_credential_is_reference"] == "false"
         assert "model_client_config.api_key" not in detail["write_only_fields"]
     else:
         assert "api_key" not in client
@@ -456,7 +464,9 @@ async def test_shared_registration_and_reload(catalog_state, monkeypatch):
             "model_groups.upsert", "model_groups.delete", "session.selection.set"} <= channel.methods.keys()
     await channel.methods["models.upsert"](None, "request", {"model": {"model_id": "mdl_a", "alias": "fresh"}}, "s")
     assert channel.response["ok"]
-    assert "api_key" not in channel.response["payload"]["model"]["model_client_config"]
+    client = channel.response["payload"]["model"]["model_client_config"]
+    assert client["api_key"] == "****"
+    assert client["api_key_credential_configured"] == "true"
     reload_models.assert_awaited_once()
     assert reload_models.call_args.kwargs["reload_options"]["reload_scopes"] == ["model"]
 

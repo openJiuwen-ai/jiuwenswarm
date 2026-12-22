@@ -42,8 +42,17 @@ from jiuwenswarm.common.config import (
     get_config_raw,
     get_available_models,
     get_default_models,
+    stored_model_credential_values_by_id,
     raw_model_credential_references_by_id,
     update_default_models_in_config,
+)
+from jiuwenswarm.common.credentials.fields import (
+    LEGACY_CREDENTIAL_MASKS,
+    CredentialFieldError,
+    credential_error_payload,
+    normalize_credential_action,
+    project_credential,
+    project_custom_headers,
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
 from jiuwenswarm.common.security.security_gateway import (
@@ -494,13 +503,36 @@ def _merge_models_for_replace_all(
     """Merge the frontend draft with the persisted YAML so that env-var placeholders
     (``${VAR:-default}``) survive when the user edits unrelated fields.
 
-    For each frontend entry that carries an ``origin_index`` pointing at a still-existing
-    persisted entry, we deep-copy the raw entry (preserving placeholders, custom_headers,
-    etc.) and only overwrite the fields whose value differs from the resolved snapshot
-    the frontend was originally shown. New entries (no ``origin_index``) fall back to
-    encrypting/storing the frontend payload verbatim.
+    Matching is by stable ``model_id`` first; a carried ``origin_index`` that
+    disagrees with the model_id-resolved record is a concurrent-modification
+    signal and rejects the whole batch. For each merged entry the persisted
+    record is deep-copied (preserving placeholders, custom_headers, etc.) and
+    only overwritten where the submitted value differs from the resolved
+    snapshot the frontend was originally shown. New entries (no
+    ``origin_index``) fall back to encrypting/storing the frontend payload
+    verbatim.
+
+    api_key follows the field-level write protocol: ``api_key_action`` =
+    keep / replace / clear is consumed here (never persisted), and old
+    clients without an action keep the stored declaration when the incoming
+    value is missing / empty / a display mask, replacing it otherwise —
+    never by "contains an asterisk".
     """
     import copy as _copy
+
+    seen_model_ids: dict[str, int] = {}
+    for position, item in enumerate(parsed):
+        model_id = str(item.get("model_id") or "").strip()
+        if not model_id:
+            continue
+        if model_id in seen_model_ids:
+            raise CredentialFieldError(
+                f"duplicate model_id in batch: {model_id}",
+                field=f"models[{position}].model_id",
+                detail_key="config.errors.modelsBatchIdentityConflict",
+                detail_params={"modelId": model_id},
+            )
+        seen_model_ids[model_id] = position
 
     out: list[dict[str, Any]] = []
     for item in parsed:
@@ -511,7 +543,23 @@ def _merge_models_for_replace_all(
             origin_idx = next((i for i, entry in enumerate(raw_defaults)
                                if isinstance(entry, dict) and entry.get("model_id") == requested_model_id), None)
             if origin_idx is None:
-                raise ConfigPanelBadRequest(f"unknown model_id: {requested_model_id}")
+                raise CredentialFieldError(
+                    f"unknown model_id: {model_id} (the stored list changed; refresh and retry)",
+                    field="model_id",
+                    detail_key="config.errors.modelsBatchIdentityConflict",
+                    detail_params={"modelId": str(model_id)},
+                )
+            carried_index = item.get("origin_index")
+            if isinstance(carried_index, int) and carried_index != origin_idx:
+                # Reordered / concurrently modified persisted list: reject the
+                # whole batch instead of silently merging against a stale row.
+                raise CredentialFieldError(
+                    f"origin_index {carried_index} does not match the stored record of model_id {model_id}; "
+                    "the stored list changed — refresh and retry",
+                    field="origin_index",
+                    detail_key="config.errors.modelsBatchIdentityConflict",
+                    detail_params={"modelId": str(model_id)},
+                )
         if not model_id:
             model_id = _new_business_id("mdl")
         raw_entry = None
@@ -587,22 +635,66 @@ def _merge_models_for_replace_all(
             ):
                 new_mcc.pop("endpoint_profile", None)
             new_entry["is_default"] = item["is_default"]
-            # api_key: resolved holds the value shown to the frontend.
-            # exec: references are stored verbatim: the
-            # panel echoes the reference back, and a reference is neither
-            # plaintext (would be encrypted, corrupting it) nor ciphertext.
-            # Unchanged → keep raw (placeholder/ciphertext/reference);
-            # changed → encrypt new plaintext value.
-            if is_reference(str(item["api_key"] or "")) or is_secret_reference(item["api_key"]):
-                new_mcc["api_key"] = item["api_key"]
-            elif item.get("api_key_provided", True) and not _values_match(item["api_key"], resolved_mcc.get("api_key")):
-                new_mcc["api_key"] = encrypt_model_api_key(
-                    item["api_key"],
-                    crypto=crypto,
-                    model_id=str(model_id or ""),
-                    api_base=str(item.get("api_base") or new_mcc.get("api_base") or ""),
-                    field_path="models.defaults.model_client_config.api_key",
-                )
+            # api_key write protocol (consumed before any persistence — the
+            # action itself never reaches the model configuration):
+            # - clear: only allowed when the field may be empty (OAuth
+            #   account providers manage the credential in the token store);
+            # - keep: no new value, the stored declaration survives verbatim
+            #   (placeholder / ciphertext / reference);
+            # - old clients without an action: missing / empty / display-mask
+            #   / unchanged value keeps the raw stored declaration;
+            # - an exec: / sg:// reference is stored verbatim (kept or
+            #   replaced as a whole item), never decrypted;
+            # - a changed plaintext value is encrypted with the provider.
+            incoming_key = str(item["api_key"] or "")
+            api_action = item.get("api_key_action")
+            if api_action == "clear":
+                if not is_openai_account_provider(str(item.get("model_provider") or "")):
+                    raise CredentialFieldError(
+                        "api_key cannot be cleared: the credential is required for this provider",
+                        field="models.api_key",
+                        detail_key="config.errors.credentialClearNotAllowed",
+                        detail_params={"field": "models.api_key"},
+                    )
+                new_mcc.pop("api_key", None)
+            else:
+                # Action validation (last gate before persistence) ...
+                if api_action == "keep" and incoming_key and incoming_key not in LEGACY_CREDENTIAL_MASKS:
+                    raise CredentialFieldError(
+                        "api_key_action is 'keep' but a new value was provided",
+                        field="models.api_key",
+                        detail_key="config.errors.credentialActionValueConflict",
+                        detail_params={"field": "models.api_key"},
+                    )
+                if api_action == "replace" and (not incoming_key or incoming_key in LEGACY_CREDENTIAL_MASKS):
+                    raise CredentialFieldError(
+                        "api_key_action is 'replace' but no new credential value was provided",
+                        field="models.api_key",
+                        detail_key="config.errors.credentialRequired",
+                        detail_params={"field": "models.api_key"},
+                    )
+                # ... then the write decision:
+                # - keep (or an old client's missing / empty / mask value)
+                #   leaves the stored declaration untouched;
+                # - an exec: / sg:// reference is stored verbatim (kept or
+                #   replaced as a whole item), never decrypted;
+                # - a changed plaintext value is encrypted with the provider.
+                if api_action == "keep":
+                    pass
+                elif not incoming_key or incoming_key in LEGACY_CREDENTIAL_MASKS:
+                    pass
+                elif is_reference(incoming_key) or is_secret_reference(incoming_key):
+                    new_mcc["api_key"] = item["api_key"]
+                elif item.get("api_key_provided", True) and not _values_match(
+                    item["api_key"], resolved_mcc.get("api_key")
+                ):
+                    new_mcc["api_key"] = encrypt_model_api_key(
+                        item["api_key"],
+                        crypto=crypto,
+                        model_id=str(model_id or ""),
+                        api_base=str(item.get("api_base") or new_mcc.get("api_base") or ""),
+                        field_path="models.defaults.model_client_config.api_key",
+                    )
         else:
             # New entry — frontend payload is the source of truth.
             new_entry = {
@@ -613,12 +705,16 @@ def _merge_models_for_replace_all(
                         item["api_key"]
                         if is_reference(str(item["api_key"] or ""))
                         or is_secret_reference(item["api_key"])
-                        else encrypt_model_api_key(
-                            item["api_key"],
-                            crypto=crypto,
-                            model_id=str(model_id or ""),
-                            api_base=str(item.get("api_base") or ""),
-                            field_path="models.defaults.model_client_config.api_key",
+                        else (
+                            ""
+                            if str(item["api_key"] or "") in LEGACY_CREDENTIAL_MASKS
+                            else encrypt_model_api_key(
+                                item["api_key"],
+                                crypto=crypto,
+                                model_id=str(model_id or ""),
+                                api_base=str(item.get("api_base") or ""),
+                                field_path="models.defaults.model_client_config.api_key",
+                            )
                         )
                     ),
                     "model_name": item["model_name"],
@@ -668,10 +764,16 @@ def _merge_models_for_replace_all(
                 if isinstance(stored_headers, str) and stored_headers.lstrip().startswith("{"):
                     raw_headers = _parse_custom_headers(stored_headers)
                 if isinstance(headers, dict) and isinstance(raw_headers, dict) and isinstance(previous_headers, dict):
-                    # Keep unedited per-header placeholders when another header changes.
+                    # Keep unedited per-header placeholders when another header
+                    # changes; a display-mask value keeps the raw stored
+                    # declaration (nested auth header values are never shown).
                     headers = {
                         name: raw_headers[name]
-                        if name in raw_headers and name in previous_headers and value == previous_headers[name]
+                        if name in raw_headers
+                        and (
+                            value in LEGACY_CREDENTIAL_MASKS
+                            or (name in previous_headers and value == previous_headers[name])
+                        )
                         else value
                         for name, value in headers.items()
                     }
@@ -757,13 +859,61 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
                 origin_index = int(origin_index_raw)
             except (TypeError, ValueError):
                 origin_index = None
+        # Field-level write protocol: validate the action here and carry the
+        # normalized value into the merge; the action field itself never
+        # reaches the model configuration or persistence.
+        api_key_action = None
+        if item.get("api_key_action") is not None:
+            api_key_action = normalize_credential_action(
+                item.get("api_key_action"), field=f"models[{idx}].api_key"
+            )
         api_key = str(item.get("api_key") or "").strip()
+        if api_key_action == "keep":
+            if api_key and api_key not in LEGACY_CREDENTIAL_MASKS:
+                raise CredentialFieldError(
+                    f"models[{idx}].api_key_action is 'keep' but a new value was provided",
+                    field=f"models[{idx}].api_key",
+                    detail_key="config.errors.credentialActionValueConflict",
+                    detail_params={"field": f"models[{idx}].api_key"},
+                )
+            if origin_index is None:
+                # A new record has no stored declaration to inherit.
+                raise CredentialFieldError(
+                    f"models[{idx}].api_key_action is 'keep' but the model has no stored credential",
+                    field=f"models[{idx}].api_key",
+                    detail_key="config.errors.credentialKeepWithoutStored",
+                    detail_params={"field": f"models[{idx}].api_key"},
+                )
+            api_key = ""
+        elif api_key_action == "replace":
+            if not api_key or api_key in LEGACY_CREDENTIAL_MASKS:
+                raise CredentialFieldError(
+                    f"models[{idx}].api_key_action is 'replace' but no new credential value was provided",
+                    field=f"models[{idx}].api_key",
+                    detail_key="config.errors.credentialRequired",
+                    detail_params={"field": f"models[{idx}].api_key"},
+                )
+        elif api_key_action == "clear":
+            api_key = ""
         api_base = str(item.get("api_base") or "").strip()
         model_provider = normalize_provider_value(str(item.get("model_provider") or ""))
         # OpenAIAccount uses the token store managed by core OAuth, so it does not
         # carry a user-entered api_key in config.
         if not api_key and origin_index is None and not is_openai_account_provider(model_provider):
             raise ConfigPanelBadRequest(f"models[{idx}].api_key is required")
+        # A new record has no stored declaration to inherit: a display
+        # placeholder must not pass the required-credential validation.
+        if (
+            api_key in LEGACY_CREDENTIAL_MASKS
+            and origin_index is None
+            and not is_openai_account_provider(model_provider)
+        ):
+            raise CredentialFieldError(
+                f"models[{idx}].api_key must be a new credential value, not the display placeholder",
+                field=f"models[{idx}].api_key",
+                detail_key="config.errors.credentialRequired",
+                detail_params={"field": f"models[{idx}].api_key"},
+            )
         if model_provider and model_provider not in available_model_providers:
             raise ConfigPanelBadRequest(
                 f"models[{idx}].model_provider must be one of: {available_model_providers}"
@@ -831,6 +981,7 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
             "api_base": api_base,
             "api_key": api_key,
             "api_key_provided": "api_key" in item,
+            "api_key_action": api_key_action,
             "model_provider": model_provider,
             "temperature": temperature,
             "is_default": is_default,
@@ -1138,10 +1289,12 @@ async def models_list_handler(
             models = await asyncio.to_thread(get_default_models, config)
         else:
             models = await asyncio.to_thread(get_available_models, config, auth_session)
-        # 回显凭据：raw map 仅收 exec: 引用条目（引用原文），其余形态
-        # （明文/${VAR}/密文）回落解析链路值——与现状显示一致；${VAR} 原样
-        # 下发会让 replace_all 把占位符判成"已修改"而加密损坏。
+        # 回显凭据走统一外部投影：stored map 覆盖所有存储形态（明文/${VAR}/
+        # 密文/exec: 引用），响应只携带固定掩码与状态字段，不解密、不执行
+        # 外部命令；raw map 仍仅收 exec: 引用条目，用于 custom_headers 的
+        # 引用名识别。
         raw_credentials = await asyncio.to_thread(raw_model_credential_references_by_id)
+        stored_credentials = await asyncio.to_thread(stored_model_credential_values_by_id)
         result = []
         active_model = ""
         for idx, entry in enumerate(models):
@@ -1154,6 +1307,11 @@ async def models_list_handler(
             mco = entry.get("model_config_obj") or {}
             login_model = is_login_model(entry)
             credential_refs = raw_credentials.get(str(entry.get("model_id") or ""), {})
+            stored_values = stored_credentials.get(str(entry.get("model_id") or ""), {})
+            raw_key = stored_values.get("api_key")
+            key_projection = project_credential(
+                None if login_model else (raw_key if raw_key is not None else mcc.get("api_key"))
+            )
             is_default = entry.get("is_default", False)
             model_name = str(mcc.get("model_name", "") or "").strip()
             result_entry = {
@@ -1162,16 +1320,12 @@ async def models_list_handler(
                 "model_id": entry.get("model_id", ""),
                 "model_name": model_name,
                 "api_base": str(mcc.get("api_base") or ""),
-                # 保持旧设置页的编辑/测试/保存协议；登录模型凭据不可下发。
-                # get_config() 已把 exec: 引用替换为解析后明文，引用条目回显
-                # raw 原文（否则明文进浏览器且一次保存就把引用改写成明文）；
-                # 其余形态回落解析值（与现状一致）。
-                "api_key": (
-                    ""
-                    if login_model
-                    else credential_refs.get("api_key", str(mcc.get("api_key") or ""))
-                ),
-                "has_api_key": bool(mcc.get("api_key")),
+                # 保持旧设置页的编辑/测试/保存协议：登录模型凭据不可下发；
+                # 其余形态统一投影为固定掩码 + 状态字段（不解密、不执行命令）。
+                "api_key": key_projection["value"],
+                "has_api_key": key_projection["configured"],
+                "api_key_credential_configured": "true" if key_projection["configured"] else "false",
+                "api_key_credential_is_reference": "true" if key_projection["is_reference"] else "false",
                 "model_provider": str(mcc.get("client_provider") or ""),
                 "temperature": mco.get("temperature"),
                 "reasoning_level": reasoning_level_display(mco.get("reasoning_level")),
@@ -1209,9 +1363,14 @@ async def models_list_handler(
                 headers = mcc.get("custom_headers")
                 header_refs = credential_refs.get("custom_headers", {})
                 if isinstance(headers, dict):
-                    result_entry["custom_headers"] = {**headers, **header_refs}
+                    # 嵌套认证头值不外显：引用名与凭据头名统一投影为掩码。
+                    result_entry["custom_headers"] = project_custom_headers(
+                        headers, reference_names=set(header_refs)
+                    )
                 elif header_refs:
-                    result_entry["custom_headers"] = header_refs
+                    result_entry["custom_headers"] = project_custom_headers(
+                        header_refs, reference_names=set(header_refs)
+                    )
                 elif "custom_headers" in mcc:
                     result_entry["custom_headers"] = None
             # An empty template entry is not a configured model yet; do
@@ -1312,8 +1471,10 @@ async def models_replace_all_handler(
             payload["kv_cache_affinity_auto_disabled"] = True
             payload["kv_cache_affinity_status"] = status
         await channel.send_response(ws, req_id, ok=True, payload=payload)
-    except ConfigPanelBadRequest as exc:
-        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
+    except (ConfigPanelBadRequest, CredentialFieldError) as exc:
+        error_payload = credential_error_payload(exc)
+        error_kwargs = {"payload": error_payload} if error_payload else {}
+        await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST", **error_kwargs)
     except ModelSelectionError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload())
     except Exception as exc:  # noqa: BLE001

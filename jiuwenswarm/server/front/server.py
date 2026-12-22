@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
+from jiuwenswarm.server.front import ws_auth
 from jiuwenswarm.server.front.admission import ExecutionAdmission, RuntimeBackend
 from jiuwenswarm.server.front.connection import ConnectionHandler, process_handshake
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
@@ -20,6 +21,29 @@ from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
 logger = logging.getLogger(__name__)
 _wire_logger = logging.getLogger(f"{__name__}.wire")
 _wire_logger.setLevel(logging.INFO)
+
+
+def _build_legacy_auth_protocol() -> type[Any] | None:
+    """Legacy protocol subclass that carries the peer into admission.
+
+    The legacy ``serve`` option callback only receives ``(path, headers)`` and
+    cannot see the transport peer, so the subclass overrides the protocol's
+    ``process_request`` method to run the shared admission with
+    ``self.remote_address`` (the origin check lives inside the same flow).
+    Returns ``None`` when the legacy server API is unavailable (websockets >= 16).
+    """
+    try:
+        from websockets.legacy.server import WebSocketServerProtocol
+    except ImportError:  # pragma: no cover - websockets >= 16 drops the legacy API
+        return None
+
+    class _AuthServerProtocol(WebSocketServerProtocol):
+        async def process_request(self, path: str, request_headers: Any) -> Any:
+            return await process_handshake(
+                path, request_headers, peer_address=self.remote_address
+            )
+
+    return _AuthServerProtocol
 
 
 class AgentServerFront:
@@ -80,9 +104,17 @@ class AgentServerFront:
             logger.warning("[Front] 服务端已在运行")
             return
         self._websocket_shutdown_deadline = None
+        # Invalid security.ws_auth.mode values must refuse startup; a broken
+        # credential file is logged here and rejects credential-required
+        # handshakes afterwards.
+        ws_auth.ensure_startup_auth(self._host, "Front")
         try:
             from websockets.legacy.server import serve as legacy_serve
 
+            serve_kwargs: dict[str, Any] = {}
+            protocol_cls = _build_legacy_auth_protocol()
+            if protocol_cls is not None:
+                serve_kwargs["create_protocol"] = protocol_cls
             self._server = await legacy_serve(
                 self.connection,
                 self._host,
@@ -92,6 +124,7 @@ class AgentServerFront:
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
                 max_size=AGENT_WS_MAX_MESSAGE_BYTES,
+                **serve_kwargs,
             )
         except ImportError:
             import websockets

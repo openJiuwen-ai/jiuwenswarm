@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 import pytest
@@ -270,7 +270,9 @@ def test_extended_windows_path(monkeypatch, source, expected):
 
 def test_extended_path_preserves_non_windows_relative_paths(monkeypatch):
     monkeypatch.setattr(filesystem_paths, "sys", SimpleNamespace(platform="darwin"))
-    assert filesystem_paths.extended_path(Path("relative/team")) == "relative/team"
+    # PurePosixPath keeps forward slashes on every platform; a plain Path
+    # constructed on Windows would already be normalized to backslashes.
+    assert filesystem_paths.extended_path(PurePosixPath("relative/team")) == "relative/team"
 
 # --- from test_jev_log_integrity.py ---
 
@@ -351,9 +353,18 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
     assert disabled.metadata["browser_runtime_restart"] is True
 
     key = JEV_PROVIDER_DEFAULTS[provider]["api_key_env"]
+    # S2 write protocol: an old-client empty value without an action keeps
+    # the stored declaration; clearing requires the explicit clear action.
+    kept = await adapter.handle(AgentRequest(
+        request_id="keep-key", channel_id="web", session_id="session", req_method=ReqMethod.CONFIG_SAVE_ALL,
+        params={"config": {f"jev_{provider}_api_key": ""}},
+    ))
+    assert kept.ok is True
+    callback.assert_not_awaited()
+    assert dotenv_values(env_path) == credentials
     cleared = await adapter.handle(AgentRequest(
         request_id="clear-key", channel_id="web", session_id="session", req_method=ReqMethod.CONFIG_SAVE_ALL,
-        params={"config": {f"jev_{provider}_api_key": ""}},
+        params={"config": {f"jev_{provider}_api_key": "", f"jev_{provider}_api_key_action": "clear"}},
     ))
     assert cleared.ok is True
     callback.assert_awaited_once()
@@ -375,7 +386,7 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
 
     template = tmp_path / "template.yaml"
     resource = Path(__file__).parents[3] / "jiuwenswarm/resources/config.yaml"
-    template.write_text(yaml.safe_dump({"browser": yaml.safe_load(resource.read_text())["browser"]}), encoding="utf-8")
+    template.write_text(yaml.safe_dump({"browser": yaml.safe_load(resource.read_text(encoding="utf-8"))["browser"]}), encoding="utf-8")
     config_module.migrate_config_from_template(template, config_path)
     migrated = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     for name, value in expected_decision.items():
@@ -421,7 +432,13 @@ def test_asr_saved_config_overrides_stale_process_environment(monkeypatch, tmp_p
     for env_key in env_keys.values():
         monkeypatch.setenv(env_key, 'stale-gateway-value')
     payload = config_service.get_panel()
-    assert {key: payload[key] for key in saved} == saved
+    # Credential fields are display-projected: the non-credential fields keep
+    # the saved values, asr_api_key is the fixed mask (or empty) plus status.
+    assert payload['asr_api_base'] == saved['asr_api_base']
+    assert payload['asr_model'] == saved['asr_model']
+    assert payload['asr_api_key'] == ('****' if saved['asr_api_key'] else '')
+    assert payload['asr_api_key_credential_configured'] == ('true' if saved['asr_api_key'] else 'false')
+    assert payload['asr_api_key_credential_is_reference'] == 'false'
 
 
 def test_ptc_switch_is_exposed_to_front_panel(monkeypatch, tmp_path):
@@ -436,7 +453,13 @@ def test_ptc_switch_is_exposed_to_front_panel(monkeypatch, tmp_path):
     assert payload["ptc_requires_full_access"] == "true"
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_asr_key_is_decrypted_at_config_owner(monkeypatch, tmp_path, fails):
+def test_asr_key_is_projected_without_decryption(monkeypatch, tmp_path, fails):
+    """S2: the panel never decrypts credentials and never echoes plaintext.
+
+    Both a working and a broken crypto provider must leave the payload
+    identical (masked), and neither the plaintext nor the removed
+    asr_api_key_decrypted / asr_credential_error state fields may appear.
+    """
     from jiuwenswarm.common.security import base_crypto
 
     class OwnerCrypto:
@@ -451,15 +474,13 @@ def test_asr_key_is_decrypted_at_config_owner(monkeypatch, tmp_path, fails):
     monkeypatch.setattr(config_service, "get_env_file", lambda: path)
     monkeypatch.setattr(config_service, "_read_raw_config", lambda: {})
     monkeypatch.setattr(base_crypto, "get_crypto_provider", lambda: OwnerCrypto())
-    if fails:
-        payload = config_service.get_panel()
-        assert payload["asr_api_key"] == ""
-        assert payload["asr_credential_error"] == "ASR credential decryption failed at AgentServer"
-        assert "asr_api_key_decrypted" not in payload
-    else:
-        payload = config_service.get_panel()
-        assert payload["asr_api_key"] == "owner-secret"
-        assert payload["asr_api_key_decrypted"] is True
+    payload = config_service.get_panel()
+    assert payload["asr_api_key"] == "****"
+    assert payload["asr_api_key_credential_configured"] == "true"
+    assert payload["asr_api_key_credential_is_reference"] == "false"
+    assert "asr_api_key_decrypted" not in payload
+    assert "asr_credential_error" not in payload
+    assert "owner-secret" not in str(payload)
 
 # --- from test_ttse_config_panel.py ---
 

@@ -251,7 +251,8 @@ async def test_tui_config_get_masks_gitcode_access_token(
     )
 
     payload = server.responses[-1]["payload"]
-    expected = "" if token_source == "empty" else "******"
+    # S2 display projection: the fixed mask replaces the legacy 6-star mask.
+    expected = "" if token_source == "empty" else "****"
     assert payload["auto_harness_gitcode_access_token"] == expected
     assert token not in repr(payload)
 
@@ -302,7 +303,9 @@ async def test_tui_config_set_handles_gitcode_access_token_mask(
     )
     await asyncio.sleep(0)
 
-    if value == "******":
+    # S2 write protocol: a legacy mask or an empty value keeps the stored
+    # declaration; only a real replacement is written (encrypted).
+    if value in ("******", ""):
         assert written == []
         assert encrypted == []
         assert saved == []
@@ -316,6 +319,57 @@ async def test_tui_config_set_handles_gitcode_access_token_mask(
         assert encrypted == [value]
         assert saved == [True]
         assert server.responses[-1]["payload"]["updated"] == [key]
+
+
+@pytest.mark.asyncio
+async def test_tui_config_set_clears_gitcode_access_token_with_action(monkeypatch):
+    """The explicit clear action passes an empty value through unencrypted."""
+    key = "auto_harness_gitcode_access_token"
+    written = []
+    encrypted = []
+    saved = []
+
+    class FakeCryptoProvider:
+        def encrypt(self, raw):
+            encrypted.append(raw)
+            return f"encrypted:{raw}"
+
+    async def clear_cache(*_args, **_kwargs):
+        return None
+
+    async def on_config_saved(*_args, **_kwargs):
+        saved.append(True)
+
+    monkeypatch.setattr(
+        _server_tui_models_handlers,
+        "_get_crypto_provider",
+        lambda: FakeCryptoProvider(),
+    )
+    monkeypatch.setattr(
+        _server_tui_models_handlers, "clear_agent_config_cache", clear_cache
+    )
+    monkeypatch.setitem(
+        _server_tui_models_handlers.CLI_CONFIG_YAML_SETTERS,
+        key,
+        lambda raw: written.append(raw),
+    )
+    server = FakeGatewayServer()
+
+    await _server_tui_models_handlers.config_set_handler(
+        server,
+        object(),
+        "req-token-clear",
+        {key: "stale-value", f"{key}_action": "clear"},
+        "session-1",
+        on_config_saved=on_config_saved,
+    )
+    await asyncio.sleep(0)
+
+    assert written == [""]
+    assert encrypted == []
+    assert saved == [True]
+    assert server.responses[-1]["ok"] is True
+    assert server.responses[-1]["payload"]["updated"] == [key]
 
 
 @pytest.mark.asyncio
