@@ -225,6 +225,42 @@ async def test_turbo_loads_real_main_todo_only_for_owned_turn(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_flash_supplement_restores_turbo_outer_plan_until_new_request(monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import bind_turn_request, reset_turn_request
+    from jiuwenswarm.agents.harness.flash.rails.flash_stream_event_rail import FlashStreamEventRail
+    from jiuwenswarm.agents.harness.flash.rails.flash_todo_rail import FlashTodoRail
+
+    rail = FlashStreamEventRail()
+    flash = FlashTodoRail()
+    flash.bind_task_outputs(rail.publish_tasks)
+    session = _FakeSession()
+    session.get_state = lambda key: None
+    items = TodoItems(TodoSnapshot([
+        {"id": "ppt", "content": "制作PPT", "status": "in_progress"},
+        {"id": "mail", "content": "发送邮件", "status": "pending"},
+    ], "plan", 2))
+    monkeypatch.setattr(flash, "_load_todo_items", AsyncMock(return_value=items))
+    monkeypatch.setattr(rail, "_main_todo_tool", SimpleNamespace(load_todos=AsyncMock(return_value=items)))
+    monkeypatch.setattr(rail, "_rebind_runtime_cwd", lambda **kwargs: None)
+    ctx = SimpleNamespace(session=session, agent=None, extra={}, inputs=InvokeInputs(
+        query="把大纲改成五页", conversation_id=session.get_session_id(),
+    ))
+    token = bind_turn_request(request_id="supplement", is_supplement=True)
+    try:
+        await rail.before_invoke(ctx)
+        await flash.before_invoke(ctx)
+        assert any(frame.type == "task.update" for frame in session.outputs)
+        assert await _turbo_state(rail, session) is True
+    finally:
+        reset_turn_request(token)
+        await flash.after_invoke(ctx)
+        await rail.after_invoke(ctx)
+
+    await _invoke_turn(rail, session, "另做一份旅游PPT")
+    assert await _turbo_state(rail, session) is None
+
+
+@pytest.mark.asyncio
 async def test_turbo_resume_isolated_from_new_turn_and_other_sessions(monkeypatch):
     rail = JiuSwarmStreamEventRail()
     session, other = _FakeSession(), _FakeSession()

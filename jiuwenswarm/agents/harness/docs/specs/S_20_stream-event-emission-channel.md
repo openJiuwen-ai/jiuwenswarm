@@ -63,7 +63,7 @@
 SkillTurbo的新模式在现有工具/文本事件中使用可选turbo_context、turbo_delivery，adapter解析保留任务、外层/子调用和文件归属；不新增事件类型。目录加载和交付总结实际SDK顺序、Flash收尾约束由 `jiuwenswarm/server/runtime/skill_turbo/docs/specs/S_12_model-disclosure-and-delivery.md` 维护；实现/测试记录见同模块F_09。
 
 主会话调用 `skill_acceleration_exec` 时，已有的 `outer_todo_active` 布尔值优先，包括显式的 `False`。
-缺少该值时，StreamEventRail 只在本轮收到已提交的权威 Todo 写入回执，或确认步骤恢复、交互恢复、用户明确续跑后，才通过主会话 Todo 工具读取计划。普通查询不建立计划归属。新请求、任务重置和会话清理均清除旧归属。
+缺少该值时，StreamEventRail 只在本轮收到已提交的权威 Todo 写入回执，或确认步骤恢复、交互恢复、补充请求（`is_supplement=True`）或用户明确续跑后，才通过主会话 Todo 工具读取计划。普通查询不建立计划归属。新请求、任务重置和会话清理均清除旧归属。
 
 本轮已记录计划版本后，较早的写入回执即使晚到也不能降低版本。续跑首次读取时确定计划身份，此后仅接受同一计划且版本未回退的权威快照。异步读取期间若新请求已清除计划归属，丢弃该次读取结果。
 

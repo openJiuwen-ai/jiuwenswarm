@@ -1296,6 +1296,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # "default" would trigger _emit_todo_updated with a bogus session key.
         from jiuwenswarm.server.runtime.skill_turbo.execution_contract import remember_request
         from jiuwenswarm.agents.harness.common.rails.skill_active_state import _is_interrupt_resume_invoke
+        from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import get_turn_request
         interrupt_resume = _is_interrupt_resume_invoke(ctx)
         if self._skill_turbo_adapter is not None and not interrupt_resume:
             remember_request(ctx.session, ctx.inputs.query, self._skill_turbo_request_metadata)
@@ -1307,7 +1308,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._turbo_todo_plans.pop(sid, None)
         if raw_conv_id:
             try:
-                if interrupt_resume:
+                request = get_turn_request(ctx) or {}
+                if interrupt_resume or request.get("is_supplement"):
                     self._turbo_todo_plans[sid] = None
                 if has_pending_step_resume(ctx.session):
                     self._turbo_todo_plans[sid] = None
