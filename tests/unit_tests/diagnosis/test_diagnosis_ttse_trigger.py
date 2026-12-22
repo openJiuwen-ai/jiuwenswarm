@@ -299,3 +299,45 @@ async def test_trigger_dispatches_through_evolution_manager_silent_runner(
         "managed diagnosis 2",
     ]
 
+
+@pytest.mark.asyncio
+async def test_trigger_rejects_disabled_unified_ttse_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unified TTSEEvolutionModule with evolve_enabled=False must return TTSE_UNAVAILABLE."""
+    ttse_module = _FakeRail(evolve_enabled=False)
+    ttse_module.ttse_config = ttse_module._ttse_config
+    dispatched: list[str] = []
+
+    def _dispatch_silent(
+        module_id: str,
+        coro_factory: Any,
+        *,
+        session_id: str | None = None,
+        task_label: str = "",
+    ):
+        dispatched.append(module_id)
+        return SimpleNamespace(accepted=True, reason="accepted")
+
+    manager = SimpleNamespace(
+        get_module=lambda mid: ttse_module if mid == "ttse" else None,
+        dispatch_silent=_dispatch_silent,
+    )
+    child = SimpleNamespace(_evolution_manager=manager, _ttse_rail=None, _instance=object())
+    monkeypatch.setattr(ttse_trigger, "_is_agent_work_session", lambda _sid: True)
+
+    response = await trigger_ttse_induction(
+        agent_manager=SimpleNamespace(
+            get_agent_for_session_nowait=lambda **_kwargs: _channel_agent(child)
+        ),
+        channel_id="web",
+        session_id="sess-unified-disabled",
+        signals=[_signal("tt-disabled")],
+    )
+
+    assert response["ok"] is False
+    assert response["code"] == "TTSE_UNAVAILABLE"
+    assert dispatched == []
+    assert ttse_module.snapshots == []
+
+

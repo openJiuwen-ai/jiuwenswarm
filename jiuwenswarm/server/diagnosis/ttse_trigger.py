@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 MAX_SIGNALS = 50
 _DEFAULT_SUCCESS_THRESHOLD = 0.7
+_TTSE_MODULE_ID = "ttse"
 _background_tasks: set[asyncio.Task[None]] = set()
 
 
@@ -89,7 +90,7 @@ def _extract_ttse_target(adapter: Any) -> tuple[Any | None, Any | None]:
     if manager is not None:
         getter = getattr(manager, "get_module", None)
         if callable(getter):
-            module = getter("ttse")
+            module = getter(_TTSE_MODULE_ID)
             if module is not None:
                 return manager, module
     return None, getattr(adapter, "_ttse_rail", None)
@@ -205,7 +206,9 @@ async def trigger_ttse_induction(
     manager, rail = await _resolve_target(agent, session_id)
     if rail is None:
         return {"ok": False, "error": "TTSE is not enabled for this session", "code": "TTSE_UNAVAILABLE"}
-    config = getattr(rail, "_ttse_config", None)
+    config = getattr(rail, "ttse_config", None)
+    if config is None:
+        config = getattr(rail, "_ttse_config", None)
     if not bool(getattr(config, "evolve_enabled", True)):
         return {"ok": False, "error": "TTSE evolution is disabled", "code": "TTSE_UNAVAILABLE"}
     threshold = float(getattr(config, "success_threshold", _DEFAULT_SUCCESS_THRESHOLD))
@@ -244,7 +247,7 @@ async def trigger_ttse_induction(
                 # an active user conversation turn as already TTSE-dispatched, and
                 # dispatch per-signal so each job keeps its own full 300s budget.
                 receipt = dispatch_silent(
-                    "ttse",
+                    _TTSE_MODULE_ID,
                     lambda j=job: _run_induction(rail, [j]),
                     session_id=None,
                     task_label="diagnosis",

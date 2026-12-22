@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -146,6 +148,23 @@ def test_evolution_sentinel_stream_filter_suppresses_chunked_and_final_sentinels
     emit_final, final_text = f.consume_final(NO_USER_OUTPUT_SENTINEL)
     assert emit_final is False
     assert final_text == ""
+
+    # Chunked fenced sentinel (```xml\n<NO_USER_OUTPUT/>\n```) is buffered and suppressed.
+    f.reset_segment()
+    for token in ("```", "xml\n", "<NO_USER_", "OUTPUT/>\n", "```"):
+        emit, text = f.consume_delta(token)
+        assert emit is False
+        assert text == ""
+    emit_final, final_text = f.consume_final(f"```xml\n{NO_USER_OUTPUT_SENTINEL}\n```")
+    assert emit_final is False
+    assert final_text == ""
+
+    # Normal fenced code block diverges and flushes buffered fence prefix intact.
+    f.reset_segment()
+    assert f.consume_delta("```") == (False, "")
+    assert f.consume_delta("python\n") == (False, "")
+    assert f.consume_delta("print(1)\n") == (True, "```python\nprint(1)\n")
+    assert f.consume_delta("```") == (True, "```")
 
     # Backtick-wrapped sentinel is also suppressed.
     assert is_no_user_output_sentinel(f" `{NO_USER_OUTPUT_SENTINEL}` \n")

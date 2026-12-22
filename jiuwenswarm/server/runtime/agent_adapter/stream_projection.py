@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 from contextlib import aclosing
 from dataclasses import replace
 from typing import Any, AsyncIterator
@@ -210,6 +211,24 @@ class StreamResponsePipeline:
                 (payload, decision, finalized),
             )
         )
+
+    def _should_update_final_answer_content(
+        self,
+        content: str,
+        payload: Mapping[str, Any] | None,
+    ) -> bool:
+        """Guard existing final answer text against overwrite by evolution follow-up rounds."""
+        if not content:
+            return False
+        is_evo_followup = bool(
+            isinstance(payload, Mapping) and payload.get("evolution_followup")
+        )
+        if is_evo_followup and (
+            self.projector.final_answer_content
+            or self.projector.final_answer_chunks
+        ):
+            return False
+        return True
 
     def _schedule_team_a2ui_block(self, payload: dict[str, Any], decision: Any) -> None:
         logger.info(
@@ -687,7 +706,9 @@ class StreamResponsePipeline:
                             request_id=self.rid, channel_id=self.cid
                         )
                         self.projector.a2ui_pending_render_sent = True
-                    if payload_content:
+                    if self._should_update_final_answer_content(
+                        payload_content, data.payload
+                    ):
                         self.projector.final_answer_content = payload_content
                         self.projector.final_answer_chunks.clear()
                     self.history_committer.reset_durable_pending_final()
@@ -839,13 +860,8 @@ class StreamResponsePipeline:
                     )
             if et == "chat.final":
                 next_final_content = str(data.payload.get("content", ""))
-                is_evo_followup = bool(data.payload.get("evolution_followup"))
-                if next_final_content and not (
-                    is_evo_followup
-                    and (
-                        self.projector.final_answer_content
-                        or self.projector.final_answer_chunks
-                    )
+                if self._should_update_final_answer_content(
+                    next_final_content, data.payload
                 ):
                     self.projector.final_answer_content = next_final_content
                     self.projector.final_answer_chunks.clear()
@@ -1055,7 +1071,7 @@ class StreamResponsePipeline:
                         request_id=self.rid, channel_id=self.cid
                     )
                     self.projector.a2ui_pending_render_sent = True
-                if payload_content:
+                if self._should_update_final_answer_content(payload_content, data):
                     self.projector.final_answer_content = payload_content
                     self.projector.final_answer_chunks.clear()
                 self.history_committer.reset_durable_pending_final()
@@ -1166,14 +1182,7 @@ class StreamResponsePipeline:
                 self.history_committer.final_content = str(data.get("content", ""))
         if et == "chat.final":
             next_final_content = str(data.get("content", ""))
-            is_evo_followup = bool(data.get("evolution_followup"))
-            if next_final_content and not (
-                is_evo_followup
-                and (
-                    self.projector.final_answer_content
-                    or self.projector.final_answer_chunks
-                )
-            ):
+            if self._should_update_final_answer_content(next_final_content, data):
                 self.projector.final_answer_content = next_final_content
                 self.projector.final_answer_chunks.clear()
         yield AgentResponseChunk(

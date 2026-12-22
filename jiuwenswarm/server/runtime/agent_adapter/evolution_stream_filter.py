@@ -125,6 +125,50 @@ def is_no_user_output_sentinel(text: str) -> bool:
     return False
 
 
+def _matches_closing_fence_prefix(tail: str) -> bool:
+    """Return True when ``tail`` is empty/whitespace or a prefix of `````."""
+    stripped_tail = tail.strip()
+    return not stripped_tail or "```".startswith(stripped_tail)
+
+
+def _matches_canonical_body_prefix(body: str) -> bool:
+    """Return True when ``body`` prefixes a canonical sentinel or closes one."""
+    if any(sentinel.startswith(body) for sentinel in _CANONICAL_SENTINELS):
+        return True
+    for sentinel in _CANONICAL_SENTINELS:
+        if body.startswith(sentinel):
+            return _matches_closing_fence_prefix(body[len(sentinel):])
+    return False
+
+
+def _could_be_fenced_sentinel_prefix(stripped: str) -> bool:
+    """Return True when ``stripped`` may still complete into a fenced sentinel."""
+    if stripped in ("`", "``"):
+        return True
+    if not stripped.startswith("```"):
+        return False
+    if is_no_user_output_sentinel(stripped):
+        return True
+    after_open = stripped[3:]
+    if not after_open or after_open.isspace():
+        return True
+    if "\n" not in after_open:
+        token = after_open.strip()
+        if token.isalnum():
+            return True
+        return _matches_canonical_body_prefix(token)
+    first_line, rest = after_open.split("\n", 1)
+    first_token = first_line.strip()
+    if first_token and not first_token.isalnum():
+        if first_token not in _CANONICAL_SENTINELS:
+            return False
+        return _matches_closing_fence_prefix(rest)
+    body = rest.lstrip()
+    if not body:
+        return True
+    return _matches_canonical_body_prefix(body)
+
+
 def _could_be_sentinel_prefix(text: str) -> bool:
     stripped = text.lstrip()
     if not stripped:
@@ -132,6 +176,8 @@ def _could_be_sentinel_prefix(text: str) -> bool:
     if len(stripped) > _MAX_SENTINEL_BUFFER_CHARS:
         return False
     if any(sentinel.startswith(stripped) for sentinel in _CANONICAL_SENTINELS):
+        return True
+    if _could_be_fenced_sentinel_prefix(stripped):
         return True
     # Allow a complete sentinel followed only by trailing whitespace/newlines
     # (e.g. "<NO_USER_OUTPUT/>\n" or "<NO_USER_OUTPUT/>  ").
