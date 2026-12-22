@@ -110,8 +110,11 @@ def read_portal_port() -> int | None:
         # the portal may be running while every proxy request reports "not
         # running" with no trace of why (observed as a long-lived web process
         # whose psutil probes kept failing until restart).
+        errno_detail = (
+            f" (errno={exc.errno})" if isinstance(exc, OSError) and exc.errno is not None else ""
+        )
         logger.warning(
-            "Memory Portal endpoint owner check failed (pid=%s, port=%s): %s",
-            pid, port, type(exc).__name__,
+            "Memory Portal endpoint owner check failed (pid=%s, port=%s): %s%s",
+            pid, port, type(exc).__name__, errno_detail,
         )
     return None
