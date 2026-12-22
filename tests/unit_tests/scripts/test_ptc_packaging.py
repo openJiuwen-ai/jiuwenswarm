@@ -128,7 +128,10 @@ def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
     assert "jiuwenswarm_ptc_v8" in spec
     assert '_ptc_native_module = "jiuwenswarm_ptc_v8"' in spec
     assert "find_spec(_ptc_native_module)" in spec
-    assert "_ptc_binary = Path(_ptc_spec.origin)" in spec
+    assert 'f"{_ptc_native_module}.{_ptc_native_module}"' in spec
+    assert "find_spec(_ptc_submodule)" in spec
+    assert "_ptc_binary = Path(_ptc_binary_spec.origin)" in spec
+    assert "_ptc_binary = Path(_ptc_spec.origin)" not in spec
     assert "sys.platform in {\"win32\", \"darwin\"}" in spec
     assert "_ptc_spec.origin" in spec
     assert "jiuwenswarm_ptc_v8*.pyd" not in spec

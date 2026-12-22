@@ -507,7 +507,10 @@ _bundled_binaries = []
 _upx_exclude = []
 
 if ptc_packaging_enabled:
-    # maturin's dotless module-name produces a top-level native extension.
+    # A single-segment maturin module-name is installed as a wrapper package:
+    # ``jiuwenswarm_ptc_v8/__init__.py`` imports the actual extension from the
+    # same package. Resolve the submodule so PyInstaller receives the native
+    # binary rather than the wrapper's ``__init__.py``.
     _ptc_native_module = "jiuwenswarm_ptc_v8"
     _ptc_spec = importlib.util.find_spec(_ptc_native_module)
     if _ptc_spec is None or not _ptc_spec.origin or not os.path.isfile(_ptc_spec.origin):
@@ -515,13 +518,20 @@ if ptc_packaging_enabled:
             "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native module is not installed "
             "in the PyInstaller environment."
         )
-    _ptc_binary = Path(_ptc_spec.origin)
+    _ptc_submodule = f"{_ptc_native_module}.{_ptc_native_module}"
+    _ptc_binary_spec = importlib.util.find_spec(_ptc_submodule)
+    if _ptc_binary_spec is None or not _ptc_binary_spec.origin:
+        raise SystemExit(
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native extension "
+            "could not be resolved from its wrapper package."
+        )
+    _ptc_binary = Path(_ptc_binary_spec.origin)
     if not _ptc_binary.is_file():
         raise SystemExit(
             "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native extension "
             "was not found in the PyInstaller environment."
         )
-    hiddenimports.append(_ptc_native_module)
+    hiddenimports.extend((_ptc_native_module, _ptc_submodule))
     _bundled_binaries.append((str(_ptc_binary), "jiuwenswarm_ptc_v8"))
     _upx_exclude.append(_ptc_binary.name)
 
