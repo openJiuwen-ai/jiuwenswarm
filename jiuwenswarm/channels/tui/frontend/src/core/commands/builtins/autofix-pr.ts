@@ -46,7 +46,7 @@ export function createAutofixPrCommand(): SlashCommand {
         return;
       }
 
-      if (!ctx.mode.startsWith("code.")) {
+      if (!ctx.mode.startsWith("agent.code.") && !ctx.mode.startsWith("team.code.")) {
         ctx.addItem(
           addError(
             ctx.sessionId,

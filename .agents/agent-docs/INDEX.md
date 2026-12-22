@@ -693,6 +693,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261207_1816_im-tui-document-memory](features/F_20261207_1816_im-tui-document-memory.md) | F | TUI 与 IM 适配 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据用户确认的 IM/TUI 接入方案；未另建受管 D 文档。IM 保留原能力，不扩展项目管理，TUI 不包含跨机器直连适配。 |
 
+| <a id="module-tui"></a>`channel-access/tui` | `jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/autofix-pr.ts`（files）<br>`jiuwenswarm/channels/tui/frontend/tests/autofix-pr-command.test.mjs`（files）<br>`jiuwenswarm/channels/tui/frontend/package.json`（files） | [B_20261216_2043_autofix-pr-canonical-code-modes](bugfix/jiuwenswarm/channels/tui/B_20261216_2043_autofix-pr-canonical-code-modes.md) | B | TUI /autofix-pr 模式守卫在 canonical 模式下误拒绝 | xiaozou-second | 无独立 D：修正命令守卫到 canonical 模式命名，不改变 /autofix-pr 的业务流程与模式语义，无独立设计。 |
 <a id="module-jiuwenswarm-channels-tui"></a>
 
 ## jiuwenswarm/channels/tui
