@@ -105,10 +105,16 @@ class TestBuildWarmupConfigBase:
 
     def test_defaults_entry_without_model_client_config_is_backfilled(self) -> None:
         """model_client_config 缺失时应回写 warmup，避免 mock 不生效。"""
+        from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import _mcc_looks_usable
+
         cfg = {"models": {"defaults": [_entry(with_mcc=False)]}}
         with patch("jiuwenswarm.server.runtime.prewarm.get_config", return_value=cfg):
             out = _build_warmup_config_base()
-        assert out["models"]["defaults"][0]["model_client_config"]["client_provider"] == "warmup"
+            other = _build_warmup_config_base()
+        client = out["models"]["defaults"][0]["model_client_config"]
+        assert client["client_provider"] == "warmup"
+        assert _mcc_looks_usable(client)
+        assert client["api_key"] != other["models"]["defaults"][0]["model_client_config"]["api_key"]
 
     def test_legacy_default_without_model_client_config_skipped_safely(self) -> None:
         cfg = {"models": {"default": {}}}

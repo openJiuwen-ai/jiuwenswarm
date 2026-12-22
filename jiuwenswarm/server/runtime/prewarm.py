@@ -92,7 +92,7 @@ def _build_warmup_config_base() -> dict[str, Any]:
             client_provider="warmup",
             model_name=client.get("model_name") or "warmup",
             api_base="https://warmup.invalid",
-            api_key="warmup",
+            api_key=uuid4().hex,  # Nonempty placeholder for model selection, never used for authentication.
             custom_headers={},
         )
     # legacy 单条目
