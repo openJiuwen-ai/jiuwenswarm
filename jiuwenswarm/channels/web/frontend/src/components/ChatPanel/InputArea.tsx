@@ -5598,7 +5598,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               />
                             </div>
                           )}
-                          {!enterprise && personalContextMasterEnabled && (
+                          {!enterprise && !isPtcMode && personalContextMasterEnabled && (
                           <div
                             className="chat-mode-select__option"
                             role="menuitem"
@@ -6932,7 +6932,9 @@ function PermissionSelector({
     : permissionProfile === null && mode === 'agent'
       ? null
       : effectivePermissionProfile(permissionProfile ?? 'default', mode, teamSmartSupported);
-  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
+  const permissionOptions: Permission[] = mode === 'ptc'
+    ? ['full_access']
+    : permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
   const unavailableReason = controlPending ? t('chat.sessionModeSwitch.uncertain')
     : httpReadOnly ? t('chat.config.permission.httpReadOnly')
     : teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;

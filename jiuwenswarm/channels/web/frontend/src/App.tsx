@@ -169,6 +169,7 @@ import {
 import {
   AgentMode,
   MediaItem,
+  type Permission,
   type ChatInputProvenance,
   type ChatSendOptions,
   UserAnswer,
@@ -3125,7 +3126,7 @@ function AppContent({
           'session.permission.get', { session_id: targetId },
         );
         const currentMode = useSessionStore.getState().getRuntime(targetId)?.mode;
-        if (state.read_only || (currentMode !== 'agent' && currentMode !== 'team')) {
+        if (state.read_only || (currentMode !== 'agent' && currentMode !== 'team' && currentMode !== 'ptc')) {
           throw new Error(t('chat.sessionModeSwitch.busy'));
         }
         const confirmed = readSessionPermissionSelection(state.permission_selection);
@@ -3244,6 +3245,46 @@ function AppContent({
     }).catch(() => undefined);
     return () => { disposed = true; };
   }, [canControlPermission, isConnected, isProcessing, mode, request, sessionId]);
+
+  const ensurePtcPermissionForModeSwitch = useCallback(async (
+    targetSessionId: string,
+    currentMode: AgentMode | undefined,
+    targetMode: AgentMode,
+  ): Promise<boolean> => {
+    if (currentMode !== 'ptc' && targetMode !== 'ptc') return true;
+
+    const warnAboutPtcPermission = () => {
+      toast.open({ content: t('chat.ptc.requiresFullAccessNotice'), variant: 'warning' });
+    };
+
+    const pendingRequest = permissionRequestsRef.current.get(targetSessionId);
+    if (pendingRequest && !(await pendingRequest)) return false;
+
+    let draft = permissionDraftsRef.current[targetSessionId];
+    if (draft && targetSessionId !== NEW_CONVERSATION_ID) {
+      if (draft.profile === 'full_access' && !(await commitPermissionDraft(targetSessionId))) return false;
+      draft = permissionDraftsRef.current[targetSessionId];
+    }
+
+    let runtimeSelection = useSessionStore.getState().getRuntime(targetSessionId)?.permissionSelection;
+    let profile: Permission | undefined = draft?.profile
+      ?? runtimeSelection?.profile
+      ?? (targetSessionId === NEW_CONVERSATION_ID || targetSessionId === sessionIdRef.current
+        ? composerPermissionProfile ?? resolveComposerPermissionProfile(serverConfig)
+        : undefined);
+    if (profile === 'full_access') return true;
+
+    await savePermissionSilent({ permissions_profile: 'full_access' });
+    runtimeSelection = useSessionStore.getState().getRuntime(targetSessionId)?.permissionSelection;
+    draft = permissionDraftsRef.current[targetSessionId];
+    profile = targetSessionId === NEW_CONVERSATION_ID
+      ? draft?.profile
+      : runtimeSelection?.profile;
+    if (profile === 'full_access') return true;
+
+    warnAboutPtcPermission();
+    return false;
+  }, [composerPermissionProfile, savePermissionSilent, serverConfig, t]);
 
   const applyConfigSaveUiState = useCallback((appliedWithoutRestart: boolean) => {
     setConfigError(null);
@@ -4334,12 +4375,13 @@ function AppContent({
     // A prompt already sent (including one still being prepared) keeps the mode it was sent in.
     if (chatRuntime?.isProcessing || chatRuntime?.modeSwitchPending || isPromptSubmitInFlight(currentId)) return false;
     const currentSessionRuntime = useSessionStore.getState().getRuntime(currentId);
+    const currentMode = currentSessionRuntime?.mode;
     if ((currentSessionRuntime?.agentGroupBinding || currentSessionRuntime?.agentGroupBindingPending) && targetMode !== 'team') return false;
+    if (!(await ensurePtcPermissionForModeSwitch(currentId, currentMode, targetMode))) return false;
     if (currentId === NEW_CONVERSATION_ID) {
       setMode(NEW_CONVERSATION_ID, targetMode);
       return true;
     }
-    const currentMode = currentSessionRuntime?.mode;
     const inPlace = canSwitchSessionModeInPlace(
       { enterprise: isEnterprise(), transport: getWebTransport() },
       currentMode,
@@ -4350,7 +4392,7 @@ function AppContent({
     }
     enterNewConversation(targetMode);
     return false;
-  }, [enterNewConversation, setMode, switchSessionModeInPlace]);
+  }, [ensurePtcPermissionForModeSwitch, enterNewConversation, setMode, switchSessionModeInPlace]);
 
   const handleSessionInputIntent = useCallback((targetSessionId: string) => {
     if (!targetSessionId || targetSessionId === NEW_CONVERSATION_ID) return;
