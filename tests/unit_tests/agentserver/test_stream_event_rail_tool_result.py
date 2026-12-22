@@ -305,3 +305,15 @@ async def test_emit_tool_result_respects_display_limit(monkeypatch) -> None:
     assert len(payload["display"]) == 100_000
     assert len(payload["error_message"]) <= MAX_TOOL_TEXT_CHARS
     assert len(payload["result"]) <= 100_000
+
+
+def test_rebase_agent_artifact_uses_runtime_cwd(tmp_path, monkeypatch):
+    agent_dir = tmp_path / "agent_default"
+    cwd = tmp_path / "project" / "work"
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_workspace_dir", lambda: agent_dir)
+    rail = JiuSwarmStreamEventRail()
+    rail.set_runtime_cwd_paths(cwd=str(cwd), project_root=str(cwd.parent), workspace=str(tmp_path))
+
+    source = agent_dir / "reports" / "result.pptx"
+    assert rail._rebase_path_from_agent_workspace(str(source)) == str(cwd / "reports" / "result.pptx")
+    assert rail._rebase_path_from_agent_workspace(str(agent_dir / ".checkpoint" / "state")) is None

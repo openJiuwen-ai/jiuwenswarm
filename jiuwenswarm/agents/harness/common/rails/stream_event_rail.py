@@ -732,7 +732,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         paths = self._resolve_runtime_cwd_paths()
         if paths is None:
             return None
-        runtime_cwd, _, _ = paths
+        runtime_cwd = paths[0]
         try:
             from jiuwenswarm.common.utils import get_agent_workspace_dir
         except Exception:
