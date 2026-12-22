@@ -85,8 +85,8 @@ export function WebUIAppearanceHost({ runtime: runtimeOverride }: WebUIAppearanc
     if (branded) document.title = identity?.name ?? DEFAULT_BRAND_NAME;
   }, [branded, identity?.name]);
   useEffect(
-    () => (branded ? setFavicon(document, identity?.favicon ?? DEFAULT_FAVICON) : undefined),
-    [branded, identity?.favicon],
+    () => (branded ? setFavicon(document, identity?.favicon ?? identity?.logo ?? DEFAULT_FAVICON) : undefined),
+    [branded, identity?.favicon, identity?.logo],
   );
 
   useEffect(() => () => {

@@ -43,6 +43,7 @@ def _write_package(root, services, *, entry=True):
         "schemaVersion": 1, "package_type": "extension",
         "package": {"id": "test.services", "version": "1.0.0", "domain": "webui"},
         "frontend": {} if services is None else {"services": services},
+        "appearance": {"identity": {"name": "Demo"}},
     }
     if entry:
         manifest["frontend"]["entry"] = "assets/index.js"

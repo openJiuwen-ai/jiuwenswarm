@@ -136,6 +136,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   let appearanceRevision = 0;
   let appearanceStale = false;
   const localAppearance = new Map<string, LocalAppearance>();
+  let staticAppearance: LocalAppearance[] = [];
   const appearanceListeners = new Set<Listener>();
   let unsubscribeTransport: (() => void) | null = null;
   let started = false;
@@ -632,11 +633,31 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   }
 
   function publishAppearance(): void {
-    const composed = executeBrowserOperation('composeAppearance', latestAppearance, localAppearance.values());
+    const composed = executeBrowserOperation('composeAppearance', latestAppearance, [
+      ...staticAppearance,
+      ...localAppearance.values(),
+    ]);
     if (composed === appearance) return;
     appearance = composed;
     for (const listener of [...appearanceListeners]) listener();
   }
+
+  const setStaticAppearance: WebUIRuntime['setStaticAppearance'] = (packages) => {
+    if (disposed) return;
+    staticAppearance = packages.flatMap((pkg) =>
+      pkg.appearance
+        ? [
+            {
+              packageId: pkg.id,
+              defaults: true,
+              order: pkg.views.find((view) => view.slot === 'application.appearance')?.order ?? 0,
+              change: pkg.appearance,
+            },
+          ]
+        : [],
+    );
+    if (!appearanceHolds) publishAppearance();
+  };
 
   function setLocalAppearance(key: string, packageId: string, order: number, change: WebUIAppearanceChange | null): void {
     if (disposed) return;
@@ -1080,6 +1101,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     getConnectionState: () => connectionState,
     getLastClearReason: (instanceKey) => clearReasons.get(instanceKey),
     getAppearance: () => appearance,
+    setStaticAppearance,
     setLocalAppearance,
     holdAppearance,
     notifyClosed,

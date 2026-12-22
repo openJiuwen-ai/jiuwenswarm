@@ -135,8 +135,10 @@ export function WelcomeMascot({
   const src = custom
     ? (isPlaying && custom.hoverSrc ? custom.hoverSrc : custom.src)
     : (isPlaying ? beeFlyingIcon : beeStaticIcon);
+  // A reused image can still paint the bee while the new mascot loads. Keep the node for its animation.
   return (
     <img
+      key={custom?.src}
       className={custom ? `${className} chat-welcome__banner--mascot` : className}
       src={src}
       alt={altText}

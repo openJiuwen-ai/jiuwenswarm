@@ -4,10 +4,12 @@ System plugins declare settings menus, sections and items through `application.s
 
 When you return to Settings, previously loaded plugin menus appear immediately. The page refreshes the catalog in the background and updates the menus when a plugin is enabled, disabled or uninstalled.
 
-The workspace can open while the WebUI plugin list is being prepared. Enabled WebUI plugins load automatically once the list is published. The page checks the current list when the connection is restored.
+An entry plugin can display a sign-in page before the workspace connects. Reloading the page rechecks sign-in. Ordinary plugins load after workspace configuration is ready.
 
 Settings no longer includes a built-in Extensions menu or startup splash settings page. Plugins can provide their own menus or add items to existing settings sections.
-The web client automatically plays at most one splash per launch. A WebUI splash takes priority. If the current release has none, the client selects the first enabled Gateway splash in the configured order. Skipping, failure, or timeout opens the workspace without another splash. Refreshing or reconnecting does not replay it. Manual previews and the desktop application's built-in launch screen are independent.
+Each launch attempts at most one automatic intro. Plugins can offer settings for sound and playback frequency. After completion, skip, failure or timeout, the application switches when the next page is ready. Reloading and reconnecting do not replay the intro.
+
+If no WebUI intro was selected, the app uses the Gateway playback settings to select an intro plugin. When a sign-in page or another entry page appears first, this selection waits until the entry page allows access to the workspace. The plugin decides whether to play its intro.
 
 A plugin menu without an ordering anchor is appended after existing menus. Older declarations using `after: "extensions"` also append under the missing-anchor rule, so their menus and settings remain available.
 

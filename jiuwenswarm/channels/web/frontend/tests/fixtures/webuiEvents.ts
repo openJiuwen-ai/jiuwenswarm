@@ -29,4 +29,6 @@ export { WebUIRegistry } from '../../src/features/webuiExtensionsV2/webuiRegistr
 export { registerWebUICapabilityProvider, WebUIOpsBuilder, WebUIOpsFactory } from '../../src/features/webuiExtensionsV2/webuiOps.ts';
 export { readInstalledExtensions } from '../../src/features/webuiExtensionsV2/readInstalledExtensions.ts';
 export { publishedWebUIAssetPackage } from '../../src/features/webuiExtensionsV2/packagePaths.ts';
+export { choosePlayback } from '../../src/features/webuiExtensionsV2/playbackSelection.ts';
 export { pageCaller, pageInvocation } from '../../src/features/webuiExtensionsV2/pageInstances.ts';
+export { isLookSlot, lookImages, preloadImages } from '../../src/features/webui/appearance/look.ts';

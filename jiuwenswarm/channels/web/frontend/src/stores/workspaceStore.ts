@@ -7,7 +7,7 @@ import type { ProjectInfo, Session, WorkMode } from '../types';
 import { useChatStore } from './chatStore';
 import { useSessionStore } from './sessionStore';
 import { useCronStore } from './cronStore';
-import { parseChatRoute } from '../multi-session/routing/route';
+import { chatRoutePath, parseChatRoute } from '../multi-session/routing/route';
 
 export const PROJECT_SESSION_PAGE_SIZE = 10;
 const DEFAULT_PROJECT_ID = 'default';
@@ -634,7 +634,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     // 项目菜单没有单会话菜单的当前路由回调，批量归档也必须退出已移除的会话。
     const route = parseChatRoute(window.location.pathname);
     if (route?.kind === 'chat-session' && ids.has(route.sessionId)) {
-      window.history.replaceState(null, '', '/chat/new');
+      window.history.replaceState(null, '', chatRoutePath({ kind: 'chat-new' }));
       window.dispatchEvent(new PopStateEvent('popstate'));
     }
     for (const id of ids) useSessionStore.getState().removeSession(id);

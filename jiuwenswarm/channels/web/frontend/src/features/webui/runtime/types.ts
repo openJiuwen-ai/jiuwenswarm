@@ -240,6 +240,9 @@ export interface WebUIRuntime {
   getLastClearReason?(instanceKey: string): string | undefined;
   /** Current appearance snapshot of the Gateway connection (S_08); null when none was received. */
   getAppearance(): WebUIAppearanceSnapshot | null;
+  setStaticAppearance(
+    packages: readonly import('../../webuiExtensionsV2/readInstalledExtensions').InstalledWebUIExtension[],
+  ): void;
   setLocalAppearance(key: string, packageId: string, order: number, change: WebUIAppearanceChange | null): void;
   /**
    * Keep accepted snapshots back until the returned release is called, then publish the latest one.

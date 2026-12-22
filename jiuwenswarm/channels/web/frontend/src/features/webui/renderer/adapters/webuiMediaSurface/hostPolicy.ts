@@ -2,6 +2,8 @@ import { createContext, useContext } from 'react';
 
 export type MediaSurfaceRole = 'background' | 'splash';
 export type MediaSurfaceEvent = 'ready' | 'heartbeat' | 'complete' | 'error';
+/** The current media or its poster; a null report retires this particular mount. */
+export type MediaSurfacePicture = 'loading' | 'shown' | 'empty';
 
 /** Host-owned media behaviour; plugin props cannot change any of it. */
 export interface MediaSurfaceHostPolicy {
@@ -19,6 +21,8 @@ export interface MediaSurfaceHostPolicy {
   allowLoop: boolean;
   /** Reports mount and unmount so the host can mark the document while a surface is shown. */
   onPresence?: (present: boolean) => void;
+  /** Only the selected instance mounts. Replacing its media retires its previous reporter. */
+  onPicture?: (instanceKey: string) => (picture: MediaSurfacePicture | null) => void;
   /** Playback events for hosts that time the surface, such as the splash gate. */
   onSurfaceEvent?: (event: MediaSurfaceEvent) => void;
 }

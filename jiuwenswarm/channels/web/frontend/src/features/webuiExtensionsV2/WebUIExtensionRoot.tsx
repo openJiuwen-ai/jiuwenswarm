@@ -1,5 +1,5 @@
 import {
-  createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState,
   useSyncExternalStore,
   type CSSProperties, type ReactNode,
 } from 'react';
@@ -9,22 +9,31 @@ import type { WebUISlotScope } from '../webui/catalog/types';
 import type { WebUINormalizedNode, WebUINormalizedTarget } from '../webui/contracts/normalized';
 import type { WebUIStyleOverrides } from '../webui/renderer/types';
 import { useOptionalWebUIAppContext } from '../webui/react/WebUIProvider';
-import type { StartupHint } from '../webui/splash/launch';
+import { resolveLaunch, type SplashLaunch, type StartupHint } from '../webui/splash/launch';
 import { onPluginPackagesChanged, type Declaration as SettingsDeclaration } from '../settings/registry/pluginSettingsCatalog';
-import type { Locale, ExtensionContext, ConversationListItemContext } from './extensionSdkTypes';
+import type { ExtensionContext, ConversationListItemContext } from './extensionSdkTypes';
 import { readCurrentWebUIStartup, webUIDeploymentPath, type WebUIStartup } from './readInstalledExtensions';
 import { WebUIRegistry, type RegisteredView } from './webuiRegistry';
+import { EntryRecovery } from './EntryRecovery';
+import { ENTRY_INITIALIZATION_MS } from './entryPublication';
+import { beginPlaybackCheck, type PlaybackCheck } from './playbackSelection';
 import { combineSignals } from './combineSignals';
 import { NeutralBrand, STATIC_NEUTRAL_ID } from '../webui/react/WebUISplashGate';
 import { WebUIExtensionView, type EntryFrameStatus } from './WebUIExtensionView';
 import './extensionHost.css';
 
 interface ExtensionRuntimeContext {
+  launch: SplashLaunch;
+  entry?: RegisteredView;
+  indexUrl?: string | null;
+  /** The initial release, superseded by the one verified by the entry. */
+  descriptor: WebUIStartup | null;
+  revision: () => number;
+  entered: (verified?: WebUIStartup) => void;
   registry: WebUIRegistry;
-  hasInitialRelease: boolean;
   prepareSplash: (
     hint: () => Promise<StartupHint>, signal: AbortSignal, selected: () => void,
-  ) => Promise<RegisteredView | null>;
+  ) => Promise<RegisteredView | null | undefined>;
 }
 
 const context = createContext<ExtensionRuntimeContext | null>(null);
@@ -53,19 +62,81 @@ export function useWebUIPagePublication(page: string, ready = true): void {
   }, [page, ready, openPage]);
 }
 
-export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subscribeConnectionReady, children }: {
+interface ReleaseCheck {
+  startup: WebUIStartup;
+  playback: PlaybackCheck;
+}
+
+type Opening = Awaited<ReturnType<WebUIRegistry['loadOpening']>>;
+
+/** Only a declared entry delays mounting the workspace. Static appearance is prepared alongside it. */
+function useOpening(registry: WebUIRegistry, startup: WebUIStartup | null, launch: SplashLaunch) {
+  const [plan, setPlan] = useState<Opening | 'pending' | 'unavailable' | null>(
+    startup?.beforeWorkspace && startup.indexUrl ? 'pending' : null,
+  );
+  useLayoutEffect(() => {
+    if (!startup?.indexUrl || !startup.beforeWorkspace) return;
+    const request = new AbortController();
+    const timeout = window.setTimeout(() => {
+      request.abort();
+      setPlan('unavailable');
+    }, ENTRY_INITIALIZATION_MS);
+    // Once only the optional intro remains, its own deadline governs the wait.
+    const endEntryWait = () => window.clearTimeout(timeout);
+    void registry
+      .loadOpening(startup, request.signal, { beforeWorkspace: true, play: !launch.completed, endEntryWait })
+      .then(
+        (result) => {
+          if (!request.signal.aborted) setPlan(result);
+        },
+        (error) => {
+          if (request.signal.aborted) return;
+          console.error('WebUI opening failed', error);
+          setPlan('unavailable');
+        },
+      )
+      .finally(endEntryWait);
+    return () => {
+      endEntryWait();
+      request.abort();
+    };
+  }, [registry, startup, launch]);
+  return plan;
+}
+
+export function WebUIExtensionRoot({
+  startup,
+  initialCheck,
+  subscribePublicationChanged,
+  subscribeConnectionReady,
+  children,
+}: {
+  initialCheck?: PlaybackCheck;
   startup: WebUIStartup | null;
   subscribePublicationChanged: (listener: () => void) => () => void;
   subscribeConnectionReady?: (listener: () => void) => () => void;
   children: ReactNode;
 }) {
-  const registry = useMemo(() => new WebUIRegistry(), []);
+  const [registry] = useState(() => new WebUIRegistry(undefined, initialCheck));
   const snapshot = useSyncExternalStore(registry.subscribe, registry.getSnapshot);
-  const [selected, setSelected] = useState<WebUIStartup | null>(null);
+  const [launch] = useState(() => resolveLaunch(window.jiuwenDesktop?.launchId));
+  const plan = useOpening(registry, startup, launch);
+  const [selected, setSelected] = useState<ReleaseCheck | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
   const page = useRef<string>();
-  const initial = useRef(startup);
+  const firstCheck = registry.initialPlayback;
+  const initial = useRef<ReleaseCheck | null>(startup ? { startup, playback: firstCheck } : null);
   const checkOnFirstPage = useRef(false);
+  const revision = useRef(0);
+  const [released, setReleased] = useState<WebUIStartup | null>(null);
+  const entered = useCallback(
+    (verified?: WebUIStartup) => {
+      // Revalidation continues the initial discovery, including its snapshot of the saved choice.
+      if (verified) initial.current = { startup: verified, playback: firstCheck };
+      setReleased(verified ?? startup);
+    },
+    [firstCheck, startup],
+  );
   const opening = useRef<{ request: AbortController; selected: boolean }>();
   const deploymentPath = startup ? webUIDeploymentPath(startup) : appRoutePath('/').slice(0, -1);
   const refreshRequest = useRef<AbortController>();
@@ -78,11 +149,12 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
     registry.dispose();
   }, [registry]);
   useLayoutEffect(() => {
-    if (selected) void registry.loadInstalled(selected);
+    if (selected) void registry.loadInstalled(selected.startup, selected.playback);
   }, [registry, selected]);
   const refreshPublication = useCallback(() => {
     // A change before the workspace opens invalidates the document's index without loading it early.
     if (page.current === undefined || opening.current) {
+      revision.current++;
       initial.current = null;
       opening.current?.request.abort();
       return;
@@ -91,12 +163,18 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
     refreshRequest.current?.abort();
     const request = new AbortController();
     refreshRequest.current = request;
+    const playback = beginPlaybackCheck();
     void readCurrentWebUIStartup(deploymentPath, request.signal).then((next) => {
       if (request.signal.aborted) return;
       setCheckFailed(false);
       const unavailableRelease = registry.getSnapshot().unavailableRelease;
-      setSelected((previous) => previous?.indexUrl === next.indexUrl
-        && previous !== unavailableRelease ? previous : next);
+      // A connection-ready check of the same verified release is not a new playback decision.
+      const checked = initial.current;
+      setSelected((previous) => {
+        if (previous?.startup.indexUrl === next.indexUrl && previous.startup !== unavailableRelease) return previous;
+        if (!previous && checked?.startup.indexUrl === next.indexUrl && checked.startup !== unavailableRelease) return checked;
+        return { startup: next, playback };
+      });
     }).catch((error) => {
       if (request.signal.aborted) return;
       console.error('WebUI publication check failed', error);
@@ -112,7 +190,11 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
     else refreshPublication();
   }, [refreshPublication]);
   const prepareSplash = useCallback<ExtensionRuntimeContext['prepareSplash']>(async (hint, lifetime, onSelected) => {
-    if (!/^https?:$/.test(location.protocol) || initial.current?.indexUrl === null) return null;
+    if (plan && typeof plan !== 'string') {
+      if (plan.splash !== null) onSelected();
+      return plan.splash;
+    }
+    if (!/^https?:$/.test(location.protocol) || initial.current?.startup.indexUrl === null) return null;
     const round = { request: new AbortController(), selected: false };
     opening.current = round;
     const finish = () => {
@@ -122,7 +204,7 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
     };
     lifetime.addEventListener('abort', finish, { once: true });
     try {
-      const candidates = initial.current?.indexUrl ? true : (await hint()).webuiCandidates;
+      const candidates = initial.current?.startup.indexUrl ? true : (await hint()).webuiCandidates;
       if (candidates === false && !round.request.signal.aborted) return null;
       // A publication notice can supersede either the descriptor or the index while it is being read.
       // Restart discovery within the same deadline, never the selected animation.
@@ -132,14 +214,21 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
         if (round.request.signal.aborted) round.request = new AbortController();
         const signal = combineSignals(round.request.signal, lifetime);
         try {
-          const current = initial.current ?? await readCurrentWebUIStartup(deploymentPath, signal, 'splash');
+          const check = initial.current ?? {
+            playback: beginPlaybackCheck(),
+            startup: await readCurrentWebUIStartup(deploymentPath, signal, 'splash'),
+          };
           signal.throwIfAborted();
-          if (!current.indexUrl) return null;
-          initial.current = current;
-          return await registry.loadSplash(current, signal, () => {
-            round.selected = true;
-            onSelected();
+          if (!check.startup.indexUrl) return null;
+          initial.current = check;
+          const result = await registry.loadOpening(check.startup, signal, {
+            beforeWorkspace: false,
+            onSelected() {
+              round.selected = true;
+              onSelected();
+            },
           });
+          return result.splash;
         } catch (error) {
           if (!round.request.signal.aborted || round.selected || lifetime.aborted) throw error;
         }
@@ -148,7 +237,7 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
       lifetime.removeEventListener('abort', finish);
       finish();
     }
-  }, [deploymentPath, loadFirstPage, registry]);
+  }, [deploymentPath, loadFirstPage, registry, plan]);
   const openPage = useCallback((next: string) => {
     if (page.current === next) return;
     const first = page.current === undefined;
@@ -178,6 +267,8 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
     };
   }, [refreshPublication, subscribeConnectionReady, subscribePublicationChanged]);
 
+  if (plan === 'pending') return <ExtensionCover />;
+  if (plan === 'unavailable') return <EntryRecovery issue="entryUnavailable" />;
   const busy = [...snapshot.errors.values()].includes('PACKAGE_IN_USE');
   const workspace = <pageContext.Provider value={openPage}>
     {checkFailed || snapshot.unavailableRelease ? (
@@ -193,13 +284,24 @@ export function WebUIExtensionRoot({ startup, subscribePublicationChanged, subsc
     {children}
   </pageContext.Provider>;
   return (
-    <context.Provider value={{ registry, hasInitialRelease: !!startup?.indexUrl, prepareSplash }}>
+    <context.Provider
+      value={{
+        registry,
+        launch,
+        entry: released ? undefined : plan?.entry,
+        indexUrl: startup?.indexUrl,
+        descriptor: released ?? startup,
+        revision: () => revision.current,
+        entered,
+        prepareSplash,
+      }}
+    >
       {workspace}
     </context.Provider>
   );
 }
 
-export function ExtensionCover({ locale: _locale }: { locale: Locale }) {
+export function ExtensionCover() {
   if (document.getElementById(STATIC_NEUTRAL_ID)) return null;
   return <div className="webui-splash" data-look="neutral" data-testid="web-extensions-boot"><NeutralBrand /></div>;
 }
@@ -211,6 +313,7 @@ interface ExtensionSlotProps {
   sessionId?: string;
   sessionKey?: string;
   workMode?: ExtensionContext['workMode'];
+  enterWorkspace?: (signal: AbortSignal) => Promise<void>;
   setDraft?: (text: string) => void;
   setService?: (serviceId: string) => void | Promise<void>;
   packageId?: string;
@@ -265,6 +368,7 @@ function ExtensionSlot({
   // Every view of the slot is mounted while a host shows the slot, and is notified once from its mount.
   // What a view draws from the notification stays with the slot until the slot leaves.
   return snapshot.views.filter((view) => view.declaration?.slot === slot
+    && (view.declaration.entryMode !== 'beforeWorkspace' || !!bindings.enterWorkspace)
     && view.declaration.scope === scope
     && (!packageId || (view.activation.packageId === packageId && (instanceKey === undefined
       || (view.declaration.instanceKey ?? view.id) === instanceKey))))

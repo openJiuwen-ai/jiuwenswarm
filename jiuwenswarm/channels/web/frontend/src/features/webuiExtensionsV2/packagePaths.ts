@@ -1,4 +1,5 @@
 export const deploymentPathPattern = /^(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9._~-]+)*$/;
+export const activationPattern = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
 export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 // Core validates versions. The Web resource route requires one non-hidden path segment.
 export const versionPattern = /^(?!\.)[a-zA-Z0-9.+-]+$/;

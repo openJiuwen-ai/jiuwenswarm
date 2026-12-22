@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="default" data-color-mode="light">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="icon" type="image/png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f5f7f9" />
     <meta name="workswarm-iframe-host-isolation" content="__JIUWEN_IFRAME_HOST_ISOLATION_VALUE__" />
@@ -11,8 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <!--
       启动中性层（Gateway S_09）：与 Electron 加载页一致，首帧即显示，由前端门控接管后移除。
-      上次判定没有开场或本次启动已完成开场、且上次外观准备没有外观提供者时不显示；脚本始终未接管时 20 秒后自动隐藏。
-      上次生效的标识（名称、Logo、标签图标）先用于中性层与浏览器标签，门控结束后由本次的外观替换。
+      已发布静态身份直接用于首屏，首个可见页面或媒体接管后撤除。没有静态声明时保留普通启动策略。
     -->
     <style>
       #workswarm-neutral { position: fixed; inset: 0; z-index: 2147483646; display: flex; flex-direction: column;
@@ -20,6 +19,11 @@
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         animation: workswarm-neutral-timeout 0s linear 20s forwards; }
       #workswarm-neutral img { width: 64px; height: 64px; border-radius: 16px; object-fit: contain; }
+      #workswarm-neutral[data-waiting] { z-index: 2147483647; animation: none; }
+      #workswarm-neutral iframe { width: 72px; height: 72px; border: 0; pointer-events: none; }
+      #workswarm-neutral iframe + img { display: none; }
+      #workswarm-neutral[data-layout="viewport"] :is(img, iframe) { width: 100%; height: 100%; border-radius: 0; }
+      #workswarm-neutral[data-layout="viewport"] div { display: none; }
       #workswarm-neutral .workswarm-neutral__name { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
       #workswarm-neutral .workswarm-neutral__spinner { width: 32px; height: 32px; border-radius: 50%;
         border: 3px solid rgba(148, 163, 184, 0.2); border-top-color: #60a5fa; animation: workswarm-neutral-spin 1.5s linear infinite; }
@@ -30,7 +34,7 @@
   </head>
   <body>
     <div id="workswarm-neutral" aria-hidden="true">
-      <img src="/logo.svg" alt="" />
+      <img alt="" />
       <div class="workswarm-neutral__name">WorkSwarm</div>
       <div class="workswarm-neutral__spinner"></div>
     </div>
@@ -42,48 +46,120 @@
           return;
         }
         try {
-          // The completion record shares the launch identifier's storage (splash/launch.ts).
-          var desktop = window.jiuwenDesktop && window.jiuwenDesktop.launchId;
-          var launch = desktop || sessionStorage.getItem('workswarm.launch');
-          var completed = (desktop ? localStorage : sessionStorage).getItem('workswarm.splash.completedLaunch');
-          var splash = localStorage.getItem('workswarm.splash.expected') !== '0' && !(launch && completed === launch);
-          // Every page load waits for appearance providers (appearance/preparation.ts).
-          var appearance = localStorage.getItem('workswarm.appearance.expected') === '1';
+          var native = window.jiuwenDesktop;
           var neutral = document.getElementById('workswarm-neutral');
-          if (neutral && !splash && !appearance) neutral.remove();
-          // The identity last shown; only the package's own asset paths are used.
-          var identity = JSON.parse(localStorage.getItem('workswarm.appearance.identity') || 'null');
-          if (!identity || typeof identity !== 'object') return;
+          var descriptor = document.getElementById('workswarm-webui-startup');
+          var startup = descriptor && JSON.parse(descriptor.textContent);
+          if (startup?.builtin_conflicts?.length) return;
+          var candidates = startup?.identities ?? [];
+          candidates.sort(function (a, b) {
+            return a.order - b.order || a.id.localeCompare(b.id);
+          });
+          var selected = candidates[candidates.length - 1];
+          var locale = 'zh';
+          var cached = null;
+          try {
+            locale = localStorage.getItem('i18nextLng')?.startsWith('en') ? 'en' : 'zh';
+            var launch = native?.launchId || sessionStorage.getItem('workswarm.launch');
+            var completed = (native?.launchId ? localStorage : sessionStorage).getItem(
+              'workswarm.splash.completedLaunch',
+            );
+            var splash = localStorage.getItem('workswarm.splash.expected') !== '0' && !(launch && completed === launch);
+            var appearance = localStorage.getItem('workswarm.appearance.expected') === '1';
+            if (!selected && !startup?.beforeWorkspace && !splash && !appearance) neutral?.remove();
+            if (!selected && !(startup && (!startup.indexUrl || startup.beforeWorkspace))) {
+              cached = JSON.parse(localStorage.getItem('workswarm.appearance.identity') || 'null');
+            }
+          } catch (error) {
+            // Storage is optional. The committed release remains usable without it.
+          }
+          var identity = selected ? selected.identity : cached;
+          if (!identity || !neutral) return;
+          // The server resolves package paths. Pin first-paint assets (including cached ones)
+          // to this release without parsing the deployment path or encoded package version again.
+          var index = startup?.indexUrl;
+          var packages = typeof index === 'string' && index.startsWith('/') && /\/webui\/releases\/[a-f0-9]{64}\/index\.json$/.test(index)
+            ? index.replace(/index\.json$/, 'packages/')
+            : null;
           var asset = function (value) {
-            return typeof value === 'string' && value.indexOf('/extension-assets/') === 0 ? value : null;
+            if (typeof value !== 'string') return null;
+            if (!selected && value.startsWith('/extension-assets/')) return value;
+            if (!packages || !value.startsWith(packages) || !/\.(png|svg|webp|gif|html)$/.test(value)) return null;
+            var url = new URL(value, window.location.href);
+            return url.origin === window.location.origin && url.pathname === value ? value : null;
           };
-          var shown = neutral && neutral.isConnected;
-          var name = shown && neutral.querySelector('.workswarm-neutral__name');
-          var image = shown && neutral.querySelector('img');
-          if (typeof identity.name === 'string' && identity.name) {
-            document.title = identity.name;
-            if (name) name.textContent = identity.name;
-          } else if (identity.name === '') {
-            // A package that left the name out shows none at the next start either.
-            document.title = '';
-            if (name) name.remove();
+          var name = typeof identity.name === 'string' ? identity.name : identity.name?.[locale];
+          var caption = neutral.querySelector('.workswarm-neutral__name');
+          if (typeof name === 'string') {
+            document.title = name;
+            if (name) caption.textContent = name;
+            else caption.remove();
           }
-          var logo = asset(identity.logo);
-          if (logo && image) {
-            image.onerror = function () { image.onerror = null; image.src = '/logo.svg'; };
-            image.src = logo;
-          }
-          var favicon = asset(identity.favicon);
+          var favicon = asset(identity.favicon) || asset(identity.logo);
           var link = document.querySelector('link[rel="icon"]');
           if (favicon && link) {
-            var suffix = favicon.split(/[?#]/, 1)[0].toLowerCase().match(/\.(png|svg|webp|gif)$/);
-            if (suffix) link.type = suffix[1] === 'svg' ? 'image/svg+xml' : 'image/' + suffix[1];
+            var suffix = favicon
+              .split(/[?#]/, 1)[0]
+              .toLowerCase()
+              .match(/\.(png|svg|webp|gif)$/)?.[1];
+            if (suffix) link.type = suffix === 'svg' ? 'image/svg+xml' : 'image/' + suffix;
             else link.removeAttribute('type');
             link.href = favicon;
+          }
+          if (!neutral.isConnected) return;
+          var media = selected && identity.splash;
+          var reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+          var src = asset(media?.src);
+          var image = neutral.querySelector('img');
+          var logo = asset(identity.logo);
+          var poster = asset(media?.poster);
+          if (selected) neutral.dataset.waiting = 'static';
+          if (src && media.layout === 'viewport') neutral.dataset.layout = 'viewport';
+          if (src && media.label?.[locale]) caption.textContent = media.label[locale];
+          if (src && media.kind === 'image') {
+            var fragment =
+              src.endsWith('.svg') && media.layout === 'viewport'
+                ? '#' + locale + (reduced ? '-reduced-motion' : '')
+                : '';
+            image.src = src + fragment;
+          } else if (poster || logo) image.src = poster || logo;
+          image.onerror = function () {
+            image.onerror = null;
+            neutral.removeAttribute('data-layout');
+            image.src = '/logo.svg';
+          };
+          if (media?.kind === 'html' && src && !reduced) {
+            var frame = document.createElement('iframe');
+            frame.setAttribute('sandbox', 'allow-scripts');
+            frame.setAttribute('allow', "autoplay 'none'");
+            frame.referrerPolicy = 'no-referrer';
+            frame.tabIndex = -1;
+            frame.title = media.label?.[locale] || name || 'WorkSwarm';
+            frame.onload = function () {
+              frame.contentWindow?.postMessage(
+                {
+                  type: 'webui.surface',
+                  version: 1,
+                  event: 'start',
+                  context: { role: 'background', visible: true, reducedMotion: false, muted: true, locale: locale },
+                },
+                '*',
+              );
+            };
+            frame.src = src;
+            neutral.prepend(frame);
           }
         } catch (error) {
           // Storage may be unavailable; the gate still removes the layer and shows the current brand.
         }
+      })();
+    </script>
+    <script>
+      (function () {
+        var initialLogo = document.querySelector('#workswarm-neutral img:not([src])');
+        if (initialLogo) initialLogo.src = '/logo.svg';
+        var initialIcon = document.querySelector('link[rel="icon"]:not([href])');
+        if (initialIcon) initialIcon.href = '/favicon.png';
       })();
     </script>
     <div id="root">

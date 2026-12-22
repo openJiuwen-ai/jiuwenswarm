@@ -7,6 +7,8 @@ author_email: xiaoyao42@huawei.com
 modules: [extension-webui, web-channel, web-ui]
 files:
   - jiuwenswarm/channels/web/app_web.py
+  - jiuwenswarm/channels/web/webui_startup.py
+  - jiuwenswarm/channels/web/frontend/src/features/webui/
   - jiuwenswarm/channels/web/service_requests.py
   - jiuwenswarm/channels/web/frontend/vite.config.ts
   - jiuwenswarm/channels/web/frontend/src/features/webuiExtensionsV2/
@@ -16,11 +18,47 @@ files:
 
 # WebUI 插件宿主契约
 
+## 发布与启动
+
+WebUI 包声明 `package.domain = "webui"`。包根包含 `manifest.json` 和 `assets/`，槽位贡献使用 `ui.apiVersion = 1`。交互包必须提供 `frontend.entry` 指向的浏览器 ESM 和同步 `register(registrar)`。仅提供静态外观且无交互项的包可省略 `frontend`。普通安装、内置安装和在线升级遵循 V2 包管理规则。
+
+发布器在 `/webui/releases/<digest>/index.json` 保存不可变索引，记录资源清单、摘要、代次和依赖。Web 服务在读取资源时核对当前启用状态、代次、版本及文件内容。桌面启动描述只接受本次服务启动的发布。清单尚未发布时，Web 客户端向部署前缀下的 `/webui/current.json` 请求本轮描述。`Prefer: wait=15` 允许服务端等待 15 秒，204 表示仍待发布，已提交的空发布有独立索引。内置冲突先于插件执行，企业登录及专用窗口沿用各自入口。
+
+每个应用页面只创建一套 Runtime、Registry 和 EventBus。启动阶段按同一索引和依赖顺序提前注册选中的开场、前置入口及依赖。完整发布复用未换代的激活实例，子集不撤销其他包。工作台首次取得服务配置后加载普通视图和设置，连接就绪、恢复及收到 `webui.publication.changed` 后重新检查发布。
+
+应用启动或发布检查读取的清单都通过页内 EventBus 的两个宿主 Handler 生效。`extension.plan` 读取已发布索引，按包版本、发布的 activation 和依赖决定哪些已注册的包可以复用。显式重载、包的已发布声明或静态资源哈希改变时，发布器按依赖顺序更新目标包和直接、间接依赖者的 activation。内容、依赖都未变化的包在冷启动后沿用同一代次。读取发布索引时逐包校验，并拒绝重复包 ID。`extension.apply` 导入新模块，检查在途调用和依赖，完成本页的注册、替换和释放。更新的发布请求会取消旧计划。宿主调用这两个管理事件。插件通过 Registrar 登记业务事件。同级公共消息处理函数按发布索引中的包顺序执行，同包按登记顺序执行，模块导入完成的先后不影响顺序。
+
+### 身份和开场
+
+`manifest.appearance` 提供静态外观，路径相对包根。动态视图用 `ops.assets.url` 取得当前包的发布地址，调用 `ops.appearance.apply` 替换指定部件。同包设置视图仅在本包外观声明已挂载时可更新外观。撤回动态值后恢复静态部件。选中整个 `identity` 后不从落选主题拼接字段。
+
+WebUI 身份支持 `name`、`logo`、`favicon`、`sidebarLogo` 以及静音等待画面 `splash`。画面包含 `kind`（`image` 或 `html`）、`src`，以及可选的 `layout`（`center` 或 `viewport`）、双语 `label` 和 `poster`。静态名称可用双语对象或兼容字符串，动态名称为字符串。静态 `identity.appIcon` 按 `macos`、`windows`、`linux` 提供平台图标。构建字段不参与运行时外观。普通贡献缺失的展示字段取自原生默认值。Gateway 的身份协议保持原有字段。
+
+`application.splash` 是独立开场。贡献项可在 `splash` 同级声明 `startup` 列表。每项包含唯一 `id`、包内 HTML `src`、`policy`（`session`、`daily` 或 `version`），可附带 `poster` 和 `audio`。插件通过 `ops.splash.select({intent, id, enabled, sound, volume?, policy?})` 指定下次选择。音量范围为 0 至 1，默认 1。定向交互使用 `select`，初始化使用 `restore`。冲突返回 false，校验或存储失败抛错。`id: null` 仅撤销本包，`enabled: false` 保留选择并停播。
+
+- 浏览器宿主按源保存提供者的包 ID、激活代次、选项 ID 和启用状态。插件在 `ui.ready` 中从自身设置决定播放频率、媒体和声音。自动恢复不覆盖其他包或同代的不同选择。同包换代时，首屏视图仅可接替启动检查开始后未变化的旧记录。只有完整发布生效才清理仍未变化的退役记录。发布待定、加载失败及损坏的索引不触发清理。损坏的选择只能由用户主动替换。
+
+用户选择优先于默认排序。每次启动最多自动尝试一个开场，刷新和重连不会重播。仅声明静态外观不推迟工作台挂载。开场展示超时只结束本次播放机会。入口与开场共用的依赖按入口所需模块处理。入口模块加载成功后，独立开场模块另计 1.5 秒，不与入口的 15 秒加载时限叠加判断。开场超时不能使已就绪的入口失效。完整阶段复用同一代次在途的导入，先注册独立包。迟到模块及其依赖者只能在发布仍有效时继续注册普通功能。前置阶段不等待工作台的外观视图。
+
+### 工作台入口
+
+`application.entry` 默认使用原有欢迎弹层。仅 WebUI 贡献项可以显式设置 `entryMode: "beforeWorkspace"`。每次加载页面都重新选择，只有唯一候选生效。该入口单独显示，工作台、工作台连接及远程开场与外观请求在放行后启动。没有候选、多个候选或技术加载失败时进入原生工作台。业务登录失败时插件保留操作界面。首次初始化正常结束却没有渲染、清空或进入意图时按技术失败处理。入口首帧显示前保留等待画面。主动清空、首次初始化无响应、当前挂载的进入请求被取消或无法核对发布时显示重试。清空视图与等待时间均不代表完成登录。
+
+仅当前挂载入口的 `ui.ready` 和定向交互处理函数可在调用期间使用 `await ops.workspace.enter()`。公共消息不继承此权限。进入前核对当前发布、入口与依赖代次及挂载状态。无关包变化不打断登录。核验成功即接受、撤销入口操作权限并切换工作台，不等待处理函数返回。插件自行管理业务状态，注销时先清理本包状态，再以 `ops.page.reload({path: "/chat/new"})` 刷新站内页面。宿主保留部署前缀。仅活动视图的定向点击或选择操作可请求刷新，公共消息与转发链不继承此权限。入口不授予系统认证或原生服务连接权限。
+
+### 工作台首屏
+
+- 工作台首次挂载浏览器插件的 `application.appearance` 视图时，`ui.ready` 的 `ops.page.workMode` 为当前工作模式。用户切换模式时，宿主按现有视图生命周期重新挂载，插件在新一轮 `ui.ready` 中提交该模式的外观。
+- `application.appearance` 与 `application.background` 在入口放行时开始准备，无入口时随页面启动，与工作台配置和开场并行。放行核验、首屏和完整加载复用同一发布的索引及校验结果。核验期间收到更新须在原时限内复核；入口或依赖换代不放行，无关包更新不撤销有效入口。后续新发布优先，迟到的子集不能覆盖完整结果。
+- 同一发布中的同代包共享在途导入、注册成功或失败结果；独立分支并行，依赖注册成功后才执行消费者模块。已确认失败的包及其失效依赖者不提供静态外观，纯资源包和仍在加载的声明保留。配置就绪后才开放普通视图，已入选的首屏视图不因完整加载而重挂载。
+- 本地首屏准备共用 3 秒预算。空发布、只有普通视图时不为无关的外观回执增加等待。外观视图完成 `ui.ready` 后，以 Runtime 当前生效的吉祥物、品牌图标、表面背景图为准；预热和放行复用同一图片的解码，换图、卸载或等待结束时释放失效任务，不持久化整个外观。
+- 同槽背景按既有视图顺序开放，不让模块下载速度改变登记顺序。实际选择仍以服务端优先和页内首次登记规则为准。只等待当前选中媒体的首画面、海报或确认无图，隐藏背景的回执不参与。清空、卸载、换源或重试后重新判断，旧结果不能放行新媒体。预算到期允许可用候选显示，仍有效的迟到贡献正常生效，不重新遮挡工作台。
+
 ## 单次 HTTP 服务请求
 
 WebUI 插件在 `manifest.json` 的 `frontend.services` 中按 ID 声明服务。每个服务只包含 `http` 和可选的 `requestBindings`，绑定只接受 `phase: "http"`。发布器校验协议、端口、路径前缀和绑定目标后向发布索引写入 `services`。未声明服务的插件不受影响。不接受旧字段 `nativeServices`，不声明长连接或错误映射。
 
-个人版桌面窗口和本机浏览器中，已挂载视图的处理函数可调用 `await ops.services.request(serviceId, request)`。前端只从发布索引提取服务名，包 ID、版本、激活代次来自当前视图。公共消息不继承请求权限；处理函数结束后不能再发起请求，处理函数结束、视图卸载或调用取消后不交付迟到结果。
+个人版桌面窗口和本机浏览器中，已挂载视图的处理函数可调用 `await ops.services.request(serviceId, request)`，包括工作台前入口。前端只从发布索引提取服务名，包 ID、版本、激活代次来自当前视图。公共消息不继承请求权限；处理函数结束后不能再发起请求，处理函数结束、视图卸载或调用取消后不交付迟到结果。
 
 请求由同源的 Python Web 接口 `POST /ws/webui-service/requests` 转发，不依赖 Gateway 连接。Web 服务在发送前和交付结果前核对已提交的发布及桌面启动会话，网络访问期间不持有发布锁。只对命中路径写入本次凭据，未绑定的查询字段保持原样；不登记连接、不保存凭据、不跟随重定向、不自动重试。已到达设备的操作无法撤回。
 

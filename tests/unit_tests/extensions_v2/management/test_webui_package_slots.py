@@ -103,3 +103,95 @@ def test_publication_rejects_an_unsupported_browser_slot_context(tmp_path: Path,
     with pytest.raises(ValueError):
         publisher.publish_managed({PACKAGE_ID: source}, commit=lambda: None)
     assert not (publisher.publication / "current.json").exists()
+
+
+def test_static_package_and_startup_declarations(tmp_path: Path) -> None:
+    root = tmp_path / "package"
+    document = write_package(root, [])
+    del document["frontend"]
+    (root / "assets/main.mjs").unlink()
+    (root / "assets/start.html").write_text("<main>Ready</main>", encoding="utf-8")
+    document["appearance"] = {"identity": {"name": "Example", "splash": {"kind": "html", "src": "assets/start.html"}}}
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    publisher = WebUIPackageManager(tmp_path / "workspace")
+    publisher.publish_managed({PACKAGE_ID: root}, commit=lambda: None)
+    item = published_package(publisher.publication, PACKAGE_ID, "1.0.0")
+    assert "entry" not in item and item["appearance"] == document["appearance"]
+    assert read_webui_startup(tmp_path / "workspace")["staticAppearance"]
+    document["ui"]["items"] = [
+        dict(contribution("application.entry", "application"), entryMode="beforeWorkspace"),
+        dict(contribution("application.splash", "application"),
+             startup=[{"id": "test", "src": "assets/start.html", "policy": "daily"}]),
+    ]
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(WebUIPackageError, match="interactive"):
+        publisher.validate_source(root)
+    (root / "assets/main.mjs").write_text("export function register() {}", encoding="utf-8")
+    document["frontend"] = {"entry": "assets/main.mjs"}
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    publisher.publish_managed({PACKAGE_ID: root}, commit=lambda: None)
+    assert read_webui_startup(tmp_path / "workspace")["beforeWorkspace"]
+    current = published_package(publisher.publication, PACKAGE_ID, "1.0.0")
+    assert current["views"][1]["startup"] == document["ui"]["items"][1]["startup"]
+    document["ui"]["items"][1]["startup"][0]["src"] = "../other.html"
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(WebUIPackageError, match="asset"):
+        publisher.publish_managed({PACKAGE_ID: root}, commit=lambda: None)
+    assert published_package(publisher.publication, PACKAGE_ID, "1.0.0") == current
+
+
+def test_pending_publication_keeps_the_deployment_prefix_without_claiming_an_empty_release(tmp_path: Path) -> None:
+    body = inject_webui_startup("<!-- workswarm-webui-startup -->", tmp_path, deployment_path="/swarm")
+    assert json.loads(body.split(">", 1)[1].split("<", 1)[0]) == {"deploymentPath": "/swarm"}
+
+
+def test_static_identity_locale_and_initial_html(tmp_path: Path) -> None:
+    root = tmp_path / "package"
+    document = write_package(root, [])
+    del document["frontend"]
+    (root / "assets/logo.svg").write_bytes(b"<svg/>")
+    (root / "assets/logo.icns").write_bytes(b"icns")
+    identity = {
+        "name": {"zh": "冷启动", "en": "Cold start"},
+        "logo": "assets/logo.svg", "appIcon": {"macos": "assets/logo.icns"},
+        "splash": {"kind": "image", "src": "assets/logo.svg"},
+    }
+    document["appearance"] = {"identity": identity}
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    workspace = tmp_path / "web"
+    publisher = WebUIPackageManager(workspace)
+    publisher.publish_managed({PACKAGE_ID: root}, commit=lambda: None)
+    body = inject_webui_startup("<!-- workswarm-webui-startup -->", workspace, deployment_path="/demo")
+    data = json.loads(body.split(">", 1)[1].split("<", 1)[0])
+    first = data["identities"][0]["identity"]
+    assert first["name"] == identity["name"]
+    assert first["splash"]["src"] == data["indexUrl"].replace("index.json", f"packages/{PACKAGE_ID}/1.0.0/assets/logo.svg")
+    assert "appIcon" not in first
+    publisher.publish_managed({}, commit=lambda: None)
+    assert "Cold start" not in inject_webui_startup("<!-- workswarm-webui-startup -->", workspace)
+    for invalid in [{"name": {"zh": "不完整"}}, {"appIcon": {"mac": "assets/logo.icns"}}]:
+        document["appearance"] = {"identity": invalid}
+        manifest.write_text(json.dumps(document), encoding="utf-8")
+        with pytest.raises(WebUIPackageError):
+            publisher.validate_source(root)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"colors": {"surface": "translucent", "surfaceOpacity": 7}},
+    {"colors": {"surfaces": {"sidebar": {"backgroundImage": "url(assets/unknown.png)"}}}},
+    {"welcome": {"unknown": "not supported"}},
+    {"replyAvatar": {"default": "assets/missing.png"}},
+    {"subagentAvatar": {"generating": "assets/icon.png"}},
+    {"mascot": {"src": "assets/icon.png", "playOn": "hover"}},
+    {"teamMemberAvatars": [{"memberId": "duplicate", "default": "assets/icon.png"}] * 2},
+])
+def test_invalid_static_appearance_is_rejected_before_publication(tmp_path: Path, invalid: dict) -> None:
+    package = tmp_path / "source"
+    document = write_package(package, [contribution("application.entry", "application")])
+    (package / "assets/icon.png").write_bytes(b"fixture")
+    document["appearance"] = invalid
+    (package / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(WebUIPackageError):
+        WebUIPackageManager.validate_source(package)

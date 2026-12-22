@@ -22,6 +22,7 @@ import { componentCatalog } from '../catalog/componentCatalog.ts';
 import type { WebUISlotScope } from '../catalog/types.ts';
 import type { ConversationListItemContext, ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
 import { WebUIExtensionSlot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
+import type { RegisteredView } from '../../webuiExtensionsV2/webuiRegistry.ts';
 import { WebUIInstanceView } from './WebUIInstanceView.tsx';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import { selectSlotInstances } from './slotSelection.ts';
@@ -68,6 +69,8 @@ export interface WebUIHostProps {
   maxVisible?: number;
   /** Host-local display cap for list slots; the slot registration budget is unchanged. */
   overflow?: WebUIHostOverflow;
+  /** 每个页内视图结束 `ui.ready` 时通知，不论它是否提交了画面；启动门控用它等背景的第一张画面。 */
+  onReadySettled?: (view: RegisteredView) => void;
   /** 测试或特殊宿主的注入点；生产环境由 WebUIProvider 提供。 */
   runtime?: WebUIRuntime;
   registry?: WebUIRendererRegistry;
@@ -99,6 +102,7 @@ export function WebUIHost({
   selectedTarget,
   maxVisible,
   overflow,
+  onReadySettled,
   runtime: runtimeOverride,
   registry: registryOverride,
 }: WebUIHostProps) {
@@ -184,6 +188,7 @@ export function WebUIHost({
         packageId={packageId}
         setDraft={setDraft}
         selectedTarget={selectedTarget}
+        onReadySettled={onReadySettled}
       />
     ) : null;
   }

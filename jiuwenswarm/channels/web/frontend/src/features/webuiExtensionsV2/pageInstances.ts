@@ -59,6 +59,8 @@ export class WebUIRenderError extends Error {
 export interface PageHostBindings {
   readonly workMode?: ExtensionContext['workMode'];
   readonly setDraft?: (text: string) => void;
+  readonly enterWorkspace?: Invocation['enterWorkspace'];
+  readonly entryCleared?: () => void;
   readonly applyAppearance?: Invocation['applyAppearance'];
 }
 
@@ -211,6 +213,12 @@ export function renderPage(request: WebUIRenderRequest, caller: PageCaller): voi
   if (!view) {
     throw new WebUIRenderError('UNKNOWN_VIEW', `WebUI view is not declared by this package: ${address.viewId}`);
   }
+  if (
+    view.declaration?.entryMode === 'beforeWorkspace' &&
+    (view !== self.view || address.instanceKey !== self.target.instanceKey)
+  ) {
+    throw new WebUIRenderError('UNKNOWN_VIEW', 'Only the active entry may render its own instance');
+  }
   const target = pageTarget(view, address.instanceKey, caller);
   if (request.target !== undefined) checkAddress(request.target, view, caller);
   const message = request.mode === 'clear' ? { kind: 'clear' as const, target } : {
@@ -231,6 +239,7 @@ export function renderPage(request: WebUIRenderRequest, caller: PageCaller): voi
       declared,
     ),
   );
+  if (view.declaration?.entryMode === 'beforeWorkspace' && message.kind === 'clear') host?.entryCleared?.();
 }
 
 /** The invocation of one call on a page instance: `ui.ready`, or a component event while it runs. */
@@ -259,6 +268,14 @@ export function pageInvocation(caller: PageCaller, signal: AbortSignal, isRunnin
           },
         }
       : {}),
+    ...(self.view.declaration?.entryMode === 'beforeWorkspace' && host?.enterWorkspace
+      ? {
+          enterWorkspace: (lifetime: AbortSignal) => {
+            assertCurrent();
+            return host.enterWorkspace!(lifetime);
+          },
+        }
+      : {}),
     ...(host?.applyAppearance ? { applyAppearance: host.applyAppearance } : {}),
     locale: caller.registry.locale,
     signal,
@@ -284,8 +301,12 @@ async function deliverComponent(
   let running = true;
   try {
     const event = { kind: 'component' as const, action, revision: frame.revision };
-    return await context.registry.emitViewEvent(caller.self.view, event,
-      pageInvocation(caller, signal, () => running), isBindingCurrent);
+    return await context.registry.emitViewEvent(
+      caller.self.view,
+      event,
+      pageInvocation(caller, signal, () => running),
+      () => running && isBindingCurrent(),
+    );
   } catch (error) {
     if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return { status: 'stale' };
     return { status: 'failed' };

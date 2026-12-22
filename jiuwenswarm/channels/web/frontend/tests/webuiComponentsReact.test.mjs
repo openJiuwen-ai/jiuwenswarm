@@ -5972,7 +5972,7 @@ const startupHint = (hint, appearance = null) => (typeof hint === 'string' ? { s
 
 function splashSetup({
   answers = {}, providers = providerList(), hint = 'candidates', launch = splashLaunch(), preferred, connected,
-  appearance = false, prepareLocal,
+  appearance = false, prepareLocal, localLook,
 } = {}) {
   const transport = splashTransport(answers, { connected });
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
@@ -5981,7 +5981,7 @@ function splashSetup({
   const requests = [];
   const preparation = appearance ? appearanceModule.createAppearancePreparation({ runtime, timers }) : undefined;
   const controller = splashModule.createSplashController({
-    runtime, launch, timers, reducedMotion: () => false, appearance: preparation, prepareLocal,
+    runtime, launch, timers, reducedMotion: () => false, appearance: preparation, prepareLocal, localLook,
     preferredProvider: typeof preferred === 'function' ? preferred : preferred === undefined ? undefined : () => preferred,
     hint: async () => startupHint(hint),
     requestProviders: async () => { requests.push('providers'); return providers; },
@@ -6254,7 +6254,7 @@ test('WebUISplashGate holds the workspace and entry until the queue ends and ski
       createElement(WebUISplashGate, { launch, hint: async () => startupHint('candidates'),
         requestProviders: async () => providerList(['pkg.theme', true, 9500]) },
         createElement(WebUIEntryHost, null, createElement('main', { 'data-testid': 'workspace' }, 'Workspace'))))));
-    assert.equal(document.getElementById('workswarm-neutral'), null, 'the gate takes over the first-paint layer');
+    assert.equal(document.getElementById('workswarm-neutral'), neutral, 'keep the first paint while deciding');
     assert.equal(overlay().dataset.look, 'neutral');
     assert.equal(rootElement.hasAttribute('inert'), true);
     assert.ok(!rootElement.contains(overlay()), 'the splash layer lives outside the inert root');
@@ -6267,8 +6267,10 @@ test('WebUISplashGate holds the workspace and entry until the queue ends and ski
     const frame = overlay().querySelector('[data-testid="webui-media-surface-frame"]');
     assert.ok(frame, 'the splash surface plays inside the overlay');
     assert.equal(frame.getAttribute('allow'), 'autoplay', 'a splash may play its sound');
+    assert.equal(document.getElementById('workswarm-neutral'), neutral, 'playing alone is not a visible frame');
     const token = surfaceToken(frame);
     await postSurface(frame.contentWindow, surfaceMessage(token, 'ready'));
+    assert.equal(document.getElementById('workswarm-neutral'), null, 'a visible surface takes over the first paint');
     assert.ok(overlay().querySelector('[data-testid="webui-splash-skip"]'));
     assert.match(overlay().querySelector('[data-testid="webui-splash-skip-label"]').textContent, /空格|Space/);
 
@@ -6729,6 +6731,29 @@ test('the welcome suffix follows the work mode, then the default, then the host'
   assert.equal(localizedText({ zh: '中文', en: 'English' }, 'ZH-tw'), '中文');
 });
 
+test('appearance reuses Gateway images while waiting for the workspace, never during entry', async () => {
+  await withBrandRecords(async () => {
+    const key = splashModule.APPEARANCE_IDENTITY_KEY;
+    const identity = {
+      logo: '/extension-assets/pkg.logo/g0/logo.svg',
+      favicon: '/extension-assets/pkg.logo/g0/icon.png',
+    };
+    window.localStorage.setItem(key, JSON.stringify(identity));
+    const transport = splashTransport({}, { connected: false });
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    try {
+      for (const localOnly of [true, false]) {
+        const preparation = appearanceModule.createAppearancePreparation({ runtime, localOnly });
+        assert.deepEqual(preparation.getIdentity(), localOnly ? null : identity);
+        preparation.dispose();
+      }
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
 test('appearance preparation holds snapshots until the providers answer and keeps the identity record', async () => {
   await withBrandRecords(async () => {
     window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY,
@@ -7156,6 +7181,28 @@ test('home-page brand spots show host defaults without an appearance', async () 
       await act(async () => i18n.changeLanguage(previousLanguage));
     }
   });
+});
+
+test('a page mascot replaces the bee image node but keeps its own node during hover', async () => {
+  const view = await renderBrandSpots(splashTransport({}));
+  const banner = () => view.query('chat-panel-welcome-banner');
+  const src = '/extension-assets/pkg.theme/g2/idle.png';
+  const hoverSrc = '/extension-assets/pkg.theme/g2/fly.webp';
+  try {
+    const bee = banner();
+    assert.equal(bee.dataset.variant, 'default');
+    await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
+      mascot: { src, hoverSrc, hoverMs: 600 },
+    }));
+    const mascot = banner();
+    assert.equal(mascot.getAttribute('src'), src);
+    assert.equal(bee.isConnected, false, 'the previous bitmap must not survive while the new image loads');
+    await act(async () => mascot.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+    assert.equal(banner(), mascot);
+    assert.equal(mascot.getAttribute('src'), hoverSrc);
+  } finally {
+    await view.unmount();
+  }
 });
 
 test('page appearance parts preserve the Gateway boundary and reject invalid resources and selectors', () => {
@@ -8157,4 +8204,130 @@ test('switching sessions before tab mount or mounting a disabled secondary host 
     for (const id of ['s1', 's2', 's3', 's4', 's5']) clearConversationPluginPanelTabs(id);
     resetHostPanelSignals();
   }
+});
+
+// ── The look of this page: appearance and background before the workbench is first shown ──
+
+function pendingLook() {
+  let resolve;
+  const finishes = [];
+  return {
+    ready: new Promise((done) => {
+      resolve = done;
+    }),
+    resolve,
+    finish: () => finishes.push('finish'),
+    finishes,
+  };
+}
+
+test('the gate holds the workbench for the look of the page no longer than the appearance deadline', async () => {
+  const look = pendingLook();
+  const app = splashSetup({ launch: splashLaunch(true), hint: 'none', localLook: look });
+  const done = app.controller.start();
+  await settle();
+  assert.equal(app.controller.getState().phase, 'deciding');
+  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.appearance - 1);
+  assert.equal(app.controller.getState().phase, 'deciding', 'the workbench does not show with the host look');
+  await app.timers.advance(1);
+  await done;
+  assert.equal(app.controller.getState().phase, 'open', 'the deadline ends the wait');
+  assert.deepEqual(look.finishes, ['finish'], 'the look is released with the deadline');
+  app.controller.dispose();
+  app.runtime.dispose();
+});
+
+test('a look that is ready before the deadline opens the workbench as soon as it is ready', async () => {
+  const look = pendingLook();
+  const app = splashSetup({ launch: splashLaunch(true), hint: 'none', localLook: look });
+  const done = app.controller.start();
+  await settle();
+  assert.equal(app.controller.getState().phase, 'deciding');
+  look.resolve();
+  await done;
+  assert.equal(app.controller.getState().phase, 'open');
+  assert.deepEqual(look.finishes, [], 'a ready look is not released by the deadline');
+  app.controller.dispose();
+  app.runtime.dispose();
+});
+
+test('a WebUI intro plays while the look is prepared, and the workbench opens when both have ended', async () => {
+  const look = pendingLook();
+  const local = {
+    packageId: 'pkg.intro',
+    skippable: true,
+    maxDurationMs: 1000,
+    localView: { id: 'intro', instanceKey: 'intro' },
+  };
+  const app = splashSetup({ hint: 'none', localLook: look, prepareLocal: async () => local });
+  const done = app.controller.start();
+  await settle();
+  app.controller.localFrame('image');
+  await settle();
+  assert.equal(app.controller.getState().phase, 'playing');
+  look.resolve();
+  await settle();
+  assert.equal(app.controller.getState().phase, 'playing', 'a ready look does not cut the intro short');
+  app.controller.skip();
+  await done;
+  assert.equal(app.controller.getState().phase, 'open');
+  assert.deepEqual(look.finishes, []);
+  app.controller.dispose();
+  app.runtime.dispose();
+});
+
+test('a WebUI intro that ends first leaves the workbench covered until the look is ready', async () => {
+  const look = pendingLook();
+  const local = {
+    packageId: 'pkg.intro', skippable: true, maxDurationMs: 1000, localView: { id: 'intro', instanceKey: 'intro' },
+  };
+  const app = splashSetup({ hint: 'none', localLook: look, prepareLocal: async () => local });
+  const done = app.controller.start();
+  await settle();
+  app.controller.localFrame('image');
+  await settle();
+  app.controller.skip();
+  await settle();
+  assert.equal(app.controller.getState().phase, 'preparing', 'the intro is over, the look is not');
+  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.appearance);
+  await done;
+  assert.equal(app.controller.getState().phase, 'open');
+  assert.deepEqual(look.finishes, ['finish']);
+  app.controller.dispose(); app.runtime.dispose();
+});
+
+test('without a Gateway connection in time the workbench still waits for the look, within the same deadline', async () => {
+  const look = pendingLook();
+  const app = splashSetup({
+    launch: splashLaunch(), hint: 'candidates', connected: false, localLook: look, prepareLocal: async () => null,
+  });
+  const done = app.controller.start();
+  await settle();
+  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.connectHinted);
+  await done;
+  assert.equal(app.controller.getState().phase, 'open');
+  assert.deepEqual(look.finishes, ['finish'], 'the look wait had already ended with the appearance deadline');
+  app.controller.dispose(); app.runtime.dispose();
+});
+
+test('a Gateway splash plays in the time the look needs', async () => {
+  const look = pendingLook();
+  const app = splashSetup({
+    launch: splashLaunch(),
+    hint: 'candidates',
+    localLook: look,
+    prepareLocal: async () => null,
+    providers: providerList(['pkg.a']),
+    answers: { 'pkg.a': 'skip' },
+  });
+  const done = app.controller.start();
+  await settle();
+  assert.notEqual(app.controller.getState().phase, 'open', 'the splash plays while the look is prepared');
+  look.resolve();
+  await done;
+  assert.equal(app.controller.getState().phase, 'open');
+  assert.deepEqual(app.readies(), ['pkg.a'], 'the Gateway splash still plays once');
+  assert.deepEqual(look.finishes, []);
+  app.controller.dispose();
+  app.runtime.dispose();
 });

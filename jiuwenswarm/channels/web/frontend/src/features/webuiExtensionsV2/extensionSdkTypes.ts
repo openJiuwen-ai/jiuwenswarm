@@ -117,7 +117,19 @@ export interface WebUIOps {
   readonly services: {
     request(serviceId: string, request: ServiceRequest): Promise<ServiceResponse>;
   };
+  readonly splash: {
+    select(settings: {
+      intent: 'restore' | 'select';
+      id: string | null;
+      sound: boolean;
+      enabled: boolean;
+      volume?: number;
+      policy?: 'daily' | 'version' | 'session';
+    }): Promise<boolean>;
+  };
+  readonly workspace: { enter(): Promise<void> };
   readonly page: {
+    reload(options?: { path: string }): void;
     readonly locale: Locale;
     readonly workMode?: ExtensionContext['workMode'];
     readonly sessionId?: string;

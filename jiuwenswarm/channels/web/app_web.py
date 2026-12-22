@@ -3773,6 +3773,23 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 return candidate
         return None
 
+    def _package_document_policy(self, url: str) -> str:
+        """Limit an embedded HTML surface to resources from this published activation."""
+        from jiuwenswarm.channels.web.webui_startup import resolve_release_path, webui_deployment_path
+
+        host = self._clean_outer_host()
+        relative = resolve_release_path(url)
+        if not host or not relative or len(relative.parts) < 7:
+            return "sandbox; default-src 'none'; frame-ancestors 'none'"
+        directory = "/".join(relative.parts[:6])
+        assets = f"{host}{webui_deployment_path()}/webui/{directory}/"
+        return (
+            "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; base-uri 'none'; "
+            "form-action 'none'; connect-src 'none'; worker-src 'none'; "
+            f"script-src 'unsafe-inline' {assets}; style-src 'unsafe-inline' {assets}; "
+            f"img-src data: {assets}; font-src {assets}; media-src {assets}"
+        )
+
     def _host_document_policy(self) -> str | None:
         from jiuwenswarm.enterprise import is_enterprise
 
@@ -3780,6 +3797,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return None
         from jiuwenswarm.channels.web.memory_portal_proxy import PORTAL_DOCUMENT_CSP, is_portal_page
 
+        resource = urlparse(self.path).path
+        if resource.startswith("/webui/releases/") and unquote(resource).lower().endswith((".html", ".htm")):
+            return self._package_document_policy(resource)
         if is_portal_page(urlparse(self.path).path):
             return PORTAL_DOCUMENT_CSP
         recovery_route = self._system_plugin_recovery_route(urlparse(self.path).path)

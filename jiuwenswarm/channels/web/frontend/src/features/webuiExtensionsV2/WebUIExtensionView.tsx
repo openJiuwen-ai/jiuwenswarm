@@ -22,6 +22,9 @@ import { subscribeWsEvents } from './pageWsEvents';
 import type { Invocation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
 
+// An installed package's settings can update its live appearance without holding expired ready Ops.
+const appearanceWriters = new WeakMap<RegisteredView['activation'], NonNullable<Invocation['applyAppearance']>>();
+
 type Bindings = Omit<Invocation, 'signal' | 'locale' | 'render'>;
 export type EntryFrameStatus = 'displayed' | 'cleared' | 'failed';
 
@@ -122,19 +125,48 @@ function ExtensionMount({
         }
         runtime.setLocalAppearance(appearanceKey, view.activation.packageId, view.declaration!.order, change);
       } : undefined;
-    signal.addEventListener('abort', () => {
-      if (updateAppearance) runtime.setLocalAppearance(appearanceKey, view.activation.packageId, 0, null);
-    }, { once: true });
+    const writer =
+      updateAppearance &&
+      (async (config?: WebUIAppearanceChange | null) => {
+        signal.throwIfAborted();
+        updateAppearance(config);
+      });
+    if (writer) appearanceWriters.set(view.activation, writer);
+    signal.addEventListener(
+      'abort',
+      () => {
+        if (writer && appearanceWriters.get(view.activation) === writer) appearanceWriters.delete(view.activation);
+        if (updateAppearance) runtime.setLocalAppearance(appearanceKey, view.activation.packageId, 0, null);
+      },
+      { once: true },
+    );
 
     // Host capabilities follow the latest bindings of this mount, for the view and for what it renders.
     const host: PageHostBindings = {
-      get workMode() { return current.current.bindings?.workMode; },
-      ...(updateAppearance ? {
-        applyAppearance: async (config?: WebUIAppearanceChange | null) => {
-          signal.throwIfAborted();
-          updateAppearance(config);
-        },
-      } : {}),
+      ...(view.declaration?.entryMode === 'beforeWorkspace' && current.current.bindings?.enterWorkspace
+        ? {
+            entryCleared: () => {
+              if (!signal.aborted) current.current.onFrameStatus?.('cleared');
+            },
+            enterWorkspace: (lifetime: AbortSignal) => {
+              signal.throwIfAborted();
+              return current.current.bindings!.enterWorkspace!(combineSignals(signal, lifetime));
+            },
+          }
+        : {}),
+      get workMode() {
+        return current.current.bindings?.workMode;
+      },
+      ...(updateAppearance || target.slotId === 'application.settings'
+        ? {
+            applyAppearance: async (config?: WebUIAppearanceChange | null) => {
+              signal.throwIfAborted();
+              const write = updateAppearance ?? appearanceWriters.get(view.activation);
+              if (!write) throw new Error('An active appearance declaration is required');
+              await write(config);
+            },
+          }
+        : {}),
     };
     const context: PageContext = { registry, runtime, view, host };
     const caller = pageCaller(context, target);
@@ -142,7 +174,14 @@ function ExtensionMount({
     void registry
       .ready(view, pageInvocation(caller, signal), listItem)
       .then(() => {
-        if (events && !signal.aborted && view.wsEventTypes.length) {
+        if (signal.aborted) return;
+        // The entry owns its terminal decision, including an explicit clear or accepted enter.
+        const report = current.current.onFrameStatus;
+        if (report && !runtime.getInstance(webUIInstanceKey(target))?.frame) {
+          if (host.enterWorkspace) report('failed');
+          else if (view.declaration?.splash) report('cleared');
+        }
+        if (events && view.wsEventTypes.length) {
           unsubscribeWsEvents = subscribeWsEvents(events, caller, signal);
         }
       })

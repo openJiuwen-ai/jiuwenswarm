@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import uuid4
 
+from agent_gateway.extensions_v2.webui.appearance import validate_colors, validate_welcome
 from agent_gateway.extensions_v2.webui.bridge import BrowserBridge, SPLASH_SLOT
 from agent_gateway.extensions_v2.webui.models import valid_instance_key
 from openjiuwen.core.extension.manifest import parse_manifest_mapping
@@ -105,6 +107,173 @@ def _ids(value: object) -> list[str]:
     return items
 
 
+_IMAGES = {".svg", ".png", ".webp", ".gif"}
+_STATIC_PARTS = {"colors", "identity", "welcome", "mascot", "replyAvatar", "subagentAvatar", "teamMemberAvatars"}
+
+
+_AVATAR_STATES = {
+    "replyAvatar": {"default", "generating", "done", "error", "question", "cancelled"},
+    "subagentAvatar": {"default", "running", "done", "error", "cancelled"},
+    "teamMemberAvatars": {"default", "running", "done", "error", "question", "cancelled",
+                          "restarting", "dormant", "shutdown"},
+}
+_SURFACE_FIELDS = {"backgroundColor", "backgroundImage", "backgroundPosition", "backgroundSize", "backgroundRepeat"}
+_IMAGE_URL = re.compile(r"""url\(\s*(['"]?)(assets/[^'"()\\\s]+)\1\s*\)""")
+_GRADIENT = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient", re.IGNORECASE)
+
+
+def _validate_surfaces(value: object, resources: tuple[str, ...]) -> None:
+    surfaces = _mapping(value, "colors.surfaces")
+    if not surfaces or set(surfaces) - {"sidebar", "newConversation"}:
+        raise WebUIPackageError("Invalid WebUI surface")
+    for region in surfaces.values():
+        style = _mapping(region, "surface style")
+        if not style or set(style) - _SURFACE_FIELDS or any(
+            not isinstance(field, str) or not field.strip() for field in style.values()
+        ):
+            raise WebUIPackageError("Invalid WebUI surface style")
+        image = style.get("backgroundImage", "none").strip()
+        if image == "none":
+            continue
+        match = _IMAGE_URL.fullmatch(image)
+        if match:
+            _asset(match[2], resources, _IMAGES)
+            continue
+        functions = re.findall(r"([-\w]+)\(", image)
+        if (not _GRADIENT.fullmatch(image.partition("(")[0]) or not functions or not image.endswith(")")
+                or re.search(r"""[\\;{}'"@]|/\*""", image)
+                or any(not _GRADIENT.fullmatch(name) and not re.fullmatch(
+                    r"rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|calc|min|max|clamp", name, re.IGNORECASE,
+                ) for name in functions)):
+            raise WebUIPackageError("Invalid WebUI background image")
+
+
+def _validate_avatars(part: str, value: object, resources: tuple[str, ...]) -> None:
+    members = part == "teamMemberAvatars"
+    values = value if members else [value]
+    if not isinstance(values, list) or not values:
+        raise WebUIPackageError("Missing WebUI avatar states")
+    identifiers = set()
+    for item in values:
+        fields = dict(_mapping(item, part))
+        if members and ("role" in fields or "memberId" in fields):
+            key = "role" if "role" in fields else "memberId"
+            name = fields.pop(key)
+            if (not isinstance(name, str) or not name or name != name.strip() or (key, name) in identifiers
+                    or (key == "role" and name != "leader")):
+                raise WebUIPackageError("Invalid WebUI member avatar selector")
+            identifiers.add((key, name))
+        if not fields or fields.keys() - _AVATAR_STATES[part]:
+            raise WebUIPackageError("Unknown WebUI avatar state")
+        for path in fields.values():
+            _asset(path, resources, _IMAGES)
+
+
+def _validate_static_parts(appearance: dict, resources: tuple[str, ...]) -> None:
+    """Use shared wire validators for shared vocabulary and enforce page-specific resources here."""
+    if "colors" in appearance:
+        colors = dict(_mapping(appearance["colors"], "colors"))
+        if "surfaces" in colors:
+            _validate_surfaces(colors.pop("surfaces"), resources)
+        if colors or "surfaces" not in appearance["colors"]:
+            validate_colors(colors)
+    if "welcome" in appearance:
+        welcome = _mapping(appearance["welcome"], "welcome")
+        # Empty text is allowed in page contributions, including localized welcome lines.
+        for key, text in welcome.items():
+            if key == "default":
+                _welcome_line(text)
+            elif key == "modes":
+                modes = _mapping(text, "welcome.modes")
+                if not modes or modes.keys() - {"work", "code", "design"}:
+                    raise WebUIPackageError("Invalid WebUI welcome modes")
+                for line in modes.values():
+                    _welcome_line(line)
+        shared = {key: item for key, item in welcome.items() if key not in {"default", "modes"}}
+        if shared or not welcome:
+            validate_welcome(shared)
+    if "mascot" in appearance:
+        mascot = _mapping(appearance["mascot"], "mascot")
+        if (mascot.keys() - {"src", "hoverSrc", "hoverMs", "playOn"}
+                or ("hoverSrc" in mascot) != ("hoverMs" in mascot)
+                or ("playOn" in mascot and ("hoverSrc" not in mascot or mascot["playOn"] not in ("hover", "enter")))):
+            raise WebUIPackageError("Invalid WebUI mascot")
+        _asset(mascot.get("src"), resources, _IMAGES)
+        if "hoverSrc" in mascot:
+            _asset(mascot["hoverSrc"], resources, _IMAGES)
+            if type(mascot["hoverMs"]) is not int or not 500 <= mascot["hoverMs"] <= 30000:
+                raise WebUIPackageError("Invalid WebUI mascot duration")
+    for part in appearance.keys() & _AVATAR_STATES.keys():
+        _validate_avatars(part, appearance[part], resources)
+
+
+def _welcome_line(value: object) -> None:
+    line = _mapping(value, "welcome line")
+    if not line or line.keys() - {"en", "zh"} or any(
+        not isinstance(text, str) or len(text.strip()) > 64
+        or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in text.strip())
+        for text in line.values()
+    ):
+        raise WebUIPackageError("Invalid localized WebUI welcome line")
+
+
+def _static_appearance(value: object, resources: tuple[str, ...]) -> dict:
+    appearance = _mapping(value, "appearance")
+    if not appearance or set(appearance) - _STATIC_PARTS:
+        raise WebUIPackageError("Invalid WebUI appearance parts")
+    try:
+        _validate_static_parts(appearance, resources)
+    except (ValueError, TypeError) as exc:
+        raise WebUIPackageError("Invalid static WebUI appearance") from exc
+    if "identity" not in appearance:
+        return appearance
+    identity = _mapping(appearance["identity"], "identity")
+    if not identity or set(identity) - {"name", "logo", "sidebarLogo", "favicon", "splash", "appIcon"}:
+        raise WebUIPackageError("Invalid WebUI identity")
+    if "name" in identity:
+        name = identity["name"]
+        names = [name] if isinstance(name, str) else _localized(name).values()
+        if any(len(text) > 32 or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in text) for text in names):
+            raise WebUIPackageError("Invalid WebUI name")
+    for field in {"logo", "sidebarLogo", "favicon"} & identity.keys():
+        _asset(identity[field], resources, _IMAGES)
+    if "appIcon" in identity:
+        icons = _mapping(identity["appIcon"], "identity.appIcon")
+        formats = {"macos": ".icns", "windows": ".ico", "linux": ".png"}
+        if not icons or set(icons) - formats.keys():
+            raise WebUIPackageError("Invalid WebUI icon platforms")
+        for platform, path in icons.items():
+            _asset(path, resources, {formats[platform]})
+    if "splash" in identity:
+        splash = _mapping(identity["splash"], "identity.splash")
+        if (set(splash) - {"kind", "src", "layout", "label", "poster"}
+                or splash.get("kind") not in ("image", "html") or splash.get("layout", "center") not in ("center", "viewport")):
+            raise WebUIPackageError("Invalid WebUI waiting screen")
+        _asset(splash.get("src"), resources, _IMAGES if splash["kind"] == "image" else {".html"})
+        if "label" in splash:
+            _localized(splash["label"])
+        if "poster" in splash:
+            _asset(splash["poster"], resources, _IMAGES)
+    return appearance
+
+
+def _startup_media(items: object, resources: tuple[str, ...]) -> list[dict]:
+    if not isinstance(items, list) or not 1 <= len(items) <= 32:
+        raise WebUIPackageError("Invalid WebUI startup list")
+    choices = [_mapping(item, "startup") for item in items]
+    _ids([item.get("id") for item in choices])
+    for item in choices:
+        if (set(item) - {"id", "src", "poster", "audio", "policy"}
+                or item.get("policy") not in ("session", "daily", "version")):
+            raise WebUIPackageError("Invalid WebUI playback option")
+        _asset(item.get("src"), resources, {".html"})
+        if "poster" in item:
+            _asset(item["poster"], resources, _IMAGES | {".jpg", ".jpeg"})
+        if "audio" in item:
+            _asset(item["audio"], resources, {".m4a", ".mp3", ".ogg", ".wav"})
+    return choices
+
+
 def _services(value: object) -> dict:
     services = _mapping(value, "frontend.services")
     if not 1 <= len(services) <= 16:
@@ -183,15 +352,23 @@ def read_webui_package(root: Path) -> WebUIPackage:
     if len(resources) > 1024 or any(len(path) > 512 or not all(_PATH_PART.fullmatch(part) and not part.startswith(".")
                                                              for part in path.split("/")) for path in resources):
         raise WebUIPackageError("Invalid WebUI package resource paths")
-    frontend = _mapping(raw.get("frontend"), "frontend")
+    frontend = _mapping(raw.get("frontend", {}), "frontend")
     if set(frontend) - {"entry", "services"}:
         raise WebUIPackageError("Unknown WebUI frontend field")
-    declared = {"entry": _asset(frontend.get("entry"), resources, {".js", ".mjs"})}
+    declared = {}
+    if "appearance" in raw:
+        declared["appearance"] = _static_appearance(raw["appearance"], resources)
+    if "entry" in frontend:
+        declared["entry"] = _asset(frontend["entry"], resources, {".js", ".mjs"})
     if "services" in frontend:
+        if "entry" not in declared:
+            raise WebUIPackageError("Services require a WebUI module")
         declared["services"] = _services(frontend["services"])
     raw_ui = _mapping(raw.get("ui", {"apiVersion": 1, "items": []}), "ui")
     if raw_ui.get("apiVersion") != 1 or not isinstance(raw_ui.get("items"), list):
         raise WebUIPackageError("Unsupported WebUI contributions")
+    if "entry" not in declared and (not declared or raw_ui["items"]):
+        raise WebUIPackageError("An interactive WebUI package requires a frontend entry")
     views = []
     settings = []
     ids = []
@@ -209,6 +386,11 @@ def read_webui_package(root: Path) -> WebUIPackage:
             raise WebUIPackageError("Invalid WebUI slot contribution")
         if type(order) is not int or abs(order) > 1_000_000:
             raise WebUIPackageError("Invalid WebUI slot contribution")
+        if "entryMode" in item and (slot != "application.entry"
+                                    or item["entryMode"] not in ("beforeWorkspace", "overlay")):
+            raise WebUIPackageError("Invalid WebUI entry mode")
+        if "startup" in item and slot != SPLASH_SLOT:
+            raise WebUIPackageError("Startup media requires application.splash")
         item_id = _identity(item.get("id"))
         ids.append(item_id)
         if slot == SETTINGS_SLOT:
@@ -229,6 +411,10 @@ def read_webui_package(root: Path) -> WebUIPackage:
         if not isinstance(scope, str) or scope not in spec["scopes"]:
             raise WebUIPackageError("Invalid WebUI slot scope")
         view = dict(id=item_id, slot=slot, scope=scope, order=order)
+        if "entryMode" in item:
+            view["entryMode"] = item["entryMode"]
+        if "startup" in item:
+            view["startup"] = _startup_media(item["startup"], resources)
         if slot == SPLASH_SLOT and splash:
             view["splash"] = {"skippable": splash["skippable"], "maxDurationMs": splash["max_duration_ms"]}
         if "instanceKey" in item:
@@ -353,6 +539,10 @@ class WebUIPackageManager:
                 "dependencies": dependencies,
                 "hashes": prepared[package_id].hashes,
             }
+            if any(view.get("entryMode") == "beforeWorkspace" for view in pkg.views):
+                startup_fields["beforeWorkspace"] = True
+            if "appearance" in pkg.frontend:
+                startup_fields["staticAppearance"] = True
             if pkg.settings:
                 item["settings"] = list(pkg.settings)
             before = previous.get(package_id, {})

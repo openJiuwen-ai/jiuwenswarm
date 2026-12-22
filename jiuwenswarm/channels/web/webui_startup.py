@@ -15,7 +15,7 @@ from dataclasses import replace
 from html import escape
 from pathlib import Path
 from threading import Event
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from filelock import FileLock
 
@@ -359,6 +359,35 @@ def public_webui_startup(value: dict, deployment_path: str) -> dict:
     return result
 
 
+def _startup_identities(root: Path, value: dict, deployment_path: str) -> list[dict]:
+    """Expose only static display fields from the release referenced by this HTML."""
+    index_url = value["indexUrl"]
+    if not value.get("staticAppearance") or not is_release_index(index_url):
+        return []
+    index = Path(index_url.removeprefix("/webui/"))
+    packages = read_publication_entries(root.resolve() / "webui", index)
+    identities = []
+    for package in packages:
+        identity = package.get("appearance", {}).get("identity")
+        if not identity:
+            continue
+        base = f'{deployment_path}{index_url.removesuffix("index.json")}packages/'
+        base += f'{package["id"]}/{quote(package["version"], safe="")}/'
+        fields = {"name": identity["name"]} if "name" in identity else {}
+        for key in ("logo", "sidebarLogo", "favicon"):
+            if key in identity and _resource_hash(package, identity[key]):
+                fields[key] = base + identity[key]
+        if "splash" in identity and _resource_hash(package, identity["splash"].get("src", "")):
+            media = identity["splash"]
+            fields["splash"] = {**media, "src": base + media["src"]}
+            if media.get("poster"):
+                fields["splash"]["poster"] = base + media["poster"]
+        if fields:
+            order = next((v["order"] for v in package["views"] if v["slot"] == "application.appearance"), 0)
+            identities.append({"id": package["id"], "order": order, "identity": fields})
+    return identities
+
+
 def inject_webui_startup(
     document: str, root: Path, locale: str = "zh", *, deployment_path: str = "",
     builtin_conflicts: tuple[dict[str, str], ...] = (),
@@ -372,9 +401,16 @@ def inject_webui_startup(
         value = {}
     # A missing pointer on first startup is not an authoritative empty publication.
     if value.get("indexUrl"):
-        value = public_webui_startup(value, deployment_path)
+        if not builtin_conflicts and value.get("staticAppearance"):
+            try:
+                value["identities"] = _startup_identities(root, value, deployment_path)
+            except (OSError, ValueError, TypeError, KeyError):
+                # The page loader still owns release discovery and failure handling.
+                pass
     else:
+        # Pending publication still needs the site prefix for discovery.
         value = {}
+    value = public_webui_startup(value, deployment_path)
     if builtin_conflicts:
         value = {"schemaVersion": 1, "indexUrl": None, **value, "builtin_conflicts": builtin_conflicts}
     safe_json = json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
