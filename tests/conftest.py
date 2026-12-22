@@ -59,8 +59,9 @@ def _jiuwenswarm_logs_reach_caplog(
     dispatch = logging.Logger.callHandlers
 
     def call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
-        application = record.name.split(".", 1)[0] in {"jiuwenswarm", "agent_gateway", "gateway"}
-        if not application or record.levelno < capture.level:
+        registered = logging.Logger.manager.loggerDict.get(logger.name) is logger
+        application = logger.name.split(".", 1)[0] in {"jiuwenswarm", "agent_gateway", "gateway"}
+        if not registered or not application or record.levelno < capture.level:
             dispatch(logger, record)
             return
         # Runtime's dictConfig can remove the capture handler from the root.
