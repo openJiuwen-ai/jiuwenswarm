@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import asyncio
 import logging
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -94,7 +95,13 @@ async def test_prepare_commit_status_records_no_zip_or_token_in_response(setup):
     ("error_code", "http_status", "outcome"),
     [("", None, "completed"), ("publish_forbidden", 403, "failed"), ("upload_outcome_unknown", None, "unknown")],
 )
-async def test_upload_logs_publish_stages_without_sensitive_details(setup, caplog, error_code, http_status, outcome):
+async def test_upload_logs_publish_stages_without_sensitive_details(
+    setup, caplog, monkeypatch, error_code, http_status, outcome,
+):
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.marketplace import asset_publish_store
+
     service, _, publisher, _ = setup
     token = "synthetic-private-token"
     hub_message = "synthetic-private-hub-message"
@@ -103,6 +110,9 @@ async def test_upload_logs_publish_stages_without_sensitive_details(setup, caplo
             error_code, http_status=http_status, message=hub_message, outcome_unknown=outcome == "unknown",
         )
     draft = await prepare(service)
+    # Keep the generated ID out of the phone-number masking rule without disabling log masking.
+    fixed_id = UUID("abcdefab-cdef-4abc-8def-abcdefabcdef")
+    monkeypatch.setattr(asset_publish_store, "uuid", SimpleNamespace(uuid4=lambda: fixed_id))
     logger_name = AssetPublishService.__module__
     caplog.set_level(logging.INFO, logger=logger_name)
 
