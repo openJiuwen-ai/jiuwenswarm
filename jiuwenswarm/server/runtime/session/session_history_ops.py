@@ -4,24 +4,27 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 import copy
 from dataclasses import replace
 import hashlib
 import json
+import logging
 import re
 import time
 from typing import Any
 
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.server.runtime.session import lifecycle
+from jiuwenswarm.server.runtime.session.history_io import drain_history_io
 from jiuwenswarm.server.runtime.session.session_history import (
     HistoryAppendConflict,
     HistoryAppendOutcomeUnknown,
     HistorySnapshotChanged,
     InvalidHistoryCursor,
     PreparedHistoryRecord,
-    commit_history_record,
+    enqueue_platform_history_commit,
     prepare_history_record,
     read_history_cursor_page,
     resolve_session_dir,
@@ -31,6 +34,7 @@ from jiuwenswarm.server.wire_truncate import is_restorable_history_record
 from jiuwenswarm.server.runtime.session.history_message import message_from_dict, message_text
 
 MAX_APPEND_BYTES = 1024 * 1024
+logger = logging.getLogger(__name__)
 _MESSAGE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 
 
@@ -88,6 +92,7 @@ def read_session_messages(session_id: str, limit: int, cursor: str | None) -> di
     except InvalidHistoryCursor:
         raise SessionHistoryError("INVALID_CURSOR") from None
     except OSError:
+        logger.warning("Session history read failed: session_id=%s", session_id, exc_info=True)
         raise SessionHistoryError("HISTORY_IO_FAILED") from None
     return {
         "messages": [public_history_record(row) for row in page["messages"]],
@@ -161,17 +166,22 @@ def prepare_extension_append(
     return prepared, message_id, "extension:" + key, original_fingerprint(dict(message))
 
 
-def commit_session_message(
+async def commit_session_message(
     prepared: PreparedHistoryRecord,
     append_key: str,
     fingerprint: str,
     update_metadata: bool,
 ) -> tuple[dict[str, Any], bool]:
-    """Wait for an actual history commit and translate storage failures."""
-    try:
-        record, duplicate = commit_history_record(
-            prepared, append_key=append_key, fingerprint=fingerprint, update_metadata=update_metadata,
+    """Await the ordered writer's durable receipt and translate storage failures."""
+    async def append_and_wait() -> tuple[dict[str, Any], bool]:
+        receipt = await asyncio.to_thread(
+            enqueue_platform_history_commit, prepared,
+            append_key=append_key, fingerprint=fingerprint, update_metadata=update_metadata,
         )
+        return await asyncio.wrap_future(receipt)
+
+    try:
+        record, duplicate = await drain_history_io(append_and_wait())
     except HistoryAppendConflict:
         raise SessionHistoryError("APPEND_ID_CONFLICT") from None
     except HistoryAppendOutcomeUnknown:
@@ -179,5 +189,6 @@ def commit_session_message(
     except lifecycle.LifecycleError as error:
         raise SessionHistoryError(error.code) from None
     except OSError:
+        logger.warning("Session history append failed: session_id=%s", prepared.session_id, exc_info=True)
         raise SessionHistoryError("HISTORY_IO_FAILED") from None
     return public_history_record(record), duplicate

@@ -17,12 +17,14 @@ parameters during conversion; providers only materialize that selection.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any
 
 from openjiuwen.core.foundation.llm import Model
 from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.harness.schema.build_context import BuildContext
+from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.harness.schema.deep_agent_spec import (
     BuiltinToolSpec,
     DeepAgentSpec,
@@ -37,17 +39,46 @@ from openjiuwen.harness.schema.deep_agent_spec import (
     register_tool_provider,
 )
 
+from jiuwenswarm.agents.harness.common.subagent_roster import (
+    SubagentRoster,
+    roster_to_specs,
+    supports_subagent_events,
+)
+from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
+    MULTIMODAL_TOOL_NAMES,
+)
 from jiuwenswarm.common.config import (
     get_progressive_tool_enabled,
     get_skill_evolution_enabled,
     is_subagent_runtime_enabled,
 )
+from jiuwenswarm.common.eval_mode import is_eval_mode
 from jiuwenswarm.common.tool_ownership import register_tool
-from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
+from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
 
 CODE_RAIL_BUNDLE = "jiuwenswarm.code.rail_bundle"
 CODE_TOOL_BUNDLE = "jiuwenswarm.code.tool_bundle"
 CODE_SUBAGENT_BUNDLE = "jiuwenswarm.code.subagent_bundle"
+CODE_SUBAGENT_ITEM = "jiuwenswarm.code.subagent_item"
+CODE_SKILL_RETRIEVAL_TOOLKIT = "skill_retrieval"
+
+_CODE_RAIL_DECLARATION = RailSpec(type=CODE_RAIL_BUNDLE)
+_CODE_TOOL_DECLARATION = BuiltinToolSpec(type=CODE_TOOL_BUNDLE)
+
+
+@lru_cache(maxsize=16)
+def compile_code_tool_names(
+    configured: tuple[str, ...], include_multimodal: bool, include_skill_retrieval: bool,
+) -> tuple[str, ...]:
+    """Keep the ordinary tools in config order after separating the two tool bundles."""
+    names: list[str] = []
+    for name in configured:
+        if include_multimodal and name in MULTIMODAL_TOOL_NAMES:
+            continue
+        if include_skill_retrieval and name == CODE_SKILL_RETRIEVAL_TOOLKIT:
+            continue
+        names.append(name)
+    return tuple(names)
 
 
 @dataclass
@@ -64,12 +95,18 @@ class CodeBuildContext(BuildContext):
     """Non-serializable runtime values used while materializing a code spec."""
 
     adapter: Any = None
+    mode: str = "code"
     config_base: dict[str, Any] = field(default_factory=dict)
     react_config: dict[str, Any] = field(default_factory=dict)
     tool_owner_id: str = ""
     session_id: str = ""
     channel_id: str | None = None
     artifacts: CodeBuildArtifacts = field(default_factory=CodeBuildArtifacts)
+    # Preset sub-agents declared at conversion time, one spec each; ``None``
+    # when the sub-agents ride the single bundle spec instead.
+    subagent_roster: SubagentRoster | None = None
+    subagent_config_snapshot: dict[str, Any] | None = None
+    product_config_snapshot: bool = False
 
 
 def _require_code_context(context: BuildContext | None) -> CodeBuildContext:
@@ -97,23 +134,23 @@ def _build_code_rail_bundle(
         if model is None or operation is not ctx.adapter._sys_operation:  # pylint: disable=protected-access
             raise RuntimeError("code_permission_spec_handles_mismatch")
         ctx.adapter._adopt_code_spec_model(model)  # pylint: disable=protected-access
-    config_snapshot = deepcopy(ctx.config_base)
-    modes = config_snapshot.setdefault("modes", {})
-    if not isinstance(modes, dict):
-        modes = {}
-        config_snapshot["modes"] = modes
-    mode_config = modes.setdefault("code", {})
-    if not isinstance(mode_config, dict):
-        mode_config = {}
-        modes["code"] = mode_config
+    # Product conversion already owns a detached tree. The built-in builders
+    # read its nested values; the provider only edits the modes/code branch.
+    config_snapshot = dict(ctx.config_base) if ctx.product_config_snapshot else deepcopy(ctx.config_base)
+    modes = config_snapshot.get("modes")
+    modes = dict(modes) if isinstance(modes, dict) else {}
+    mode_config = modes.get("code")
+    mode_config = dict(mode_config) if isinstance(mode_config, dict) else {}
     mode_config["rails"] = list(params.get("configured_rails") or [])
+    modes["code"] = mode_config
+    config_snapshot["modes"] = modes
     with ctx.adapter._code_spec_config_scope(  # pylint: disable=protected-access
         config_snapshot
     ):
         rails = ctx.adapter._build_agent_rails(  # pylint: disable=protected-access
             dict(ctx.react_config),
             config_snapshot,
-            mode="code",
+            mode="ptc" if ctx.mode == "ptc" else "code",
         )
     ctx.artifacts.rails = list(rails or [])
     return ctx.artifacts.rails
@@ -126,16 +163,17 @@ def _build_code_tool_bundle(
     """Resolve configured code tools and return their registered cards."""
     ctx = _require_code_context(context)
     adapter = ctx.adapter
-    configured = list(params.get("configured_tools") or [])
     include_multimodal = bool(params.get("include_multimodal", False))
+    include_skill_retrieval = bool(params.get("include_skill_retrieval", False))
+    configured = compile_code_tool_names(
+        tuple(params.get("configured_tools") or ()), include_multimodal, include_skill_retrieval,
+    )
     agent_id = str(ctx.tool_owner_id or adapter._tool_owner_id())  # pylint: disable=protected-access
     tools: list[Any] = []
     with adapter._code_spec_config_scope(  # pylint: disable=protected-access
         ctx.config_base
     ):
         for tool_name in configured:
-            if include_multimodal and tool_name in MULTIMODAL_TOOL_NAMES:
-                continue
             result = adapter._get_tool_build_func(  # pylint: disable=protected-access
                 tool_name,
                 agent_id,
@@ -146,6 +184,8 @@ def _build_code_tool_bundle(
                 tools.extend(item for item in result if item is not None)
             else:
                 tools.append(result)
+        if include_skill_retrieval:
+            tools.extend(adapter._build_skill_retrieval_toolkit(agent_id) or [])  # pylint: disable=protected-access
     ctx.artifacts.tools = tools
     # DeepAgentSpec currently has no tool_owner_id field. Register configured
     # tool instances with the existing session-qualified owner and let the
@@ -170,16 +210,13 @@ def _build_code_tool_bundle(
     return [tool.card for tool in tools if getattr(tool, "card", None) is not None]
 
 
-def _build_code_subagent_bundle(
+def _subagent_config_snapshots(
+    react_config: dict[str, Any],
+    config_base: dict[str, Any],
     factory_kwargs: dict[str, Any],
-    context: BuildContext | None,
-) -> list[Any]:
-    """Resolve the configured code sub-agents using the spec-resolved parent model."""
-    ctx = _require_code_context(context)
-    parent_model = ctx.extras.get("_parent_model")
-    if parent_model is None:
-        raise RuntimeError("code sub-agent provider did not receive the parent model")
-    react_snapshot = dict(ctx.react_config)
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the react/config snapshots the sub-agent builders are resolved against."""
+    react_snapshot = dict(react_config)
     react_snapshot["subagents"] = deepcopy(factory_kwargs.get("subagents") or {})
     if "max_iterations" in factory_kwargs:
         raw_max_iterations = factory_kwargs.get("max_iterations")
@@ -190,8 +227,23 @@ def _build_code_subagent_bundle(
         react_snapshot.pop("max_iterations", None)
     else:
         react_snapshot["max_iterations"] = coerced_max_iterations
-    config_snapshot = deepcopy(ctx.config_base)
+    config_snapshot = deepcopy(config_base)
     config_snapshot["react"] = react_snapshot
+    return react_snapshot, config_snapshot
+
+
+def _build_code_subagent_bundle(
+    factory_kwargs: dict[str, Any],
+    context: BuildContext | None,
+) -> list[Any]:
+    """Resolve the configured code sub-agents using the spec-resolved parent model."""
+    ctx = _require_code_context(context)
+    parent_model = ctx.extras.get("_parent_model")
+    if parent_model is None:
+        raise RuntimeError("code sub-agent provider did not receive the parent model")
+    react_snapshot, config_snapshot = _subagent_config_snapshots(
+        ctx.react_config, ctx.config_base, factory_kwargs
+    )
     with ctx.adapter._code_spec_config_scope(  # pylint: disable=protected-access
         config_snapshot
     ):
@@ -202,6 +254,74 @@ def _build_code_subagent_bundle(
         )
     ctx.artifacts.subagents = list(subagents or [])
     return ctx.artifacts.subagents
+
+
+def _build_code_subagent_item(
+    factory_kwargs: dict[str, Any],
+    context: BuildContext | None,
+) -> Any:
+    """Build the one declared code sub-agent this spec names."""
+    ctx = _require_code_context(context)
+    parent_model = ctx.extras.get("_parent_model")
+    if parent_model is None:
+        raise RuntimeError("code sub-agent provider did not receive the parent model")
+    if ctx.subagent_roster is None or ctx.subagent_config_snapshot is None:
+        raise RuntimeError("code sub-agent provider did not receive the declared roster")
+    with ctx.adapter._code_spec_config_scope(  # pylint: disable=protected-access
+        ctx.subagent_config_snapshot
+    ):
+        built = ctx.subagent_roster.build(str(factory_kwargs["name"]), parent_model)
+    if built is not None:
+        # Save the same preset snapshot that the parent will actually dispatch.
+        if isinstance(built, SubAgentConfig) and built.origin is None:
+            from openjiuwen.harness.subagent_compose import PRESET_ORIGIN
+
+            built = replace(built, origin=PRESET_ORIGIN)
+        ctx.artifacts.subagents.append(built)
+    return built
+
+
+def prepare_code_subagent_environment(context: BuildContext | None) -> None:
+    """Run the roster's one-time environment sync if no sub-agent build did.
+
+    Other components read that environment too, so it must be in place even
+    when extension packages removed every preset sub-agent.
+    """
+    roster = getattr(context, "subagent_roster", None)
+    snapshot = getattr(context, "subagent_config_snapshot", None)
+    if roster is None or snapshot is None:
+        return
+    with context.adapter._code_spec_config_scope(snapshot):  # pylint: disable=protected-access
+        roster.prepare()
+
+
+def _declare_code_subagents(
+    context: CodeBuildContext,
+    model: Model,
+    factory_kwargs: dict[str, Any],
+    card_id: str,
+) -> list[SubAgentSpec] | None:
+    """Declare one spec per preset sub-agent; ``None`` keeps the bundle spec.
+
+    One spec per sub-agent is what lets an extension package remove a preset
+    by name before it is built. It needs both sub-agent events and
+    an adapter that can declare its presets without building them.
+    """
+    declare = getattr(context.adapter, "_declare_configured_subagents", None)
+    if (
+        context.extension_bus is None
+        or not callable(declare)
+        or not supports_subagent_events()
+    ):
+        return None
+    react_snapshot, config_snapshot = _subagent_config_snapshots(
+        context.react_config, context.config_base, factory_kwargs
+    )
+    with context.adapter._code_spec_config_scope(config_snapshot):  # pylint: disable=protected-access
+        roster, _ = declare(model, react_snapshot, config_snapshot)
+    context.subagent_roster = roster
+    context.subagent_config_snapshot = config_snapshot
+    return roster_to_specs(roster, factory_name=CODE_SUBAGENT_ITEM, card_id_prefix=card_id)
 
 
 _PROVIDERS_REGISTERED = False
@@ -222,6 +342,7 @@ def register_code_spec_providers() -> None:
     register_rail_provider(CODE_RAIL_BUNDLE, _build_code_rail_bundle)
     register_tool_provider(CODE_TOOL_BUNDLE, _build_code_tool_bundle)
     register_subagent_provider(CODE_SUBAGENT_BUNDLE, _build_code_subagent_bundle)
+    register_subagent_provider(CODE_SUBAGENT_ITEM, _build_code_subagent_item)
     _PROVIDERS_REGISTERED = True
 
 
@@ -266,16 +387,23 @@ def convert_code_config_to_deep_agent_spec(
     completion_timeout: float | None,
     session_id: str = "",
     channel_id: str | None = None,
+    mode: str = "code",
+    reuse_owned_config: bool = False,
 ) -> tuple[DeepAgentSpec, CodeBuildContext]:
-    """Convert one resolved ``config.yaml`` snapshot into a standard spec."""
+    """Convert one resolved config snapshot into a standard spec.
+
+    The product adapter can reuse the detached tree across its read-only
+    providers. Other callers retain separate copies for each provider.
+    """
+    eval_mode = is_eval_mode()
     register_code_spec_providers()
-    config_snapshot = deepcopy(config_base)
+    config_snapshot = config_base if reuse_owned_config else deepcopy(config_base)
     react_snapshot = deepcopy(react_config)
     config_snapshot["react"] = react_snapshot
     mode_config = config_snapshot.get("modes", {}).get("code", {})
     mode_config = mode_config if isinstance(mode_config, dict) else {}
-    configured_rails = list(mode_config.get("rails") or [])
-    configured_tools = list(mode_config.get("tools") or [])
+    configured_rails = [] if eval_mode else list(mode_config.get("rails") or [])
+    configured_tools = [] if eval_mode else list(mode_config.get("tools") or [])
     configured_subagents = react_snapshot.get("subagents")
     configured_subagents = (
         deepcopy(configured_subagents) if isinstance(configured_subagents, dict) else {}
@@ -286,8 +414,10 @@ def convert_code_config_to_deep_agent_spec(
         subagent_factory_kwargs["max_iterations"] = max_iterations
     context = CodeBuildContext(
         adapter=adapter,
+        mode=mode,
         config_base=config_snapshot,
         react_config=react_snapshot,
+        product_config_snapshot=reuse_owned_config,
         tool_owner_id=adapter._tool_owner_id(),  # pylint: disable=protected-access
         session_id=session_id,
         channel_id=channel_id,
@@ -295,56 +425,66 @@ def convert_code_config_to_deep_agent_spec(
         project_dir=project_dir,
     )
     subagent_event_kwargs: dict[str, Any] = {}
-    try:
-        from openjiuwen.core.runner import Runner
-        from jiuwenswarm.agents.swarm.registry import (
-            EVENT_SUBAGENT_TYPES,
-            SUBAGENT_REGISTRATION_MODE,
-            supports_subagent_registration_event,
-        )
+    subagent_specs = None
+    if not eval_mode:
+        try:
+            from openjiuwen.core.runner import Runner
 
-        extension_bus = Runner.get_extension_bus()
-        if supports_subagent_registration_event() and extension_bus is not None:
-            context.extension_bus = extension_bus
-            subagent_event_kwargs = {
-                "subagent_registration_mode": SUBAGENT_REGISTRATION_MODE,
-                "event_subagent_types": list(EVENT_SUBAGENT_TYPES),
-            }
-    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
-        # An older local agent-core keeps the existing static subagent path.
-        subagent_event_kwargs = {}
+            from jiuwenswarm.agents.swarm.registry import (
+                EVENT_SUBAGENT_TYPES,
+                SUBAGENT_REGISTRATION_MODE,
+                supports_subagent_registration_event,
+            )
+
+            extension_bus = Runner.get_extension_bus()
+            if supports_subagent_registration_event() and extension_bus is not None:
+                context.extension_bus = extension_bus
+                subagent_event_kwargs = {
+                    "subagent_registration_mode": SUBAGENT_REGISTRATION_MODE,
+                    "event_subagent_types": list(EVENT_SUBAGENT_TYPES),
+                }
+        except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+            # An older local agent-core keeps the existing static subagent path.
+            subagent_event_kwargs = {}
+        subagent_specs = _declare_code_subagents(context, model, subagent_factory_kwargs, str(card.id))
+        if subagent_specs is None:
+            subagent_specs = [
+                SubAgentSpec(
+                    agent_card=AgentCard(
+                        id=f"{card.id}.code-subagents",
+                        name="code-subagents",
+                    ),
+                    system_prompt="",
+                    factory_name=CODE_SUBAGENT_BUNDLE,
+                    factory_kwargs=subagent_factory_kwargs,
+                )
+            ]
     spec = DeepAgentSpec(
         model=_model_spec(model),
         card=card,
         system_prompt=system_prompt,
-        rails=[
-            RailSpec(
-                type=CODE_RAIL_BUNDLE,
-                params={"configured_rails": configured_rails},
-            )
+        rails=[_CODE_RAIL_DECLARATION.model_copy(update={"params": {"configured_rails": configured_rails}})],
+        tools=[] if eval_mode else [
+            _CODE_TOOL_DECLARATION.model_copy(update={
+                "params": {
+                    "configured_tools": configured_tools,
+                    "include_multimodal": True,
+                    "include_skill_retrieval": True,
+                },
+            })
         ],
-        tools=[
-            BuiltinToolSpec(
-                type=CODE_TOOL_BUNDLE,
-                params={"configured_tools": configured_tools, "include_multimodal": True},
-            )
-        ],
-        subagents=[
-            SubAgentSpec(
-                agent_card=AgentCard(
-                    id=f"{card.id}.code-subagents",
-                    name="code-subagents",
-                ),
-                system_prompt="",
-                factory_name=CODE_SUBAGENT_BUNDLE,
-                factory_kwargs=subagent_factory_kwargs,
-            )
-        ],
+        # ``None`` rather than an empty list: no sub-agent, no SubagentRail.
+        subagents=[] if eval_mode else subagent_specs or None,
         enable_task_loop=(
             bool(react_snapshot.get("enable_task_loop", True))
-            or get_skill_evolution_enabled(config_snapshot)
+            or (not eval_mode and get_skill_evolution_enabled(config_snapshot))
         ),
-        enable_subagent_runtime=is_subagent_runtime_enabled(config_snapshot),
+        enable_subagent_runtime=not eval_mode and is_subagent_runtime_enabled(config_snapshot),
+        **({
+            "enable_security_rail": False,
+            "enable_model_anomaly_detection_rail": False,
+            "enable_tool_resilience_rail": False,
+        } if eval_mode else {}),
         **({"max_iterations": max_iterations} if max_iterations is not None else {}),
         workspace=WorkspaceSpec(root_path=workspace_root or "./", language=language),
         sys_operation=_sys_operation_spec(sys_operation, sys_operation_card),
@@ -356,6 +496,7 @@ def convert_code_config_to_deep_agent_spec(
         kv_cache_affinity_config=kv_cache_affinity_config,
         auto_create_workspace=False,
         completion_timeout=completion_timeout,
+        **deep_agent_timeout_kwargs(react_snapshot),
         progressive_tool=ProgressiveToolSpec(
             enabled=get_progressive_tool_enabled(config_snapshot)
         ),
@@ -366,10 +507,13 @@ def convert_code_config_to_deep_agent_spec(
 
 __all__ = [
     "CODE_RAIL_BUNDLE",
+    "CODE_SKILL_RETRIEVAL_TOOLKIT",
     "CODE_SUBAGENT_BUNDLE",
+    "CODE_SUBAGENT_ITEM",
     "CODE_TOOL_BUNDLE",
     "CodeBuildArtifacts",
     "CodeBuildContext",
     "convert_code_config_to_deep_agent_spec",
+    "prepare_code_subagent_environment",
     "register_code_spec_providers",
 ]

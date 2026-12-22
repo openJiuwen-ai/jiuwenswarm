@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { before } from 'node:test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
@@ -80,9 +80,9 @@ function installDom() {
   };
 }
 
-/** 挂一个只在挂载时 start() 一组名单的探针组件，把 flow 的回调计数暴露出来。 */
-function mountFlow({ names, connectMock, installMock, loadListMock, builtinConnectors = [] }) {
-  const { usePendingConnectorFlow, useConnectorStore } = hookMod;
+/** 两个挂载助手共用的 store 播种：注入 connect/installPackage/loadList 桩与连接器名册。 */
+function seedConnectorStore({ connectMock, installMock, loadListMock, builtinConnectors = [] }) {
+  const { useConnectorStore } = hookMod;
   useConnectorStore.setState({
     connect: connectMock,
     installPackage: installMock ?? (async () => null),
@@ -91,6 +91,12 @@ function mountFlow({ names, connectMock, installMock, loadListMock, builtinConne
     builtinConnectors,
     myConnectors: [],
   });
+}
+
+/** 挂一个只在挂载时 start() 一组名单的探针组件，把 flow 的回调计数暴露出来。 */
+function mountFlow({ names, connectMock, installMock, loadListMock, builtinConnectors = [] }) {
+  const { usePendingConnectorFlow } = hookMod;
+  seedConnectorStore({ connectMock, installMock, loadListMock, builtinConnectors });
   const calls = { allConnected: 0, aborted: [] };
   const container = document.getElementById('root');
   const rootNode = createRoot(container);
@@ -211,4 +217,203 @@ test('Hub connector 未安装：先 mcp.install，不再误走 mcp.connect', asy
     await flow.unmount();
     restore();
   }
+});
+
+/** 挂一个把 flow 句柄透传出来的探针，供用例手动 start/cancel（B-M8 并发守卫用）。 */
+function mountProbe({ connectMock, installMock, loadListMock, builtinConnectors = [] }) {
+  const { usePendingConnectorFlow } = hookMod;
+  seedConnectorStore({ connectMock, installMock, loadListMock, builtinConnectors });
+  const calls = { allConnected: 0, aborted: [] };
+  const container = document.getElementById('root');
+  const rootNode = createRoot(container);
+  const handle = { flow: null };
+
+  function Probe() {
+    const flow = usePendingConnectorFlow(
+      () => { calls.allConnected += 1; },
+      (reason) => { calls.aborted.push(reason); },
+    );
+    handle.flow = flow;
+    return null;
+  }
+
+  return {
+    get flow() { return handle.flow; },
+    calls,
+    unmount: () => act(async () => rootNode.unmount()),
+    render: async () => {
+      await act(async () => rootNode.render(createElement(Probe)));
+      await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    },
+  };
+}
+
+test('B-M8 连接进行中再次 start 被拒绝：并发链不得启动，收尾只触发一次 onAllConnected', async () => {
+  const restore = installDom();
+  let resolveA;
+  const seen = [];
+  const probe = mountProbe({
+    connectMock: (name) => {
+      seen.push(name);
+      if (name === 'A') return new Promise((resolve) => { resolveA = resolve; });
+      return Promise.resolve({ type: 'connected', name });
+    },
+  });
+  try {
+    await probe.render();
+    let first;
+    await act(async () => { first = probe.flow.start(['A']); });
+    assert.equal(first, true);
+    assert.deepEqual(seen, ['A']);
+
+    let second;
+    await act(async () => { second = probe.flow.start(['B']); });
+    assert.equal(second, false, '在途流程必须拒绝新的 start');
+    assert.deepEqual(seen, ['A'], 'B 不得在 A 链在途时被连接');
+
+    await act(async () => { resolveA({ type: 'connected', name: 'A' }); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.equal(probe.calls.allConnected, 1, '收尾恰好触发一次 onAllConnected');
+    assert.deepEqual(probe.calls.aborted, []);
+
+    // 成功终结点也必须复位守卫（检视 208418900）：若只在 abort/cancel 分支复位，成功收尾后
+    // start 永远返回 false，抽屉里其余卡片的连接按钮永久禁用，只能重挂载恢复。
+    let third;
+    await act(async () => { third = probe.flow.start(['B']); });
+    assert.equal(third, true, '成功收尾后守卫必须释放，否则其余卡片永久无法发起连接');
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.deepEqual(seen, ['A', 'B']);
+    assert.equal(probe.calls.allConnected, 2, '新链收尾再次触发 onAllConnected');
+  } finally {
+    await probe.unmount();
+    restore();
+  }
+});
+
+test('B-M8 停在凭据弹窗时 start 被拒绝，cancel 后可重新发起', async () => {
+  const restore = installDom();
+  const seen = [];
+  const probe = mountProbe({
+    connectMock: (name) => {
+      seen.push(name);
+      return name === 'A'
+        ? Promise.resolve({ type: 'connected', name: 'A', credentialsRequired: true })
+        : Promise.resolve({ type: 'connected', name });
+    },
+  });
+  try {
+    await probe.render();
+    let first;
+    await act(async () => { first = probe.flow.start(['A']); });
+    assert.equal(first, true);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.ok(probe.flow.tokenTarget, 'A 停在凭据弹窗');
+    assert.equal(probe.flow.active, true, '弹窗窗口内 active 保持 true（queue 是空 rest 数组，[] !== null）');
+
+    let second;
+    await act(async () => { second = probe.flow.start(['B']); });
+    assert.equal(second, false, '弹窗窗口内必须拒绝新的 start');
+    assert.deepEqual(seen, ['A']);
+
+    await act(async () => { probe.flow.cancel(); });
+    assert.deepEqual(probe.calls.aborted, ['cancelled']);
+    assert.equal(probe.flow.tokenTarget, null);
+
+    let third;
+    await act(async () => { third = probe.flow.start(['B']); });
+    assert.equal(third, true, '取消后守卫释放，可以重新发起');
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.deepEqual(seen, ['A', 'B']);
+    assert.equal(probe.calls.allConnected, 1);
+    assert.deepEqual(probe.calls.aborted, ['cancelled']);
+  } finally {
+    await probe.unmount();
+    restore();
+  }
+});
+
+test('B-M8 串行名单按序连接，完成/硬失败后守卫释放可再次发起', async () => {
+  const restore = installDom();
+  const seen = [];
+  let failing = true;
+  const probe = mountProbe({
+    connectMock: (name) => {
+      seen.push(name);
+      if (failing) return Promise.resolve(null);
+      return Promise.resolve({ type: 'connected', name });
+    },
+  });
+  try {
+    await probe.render();
+    // 硬失败中止 → 守卫释放 → 重试成功链
+    let first;
+    await act(async () => { first = probe.flow.start(['A']); });
+    assert.equal(first, true);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.deepEqual(probe.calls.aborted, ['failed']);
+    assert.equal(probe.calls.allConnected, 0);
+
+    failing = false;
+    let second;
+    await act(async () => { second = probe.flow.start(['B', 'A']); });
+    assert.equal(second, true, '硬失败后守卫必须释放，调用方才能重试');
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.deepEqual(seen, ['A', 'B', 'A']);
+    assert.equal(probe.calls.allConnected, 1);
+    assert.deepEqual(probe.calls.aborted, ['failed']);
+  } finally {
+    await probe.unmount();
+    restore();
+  }
+});
+
+test('B-M8 空名单 start([]) 同步收尾：onAllConnected 在 start 返回前触发，守卫随即释放', async () => {
+  const restore = installDom();
+  const probe = mountProbe({ connectMock: async (name) => ({ type: 'connected', name }) });
+  try {
+    await probe.render();
+    let first;
+    await act(async () => { first = probe.flow.start([]); });
+    assert.equal(first, true);
+    // 这是 CR-001 的语义根源：空名单不走任何 await，收尾闭包在 start 返回之前就执行完——
+    // 「start 接受后才写请求指针」的调用方（ExtensionPickerPanel.handleReconnectPlugin）
+    // 必须在 start 前自检空名单，否则指针写入落在链终结之后，收尾闭包读不到本次请求。
+    assert.equal(probe.calls.allConnected, 1, '空名单在 start 返回之前同步触发 onAllConnected');
+    assert.deepEqual(probe.calls.aborted, []);
+    let second;
+    await act(async () => { second = probe.flow.start(['A']); });
+    assert.equal(second, true, '同步收尾已复位守卫，新链可正常发起');
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.equal(probe.calls.allConnected, 2);
+  } finally {
+    await probe.unmount();
+    restore();
+  }
+});
+
+test('B-M8 McpPickerDrawer 只在 start 被接受时点亮连接中态，流程在途禁用其余连接按钮', async () => {
+  const source = await readFile(
+    fileURLToPath(new URL('src/components/ConnectorMarket/McpPickerDrawer.tsx', root)),
+    'utf8',
+  );
+  assert.match(
+    source,
+    /if \(connectFlow\.start\(\[mcp\.runtimePackageName \|\| mcp\.id\]\)\) setConnectingId\(mcp\.id\)/,
+    'connectingId must only be set when the single-flight guard accepted the flow',
+  );
+  assert.match(
+    source,
+    /const connectBlocked = connecting \|\| \(connectFlowInFlight && connectingId !== mcp\.id\)/,
+    'other connect buttons must be blocked while a connect chain is in flight',
+  );
+  assert.match(
+    source,
+    /text: connectBlocked \? t\('connectorMarket\.card\.connecting'\) : t\('connectorMarket\.card\.connect'\)/,
+    'blocked connect buttons must read 连接中 instead of a bare dead 连接',
+  );
+  assert.match(
+    source,
+    /disabled: connectBlocked/,
+    'blocked connect buttons must be disabled while a connect chain is in flight',
+  );
 });

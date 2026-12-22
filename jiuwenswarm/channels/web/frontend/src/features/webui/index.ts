@@ -6,7 +6,12 @@
 export { createWebUIAppRuntime } from './assembly/index.ts';
 export type { WebUIAppRuntime, WebUIAppRuntimeOptions } from './assembly/index.ts';
 
-export { WebUIProvider, useWebUIRendererRegistry, useWebUIRuntime } from './react/WebUIProvider.tsx';
+export {
+  WebUIProvider,
+  useOptionalWebUIAppContext,
+  useWebUIRendererRegistry,
+  useWebUIRuntime,
+} from './react/WebUIProvider.tsx';
 export type { WebUIAppContextValue, WebUIProviderProps } from './react/WebUIProvider.tsx';
 export { WebUIAppRoot } from './react/WebUIAppRoot.tsx';
 export type { WebUIAppRootProps } from './react/WebUIAppRoot.tsx';
@@ -32,9 +37,17 @@ export { WebUIHost } from './react/WebUIHost.tsx';
 export type { WebUIHostProps } from './react/WebUIHost.tsx';
 export { WebUISlotProvider } from './react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from './react/WebUINavigation.tsx';
+export { useWebUISlotContext } from './react/WebUISlotContext.ts';
 export type { WebUIPageTarget } from './react/WebUISlotContext.ts';
+export {
+  TASK_MODE_MAIN_SLOT,
+  TASK_MODE_MENU_SLOT,
+  useWebUIModeItems,
+} from './react/useWebUIModeItems.tsx';
+export type { WebUIModeMenuItem } from './react/useWebUIModeItems.tsx';
+export { WEBUI_ICONS } from './icons/registry.generated.ts';
 export { useWebUIPanels } from './react/useWebUIPanels.tsx';
-export type { WebUIPanelEntry } from './react/useWebUIPanels.tsx';
+export type { WebUIPanelEntry, WebUIPanelOpenTarget } from './react/useWebUIPanels.tsx';
 export { useWebUIPluginPanelTabs } from './react/useWebUIPluginPanelTabs.tsx';
 export type {
   UseWebUIPluginPanelTabsOptions,
@@ -64,5 +77,26 @@ export type {
   WebUINormalizedTarget,
 } from './contracts/index.ts';
 export type { WebUICatalog, WebUIComponentRule, WebUIPropRule, WebUISlotRule } from './catalog/index.ts';
-export { browserClientCapabilities, createClientCapabilityHost } from './client/index.ts';
-export type { ClientDeclarationSnapshot, RequestBinding } from './client/index.ts';
+export {
+  browserClientCapabilities,
+  clearPanelNavigationSession,
+  createClientCapabilityHost,
+  emitFileSignal,
+  emitHostPanelSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  requestHostPanelOpen,
+  resetHostPanelSignals,
+} from './client/index.ts';
+export type {
+  ClientDeclarationSnapshot,
+  HostPanelOpenTarget,
+  HostPanelSignalEvent,
+  HostPanelSignalInput,
+  PanelOpenRequest,
+  RequestBinding,
+} from './client/index.ts';

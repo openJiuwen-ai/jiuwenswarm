@@ -186,6 +186,48 @@ def test_verified_download_info_uses_sealed_asset_and_original_name(
     assert payload["name"] == "approved report.md"
 
 
+def test_generate_download_url_includes_routing_triple() -> None:
+    manager = WebFileDownloadManager("s" * 32)
+    url = manager.generate_download_url(
+        "tok",
+        "u1",
+        group_id="g1",
+        bot_id="b1",
+    )
+    query = parse_qs(urlsplit(url).query)
+    assert query == {
+        "token": ["tok"],
+        "user_id": ["u1"],
+        "group_id": ["g1"],
+        "bot_id": ["b1"],
+    }
+
+
+def test_verified_download_info_fills_routing_from_tenant_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    owner, asset = _stage_asset(tmp_path, now=100, expires_at=160.0)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.file_download_token.time.time", lambda: 100
+    )
+    manager = WebFileDownloadManager("s" * 32, asset_owner=owner)
+    monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+
+    with TenantContext.scoped(
+        "tenant-ctx", group_id="g-ctx", bot_id="b-ctx", user_id="u-ctx"
+    ):
+        info = build_verified_asset_download_info(asset, "pack.zip", "session-a")
+    query = parse_qs(urlsplit(info["download_url"]).query)
+    assert query["group_id"] == ["g-ctx"]
+    assert query["bot_id"] == ["b-ctx"]
+    assert query["user_id"] == ["u-ctx"]
+    assert "token" in query
+
+
 def test_reference_token_through_symlink_parent_survives_owner_reload(tmp_path: Path) -> None:
     directory = tmp_path / "real-directory"
     directory.mkdir()

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from jiuwenswarm.server.supervisor import identity, identity_cache as cache
+from jiuwenswarm.server.supervisor import dependency_identity
 
 
 @pytest.fixture
@@ -450,6 +451,14 @@ def test_identity_cache_directory_isolated_from_other_runs(tmp_path, monkeypatch
     second = cache._cache_path(tmp_path / "checkout")
     assert first.parent != second.parent
     assert first.name == second.name
+
+
+def test_environment_identity_normalizes_equivalent_prefix_paths(tmp_path, monkeypatch):
+    canonical = tmp_path / "venv"
+    monkeypatch.setattr(dependency_identity.sys, "prefix", str(canonical))
+    first = dependency_identity.environment_identity()
+    monkeypatch.setattr(dependency_identity.sys, "prefix", str(canonical / "child" / ".."))
+    assert dependency_identity.environment_identity() == first
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="NTFS change-time fallback")

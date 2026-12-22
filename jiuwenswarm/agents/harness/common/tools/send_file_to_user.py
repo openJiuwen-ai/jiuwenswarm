@@ -44,6 +44,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _audit_send_file(envelope: Any, *, success: bool, message: str) -> None:
+    """UA/EVT for the enterprise object-store delivery back to the user."""
+    try:
+        from jiuwenswarm.telemetry.audit import audit_claw_log
+
+        audit_claw_log(
+            submdl="file",
+            proc="send_file_to_user",
+            success=success,
+            uid=getattr(envelope, "user_id", None) or None,
+            session_id=getattr(envelope, "session_id", None) or None,
+            request_id=getattr(envelope, "routing_request_id", None) or None,
+            message=message or "send_file_to_user",
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("send_file_to_user audit skipped", exc_info=True)
+
+
 def looks_like_skill_package(path: str | Path) -> bool:
     """轻量判断交付文件是否为 Skill 包（不解压全量内容）.
 
@@ -104,8 +122,9 @@ class _SendFileRuntimeEnvelope:
 
 # Session-level dedup for send_file_to_user. Compression may drop prior tool
 # results, so the agent can re-call the same path; IM request-level dedup alone
-# cannot stop cross-turn duplicates.
-_SENT_FILE_PATHS_BY_SESSION: dict[str | tuple[str, str], set[str]] = {}
+# cannot stop cross-turn duplicates. Identity is path plus content digest:
+# rewriting the same path must be delivered again.
+_SENT_FILE_PATHS_BY_SESSION: dict[str | tuple[str, str], dict[str, str]] = {}
 
 
 def _sent_files_key(session_id: str) -> str | tuple[str, str]:
@@ -121,31 +140,42 @@ def _normalize_sent_file_path(path: str) -> str:
     return os.path.abspath(path).replace("\\", "/").lower()
 
 
+def _sent_file_content_digest(path: str) -> str:
+    from jiuwenswarm.common.file_download_token import file_content_digest
+
+    return file_content_digest(path)
+
+
 def _partition_sent_files(
     session_id: str,
     paths: list[str],
 ) -> tuple[list[str], list[str]]:
-    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry."""
+    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry.
+
+    A path is already sent only when its current bytes match the digest stored
+    for the last successful delivery. Unreadable files use an empty digest, so
+    a missing path stays path-stable until it can actually be read.
+    """
     sid = _sent_files_key(session_id)
-    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or set()
-    seen = set(sent)
+    seen = dict(_SENT_FILE_PATHS_BY_SESSION.get(sid) or {})
     new_paths: list[str] = []
     skipped: list[str] = []
     for path in paths:
         key = _normalize_sent_file_path(path)
-        if key in seen:
+        digest = _sent_file_content_digest(path)
+        if key in seen and seen[key] == digest:
             skipped.append(path)
-        else:
-            new_paths.append(path)
-            seen.add(key)
+            continue
+        new_paths.append(path)
+        seen[key] = digest
     return new_paths, skipped
 
 
 def _mark_files_sent(session_id: str, paths: list[str]) -> None:
     sid = _sent_files_key(session_id)
-    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, set())
+    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, {})
     for path in paths:
-        sent.add(_normalize_sent_file_path(path))
+        sent[_normalize_sent_file_path(path)] = _sent_file_content_digest(path)
 
 
 def clear_sent_files_for_session(session_id: str | None) -> None:
@@ -155,20 +185,24 @@ def clear_sent_files_for_session(session_id: str | None) -> None:
 
 
 def _resolve_send_file_language(language: object | None = None) -> str:
-    """Resolve UI language for send_file copy (``zh`` / ``en``)."""
-    from jiuwenswarm.common.i18n import (
-        normalize_preferred_language,
-        try_normalize_preferred_language,
-    )
+    """Resolve send_file copy to harness ``cn`` / ``en``.
+
+    Explicit language, then the locked session language, then preference.
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
+        session_turn_language,
     )
 
-    mapped = try_normalize_preferred_language(language)
+    mapped = to_runtime_language(language)
+    if mapped is not None:
+        return mapped
+    mapped = to_runtime_language(session_turn_language())
     if mapped is not None:
         return mapped
     try:
-        return normalize_preferred_language(resolve_preferred_language())
+        return to_runtime_language(resolve_preferred_language()) or "en"
     except Exception:  # noqa: BLE001 - toolkit init must not fail on language lookup
         return "en"
 
@@ -202,7 +236,8 @@ class SendFileToolkit:
             team_workspace_root: Optional exact team workspace root.
             require_execution_authorization: Require an exact host capability.
             asset_owner: Optional injected durable verified-asset owner.
-            language: UI language for result copy (``zh`` / ``en``).
+            language: Result-copy language. ``zh`` / ``cn`` are Chinese; ``en`` is
+                English. Omitted values follow the session lock, then preference.
         """
         self.routing_request_id = request_id
         self.session_id = session_id
@@ -588,6 +623,7 @@ class SendFileToolkit:
         owned_assets: list[VerifiedDownloadAsset] = []
         assets_by_path: dict[str, VerifiedDownloadAsset] = {}
         exposure_started = False
+        enterprise_delivery = False
         try:
             from jiuwenswarm.server.runtime.session.session_history import (
                 append_history_record,
@@ -595,7 +631,8 @@ class SendFileToolkit:
 
             from jiuwenswarm.enterprise import is_enterprise
 
-            if envelope.require_execution_authorization and not is_enterprise():
+            enterprise_delivery = is_enterprise()
+            if envelope.require_execution_authorization and not enterprise_delivery:
                 if envelope.asset_owner is None:
                     raise RuntimeError("send_file_asset_owner_missing")
                 for file_path in valid_files:
@@ -635,7 +672,7 @@ class SendFileToolkit:
             # and fall back to the host push unchanged.
             delivered = False
             push_needed = True
-            if is_enterprise():
+            if enterprise_delivery:
                 from jiuwenswarm.enterprise.team.session_live import (
                     publish_team_session_file,
                 )
@@ -674,6 +711,10 @@ class SendFileToolkit:
                 exposure_started = False
                 raise RuntimeError(
                     "send_file_to_user requires an active Runtime push host"
+                )
+            if enterprise_delivery:
+                _audit_send_file(
+                    envelope, success=True, message="send_file_to_user",
                 )
             if envelope.asset_owner is not None:
                 for asset in owned_assets:
@@ -721,6 +762,10 @@ class SendFileToolkit:
                 for mf in missing_files:
                     result_parts.append(f"  - {mf}")
             return "\n".join(result_parts)
+        except Exception as exc:
+            if enterprise_delivery:
+                _audit_send_file(envelope, success=False, message=str(exc))
+            raise
         finally:
             if (
                 owned_assets
@@ -871,12 +916,15 @@ class SendFileToolkit:
             msg["metadata"] = merged_meta
         return msg
 
-    def get_tools(self) -> list[Tool]:
+    def get_tools(self, language: str | None = None) -> list[Tool]:
         """Return tools for registration in Runner.
 
         Returns:
             List of tools for sending files.
         """
+        from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
+
+        language = to_runtime_language(language) or resolved_runtime_language()
 
         def make_tool(
             name: str,
@@ -895,15 +943,12 @@ class SendFileToolkit:
             make_tool(
                 name="send_file_to_user",
                 description=(
-                    "【文件发送工具】当需要将生成的文件、导出的数据、创建的文档等发送给用户时使用此工具。"
-                    "使用场景包括：用户请求导出/下载文件、任务完成后需要交付文件、生成报告/文档后发送给用户。"
-                    "参数格式：abs_file_path_list 接受单个路径字符串或路径数组，路径必须是绝对路径。"
-                    "示例：'/tmp/report.pdf' 或 ['/tmp/file1.csv', '/tmp/file2.xlsx']。"
-                    "target_channels 可选：指定文件投递目标，每项可以是 channel id（如 'web'）"
-                    "或 team 人类席位名（如 'human-player-1'）。"
-                    "省略时默认投给最近发起请求的人类成员（按 session 记录的发起者）；web 发起或无人类成员时投 web。"
-                    "多 app 场景定向到指定 feishu 用户时，传入该用户的 member_name（不会误投其它 app）；"
-                    "跨端投递（如把文件发给飞书用户、或发给 web）时传入对应 member_name 或 'web'。"
+                    "Deliver files using server-accessible absolute paths. By default send to the"
+                    " human who initiated the request, or to web for web requests or when no human"
+                    " is recorded. Set target_channels for specific or cross-channel delivery."
+                    if language == "en"
+                    else "向用户交付服务端可访问的文件。默认投递给发起请求的人类成员，"
+                    "Web 发起或未记录人类成员时投递到 Web。定向或跨端投递用 target_channels。"
                 ),
                 input_params={
                     "type": "object",
@@ -911,20 +956,19 @@ class SendFileToolkit:
                         "abs_file_path_list": {
                             "type": "string",
                             "description": (
-                                "要发送的文件绝对路径。"
-                                "可以是单个路径字符串如 '/path/to/file.pdf'，"
-                                '或 JSON 数组字符串如 \'["/path/file1.csv", "/path/file2.xlsx"]\'。'
-                                "支持任意文件类型（pdf、xlsx、docx、png、zip等）。"
+                                "Absolute path string or a JSON-encoded array of absolute paths."
+                                if language == "en"
+                                else "一个绝对路径，或由多个绝对路径组成的 JSON 数组字符串。"
                             ),
                         },
                         "target_channels": {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "可选：文件投递目标列表。每项可为 channel id（如 'web'）"
-                                "或 team 人类席位名（如 'human-player-1'）。"
-                                "省略时默认投给最近发起请求的人类成员；web 发起或无人类成员时投 web。"
-                                "定向到指定 feishu 用户传其 member_name；跨端投递传对应 member_name 或 'web'。"
+                                "Channel IDs such as web or exact human member_name values."
+                                " Use the user's member_name for targeted Feishu delivery."
+                                if language == "en"
+                                else "渠道 ID（如 web）或准确的人类席位名。定向发给飞书用户时用其 member_name。"
                             ),
                         },
                     },

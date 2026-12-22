@@ -13,7 +13,7 @@ from openjiuwen.symphony.flow import PackageReviewGate
 
 from jiuwenswarm.common.host_services import install_runtime_push_handler, restore_runtime_push_handler
 from jiuwenswarm.common.symphony_config import symphony_config_from_dict
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.runtime.symphony.service import SwarmSymphonyService
 from jiuwenswarm.runtime.symphony.skillpack_candidates import CandidateEvidenceScope, CandidateScopeStore
 from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata, update_session_metadata
@@ -250,6 +250,20 @@ async def test_only_valid_equivalent_installed_pack_suppresses_creation(created_
         document.unlink()
     await _submit(service, "trace-not-equivalent", "local-b")
     assert len(environment.pushes) == 2
+
+
+@pytest.mark.asyncio
+async def test_shared_recipe_install_receipt_only_acknowledges_its_session(created_pack_environment):
+    environment = created_pack_environment
+    _, _, document = await _create(environment)
+    document.unlink()
+    restarted, _ = environment.start()
+
+    await _submit(restarted, "trace-after-install-same-session", "local-a")
+    assert len(environment.pushes) == 1
+    await _submit(restarted, "trace-after-install-other-session", "local-b")
+    assert len(environment.pushes) == 2
+    assert environment.pushes[-1]["session_id"] == "local-b"
 
 
 @pytest.mark.asyncio

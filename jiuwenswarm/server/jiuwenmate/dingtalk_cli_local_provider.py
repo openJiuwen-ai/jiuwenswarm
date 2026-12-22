@@ -2420,6 +2420,9 @@ class LocalDingTalkCliRuntime:
         pid_path.write_text(
             json.dumps({"pid": process.pid, "process_identity": birth_identity}), encoding="utf-8",
         )
+        from jiuwenswarm.common.owned_subprocess import register_popen
+
+        register_popen(process, process_group=os.name != "nt", label="dingtalk-auth")
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if process.poll() is not None:
@@ -2479,6 +2482,9 @@ class LocalDingTalkCliRuntime:
             process, expected = verified
             if not process_identity_matches(process.pid, expected, process=process):
                 return
+            from jiuwenswarm.common.owned_subprocess import terminate_children
+
+            terminate_children(process)
             process.terminate()
             try:
                 process.wait(timeout=3)
@@ -2949,7 +2955,7 @@ class LocalDingTalkCliRuntime:
 
 def create_provider() -> LocalDingTalkCliRuntime:
     """Keep employee OAuth private while program caches survive workspace initialization."""
-    from jiuwenswarm.common.utils import get_user_home
+    from jiuwenswarm.common.paths import get_user_home
     from jiuwenswarm.common.paths import get_jiuwenmate_dir
 
     configured_dws = os.environ.get("JIUWENMATE_DWS_BIN", "").strip()

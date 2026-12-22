@@ -5,12 +5,13 @@ export type SettingsModuleId =
   'general' | 'models' | 'agent' | 'browser' | 'channels' | 'personalContext' | 'archivedTasks' | 'security' | 'experimental' | (string & {});
 export type SettingsAccessLevel = 'hidden' | 'readOnly' | 'editable';
 export type SettingsCompositionMode = 'base' | 'extended';
-export type SettingsSource = 'config' | 'browser' | 'locale' | 'multimodal' | 'personalContext';
+export type SettingsSource = 'config' | 'browser' | 'locale' | 'multimodal' | 'personalContext' | 'modelResponseLanguage';
 export type SettingValue = string | number | boolean;
 export type SettingsAccessNode =
   | { kind: 'module'; moduleId: string }
   | { kind: 'section'; moduleId: string; sectionId: string }
   | { kind: 'item'; moduleId: string; sectionId: string; itemId: string };
+export type SettingsSectionAccessNode = Extract<SettingsAccessNode, { kind: 'section' }>;
 export type SettingsAccessContext = { compositionMode: SettingsCompositionMode };
 export type SettingsAccessResult = { level: SettingsAccessLevel; reasonKey?: I18nKey };
 export interface SettingsAccessPolicy {
@@ -67,6 +68,12 @@ export type SettingItemDefinition =
       key: string;
       options: readonly SettingSelectOption[];
       optionsFromSource?: boolean;
+      placeholderKey?: I18nKey;
+      controlSuffix?: ComponentType;
+      /** Revalidate even when the user selects the current value. */
+      allowReselect?: boolean;
+      /** A newer choice may replace an in-flight asynchronous validation. */
+      interactiveWhileSaving?: boolean;
       configure?: ComponentType<{ onClose: () => void }>;
     })
   | (SettingItemBase & {

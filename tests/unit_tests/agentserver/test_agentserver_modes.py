@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -1024,8 +1025,9 @@ async def test_process_message_stream_routes_team_plan_confirm_interrupt_as_team
     assert fake_adapter.seen_inputs["query"].user_inputs == {"exit_plan_mode_call_1": expected_payload}
     assert request.params["mode"] == mode
     assert chunks[0].payload == {"event_type": "chat.done"}
-    assert chunks[0].is_complete is True
+    assert chunks[0].is_complete is False
     assert chunks[-1].is_complete is True
+    assert sum(chunk.is_complete for chunk in chunks) == 1
 
 
 def test_deliver_control_input_uses_existing_adapter_without_opening_work_turn(monkeypatch):
@@ -1451,9 +1453,10 @@ async def test_process_message_stream_treats_team_plan_confirm_resume_as_team_fo
     assert FakeSessionManager.submit_task_calls == []
     assert len(FakeTeamManager.interact_calls) == 0
     assert chunks[0].payload == {"event_type": "chat.done"}
-    assert chunks[0].is_complete is True
+    assert chunks[0].is_complete is False
     assert chunks[-1].payload == {"is_complete": True}
     assert chunks[-1].is_complete is True
+    assert sum(chunk.is_complete for chunk in chunks) == 1
 
 
 @pytest.mark.asyncio
@@ -1711,12 +1714,12 @@ def test_deep_adapter_build_agent_rails_adds_ask_user_for_agent_modes(monkeypatc
     monkeypatch.setattr(adapter, "_build_response_prompt_rail", lambda: None)
     monkeypatch.setattr(adapter, "_build_task_planning_rail", lambda: None)
     monkeypatch.setattr(adapter, "_build_security_rail", lambda: None)
-    monkeypatch.setattr(adapter, "_build_circuit_breaker_rail", lambda: None)
+    monkeypatch.setattr(adapter, "_build_circuit_breaker_rail", lambda **_kwargs: None)
     monkeypatch.setattr(adapter, "_build_avatar_rail", lambda: None)
     monkeypatch.setattr(adapter, "_build_subagent_rail", lambda **_kwargs: None)
     monkeypatch.setattr(adapter, "_build_skill_rail", lambda **_kwargs: None)
     monkeypatch.setattr(adapter, "_build_skill_retrieval_prompt_rail", lambda: None)
-    monkeypatch.setattr(adapter, "_build_symphony_orchestration_rail", lambda: orchestration_rail)
+    monkeypatch.setattr(adapter, "_build_symphony_orchestration_rail", lambda *, compact=False: orchestration_rail)
     monkeypatch.setattr(adapter, "_build_structured_ask_user_rail", lambda: ask_user_rail)
     monkeypatch.setattr(
         interface_deep_module,
@@ -2636,6 +2639,40 @@ def _fake_ttse_agent_instance():
     return FakeInstance()
 
 
+def test_mark_ttse_commit_tool_stays_direct_when_evolve_enabled(monkeypatch):
+    consult = SimpleNamespace(name="ttse_consult", exposure="deferred", declared=None)
+    commit = SimpleNamespace(name="commit_ttse_induction", exposure="deferred", declared=None)
+
+    def _declare(card):
+        def set_declared(value, _card=card):
+            _card.declared = value
+        return set_declared
+
+    consult.set_exposure_declared = _declare(consult)
+    commit.set_exposure_declared = _declare(commit)
+
+    class _Manager:
+        @staticmethod
+        def list():
+            return [consult, commit]
+
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._instance = SimpleNamespace(ability_manager=_Manager())
+    adapter._ttse_rail = object()
+    adapter._config_cache = {
+        "ttse": {"enabled": True, "evolve_enabled": True, "inject_enabled": False},
+    }
+    adapter._config_base_cache = adapter._config_cache
+    monkeypatch.setattr(interface_deep_module, "get_progressive_tool_enabled", lambda _cfg: True)
+    monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
+
+    adapter._mark_ttse_consult_direct_exposure()
+
+    assert consult.exposure == "deferred"
+    assert commit.exposure is interface_deep_module.ToolExposure.DIRECT
+    assert commit.declared is True
+
+
 def test_ttse_consult_eager_helper_inserts_when_enabled():
     tools = ["tools_search", "invoke_tool", "skill_acceleration_exec"]
     out = interface_deep_module._ensure_ttse_consult_eager_tool(
@@ -2872,7 +2909,16 @@ def test_build_ttse_rail_uses_workspace_bank_path_and_fixed_dream(monkeypatch, t
     assert induce_policy.attempt_timeout_secs == 300.0
     assert induce_policy.total_budget_secs == 300.0
     assert captured["rail"]["model"] == "test-model"
+    assert captured["rail"]["review_trigger"] is True
+    assert captured["rail"]["review_interval"] == 5
     assert captured["rail"]["trajectory_span_processor"] is fake_processor
+
+    adapter._build_ttse_rail({"ttse": {"review_interval": 3}})
+    assert captured["rail"]["review_interval"] == 3
+    adapter._build_ttse_rail({"ttse": {"review_interval": 0}})
+    assert captured["rail"]["review_interval"] == 5
+    adapter._build_ttse_rail({"ttse": {"review_interval": "nope"}})
+    assert captured["rail"]["review_interval"] == 5
 
 
 @pytest.mark.parametrize("model_available", [True, False])
@@ -2935,8 +2981,11 @@ def test_sync_ttse_rail_config_does_not_pass_trajectory_export(monkeypatch, tmp_
         dream_ttl_days = 0
 
     class FakeRail:
+        """Matches the pinned TTSERail: the cadence is a field, with no setter."""
+
         def __init__(self):
             self._ttse_config = FakeCfg()
+            self._review_interval = 9
 
         def apply_runtime_config(self, **kwargs):
             applied.update(kwargs)
@@ -2950,6 +2999,7 @@ def test_sync_ttse_rail_config_does_not_pass_trajectory_export(monkeypatch, tmp_
             "inject_enabled": True,
             "dream_enabled": False,
             "trajectory_export_enabled": True,
+            "review_interval": 5,
         }
     }
     monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
@@ -2963,6 +3013,36 @@ def test_sync_ttse_rail_config_does_not_pass_trajectory_export(monkeypatch, tmp_
     assert adapter._ttse_rail._ttse_config.dream_min_hours == 24.0
     assert adapter._ttse_rail._ttse_config.dream_ttl_days == 90
     assert adapter._ttse_rail._ttse_config.dream_enabled is False
+    assert adapter._ttse_rail._review_interval == 5
+
+
+def test_sync_ttse_review_interval_prefers_a_public_setter(monkeypatch, tmp_path):
+    seen: list[int] = []
+
+    class FakeCfg:
+        dream_enabled = True
+
+    class FakeRail:
+        def __init__(self):
+            self._ttse_config = FakeCfg()
+            self._review_interval = 9
+
+        def set_review_interval(self, review_interval: int) -> None:
+            seen.append(review_interval)
+
+        def apply_runtime_config(self, **_kwargs):
+            return None
+
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._workspace_dir = str(tmp_path)
+    adapter._ttse_rail = FakeRail()
+    adapter._config_cache = {"ttse": {"review_interval": 3}}
+    monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
+
+    adapter._sync_ttse_rail_config()
+
+    assert seen == [3]
+    assert adapter._ttse_rail._review_interval == 9
 
 
 def test_build_ttse_rail_wires_embedding_when_complete(monkeypatch, tmp_path):

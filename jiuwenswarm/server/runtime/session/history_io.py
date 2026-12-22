@@ -2,7 +2,20 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable
+from collections.abc import Callable, Coroutine
+from typing import Any, TypeVar
+
+from jiuwenswarm.common.eval_mode import is_eval_mode, is_single_use_evaluation
+
+# Kept as a module-level alias so existing tests can patch this name directly.
+_SKIP_EVAL_PROCESS_HISTORY = is_eval_mode()
+_EVAL_PROCESS_EVENTS = frozenset({"context.usage", "chat.llm_call_end", "chat.usage_metadata"})
+_T = TypeVar("_T")
+
+
+def skips_process_history(event_type: str | None) -> bool:
+    """Apply the evaluation filter to transcript persistence only."""
+    return _SKIP_EVAL_PROCESS_HISTORY and event_type in _EVAL_PROCESS_EVENTS
 
 
 async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -13,10 +26,18 @@ async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
     """
     from jiuwenswarm.server.runtime.session.session_history import append_history_record
 
+    if fn is append_history_record and not args:
+        if is_single_use_evaluation(kwargs.get("mode")) or skips_process_history(kwargs.get("event_type")):
+            return None
+
     async def operation():
         if fn is append_history_record and not args:
-            from jiuwenswarm.server.runtime.session.history_events import try_append_platform_history
-            from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError
+            from jiuwenswarm.server.runtime.session.history_events import (
+                try_append_platform_history,
+            )
+            from jiuwenswarm.server.runtime.session.session_history_ops import (
+                SessionHistoryError,
+            )
 
             # Queue ownership is a persistence option, not part of the event's
             # canonical record. The platform event already confirms its commit.
@@ -27,9 +48,16 @@ async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
                 if receipt is not None and receipt.status == "rejected":
                     raise SessionHistoryError("APPEND_REJECTED")
                 return None
+        if fn is append_history_record and kwargs.get("channel_id") == "ag-ui":
+            kwargs["wait_for_write"] = True
         return await asyncio.to_thread(fn, *args, **kwargs)
 
-    task = asyncio.create_task(operation())
+    return await drain_history_io(operation())
+
+
+async def drain_history_io(operation: Coroutine[Any, Any, _T]) -> _T:
+    """Wait for accepted writes before propagating cancellation."""
+    task = asyncio.create_task(operation)
     cancelled = None
     while True:
         try:
@@ -64,7 +92,9 @@ async def run_stream_parser(
     through the accepted-write cancellation barrier.
     """
     parsed = parser(chunk, **kwargs)
-    from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import project_stream_event
+    from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import (
+        project_stream_event,
+    )
 
     return await project_stream_event(
         parsed, owner=projection_owner, parent_session_id=projection_parent_session_id,

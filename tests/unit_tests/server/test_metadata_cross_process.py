@@ -212,10 +212,23 @@ for index in range(40):
 assert sm.flush_pending_writes(5)
 print('completed', flush=True)
 """
-    processes = [_process(code, role) for role in ("fields", "title")]
+    processes = []
     try:
-        for process in processes:
-            assert process.stdout.readline().strip() == "ready"
+        for role in ("fields", "title"):
+            # Start one writer at a time: two cold imports launched together race on
+            # first-run workspace preparation (layout migration, log files) and can
+            # exit before the handshake. The writes under test only need to
+            # interleave after both writers are ready.
+            process = _process(code, role)
+            processes.append(process)
+            line = process.stdout.readline().strip()
+            if line != "ready":
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                pytest.fail(f"{role} writer exited before ready: {process.stderr.read() or '<no stderr>'}")
         for process in processes:
             process.stdin.write("go\n")
             process.stdin.flush()

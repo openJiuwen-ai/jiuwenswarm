@@ -376,7 +376,17 @@ function dynamicSlateResponse(sessionId, tag, count = 4, projectId = null) {
 
 async function mountWelcome(
   sessionId,
-  { holdResponses = false, staleAlias = null, onSendMessage = () => {}, topicStarterProjectId = null, isConnected = true, visibility = 'visible', onRender = null, onOpenGeneralSettings = () => {} } = {},
+  {
+    holdResponses = false,
+    staleAlias = null,
+    onSendMessage = () => {},
+    topicStarterProjectId = null,
+    topicRecommendationEnabled,
+    isConnected = true,
+    visibility = 'visible',
+    onRender = null,
+    onOpenGeneralSettings = () => {},
+  } = {},
 ) {
   pageVisibility = visibility;
   sent.length = 0;
@@ -397,6 +407,9 @@ async function mountWelcome(
     onSendMessage,
     onOpenGeneralSettings,
     topicStarterProjectId,
+    ...(topicRecommendationEnabled !== undefined
+      ? { topicRecommendationEnabled }
+      : {}),
     isConnected,
   };
   function WelcomePage() {
@@ -442,7 +455,7 @@ function scopeParams(request) {
   return scope;
 }
 
-test('enterprise skips topic UI, reads, subscriptions and foreground checks', async () => {
+test('enterprise skips topic UI when recommendation template disables topics', async () => {
   const previousEdition = window.__JIUWENSWARM_EDITION__;
   const originalOn = webClient.on;
   const subscriptions = [];
@@ -453,7 +466,10 @@ test('enterprise skips topic UI, reads, subscriptions and foreground checks', as
   };
   let panel;
   try {
-    panel = await mountWelcome('enterprise-topic-disabled', { holdResponses: true });
+    panel = await mountWelcome('enterprise-topic-disabled', {
+      holdResponses: true,
+      topicRecommendationEnabled: false,
+    });
     await panel.rerender({ isConnected: false });
     await panel.rerender({ isConnected: true });
     await setPageVisibility('hidden');
@@ -464,6 +480,58 @@ test('enterprise skips topic UI, reads, subscriptions and foreground checks', as
   } finally {
     if (panel) await panel.unmount();
     webClient.on = originalOn;
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('enterprise shows topic UI when recommendation template enables topics', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  const originalOn = webClient.on;
+  const subscriptions = [];
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  webClient.on = function (event, handler) {
+    subscriptions.push(event);
+    return originalOn.call(this, event, handler);
+  };
+  let panel;
+  try {
+    panel = await mountWelcome('enterprise-topic-enabled', {
+      holdResponses: true,
+      topicRecommendationEnabled: true,
+    });
+    await panel.rerender({ isConnected: true });
+    assert.ok(document.querySelector('[data-testid="chat-panel-welcome-suggestions"]'));
+    assert.ok(subscriptions.some((event) => event.startsWith('topic_starters.')));
+  } finally {
+    if (panel) await panel.unmount();
+    webClient.on = originalOn;
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('first-message progress remains visible when a draft already contains a local timeline entry', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('new');
+  const status = () => document.querySelector('[data-testid="chat-panel-first-message-status"]');
+  try {
+    assert.equal(status(), null);
+    await panel.rerender({ startingFirstConversation: true, isProcessing: true });
+    assert.ok(status().closest('[data-testid="chat-panel-welcome"]'));
+    await react.act(async () => {
+      useChatStore.getState().addMessage('new', {
+        id: 'local-command-feedback', role: 'system', content: 'No goal is running', timestamp: new Date().toISOString(),
+      });
+    });
+    assert.equal(document.querySelector('[data-testid="chat-panel-welcome"]'), null);
+    assert.equal(status().getAttribute('role'), 'status');
+    await panel.rerender({ startingFirstConversation: false, isProcessing: false });
+    assert.equal(status(), null);
+  } finally {
+    await panel.unmount();
+    useChatStore.getState().removeRuntime('new');
     if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
     else window.__JIUWENSWARM_EDITION__ = previousEdition;
   }
@@ -737,6 +805,63 @@ test('disabled homepage keeps preset cards and links to General; enabling refres
     assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), null);
   } finally {
     await panel.unmount();
+  }
+});
+
+test('enterprise welcome does not link to General when topic recommendation is disabled', async () => {
+  const previousEdition = dom.window.__JIUWENSWARM_EDITION__;
+  dom.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-topic-off', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(
+      starterRequests().at(-1).id,
+      dynamicSlateResponse('sess-enterprise-topic-off', 'ON'),
+    ));
+    await react.act(settle);
+    await react.act(async () => liveSocket.onmessage({ data: JSON.stringify({
+      type: 'event', event: 'topic_starters.control_changed', payload: { enabled: false },
+    }) }));
+    const suggestion = document.querySelector('[data-testid="chat-panel-welcome-suggestion"]');
+    if (suggestion) {
+      await react.act(async () => suggestion.dispatchEvent(
+        new window.MouseEvent('mouseover', { bubbles: true }),
+      ));
+    }
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-general-settings"]'), null);
+  } finally {
+    if (previousEdition === undefined) delete dom.window.__JIUWENSWARM_EDITION__;
+    else dom.window.__JIUWENSWARM_EDITION__ = previousEdition;
+    await panel.unmount();
+  }
+});
+
+test('enterprise welcome stays silent for missing_configuration without settings hint', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-missing-config', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      available: false,
+      preparation_state: 'missing_configuration',
+      reason: 'missing_configuration',
+    }));
+    await react.act(settle);
+    assert.ok(document.querySelector('[data-testid="chat-panel-welcome-suggestions"]'));
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-configuration-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-recommendation-preparation-state"]'), null);
+    assert.equal(document.body.textContent.includes('暂不可用'), false);
+    assert.equal(document.body.textContent.includes('unavailable'), false);
+  } finally {
+    await panel.unmount();
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
   }
 });
 

@@ -114,7 +114,7 @@ export function registerCreatedConversation(
   settings: ConversationRuntimeSettings,
   createdAt = Date.now(),
   initialContent = '',
-  workContext: Partial<Pick<Session, 'project_id' | 'project_dir' | 'work_mode' | 'persist_session'>> = {},
+  workContext: Partial<Pick<Session, 'project_id' | 'project_dir' | 'work_mode' | 'persist_session' | 'permission_selection'>> = {},
 ): Session {
   applyRuntimeSettings(sessionId, settings);
   useChatStore.getState().setProcessing(sessionId, true);
@@ -127,6 +127,7 @@ export function registerCreatedConversation(
     project_dir: workContext.project_dir || settings.projectDir || '',
     persist_session: workContext.persist_session === true,
     work_mode: workContext.work_mode,
+    permission_selection: workContext.permission_selection,
     mode: settings.mode,
     model_selection: useSessionStore.getState().getRuntime(sessionId)?.selectedModelSelection ?? null,
     status: 'active',
@@ -138,6 +139,9 @@ export function registerCreatedConversation(
     is_processing: true,
   };
   locallyCreatedConversations.set(sessionId, session);
+  if (settings.mode === 'team' && session.permission_selection) {
+    useSessionStore.getState().setSessionPermissionSelection(sessionId, session.permission_selection);
+  }
   useSessionStore.getState().addSession(session);
   return session;
 }

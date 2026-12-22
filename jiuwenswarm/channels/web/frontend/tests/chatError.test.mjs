@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import i18next from 'i18next';
 import { createServer } from 'vite';
 
 const vite = await createServer({
@@ -45,6 +47,73 @@ test('supplemental delivery failure explains that the original task and suppleme
     describeChatError({ code: 'SESSION_INPUT_DELIVERY_FAILED' }, 'private reconciliation diagnostics', t),
     '<chat.steerDeliveryFailed>',
   );
+});
+
+test('detail_key is localized even when the raw message is English', () => {
+  assert.equal(
+    describeChatError(
+      {
+        detail_key: 'teams.errors.teamMigrationLinkedPathUnsupported',
+        error: 'linked Team migration path is not supported: C:/temp/link',
+      },
+      'linked Team migration path is not supported: C:/temp/link',
+      t,
+    ),
+    '<teams.errors.teamMigrationLinkedPathUnsupported>',
+  );
+});
+
+test('chat parameter rejection displays the backend reason in both locales', async () => {
+  for (const [language, expected] of [
+    ['zh', '扩展拒绝了本次聊天请求：EXAMPLE_REPORT_INVALID_COUNT'],
+    ['en', 'An extension rejected this chat request: EXAMPLE_REPORT_INVALID_COUNT'],
+  ]) {
+    const translation = i18next.createInstance();
+    const locale = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
+    await translation.init({
+      lng: language,
+      resources: { [language]: { translation: locale } },
+    });
+    assert.equal(
+      describeChatError(
+        {
+          code: 'CHAT_PARAMS_DENIED',
+          detail_key: 'chatParams.denied',
+          detail_params: { reason: 'EXAMPLE_REPORT_INVALID_COUNT' },
+        },
+        'EXAMPLE_REPORT_INVALID_COUNT',
+        translation.t.bind(translation),
+      ),
+      expected,
+    );
+  }
+});
+
+test('invalid detail_params do not become translation options', () => {
+  for (const detailParams of [undefined, null, [], 'reason', 1]) {
+    const translate = (key, params) => {
+      assert.equal(params, undefined);
+      return `<${key}>`;
+    };
+    assert.equal(
+      describeChatError({ detail_key: 'chatParams.invalid', detail_params: detailParams }, RAW, translate),
+      '<chatParams.invalid>',
+    );
+  }
+});
+
+test('only model output truncation gets the output limit guidance', () => {
+  for (const reason of ['length', 'max_tokens']) {
+    const raw = `[181001] model call failed, reason: model hit its output limit (finish_reason=${reason}, output_tokens=256) before completing the response`;
+    assert.equal(describeChatError({}, raw, t), '<chat.modelOutputLimit>');
+  }
+  for (const raw of [
+    '[181001] model call failed, reason: connection timed out',
+    '[181001] model call failed, reason: invalid max_tokens parameter',
+    '[181001] model call failed, reason: model hit its output limit (finish_reason=error, output_tokens=256)',
+  ]) {
+    assert.equal(describeChatError({}, raw, t), raw);
+  }
 });
 
 test('errors without a known code are shown as-is', () => {
@@ -172,4 +241,27 @@ test('worker lifecycle close while the same request is still running stays a tas
     ),
     true,
   );
+});
+
+test('JEV configuration errors point selected groups to the connection settings', () => {
+  assert.equal(describeChatError({ code: 'JEV_CONFIGURATION_REQUIRED' }, 'configure JEV', t),
+    '<chat.modelSelector.jevConfigurationRequired>');
+});
+
+test('a model failure can replace a placeholder without exposing provider credentials', () => {
+  const reason = '[181001] model call failed, reason: upstream busy';
+  const message = reason + ' Authorization: Bearer private';
+  assert.equal(describeChatError({ message }, 'Runtime execution failed', t), reason);
+  assert.equal(describeChatError({ detail: { message } }, '未知错误', t), reason);
+  assert.equal(describeChatError({ message }, 'Session expired', t), 'Session expired');
+});
+
+test('non-model diagnostics and missing reasons keep the original error', () => {
+  assert.equal(describeChatError({ detail: 'tool failed' }, 'Task failed', t), 'Task failed');
+  assert.equal(describeChatError({}, 'Model call failed', t), 'Model call failed');
+});
+
+test('model fallback text is capped at 160 characters', () => {
+  const detail = '[181001] ' + 'x'.repeat(200);
+  assert.equal(describeChatError({ detail }, 'Task failed', t), detail.slice(0, 159) + '…');
 });

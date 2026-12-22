@@ -30,21 +30,28 @@ export interface WebUIAdapterContext {
   /** Trusted frame scope, supplied by the instance view rather than plugin props. */
   sessionId?: string;
   packageId?: string;
+  /** Host-granted iframe messaging capability, never supplied by node props. */
+  messageBridge?: boolean;
   /** Trusted server render revision; standalone component previews have no lifecycle target. */
   renderRevision?: number;
+  /** Identity of the accepted frame, even when a reconnect restarts wire revisions. */
+  renderFrameId?: number;
   connected: boolean;
   /** Optional state port; each component owns the values it chooses to retain. */
   componentState?: WebUIComponentStateStore;
   styles?: WebUIStyleOverrides;
+  styleScope?: string;
   selected?: boolean;
   /** Explicit navigation to an existing right-panel instance owned by this package and session. */
   openPanel?: (instanceKey: string) => void;
+  onPresentationClosed?: (reason: string, revision: number, presentationId: number) => void;
 }
 
 export interface WebUIAdapterProps {
   fieldControl?: {
-    value?: string;
-    onChange?: (value: string) => void;
+    value?: unknown;
+    checked?: boolean;
+    onChange?: (value: unknown) => void;
     onBlur?: () => void;
     id?: string;
     'aria-invalid'?: boolean | 'true' | 'false';
@@ -55,9 +62,15 @@ export interface WebUIAdapterProps {
   context: WebUIAdapterContext;
   children: ReactNode;
   /** Host styles take precedence over component defaults. */
-  appearance?: WebUIComponentStyle;
+  hostStyle?: WebUIComponentStyle;
   emit: (event: string, data: Record<string, unknown>) => Promise<WebUIInteractionResult>;
   contentGroups: Readonly<Record<string, ReactNode>>;
+}
+
+/** Pass the attributes injected by Form.Item without overriding a control's own value or change handler. */
+export function fieldAttributes(control: WebUIAdapterProps['fieldControl']) {
+  const { value: _value, checked: _checked, onChange: _onChange, ...attributes } = control ?? {};
+  return attributes;
 }
 
 export type WebUINodeBinder = (nodeKey: string) => WebUINodeBinding;

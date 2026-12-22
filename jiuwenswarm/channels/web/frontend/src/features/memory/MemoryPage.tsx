@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Loading } from '../../components/ui';
 import type { SettingsRequest } from '../settings/services/settingsContract';
+import { installPortalClipboard } from './portalClipboard';
 import './MemoryPage.css';
 
 type PortalResult = {
@@ -50,7 +51,9 @@ export function MemoryPage({ isConnected, request }: { isConnected: boolean; req
       ) : null}
       {isConnected && result?.status === 'ready' && result.url ? (
         <iframe className="memory-page-frame" src={result.url} title={t('nav.memory')}
-          referrerPolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms"
+          onLoad={(event) => installPortalClipboard(event.currentTarget, t('settingsPanel.memory.copyFailed'))}
+          referrerPolicy="no-referrer" allow="clipboard-write"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
           data-testid="memory-page-frame" />
       ) : null}
     </section>

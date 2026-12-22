@@ -5,11 +5,13 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
@@ -17,9 +19,8 @@ from urllib.parse import urlparse
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpServerConfig
 
-from jiuwenswarm.common.config import get_mcp_server_config
+from jiuwenswarm.common.config import coerce_config_bool, get_mcp_server_config
 from jiuwenswarm.common.external_providers import provider
-from jiuwenswarm.common.mcp_dynamic_token_patch import SSL_VERIFY_ENTRY_KEY
 
 _HTTP_MCP_TRANSPORTS = frozenset({"sse", "http", "streamable-http", "streamable_http"})
 
@@ -56,9 +57,10 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
     """Build a ``${VAR}`` resolver for an MCP: ``CredentialStore(name)`` ∪ ``os.environ``.
 
     Shared by the single-agent and team assembly paths so both resolve
-    placeholders identically. Returns ``None`` when no credentials are stored
-    for ``name`` (placeholders stay literal, matching
-    :func:`build_mcp_server_config`'s default ``credential_resolver=None``).
+    placeholders identically. Returns ``None`` only for an empty ``name`` or
+    an unavailable store. An empty store still yields a resolver so
+    ``os.environ`` keeps working — connect_mcp's precheck counts env vars as
+    provisioned (#8477); keys found nowhere stay literal.
     """
     name = str(name or "").strip()
     if not name:
@@ -68,45 +70,108 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
         stored = store.get_all(name)
     except Exception:  # noqa: BLE001 — no store / not an MCP → leave as-is
         return None
-    if not stored:
-        return None
 
     def resolver(key: str) -> str | None:
         if key in stored:
             return stored[key]
         return os.environ.get(key)
 
+    if stored.get("OAUTH_RESOURCE") and stored.get("OAUTH_TOKEN_ENDPOINT"):
+        resolver.oauth_binding = {
+            "name": name,
+            "workspace": str(store.workspace_dir),
+            "resource": stored["OAUTH_RESOURCE"],
+        }
     return resolver
+
+
+def resolve_managed_mcp_url(name: str, url: str) -> str | None:
+    """Resolve SDK URL placeholders without letting connector values select the credential recipient."""
+    if not _PLACEHOLDER_RE.search(url):
+        return url
+    try:
+        target = urlparse(url)
+    except ValueError:
+        return None
+    if target.scheme not in ("http", "https") or not target.netloc or _PLACEHOLDER_RE.search(target.netloc):
+        return None
+    resolved = _resolve_string(url, build_mcp_credential_resolver(name))
+    return None if _PLACEHOLDER_RE.search(resolved) else resolved
+
+
+def merge_selected_mcp_servers(
+    config_base: dict[str, Any], selected_names: list[str],
+) -> dict[str, Any]:
+    """Add this session's selected connectors, with policy names taking priority.
+
+    Explicit selection enables a Web connector independently of its TUI
+    default-enabled flag. Name lookup retains the existing connected/stale
+    filtering in get_mcp_server_config. Unselected local entries stay out.
+    """
+    # The returned snapshot is mutable; isolate all sections from the caller,
+    # including when no additional connectors are selected.
+    merged = copy.deepcopy(config_base)
+    section = merged.get("mcp")
+    if not isinstance(section, dict):
+        section = {}
+        merged["mcp"] = section
+    servers = list(section.get("servers") or [])
+    seen = {
+        str(item.get("name") or "").strip()
+        for item in servers if isinstance(item, dict)
+    }
+    for name in selected_names:
+        name = str(name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        try:
+            entry = get_mcp_server_config(name)
+        except Exception as exc:  # noqa: BLE001 - optional connector lookup
+            logger.warning(
+                "Skipping selected MCP %s: local configuration lookup failed (%s)",
+                name, type(exc).__name__,
+            )
+            continue
+        if entry is not None:
+            servers.append({**copy.deepcopy(entry), "enabled": True})
+    section["servers"] = servers
+    return merged
 
 
 def extract_enabled_mcp_server_entries(
     config_base: dict[str, Any] | None = None,
+    *,
+    use_config_snapshot: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return enabled MCP server entries from the merged source.
+    """Return enabled entries from the selected configuration source.
 
-    ``config_base`` is accepted for callers that pass a resolved snapshot, but
-    the authoritative source is the merged ``get_mcp_servers()`` list
-    (config.yaml ∪ state.json) — config_base's mcp.servers would miss
-    state.json MCPs (the dynamic-loading feature writes connected/registered
-    custom MCPs there).
+    An explicitly selected snapshot is authoritative, including an empty MCP
+    table. Enterprise callers use it to preserve the routed Agent policy and
+    must never fall back to another Agent's local MCPs. The default retains
+    the live YAML/state.json merge used by personal and connector callers.
     """
-    from jiuwenswarm.common.config import get_mcp_servers
-    try:
-        servers = get_mcp_servers()
-    except Exception:  # noqa: BLE001
-        # Fallback to the passed config_base if the store read fails (e.g.
-        # during early bootstrap before workspace is set up).
-        servers = []
-        if isinstance(config_base, dict):
-            mcp_cfg = config_base.get("mcp", {})
-            if isinstance(mcp_cfg, dict):
-                servers = mcp_cfg.get("servers", []) or []
+    servers = []
+    if isinstance(config_base, dict):
+        mcp_cfg = config_base.get("mcp", {})
+        if isinstance(mcp_cfg, dict):
+            servers = mcp_cfg.get("servers", []) or []
+    if not use_config_snapshot:
+        from jiuwenswarm.common.config import get_mcp_servers
+
+        try:
+            servers = get_mcp_servers()
+        except Exception:  # noqa: BLE001
+            # Early bootstrap may not have a local store yet.
+            pass
 
     result: list[dict[str, Any]] = []
     for item in servers:
         if not isinstance(item, dict):
             continue
-        if not bool(item.get("enabled", True)):
+        # Historical YAML may still hold strings such as ``"false"``; missing
+        # keys stay enabled and an explicit null stays disabled.
+        if not coerce_config_bool(item.get("enabled", True), False):
             continue
         result.append(item)
     return result
@@ -219,18 +284,26 @@ def build_mcp_server_config(
                 str(k): _resolve_string(str(v), credential_resolver)
                 for k, v in headers.items()
             }
+        binding = getattr(credential_resolver, "oauth_binding", None)
+        if isinstance(binding, dict) and isinstance(headers, dict) and any(
+            str(k).lower() == "authorization" and v == "Bearer ${OAUTH_ACCESS_TOKEN}"
+            for k, v in headers.items()
+        ):
+            if binding.get("resource") != url or entry.get("dynamic_token_url"):
+                logger.warning("[mcp-config] OAuth grant does not match connection '%s'; skipping", name)
+                return None
+            params["host_oauth_binding"] = dict(binding)
+            payload["auth_headers"] = {
+                k: v for k, v in payload.get("auth_headers", {}).items() if k.lower() != "authorization"
+            }
         timeout_s = entry.get("timeout_s")
         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
             params["timeout_s"] = int(timeout_s)
-        # 条目级 ssl_verify 与 dynamic_token_url 绑定生效：仅动态 token 网关
-        # 显式配置 false 时，取动态 token 的请求跳过证书校验。绑定在唯一落点
-        # 收敛——注册时随 mark 登记（见 interface_deep._register_mcp_server），
-        # 探活 / 运行时取 token 均按 params / 注册表现读。
-        if (
-            entry.get(SSL_VERIFY_ENTRY_KEY) is False
-            and str(entry.get("dynamic_token_url") or "").strip()
-        ):
-            params[SSL_VERIFY_ENTRY_KEY] = False
+        if entry.get("server_tls_verify") is False:
+            if params.get("host_oauth_binding"):
+                logger.warning("[mcp-config] Host OAuth requires TLS verification; ignoring server_tls_verify=false")
+            else:
+                params["server_tls_verify"] = False
         if params:
             payload["params"] = params
 
@@ -245,8 +318,11 @@ def build_enabled_mcp_server_configs(
     *,
     server_id_scope: str | None = None,
     resolve_credentials: bool = False,
+    use_config_snapshot: bool = False,
+    team_session_id: str | None = None,
+    tenant_key: str | None = None,
 ) -> list[McpServerConfig]:
-    """Build all enabled MCP server configs, skipping invalid entries.
+    """Build enabled MCPs from the merged store or an authoritative snapshot.
 
     When ``resolve_credentials`` is True, ``${VAR}`` placeholders are resolved
     via :func:`build_mcp_credential_resolver` — used by team assembly so
@@ -254,7 +330,9 @@ def build_enabled_mcp_server_configs(
     the single-agent path.
     """
     configs: list[McpServerConfig] = []
-    for entry in extract_enabled_mcp_server_entries(config_base):
+    for entry in extract_enabled_mcp_server_entries(
+        config_base, use_config_snapshot=use_config_snapshot,
+    ):
         resolver = (
             build_mcp_credential_resolver(str(entry.get("name", "") or "").strip())
             if resolve_credentials
@@ -264,8 +342,19 @@ def build_enabled_mcp_server_configs(
             entry, server_id_scope=server_id_scope, credential_resolver=resolver,
             resolve_node_launcher=True,
         )
-        if cfg is not None:
-            configs.append(cfg)
+        if cfg is None:
+            continue
+        if use_config_snapshot and team_session_id and cfg.client_type != "stdio":
+            # Runner caches connections by server_id, including their transport owner task.
+            connection = {
+                "config": cfg.model_dump(exclude={"server_id"}),
+                "configured_id": entry.get("server_id"),
+                "token_url": entry.get("dynamic_token_url"),
+                "session": team_session_id,
+                "tenant": tenant_key,
+            }
+            cfg.server_id = _stable_mcp_server_id(server_id_scope or "team", cfg.server_name, connection)
+        configs.append(cfg)
     return configs
 
 
@@ -442,12 +531,8 @@ async def preflight_mcp_server_reachable(
     config-time ``_pre_check_mcp_http_auth`` and cold-start
     ``_register_mcp_server`` so both gates stay identical.
 
-    ``dynamic_token_url`` 非空时（条目携带动态 token 端点 + 实例凭据已下发），
-    先实时取一次凭证并入探活头；**取不到不判失败**——动态头置空照常探活，
-    由网关响应决定可达性（与运行时"取不到照样调用、头置空"语义一致）。
-    同条件下本轮请求级 ext 带 ``X-User-Token`` 时也用它覆盖静态
-    ``Authorization``（仅双 token 网关；普通 MCP 服务的静态凭据不覆盖）。
-    默认 None：请求级/未启用路径行为与原来完全一致。
+    Managed connectors opt in via the existing dynamic_token_url marker.
+    Only the current user's authorization is forwarded. No token is fetched.
     """
     transport = (getattr(cfg, "client_type", "") or "").strip().lower()
     if transport not in _HTTP_MCP_TRANSPORTS:
@@ -460,7 +545,8 @@ async def preflight_mcp_server_reachable(
         return False, "invalid url: empty"
 
     # Per-server timeout_s wins; else 10s default.
-    raw_timeout = (getattr(cfg, "params", None) or {}).get("timeout_s")
+    params = getattr(cfg, "params", None) or {}
+    raw_timeout = params.get("timeout_s")
     if isinstance(raw_timeout, (int, float)) and int(raw_timeout) > 0:
         read_t = float(int(raw_timeout))
     elif timeout is not None and timeout > 0:
@@ -469,15 +555,9 @@ async def preflight_mcp_server_reachable(
         read_t = 10.0
     # Short connect (unreachable host fails fast); read catches no-response.
     http_timeout = httpx.Timeout(connect=min(read_t, 5.0), read=read_t, write=5.0, pool=5.0)
-    # 条目级 ssl_verify（params 携带，仅动态 token 网关生效）：显式 false 时
-    # 取 token 的请求跳过证书校验；MCP 服务本身的探活仍按默认校验。
-    ssl_verify = (
-        (getattr(cfg, "params", None) or {}).get(SSL_VERIFY_ENTRY_KEY) is not False
-    )
 
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     # Caller headers live in params.headers and/or auth_headers. 
-    params = getattr(cfg, "params", None) or {}
     cfg_headers = params.get("headers") if isinstance(params, dict) else None
     if isinstance(cfg_headers, dict):
         headers.update({str(k): str(v) for k, v in cfg_headers.items()})
@@ -522,47 +602,26 @@ async def preflight_mcp_server_reachable(
         }
     )
 
-    if dynamic_token_url:
-        # 动态 token（mcp_dynamic_token_patch）：先实时取一次凭证并入探活头。
-        # 取不到不阻断：动态头置空照常探活（与运行时语义一致），网关响应决定
-        # 可达性；token 服务自身的不可达不会让网关被误判为不可注册。
-        from jiuwenswarm.common.mcp_dynamic_token_patch import (
-            TOKEN_HEADER_NAME,
-            TOKEN_HEADER_PREFIX,
-            TOKEN_TIMEOUT_S,
-            fetch_dynamic_token,
-            read_instance_credentials,
-        )
+    from jiuwenswarm.common.team_mcp_auth import current_team_mcp_turn
 
-        creds = read_instance_credentials()
-        if creds is not None:
-            # 用户授权逐轮覆盖——**仅双 token 网关**（dynamic_token_url +
-            # 实例凭据已下发，即运行时走 DynamicTokenProvider 的同一批网关）。
-            # 会话内注册发生在本轮对话栈内，探活与真实调用同源；普通 MCP
-            # 服务的静态凭据绝不能被本进程残留的请求级 ext 覆盖（覆盖会
-            # 把服务原有鉴权换成 Keycloak 用户令牌 → 401）。读不到（冷启动
-            # / 后台 / 非企业）保持条目静态头。
-            from jiuwenswarm.common.mcp_dynamic_token_patch import (
-                _current_user_authorization,
-            )
+    team_turn = current_team_mcp_turn()
+    team_gateway = team_turn.gateway(cfg.server_name, cfg.server_path) if team_turn else None
+    if team_gateway is not None or (team_turn is None and dynamic_token_url):
+        from jiuwenswarm.common.mcp_dynamic_token_patch import current_user_authorization
 
-            user_authorization = _current_user_authorization()
-            if user_authorization:
-                headers["Authorization"] = user_authorization
-            try:
-                token = await fetch_dynamic_token(
-                    token_url=dynamic_token_url,
-                    creds=creds,
-                    timeout_s=min(TOKEN_TIMEOUT_S, read_t),
-                    ssl_verify=ssl_verify,
-                )
-            except Exception:  # noqa: BLE001 - 探活不因 token 服务失败而失败
-                headers[TOKEN_HEADER_NAME] = ""
-            else:
-                headers[TOKEN_HEADER_NAME] = TOKEN_HEADER_PREFIX + token
+        user = team_turn.user if team_turn is not None else current_user_authorization()
+        headers = httpx.Headers(headers)
+        headers.pop("X-Actor-Token", None)
+        if user:
+            headers["Authorization"] = user
 
     try:
-        async with httpx.AsyncClient(timeout=http_timeout, follow_redirects=False) as http:
+        binding = params.get("host_oauth_binding")
+        auth = provider("mcp_credential").host_oauth_auth(binding) if binding else None
+        async with httpx.AsyncClient(
+            timeout=http_timeout, follow_redirects=False, verify=params.get("server_tls_verify") is not False,
+            auth=auth,
+        ) as http:
             if transport == "sse":
                 # Legacy SSE MCP servers handshake with GET-only (e.g.
                 # mcp-pan.baidu.com/sse answers 405 to a POSTed initialize).
@@ -611,6 +670,132 @@ async def preflight_mcp_server_reachable(
     return True, f"ok (http {resp.status_code})"
 
 
+# Probe/preflight failure codes surfaced to the frontend. The raw reason stays
+# in the logs: it may carry tokens or server bodies.
+PROBE_AUTH_REJECTED = "MCP_AUTH_REJECTED"
+PROBE_HTTP_ERROR = "MCP_HTTP_ERROR"
+PROBE_TIMEOUT = "MCP_CONNECT_TIMEOUT"
+PROBE_UNREACHABLE = "MCP_UNREACHABLE"
+PROBE_COMMAND_NOT_FOUND = "MCP_COMMAND_NOT_FOUND"
+PROBE_HANDSHAKE_FAILED = "MCP_HANDSHAKE_FAILED"
+PROBE_INVALID_CONFIG = "MCP_INVALID_CONFIG"
+PROBE_CONNECT_FAILED = "MCP_CONNECT_FAILED"
+
+_HTTP_ERROR_RE = re.compile(r"^http (\d{3}) from server")
+_MISSING_COMMAND_RE = re.compile(r"^command '([^']+)' not found on PATH")
+
+# Runner reasons embed the server config; drop config-style assignments
+# ('timeout_s': 30000) before reading "timeout" as a failure signal.
+_CONFIG_TIMEOUT_RE = re.compile(
+    r"['\"]?timeout(?:_s|_ms)?['\"]?\s*[:=]\s*['\"]?[\d.]+['\"]?"
+)
+
+# Windows app-execution aliases are 0-byte stubs under
+# %LOCALAPPDATA%\Microsoft\WindowsApps: which() resolves them, spawn exits 9009.
+_WINDOWS_APP_ALIAS_DIR = os.path.join("Microsoft", "WindowsApps")
+
+
+def _is_windows_app_alias(path: str) -> bool:
+    """True when ``path`` lives under the Windows apps alias directory."""
+    if os.name != "nt":
+        return False
+    local = os.environ.get("LOCALAPPDATA", "")
+    if not local:
+        return False
+    root = os.path.normcase(os.path.join(local, _WINDOWS_APP_ALIAS_DIR)) + os.sep
+    return os.path.normcase(os.path.abspath(path)).startswith(root)
+
+
+def _windows_alias_runs(command: str) -> bool:
+    """Whether an app-alias launcher resolves.
+
+    Only a definitive dead signal counts (spawn OSError or exit code 9009);
+    other exit codes and timeouts keep the probe on its normal path.
+    """
+    try:
+        completed = subprocess.run(
+            [command, "--version"],
+            capture_output=True,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError:
+        return False
+    return completed.returncode != 9009
+
+
+def stdio_command_missing_reason(command: str) -> str | None:
+    """Why a stdio launch command is unusable, or ``None`` when it is.
+
+    Covers a command missing from PATH and a Windows app alias that never
+    runs; both map to the same ``MCP_COMMAND_NOT_FOUND`` reason shape.
+    """
+    cmd = str(command or "").strip()
+    if not cmd:
+        return None
+    resolved = shutil.which(cmd)
+    if not resolved:
+        return f"command '{cmd}' not found on PATH (install it or add to PATH)"
+    if _is_windows_app_alias(resolved) and not _windows_alias_runs(cmd):
+        return (
+            f"command '{cmd}' not found on PATH "
+            f"(Windows app alias does not resolve; install it or add to PATH)"
+        )
+    return None
+
+
+def classify_probe_failure(reason: str) -> dict[str, str]:
+    """Map a raw probe reason to a user-facing code/message plus safe params.
+
+    Only fixed text and ``command``/``status`` leave here; the raw reason
+    (tokens, server bodies) stays in the logs.
+    """
+    raw = str(reason or "")
+    low = raw.lower()
+    if raw.startswith("auth rejected"):
+        return {
+            "code": PROBE_AUTH_REJECTED,
+            "error": "Authentication rejected by the server; check the token",
+        }
+    http_match = _HTTP_ERROR_RE.match(raw)
+    if http_match:
+        return {
+            "code": PROBE_HTTP_ERROR,
+            "status": http_match.group(1),
+            "error": f"Server returned HTTP {http_match.group(1)}",
+        }
+    timeout_text = _CONFIG_TIMEOUT_RE.sub("", low)
+    if "timeout" in timeout_text or "timed out" in timeout_text or "stalled >" in timeout_text:
+        return {"code": PROBE_TIMEOUT, "error": "Connect timed out; check the server"}
+    if raw.startswith("unreachable"):
+        return {
+            "code": PROBE_UNREACHABLE,
+            "error": "Cannot reach the server; check the address and network",
+        }
+    command_match = _MISSING_COMMAND_RE.match(raw)
+    if command_match:
+        return {
+            "code": PROBE_COMMAND_NOT_FOUND,
+            "command": command_match.group(1),
+            "error": f"Command '{command_match.group(1)}' not found on PATH",
+        }
+    if raw.startswith("invalid url") or raw.startswith("invalid MCP server entry"):
+        return {
+            "code": PROBE_INVALID_CONFIG,
+            "error": "Invalid connector configuration; check the address",
+        }
+    if "connect rejected" in raw or "handshake did not complete" in raw:
+        return {
+            "code": PROBE_HANDSHAKE_FAILED,
+            "error": "MCP handshake failed; check the connector configuration",
+        }
+    return {
+        "code": PROBE_CONNECT_FAILED,
+        "error": "Connector connect failed; check the configuration and retry",
+    }
+
+
 async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dict[str, Any]]:
     """Create a temporary MCP connection from a config entry and list its tools.
 
@@ -632,21 +817,23 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
         logger.debug("[mcp-config] fetch skipped: name=%r transport=%r", name, transport)
         return []
 
-    # Resolve ${VAR} placeholders from the CredentialStore so form-B
-    # (token) connectors send real credentials, not the literal
-    # ``Bearer ${BAIDU_ACCESS_TOKEN}`` string. No-op for form-A entries
-    # (no placeholders) and for non-MCP entries (empty store).
-    try:
-        entry = provider("mcp_credential").resolve_placeholders(
-            entry, _credential_store(), name
-        )
-    except Exception as resolve_exc:  # noqa: BLE001
-        logger.debug("[mcp-config] placeholder resolve failed: %s", resolve_exc)
+    resolver = build_mcp_credential_resolver(name)
+    # OAuth must retain its placeholder until the resource binding is checked.
+    if not getattr(resolver, "oauth_binding", None):
+        try:
+            entry = provider("mcp_credential").resolve_placeholders(
+                entry, _credential_store(), name
+            )
+        except Exception as resolve_exc:  # noqa: BLE001
+            logger.debug("[mcp-config] placeholder resolve failed: %s", resolve_exc)
 
-    cfg = build_mcp_server_config(entry, resolve_node_launcher=True)
+    cfg = build_mcp_server_config(entry, credential_resolver=resolver, resolve_node_launcher=True)
     if cfg is None:
         logger.debug("[mcp-config] fetch skipped: invalid entry name=%r", name)
         return []
+    if (cfg.params or {}).get("host_oauth_binding"):
+        from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
+        apply_mcp_dynamic_token_patch()
     client = ToolMgr._create_client(cfg)
     try:
         connected = await client.connect()
@@ -713,7 +900,7 @@ async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
         return
     try:
         config_entry = get_mcp_server_config(name)
-        if not config_entry or not bool(config_entry.get("enabled", True)):
+        if not config_entry or not coerce_config_bool(config_entry.get("enabled", True), False):
             return
         fetched = await fetch_mcp_tools_via_temp_connection(config_entry)
         if fetched:
@@ -761,16 +948,7 @@ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
     if entry is None:
         # No MCP server entry (skill-only / pure-CLI) — nothing to connect.
         return True, ""
-    resolver = None
-    try:
-        stored = _credential_store().get_all(n)
-        if stored:
-            def resolver(key: str) -> str | None:  # noqa: B023
-                if key in stored:
-                    return stored[key]
-                return os.environ.get(key)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("[mcp-config] probe resolver build for '%s' failed: %s", n, exc)
+    resolver = build_mcp_credential_resolver(n)
     cfg = build_mcp_server_config(
         entry, server_id_scope="jiuwenswarm", credential_resolver=resolver,
         resolve_node_launcher=True,
@@ -780,12 +958,12 @@ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
     # stdio: command must be on PATH (npx/uvx/node), else SDK spawn raises
     # OSError swallowed by connect() into a vague failure. Fail fast here.
     if str(cfg.client_type).strip().lower() == "stdio":
-        cmd = str((cfg.params or {}).get("command", "")).strip()
-        if cmd and not shutil.which(cmd):
-            return False, (
-                f"command '{cmd}' not found on PATH "
-                f"(install it or add to PATH)"
-            )
+        missing = await asyncio.to_thread(
+            stdio_command_missing_reason,
+            str((cfg.params or {}).get("command", "")),
+        )
+        if missing:
+            return False, missing
     # remote: HTTP reachability (host down / DNS failure) — stdio skips.
     try:
         reachable, reason = await preflight_mcp_server_reachable(cfg)
@@ -804,6 +982,9 @@ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001
         return False, f"Runner unavailable: {exc}"
     try:
+        if (cfg.params or {}).get("host_oauth_binding"):
+            from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
+            apply_mcp_dynamic_token_patch()
         result = await asyncio.wait_for(
             Runner.resource_mgr.add_mcp_server(cfg, tag="mcp.probe"),
             timeout=_PROBE_STALL_TIMEOUT_S,
@@ -990,8 +1171,11 @@ __all__ = [
     "build_mcp_credential_resolver",
     "build_mcp_server_config",
     "resolve_connectors",
+    "classify_probe_failure",
     "extract_enabled_mcp_server_entries",
     "preflight_mcp_server_reachable",
     "prewarm_connected_mcps",
+    "resolve_managed_mcp_url",
     "resolve_node_package_runner",
+    "stdio_command_missing_reason",
 ]

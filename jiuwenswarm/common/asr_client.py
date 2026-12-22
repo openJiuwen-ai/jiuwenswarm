@@ -163,17 +163,27 @@ class OpenAITranscriptionAdapter(_OpenAIAdapter):
 
 
 class OpenAIChatAudioAdapter(_OpenAIAdapter):
+    def __init__(
+        self, base_url: str, api_key: str, model: str, *,
+        output_token_limit: int | None = None, **client_kwargs: Any,
+    ) -> None:
+        super().__init__(base_url, api_key, model, **client_kwargs)
+        self._output_token_limit = output_token_limit
+
     async def _request(self, client: Any, audio: bytes, mime_type: str, filename: str) -> Any:
         data_url = f"data:{mime_type};base64,{base64.b64encode(audio).decode('ascii')}"
-        return await client.chat.completions.create(
+        response = await client.chat.completions.create(
             model=self._model,
             messages=[{"role": "user", "content": [
                 {"type": "audio_url", "audio_url": {"url": data_url}},
                 {"type": "text", "text": _CHAT_ASR_PROMPT},
             ]}],
-            max_tokens=160,  # 来源: 沿用 video_voice 原 chat ASR 请求
+            max_tokens=self._output_token_limit or 160,
             temperature=0,
         )
+        if self._output_token_limit is not None and response.choices[0].finish_reason == "length":
+            raise AsrError("ASR_TRUNCATED", "语音转写达到输出上限，需要继续分段")
+        return response
 
     @staticmethod
     def _text(response: Any) -> str:
@@ -221,12 +231,16 @@ def to_pcm16k(audio: bytes, suffix: str, timeout: float | None) -> bytes:
 class DashScopeRunTaskAdapter:
     """Model Studio ``run-task`` recognition (help.aliyun.com/zh/model-studio/fun-asr-client-events)."""
 
-    def __init__(self, url: str, api_key: str, model: str, timeout: float | None) -> None:
+    def __init__(
+        self, url: str, api_key: str, model: str, timeout: float | None, *,
+        input_is_pcm16k: bool = False,
+    ) -> None:
         self._url, self._api_key, self._model, self._timeout = url, api_key, model, timeout
+        self._input_is_pcm16k = input_is_pcm16k
 
     async def transcribe(self, audio: bytes, mime_type: str, filename: str) -> str:
         suffix = os.path.splitext(filename)[1] or AUDIO_SUFFIXES.get(mime_type, ".audio")
-        pcm = await asyncio.to_thread(to_pcm16k, audio, suffix, self._timeout)
+        pcm = audio if self._input_is_pcm16k else await asyncio.to_thread(to_pcm16k, audio, suffix, self._timeout)
         try:
             return await asyncio.wait_for(self._run_task(pcm), timeout=self._timeout)
         except asyncio.TimeoutError as exc:
@@ -315,12 +329,14 @@ class AsrClient:
         max_retries: int,
         http_client: httpx.AsyncClient | None = None,
         transcription_mode: str | None = None,
+        output_token_limit: int | None = None,
+        input_is_pcm16k: bool = False,
     ) -> None:
         parts = urlsplit(endpoint.strip())
         if parts.scheme in {"ws", "wss"} and parts.netloc:
             total = timeout.read if isinstance(timeout, httpx.Timeout) else timeout
             self._adapter: Any = DashScopeRunTaskAdapter(
-                normalize_ws_endpoint(endpoint.strip()), api_key, model, total
+                normalize_ws_endpoint(endpoint.strip()), api_key, model, total, input_is_pcm16k=input_is_pcm16k
             )
             return
         if parts.scheme not in {"http", "https"} or not parts.netloc:
@@ -334,6 +350,8 @@ class AsrClient:
         if parts.query:  # keep e.g. Azure's api-version
             client_kwargs["default_query"] = dict(parse_qsl(parts.query, keep_blank_values=True))
         adapter = OpenAITranscriptionAdapter if kind == "transcription" else OpenAIChatAudioAdapter
+        if kind == "chat" and output_token_limit is not None:
+            client_kwargs["output_token_limit"] = output_token_limit
         self._adapter = adapter(base_url, api_key, model, **client_kwargs)
 
     async def transcribe(self, audio: bytes, mime_type: str, *, filename: str | None = None) -> str:

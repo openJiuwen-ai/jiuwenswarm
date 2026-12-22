@@ -112,7 +112,7 @@ async def history_host(tmp_path: Path, monkeypatch):
         if hasattr(module, "get_agent_sessions_dir"):
             monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: sessions)
         if hasattr(module, "get_agent_root_dir"):
-            monkeypatch.setattr(module, "get_agent_root_dir", lambda: sessions.parent)
+            monkeypatch.setattr(module, "get_agent_root_dir", lambda _tenant_key=None: sessions.parent)
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE", {})
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE_GENERATIONS", {})
     monkeypatch.delenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", raising=False)
@@ -690,6 +690,39 @@ async def test_cancellation_drains_file_commit_and_same_id_retry_is_duplicate(hi
     assert len(_rows(sessions)) == 1
     monkeypatch.setattr(session_history, "_append_record_unfenced", original)
     assert (await _query(history_host, message=_message()))["receipt"]["status"] == "duplicate"
+
+
+@pytest.mark.asyncio
+async def test_platform_commit_keeps_later_queue_admission_open(history_host, monkeypatch):
+    _, sessions = history_host
+    entered, release = threading.Event(), threading.Event()
+    original = session_history._append_record_unfenced
+
+    def blocked(path, record, *, durable=False):
+        if record.get("_session_append"):
+            entered.set()
+            assert release.wait(3)
+        return original(path, record, durable=durable)
+
+    monkeypatch.setattr(session_history, "_append_record_unfenced", blocked)
+    task = asyncio.create_task(_query(history_host, message=_message()))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        await asyncio.wait_for(asyncio.to_thread(
+            session_history._enqueue_history_item, "hist-a", {
+                "id": "later:assistant", "request_id": "later",
+                "role": "assistant", "content": "inserted after the pending commit",
+            },
+        ), 1.0)
+        assert not task.done()
+    finally:
+        release.set()
+
+    assert (await task)["receipt"]["status"] == "persisted"
+    assert await asyncio.to_thread(session_history.flush_pending_writes)
+    rows = _rows(sessions)
+    assert rows[0].get("_session_append")
+    assert rows[1]["id"] == "later:assistant"
 
 
 @pytest.mark.asyncio

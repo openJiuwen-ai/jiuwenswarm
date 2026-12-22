@@ -12,7 +12,7 @@ files: [jiuwenswarm/common/builtin_skills.py, jiuwenswarm/common/utils.py, jiuwe
 
 ## 入口与资源
 
-包内默认内置技能统一注册为 `workswarm-builtin`，37 个能力位于其 `references/capabilities/<name>/`，由 `references/catalog.md` 导航。总入口 `description` 按目录顺序列出全部能力的名称与一句话简介（简介取 `references/catalog.md` 的适用任务短句，不超过 24 字），使模型在只看到总入口时也能按名称与用途判断相关性；具体读取方式仍由 `SKILL.md` 正文与 `references/catalog.md` 承担，不额外为点名写专用说明。发布测试校验能力集合、简介长度与描述上限（1800 字符），保持单条注入。模型以文件读取方式按需加载，子技能的脚本和相对资源按子目录解析。用户、项目、在线市场与 MCP 技能保持各自发现语义。
+包内默认内置技能统一注册为 `workswarm-builtin`，各能力位于其 `references/capabilities/<name>/`，由 `references/catalog.md` 导航。总入口 `description` 按目录顺序列出全部能力的名称与一句话简介（简介取 `references/catalog.md` 的适用任务短句，不超过 24 字），使模型在只看到总入口时也能按名称与用途判断相关性；同一条描述给出 `skill_tool` 的父注册名、子条目相对路径格式和一个可执行的参数示例，模型不必先猜测短名。正文与 `references/catalog.md` 继续提供升级偏好与导航，不为每个条目单独注册别名。发布测试校验能力集合、简介长度与描述上限（1800 字符），保持单条注入。模型以文件读取方式按需加载，子技能的脚本和相对资源按子目录解析。用户、项目、在线市场与 MCP 技能保持各自发现语义。
 
 Swarm UI 与默认安装只发布总目录；现有 Symphony 直接子目录扫描和 core SkillUseRail 的首个 SKILL.md 边界保证子技能不成为初始独立候选。读取总入口不会读取子技能正文。
 
@@ -22,7 +22,11 @@ Swarm UI 与默认安装只发布总目录；现有 Symphony 直接子目录扫�
 
 `_install_default_builtin_skills()` 同时承接初始化和启动补齐。首次复制先写临时目录再重命名，完整安装后才迁移旧副本；补齐不覆盖现有总目录。显式覆盖安装更新种子资源，保留 `.legacy/` 归档和迁移偏好。安装与迁移使用同一工作区的锁串行处理。
 
-已安装且来源确认为 builtin 的总目录，在同一安装锁内补齐包内新增但本地尚不存在的能力叶子。每个叶子先复制到同文件系统的临时目录，再整体重命名发布；复制失败不留下可发现的半份能力，也不提前更新导航。已有能力叶子的整目录内容匹配可信发行指纹时，可整体更新并归档旧目录。按文件维护可信指纹的入口可按下述规则更新。保留用户修改。不重新创建顶层独立技能。`jiuwen-system-plugin-dev` 按此规则位于总目录 `references/capabilities/`，用于系统插件开发、修改、测试、打包及明确授权后的安装。
+已安装且来源确认为 builtin 的总目录，在同一安装锁内补齐包内新增但本地尚不存在的能力叶子。每个叶子先复制到同文件系统的临时目录，再整体重命名发布；复制失败不留下可发现的半份能力，也不提前更新导航。已有能力叶子的整目录内容匹配可信发行指纹时，可整体更新并归档旧目录。按文件维护可信指纹的入口可按下述规则更新。保留用户修改。不重新创建顶层独立技能。
+
+`jiuwen-system-plugin-dev` 在总目录的 `references/capabilities/` 下统一处理新建、修改、DeepSeek Harness（DSH）插件转换、验证打包、查询和授权后的安装。按任务读取 `tasks/` 中的一份说明，按需加载 `guides/`、`templates/` 和 `scripts/`。转换不再单独注册。
+
+升级时，旧转换技能 `deepseek-harness-plugin-converter` 仍依赖旧开发技能中的指南。先核对两份技能的完整目录指纹和导航。转换技能来源不明、开发技能有本地修改、导航仍需旧路径或新版缺少转换任务时，保留两个目录及对应导航，其他能力照常更新。可升级时先发布统一技能、更新导航，再复核安装内容。确认入口和目录都指向新版后，将未修改的旧转换技能移至 `.legacy/catalog-capabilities/`。归档中断可在下次启动时重试。
 
 `legacy_hashes.json` 记录收拢前资源指纹，`legacy_versions.json` 补充可追溯 Git 修订的历史发行内容指纹。迁移只归档 state 中来源明确为 builtin、没有同名本地注册、内容和可信指纹一致的副本；文本换行差异与 Python 缓存不算用户修改。无法确认原版的修改副本保留原目录和启用配置，安装来源改为 local，记录 `legacy_builtin: true` 和 `builtin_catalog_customized`，不再占内置分组。符号链接不迁移；未登记或来源不明的资产不按 builtin 处理。
 

@@ -36,6 +36,7 @@ const PANE_HINT_DISMISSED = 'app-market-pane-hint-dismissed';
 // The plaza search runs on the server; debounce keystrokes the same way the
 // skills page does so typing does not fire one Hub request per character.
 const MARKET_SEARCH_DEBOUNCE_MS = 300;
+const INSTALLING_APPS_POLL_MS = 1000;
 
 function showNotice(content: string, variant: ToastVariant = 'success') {
   toast.open({
@@ -68,6 +69,7 @@ interface AppInfo {
   created_at?: string;
   pinned?: boolean;
   source?: string;
+  installing?: boolean;
   hub_asset_id?: string;
   artifact_sha256?: string;
   project_id?: string;
@@ -174,7 +176,8 @@ function formatBytes(value?: number | null): string {
   const units = ['B', 'KB', 'MB', 'GB'];
   let size = value;
   let unit = 0;
-  while (size >= 1024 && unit < units.length - 1) {
+  // 取整后再判断是否进位：1048575B 按 KB 取一位小数是 1024.0，应显示为 1.0 MB。
+  while (unit < units.length - 1 && Number(size.toFixed(unit === 0 ? 0 : 1)) >= 1024) {
     size /= 1024;
     unit += 1;
   }
@@ -340,7 +343,9 @@ export function AppMarketPanel({
   const [windowHintVisible, setWindowHintVisible] = useState(() => {
     try { return localStorage.getItem(hintKey) !== '1'; } catch { return true; }
   });
-  const [activeTab, setActiveTab] = useState<Tab>('all');
+  // Entry opens on the plaza, matching skills and plugins; installed apps stay
+  // one click away under My Apps.
+  const [activeTab, setActiveTab] = useState<Tab>('market');
   // Shared between both tabs: My Apps filters the local list, the plaza sends
   // the trimmed keyword to Hub as `query`.
   const [search, setSearch] = useState('');
@@ -353,6 +358,8 @@ export function AppMarketPanel({
   const [paneExpanded, setPaneExpanded] = useState(false);
   const openRevision = useRef(0);
   const [apps, setApps] = useState<AppInfo[]>([]);
+  const [hasInstallingApps, setHasInstallingApps] = useState(false);
+  const appListRevision = useRef(0);
   const [instances, setInstances] = useState<InstanceInfo[]>([]);
   const [listState, setListState] = useState<LoadState>('loading');
   const [pending, setPending] = useState<Record<string, PendingAction>>({});
@@ -412,8 +419,12 @@ export function AppMarketPanel({
   }, [instances]);
 
   const fetchApps = useCallback(async () => {
+    const revision = ++appListRevision.current;
     const data = await webRequest<{ apps?: AppInfo[] }>('app_market.list', {});
-    setApps(data.apps || []);
+    if (revision !== appListRevision.current) return;
+    const appList = data.apps || [];
+    setHasInstallingApps(appList.some(app => app.installing));
+    setApps(appList.filter(app => !app.installing));
   }, []);
 
   const fetchInstances = useCallback(async () => {
@@ -771,6 +782,25 @@ export function AppMarketPanel({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!hasInstallingApps) return;
+    let cancelled = false;
+    let timer: number;
+    const poll = async () => {
+      try {
+        await fetchApps();
+      } catch {
+        // Keep the current list and retry if the connection is interrupted.
+      }
+      if (!cancelled) timer = window.setTimeout(poll, INSTALLING_APPS_POLL_MS);
+    };
+    timer = window.setTimeout(poll, INSTALLING_APPS_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [fetchApps, hasInstallingApps]);
 
   useEffect(() => watchAppMarketInstances(fetchInstances), [fetchInstances]);
 
@@ -1419,9 +1449,7 @@ export function AppMarketPanel({
                   title={app.name}
                   label={[
                     `v${app.version}`,
-                    // The tag row is single-line and drops trailing tags on narrow cards, so a
-                    // running card keeps the memory tag visible and hides the source tag instead.
-                    ...(memoryLabel ? [] : [appSourceTag(app, t, 'app-market-card-source')]),
+                    appSourceTag(app, t, 'app-market-card-source'),
                     ...(memoryLabel ? [memoryLabel] : []),
                     ...(missing ? [t('appMarket.workDirMissing')] : []),
                   ]}

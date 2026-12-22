@@ -43,34 +43,58 @@ def test_resolve_request_language_uses_resolver_when_missing(monkeypatch):
     assert team_helpers._resolve_request_language(request) == "en"
 
 
-def test_resolve_request_language_normalizes_aliases():
+def test_resolve_request_language_ignores_metadata_source(monkeypatch):
+    """ui_language 不再参与决议；metadata 也不再是来源，回落到偏好链。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
     request = SimpleNamespace(
         metadata={"preferred_language": "zh-CN"},
         params={},
     )
-    assert team_helpers._resolve_request_language(request) == "zh"
+    assert team_helpers._resolve_request_language(request) == "en"
 
 
-def test_resolve_request_language_prefers_ui_language(monkeypatch):
+def test_resolve_request_language_ignores_ui_language(monkeypatch):
+    """界面语言只控制界面；会话语言跟随 query 检测。"""
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
         lambda: "zh",
     )
     request = SimpleNamespace(
         metadata={"preferred_language": "zh"},
-        params={"ui_language": "en"},
+        params={"ui_language": "en", "content": "请立即执行演示。"},
+    )
+    assert team_helpers._resolve_request_language(request) == "zh"
+
+
+def test_resolve_request_language_follows_english_query(monkeypatch):
+    """ui_language=zh 时英文 query 仍判 en。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "zh",
+    )
+    request = SimpleNamespace(
+        metadata={},
+        params={"ui_language": "zh", "content": "Please run the demo."},
     )
     assert team_helpers._resolve_request_language(request) == "en"
 
 
-def test_resolve_request_language_ignores_match_response_language(monkeypatch):
+def test_resolve_request_language_keeps_session_lock(monkeypatch):
+    """有会话锁时 lead-in 保持锁，不返回本轮 query 的检测值。"""
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
         lambda: "en",
     )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface.get_session_language",
+        lambda _session_id: "en",
+    )
     request = SimpleNamespace(
-        metadata={},
-        params={"preferred_response_language": "match"},
+        session_id="locked",
+        params={"mode": "team.work.normal", "content": "请用中文回答。"},
     )
     assert team_helpers._resolve_request_language(request) == "en"
 

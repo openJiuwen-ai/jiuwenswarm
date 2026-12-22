@@ -104,7 +104,7 @@ def test_rejects_invalid_or_external_workdir(
 
     with pytest.raises(ValueError):
         resolve_command_workdir(workdir, runtime_paths=paths)
-def test_freezes_effective_workdir_into_host_execution_args(
+async def test_freezes_effective_workdir_into_host_execution_args(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -135,7 +135,7 @@ def test_freezes_effective_workdir_into_host_execution_args(
         lambda **_kwargs: paths,
     )
 
-    frozen, error = invocation_context._normalize_command_invocation_for_execution(
+    frozen, error = await invocation_context._normalize_command_invocation_for_execution(
         invocation,
         kwargs,
     )
@@ -159,7 +159,7 @@ def test_freezes_effective_workdir_into_host_execution_args(
     assert facts.command == "pwd"
 
 
-def test_rejects_non_authoritative_cwd_field(
+async def test_rejects_non_authoritative_cwd_field(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -176,7 +176,7 @@ def test_rejects_non_authoritative_cwd_field(
         lambda **_kwargs: paths,
     )
 
-    frozen, error = invocation_context._normalize_command_invocation_for_execution(
+    frozen, error = await invocation_context._normalize_command_invocation_for_execution(
         invocation,
         {},
     )
@@ -185,7 +185,7 @@ def test_rejects_non_authoritative_cwd_field(
     assert error == "command_workdir_contract_invalid"
 
 
-def test_writeback_failure_does_not_publish_frozen_args(
+async def test_writeback_failure_does_not_publish_frozen_args(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -202,7 +202,7 @@ def test_writeback_failure_does_not_publish_frozen_args(
         lambda **_kwargs: paths,
     )
 
-    frozen, error = invocation_context._normalize_command_invocation_for_execution(
+    frozen, error = await invocation_context._normalize_command_invocation_for_execution(
         invocation,
         {},
     )

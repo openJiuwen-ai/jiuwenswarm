@@ -11,6 +11,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import APP_ROLE_SYSTEM_PROMPT, normalize_execution_profile
 from jiuwenswarm.server.runtime.agent_adapter import interface_app_role as role_module
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+from jiuwenswarm.common import paths
 
 
 def _request(method=ReqMethod.CHAT_SEND, **params):
@@ -149,11 +150,10 @@ def test_facade_keeps_role_input_raw_and_disables_cloud_memory(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_profile_survives_fork_and_stale_metadata_writes(monkeypatch, tmp_path):
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_metadata, session_history
     from jiuwenswarm.agents.harness.common import session_ops_service
 
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(session_ops_service, "get_agent_sessions_dir", lambda: tmp_path)

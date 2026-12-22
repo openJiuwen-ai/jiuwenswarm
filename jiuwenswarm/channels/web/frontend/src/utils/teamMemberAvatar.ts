@@ -1,3 +1,6 @@
+import type { TeamAvatarState, WebUIMemberAvatar, WebUITeamAvatar } from '../features/webui/appearance/appearance';
+import { normalizeTeamMemberId } from '../features/teamLeaderIdentity';
+export { isTeamLeaderMember, normalizeTeamMemberId } from '../features/teamLeaderIdentity';
 import teamLeaderAvatar from '../assets/teamleader.svg';
 import userInTeamAvatar from '../assets/user-in-team.svg';
 import teamAvatar2 from '../assets/Team-2.svg';
@@ -69,15 +72,6 @@ export interface ResolvedTeamMemberAvatar {
   backgroundColor?: string;
   /** 专家团成员的角标：swarmflow 专家节点与名册里的预定义成员同样佩戴，两种场景一个样。 */
   badge?: 'expert';
-}
-
-export function normalizeTeamMemberId(member?: string): string {
-  return member?.trim().toLowerCase().replace(/[\s-]+/g, '_') ?? '';
-}
-
-export function isTeamLeaderMember(member?: string): boolean {
-  const normalized = normalizeTeamMemberId(member);
-  return normalized === 'team_leader' || normalized === 'teamleader';
 }
 
 export function isUserMember(member?: string): boolean {
@@ -199,4 +193,26 @@ export function getTeamMemberAvatarSrc(
   identity?: TeamMemberIdentity
 ): string {
   return resolveTeamMemberAvatar(member, identity).src;
+}
+
+/** Exact transport IDs take precedence; only unnamed profiles participate in allocation. */
+export function memberAvatarProfile(
+  profiles: readonly WebUIMemberAvatar[] | null,
+  memberId: string | undefined,
+  kind: TeamMemberAvatarKind,
+): WebUITeamAvatar | undefined {
+  if (!profiles) return undefined;
+  const named = memberId && profiles.find((profile) => profile.memberId === memberId);
+  if (named) return named;
+  if (kind === 'leader') return profiles.find((profile) => profile.role === 'leader');
+  if (kind !== 'member' || !memberId) return undefined;
+  const pool = profiles.filter((profile) => profile.memberId === undefined && profile.role === undefined);
+  return pool.length ? pool[hashMemberKey(memberId) % pool.length] : undefined;
+}
+
+export function avatarForState(
+  profile: WebUITeamAvatar | null | undefined,
+  state: TeamAvatarState,
+): string | undefined {
+  return profile?.[state] ?? profile?.default;
 }

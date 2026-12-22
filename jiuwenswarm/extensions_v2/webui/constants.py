@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from importlib.resources import files
 from types import MappingProxyType
 from typing import Final
 
@@ -19,15 +21,21 @@ class WebUIEvent(StrEnum):
     SELECT = "ui.select"
     CLICK = "ui.click"
     CHANGE = "ui.change"
+    VALUES_CHANGE = "ui.values_change"
     PRESS_ENTER = "ui.press_enter"
     SEARCH = "ui.search"
     CLEAR = "ui.clear"
+    OK = "ui.ok"
+    CANCEL = "ui.cancel"
 
 
 # Downstream frames consumed by the browser.
 FRAME_RENDER: Final[str] = "webui.render"
 FRAME_CLEAR: Final[str] = "webui.render.clear"
 FRAME_RENDER_ERROR: Final[str] = "webui.render.error"
+
+# Wire value mirrored by the browser's WEBUI_CLEAR_REASON_SHUTDOWN contract constant.
+CLEAR_REASON_SHUTDOWN: Final[str] = "shutdown"
 
 # Upstream events: all enter the event chain through the single method webui.dispatch.
 UPSTREAM_EVENTS: Final[frozenset[str]] = frozenset(
@@ -36,9 +44,12 @@ UPSTREAM_EVENTS: Final[frozenset[str]] = frozenset(
         WebUIEvent.SELECT.value,
         WebUIEvent.CLICK.value,
         WebUIEvent.CHANGE.value,
+        WebUIEvent.VALUES_CHANGE.value,
         WebUIEvent.PRESS_ENTER.value,
         WebUIEvent.SEARCH.value,
         WebUIEvent.CLEAR.value,
+        WebUIEvent.OK.value,
+        WebUIEvent.CANCEL.value,
     }
 )
 
@@ -73,44 +84,35 @@ class SlotSpec:
         return scope in (self.scope, *self.additional_scopes)
 
 
-def _slot(
-    capacity: str,
-    scope: SlotScope = SlotScope.SESSION,
-    *,
-    additional_scopes: tuple[SlotScope, ...] = (),
-    max_instances: int | None = None,
-) -> SlotSpec:
-    return SlotSpec(
-        capacity=capacity,
-        scope=scope,
-        additional_scopes=additional_scopes,
-        max_instances=max_instances,
-    )
+WEBUI_RESOURCES: Final = files("jiuwenswarm").joinpath("resources", "extensions_v2", "webui")
 
 
-# Allowlist. Session rows still require a chat id. Application rows are delivered
-# to the web socket that asked, and do not use a chat id.
-SLOT_SPECS: Final[Mapping[str, SlotSpec]] = MappingProxyType(
-    {
-        "application.entry": _slot("single", SlotScope.APPLICATION),
-        # Keep the sidebar footer cap in sync with catalog/slots.ts maxVisible.
-        "application.sidebar.footer": _slot("list", SlotScope.APPLICATION, max_instances=3),
-        "conversation.input.above": _slot("list"),
-        "conversation.input.below": _slot("single"),
-        "conversation.panel.right": _slot("list"),
-        "application.menu": _slot("list", SlotScope.APPLICATION),
-        "application.menu.main": _slot("single", SlotScope.APPLICATION),
-        "task.function": _slot("list", SlotScope.APPLICATION),
-        "task.function.main": _slot("single", SlotScope.APPLICATION),
-        "application.settings": _slot("list", additional_scopes=(SlotScope.APPLICATION,)),
-        "conversation.session.content.after": _slot("list"),
-        "conversation.turn.footer.actions": _slot("list"),
-        # Keep in sync with catalog/slots.ts maxVisible.
-        "conversation.header.title.after": _slot("list", max_instances=2),
-        "conversation.header.actions": _slot("list", max_instances=3),
-        "message.assistant.meta": _slot("list"),
-    }
-)
+# The publisher and AgentServer read the same packaged catalog as the browser.
+# AgentServer participation is explicitly declared. Drafts exist only in the browser.
+SLOT_CATALOG: Final = MappingProxyType({
+    row["id"]: row
+    for row in json.loads(WEBUI_RESOURCES.joinpath("slots.json").read_text("utf-8"))
+})
+
+
+def _agentserver_slot_specs() -> Mapping[str, SlotSpec]:
+    specs = {}
+    for slot_id, row in SLOT_CATALOG.items():
+        policy = row.get("agentServer")
+        if policy is None:
+            continue
+        scopes = tuple(SlotScope(scope) for scope in row["scopes"] if scope != "draft")
+        specs[slot_id] = SlotSpec(
+            capacity=row["display"],
+            scope=scopes[0],
+            additional_scopes=scopes[1:],
+            max_instances=row["maxVisible"] if policy.get("limitToVisible") else None,
+        )
+    return MappingProxyType(specs)
+
+
+SLOT_SPECS: Final[Mapping[str, SlotSpec]] = _agentserver_slot_specs()
+
 
 # Capacity of the conversation slots. Application slots live only in SLOT_SPECS.
 SESSION_SLOTS: Final[Mapping[str, str]] = MappingProxyType(

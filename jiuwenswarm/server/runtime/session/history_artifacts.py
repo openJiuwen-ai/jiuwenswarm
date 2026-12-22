@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterable
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 
 INLINE_BYTES = 64 * 1024
@@ -35,6 +35,9 @@ def json_chunks(value: Any, depth: int = 0) -> Iterable[bytes]:
     if callable(dump):
         value = dump(mode="json")
     if isinstance(value, str):
+        if len(value) <= 16384:
+            yield json.encoder.encode_basestring(value).encode("utf-8")
+            return
         yield b'"'
         for index in range(0, len(value), 16384):
             yield json.dumps(value[index:index + 16384], ensure_ascii=False)[1:-1].encode("utf-8")

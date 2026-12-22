@@ -9,7 +9,7 @@ a capability provider needs at build time. It extends openjiuwen's
 ``derive()`` while the platform attaches the per-team/per-process handles.
 
 It deliberately holds no parent DeepAgent: team members build from the shared
-config source (``config.yaml``), not by inheriting a pre-built single agent.
+config source (request policy or local YAML), not a pre-built single agent.
 """
 
 from __future__ import annotations
@@ -83,7 +83,9 @@ class SwarmBuildContext(BuildContext):
         heartbeat_job_service: Process-level AgentServer Heartbeat service.
             This live handle is intentionally omitted from serialized seeds and
             reacquired from the receiving JiuwenSwarm process.
-        config: The resolved ``config.yaml`` mapping (``get_config()``).
+        config: Resolved request configuration or local ``get_config()`` mapping.
+        config_is_enterprise_snapshot: True only for a live resolved enterprise
+            snapshot. Omitted from seeds because recovery injects local config.
         skill_retrieval_toolkit: Per-member, non-serializable Symphony
             discovery runtime shared by capability_search and its prompt rail.
 
@@ -136,7 +138,24 @@ class SwarmBuildContext(BuildContext):
     trajectory_span_processor: Any = None
     heartbeat_job_service: Any = None
     config: dict[str, Any] | None = None
+    config_is_enterprise_snapshot: bool = False
     skill_retrieval_toolkit: Any = None
+    skill_retrieval_prepare_error: str | None = None
+
+    async def prepare_member_providers(self, spec: Any) -> None:
+        """Prepare discovery only on the derived context of a member that uses it."""
+        from jiuwenswarm.agents.swarm.providers.member_rails import SKILL_RETRIEVAL_PROMPT
+        from jiuwenswarm.agents.swarm.providers.tools import SKILL_RETRIEVAL, prepare_member_toolkit
+
+        providers = [*(spec.rails or ()), *(spec.tools or ())]
+        if any(getattr(item, "type", None) in {SKILL_RETRIEVAL, SKILL_RETRIEVAL_PROMPT} for item in providers):
+            await prepare_member_toolkit(self)
+
+    async def discard_member_providers(self) -> None:
+        """Release a prepared binding if provider assembly fails."""
+        if self.skill_retrieval_toolkit is not None:
+            await self.skill_retrieval_toolkit.aclose()
+            self.skill_retrieval_toolkit = None
 
     def __post_init__(self) -> None:
         """Bridge the cron signal into the SDK's ``BuildContext.extras`` slot.
@@ -234,6 +253,11 @@ class SwarmBuildContext(BuildContext):
         Returns:
             A plain mapping of serializable primitives.
         """
+        metadata = self.request_metadata
+        if metadata and isinstance(metadata.get("ext"), dict):
+            # Seeds can be persisted or sent to another process. MCP user tokens belong to a live turn.
+            ext = {key: value for key, value in metadata["ext"].items() if str(key).lower() != "x-user-token"}
+            metadata = {**metadata, "ext": ext}
         return {
             "execution_settings_managed": self.execution_settings_managed,
             "session_id": self.session_id,
@@ -241,10 +265,10 @@ class SwarmBuildContext(BuildContext):
             "user_id": self.user_id,
             "channel_id": self.channel_id,
             "channel": self.channel,
-            "request_metadata": self.request_metadata,
+            "request_metadata": metadata,
             "mode": self.mode,
             "project_dir": self.project_dir,
-            "trusted_dirs": list(self.trusted_dirs) if self.trusted_dirs else None,
+            "trusted_dirs": list(self.trusted_dirs) if self.trusted_dirs is not None else None,
             "disable_teammate_worktree": self.disable_teammate_worktree,
             "team_id": self.team_id,
             "memory_agent_name": self.memory_agent_name,

@@ -2,8 +2,12 @@
 
 System plugins declare settings menus, sections and items through `application.settings`. Once a plugin is installed and active, its settings appear at the declared locations.
 
+When you return to Settings, previously loaded plugin menus appear immediately. The page refreshes the catalog in the background and updates the menus when a plugin is enabled, disabled or uninstalled.
+
+The workspace can open while the WebUI plugin list is being prepared. Enabled WebUI plugins load automatically once the list is published. The page checks the current list when the connection is restored.
+
 Settings no longer includes a built-in Extensions menu or startup splash settings page. Plugins can provide their own menus or add items to existing settings sections.
-Plugin splash playback, previews and theme backgrounds continue to use their existing entry points.
+The web client automatically plays at most one splash per launch. A WebUI splash takes priority. If the current release has none, the client selects the first enabled Gateway splash in the configured order. Skipping, failure, or timeout opens the workspace without another splash. Refreshing or reconnecting does not replay it. Manual previews and the desktop application's built-in launch screen are independent.
 
 A plugin menu without an ordering anchor is appended after existing menus. Older declarations using `after: "extensions"` also append under the missing-anchor rule, so their menus and settings remain available.
 

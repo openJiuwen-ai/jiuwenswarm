@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "example.request-method", "domain": "agentserver", "version": "1.0.0"},
+  "display": {
+    "name": {"zh": "自定义方法示例", "en": "Custom method example"},
+    "description": {
+      "zh": "通过 /request_method_demo 调用自定义方法并读回 JSON 结果。",
+      "en": "Call a custom method with /request_method_demo and read back its JSON result."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

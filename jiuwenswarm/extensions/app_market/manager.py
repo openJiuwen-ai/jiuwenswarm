@@ -8,6 +8,7 @@ import os
 import shutil
 import time
 import uuid
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,12 +16,13 @@ from typing import Any, Callable
 from html.parser import HTMLParser
 from urllib.parse import quote
 
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise.edition import is_enterprise
 
 from .app_ai_roles import load_ai_role_groups
 from .app_icon import read_local_app_icon
 from .app_market.market_service import MarketService
-from .app_market.models import AppManifest, normalize_app_version
+from .app_market.models import AppInstance, AppManifest, normalize_app_version
 from .app_market.run_consent import RunConsentStore
 from .app_market.storage import MarketStorage
 from .editor_sessions import AppEditorSessions, CoreRequest, EditorSessionError
@@ -88,12 +90,18 @@ class InstallJob:
     cancel_requested: bool = False
     result: dict[str, Any] | None = None
     task: asyncio.Task | None = field(default=None, repr=False)
+    resolved_app_id: str | None = None
+
+    @property
+    def is_active(self) -> bool:
+        return self.state in ("queued", "running")
 
     def snapshot(self) -> dict[str, Any]:
         return {
             "job_id": self.job_id,
             "kind": self.kind,
             "app_id": self.app_id,
+            "resolved_app_id": self.resolved_app_id,
             "state": self.state,
             "phase": self.phase,
             "cancellable": self.cancellable,
@@ -181,13 +189,33 @@ def _get_app_icon(app: AppManifest) -> str:
     return ""
 
 
+def _busy_npc_session_id(
+    session: dict[str, Any],
+    project_id: str,
+    started: float,
+    ended: float,
+    is_busy: Callable[[str], bool],
+) -> str | None:
+    """Pick an NPC session created while the app was live whose turn is still busy."""
+    if session.get("npc_session") is not True or session.get("project_id") != project_id:
+        return None
+    if not started <= session.get("created_at", 0) < ended:
+        return None
+    sid = session.get("session_id")
+    if not sid or not is_busy(sid):
+        return None
+    return sid
+
+
 class AppMarketManager:
     """适配 MarketService 到 WS 方法处理器格式."""
 
-    def __init__(self, data_dir: str) -> None:
+    def __init__(self, data_dir: str, is_session_busy: Callable[[str], bool] | None = None) -> None:
         self._service = MarketService(data_dir)
         self._data_dir = data_dir
         self._recovery_tasks = {}
+        self._npc_watchers: dict[str, asyncio.Task] = {}
+        self._is_session_busy = is_session_busy
         self._resources = AppServiceResources()
         self._system_resources = SystemResources()
         self._resources_lock = asyncio.Lock()
@@ -214,8 +242,9 @@ class AppMarketManager:
     def _reject_active_job(self, app_id: str) -> None:
         active = self._active_job(app_id)
         if active is not None:
+            action = "installing" if active.kind == "install" else "updating"
             raise AppMarketError(
-                "app_operation_conflict", f"Application is busy with a {active.kind} operation",
+                "app_operation_conflict", f"Application is busy {action}",
             )
 
     async def edit_session(self, app_id: str, owner_id: str, request: Any, options: dict[str, Any]) -> dict:
@@ -435,6 +464,14 @@ class AppMarketManager:
 
     def list_apps(self, owner_id: str = "") -> dict[str, Any]:
         apps = self._sorted_apps([a for a in self._service.list_apps() if a.owner_id == owner_id])
+        # A copy is registered before its install job finishes binding the
+        # project. Every operation on it conflicts until then, so expose the
+        # state instead of letting the UI render an unusable card.
+        installing = {
+            job.resolved_app_id
+            for job in self._jobs.values()
+            if job.is_active and job.resolved_app_id
+        }
         return {
             "apps": [
                 {
@@ -453,6 +490,7 @@ class AppMarketManager:
                     "created_at": a.created_at,
                     "pinned": bool(a.pinned),
                     "source": a.source,
+                    "installing": a.app_id in installing,
                     "hub_asset_id": a.hub_asset_id,
                     "artifact_sha256": a.artifact_sha256,
                     "requires_project": a.requires_project,
@@ -604,6 +642,7 @@ class AppMarketManager:
             instance = await self._service.start_app(app_id, owner_id=owner_id)
         if instance is None or instance.state != "running":
             return None
+        self._start_npc_watcher(manifest, instance, project_request)
         url, web_url = self._instance_urls(instance.app_id, instance.port)
         return {
             "instance_id": instance.instance_id,
@@ -614,6 +653,64 @@ class AppMarketManager:
             "url": url,
             "web_url": web_url,
         }
+
+    def _start_npc_watcher(
+        self,
+        manifest: AppManifest | None,
+        instance: AppInstance,
+        project_request: CoreRequest | None,
+    ) -> None:
+        """Watch NPC sessions for live app instances bound to a project."""
+        if manifest is None or not manifest.project_id or not instance.pid:
+            return
+        if project_request is None or self._is_session_busy is None:
+            return
+        if instance.instance_id in self._npc_watchers:
+            return
+        self._npc_watchers[instance.instance_id] = asyncio.create_task(
+            self._watch_npc_sessions(instance, manifest.project_id, project_request, self._is_session_busy)
+        )
+
+    async def _watch_npc_sessions(
+        self, instance: AppInstance, project_id: str, request: CoreRequest, is_busy: Callable[[str], bool],
+    ) -> None:
+        """Stop active NPC turns even when the app exits without a shutdown callback."""
+        try:
+            while instance.pid and self._service.is_process_alive(instance.pid):
+                await asyncio.sleep(2)
+            started = datetime.fromisoformat(instance.created_at).timestamp()
+            ended = time.time()
+            for other in self._service.list_instances():
+                if other.owner_id != instance.owner_id or other.instance_id == instance.instance_id:
+                    continue
+                if other.app_id == instance.app_id:
+                    # A replacement may have started before the exit was observed.
+                    if other.created_at > instance.created_at:
+                        ended = min(ended, datetime.fromisoformat(other.created_at).timestamp())
+                elif other.state != "stopped":
+                    # Shared projects cannot identify which live app owns an NPC.
+                    app = self._service.get_app(other.app_id)
+                    if app and app.project_id == project_id:
+                        return
+            ok, payload = await request(ReqMethod.PROJECT_GET_SESSIONS, {"project_id": project_id})
+            if not ok:
+                logger.warning("Cannot list NPC sessions for instance %s", instance.instance_id)
+                return
+            for session in payload.get("sessions", []):
+                sid = _busy_npc_session_id(session, project_id, started, ended, is_busy)
+                if sid is None:
+                    continue
+                try:
+                    ok, result = await request(ReqMethod.CHAT_CANCEL, {"session_id": sid, "intent": "cancel"})
+                except Exception:
+                    logger.exception("Failed to cancel NPC session %s", sid)
+                    continue
+                if not ok or result.get("success") is False:
+                    logger.warning("Failed to cancel NPC session %s", sid)
+        except Exception:
+            logger.exception("NPC cleanup failed for instance %s", instance.instance_id)
+        finally:
+            self._npc_watchers.pop(instance.instance_id, None)
 
     def _require_run_consent(
         self,
@@ -680,12 +777,51 @@ class AppMarketManager:
 
         return create_default_hub_asset_port()
 
-    def _installed_hub_app(self, asset_id: str, owner_id: str, hub_url: str):
+    def _hub_installations(
+        self, owner_id: str, hub_url: str
+    ) -> dict[str, list[AppManifest]]:
+        """Group Hub copies by asset id in one storage pass.
+
+        The plaza checks every card, so callers should reuse this snapshot
+        instead of rescanning the registrations per asset.
+        """
+        origin = str(hub_url or "").rstrip("/")
+        grouped: dict[str, list[AppManifest]] = {}
+        for app in self._service.list_apps():
+            if app.source != "hub" or app.owner_id != owner_id or not app.hub_asset_id:
+                continue
+            if origin and app.hub_url and str(app.hub_url).rstrip("/") != origin:
+                continue
+            grouped.setdefault(app.hub_asset_id, []).append(app)
+        return grouped
+
+    def _installed_hub_app(
+        self,
+        asset_id: str,
+        owner_id: str,
+        hub_url: str,
+        installations: dict[str, list[AppManifest]] | None = None,
+    ):
+        """Find the Hub copy of one asset, including copies with a suffixed id.
+
+        Installation ids stay deterministic while free, so a copy next to a
+        converted local app gets a destination-derived id. Look the asset up by
+        provenance instead of only by the deterministic id; converted local
+        registrations keep no Hub provenance and never match.
+        """
         from .hub_install import app_install_id
 
         app_id = app_install_id(asset_id, owner_id, hub_url)
+        if installations is None:
+            installations = self._hub_installations(owner_id, hub_url)
+        candidates = installations.get(asset_id) or []
+        if candidates:
+            exact = next((app for app in candidates if app.app_id == app_id), None)
+            return app_id, exact or max(candidates, key=lambda app: app.created_at or "")
+        # Older registrations may predate the asset-id field; their deterministic
+        # id is still the only way to recognize them.
         manifest = self._service.get_app(app_id)
-        return app_id, manifest if manifest and manifest.source == "hub" else None
+        return app_id, manifest if manifest is not None and manifest.source == "hub" else None
 
     @staticmethod
     def _hub_endpoint():
@@ -738,8 +874,11 @@ class AppMarketManager:
             )
         )
         items = []
+        installations = self._hub_installations(owner_id, hub_url)
         for item in result.items:
-            _, installed = self._installed_hub_app(item.asset_id, owner_id, hub_url)
+            _, installed = self._installed_hub_app(
+                item.asset_id, owner_id, hub_url, installations,
+            )
             missing = installed is not None and not Path(installed.work_dir).is_dir()
             items.append(
                 {
@@ -834,29 +973,36 @@ class AppMarketManager:
         port = self._hub_port()
         hub_url = str(getattr(port, "base_url", "") or "")
         app_id = app_install_id(asset_id, owner_id, hub_url)
-        active = self._active_job(app_id)
+        active = next(
+            (
+                job for job in self._jobs.values()
+                if job.is_active and job.kind == "install" and job.app_id == app_id
+            ),
+            None,
+        )
+        installed = None
+        if active is None:
+            # A converted local app has no Hub provenance. An installed Hub
+            # copy may have a derived id, which is also the key for its updates.
+            _, installed = self._installed_hub_app(asset_id, owner_id, hub_url)
+            if installed is not None:
+                active = self._active_job(installed.app_id)
         if active is not None:
             return {
                 "job_id": active.job_id,
                 "state": active.state,
-                "app_id": app_id,
+                "app_id": active.app_id,
                 "already_installed": False,
             }
-        existing = self._service.get_app(app_id)
-        if existing is not None:
-            if existing.source == "local":
-                raise AppMarketError(
-                    "install_path_conflict",
-                    "To reinstall, remove the local registration and use an empty destination.",
-                )
+        if installed is not None:
             expected = str(expected_sha256 or "").strip().lower()
-            version_matches = not version or existing.version == version
-            sha_matches = not expected or existing.artifact_sha256.lower() == expected
+            version_matches = not version or installed.version == version
+            sha_matches = not expected or installed.artifact_sha256.lower() == expected
             if version_matches and sha_matches:
                 return {
                     "job_id": "",
                     "state": "done",
-                    "app_id": app_id,
+                    "app_id": installed.app_id,
                     "already_installed": True,
                 }
             raise AppMarketError(
@@ -925,14 +1071,13 @@ class AppMarketManager:
         return {"job_id": job.job_id, "state": job.state, "app_id": app_id}
 
     def _active_job(self, app_id: str) -> InstallJob | None:
-        return next(
-            (
-                job
-                for job in self._jobs.values()
-                if job.app_id == app_id and job.state in ("queued", "running")
-            ),
-            None,
-        )
+        for job in self._jobs.values():
+            if not job.is_active:
+                continue
+            job_app_id = job.resolved_app_id if job.kind == "install" else job.app_id
+            if job_app_id == app_id:
+                return job
+        return None
 
     def _new_job(self, kind: str, owner_id: str, app_id: str) -> InstallJob:
         if len(self._jobs) >= 100:
@@ -998,7 +1143,11 @@ class AppMarketManager:
         job.state = "running"
         job.phase = "resolving"
         try:
-            async with self._operation_lock(job.app_id):
+            async with AsyncExitStack() as locks:
+                async def lock_app(app_id: str) -> None:
+                    job.resolved_app_id = app_id
+                    await locks.enter_async_context(self._operation_lock(app_id))
+
                 result = await install_hub_app(
                     manager=self,
                     asset_id=asset_id,
@@ -1013,6 +1162,7 @@ class AppMarketManager:
                     job_id=job.job_id,
                     project_request=project_request,
                     on_committed=remember_commit,
+                    on_app_id_resolved=lock_app,
                 )
             job.state = "done"
             job.phase = "done"
@@ -1178,6 +1328,7 @@ class AppMarketManager:
         """
         from .hub_install import cleanup_local_app_files
 
+        self._reject_active_job(app_id)
         async with self._operation_lock(app_id):
             app = self._service.get_app(app_id)
             if not app or app.owner_id != owner_id:
@@ -1229,3 +1380,8 @@ class AppMarketManager:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await self._service.shutdown()
+        if self._npc_watchers:
+            _, pending = await asyncio.wait(self._npc_watchers.values(), timeout=5)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)

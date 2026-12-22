@@ -29,19 +29,35 @@ from jiuwenswarm.common.log_context import (
     unbind_log_session,
 )
 from jiuwenswarm.common.request_ext import METADATA_KEY
-from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.enterprise import edition
 from jiuwenswarm.server import http_chat
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
+from jiuwenswarm.server.front.http import FrontHTTPServices
 from jiuwenswarm.server.handlers import agents as agent_handlers
 from jiuwenswarm.server.http_invoke import invoke_stream, invoke_unary
+from jiuwenswarm.server.runtime.marketplace.asset_publish_context import (
+    PublishContextError,
+    publish_auth_mode,
+    publish_log_id,
+    publish_owner,
+)
 from jiuwenswarm.server.transports.http_sink import SSESink, UnaryHTTPSink
 
 logger = logging.getLogger(__name__)
 
 HTTP_CONNECTION_ID = "http"
 API_PREFIX = "/api/v1"
+_ASSET_PUBLISH_OPERATIONS = {
+    "describe": ReqMethod.ASSETS_PUBLISH_DESCRIBE,
+    "prepare": ReqMethod.ASSETS_PUBLISH_PREPARE,
+    "commit": ReqMethod.ASSETS_PUBLISH_COMMIT,
+    "status": ReqMethod.ASSETS_PUBLISH_STATUS,
+    "records": ReqMethod.ASSETS_PUBLISH_RECORDS,
+    "local-status": ReqMethod.ASSETS_PUBLISH_LOCAL_STATUS,
+}
 
 
 class _RequestBodyTooLarge(Exception):
@@ -128,6 +144,15 @@ def build_http_app(app_services: AppServices) -> FastAPI:
     async def health() -> JSONResponse:
         return JSONResponse({"ok": True})
 
+    @app.post(f"{API_PREFIX}/marketplace/asset-publish/{{operation}}")
+    async def asset_publish(request: Request, operation: str) -> JSONResponse:
+        req_method = _ASSET_PUBLISH_OPERATIONS.get(operation)
+        if req_method is None:
+            return JSONResponse({"ok": False, "error": {"code": "METHOD_NOT_FOUND"}}, status_code=404)
+        return await _runtime_asset_publish(app_services, request, req_method)
+
+    dispatch = app_services.dispatch if isinstance(app_services, FrontHTTPServices) else None
+
     @app.post(f"{API_PREFIX}/agents/list")
     async def agents_list(request: Request) -> JSONResponse:
         ctx = await _context_from_body(
@@ -136,7 +161,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
             req_method=ReqMethod.AGENTS_LIST,
             sink=UnaryHTTPSink(),
         )
-        await invoke_unary(ctx, agent_handlers.handle_agents_list)
+        await invoke_unary(ctx, dispatch or agent_handlers.handle_agents_list)
         return JSONResponse(ctx.sink.body or {}, status_code=ctx.sink.status_code)
 
     @app.post(f"{API_PREFIX}/chat")
@@ -144,7 +169,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
         body = await _read_json(request)
         is_stream = bool(body.get("is_stream"))
         if is_stream:
-            sink = SSESink()
+            sink = _chat_sink()
             ctx = _context_from_mapping(
                 app_services,
                 body,
@@ -154,7 +179,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
             )
 
             async def _frames():
-                task = asyncio.create_task(invoke_stream(ctx, http_chat.handle_http_chat))
+                task = asyncio.create_task(invoke_stream(ctx, dispatch or http_chat.handle_http_chat))
                 try:
                     async for frame in sink.frames():
                         yield frame
@@ -171,7 +196,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
             sink=sink,
             is_stream=False,
         )
-        await invoke_unary(ctx, http_chat.handle_http_chat)
+        await invoke_unary(ctx, dispatch or http_chat.handle_http_chat)
         return JSONResponse(ctx.sink.body or {}, status_code=ctx.sink.status_code)
 
     @app.post(f"{API_PREFIX}/chat/completions")
@@ -202,7 +227,7 @@ def _register_declared_routes(app: FastAPI, app_services: AppServices) -> None:
     for method, verb, path in declared_http_routes():
         _add_declared_route(app, app_services, method, verb, path)
     _register_enterprise_expert_routes(app, app_services)
-    history = _handler_for(ReqMethod.HISTORY_GET.value)
+    history = _handler_for(ReqMethod.HISTORY_GET.value, app_services)
     if history is not None:
         app.add_api_route(
             f"{API_PREFIX}/sessions/{{session_id}}/history/stream",
@@ -215,7 +240,7 @@ def _register_declared_routes(app: FastAPI, app_services: AppServices) -> None:
 
 
 def _add_declared_route(app: FastAPI, app_services: AppServices, method: str, verb: str, path: str) -> None:
-    handler = _handler_for(method)
+    handler = _handler_for(method, app_services)
     if handler is None:
         return
     app.add_api_route(
@@ -228,29 +253,30 @@ def _add_declared_route(app: FastAPI, app_services: AppServices, method: str, ve
 
 def _register_enterprise_expert_routes(app: FastAPI, app_services: AppServices) -> None:
     """企业版挂出专家包专用网址。不读取 Gateway 企业包。"""
-    from jiuwenswarm.enterprise.edition import is_enterprise
-
-    if not is_enterprise():
+    if not edition.is_enterprise():
         return
     from jiuwenswarm.enterprise.capabilities.experts.http_dispatch import (
         expert_http_route_rows,
         install_expert_http_handlers,
     )
-    from jiuwenswarm.server.dispatch import HANDLERS
+    if not isinstance(app_services, FrontHTTPServices):
+        from jiuwenswarm.server.dispatch import HANDLERS
 
-    install_expert_http_handlers(HANDLERS)
+        install_expert_http_handlers(HANDLERS)
     for method, verb, path in expert_http_route_rows():
         _add_declared_route(app, app_services, method, verb, path)
 
 
-def _handler_for(method_name: str):
+def _handler_for(method_name: str, app_services: AppServices | None = None):
     """注册网址时就定下处理函数。聊天交给聊天适配，其余直接用处理函数表里的那一个。"""
-    from jiuwenswarm.server.dispatch import HANDLERS
-
     try:
         req_method = ReqMethod(method_name)
     except ValueError:
         return None
+    if isinstance(app_services, FrontHTTPServices):
+        return app_services.dispatch
+    from jiuwenswarm.server.dispatch import HANDLERS
+
     if http_chat.is_http_chat_method(req_method):
         return http_chat.handle_http_chat
     return HANDLERS.get(req_method)
@@ -274,6 +300,56 @@ def _make_method_endpoint(
 
     endpoint.__name__ = "http_" + method_name.replace(".", "_")
     return endpoint
+
+
+async def _runtime_asset_publish(
+    app_services: AppServices, request: Request, req_method: ReqMethod
+) -> JSONResponse:
+    params = await _read_json(request)
+    sink = UnaryHTTPSink()
+    request_id = _header(request, "x-request-id", "") or _default_request_id()
+    try:
+        mode = publish_auth_mode()
+        if mode != "keycloak":
+            raise PublishContextError("AUTH_MODE_UNSUPPORTED")
+        owner = publish_owner(request, params, mode=mode)
+        user_id, _ = _rebuild_identity_from_headers(request)
+        # Gateway projects the authenticated IAM owner into the publish routing identity.
+        if user_id != owner:
+            raise PublishContextError("IDENTITY_MISMATCH")
+        publish = app_services.asset_publish
+        if publish is None:
+            raise PublishContextError("PUBLISH_UNAVAILABLE")
+    except PublishContextError as exc:
+        code = str(exc)
+        logger.warning(
+            "event=asset_publish.ingress_rejected service=agentserver method=%s request_id=%s result_code=%s",
+            req_method.value, publish_log_id(request_id), code,
+        )
+        await sink.send_response(AgentResponse(
+            request_id=request_id, channel_id="web", ok=False,
+            payload={"code": code, "error": code},
+        ))
+        return JSONResponse(_client_json(sink.body or {}))
+
+    ctx = _context_from_runtime(
+        app_services, request, params, req_method=req_method, sink=sink, is_stream=False,
+    )
+    ctx.request.request_id = request_id
+    ctx.request.metadata = {
+        **(ctx.request.metadata or {}),
+        "traceparent": _header(request, "traceparent", ""),
+    }
+
+    async def handle_publish(context: RequestContext) -> None:
+        await context.sink.send_response(await publish(context.request, request))
+
+    await invoke_unary(ctx, handle_publish)
+    body = _client_json(sink.body or {})
+    if body["ok"]:
+        # Runtime unwraps data.result. An operation record also has a result field.
+        body["data"] = {"result": body["data"]}
+    return JSONResponse(body, status_code=sink.status_code)
 
 
 async def _serve_method(
@@ -302,6 +378,16 @@ async def _serve_method(
     params: dict[str, Any] = dict(request.query_params)
     params.update(dict(request.path_params or {}))
     params.update(await _read_json(request))
+    if req_method == ReqMethod.HISTORY_GET:
+        # REST omits a null cursor on the first page and encodes numbers as text.
+        for key in ("limit", "page_idx"):
+            value = params.get(key)
+            if isinstance(value, str) and len(value) <= 20 and value.strip().isdecimal():
+                params[key] = int(value)
+        if "limit" in params and "page_idx" not in params:
+            params.setdefault("cursor", None)
+        if isinstance(params.get("cursor"), str) and not params["cursor"].strip():
+            params["cursor"] = None
     is_stream = force_stream or _wants_stream(request)
     sink = SSESink() if is_stream else UnaryHTTPSink()
     ctx = _context_from_runtime(
@@ -353,11 +439,18 @@ async def _stop_background_chat(task: asyncio.Task[None]) -> None:
                 current.cancel()
 
 
+def _chat_sink() -> SSESink:
+    # A complete model chunk can precede a control frame. Enterprise chat must
+    # drain Runtime before invoke_stream closes the HTTP stream.
+    return SSESink(defer_terminal=edition.is_enterprise())
+
+
 async def _runtime_chat(app_services: AppServices, request: Request, req_method: ReqMethod):
     """runtime 客户端的聊天。请求体是业务参数，身份在请求头里。"""
+    dispatch = app_services.dispatch if isinstance(app_services, FrontHTTPServices) else None
     body = await _read_json(request)
     is_stream = _wants_stream(request)
-    sink = SSESink() if is_stream else UnaryHTTPSink()
+    sink = _chat_sink() if is_stream else UnaryHTTPSink()
     ctx = _context_from_runtime(
         app_services,
         request,
@@ -367,8 +460,8 @@ async def _runtime_chat(app_services: AppServices, request: Request, req_method:
         is_stream=is_stream,
     )
     if is_stream:
-        return _stream_response(ctx, http_chat.handle_http_chat)
-    await invoke_unary(ctx, http_chat.handle_http_chat)
+        return _stream_response(ctx, dispatch or http_chat.handle_http_chat)
+    await invoke_unary(ctx, dispatch or http_chat.handle_http_chat)
     return JSONResponse(_client_json(ctx.sink.body or {}), status_code=ctx.sink.status_code)
 
 
@@ -390,13 +483,12 @@ async def _event_frames(request: Request):
     runtime 模式下 Gateway 没有 WebSocket。cron / 主动推走 ``http_hub``；
     企业版团队直播另走 ``fanout``。两条队列都挂上，谁先到谁先发。
     """
-    from jiuwenswarm.enterprise.edition import is_enterprise
     from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
 
     hub = get_http_push_hub()
     hub_queue = hub.subscribe()
     team_queue = None
-    if is_enterprise():
+    if edition.is_enterprise():
         from jiuwenswarm.enterprise.team.push_fanout import attach
 
         team_queue = attach()
@@ -408,13 +500,16 @@ async def _event_frames(request: Request):
             waiters = [asyncio.create_task(hub_queue.get())]
             if team_queue is not None:
                 waiters.append(asyncio.create_task(team_queue.get()))
-            done, pending = await asyncio.wait(
-                waiters, timeout=15.0, return_when=asyncio.FIRST_COMPLETED
-            )
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            try:
+                done, _ = await asyncio.wait(
+                    waiters, timeout=15.0, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                pending = [task for task in waiters if not task.done()]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
             if not done:
                 yield ": keepalive\n\n"
                 continue
@@ -476,19 +571,21 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     """从 Gateway 透传的 ``X-*`` 头重建 ``user_id`` 和 ``metadata``。
 
     Gateway 的 REST 正文只有业务参数。身份在头里：``X-User-Id``、路由三维、
-    企业租户三字段，以及内部扩展头。定时任务字段与 WebSocket 对齐重建：
+    企业租户三字段，以及内部扩展头。Web 逻辑路由经 ``X-App-Id`` /
+    ``X-Agent-Ref-Mode`` / ``X-Agent-Ref-Id``（及可选 ``X-Ws-Id``）重建到
+    ``metadata``，供 A4P 授权路由匹配；头存在且值为空表示「跳过该匹配维」，
+    与缺失后填 ``default`` 不同。定时任务字段与 WebSocket 对齐重建：
     ``X-Cron-Targets`` → ``metadata["targets"]``，``X-Cron-Meta`` →
     ``metadata["cron"]``（个人版 WS 路径由整份 ``channel_context`` 直接作为
     metadata，HTTP 用头补齐同一字段）。企业版的专家包名单在
     ``X-Jiuwenswarm-Expert-Packages``。没有 ``X-User-Id`` 时 ``user_id`` 为空，
     表示这次请求按匿名处理，和 WebSocket 入口缺省身份时一样。
 
-    平台展示身份（``agent_id`` / 模板 id）由 Gateway 经
-    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` /
-    ``X-Agent-Template-Id`` 透传，这里重建为 ``metadata.agent_identity``，
-    供租户作用域写入工作区留痕。``agent_name`` 不经 HTTP 头透传（Gateway
-    为避免非 ASCII 头失败仅保留在自身 metadata），展示名走 WS query 等
-    路径；它与路由层 ``X-Agent-Id`` 是两个概念。
+    模板引用（``runtime_template_id`` / ``agent_template_id``）由 Gateway 经
+    ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id`` 透传，这里重建为
+    ``metadata.agent_identity``，供 scope 路由 / 装备包解析 / 技能上传消费。
+    展示名 ``agent_name`` 不进入身份链路，由 Manager 的 ``agent-contexts``
+    接口直接提供给用户面；模板引用与路由层 ``X-Agent-Id`` 是两个概念。
     """
     from agent_gateway.common.request_identity import apply_agent_identity_metadata
     from jiuwenswarm.common.request_identity import (
@@ -513,6 +610,20 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         value = _header(request, header_name, "")
         if value:
             metadata[field] = value
+    # Web logical route (A4P authorizer). Header presence matters: empty means
+    # "skip this match dimension"; missing means fall back to defaults later.
+    if "x-app-id" in request.headers:
+        metadata["app_id"] = _header(request, "x-app-id", "")
+    has_ref_mode = "x-agent-ref-mode" in request.headers
+    has_ref_id = "x-agent-ref-id" in request.headers
+    if has_ref_mode or has_ref_id:
+        metadata["agent_ref"] = {
+            "mode": _header(request, "x-agent-ref-mode", "") if has_ref_mode else "",
+            "id": _header(request, "x-agent-ref-id", "") if has_ref_id else "",
+        }
+    ws_id = _header(request, "x-ws-id", "")
+    if ws_id:
+        metadata["ws_id"] = ws_id
     cron_targets = _header(request, "x-cron-targets", "")
     if cron_targets:
         metadata["targets"] = cron_targets
@@ -530,7 +641,6 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     metadata = apply_agent_identity_metadata(
         metadata,
         {
-            "agent_id": _header(request, "x-agent-identity-id", ""),
             "runtime_template_id": _header(request, "x-runtime-template-id", ""),
             "agent_template_id": _header(request, "x-agent-template-id", ""),
         },
@@ -553,9 +663,7 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         else:
             if ext:
                 metadata[METADATA_KEY] = ext
-    from jiuwenswarm.enterprise.edition import is_enterprise
-
-    if is_enterprise():
+    if edition.is_enterprise():
         from jiuwenswarm.common.schema.expert_packages import (
             HEADER_NAME,
             METADATA_KEY as GRANT_METADATA_KEY,

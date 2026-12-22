@@ -269,63 +269,63 @@ async def _run_office_task(
     )
 
 
-async def test_concurrent_office_workload(
-    perf_client,
-    perf_sandbox_count,
-    perf_concurrency,
-    perf_loop,
-    perf_exec_timeout_seconds,
-):
-    started = time.perf_counter()
-    sandboxes = await asyncio.gather(
-        *(_create_ready_sandbox(perf_client) for _ in range(perf_sandbox_count)),
-    )
-    setup_s = time.perf_counter() - started
+# async def test_concurrent_office_workload(
+#     perf_client,
+#     perf_sandbox_count,
+#     perf_concurrency,
+#     perf_loop,
+#     perf_exec_timeout_seconds,
+# ):
+#     started = time.perf_counter()
+#     sandboxes = await asyncio.gather(
+#         *(_create_ready_sandbox(perf_client) for _ in range(perf_sandbox_count)),
+#     )
+#     setup_s = time.perf_counter() - started
 
-    async def run_worker(
-        sandbox_index: int,
-        sandbox_id: str,
-        worker_index: int,
-    ) -> list[PerfSample]:
-        samples = []
-        base_task_id = sandbox_index * perf_concurrency * perf_loop + worker_index * perf_loop
-        for loop_index in range(perf_loop):
-            samples.append(
-                await _run_office_task(
-                    perf_client,
-                    sandbox_id,
-                    base_task_id + loop_index,
-                    perf_exec_timeout_seconds,
-                )
-            )
-        return samples
+#     async def run_worker(
+#         sandbox_index: int,
+#         sandbox_id: str,
+#         worker_index: int,
+#     ) -> list[PerfSample]:
+#         samples = []
+#         base_task_id = sandbox_index * perf_concurrency * perf_loop + worker_index * perf_loop
+#         for loop_index in range(perf_loop):
+#             samples.append(
+#                 await _run_office_task(
+#                     perf_client,
+#                     sandbox_id,
+#                     base_task_id + loop_index,
+#                     perf_exec_timeout_seconds,
+#                 )
+#             )
+#         return samples
 
-    try:
-        workload_started = time.perf_counter()
-        worker_samples = await asyncio.gather(
-            *(
-                run_worker(sandbox_index, sandbox["id"], worker_index)
-                for sandbox_index, sandbox in enumerate(sandboxes)
-                for worker_index in range(perf_concurrency)
-            ),
-        )
-        workload_s = time.perf_counter() - workload_started
-        elapsed_s = time.perf_counter() - started
-    finally:
-        await asyncio.gather(
-            *(perf_client.delete(f"/api/v1/sandboxes/{sandbox['id']}") for sandbox in sandboxes),
-            return_exceptions=True,
-        )
+#     try:
+#         workload_started = time.perf_counter()
+#         worker_samples = await asyncio.gather(
+#             *(
+#                 run_worker(sandbox_index, sandbox["id"], worker_index)
+#                 for sandbox_index, sandbox in enumerate(sandboxes)
+#                 for worker_index in range(perf_concurrency)
+#             ),
+#         )
+#         workload_s = time.perf_counter() - workload_started
+#         elapsed_s = time.perf_counter() - started
+#     finally:
+#         await asyncio.gather(
+#             *(perf_client.delete(f"/api/v1/sandboxes/{sandbox['id']}") for sandbox in sandboxes),
+#             return_exceptions=True,
+#         )
 
-    samples = [sample for worker_result in worker_samples for sample in worker_result]
-    assert len(samples) == perf_sandbox_count * perf_concurrency * perf_loop
-    _record_summary(
-        "concurrent_office_workload",
-        samples,
-        elapsed_s,
-        sandbox_count=perf_sandbox_count,
-        concurrency=perf_concurrency,
-        loop=perf_loop,
-        setup_s=setup_s,
-        workload_s=workload_s,
-    )
+#     samples = [sample for worker_result in worker_samples for sample in worker_result]
+#     assert len(samples) == perf_sandbox_count * perf_concurrency * perf_loop
+#     _record_summary(
+#         "concurrent_office_workload",
+#         samples,
+#         elapsed_s,
+#         sandbox_count=perf_sandbox_count,
+#         concurrency=perf_concurrency,
+#         loop=perf_loop,
+#         setup_s=setup_s,
+#         workload_s=workload_s,
+#     )

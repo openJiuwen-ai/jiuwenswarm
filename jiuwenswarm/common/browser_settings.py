@@ -26,6 +26,19 @@ JEV_PROVIDER_DEFAULTS = {
 }
 
 
+def validate_jev_api_base(api_base: str) -> str:
+    """Validate the shared JEV endpoint policy and normalize its trailing slash."""
+    try:
+        url = urlsplit(api_base)
+        valid_url = url.scheme == "https" and bool(url.hostname)
+        valid_url = valid_url and not any((url.username, url.password, url.query, url.fragment))
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise ValueError("Jev API base must be an HTTPS URL without credentials, query or fragment")
+    return api_base.rstrip("/")
+
+
 def resolve_jev_connection(
     config: dict[str, Any], *, resolve_value: Callable[[Any], Any] | None = None,
 ) -> dict[str, str]:
@@ -47,15 +60,7 @@ def resolve_jev_connection(
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"Jev {name} is required in Models > Jev settings")
         settings[name] = value.strip()
-    api_base = settings.get("api_base", "")
-    try:
-        url = urlsplit(api_base)
-        valid_url = url.scheme == "https" and bool(url.hostname)
-        valid_url = valid_url and not any((url.username, url.password, url.query, url.fragment))
-    except ValueError:
-        valid_url = False
-    if not valid_url:
-        raise ValueError("Jev API base must be an HTTPS URL without credentials, query or fragment")
+    api_base = validate_jev_api_base(settings.get("api_base", ""))
     secret = os.environ.get(settings.get("api_key_env", ""), "").strip()
     if not secret:
         raise ValueError("Jev API key is required in Models > Jev settings")

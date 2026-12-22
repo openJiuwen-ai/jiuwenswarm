@@ -6,7 +6,7 @@
 | --- | --- |
 | 类型 / 编号 | feature / F_09 |
 | 建档日期 | 2026-10-23 |
-| 最近修订 | 2026-11-06 |
+| 最近修订 | 2026-12-01 |
 | 关联计划 | [EXTV2-09](../designs/extensions-v2-development-plan.md#extv2-09-后端包管理请求接入) |
 | 接口规约 | [S_02 后端包管理协议](../specs/S_02_backend-package-management.md) |
 | 验证状态 | 已实现；后端 181 项、Web 86 项回归通过，Vite 打包通过；进度和负责人只在计划维护 |
@@ -150,3 +150,10 @@ Core 自动在途计数与旧模块回收仍为既有遗留，本次未处理。
 2026-11-06 增加热重载后的页面重新就绪，并调整查询展示。无参数查询显示共享报告中的 domain 和版本，
 当前进程的运行状态和安装目录与同一包合并显示。报告、装配、管理、本机 CLI 和 Web 下行定向回归 101 项通过；
 Web 命令 69 项通过。
+
+2026-12-01 修复组合包接口交互的四个问题。按包 ID 安装带 `version` 时，市场源解析按版本匹配，同 ID 多版本
+不再固定取排序最前的一份；查询的 `installed_packages` 改为从安装副本 manifest 读取包 ID 和版本，组合包成员
+不再按 `<bundle>/<version>/plugins/<member>` 路径错位；成员以自身 ID 查看详情时消费容器成员记录，返回真实的
+`installedVersion`、`installed` 与启用状态；组合包安装按 Core 同一规则校验成员 `requires.host`，不满足时
+返回 `EXTENSION_HOST_VERSION_TOO_LOW` 且不复制副本。`test_management_adapter.py` 74 项、
+`test_containers.py` 与 `test_hub_catalog.py` 94 项、管理目录全量 267 项通过，其中新增 6 项回归。

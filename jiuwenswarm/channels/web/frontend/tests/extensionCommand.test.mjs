@@ -103,10 +103,10 @@ for (const language of ['zh', 'en']) {
       }],
     });
     const output = await runExtensionCommand(
-      `install "${windowsPath}"`, 'session-1', stub.request, translate(language),
+      `install "${windowsPath}"`, 'session-1', stub.request, translate(language), language,
     );
     assert.deepEqual(stub.calls, [[
-      'extensions.v2.install', { session_id: 'session-1', paths: [windowsPath] }, { timeoutMs: 330000 },
+      'extensions.v2.install', { session_id: 'session-1', paths: [windowsPath], locale: language }, { timeoutMs: 330000 },
     ]]);
     assert.ok(output.includes(installedPath));
     assert.match(output, /package_id[：:]\s*demo.pkg/);
@@ -116,6 +116,24 @@ for (const language of ['zh', 'en']) {
     assert.ok(!output.includes(windowsPath));
   });
 }
+
+test('a WebUI install shows its own directory without a backend generation', async () => {
+  const web = { package_id: 'demo.pkg', domain: 'webui', version: '1.0.0', install_path: installedPath };
+  const success = { ...successfulReport(), current_generation: null };
+  const show = async (installed_packages) => {
+    const stub = requestStub({ reports: [success], installed_packages });
+    return runExtensionCommand('install /opt/demo.zip', 'session', stub.request, translate());
+  };
+  const output = await show([{ ...web, package_id: 'another', install_path: 'wrong' }, web]);
+  assert.ok(output.includes(installedPath));
+  assert.match(output, /1\.0\.0/);
+  assert.doesNotMatch(output, /未取得|wrong/);
+  for (const copies of [[{ ...web, domain: 'gateway' }], [web, { ...web, version: '2.0.0' }]]) {
+    const ambiguous = await show(copies);
+    assert.match(ambiguous, /未取得对应安装目录/);
+    assert.ok(!ambiguous.includes(installedPath));
+  }
+});
 
 test('missing or mismatched installation metadata is never used to invent a path', async () => {
   for (const installed_packages of [undefined, [{
@@ -129,6 +147,33 @@ test('missing or mismatched installation metadata is never used to invent a path
     assert.ok(!output.includes('wrong path'));
     assert.ok(!output.includes('/extension reload'));
   }
+});
+
+for (const [language, message] of [
+  ['zh', '请先处理启动时发现的插件冲突，再安装新插件。'],
+  ['en', 'Resolve the startup plugin conflicts before installing another plugin.'],
+]) {
+  test(`install preserves startup rejection and explains pending conflicts (${language})`, async () => {
+    const rejected = await runExtensionCommand('install /opt/demo.zip', 'session', async (_method, params) => {
+      assert.equal(params.locale, language);
+      throw Object.assign(new Error(message), { code: 'BAD_REQUEST' });
+    }, translate(language), language);
+    assert.ok(rejected.includes(message));
+    assert.doesNotMatch(rejected, /BAD_REQUEST/);
+    const pending = await runExtensionCommand('install /opt/demo.zip', 'session', async () => ({
+      reports: [], pending_conflict: true,
+    }), translate(language), language);
+    assert.equal(pending, translate(language)('extensionCommand.conflictPending'));
+  });
+}
+
+test('an in-use notice skips the transport code when uninstall is rejected', async () => {
+  const message = '请先关闭「日历面板」，它正在使用此插件。';
+  const output = await runExtensionCommand('uninstall demo.pkg', 'session', async () => {
+    throw Object.assign(new Error(message), { code: 'BAD_REQUEST' });
+  }, translate());
+  assert.ok(output.includes(message));
+  assert.doesNotMatch(output, /BAD_REQUEST|结果未确认/);
 });
 
 test('query supports all packages and one package, with active and inactive directories', async () => {
@@ -176,7 +221,8 @@ for (const action of ['uninstall', 'reload']) {
     const stub = requestStub({ reports: [successfulReport('demo.pkg', 3)] });
     const output = await runExtensionCommand(`${action} demo.pkg`, 'session', stub.request, translate());
     assert.deepEqual(stub.calls[0].slice(0, 2), [
-      `extensions.v2.${action}`, { session_id: 'session', package_id: 'demo.pkg' },
+      `extensions.v2.${action}`,
+      { session_id: 'session', package_id: 'demo.pkg', ...(action === 'uninstall' ? { locale: 'zh' } : {}) },
     ]);
     assert.match(output, /成功/);
     assert.match(output, /package_id：demo.pkg/);
@@ -322,8 +368,8 @@ for (const [args, method, params] of [
   ['', null, null],
   ['query', 'extensions.v2.query', {}],
   ['query demo.pkg', 'extensions.v2.query', { package_id: 'demo.pkg' }],
-  ['install /opt/demo.zip', 'extensions.v2.install', { paths: ['/opt/demo.zip'] }],
-  ['uninstall demo.pkg', 'extensions.v2.uninstall', { package_id: 'demo.pkg' }],
+  ['install /opt/demo.zip', 'extensions.v2.install', { paths: ['/opt/demo.zip'], locale: 'en' }],
+  ['uninstall demo.pkg', 'extensions.v2.uninstall', { package_id: 'demo.pkg', locale: 'en' }],
   ['reload demo.pkg', 'extensions.v2.reload', { package_id: 'demo.pkg' }],
 ]) {
   test(`a fresh conversation can execute /extension ${args} before its first chat message`, async () => {
@@ -476,6 +522,29 @@ test('query with id merges the report and local facts into one package block', a
   assert.match(output, /状态：已生效/);
   assert.equal(output.split('package_id：demo.pkg').length - 1, 1);
 });
+
+for (const language of ['zh', 'en']) {
+  test(`query marks only the published WebUI copy as active in ${language}`, async () => {
+    const t = translate(language);
+    const copies = ['1.0.0', '2.0.0'].map((version) => ({
+      package_id: 'calendar', domain: 'webui', version, install_path: `/store/calendar/${version}`,
+    }));
+    for (const published of ['1.0.0', null]) {
+      const stub = requestStub({ state: {
+        active: [],
+        installed: copies.map((copy) => copy.install_path),
+        installed_packages: copies,
+        packages: [{ package_id: 'calendar', domain: 'webui', active_version: published }],
+      } });
+      const output = await runExtensionCommand('query calendar', 'session', stub.request, t, language);
+      for (const copy of copies) {
+        const status = copy.version === published ? 'extensionCommand.activeState' : 'extensionCommand.inactiveState';
+        const path = t('extensionCommand.installPath', { path: copy.install_path });
+        assert.ok(output.includes(`${t(status)}\n${path}`), output);
+      }
+    }
+  });
+}
 
 test('query displays the manifest domain for an inactive installed package', async () => {
   const inactivePath = '/tmp/extensions/inactive.pkg/1.0.0';

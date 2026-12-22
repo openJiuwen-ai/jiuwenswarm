@@ -1,3 +1,4 @@
+import { ApplicationFailureNotice } from '../../applicationPlugins/ApplicationFailureNotice';
 import { sortTasksNewestFirst } from '../../features/teamTaskOrder';
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -21,7 +22,7 @@ import {
 } from './shared';
 import { CompactTaskList } from './CompactTaskList';
 import { UnassignedTeamAvatar } from './UnassignedTeamAvatar';
-import { getWorkflowAgentCounts, hasRunningTask } from './taskProgress';
+import { getWorkflowAgentCounts, hasRunningTask, resolveBoardTaskColumn } from './taskProgress';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useExecutionProgress } from './useExecutionProgress';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
@@ -70,17 +71,22 @@ const COLUMN_STATS: Array<{ key: TaskColumnKey | 'progress'; labelKey: string }>
   { key: 'completed', labelKey: 'team.planning.columns.completed' },
   { key: 'running', labelKey: 'team.planning.columns.running' },
   { key: 'waiting', labelKey: 'team.planning.columns.waiting' },
-  { key: 'cancelled', labelKey: 'team.planning.columns.failed' },
+  { key: 'failed', labelKey: 'team.planning.columns.failed' },
+  { key: 'cancelled', labelKey: 'team.planning.columns.cancelled' },
 ];
 
-function groupTasksByColumn(tasks: SessionTeamTask[]): Record<TaskColumnKey, SessionTeamTask[]> {
+function groupTasksByColumn(
+  tasks: SessionTeamTask[],
+  workflowRuns: WorkflowRun[],
+): Record<TaskColumnKey, SessionTeamTask[]> {
   const groups: Record<TaskColumnKey, SessionTeamTask[]> = {
     waiting: [],
     running: [],
     completed: [],
+    failed: [],
     cancelled: [],
   };
-  tasks.forEach((task) => groups[getTaskColumnKey(task)].push(task));
+  tasks.forEach((task) => groups[resolveBoardTaskColumn(task, workflowRuns, getTaskColumnKey)].push(task));
   return groups;
 }
 
@@ -110,7 +116,7 @@ export function ProgressBar({
         className="flex flex-wrap items-baseline gap-x-8 gap-y-2 mb-2"
         data-testid="team-area-task-planning-progress"
       >
-        <div className="flex justify-between gap-[22px]">
+        <div className="flex flex-wrap gap-x-[22px] gap-y-2">
           {COLUMN_STATS.map((column) => (
             <div
               key={column.key}
@@ -214,6 +220,8 @@ export function ProgressSection({
   workflowRuns,
   metricTasks = tasks,
   teamMetrics = false,
+  // 保守默认：未显式传值时不旋转（与 CompactTaskList 的默认 true 方向相反，
+  // 前者面向面板内部调用，后者面向未透传的既有调用方，均为有意设计）。
   sessionActive = false,
   sessionPaused = false,
 }: {
@@ -306,6 +314,7 @@ export function ProgressSection({
               emptyText={t('team.noTasks')}
               emptyIllustration={emptyIllustration}
               workflowRuns={workflowRuns}
+              sessionActive={sessionActive}
             />
           )}
           {groups.map((group) => {
@@ -325,6 +334,7 @@ export function ProgressSection({
                   emptyText={t('team.noTasks')}
                   emptyIllustration={emptyIllustration}
                   workflowRuns={workflowRuns}
+                  sessionActive={sessionActive}
                 />
                 {remaining > 0 && (
                   <div className="px-2 py-1 text-xs text-text-muted">{t('team.moreTasks', { count: remaining })}</div>
@@ -352,6 +362,7 @@ export function ProgressSection({
           emptyText={t('team.noTasks')}
           emptyIllustration={emptyIllustration}
           workflowRuns={workflowRuns}
+          sessionActive={sessionActive}
         />
       </div>
     </div>
@@ -450,8 +461,12 @@ export function TaskPlanningPanel({
   // Workflow events and history restoration belong to the base session.
   // Expert projections stay empty; RPCs below must keep the backend session ID.
   const workflowRuns = useSessionStore((s) => s.runtimes[conversationId]?.workflowRuns ?? []);
-  const groupedTasks = useMemo(() => groupTasksByColumn(metricTasks), [metricTasks]);
-  const boardTasks = useMemo(() => groupTasksByColumn(tasks), [tasks]);
+  const groupedTasks = useMemo(() => groupTasksByColumn(metricTasks, workflowRuns), [metricTasks, workflowRuns]);
+  const boardTasks = useMemo(() => groupTasksByColumn(tasks, workflowRuns), [tasks, workflowRuns]);
+  const visibleBoardColumns = useMemo(
+    () => BOARD_COLUMNS.filter((column) => column.key !== 'failed' || boardTasks.failed.length > 0),
+    [boardTasks.failed.length],
+  );
   const view = selectedView === 'workflow' && workflowRuns.length === 0 ? 'list' : selectedView;
 
   // 普通任务 = 没有 run 归属的成员任务；镜像出来的 swarmflow 任务由树视图展示。
@@ -551,6 +566,7 @@ export function TaskPlanningPanel({
                     emptyText={t('team.noTasks')}
                     emptyIllustration={emptyIllustration}
                     workflowRuns={workflowRuns}
+                    sessionActive={sessionActive}
                   />
                 </div>
               )}
@@ -603,10 +619,10 @@ export function TaskPlanningPanel({
           >
             <div
               className="grid min-w-[940px] gap-5"
-              style={{ gridTemplateColumns: 'repeat(4, minmax(220px, 1fr))' }}
+              style={{ gridTemplateColumns: `repeat(${visibleBoardColumns.length}, minmax(220px, 1fr))` }}
               data-testid="team-area-task-planning-board-columns"
             >
-              {BOARD_COLUMNS.map((column) => (
+              {visibleBoardColumns.map((column) => (
                 <BoardColumn
                   key={column.key}
                   column={column}
@@ -693,7 +709,7 @@ function BoardTaskCard({
         >
           {title}
         </h3>
-        {content ? (
+        {task.failure ? <ApplicationFailureNotice failure={task.failure} /> : content ? (
           <p
             className="mt-2 line-clamp-2 text-sm leading-5 text-text-muted"
             title={content}

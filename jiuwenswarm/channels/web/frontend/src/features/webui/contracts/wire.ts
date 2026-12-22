@@ -42,11 +42,13 @@ export interface WebUIWireRenderFrame extends WebUIWireClientContext {
   root: WebUIWireNode | null;
   schema_version: number;
   visible_when?: WebUIPreferenceBinding;
+  open_when?: readonly string[];
 }
 
 export interface WebUIWireClearFrame extends WebUIWireClientContext {
   target: WebUIWireTarget;
   revision: number;
+  /** Open string for compatibility; only shutdown preserves the right-panel tab preference. */
   reason?: string;
 }
 
@@ -62,12 +64,25 @@ export const WEBUI_RENDER_EVENT = 'webui.render';
 export const WEBUI_CLEAR_EVENT = 'webui.render.clear';
 export const WEBUI_ERROR_EVENT = 'webui.render.error';
 
+/** Transient host shutdown, paired with Python constants.CLEAR_REASON_SHUTDOWN. */
+export const WEBUI_CLEAR_REASON_SHUTDOWN = 'shutdown';
+
 /** 上行唯一入口方法名，与后端 ReqMethod.WEBUI_DISPATCH 一致。 */
 export const WEBUI_DISPATCH_METHOD = 'webui.dispatch';
 
 /** The component contract uses schema_version 1 across all render entry points. */
 export const WEBUI_COMPONENT_SCHEMA_VERSION = 1;
-export const WEBUI_COMPONENT_EVENTS = ['ui.click', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select'] as const;
+export const WEBUI_COMPONENT_EVENTS = [
+  'ui.click',
+  'ui.change',
+  'ui.values_change',
+  'ui.press_enter',
+  'ui.search',
+  'ui.clear',
+  'ui.select',
+  'ui.ok',
+  'ui.cancel',
+] as const;
 export type WebUIComponentEvent = (typeof WEBUI_COMPONENT_EVENTS)[number];
 
 export type WebUIWireComponentNode = WebUIWireNode;

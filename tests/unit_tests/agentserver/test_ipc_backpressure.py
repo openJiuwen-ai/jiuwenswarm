@@ -416,6 +416,14 @@ async def test_worker_process_inherits_stdout_and_persists_stderr(
             await listener.close()
 
 
+def _native_fault_dump(worker_pid: int) -> Path:
+    from jiuwenswarm.common.paths import get_agent_logs_dir
+
+    matches = list((get_agent_logs_dir() / "runtime_diagnostics").glob(f"worker-{worker_pid}-*.fault.log"))
+    assert len(matches) == 1, "The fault-injection Worker must own exactly one native stack file"
+    return matches[0]
+
+
 @asynccontextmanager
 async def _worker(mode, tmp_path, monkeypatch, *, max_restarts=0):
     fixture = Path(__file__).parent / "fixtures" / "diagnostic_worker.py"
@@ -447,20 +455,24 @@ async def _worker(mode, tmp_path, monkeypatch, *, max_restarts=0):
     )
     process = None
     try:
-        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 10)
+        # A real Worker spawns a fresh interpreter; loaded CI runners regularly
+        # exceed 10s before the IPC pipe answers, so keep a comfortable window.
+        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 30)
         process = supervisor._process
         assert process is not None and supervisor.worker_pid != os.getpid()
         assert await supervisor._readiness.wait_agent_ready(
-            15 if mode == "slow-shell" else 5
+            30 if mode == "slow-shell" else 15
         )
         yield supervisor, process
     finally:
         try:
             await asyncio.wait_for(supervisor.stop(terminate_worker=True), 35)
         finally:
-            if process is not None and process.returncode is None:
-                await process.stop()
             if process is not None:
+                # The Windows launch wrapper can outlive the reattached Worker
+                # briefly while propagating the real exit code.
+                if await process.wait(timeout=1.0) is None:
+                    await process.stop()
                 assert process.returncode is not None, (
                     "Owned fault-injection child must be reaped"
                 )
@@ -550,7 +562,7 @@ async def test_slow_front_query_keeps_real_worker_stream_consuming(tmp_path, mon
         release.wait(20)
         return {"projects": [], "sessions": [], "total": 0}, None, None
 
-    def slow_sessions(limit=20, offset=0):
+    def slow_sessions(limit=20, offset=0, channel_id=None):
         started.set()
         release.wait(20)
         return [], 0
@@ -686,7 +698,8 @@ async def test_real_worker_survives_blocked_logging_and_exits_before_sink_recove
                 assert first["first_seconds"] < 2
                 assert first["log_thread"] == "worker-log-writer"
                 await asyncio.sleep(31)
-                assert supervisor._last_rx > began + 25
+                pong = await supervisor._conn.probe_heartbeat(3, correlated=True)
+                assert pong.state == "received" and pong.received_at > began + 25
                 assert supervisor._restart_count == 0
                 assert supervisor.worker_pid == pid and process.returncode is None
                 final = json.loads(await asyncio.wait_for(receive_business_frame(client), 10))
@@ -759,7 +772,8 @@ async def test_real_worker_survives_busy_pools_timeout_and_reconnect(
                     await _traffic(supervisor, gateway, client, 200)
                     await asyncio.sleep(max(0, 36 - (time.monotonic() - started)))
                     assert all(not blocker.done() for blocker in blockers)
-                    assert supervisor._last_rx > started + 25
+                    pong = await supervisor._conn.probe_heartbeat(3, correlated=True)
+                    assert pong.state == "received" and pong.received_at > started + 25
                     assert (
                         supervisor._restart_count == 0 and supervisor.worker_pid == pid
                     )
@@ -898,8 +912,9 @@ async def test_real_missing_heartbeats_triggers_transport_watchdog(
                 )
                 failure = json.loads(await asyncio.wait_for(receive_business_frame(client), 3))
                 assert "WORKER_CLOSED" in json.dumps(failure)
-                stderr = process.stderr_path.read_text(encoding="utf-8")
-                assert "Timeout (0:00:25)" in stderr
+                fault_path = _native_fault_dump(worker_pid)
+                fault = fault_path.read_text(encoding="utf-8")
+                assert "Timeout (0:00:25)" in fault
                 dump = supervisor._last_dump_path.read_text(encoding="utf-8")
                 assert "ASYNCIO TASKS" in dump and "THREAD STACKS" in dump
                 snapshot = json.loads(dump.splitlines()[0])
@@ -916,6 +931,7 @@ async def test_real_missing_heartbeats_triggers_transport_watchdog(
                             "worker_exit_code": process.returncode,
                             "watchdog_seconds": time.monotonic() - started,
                             "native_stack_dump": "passed",
+                            "native_fault_file": str(fault_path),
                             "async_stack_dump": "passed",
                             "stderr": str(process.stderr_path),
                             "diagnostic_dump": str(supervisor._last_dump_path),
@@ -928,7 +944,7 @@ async def test_real_missing_heartbeats_triggers_transport_watchdog(
 
 @pytest.mark.asyncio
 @pytest.mark.slow
-@pytest.mark.timeout(150)
+@pytest.mark.timeout(240)
 @pytest.mark.parametrize("transport", ["resident", "front_loopback"])
 async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
     tmp_path, monkeypatch, caplog, transport,
@@ -975,14 +991,16 @@ async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
                     assert supervisor._restart_count == 0
                     assert "heartbeat timed out" not in caplog.text
                     assert not any("runtime worker closed" in json.dumps(frame) for frame in frames)
-                    stderr = process.stderr_path.read_text(encoding="utf-8")
-                    assert "Timeout (0:00:25)" in stderr and "dispatch_parsed_request" in stderr
+                    fault_path = _native_fault_dump(pid)
+                    fault = fault_path.read_text(encoding="utf-8")
+                    assert "Timeout (0:00:25)" in fault and "dispatch_parsed_request" in fault
                     (tmp_path / "acceptance.json").write_text(json.dumps({
                         "case": "queued_sessions_during_stall", "pid": pid,
                         "transport": transport,
                         "stall_seconds": 60, "heartbeat_timeout": 30, "sessions": 4,
                         "later_requests_completed": 3, "restarts": 0,
                         "stderr": str(process.stderr_path), "native_stack_dump": True,
+                        "native_fault_file": str(fault_path),
                     }, indent=2), encoding="utf-8")
                 finally:
                     receiver.cancel()
@@ -994,7 +1012,7 @@ async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
 
 @pytest.mark.asyncio
 @pytest.mark.slow
-@pytest.mark.timeout(150)
+@pytest.mark.timeout(240)
 async def test_real_freeze_worker_survives_loop_stall(tmp_path, monkeypatch, caplog):
     """A blocked business loop keeps transport liveness and must not be killed.
 
@@ -1119,6 +1137,8 @@ async def test_real_loopback_180_second_stall_logs_business_before_replacing_wor
         pid = supervisor.worker_pid
         creation_time = supervisor._worker_create_time
         request = _request(1)
+        # Random UUIDs can contain phone-like digits that log masking redacts.
+        request.request_id = "diagnostic-stall-request"
         request.session_id = "diagnostic-blocked-session"
         async with _gateway(supervisor) as (url, gateway, attached):
             async with ws_connect(url, proxy=None) as client:

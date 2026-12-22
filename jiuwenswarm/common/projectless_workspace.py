@@ -22,14 +22,20 @@ from __future__ import annotations
 
 import datetime as _datetime
 import json
+import logging
 import math
 import os
 import re
 import sys
+import threading
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+
+_logger = logging.getLogger(__name__)
 
 
 _TASKS_DIR_ENV = "JIUWENSWARM_TASKS_DIR"
@@ -37,6 +43,7 @@ _TASK_REGISTRY_DIR_ENV = "JIUWENSWARM_TASK_REGISTRY_DIR"
 _REGISTRY_SUBDIR = ".projectless_tasks"
 _LEGACY_REGISTRY_DIR = ".jiuwenswarm"
 _CHAT_DIR_PREFIX = "chat"
+_SESSION_MARKER = ".session_id"
 _METADATA_FILENAME = "metadata.json"
 _MAX_TASK_NAME_LENGTH = 48
 _WINDOWS_RESERVED_NAMES = {
@@ -75,6 +82,31 @@ class ProjectlessTaskWorkspace:
     outputs_dir: Path
 
 
+def _is_writable_tasks_dir(target: Path) -> bool:
+    """Return whether *target* (or its nearest existing ancestor) can be created/written."""
+    try:
+        probe_parent = target
+        if target.exists():
+            if not target.is_dir():
+                return False
+        else:
+            while not probe_parent.exists():
+                parent = probe_parent.parent
+                if parent == probe_parent:
+                    return False
+                probe_parent = parent
+            if not probe_parent.is_dir():
+                return False
+        # Probe real directory creation because os.access() is unreliable against
+        # Windows ACLs and Controlled Folder Access.
+        probe = probe_parent / f".write-probe-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        probe.mkdir()
+        probe.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def get_projectless_tasks_dir() -> Path:
     """Return the task root below the platform's Documents directory.
 
@@ -82,22 +114,34 @@ def get_projectless_tasks_dir() -> Path:
     Enterprise defaults to the existing tenant workspace (shared across Pods).
     Personal defaults to the platform's configured Documents directory:
     Windows honors the user's configured Documents known folder, Linux honors
-    ``user-dirs.dirs``, and macOS uses ``~/Documents``.
+    ``user-dirs.dirs``, and macOS uses ``~/Documents``.  If the Documents
+    directory is not writable (for example Windows Controlled Folder Access or
+    restricted ACLs), falls back to ``get_default_project_workspace_dir()``.
     """
     configured = os.environ.get(_TASKS_DIR_ENV, "").strip()
-    if not configured:
-        from jiuwenswarm.enterprise import is_enterprise
+    if configured:
+        return Path(configured).expanduser().resolve()
 
-        if is_enterprise():
-            from jiuwenswarm.common.utils import get_default_project_workspace_dir
+    from jiuwenswarm.enterprise import is_enterprise
 
-            return get_default_project_workspace_dir().resolve()
-    base = (
-        Path(configured).expanduser()
-        if configured
-        else _get_documents_dir() / "JiuwenSwarm"
+    if is_enterprise():
+        from jiuwenswarm.common.paths import get_default_project_workspace_dir
+
+        return get_default_project_workspace_dir().resolve()
+
+    documents_tasks = (_get_documents_dir() / "JiuwenSwarm").resolve()
+    if _is_writable_tasks_dir(documents_tasks):
+        return documents_tasks
+
+    from jiuwenswarm.common.paths import get_default_project_workspace_dir
+
+    fallback = get_default_project_workspace_dir().resolve()
+    _logger.warning(
+        "Projectless tasks directory %s is not writable; falling back to %s",
+        documents_tasks,
+        fallback,
     )
-    return base.resolve()
+    return fallback
 
 
 def _get_documents_dir() -> Path:
@@ -159,7 +203,7 @@ def get_projectless_task_workspace(
     back to the current local date.
     """
     tasks_dir = get_projectless_tasks_dir()
-    root = allocate_task_workspace(
+    root = _allocate_resolved_task_workspace(
         tasks_dir,
         registry_dir=None,
         session_id=session_id,
@@ -169,12 +213,6 @@ def get_projectless_task_workspace(
     outputs_dir = root / "outputs"
     work_dir.mkdir(parents=True, exist_ok=True)
     outputs_dir.mkdir(parents=True, exist_ok=True)
-    # AgentServer may create these as root; jiuwenbox daemon writes as uid 1000.
-    from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
-    ensure_sandbox_writable(root)
-    ensure_sandbox_writable(work_dir)
-    ensure_sandbox_writable(outputs_dir)
     return ProjectlessTaskWorkspace(
         root_dir=root,
         work_dir=work_dir,
@@ -197,7 +235,7 @@ def get_registered_projectless_task_root(
     safe_session = slugify(raw_session, fallback="default")
     if not safe_session:
         return None
-    return _read_registered_root(get_projectless_tasks_dir(), safe_session)
+    return _read_registered_root(get_projectless_tasks_dir(), safe_session, _registry_path(safe_session))
 
 
 def allocate_task_workspace(
@@ -233,30 +271,50 @@ def allocate_task_workspace(
     Returns:
         The resolved task root directory (created or reused).
     """
-    tasks_dir = tasks_dir.resolve()
+    return _allocate_resolved_task_workspace(
+        tasks_dir.resolve(), registry_dir=registry_dir, session_id=session_id, task_name=task_name,
+    )
+
+
+def _allocate_resolved_task_workspace(
+    tasks_dir: Path,
+    *,
+    registry_dir: Path | None,
+    session_id: str | None,
+    task_name: str | None,
+) -> Path:
     safe_session = slugify(session_id, fallback="default")
-    registered_root = _read_registered_root(tasks_dir, safe_session, registry_dir)
-    if registered_root is None:
-        task_date = _get_session_task_date(session_id) or _local_today()
-        registered_root = _allocate_task_root(
-            tasks_dir,
-            task_date,
-            safe_session,
-        )
-        _write_registered_root(safe_session, registered_root, registry_dir)
-        _write_task_metadata(
-            registered_root,
-            session_id=session_id,
-            task_name=task_name,
-        )
-    elif not (registered_root / _METADATA_FILENAME).exists():
-        # Backfill metadata for a workspace created by an earlier version.
-        _write_task_metadata(
-            registered_root,
-            session_id=session_id,
-            task_name=task_name,
-        )
-    return registered_root
+    registry_path = _registry_path(safe_session, registry_dir)
+    # Keep the one-shot hint and the corresponding registry publication
+    # together when two turns race to bind the same newly created session.
+    with _BINDING_LOCKS[hash(registry_path) % len(_BINDING_LOCKS)]:
+        created = None
+        if registry_dir is None and safe_session == session_id:
+            with _SLOT_LOCK:
+                created = _NEW_SESSIONS.pop(safe_session, None)
+        registered_root = _read_registered_root(tasks_dir, safe_session, registry_path)
+        if registered_root is None:
+            task_date = _get_session_task_date(session_id) or _local_today()
+            registered_root = _allocate_task_root(
+                tasks_dir,
+                task_date,
+                safe_session,
+                fresh=created is not None and time.monotonic() - created < 300,
+            )
+            _write_registered_root(registry_path, registered_root)
+            _write_task_metadata(
+                registered_root,
+                session_id=session_id,
+                task_name=task_name,
+            )
+        elif not (registered_root / _METADATA_FILENAME).exists():
+            # Backfill metadata for a workspace created by an earlier version.
+            _write_task_metadata(
+                registered_root,
+                session_id=session_id,
+                task_name=task_name,
+            )
+        return registered_root
 
 
 def _local_today() -> str:
@@ -290,7 +348,7 @@ def _get_session_task_date(session_id: str | None) -> str | None:
         # Keep this dependency lazy: projectless workspace resolution is used
         # during bootstrap, while the session metadata module imports the
         # broader runtime stack.
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
 
         session_dir = get_agent_sessions_dir() / raw_session
     except (OSError, TypeError, ValueError):
@@ -375,24 +433,89 @@ def slugify(
     return text
 
 
+# Only freshly minted IDs can skip legacy marker recovery. Neither explicit
+# IDs nor resumed sessions can acquire this one-use hint from request data.
+_NEW_SESSIONS: dict[str, float] = {}
+_NEXT_SLOTS: dict[Path, tuple[tuple[int, ...], int]] = {}
+_SLOT_LOCK = threading.Lock()
+_BINDING_LOCKS = tuple(threading.Lock() for _ in range(64))
+
+
+def note_new_session(session_id: str) -> None:
+    """Remember an untruncated, server-generated ID until its first allocation."""
+    if slugify(session_id, fallback="") != session_id:
+        return
+    with _SLOT_LOCK:
+        if len(_NEW_SESSIONS) >= 4096:
+            _NEW_SESSIONS.pop(next(iter(_NEW_SESSIONS)))
+        _NEW_SESSIONS[session_id] = time.monotonic()
+
+
+def _directory_stamp(path: Path) -> tuple[int, ...]:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _allocate_new_root(date_dir: Path, safe_session: str) -> Path:
+    # The cursor is advisory. A changed directory invalidates it, and mkdir
+    # arbitrates competing processes even if their timestamps coincide.
+    stamp = _directory_stamp(date_dir)
+    with _SLOT_LOCK:
+        hint = _NEXT_SLOTS.get(date_dir)
+    if hint is not None and hint[0] == stamp:
+        index = hint[1]
+    else:
+        occupied = {os.path.normcase(name) for name in os.listdir(date_dir)}
+        index = 1
+        while os.path.normcase(f"{_CHAT_DIR_PREFIX}-{index}") in occupied:
+            index += 1
+    while True:
+        candidate = date_dir / f"{_CHAT_DIR_PREFIX}-{index}"
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            index += 1
+            continue
+        _write_session_marker(candidate, safe_session)
+        stamp = _directory_stamp(date_dir)
+        with _SLOT_LOCK:
+            if len(_NEXT_SLOTS) >= 128:
+                _NEXT_SLOTS.pop(next(iter(_NEXT_SLOTS)))
+            _NEXT_SLOTS[date_dir] = stamp, index + 1
+        return candidate.resolve()
+
+
 def _allocate_task_root(
     tasks_dir: Path,
     task_date: str,
     safe_session: str,
+    *,
+    fresh: bool = False,
 ) -> Path:
     date_dir = tasks_dir / task_date
     date_dir.mkdir(parents=True, exist_ok=True)
+    if fresh:
+        return _allocate_new_root(date_dir, safe_session)
+    # One directory listing replaces an existence probe for each occupied slot.
+    occupied = {os.path.normcase(name) for name in os.listdir(date_dir)}
+    # Scan existing bindings without constructing two Path objects per slot.
+    # Never cache a negative result: other processes can restore a binding.
+    prefix = os.path.join(str(date_dir), _CHAT_DIR_PREFIX + "-")
     index = 1
     while True:
-        candidate = date_dir / f"{_CHAT_DIR_PREFIX}-{index}"
-        if candidate.exists():
-            if _read_session_marker(candidate) == safe_session:
-                return candidate.resolve()
+        suffix = str(index)
+        candidate_name = os.path.normcase(f"{_CHAT_DIR_PREFIX}-{suffix}")
+        if candidate_name in occupied:
+            if _matches_session_marker(prefix + suffix, safe_session):
+                return Path(prefix + suffix).resolve()
             index += 1
             continue
+        candidate = Path(prefix + suffix)
         try:
             candidate.mkdir(parents=True)
         except FileExistsError:
+            # A concurrent allocator can take the slot after the listing.
+            occupied.add(candidate_name)
             continue
         _write_session_marker(candidate, safe_session)
         return candidate.resolve()
@@ -406,7 +529,7 @@ def _registry_root() -> Path:
 
     # Import lazily so the workspace module remains cheap and avoids coupling
     # its import order to the broader JiuwenSwarm bootstrap sequence.
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     return (get_agent_workspace_dir() / _REGISTRY_SUBDIR).resolve()
 
@@ -429,22 +552,19 @@ def _legacy_registry_path(tasks_dir: Path, safe_session: str) -> Path:
 def _read_registered_root(
     tasks_dir: Path,
     safe_session: str,
-    registry_dir: Path | None = None,
+    primary_path: Path,
 ) -> Path | None:
-    primary_path = _registry_path(safe_session, registry_dir)
     for path in (primary_path, _legacy_registry_path(tasks_dir, safe_session)):
-        if path == primary_path and not path.exists():
-            continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             raw_root = record.get("root_dir") if isinstance(record, dict) else None
             if not isinstance(raw_root, str) or not raw_root.strip():
                 continue
             root = Path(raw_root).expanduser().resolve()
-            if not root.is_relative_to(tasks_dir.resolve()) or not root.is_dir():
+            if not root.is_relative_to(tasks_dir) or not root.is_dir():
                 continue
             if path != primary_path:
-                _write_registered_root(safe_session, root, registry_dir)
+                _write_registered_root(primary_path, root)
             return root
         except (OSError, ValueError, TypeError):
             continue
@@ -452,13 +572,10 @@ def _read_registered_root(
 
 
 def _write_registered_root(
-    safe_session: str,
+    path: Path,
     root: Path,
-    registry_dir: Path | None = None,
 ) -> None:
-    resolved_dir = _resolve_registry_dir(registry_dir)
-    resolved_dir.mkdir(parents=True, exist_ok=True)
-    path = _registry_path(safe_session, registry_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
     # A unique sibling keeps concurrent turns for the same session from
     # clobbering one another's temporary registry file before os.replace().
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -503,12 +620,33 @@ def _write_task_metadata(
 
 
 def _session_marker_path(root: Path) -> Path:
-    return root / ".session_id"
+    return root / _SESSION_MARKER
 
 
-def _read_session_marker(root: Path) -> str | None:
+@lru_cache(maxsize=8192)
+def _marker_for_stamp(root: str, stamp: tuple[int, ...]) -> str:
+    """Cache successful reads only. Missing or unreadable markers can be restored."""
+    with open(os.path.join(root, _SESSION_MARKER), encoding="utf-8") as stream:
+        return stream.read().strip()
+
+
+def _matches_session_marker(root: str, safe_session: str) -> bool:
+    # A busy day may have thousands of slots. Stat each marker but avoid
+    # reopening every unchanged file. Always verify a match before adoption.
     try:
-        marker = _session_marker_path(root).read_text(encoding="utf-8").strip()
+        info = os.stat(os.path.join(root, _SESSION_MARKER))
+        stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if _marker_for_stamp(root, stamp) != safe_session:
+            return False
+    except OSError:
+        return False
+    return _read_session_marker(root) == safe_session
+
+
+def _read_session_marker(root: str | Path) -> str | None:
+    try:
+        with open(os.path.join(root, _SESSION_MARKER), encoding="utf-8") as stream:
+            marker = stream.read().strip()
     except OSError:
         return None
     return marker or None

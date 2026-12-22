@@ -35,7 +35,10 @@ from jiuwenswarm.common.schema.designer_graph import (
     utc_now_ms,
 )
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
-from jiuwenswarm.common.utils import get_agent_root_dir, get_agent_sessions_dir
+from jiuwenswarm.common.paths import (
+    get_agent_root_dir,
+    get_agent_sessions_dir,
+)
 from jiuwenswarm.server.runtime.design import RunCoordinator
 from jiuwenswarm.server.runtime.design.context import get_graph_coordinator
 from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore
@@ -365,7 +368,11 @@ def sync_design_display_name(project: Any) -> Any:
                 renamed = project_store.rename_project(project_id, renamed_name)
                 if renamed is not None:
                     return renamed
-            except (project_store.ProjectNameConflict, ValueError):
+            except (
+                project_store.ProjectDirConflict,
+                project_store.ProjectNameConflict,
+                ValueError,
+            ):
                 logger.debug(
                     "Design project %s kept its name; %r is taken",
                     project_id,
@@ -1329,6 +1336,21 @@ def _is_comfyui_target(graph: dict[str, Any], node_id: str) -> bool:
     )
 
 
+def _music_rerun_problem(graph: dict[str, Any], node: dict[str, Any]) -> str | None:
+    """Refuse an explicit BGM request before a placeholder can replace the last track."""
+    from jiuwenswarm.common.schema.designer_graph import NODE_ROLE_MUSIC, NODE_TYPE_AUDIO
+    from jiuwenswarm.server.runtime.designer.handlers import resolve_handler_key
+    from jiuwenswarm.server.runtime.designer.music_generation import music_problem
+    from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import reusable_music_path
+
+    if resolve_handler_key(node) not in (NODE_ROLE_MUSIC, NODE_TYPE_AUDIO):
+        return None
+    # MusicNodeHandler can reuse an uploaded soundtrack without a provider.
+    if reusable_music_path(graph, node) is not None:
+        return None
+    return music_problem()
+
+
 def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """Resolve the run target (graph + optional node); no execution here.
 
@@ -1339,9 +1361,18 @@ def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | Non
     topological order). The run_id is the graph's lifelong identity, minted
     by the coordinator on first trigger.
     """
+    from jiuwenswarm.server.runtime.design.readiness import (
+        BAD_REQUEST,
+        UpstreamNotReadyError,
+        assert_partial_run_ready,
+    )
+
     graph_id = str(params.get("graph_id") or "").strip()
     run_id = str(params.get("run_id") or "").strip()
-    node_id = str(params.get("node_id") or "").strip()
+    raw_node_id = params.get("node_id")
+    node_id = str(raw_node_id or "").strip()
+    if isinstance(raw_node_id, str) and not node_id:
+        return None, "node_id must not be blank; omit it for a full run", BAD_REQUEST
     cascade = bool(params.get("cascade"))
     graph = _store.get_graph(graph_id) if graph_id else None
     if run_id:
@@ -1358,11 +1389,23 @@ def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | Non
         return None, "graph_id or run_id is required", "BAD_REQUEST"
     node_ids: list[str] | None = None
     if node_id:
-        if not any(str(n.get("id") or "") == node_id for n in graph.get("nodes") or []):
+        target = next((n for n in graph.get("nodes") or [] if str(n.get("id") or "") == node_id), None)
+        if target is None:
             return None, "node not found", "NOT_FOUND"
+        problem = _music_rerun_problem(graph, target)
+        if problem:
+            return None, problem, BAD_REQUEST
         node_ids = [node_id]
     elif cascade:
         return None, "cascade requires node_id", "BAD_REQUEST"
+    try:
+        # Shared with the leader tools: a partial trigger only reuses existing
+        # ancestor output, so refuse it before arming a failed run.
+        assert_partial_run_ready(
+            graph, _store, node_ids=node_ids, cascade=cascade
+        )
+    except UpstreamNotReadyError as exc:
+        return None, str(exc), exc.code
     contribution_warning = ""
     if not (node_id and _is_comfyui_target(graph, node_id)):
         try:

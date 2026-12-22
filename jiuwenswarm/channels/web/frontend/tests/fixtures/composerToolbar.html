@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" data-theme="default" data-color-mode="light">
+  <head><meta charset="utf-8"><title>Composer toolbar layout</title></head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '../../src/i18n';
+      import '../../src/styles/foundation.css';
+      import '../../src/styles/themes/default/light.css';
+      import '../../src/index.css';
+      import '../../src/components/ChatPanel/ChatPanel.css';
+      import '../../src/App.css';
+      import { InputArea } from '../../src/components/ChatPanel/InputArea';
+      import { useChatStore, useSessionStore } from '../../src/stores';
+      import usage from './contextUsage.v1.json';
+
+      const id = 'composer-layout';
+      useChatStore.getState().ensureRuntime(id);
+      useChatStore.getState().setActiveSessionId(id);
+      const sessions = useSessionStore.getState();
+      sessions.ensureRuntime(id);
+      sessions.receiveContextUsage({ ...usage, product_session_id: id });
+      sessions.setAvailableModels([{
+        model_id: 'local-model', model_name: 'local-model', alias: 'Long model display name',
+        is_default: true, model_provider: 'OpenAI',
+      }], 'local-model');
+      const noop = () => {};
+      createRoot(document.getElementById('root')).render(React.createElement(InputArea, {
+        isProcessing: new URLSearchParams(location.search).get('action') === 'stop',
+        permissionProfile: 'default', onSubmit: noop, onEnsureSession: async () => id,
+        onForkSession: noop, onPersistMedia: noop, onPersistDocuments: noop,
+        onInterrupt: noop, onCancel: noop, onSwitchMode: async () => true, onSavePermission: noop,
+      }));
+    </script>
+  </body>
+</html>

@@ -13,7 +13,7 @@ designs: [D-20261103-1123-builtin-skill-catalog]
 
 ## 关联依据与范围
 
-用户 2026-11-03 明确授权实施并直接提交中文 commit。设计为 [D-20261103-1123-builtin-skill-catalog](../designs/active/D-20261103-1123-builtin-skill-catalog/design.md)，当前契约见 [内置能力目录规约](../specs/jiuwenswarm/server/runtime/skill/S_01_builtin-catalog.md)。实施基于 `codex/builtin-skill-catalog`、父提交 `b74891a6ca533b1ddce862eb84079ef1ea1c06d1`。
+用户 2026-11-03 明确授权实施并直接提交中文 commit。设计为 [D-20261103-1123-builtin-skill-catalog](../designs/active/D_20261103_1123_builtin-skill-catalog/design.md)，当前契约见 [内置能力目录规约](../specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md)。实施基于 `codex/builtin-skill-catalog`、父提交 `b74891a6ca533b1ddce862eb84079ef1ea1c06d1`。
 
 ## 实际实现与取舍
 
@@ -46,3 +46,11 @@ designs: [D-20261103-1123-builtin-skill-catalog]
 2026-11-03 后续修复：实际工作区中 8 个历史原版未被单版本指纹覆盖，重复安装副本又因已有归档留下独立卡片；修改副本继续以 builtin 来源展示，总目录导航升级也未显式提供 app-market 检索词。修复及真实运行服务取证见 `B_20261103_1636_builtin-catalog-upgrade`。此前“内容不匹配的旧副本可能继续作为独立项”的历史验证结论保留，当前可验证旧发行已扩展迁移范围，无法确认原版的副本改以本地技能保留。
 
 复查重点是新的目录资源均进入提交与打包范围、已有用户资产无损、提示词加载边界和新旧创建入口。状态与索引由文档同步工具维护；提交不包含真实配置、密钥、日志或覆盖率产物。实际提交 SHA 由 Git 提交结果提供，不在提交前编造。
+
+## 2026-12-19 系统插件转换入口合并
+
+系统插件开发和 DSH 转换共用同一份模板、验证脚本和安装流程。沿用总目录的单一注册方式，由 `jiuwen-system-plugin-dev` 根据任务按需加载文件。
+
+旧转换技能通过相对路径读取旧开发技能的指南。单独升级开发技能会让这些链接失效。`jiuwenswarm/common/builtin_skills.py` 在发布前一起检查两个目录和入口，保留仍被定制内容依赖的旧文件。`legacy_versions.json` 收录了上一版统一技能的目录指纹，已安装的原版可继续升级。详见[内置能力目录规约](../specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md)。
+
+在 `8b793163d` 基线和 Windows、Python 3.12 环境下，对 11 个历史版本的目录和技能文件分别执行两次 `ensure_default_builtin_skills()`。原版均切换到统一入口，第二次运行未重复归档。定制副本仍能打开原指南。交付脚本使用宿主的事件类型注册函数，同时订阅 `ui.ready` 和 `context.usage.updated` 的插件通过了首条文字检查。该检查只触发 `ui.ready`。组合包使用成员 ID 查询，使用根 ID 重载和卸载。未验证真实模型自主选择或浏览器显示。

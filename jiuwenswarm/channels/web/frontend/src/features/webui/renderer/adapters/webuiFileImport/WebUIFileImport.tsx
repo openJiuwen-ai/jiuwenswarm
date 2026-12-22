@@ -22,7 +22,7 @@ const ERROR_KEYS: Readonly<Record<string, string>> = {
   TARGET_INACTIVE: 'webuiFileImport.inactive',
 };
 
-export function WebUIFileImport({ node, context, emit, appearance }: WebUIAdapterProps) {
+export function WebUIFileImport({ node, context, emit, hostStyle }: WebUIAdapterProps) {
   const { t } = useTranslation();
   const p = node.props as { label: LocalizedText; accept?: string[]; multiple?: boolean; directory?: boolean; disabled?: boolean };
   const label = useLocalizedText(p.label);
@@ -56,7 +56,7 @@ export function WebUIFileImport({ node, context, emit, appearance }: WebUIAdapte
   };
 
   return (
-    <span className={`webui-file-import ${appearance?.className ?? ''}`.trim()} style={appearance?.style}
+    <span className={`webui-file-import ${hostStyle?.className ?? ''}`.trim()} style={hostStyle?.style}
       data-testid="webui-file-import" data-variant={phase}>
       <Button disabled={disabled} loading={phase === 'uploading'} onClick={() => input.current?.click()}
         data-testid="webui-file-import-btn">

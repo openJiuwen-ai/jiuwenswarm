@@ -23,8 +23,8 @@ export type InfoTab = 'graph' | 'services';
 /** 未配置时的统一投影（与后端 _unconfigured_projection 字段对齐）。 */
 const UNCONFIGURED: PersonalContextConfig = {
   configured: false,
-  master_enabled: false,
-  collection_enabled: false,
+  master_enabled: true,
+  collection_enabled: true,
   agent_use_enabled: false,
   strategy_profile: 'agent',
   max_context_size_mb: 50,
@@ -95,12 +95,14 @@ interface PersonalContextState {
    *  reauthorize=true 时强制重新发起授权（飞书已授权后再次授权需传）。 */
   authorizeProvider: (
     provider: string,
-    credentials?: Record<string, string>,
+    credentials?: Record<string, string> | { cancel: true },
     reauthorize?: boolean,
   ) => Promise<AuthorizationResult>;
   /** 派生：provider 是否已授权（飞书/github/gitcode 走 authByProvider 真实态，其余无需授权）。 */
   isProviderAuthorized: (provider: FetchProvider) => boolean;
 }
+
+let bilibiliAuthGeneration = 0;
 
 function preserveSavedCapacity(
   config: PersonalContextConfig,
@@ -309,9 +311,9 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   setMasterEnabled: async (enabled) => {
-    // 总开关联动两个子开关，由后端一次 RPC 原子持久化，避免中间状态落盘不一致。前端仍做
-    // 乐观更新 + pendingWrites（对齐 setEnabled/setAgentUseEnabled）：切换期间主/子开关都进入
-    // 禁用态，失败回滚乐观翻转。
+    // The Host persists the master switch atomically. First setup keeps Agent use
+    // off; later master changes toggle both sub-switches. Lock them while pending
+    // and reconcile optimistic state after a failed request.
     const capacityGenerationAtStart = get().capacityWriteGeneration;
     set((state) => ({
       switchWriteGeneration: state.switchWriteGeneration + 1,
@@ -327,7 +329,7 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
         ...prev,
         master_enabled: enabled,
         collection_enabled: enabled,
-        agent_use_enabled: enabled,
+        agent_use_enabled: enabled && prev.configured !== false,
       },
     });
     try {
@@ -520,8 +522,11 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   loadAuthStatus: async (provider) => {
+    if (provider === 'bilibili' && get().pendingWrites['auth:bilibili']) return;
+    const generation = provider === 'bilibili' ? ++bilibiliAuthGeneration : 0;
     try {
       const result = await pcApi.getAuthStatus(provider);
+      if (provider === 'bilibili' && generation !== bilibiliAuthGeneration) return;
       set({ authByProvider: { ...get().authByProvider, [provider]: result } });
     } catch {
       // 静默；授权状态读取失败不阻塞主流程
@@ -529,20 +534,24 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   authorizeProvider: async (provider, credentials, reauthorize) => {
+    const generation = provider === 'bilibili' ? ++bilibiliAuthGeneration : 0;
     set({ pendingWrites: { ...get().pendingWrites, [`auth:${provider}`]: true } });
     try {
       const result = await pcApi.authorizeProvider(provider, credentials, reauthorize);
+      if (provider === 'bilibili' && generation !== bilibiliAuthGeneration) return result;
       set({ authByProvider: { ...get().authByProvider, [provider]: result } });
       return result;
     } finally {
-      const next = { ...get().pendingWrites };
-      delete next[`auth:${provider}`];
-      set({ pendingWrites: next });
+      if (provider !== 'bilibili' || generation === bilibiliAuthGeneration) {
+        const next = { ...get().pendingWrites };
+        delete next[`auth:${provider}`];
+        set({ pendingWrites: next });
+      }
     }
   },
 
   isProviderAuthorized: (provider) => {
-    if (provider === 'feishu' || provider === 'github' || provider === 'gitcode') {
+    if (provider === 'feishu' || provider === 'github' || provider === 'gitcode' || provider === 'bilibili') {
       return get().authByProvider[provider]?.state === 'authorized';
     }
     return true;

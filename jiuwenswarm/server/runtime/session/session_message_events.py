@@ -61,6 +61,11 @@ def receive_invocation() -> _DeliveryInvocation | None:
     return _RECEIVE.get()
 
 
+def _within_delivery(state: _DeliveryInvocation | None) -> bool:
+    """A task started during a delivery, as the target's worker, inherits it after it ended: that is not nesting."""
+    return state is not None and state.active
+
+
 def require_delivery_invocation(event_type: str, ops: EventHandlerOps | None) -> _DeliveryInvocation:
     """Require a real host call and Ops bound to its exact session identity."""
     state = send_invocation() if event_type == SESSION_SEND_EVENT else receive_invocation()
@@ -86,7 +91,7 @@ def _session_context(session_id: str, metadata: Mapping[str, Any]) -> SessionCon
 async def _dispatch_receive(
     bus: ExtensionEventBus, context: SessionContext, text: str, commit: CommitDelivery,
 ) -> dict[str, Any]:
-    if receive_invocation() is not None:
+    if _within_delivery(receive_invocation()):
         raise SessionMessagingError("SESSION_RECEIVE_REENTRANT", "nested receive is not allowed")
     original = SessionReceiveInput(origin=SessionReceiveOrigin(kind="peer-send-message"), text=text)
     state = _DeliveryInvocation(context, copy.deepcopy(original), commit)
@@ -118,7 +123,7 @@ async def route_session_message(
     """
     from jiuwenswarm.extensions_v2.assembly import get_extension_bus, get_extension_manager
 
-    if send_invocation() is not None or receive_invocation() is not None:
+    if _within_delivery(send_invocation()) or _within_delivery(receive_invocation()):
         raise SessionMessagingError("SESSION_SEND_REENTRANT", "nested send from a delivery hook is not allowed")
     bus = get_extension_bus()
     if bus is None:

@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from openjiuwen.core.foundation.llm.schema.message import UserMessage
 from openjiuwen.core.foundation.tool import (
     McpToolCard,
     ToolCard,
@@ -17,6 +19,7 @@ from openjiuwen.core.foundation.tool import (
 )
 from openjiuwen.core.foundation.tool.schema import McpToolInfo
 from openjiuwen.core.runner import Runner
+from openjiuwen.core.single_agent import create_agent_session
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
     AgentCallbackEvent,
@@ -46,6 +49,122 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
 )
 
 
+@pytest.mark.parametrize("mode, sub_mode, config, expected", [
+    ("agent", None, {}, "en"),
+    ("agent.work.normal", None, {"preferred_language": "zh"}, "en"),
+    ("agent.work.plan", None, {"preferred_language": "en", "work_runtime_language": "zh"}, "cn"),
+    ("agent", None, {"work_runtime_language": "en"}, "en"),
+    ("agent", None, {"work_runtime_language": "invalid"}, "en"),
+    ("team.work.normal", None, {"preferred_language": "zh", "work_runtime_language": "en"}, "cn"),
+    ("agent", "auto_harness", {"preferred_language": "zh"}, "cn"),
+])
+def test_work_runtime_language_is_independent_of_ui_language(monkeypatch, mode, sub_mode, config, expected):
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config",
+        lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    adapter._session_instance_sub_mode = sub_mode
+    assert adapter._resolve_runtime_language() == expected
+
+
+@pytest.mark.parametrize("mode", ["agent", "agent.plan", "agent.work.normal", "agent.work.plan"])
+@pytest.mark.parametrize("ui,runtime,normalized,busy", [
+    ("zh", "en", "cn", "仍在处理"),
+    ("en", "zh", "en", "still processing another request"),
+])
+def test_work_user_messages_follow_ui_while_model_language_is_independent(
+    monkeypatch, mode, ui, runtime, normalized, busy,
+):
+    config = {
+        "preferred_language": ui,
+        "work_runtime_language": runtime,
+        "execution_guard": {"circuit_breaker": {"enabled": True}},
+    }
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config", lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    assert adapter._resolve_runtime_language() == ("cn" if runtime == "zh" else "en")
+    assert adapter._input_guard_language() == normalized
+    assert busy in adapter._output_busy_payload()["error"]
+    assert adapter._resolve_user_facing_runtime_language() == normalized
+    assert adapter._build_structured_ask_user_rail()._language == normalized
+    assert adapter._build_circuit_breaker_rail()._language == normalized
+
+
+def test_permission_group_receives_user_facing_language(monkeypatch):
+    from unittest.mock import Mock
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as module
+
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = {"preferred_language": "zh", "work_runtime_language": "en"}
+    adapter._session_instance_mode = "agent.work.normal"
+    group = SimpleNamespace(stream_event_rail=None)
+    builder = Mock(return_value=group)
+    monkeypatch.setattr(module, "build_permission_group", builder)
+    adapter._build_session_permission_group(
+        {}, smart=False, installed_permissions=None, model_name="model", workspace_root=None, prepare_only=True,
+    )
+    assert builder.call_args.kwargs["language"] == "cn"
+    assert adapter._resolve_runtime_language() == "en"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, runtime, ui, goal_rule, progress_rule", [
+    ("agent.work.normal", None, "zh", "请用中文写", "Write progress updates"),
+    ("agent.work.plan", "zh", "en", "in English", "用中文编写执行进度"),
+    ("team.work.normal", "en", "en", "in English", None),
+    ("agent.code.normal", "zh", "zh", "请用中文写", None),
+])
+async def test_tool_goals_follow_ui_and_work_progress_follows_runtime(
+    monkeypatch, mode, runtime, ui, goal_rule, progress_rule,
+):
+    config = {"preferred_language": ui, "work_runtime_language": runtime}
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: ui,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config",
+        lambda: config,
+    )
+    adapter = JiuwenSwarmCodeAdapter() if mode == "agent.code.normal" else JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    rail = adapter._build_stream_event_rail()
+    assert rail is not None
+    rail.init(SimpleNamespace(system_prompt_builder=SimpleNamespace(language=adapter._resolve_runtime_language())))
+    names = ("bash", "task_tool", "subagent_spawn", "subagent_send_input")
+    tools = [ToolInfo(name=name, parameters={"type": "object", "properties": {}}) for name in names]
+    ctx = SimpleNamespace(
+        context=SimpleNamespace(get_messages=list),
+        inputs=SimpleNamespace(tools=tools),
+    )
+
+    await rail._fix_incomplete_tool_context(ctx)
+
+    goals = [tool.parameters["properties"]["call_goal"] for tool in ctx.inputs.tools]
+    assert all(goal_rule in goal["description"] and goal["type"] == "string" for goal in goals)
+    assert all(tool.parameters["properties"] == {} for tool in tools)
+    if progress_rule:
+        prompt = adapter._build_identity_prompt()
+        assert progress_rule in prompt
+        assert "current UI language" in prompt or "当前界面语言" in prompt
+        assert "tool call purposes in English" not in prompt
+        assert "待办标题和工具调用目的" not in prompt
+        assert adapter._resolve_user_facing_prompt_language() == ui
+        assert adapter._resolve_cua_card_language() == ("cn" if ui == "zh" else "en")
+    else:
+        prompt = adapter._build_identity_prompt()
+        assert "Write progress updates" not in prompt
+        assert "用中文编写执行进度" not in prompt
+
+
 @pytest.fixture(params=[
     pytest.param((JiuwenSwarmCodeAdapter, "en", False), id="code-bundled"),
     pytest.param((JiuwenSwarmCodeAdapter, "en", True), id="code-catalogue"),
@@ -59,7 +178,8 @@ async def registered_discovery(request, monkeypatch, tmp_path):
     adapter_type, language, optimized = request.param
     session_id = tmp_path.name
     config = {
-        "preferred_language": "zh" if language == "cn" else "en",
+        "preferred_language": "en" if language == "cn" else "zh",
+        "work_runtime_language": "zh" if language == "cn" else "en",
         "progressive_tool_enabled": True,
         "progressive_tool_optimize": optimized,
     }
@@ -78,6 +198,9 @@ async def registered_discovery(request, monkeypatch, tmp_path):
     adapter = adapter_type()
     adapter.mark_as_session_scoped(session_id)
     adapter._last_mode = "code" if adapter_type is JiuwenSwarmCodeAdapter else "agent"
+    adapter._session_instance_mode = (
+        "agent.code.normal" if adapter_type is JiuwenSwarmCodeAdapter else "agent.work.normal"
+    )
     adapter._config_base_cache = config
     context = CronToolContext(channel_id="web", session_id=session_id)
     adapter._runtime_cron_tool_context = context
@@ -127,6 +250,45 @@ async def _registered_search(agent: DeepAgent, optimized: bool, query: str) -> l
         assert item["description"] == registered.description
         assert item["parameters"] == registered.input_params
     return [item["name"] for item in output.data["results"]]
+
+
+@pytest.mark.parametrize("adapter_type", [JiuWenSwarmDeepAdapter, JiuwenSwarmCodeAdapter])
+@pytest.mark.parametrize("optimized", [False, True])
+async def test_eval_startup_preserves_disclosure_within_the_tool_allowlist(
+    adapter_type, optimized, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    config = {"progressive_tool_enabled": True, "progressive_tool_optimize": optimized}
+    adapter = adapter_type()
+    adapter.mark_as_session_scoped(tmp_path.name)
+    adapter._config_base_cache = config
+    agent = DeepAgent(AgentCard(id=tmp_path.name, name="eval-discovery"))
+    agent.configure(DeepAgentConfig(
+        card=agent.card,
+        language="en",
+        auto_create_workspace=False,
+        progressive_tool_enabled=True,
+        tool_owner_id=adapter._tool_owner_id(),
+    ))
+    adapter._instance = agent
+    manager = agent.ability_manager
+    try:
+        manager.add(ToolCard(id="eval-list", name="list_files", description="List directory files"))
+        manager.add(ToolCard(id="eval-blocked", name="blocked_list_files", description="List directory files"))
+        adapter._prepare_startup_tool_retrieval(config)
+        adapter._install_startup_tool_allowlist(None)
+        await agent.ensure_initialized()
+
+        assert manager.get("list_files").exposure == ToolExposure.DEFERRED
+        assert {"tool_search", "tool_call"} <= {card.name for card in manager.list()}
+        assert await _registered_search(agent, optimized, "directory files") == ["list_files"]
+        blocked_call = ToolCall(id="blocked", type="function", name="blocked_list_files", arguments="{}")
+        with pytest.raises(ValueError, match="tool allowlist denied"):
+            await manager.execute(ctx=None, tool_call=blocked_call, session=None)
+    finally:
+        manager.teardown_tools()
+        for rail in agent.configured_rails():
+            await agent.unregister_rail(rail)
 
 
 async def test_registered_search_distinguishes_reminders_and_session_work(registered_discovery):
@@ -197,6 +359,36 @@ async def test_registered_search_tracks_cron_reregistration_and_removal(register
     agent.ability_manager.remove_ability("cron_create_job")
     names = await _registered_search(agent, optimized, "明天上午九点通知我开会")
     assert "cron_create_job" not in names
+
+
+async def test_registered_bundled_catalogue_precedes_the_first_user_question(registered_discovery):
+    _adapter, agent, optimized = registered_discovery
+    session_id = agent.card.id
+    session = create_agent_session(session_id=session_id, card=agent.card)
+    query = UserMessage(content="List my scheduled tasks.")
+    context = await agent.react_agent.context_engine.create_context(session_id, history_messages=[query])
+    agent.prompt_attachment_manager.group_after_user_message = True
+    ctx = AgentCallbackContext(
+        agent=agent.react_agent, session=session, context=context,
+        inputs=ModelCallInputs(tools=await agent.ability_manager.list_tool_info()),
+    )
+    await ctx.fire(AgentCallbackEvent.BEFORE_MODEL_CALL)
+    await agent.prompt_attachment_manager.sync_to_context(context, session_id)
+    window = await context.get_context_window(run_processors=False)
+
+    if optimized:
+        assert window.context_messages[0].content == query.content
+        return
+
+    prefix, first_user, *_ = window.context_messages
+    assert first_user.content == query.content
+    assert "cron_list_jobs" in prefix.content
+    assert "heartbeat_create_job" in prefix.content
+    if agent.system_prompt_builder.language == "en":
+        heartbeat = next(line for line in prefix.content.splitlines() if line.startswith("- **heartbeat_create_job**:"))
+        assert "Resume this session's existing task" in heartbeat
+        assert "cron_create_job" in heartbeat
+        assert "independent schedules" in heartbeat
 
 
 def _info(name: str, description: str = "Authoritative tool instructions") -> ToolInfo:

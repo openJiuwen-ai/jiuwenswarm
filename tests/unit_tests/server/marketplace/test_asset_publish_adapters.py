@@ -214,6 +214,75 @@ def test_agent_group_rejects_windows_absolute_member_reference(tmp_path):
     assert error.value.field == "persona.dir"
 
 
+def _agent_group_with_leader(tmp_path, *, instruction):
+    root = package(
+        tmp_path,
+        "agent_group",
+        instruction=instruction,
+        agents=["leader"],
+    )
+    write(
+        root,
+        "agents/leader/manifest.json",
+        {
+            "package_type": "agent_template",
+            "name": "Team Lead",
+            "description": "Leads the work",
+            "persona": {"dir": "."},
+        },
+    )
+    (root / "agents/leader/AGENT.md").write_text("# Lead")
+    return root
+
+
+def test_agent_group_accepts_bilingual_instruction_map(tmp_path):
+    instruction = {
+        "zh": "团长协调成员完成交付。",
+        "en": "The leader coordinates members to deliver.",
+    }
+    root = _agent_group_with_leader(tmp_path, instruction=instruction)
+    result = run(
+        root,
+        "agent_group",
+        {"display_name": "Bilingual Team", "description": "Published team"},
+    )
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["instruction"] == instruction
+    assert result["wrapper"] is None
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        {"zh": "只有中文"},
+        {"en": "English only"},
+        {"cn": "legacy cn key"},
+    ],
+)
+def test_agent_group_accepts_single_slot_instruction_map(tmp_path, instruction):
+    root = _agent_group_with_leader(tmp_path, instruction=instruction)
+    run(root, "agent_group", {"description": "Published team"})
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["instruction"] == instruction
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        {"fr": "bonjour"},
+        {"zh": ""},
+        {"zh": "ok", "en": 1},
+        [],
+        12,
+    ],
+)
+def test_agent_group_rejects_invalid_instruction_shapes(tmp_path, instruction):
+    root = _agent_group_with_leader(tmp_path, instruction=instruction)
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "agent_group", {"description": "Published team"})
+    assert error.value.field == "instruction"
+
+
 def mcp(tmp_path, server):
     root = package(
         tmp_path,
@@ -529,3 +598,100 @@ def test_remote_mcp_url_requires_http_scheme_before_upload(tmp_path):
     with pytest.raises(PublishValidationError) as error:
         run(root, "mcp")
     assert error.value.field == "mcp.url"
+
+
+@pytest.mark.parametrize(
+    "token_field,value",
+    [
+        ("max_tokens", 1500),
+        ("max_tokens", "1500"),
+        ("max_output_tokens", 2048),
+        ("max_completion_tokens", 4096),
+        ("context_tokens", 32000),
+        ("budget_tokens", 1024),
+        ("total_tokens", 8192),
+        ("token_limit", 4096),
+    ],
+)
+def test_expert_model_allows_numeric_token_budget_keys(tmp_path, token_field, value):
+    root = package(tmp_path, "agent_template", model={"file": "model.json"})
+    write(
+        root,
+        "model.json",
+        {
+            "model": {
+                "model_id": "demo",
+                "api_key": "${LLM_API_KEY}",
+                token_field: value,
+            }
+        },
+    )
+    assert run(root, "agent_template")["wrapper"] is None
+
+
+@pytest.mark.parametrize(
+    "secret_key,value",
+    [
+        ("token", 12345),
+        ("access_token", "privatevalue"),
+        ("api_token", "privatevalue"),
+        ("refresh_token", 99999),
+        ("token_limit", "sk-live-secret123"),
+        ("max_tokens", "Bearer secret-value"),
+        ("max_tokens", True),
+    ],
+)
+def test_expert_model_still_rejects_auth_token_credentials(tmp_path, secret_key, value):
+    root = package(tmp_path, "agent_template", model={"file": "model.json"})
+    write(
+        root,
+        "model.json",
+        {"model": {"model_id": "demo", secret_key: value}},
+    )
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "agent_template")
+    assert error.value.code == "SENSITIVE_CONTENT"
+
+
+@pytest.mark.parametrize(
+    "extra_args,should_pass",
+    [
+        (["--max-tokens", "1500"], True),
+        (["--max-tokens=1500"], True),
+        (["--budget-tokens", "2048"], True),
+        (["--max-tokens", "sk-live-secret123"], False),
+        (["--max-tokens=sk-live-secret123"], False),
+        (["--api-token", "literal-secret"], False),
+        (["--api-token=literal-secret"], False),
+        (["--api-token", "${API_TOKEN}"], True),
+    ],
+)
+def test_mcp_args_allows_numeric_token_budget_flags_and_rejects_secret_flags(
+    tmp_path, extra_args, should_pass
+):
+    root = package(
+        tmp_path,
+        "mcp",
+        integration={"type": "stdio-mcp", "file": "mcp.json", "entrypoint": "server.py"},
+        credentials={"type": "token", "file": "token-schema.json"},
+    )
+    (root / "server.py").write_text("# MCP entrypoint\n", encoding="utf-8")
+    write(root, "token-schema.json", {"fields": [{"key": "API_TOKEN"}]})
+    write(
+        root,
+        "mcp.json",
+        {
+            "mcpServers": {
+                "demo": {
+                    "command": "python",
+                    "args": ["-B", "${MCP_PACKAGE_ENTRYPOINT}", *extra_args],
+                }
+            }
+        },
+    )
+    if should_pass:
+        assert run(root, "mcp")["wrapper"] is None
+    else:
+        with pytest.raises(PublishValidationError) as error:
+            run(root, "mcp")
+        assert error.value.code == "SENSITIVE_CONTENT"

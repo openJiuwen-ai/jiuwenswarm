@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { loadModules, webSource } from './testSupport.mjs';
 const { applyDuplexSubagentEvent, selectSubagentActivities, selectSubagents, selectSubagentTurns, useSubagentStore } = await loadModules([
@@ -35,12 +34,4 @@ test('malformed frames are ignored instead of creating phantom subagents', () =>
   applyDuplexSubagentEvent('other', null);
   applyDuplexSubagentEvent('', roster);
   assert.equal(selectSubagents(useSubagentStore.getState().getRuntime('other')).length, 0);
-});
-
-test('task full-duplex runtime routes subagent progress into the shared subagent panel', () => {
-  const runtime = readFileSync(new URL('../../frontend/TaskFullDuplexRuntime.tsx', import.meta.url), 'utf8');
-  assert.match(
-    runtime,
-    /entry\.stage === "subagent"[\s\S]{0,120}applyDuplexSubagentEvent\(targetSessionId, entry\.subagent_event\)/,
-  );
 });

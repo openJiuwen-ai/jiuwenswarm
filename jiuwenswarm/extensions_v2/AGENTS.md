@@ -12,6 +12,7 @@
   同时遵守适用的 `AGENTS.local.md`。
 - 本模块关注 V2 扩展机制的公共抽象、装配与生命周期，以及同宿主和业务扩展的职责边界。
   具体能力、代码归属与依赖方向须经设计明确；业务模块负责所属业务逻辑，不将业务实现直接耦合进扩展基础设施。
+- 新增或调整扩展能力时，先按[系统插件开发 Skill 维护要求](docs/designs/system-plugin-package-guide.md#扩展能力变更时的维护要求)评估影响。
 - 当前目录已建立分类目录、[设计概览](docs/designs/extensions-v2-overview.md)、
   [详细架构](docs/designs/extensions-v2-architecture.md)、包管理与 WebUI 特性方案及
   [门面规约](docs/specs/S_01_extension-management-facade.md)，以及
@@ -59,6 +60,8 @@
 - [系统插件包开发指南](docs/designs/system-plugin-package-guide.md)：面向插件包作者，说明包结构、`manifest.json` 字段写法、`README.md` 生效机制说明与交付前自检。
 - [系统插件启用状态](docs/features/F_34_system-plugin-enable.md)：受管 manifest 的可选 `enable`、启用和禁用边界。
 - [系统插件还原](docs/features/F_35_system-plugin-recovery.md)：启动期还原记录、独立回环恢复页和恢复边界。
+- [系统插件接口 2.0](docs/specs/S_21_system-plugin-list-api.md)：目录过滤、搜索、排序、分页与批量启停/卸载的接口契约。
+- [系统插件接口 2.0 开发方案](docs/features/F_36_system-plugin-list-api.md)：复用共享列表层、前端分页与服务端批量操作的实施记录。
 
 新增内置事件或 Handler 时，先阅读内置事件开发模板，再根据涉及的模块查阅规约与特性方案；需要了解完整协作与生命周期时，再查阅详细架构。
 
@@ -70,11 +73,8 @@
 - [assembly.py](assembly.py)：AgentServer 进程内唯一装配入口，负责 EventBus、管理门面、WebUI 运行时、启动加载与退出顺序。
 - [management/](management/)：包管理门面与本地后端；调用方只依赖 `ExtensionManager`。
 - [webui/](webui/)：WebUI 事件、渲染校验、实例登记、下行传输与上行适配。
-- [examples/auth_login_demo/](examples/auth_login_demo/)：登录与注册示例包，声明 `package.domain: gateway`，由 Gateway 加载；
-  示例源码集中管理，包的运行宿主由 manifest 决定。
-- [examples/token_weather_glass/](examples/token_weather_glass/)：上下文用量示例包，验证槽位声明、事件 Handler、
-  运行时渲染树和 `ui.ready` 恢复。
-- [examples/webui_workbench_v2/](examples/webui_workbench_v2/)：插槽与组件示例包，覆盖应用入口、侧栏、任务区与对话区域。
+- [系统插件示例](../../examples/extensions_v2/)提供会话状态查询和自定义方法等后端插件。
+- [内置开发模板](../resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/templates/system-plugin/)展示 `ui.ready` 和后端渲染流程。
 
 ## 命名与编号
 
@@ -144,3 +144,5 @@ WebUI 组件的完整属性、默认值、嵌套结构与事件以
   不假定已有测试覆盖新增入口。
 - 纯文档修改检查内容、链接和差异，无需运行业务测试。分别运行 `git diff --check` 和
   `git diff --cached --check`，并单独检查这两条命令不覆盖的未跟踪新文件；`CLAUDE.md` 仅保留 `@AGENTS.md`。
+
+页内 WebUI 插件的最小清单、槽位挂载和打包流程见[插件入门](webui/README.md#编写页内-webui-插件)。

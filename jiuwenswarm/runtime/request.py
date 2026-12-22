@@ -19,7 +19,10 @@ from agent_gateway.common.mode_matrix import (
     resolve_request_mode,
 )
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
 
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
+from jiuwenswarm.common.login_model_name import qualify_login_model_name
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
@@ -300,6 +303,8 @@ def resolve_agent_request_mode(
 ) -> tuple[str, str | None, str]:
     """Resolve a mode into manager mode, sub-mode, and canonical mode."""
     mode_text = canonicalize_mode_text(raw_mode)
+    if is_normal_mode(mode_text):
+        return NORMAL_MODE, None, NORMAL_MODE
 
     # Three-segment canonical values already encode both profile and state.
     # They must not be folded again through a supplemented ``work_mode``.
@@ -365,6 +370,13 @@ def resolve_request_runtime_mode(
 ) -> ResolvedMode:
     """Resolve the complete Runtime mode for a request."""
     params = request.params if isinstance(request.params, dict) else {}
+    return resolve_runtime_mode(params, work_mode=work_mode)
+
+
+def resolve_runtime_mode(params: dict[str, Any], *, work_mode: Any = None) -> ResolvedMode:
+    """Resolve Swarm modes before delegating the product matrix to Gateway."""
+    if is_normal_mode(params.get("mode")):
+        params = {**params, "mode": NORMAL_MODE}
     return resolve_request_mode(
         params,
         resolve_agent_request_mode,
@@ -388,6 +400,25 @@ def apply_resolved_mode_to_request(
     return resolved.manager_mode, resolved.sub_mode
 
 
+def _restore_login_model_name(params: dict[str, Any], session_metadata: Any) -> None:
+    """Put back the ``#login`` suffix the Gateway drops for follow-up turns.
+
+    An IM follow-up carries no model of its own: the Gateway attaches the session
+    owner's login credentials and fills in the bare model name. Where that name also
+    belongs to a configured model, the bare form would switch the session to it.
+    """
+    if not isinstance(session_metadata, dict) or session_metadata.get("model_selection"):
+        return
+    if params.get("model_selection") is not None or not params.get(E2A_MODEL_AUTH_PARAM_KEY):
+        return
+    model_name = params.get("model_name")
+    if not isinstance(model_name, str) or not model_name.strip():
+        return
+    qualified = qualify_login_model_name(model_name)
+    if session_metadata.get("model") == qualified:
+        params["model_name"] = qualified
+
+
 async def prepare_chat_turn(
     agent_manager: AgentManager,
     request: AgentRequest,
@@ -395,6 +426,7 @@ async def prepare_chat_turn(
     *,
     sync_metadata: bool = True,
     metadata_sync: Callable[..., str | None] = sync_chat_request_metadata,
+    recheck_team_plan: Callable[[], None] | None = None,
     agent_definition: dict[str, Any] | None = None,
     agent_definition_fingerprint: str | None = None,
 ) -> tuple[str, str | None, Any]:
@@ -415,6 +447,7 @@ async def prepare_chat_turn(
             cache_bust=True,
             enable_writeback=False,
         )
+        _restore_login_model_name(params, session_metadata)
         stored_work_mode = (
             session_metadata.get("work_mode")
             if isinstance(session_metadata, dict)
@@ -465,22 +498,48 @@ async def prepare_chat_turn(
                 request.session_id,
             )
 
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata and explicit_mode_provided:
+        requested = resolve_request_runtime_mode(request, work_mode=runtime_work_mode)
+        requested_environment = "code" if is_code_profile_mode(requested.canonical_mode) else "work"
+        if requested_environment != runtime_work_mode:
+            raise ValueError("Use a new session to change the TUI work/code environment")
+
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata:
+        # Stored bindings win over the terminal's ambient cwd on every turn.
+        for field in ("project_id", "project_dir"):
+            params[field] = str(session_metadata.get(field) or "")
+        params["cwd"] = params["project_dir"]
+
     params["work_mode"] = runtime_work_mode
     mode, sub_mode = apply_resolved_mode_to_request(
         request,
         work_mode=runtime_work_mode,
     )
-    agent_mode = "agent" if mode == "auto_harness" else mode
-    requested_project_dir = resolve_request_project_dir(
-        request,
-        include_legacy_fallbacks=mode not in {"agent", "code"},
-    )
     canonical_mode = (
         request.params.get("mode") if isinstance(request.params, dict) else None
     )
+    if request.req_method in CHAT_TURN_METHODS:
+        from jiuwenswarm.agents.harness.ptc.config import (
+            PTCRequestGateError,
+            validate_ptc_request_gate,
+        )
+
+        gate_failure = validate_ptc_request_gate(canonical_mode or mode)
+        if gate_failure is not None:
+            gate_code, gate_message = gate_failure
+            raise PTCRequestGateError(gate_message, code=gate_code)
+    agent_mode = "agent" if mode == "auto_harness" else mode
+    requested_project_dir = resolve_request_project_dir(
+        request,
+        include_legacy_fallbacks=mode not in {"agent", "code", "ptc"},
+    )
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata:
+        requested_project_dir = str(session_metadata.get("project_dir") or "").strip() or None
 
     def admit_request() -> str | None:
         nonlocal session_metadata
+        if recheck_team_plan is not None:
+            recheck_team_plan()
         if sync_metadata:
             project_dir = metadata_sync(
                 request,
@@ -634,8 +693,6 @@ async def cancel_request(
             project_dir=project_dir,
             sub_mode=sub_mode,
         )
-    elif agent is None:
-        agent = None
 
     if agent is None:
         agent = agent_manager.get_agent_nowait(
@@ -644,13 +701,19 @@ async def cancel_request(
         )
 
     if agent is None and not allow_create:
+        intent = str(params.get("intent") or "cancel").strip().lower()
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=True,
             payload={
                 "event_type": "chat.interrupt_result",
+                "intent": intent,
                 "success": True,
+                "has_active_task": False,
+                "work_stopped": True,
+                "resumable": False,
+                "outcome": "already_idle",
                 "message": "当前会话任务已终止",
             },
         )

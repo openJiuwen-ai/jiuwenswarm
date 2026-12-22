@@ -688,3 +688,53 @@ async def test_availability_snapshot_names_the_claim_capability(monkeypatch):
     assert _INSIGHT in notice
     assert "claim_capability" in notice
     assert "agent_group_name is the package id" in notice
+
+
+@pytest.mark.asyncio
+async def test_uninstall_stops_plain_bound_team_with_full_session_teardown(
+    package_workspace, monkeypatch,
+):
+    """A non-organization Team bound to the package must be torn down too.
+
+    A raw pool stop leaves the session's stream/initialized markers behind, so
+    after a reinstall the next message is treated as a follow-up of a dead
+    runtime. The session's own Team therefore has to go through
+    TeamManager.stop_session_runtime.
+    """
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+
+    runtime = TeamRuntimeManager()
+    monkeypatch.setattr(GLOBAL_RUNNER, "_team_runtime_manager", runtime, raising=False)
+    runtime.stop_team = AsyncMock()
+    agent = SimpleNamespace(
+        spec=SimpleNamespace(
+            name="plain-team",
+            metadata={"agent_group_name": "group-a", "channel_id": "web"},
+        ),
+        team_backend=None,
+    )
+    await runtime.pool.add(ActiveTeam("plain-team", agent, "s-plain", RuntimeState.PAUSED))
+    team_manager = SimpleNamespace(
+        get_active_team_name=lambda _session_id: "plain-team",
+        stop_session_runtime=AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda *_args, **_kwargs: team_manager,
+    )
+
+    request = AgentRequest(
+        request_id="uninstall",
+        channel_id="web",
+        req_method=ReqMethod.AGENT_GROUPS_UNINSTALL,
+        params={"id": "group-a"},
+    )
+    response = await JiuWenSwarm._handle_package_catalog_request(None, request)
+
+    assert response.ok
+    assert not packages.is_agent_group_installed("group-a")
+    team_manager.stop_session_runtime.assert_awaited_once()
+    assert team_manager.stop_session_runtime.await_args.args == ("s-plain",)
+    assert "agent_group_uninstalled" in team_manager.stop_session_runtime.await_args.kwargs["reason"]
+    runtime.stop_team.assert_not_awaited()
+    assert await runtime.pool.get("plain-team") is not None  # fake teardown owns removal

@@ -211,7 +211,7 @@ async def _execute_auto_memory_extraction(
         new_messages_count = 2  # Simplified count
 
         # Get coding memory directory (unified with Auto Memory)
-        from jiuwenswarm.common.utils import get_agent_workspace_dir
+        from jiuwenswarm.common.paths import get_agent_workspace_dir
         from jiuwenswarm.common.coding_memory_paths import resolve_project_coding_memory_dir
         memory_dir = Path(resolve_project_coding_memory_dir(
             agent_workspace_dir=get_agent_workspace_dir(),

@@ -13,7 +13,7 @@
   模型不存在、网络不通、服务端故障），无法识别时返回 ``None``，让调用方保留
   自己更精准的原有逻辑；
 * ``user_facing_model_error`` 是配置页等直接面向用户的出口：已知错误给提示，
-  未知但明显过长的内部报错收敛成一句可读提示，短错误保持原样；
+  未知长错误附带脱敏摘要，短错误仅脱敏；
 * ``is_non_retryable_model_error`` 供探测函数判断「不必再试一次」的永久错误。
 
 完整技术细节由调用方继续写日志，本模块只负责「给用户看的那句话」。
@@ -29,6 +29,8 @@ __all__ = [
     "BALANCE_ERROR_CODE",
     "humanize_model_error",
     "is_non_retryable_model_error",
+    "is_rejected_model_api_key",
+    "model_failure_summary",
     "user_facing_model_error",
 ]
 
@@ -253,13 +255,39 @@ def humanize_model_error(error: Any, *, api_base: str = "") -> str | None:
     return messages.get(kind) if kind else None
 
 
+def model_failure_summary(content: object) -> str | None:
+    """Keep the first diagnostic line, excluding headers and provider bodies."""
+    from jiuwenswarm.common.utils import mask_sensitive
+
+    if not isinstance(content, str):
+        return None
+    text = re.sub(r"^(?:\[Retry \d+/\d+\]\s*)+", "", content.strip(), flags=re.I)
+    text = re.sub(r"^\[\d+\]\s*", "", text)
+    # Only strip provider labels around a model wrapper, not unrelated task errors.
+    text = re.sub(
+        r"^(?:\[[\w ./:-]{1,32}\]\s*)*model (?:call|invoke) failed"
+        r"(?:,\s*reason)?:\s*(?:\[[\w ./:-]{1,32}\]\s*)*",
+        "", text, flags=re.I,
+    )
+    # Drop the sensitive tail before truncation so partial credentials cannot survive.
+    reason = re.split(
+        r"[\r\n{<\[]|https?://|\b(?:authorization|bearer|cookie|password|secret|sk-[\w-]+)\b|"
+        r"\b(?:[\w-]+[_-])?(?:api[_ -]?key|(?:access[_ -]?)?token)\s*[:=]",
+        text, maxsplit=1, flags=re.I,
+    )[0].strip(" \t:-,;")
+    if not reason:
+        return None
+    reason = mask_sensitive(reason)
+    return reason if len(reason) <= 160 else reason[:159] + "…"
+
+
 def user_facing_model_error(
     error: Any,
     *,
     api_base: str = "",
     fallback: str = "LLM request failed",
 ) -> str:
-    """错误出口统一入口：已知错误给友好提示，未知长报错收敛，短错误保持原样。"""
+    """错误出口统一入口：已知错误给友好提示，未知长错误附带脱敏摘要，短错误仅脱敏。"""
     friendly = humanize_model_error(error, api_base=api_base)
     if friendly:
         return friendly
@@ -267,8 +295,27 @@ def user_facing_model_error(
     if not raw:
         return fallback
     if len(raw) > _MAX_RAW_ERROR_CHARS or "\n" in raw:
-        return _INTERNAL_MESSAGE
-    return raw
+        reason = model_failure_summary(raw)
+        return f"{_INTERNAL_MESSAGE}原因：{reason}" if reason else _INTERNAL_MESSAGE
+
+    from jiuwenswarm.common.utils import mask_sensitive
+
+    # Avoid passing a partial Authorization header to the generic key/value masker.
+    raw = re.sub(r"(?i)\bauthorization\s*[:=]\s*bearer\s+\S+", "Authorization: ******", raw)
+    return mask_sensitive(raw)
+
+
+def is_rejected_model_api_key(error: str) -> bool:
+    """Identify an explicit invalid-key response from a model provider."""
+    text = error.lower()
+    # Keep platform gateway error APIG.1009 on its existing retry path.
+    if not text.startswith("[181001]") or not _has_status(text, 401) or "apig.1009" in text:
+        return False
+    return bool(re.search(
+        r"\b(?:invalid|incorrect)[ _-]*api[ _-]*key\b"
+        r"|\bapi[ _-]*key\b[^.\n]{0,96}\b(?:invalid|incorrect|revoked|expired)\b",
+        text,
+    ))
 
 
 def is_non_retryable_model_error(error: Any) -> bool:

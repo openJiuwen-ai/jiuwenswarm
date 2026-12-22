@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -203,3 +205,67 @@ def test_assert_package_id_available_allows_same_asset_reinstall_check(
         source_id="corp-hub",
         kind="mcp",
     )
+
+
+def _record(asset_id: str, package_id: str) -> HubInstallRecord:
+    return HubInstallRecord(
+        asset_id=asset_id,
+        kind="mcp",
+        version="1.0.0",
+        checksum_sha256="abc",
+        installed_at="2026-11-11T00:00:00Z",
+        package_id=package_id,
+    )
+
+
+def test_writes_take_a_cross_process_lock(tmp_path: Path) -> None:
+    HubInstallStateStore(tmp_path).upsert(_record("asset-1", "demo-mcp"))
+    assert (tmp_path / "hub_state.json.lock").exists()
+
+
+def test_corrupt_ledger_is_reported_instead_of_erased(tmp_path: Path) -> None:
+    """A half-written ledger must not be replaced by the next upsert."""
+    ledger = tmp_path / "hub_state.json"
+    ledger.write_text("{not json", encoding="utf-8")
+    store = HubInstallStateStore(tmp_path)
+    with pytest.raises(ValueError, match="unreadable"):
+        store.upsert(_record("asset-1", "demo-mcp"))
+    assert ledger.read_text(encoding="utf-8") == "{not json"
+
+
+_CHILD_UPSERT = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
+    HubInstallRecord,
+    HubInstallStateStore,
+)
+HubInstallStateStore(Path(sys.argv[2])).upsert(
+    HubInstallRecord(
+        asset_id=sys.argv[3],
+        kind="mcp",
+        version="1.0.0",
+        checksum_sha256="abc",
+        installed_at="2026-11-11T00:00:00Z",
+        package_id=sys.argv[3],
+    )
+)
+"""
+
+
+def test_concurrent_processes_keep_both_records(tmp_path: Path) -> None:
+    """Gateway and AgentServer both upsert; the loser used to overwrite the winner."""
+    repo_root = Path(__file__).resolve().parents[4]
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-c", _CHILD_UPSERT, str(repo_root), str(tmp_path), asset],
+        )
+        for asset in ("asset-a", "asset-b")
+    ]
+    for process in processes:
+        assert process.wait(timeout=120) == 0
+    assert {record.asset_id for record in HubInstallStateStore(tmp_path).all().values()} == {
+        "asset-a",
+        "asset-b",
+    }

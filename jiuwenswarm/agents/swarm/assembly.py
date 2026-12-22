@@ -62,7 +62,9 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.agents.swarm.config_specs import (
+    TEAM_APPROVAL_RAIL_TYPES,
     build_member_capability_specs,
+    with_team_smart_permission,
     build_member_deep_agent_spec,
     build_reviewer_deep_agent_spec,
 )
@@ -72,11 +74,15 @@ from jiuwenswarm.agents.swarm.context import (
 )
 from jiuwenswarm.agents.swarm.registry import register_swarm_providers
 from jiuwenswarm.common.config import get_config, get_team_code_todo_reminder_disabled
+from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
 from jiuwenswarm.common.mcp_config import (
     build_enabled_mcp_server_configs,
     preflight_mcp_server_reachable,
 )
-from jiuwenswarm.common.utils import get_agent_skills_dir, get_project_skills_dirs
+from jiuwenswarm.common.paths import (
+    get_agent_skills_dir,
+    get_project_skills_dirs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -326,10 +332,7 @@ _DESIGN_LEADER_SYSTEM_PROMPT = (
     "audio——outline/character/storyboard/script/scene/clip/film 等叙事角色绝不是 type，一律 type=\"text\"。"
     "config.role 合法值：text、table、image、video、audio；"
     "config.pipeline 合法值：brief、character、scene、storyboard、clip、compose、music、speech。不要自创其他取值。"
-    "\n4. 不要重建整张图，只 patch 用户要求改动的部分；保留既有节点 ID 与无关内容。"
-    "插入、删除或调换镜头时，镜头节点 ID 照旧保留，但要把所有镜头节点的 config.clip_index 按新顺序重排为 1..N"
-    "（每个镜头按这个序号读取分镜表的对应行，成片也按它排序），并把上一镜→下一镜的连线改成新顺序；"
-    "用户给某一镜指定了时长时，写到该镜节点的 config.duration_sec。graph_patch 返回 clip_order_warning 时按提示再 patch 一次。"
+    "\n4. {clip_edit_rule}"
     "\n5. designer_graph_autorun 建图成功后直接调用 swarmflow 开始执行（用户明确说先不要跑时除外）；graph_patch 小改后询问用户是否重跑（等用户确认或点运行按钮）。"
     "执行完成后如果用户反馈不满意，给出具体优化建议（哪个节点改什么提示词），询问是否按建议调整后重跑。"
     "\n6. 上传参考节点（id 以 n_ref_ 开头，config 带 user_reference_path）是用户上传的素材，"
@@ -347,9 +350,30 @@ _DESIGN_LEADER_SYSTEM_PROMPT = (
     "designer_node_run 返回 upstream not ready 也按这条如实告诉用户，不要说已启动。"
     "上游已有产出时，patch 完直接 designer_node_run 这个 BGM 节点（只跑它，不必再问）；"
     "BGM 要混进成片还需重跑成片节点，跑完 BGM 后询问用户是否重跑成片。"
-    "节点结果是静音占位（placeholder / no music API）说明音频生成没开，提示用户在 设置→实验功能→设计模式 打开「音频生成」并配置模型。"
+    "节点结果是静音占位（placeholder / no music API）说明音乐生成没开，提示用户在 设置→实验功能→设计模式 打开「音乐生成」并配置模型。"
     "\n详细创作规则见你的成员设定（team-context）。"
 )
+
+
+def _design_leader_system_prompt() -> str:
+    from jiuwenswarm.common.i18n import resolved_runtime_language
+
+    if resolved_runtime_language() == "cn":
+        rule = (
+            "只修改用户指定的部分，保留已有节点 ID 和无关内容。插入、删除或调换镜头时，"
+            "按新顺序把 config.clip_index 排为 1..N，分镜表行号与成片顺序均由该编号决定。"
+            "收到 clip_order_warning 时只修正编号。禁止在镜头之间新增连线来排序或保持连续性。"
+            "如用户要引用另一镜的视频，请用户在画布上手动连线。指定时长写入该镜的 config.duration_sec。"
+        )
+    else:
+        rule = (
+            "Patch only the requested changes. Preserve existing IDs and unrelated content. "
+            "When inserting, deleting or moving shots, number config.clip_index from 1 to N in the new order. "
+            "This determines storyboard rows and film order. For clip_order_warning, correct only the numbers. "
+            "Never link clips for ordering or continuity. For an explicit video reference, ask the user to "
+            "connect the clips on the canvas. Set requested shot durations in config.duration_sec."
+        )
+    return _DESIGN_LEADER_SYSTEM_PROMPT.replace("{clip_edit_rule}", rule)
 
 
 def _apply_design_agent_group(spec: Any, agent_group_name: str) -> None:
@@ -425,7 +449,7 @@ def _apply_design_agent_group(spec: Any, agent_group_name: str) -> None:
     # non-negotiables here makes them a static system-prompt section that
     # every model call sees.
     leader_spec = leader_spec.model_copy(
-        update={"system_prompt": _DESIGN_LEADER_SYSTEM_PROMPT}
+        update={"system_prompt": _design_leader_system_prompt()}
     )
     rails_specs, tool_specs = build_member_capability_specs(
         get_config(),
@@ -517,7 +541,17 @@ def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> T
                 workspace=WorkspaceSpec(root_path=str(team_member_workspace_dir(base.team_name, name))),
                 rails=[RailSpec(
                     type=SKILL_USE,
-                    params={"skills_dir": [], "skill_mode": "all", "include_tools": False},
+                    # An empty skills_dir list makes SkillUseRail raise
+                    # "skills_dir is empty" on every turn's refresh. Scan the
+                    # member's own skills directory instead (it may not exist;
+                    # the scan skips missing roots): app-role agents still see
+                    # no library skills and stay isolated from the user's
+                    # skill library.
+                    params={
+                        "skills_dir": [str(team_member_workspace_dir(base.team_name, name) / "skills")],
+                        "skill_mode": "all",
+                        "include_tools": False,
+                    },
                 )],
                 enable_sys_operation=False,
             )
@@ -538,6 +572,30 @@ def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> T
     )
 
 
+def supports_native_smart_team(spec: Any) -> bool:
+    """Check the effective execution shape before installing Smart."""
+    if getattr(spec.leader, "cli_agent", None) or spec.dispatch_mode != "autonomous":
+        return False
+    if spec.spawn_mode != "inprocess" or (spec.transport and spec.transport.type != "inprocess"):
+        return False
+    context = getattr(spec, "build_context", None)
+    request_metadata = getattr(context, "request_metadata", None) or {}
+    if request_metadata.get("type") == "group_chat" or "group_members" in (spec.metadata or {}):
+        return False
+    for member in spec.predefined_members:
+        # Bridge and external CLI specs inherit TeamMemberSpec.
+        native = type(member) is TeamMemberSpec  # pylint: disable=huawei-unidiomatic-typecheck
+        if not native or member.role_type != TeamRole.TEAMMATE:
+            return False
+    return True
+
+
+def require_native_smart_team(spec: Any) -> None:
+    """Require a supported final execution shape without changing capabilities."""
+    if not supports_native_smart_team(spec):
+        raise ValueError("team_smart_permission_execution_shape_unsupported")
+
+
 def enrich_team_spec_for_swarm(
     spec: Any,
     *,
@@ -551,6 +609,8 @@ def enrich_team_spec_for_swarm(
     request_metadata: dict[str, Any] | None = None,
     agent_group_name: str | None = None,
     agent_group_package: LoadedAgentGroupPackage | None = None,
+    config_base: dict[str, Any] | None = None,
+    smart_permission_session: Any | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -570,6 +630,8 @@ def enrich_team_spec_for_swarm(
         request_metadata: Request metadata mapping (carries ``mode`` etc.).
         agent_group_name: Optional AgentGroup package selected for this Team.
         agent_group_package: Optional preloaded package for this AgentGroup.
+        config_base: Request-resolved configuration, including enterprise policy.
+            None retains the legacy local YAML/state MCP source.
     """
     from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 
@@ -587,7 +649,16 @@ def enrich_team_spec_for_swarm(
     skills_library = get_agent_skills_dir()
     configure_global_skills_dir(skills_library)
 
-    config = get_config()
+    config = config_base if config_base is not None else get_config()
+    from jiuwenswarm.enterprise.config.config_provider import (
+        ConfigSource, resolve_config_source,
+    )
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    use_config_snapshot = (
+        config_base is not None
+        and resolve_config_source() == ConfigSource.ENTERPRISE
+    )
     workspace = spec.workspace
     team_ws_root = (
         workspace.root_path
@@ -661,6 +732,7 @@ def enrich_team_spec_for_swarm(
         "trajectory_span_processor": get_trajectory_span_processor(),
         "heartbeat_job_service": get_heartbeat_job_service(),
         "config": config,
+        "config_is_enterprise_snapshot": use_config_snapshot,
     }
     try:
         extension_bus = Runner.get_extension_bus()
@@ -688,7 +760,10 @@ def enrich_team_spec_for_swarm(
     mcp_configs = build_enabled_mcp_server_configs(
         config,
         server_id_scope=f"team:{spec.team_name}",
+        team_session_id=session_id,
+        tenant_key=TenantContext.current_tenant_key() if use_config_snapshot else None,
         resolve_credentials=True,
+        use_config_snapshot=use_config_snapshot,
     )
     disable_code_todo_reminder = (
         spec.dispatch_mode == "scheduled" and get_team_code_todo_reminder_disabled(config)
@@ -704,9 +779,17 @@ def enrich_team_spec_for_swarm(
                 enable_permissions=spec.enable_permissions,
                 mcp_configs=mcp_configs,
                 disable_code_todo_reminder=disable_code_todo_reminder,
+                team_smart=False,
             )
             member_spec = _with_project_cwd(member_spec, project_dir)
             spec.agents[role] = member_spec
+    if smart_permission_session is None and not is_auto_permission_enabled(config.get("permissions", {})):
+        # Core recovers persisted member RailSpecs but reinjects this live context.
+        # A previously Smart member must build the current ordinary approval rails.
+        base.extras["swarm.team_ordinary_approval_specs"] = {
+            role: tuple(rail for rail in member.rails if rail.type in TEAM_APPROVAL_RAIL_TYPES)
+            for role, member in spec.agents.items() if role in _MEMBER_ROLES
+        }
     if "teammate" in spec.agents:
         spec.reviewer_agent = build_reviewer_deep_agent_spec(mode, spec.agents["teammate"])
 
@@ -750,6 +833,13 @@ def enrich_team_spec_for_swarm(
     # Runs after every named entry exists (role bases, AgentGroup roster, group
     # members) so the whole spec.agents dict is covered by one pass.
     _build_member_sandbox_specs(config, spec, session_id=session_id, project_dir=project_dir)
+    if smart_permission_session is not None and supports_native_smart_team(spec):
+        # The effective execution shape is final; no member has run yet.
+        for name, member_spec in list(spec.agents.items()):
+            spec.agents[name] = with_team_smart_permission(config, member_spec)
+        base.extras.pop("swarm.team_ordinary_approval_specs", None)
+        base.extras["swarm.team_smart_permission_session"] = smart_permission_session
+        require_native_smart_team(spec)
     logger.info(
         "[swarm.assembly] enriched team spec '%s' "
         "(roles=%s, session=%s, mcps=%d, agent_group=%s)",

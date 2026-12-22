@@ -1,5 +1,6 @@
 export interface TeamConnectionPresentation {
   memberIds: string[];
+  reason?: 'runtime_unavailable';
 }
 
 const STORAGE_PREFIX = 'jiuwenclaw_team_connection_presentation:';
@@ -7,10 +8,10 @@ const STORAGE_PREFIX = 'jiuwenclaw_team_connection_presentation:';
 export function loadTeamConnectionPresentation(sessionId: string): TeamConnectionPresentation | null {
   if (typeof sessionStorage === 'undefined') return null;
   try {
-    const memberIds: unknown = JSON.parse(sessionStorage.getItem(`${STORAGE_PREFIX}${sessionId}`) || 'null');
-    return Array.isArray(memberIds) && memberIds.every((id) => typeof id === 'string') && memberIds.length > 0
-      ? { memberIds }
-      : null;
+    const stored = JSON.parse(sessionStorage.getItem(`${STORAGE_PREFIX}${sessionId}`) || 'null');
+    const memberIds: unknown = Array.isArray(stored) ? stored : stored?.memberIds;
+    if (!Array.isArray(memberIds) || !memberIds.every((id) => typeof id === 'string') || !memberIds.length) return null;
+    return stored?.reason === 'runtime_unavailable' ? { memberIds, reason: 'runtime_unavailable' } : { memberIds };
   } catch {
     return null;
   }
@@ -24,7 +25,7 @@ export function saveTeamConnectionPresentation(
   try {
     const key = `${STORAGE_PREFIX}${sessionId}`;
     if (presentation?.memberIds.length) {
-      sessionStorage.setItem(key, JSON.stringify(presentation.memberIds));
+      sessionStorage.setItem(key, JSON.stringify(presentation.reason ? presentation : presentation.memberIds));
     } else {
       sessionStorage.removeItem(key);
     }
@@ -77,7 +78,7 @@ export function retainRunningTeamConnectionPresentation(
   const runningMemberIds = new Set(current.memberIds);
   const memberIds = captured.memberIds.filter((id) => runningMemberIds.has(id));
 
-  return memberIds.length > 0 ? { memberIds } : null;
+  return memberIds.length > 0 ? { ...captured, memberIds } : null;
 }
 
 export function shouldPresentTeamMemberIdle(

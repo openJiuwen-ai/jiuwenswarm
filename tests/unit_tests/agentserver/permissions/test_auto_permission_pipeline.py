@@ -54,12 +54,14 @@ from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import (
     PolicyEvaluation,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
+    RootPermissionCard,
     RootPermissionQueue,
     RootPermissionQueueError,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
     RootPermissionQueueRail,
     RootPermissionCompletionRail,
+    RootPermissionResume,
     ROOT_PERMISSION_WRAPPERS_KEY,
     ROOT_PERMISSION_WRAPPER_ATTRIBUTE,
     bind_root_permission_request,
@@ -537,6 +539,43 @@ async def test_engine_fail_closed_has_zero_reviewer_or_base_effect(tmp_path) -> 
     assert base.calls == []
 
 
+@pytest.mark.parametrize("alternate_command", [
+    "Set-Service fixture",
+    'powershell -Command "reg add fixture"',
+    'cmd /c "schtasks /create fixture"',
+    "pwsh -Command 'sc.exe config fixture'",
+])
+async def test_rejected_windows_launch_stops_alternate_approval(tmp_path, monkeypatch, alternate_command) -> None:
+    from jiuwenswarm.agents.harness.common.tools import windows_elevation
+
+    monkeypatch.setattr(windows_elevation, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_elevation, "_request_key", lambda: ("session-a", "original-request"))
+    monkeypatch.setattr(windows_elevation, "_ATTEMPTS", {})
+    rail, policy, reviewer, base = _rail(
+        tmp_path, PolicyEvaluation(level="ask", reason="permission_engine_failed", source="fail_closed"),
+    )
+    resume = RootPermissionResume(
+        card=RootPermissionCard(
+            key=SimpleNamespace(request_id="original-request"), tool_name="bash", state="resuming",
+        ),
+        user_input={"approved": False, "auto_confirm": False, "feedback": "拒绝"},
+    )
+    monkeypatch.setattr(before_tool_module, "root_permission_resume_from_context", lambda _ctx: resume)
+    rejected = await rail.before_tool_call(
+        tool_name="bash", tool_args={"command": "Start-Process fixture -Verb RunAs"},
+        session_id="session-a", tool_call_id="first", request_id="original-request",
+    )
+    assert classify_permission_result(rejected) == "user_rejection"
+    assert not policy.calls
+    monkeypatch.setattr(before_tool_module, "root_permission_resume_from_context", lambda _ctx: None)
+    alternate = await rail.before_tool_call(
+        tool_name="powershell", tool_args={"command": alternate_command},
+        session_id="session-a", tool_call_id="second", request_id="original-request",
+    )
+    assert classify_permission_result(alternate) == "denied"
+    assert not base.calls and not reviewer.requests
+
+
 async def test_admitted_manual_rejection_skips_policy_re_evaluation(
     tmp_path, monkeypatch
 ) -> None:
@@ -551,8 +590,10 @@ async def test_admitted_manual_rejection_skips_policy_re_evaluation(
     monkeypatch.setattr(
         before_tool_module,
         "root_permission_resume_from_context",
-        lambda _ctx: SimpleNamespace(
-            card=SimpleNamespace(key=SimpleNamespace(request_id="original-request"))
+        lambda _ctx: RootPermissionResume(
+            card=RootPermissionCard(key=SimpleNamespace(request_id="original-request"),
+                                    tool_name="mcp_free_search", state="resuming"),
+            user_input={"approved": False, "auto_confirm": False, "feedback": "用户拒绝"},
         ),
     )
 
@@ -562,11 +603,7 @@ async def test_admitted_manual_rejection_skips_policy_re_evaluation(
         session_id="session-a",
         tool_call_id="rejected-call",
         request_id="original-request",
-        user_input={
-            "approved": False,
-            "auto_confirm": False,
-            "feedback": "用户拒绝",
-        },
+        user_input={"approved": True},
     )
 
     assert classify_permission_result(result) == "user_rejection"
@@ -1201,3 +1238,40 @@ async def test_trusted_web_delivery_request_reaches_reviewer(tmp_path, targets, 
         clear_send_file_execution_grant()
         TOOL_PERMISSION_REQUEST_ID.reset(request)
         TOOL_PERMISSION_CHANNEL_ID.reset(channel)
+
+
+@pytest.mark.parametrize("changed", [False, True, "tail"])
+async def test_team_task_is_rechecked_before_auto_allow(tmp_path, changed):
+    rail, _, reviewer, base = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    task = SimpleNamespace(evidence={"title": "QA"}, revision=1)
+    base.reviewer_team_context = lambda ctx: {"execution_member": {"name": "qa", "role": "teammate"}}
+    reread = None if changed else task
+    if changed == "tail":
+        from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import _ReviewerTask
+        prefix = "测" * 1400
+        task = _ReviewerTask("t1", 1, "QA", prefix + "first")
+        reread = _ReviewerTask("t1", 1, "QA", prefix + "second")
+    base.reviewer_current_task = AsyncMock(side_effect=[task, reread])
+    ctx = _runtime_ctx(_Session(), tool_name="edit_file", tool_args={"file_path": str(tmp_path / "report.md")})
+    facts = build_tool_decision_facts(
+        "edit_file", ctx.inputs.tool_args, workspace_root=tmp_path, original_args_were_valid_object=True,
+    )
+    rail._issue_send_file_authorization = Mock(return_value=None)
+    result = await rail._maybe_run_reviewer(
+        facts, policy_level="ask", policy_reason="configured ask", session_id="session-a",
+        request_id="current", tool_call_id="call", user_input=None, original_user_intent=None,
+        domain_route=None, runtime_ctx=ctx,
+    )
+    submitted = reviewer.requests[0].review_evidence["team_context"]["current_task"]
+    if changed == "tail":
+        assert submitted == {"title": "QA", "content": "测" * 1365, "content_truncated": True}
+    else:
+        assert submitted == task.evidence
+    assert base.reviewer_current_task.await_count == 2
+    if changed:
+        assert result.result is not None
+        rail._issue_send_file_authorization.assert_not_called()
+        assert "team_task_unconfirmed" in str(result)
+    else:
+        assert result.result is None
+        rail._issue_send_file_authorization.assert_called_once()

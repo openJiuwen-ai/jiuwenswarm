@@ -20,6 +20,7 @@ from jiuwenswarm.server.jiuwenmate import dingtalk_cli_local_provider
 from jiuwenswarm.server.jiuwenmate.dingtalk_cli_runtime import DingTalkCliRuntimeService, DingTalkCliScope
 from jiuwenswarm.server.jiuwenmate.dingtalk_cli_local_provider import LocalDingTalkCliRuntime
 from jiuwenswarm.server.jiuwenmate.models import PersistentAgentError
+from jiuwenswarm.common import paths
 
 
 @pytest.mark.parametrize("operation", ["status", "cancel"])
@@ -1129,13 +1130,12 @@ def test_legacy_dingtalk_program_is_migrated_without_copying_private_account_dat
 ])
 def test_default_dingtalk_program_cache_is_outside_project_data(tmp_path, monkeypatch, platform, relative):
     import sys
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.jiuwenmate import service
     from jiuwenswarm.server.jiuwenmate import dingtalk_cli_local_provider
     from jiuwenswarm.server.jiuwenmate.dingtalk_cli_local_provider import create_provider
     monkeypatch.setattr(dingtalk_cli_local_provider, '_find_npx', lambda: tmp_path / 'npx')
     monkeypatch.setattr(sys, 'platform', platform)
-    monkeypatch.setattr(utils, 'get_user_home', lambda: tmp_path)
+    monkeypatch.setattr(paths, 'get_user_home', lambda: tmp_path)
     monkeypatch.setattr("jiuwenswarm.common.paths.get_jiuwenmate_dir", lambda: tmp_path / ".jiuwenswarm" / "jiuwenmate")
     for name in ('LOCALAPPDATA', 'XDG_CACHE_HOME', 'JIUWENMATE_DINGTALK_CLI_HOME', 'JIUWENMATE_DWS_BIN'):
         monkeypatch.delenv(name, raising=False)

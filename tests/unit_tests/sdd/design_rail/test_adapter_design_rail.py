@@ -69,6 +69,23 @@ def test_build_design_rail_enabled_returns_instance(tmp_path: Path) -> None:
     assert isinstance(result, DesignRail)
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_build_design_rail_prefers_active_spec_snapshot(tmp_path: Path, enabled: bool) -> None:
+    adapter = JiuwenSwarmCodeAdapter()
+    adapter._project_dir = str(tmp_path)
+    with adapter._code_spec_config_scope(_config_with_sdd(enabled)), patch(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_code.get_config",
+        return_value=_config_with_sdd(not enabled),
+    ) as read_config:
+        result = adapter._build_design_rail()
+
+    read_config.assert_not_called()
+    if enabled:
+        assert isinstance(result, DesignRail)
+    else:
+        assert result is None
+
+
 def test_build_design_rail_validation_fail_returns_none(tmp_path: Path) -> None:
     """sdd.enabled=true but config validation fails -> None, no raise (BC-005)."""
     adapter = _make_adapter(tmp_path)

@@ -50,6 +50,11 @@ test('keeps the member hint for the same tab after reload and clears it per sess
   try {
     saveTeamConnectionPresentation('team-a', { memberIds: ['runner'] });
     assert.deepEqual(loadTeamConnectionPresentation('team-a'), { memberIds: ['runner'] });
+    saveTeamConnectionPresentation('team-a', { memberIds: ['runner'], reason: 'runtime_unavailable' });
+    assert.deepEqual(loadTeamConnectionPresentation('team-a'), { memberIds: ['runner'], reason: 'runtime_unavailable' });
+    assert.deepEqual(retainRunningTeamConnectionPresentation(loadTeamConnectionPresentation('team-a'), [
+      { member_id: 'runner', status: 'busy' },
+    ]), { memberIds: ['runner'], reason: 'runtime_unavailable' });
     assert.equal(loadTeamConnectionPresentation('team-b'), null);
     saveTeamConnectionPresentation('team-a', null);
     assert.equal(loadTeamConnectionPresentation('team-a'), null);

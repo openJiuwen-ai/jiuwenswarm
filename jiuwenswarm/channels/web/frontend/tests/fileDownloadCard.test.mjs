@@ -42,7 +42,12 @@ const vite = await createServer({
     name: 'expose-production-file-card',
     enforce: 'pre',
     transform(code, id) {
-      if (id.endsWith('/ChatPanel/MessageItem.tsx')) return code + '\nexport { FileDownloadList };';
+      if (
+        id.endsWith('/ChatPanel/MessageItem.tsx')
+        && !/export\s+(function\s+FileDownloadList|\{[^}]*\bFileDownloadList\b)/.test(code)
+      ) {
+        return code + '\nexport { FileDownloadList };';
+      }
     },
   }],
   resolve: { dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'] },
@@ -84,6 +89,43 @@ async function withCard(edition, status, run) {
     delete window.__JIUWENSWARM_EDITION__;
   }
 }
+
+test('skill card save state follows the current download token', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  localStorage.setItem('saved_skill_tokens', JSON.stringify(['token-v1']));
+  globalThis.fetch = async () => new Response(null, { status: 200 });
+  const root = createRoot(document.getElementById('root'));
+  let files = [{
+    name: 'demo.skill',
+    download_token: 'token-v1',
+    download_url: '/file-api/download?token=token-v1',
+    size: 10,
+    is_skill_package: true,
+  }];
+  const render = () => act(async () => root.render(createElement(I18nextProvider, { i18n },
+    createElement(FileDownloadList, { files: files.map(file => ({ ...file })) }))));
+  const saveButton = () => [...document.querySelectorAll('button')].find(button =>
+    button.textContent === '已保存' || button.textContent === '保存');
+  try {
+    await render();
+    assert.equal(saveButton().textContent, '已保存');
+    assert.equal(saveButton().disabled, true);
+    files = [{
+      name: 'demo.skill',
+      download_token: 'token-v2',
+      download_url: '/file-api/download?token=token-v2',
+      size: 11,
+      is_skill_package: true,
+    }];
+    await render();
+    assert.equal(saveButton().textContent, '保存');
+    assert.equal(saveButton().disabled, false);
+  } finally {
+    await act(async () => root.unmount());
+    localStorage.removeItem('saved_skill_tokens');
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
 
 for (const edition of ['enterprise', 'personal']) {
   for (const status of [200, 403, 404, 410, 405, 500, 503, 'network']) {

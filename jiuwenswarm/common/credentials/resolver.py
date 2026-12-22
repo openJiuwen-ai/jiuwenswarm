@@ -20,13 +20,17 @@ taking its stdout as the value. The contract:
   (e.g. the user fixed the secret manager);
 * subprocess stdout/stderr never reach the log; the command string is
   config.yaml text (not secret) and may appear in warnings;
-* argv list via ``shlex.split`` + ``shell=False`` — no shell interpretation.
+* Windows splits the command line without treating backslashes as escapes
+  (quote contents are passed through) and POSIX uses ``shlex.split``; both
+  run with ``shell=False`` — no shell interpretation.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import locale
 import logging
+import os
 import shlex
 import subprocess
 import threading
@@ -38,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 EXEC_PREFIX = "exec:"
 _EXEC_TIMEOUT_SECONDS = 30
+_IS_WINDOWS = os.name == "nt"
 _BACKOFF_SECONDS = 300
 # A pending claim older than 2x the subprocess timeout has a dead owner
 # (nothing else holds a claim across a subprocess run longer than that).
@@ -145,6 +150,75 @@ def _warn_degraded(ref: str, field_path: str, reason: str) -> None:
     )
 
 
+def _split_windows_command(command: str) -> list[str]:
+    """Split a Windows command line without treating backslashes as escapes.
+
+    ``shlex`` escapes ``\\t`` and ``\\P``, so ``C:\\tools\\op.exe`` became
+    ``C:toolsop.exe``. Double quotes group a token and their content is passed
+    through verbatim. Single quotes group a token only where the token starts,
+    so command lines written in POSIX form (``op read 'op://My Vault/x'``)
+    keep working while a real apostrophe inside a path (``O'Neil``) is not
+    mistaken for a quote. An unterminated quote raises ``ValueError`` instead
+    of silently producing a garbled argv.
+    """
+    tokens: list[str] = []
+    current: list[str] = []
+    quote = ""
+    for char in command:
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                current.append(char)
+        elif char == '"' or (char == "'" and not current):
+            quote = char
+        elif char.isspace():
+            if current:
+                tokens.append("".join(current))
+                current = []
+        else:
+            current.append(char)
+    if quote:
+        raise ValueError("unterminated quote in command")
+    if current:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _build_exec_command(command: str) -> str | list[str]:
+    """Return the invocation ``subprocess`` should run for ``command``.
+
+    Windows keeps backslash paths intact and lets quotes group a token;
+    POSIX keeps the ``shlex`` argv list so no shell interprets the command.
+    """
+    if _IS_WINDOWS:
+        return _split_windows_command(command)
+    return shlex.split(command)
+
+
+def _platform_stdout_encoding() -> str:
+    """Encoding a CLI uses when its own stdout is not UTF-8."""
+    return "mbcs" if os.name == "nt" else locale.getpreferredencoding(False)
+
+
+def _decode_secret_stdout(data: bytes) -> str | None:
+    """Decode secret-manager stdout without losing non-UTF-8 values.
+
+    Windows CLIs may print in the ANSI code page while the process runs in
+    UTF-8 mode; decoding with the locale alone raises ``UnicodeDecodeError``
+    and the secret degraded to an empty value. Both attempts decode strictly:
+    replacing a byte would turn a damaged secret into a value the caller
+    accepts, and the ``undecodable stdout`` failure could never be reported.
+    ``utf-8-sig`` drops a BOM that PowerShell/WMI output may prepend.
+    """
+    for encoding in ("utf-8-sig", _platform_stdout_encoding()):
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return None
+
+
 def _exec_secret_command(ref: str) -> tuple[str | None, str]:
     """Run the command; return ``(stdout_value, failure_reason)``.
 
@@ -155,7 +229,7 @@ def _exec_secret_command(ref: str) -> tuple[str | None, str]:
     if not command:
         return None, "empty command"
     try:
-        argv = shlex.split(command)
+        argv = _build_exec_command(command)
     except ValueError as exc:
         return None, f"unparsable command ({type(exc).__name__})"
     if not argv:
@@ -164,7 +238,6 @@ def _exec_secret_command(ref: str) -> tuple[str | None, str]:
         completed = subprocess.run(
             argv,
             capture_output=True,
-            text=True,
             timeout=_EXEC_TIMEOUT_SECONDS,
             shell=False,
         )
@@ -175,7 +248,10 @@ def _exec_secret_command(ref: str) -> tuple[str | None, str]:
         return None, f"spawn failed ({type(exc).__name__})"
     if completed.returncode != 0:
         return None, f"exit={completed.returncode}"
-    stdout_value = completed.stdout.strip()
+    stdout_value = _decode_secret_stdout(completed.stdout or b"")
+    if stdout_value is None:
+        return None, "undecodable stdout"
+    stdout_value = stdout_value.strip()
     if not stdout_value:
         return None, "empty stdout"
     return stdout_value, ""

@@ -32,12 +32,13 @@ def _calls(*names):
 
 @pytest.fixture
 def group(tmp_path, monkeypatch):
+    monkeypatch.setattr(auto, "AUTO_REPLY_FEATURE_ENABLED", True)
     monkeypatch.setattr(gs, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
     monkeypatch.setattr(gs.lifecycle, "guard", Mock())
     state = {
         "group_id": GROUP, "session_id": GROUP, "team_name": "team", "name": "Group", "description": "",
         "user_id": "owner", "channel_id": "web", "status": "ready", "created_at": 0, "updated_at": 0,
-        "mode": "team", "receipts": {},
+        "mode": "team", "receipts": {}, "auto_reply": {"enabled": True},
         "members": [
             {"kind": "agent_template", "id": "writer", "member_name": "writer", "display_name": "Writer"},
             {"kind": "agent_group", "id": "lab", "member_name": "lab", "display_name": "Lab"},
@@ -72,6 +73,13 @@ def group(tmp_path, monkeypatch):
     finally:
         auto.register_colleague_notifier(None)
         auto._tasks.clear()
+
+
+async def test_release_gate_blocks_enabled_group(group, monkeypatch):
+    monkeypatch.setattr(auto, "AUTO_REPLY_FEATURE_ENABLED", False)
+    assert await auto.judge(GROUP, "client-m1") is None
+    group.model.invoke.assert_not_awaited()
+    group.backend.notify_group_member.assert_not_awaited()
 
 
 async def test_selected_members_are_notified_through_their_own_paths(group):
@@ -418,3 +426,39 @@ async def test_prompt_marks_departed_member_history_and_excludes_from_candidates
     assert '"departed": true' in prompt[1]["content"]
     assert '"from": "小九"' in prompt[1]["content"]
     assert all(item["member_name"] != "former-mate" for item in candidates)
+
+
+async def test_build_model_follows_session_model_group_via_first_enabled_route(monkeypatch):
+    from agent_gateway.common.model_selection import ModelSelection, ResolvedModel, ResolvedModelGroup, ResolvedRoute
+    from jiuwenswarm.server.runtime import model_compiler_adapter, model_routing_registry
+    from jiuwenswarm.server.runtime.session import model_selection_store
+
+    session_group_selection = ModelSelection(type="model_group", id="mg-fast")
+    monkeypatch.setattr(model_selection_store, "get_session_model_selection", lambda _gid: session_group_selection)
+    resolved_group = ResolvedModelGroup(
+        model_group_id="mg-fast",
+        routes=[
+            ResolvedRoute(
+                route_id="r1",
+                model=ResolvedModel(
+                    model_id="m1", source="defaults", model_name="fast-model",
+                    provider="openai", api_base="https://example.com/v1", api_key="k",
+                ),
+                enabled=True,
+            )
+        ],
+        routing={"strategy": "simple-shuffle"},
+    )
+    monkeypatch.setattr(model_routing_registry.ModelSelectionResolver, "__init__", lambda self: None)
+    monkeypatch.setattr(model_routing_registry.ModelSelectionResolver, "resolve", lambda self, sel: resolved_group)
+    captured = []
+
+    def fake_build(resolved):
+        captured.append(resolved)
+        return "built-judge-model"
+
+    monkeypatch.setattr(model_compiler_adapter, "build_model_from_selection", fake_build)
+    state = {"group_id": GROUP, "auto_reply": {"enabled": True, "model_selection": None}}
+    assert auto.build_model(state) == "built-judge-model"
+    assert len(captured) == 1 and isinstance(captured[0], ResolvedModelGroup)
+    assert captured[0].model_group_id == "mg-fast"

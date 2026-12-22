@@ -8,6 +8,7 @@ operations consumed by :mod:`jiuwenbox.server.runtime.process`:
 - :func:`setup` - create a per-sandbox cgroup and write the limit files.
 - :func:`attach` - place the bwrap host-side PID into ``cgroup.procs``.
 - :func:`teardown` - kill stragglers, then rmdir the cgroup.
+- :func:`cleanup_orphaned_cgroups` - sweep leftover sandbox dirs after a crash.
 
 When neither cgroup v2 nor v1 is writable but :class:`CgroupPolicy` is
 non-empty, :func:`setup` raises :class:`CgroupSetupError` so the runtime
@@ -27,6 +28,7 @@ import logging
 import os
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -52,9 +54,15 @@ _CGROUP_ROOT = Path("/sys/fs/cgroup")
 _JIUWENBOX_ROOT_NAME = "jiuwenbox"
 
 # Maximum number of attempts when rmdir-ing a cgroup that still has
-# transient processes attached.
-_TEARDOWN_RETRIES = 5
-_TEARDOWN_BACKOFF_SECONDS = 0.1
+# transient processes attached. v1 memory accounting often stays EBUSY
+# after cgroup.procs is already empty; ~2s total wait covers that.
+_TEARDOWN_RETRIES = 10
+_TEARDOWN_BACKOFF_SECONDS = 0.2
+
+# Same gate as network.cleanup_orphaned_uplinks: multi-worker children skip
+# the host sweep so they cannot delete a sibling's newly parked slots.
+_SKIP_ORPHAN_CLEANUP_ENV = "JIUWENBOX_SKIP_ORPHAN_NET_CLEANUP"
+_V1_CONTROLLER_MOUNTS: tuple[str, ...] = ("memory", "cpu", "pids", "cpu,cpuacct")
 
 
 @dataclass
@@ -137,6 +145,20 @@ def detect_backend() -> CgroupBackend | None:
 # ---------------------------------------------------------------------------
 # Setup
 # ---------------------------------------------------------------------------
+
+
+def possible_group_paths(run_id: str, limits: CgroupPolicy) -> list[Path]:
+    """Return task paths without creating or adopting resource groups."""
+    backend = detect_backend()
+    if backend is CgroupBackend.V2:
+        return [_CGROUP_ROOT / _JIUWENBOX_ROOT_NAME / run_id]
+    if backend is CgroupBackend.V1:
+        return [
+            _CGROUP_ROOT / name / _JIUWENBOX_ROOT_NAME / run_id
+            for name, value in (("memory", limits.memory_max), ("cpu", limits.cpu_max), ("pids", limits.pids_max))
+            if value is not None
+        ]
+    return []
 
 
 def _write_file(path: Path, content: str) -> None:
@@ -576,3 +598,142 @@ def teardown(handle: CgroupHandle) -> None:
                 shutil.rmtree(group_dir, ignore_errors=True)
             except OSError:
                 pass
+
+
+@dataclass
+class OrphanCgroupCleanupResult:
+    """Counts from :func:`cleanup_orphaned_cgroups`."""
+
+    removed: int = 0
+    skipped: bool = False
+
+
+def _jiuwenbox_cgroup_roots() -> list[Path]:
+    """Return existing jiuwenbox parent dirs on v2 and/or v1 mounts."""
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    candidates = [_CGROUP_ROOT / _JIUWENBOX_ROOT_NAME]
+    candidates.extend(
+        _CGROUP_ROOT / name / _JIUWENBOX_ROOT_NAME for name in _V1_CONTROLLER_MOUNTS
+    )
+    for path in candidates:
+        try:
+            resolved = path.resolve() if path.exists() else path
+        except OSError:
+            resolved = path
+        if not path.is_dir() or resolved in seen:
+            continue
+        seen.add(resolved)
+        roots.append(path)
+    return roots
+
+
+def _backend_for_group(group_dir: Path) -> CgroupBackend:
+    if (group_dir / "cgroup.kill").exists() or (group_dir / "cgroup.controllers").exists():
+        return CgroupBackend.V2
+    return CgroupBackend.V1
+
+
+def _cgroup_has_procs(group_dir: Path) -> bool:
+    try:
+        raw = (group_dir / "cgroup.procs").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return any(line.strip() for line in raw.splitlines())
+
+
+def _rmdir_orphan_group(group_dir: Path) -> bool:
+    try:
+        return _rmdir_with_retry(group_dir)
+    except Exception:
+        logger.warning(
+            "Orphan cgroup cleanup: failed to rmdir %s",
+            group_dir,
+            exc_info=True,
+        )
+        return False
+
+
+def cleanup_orphaned_cgroups(*, reason: str = "manual") -> OrphanCgroupCleanupResult:
+    """Remove leftover per-sandbox cgroup dirs after a crash or SIGKILL.
+
+    ``teardown`` only runs when the creating process reaches destroy. kill -9
+    of the main pid leaves empty (or still occupied) directories under
+    ``jiuwenbox/``. Safe to call when nothing is leftover. Never raises.
+    Multi-worker children set :data:`_SKIP_ORPHAN_CLEANUP_ENV` and skip.
+    """
+    result = OrphanCgroupCleanupResult()
+    if os.environ.get(_SKIP_ORPHAN_CLEANUP_ENV, "").strip():
+        result.skipped = True
+        logger.debug(
+            "Skipping orphan cgroup cleanup (%s): %s is set",
+            reason,
+            _SKIP_ORPHAN_CLEANUP_ENV,
+        )
+        return result
+
+    try:
+        roots = _jiuwenbox_cgroup_roots()
+    except Exception:
+        logger.warning(
+            "Failed to list leftover jiuwenbox cgroup dirs (%s)",
+            reason,
+            exc_info=True,
+        )
+        return result
+
+    if not roots:
+        logger.debug("Orphan cgroup cleanup (%s): no jiuwenbox cgroup root", reason)
+        return result
+
+    occupied: list[Path] = []
+    empty: list[Path] = []
+    for root in roots:
+        try:
+            children = [path for path in root.iterdir() if path.is_dir()]
+        except OSError as exc:
+            logger.warning(
+                "Orphan cgroup cleanup (%s): cannot list %s: %s",
+                reason,
+                root,
+                exc,
+            )
+            continue
+        for group_dir in children:
+            if _cgroup_has_procs(group_dir):
+                occupied.append(group_dir)
+            else:
+                empty.append(group_dir)
+
+    for group_dir in occupied:
+        try:
+            _kill_cgroup_processes(group_dir, _backend_for_group(group_dir))
+        except Exception:
+            logger.warning(
+                "Orphan cgroup cleanup (%s): failed to kill %s",
+                reason,
+                group_dir,
+                exc_info=True,
+            )
+    # One wait after the whole kill pass. Per-directory sleep made 128 empty
+    # leftovers take ~25s; empty groups skip this entirely.
+    if occupied:
+        time.sleep(_TEARDOWN_BACKOFF_SECONDS)
+
+    pending = occupied + empty
+    if not pending:
+        logger.info("Orphan cgroup cleanup (%s) finished: removed=0", reason)
+        return result
+
+    workers = min(32, len(pending))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for removed in pool.map(_rmdir_orphan_group, pending):
+            if removed:
+                result.removed += 1
+
+    logger.info(
+        "Orphan cgroup cleanup (%s) finished: removed=%d",
+        reason,
+        result.removed,
+    )
+    return result

@@ -20,3 +20,8 @@
   max-width: none;
   padding: 0;
 }
+
+/* Custom task mode main pages are full-page plugin apps; hide the host iframe toolbar. */
+.webui-page-host--task-mode .webui-iframe__controls {
+  display: none;
+}

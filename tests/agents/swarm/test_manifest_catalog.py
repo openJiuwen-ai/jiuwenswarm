@@ -67,6 +67,7 @@ def _swarm_catalog() -> dict[str, HarnessElementDescriptor]:
 
 def _skill_evolution_config(*, enabled: bool = True, auto_save: bool = False) -> dict:
     return {
+        "permissions": {"enabled": not auto_save},
         "react": {
             "evolution": {
                 "skill_evolution": enabled,

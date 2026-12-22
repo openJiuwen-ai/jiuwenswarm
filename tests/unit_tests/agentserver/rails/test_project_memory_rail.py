@@ -33,6 +33,32 @@ def _isolate_user_and_managed_memory(monkeypatch):
     _files_mod.clear_project_memory_cache()
 
 
+def test_worktree_discovery_uses_one_git_query(tmp_path, monkeypatch):
+    root = tmp_path / "linked checkout"
+    canonical = tmp_path / "main checkout"
+    probe = MagicMock(return_value=f"{root}\n{canonical / '.git'}\n")
+    monkeypatch.setattr(_files_mod, "_git_output", probe)
+
+    info = _files_mod._detect_git_worktree(root)
+    assert info == _files_mod.GitWorktreeInfo(root.resolve(), canonical.resolve())
+    probe.assert_called_once_with(root, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir")
+
+
+def test_worktree_discovery_retries_ambiguous_output(tmp_path, monkeypatch):
+    common = tmp_path / ".git"
+    probe = MagicMock(side_effect=["ambiguous\npath\n.git\n", str(tmp_path), str(common)])
+    monkeypatch.setattr(_files_mod, "_git_output", probe)
+    info = _files_mod._detect_git_worktree(tmp_path)
+    assert info == _files_mod.GitWorktreeInfo(tmp_path.resolve(), tmp_path.resolve())
+
+
+def test_worktree_discovery_stops_on_failed_probe(tmp_path, monkeypatch):
+    probe = MagicMock(return_value=None)
+    monkeypatch.setattr(_files_mod, "_git_output", probe)
+    assert _files_mod._detect_git_worktree(tmp_path) is None
+    assert probe.call_count == 1
+
+
 def _touch(root: Path, rel: str, content: str) -> None:
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +108,47 @@ async def _project_memory_body(agent: MagicMock, language: str = "en") -> str:
         if section.name == SECTION_NAME:
             return section.render(language)
     return ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_provider", [False, True])
+async def test_normal_main_agent_project_memory_moves_file_content(tmp_path, has_provider):
+    from openjiuwen.harness.prompts import PromptSection, SystemPromptBuilder
+    from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
+
+    _touch(tmp_path, ".git/HEAD", "")
+    _touch(tmp_path, "JIUWENSWARM.md", "# Project\nProject-specific fact")
+    rail = ProjectMemoryRail(workspace=str(tmp_path), language="en", compact=True)
+    agent = _make_agent_with_builder()
+    builder = SystemPromptBuilder(language="en")
+    agent.system_prompt_builder = builder
+    agent.prompt_attachment_manager = PromptAttachmentManager()
+    agent.load_state.return_value = SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    provider_section = PromptSection("memory_read_write", {"en": "Provider rules"}, priority=85)
+    if has_provider:
+        builder.add_section(provider_section)
+    rail.init(agent)
+    ctx = _make_ctx(agent)
+    ctx.session.get_session_id = lambda: "sess1"
+    await rail.before_model_call(ctx)
+
+    assert list(builder.get_all_sections()) == ["memory_read_write"]
+    body = builder.build()
+    assert "Project-specific fact" not in body
+    assert body.count("project_memory attachment") == 1
+    assert ("Provider rules" in body) is has_provider
+    (item,) = await agent.prompt_attachment_manager.collect_for_session("sess1")
+    assert item.section == "project_memory"
+    assert "Project-specific fact" in item.content
+
+    await rail.before_model_call(ctx)
+    assert builder.build() == body
+
+    (tmp_path / "JIUWENSWARM.md").unlink()
+    _files_mod.clear_project_memory_cache()
+    await rail.before_model_call(ctx)
+    assert not await agent.prompt_attachment_manager.collect_for_session("sess1")
+    assert builder.get_section("memory_read_write") is (provider_section if has_provider else None)
 
 
 @pytest.mark.asyncio

@@ -133,6 +133,7 @@ def test_eventless_stream_payload_does_not_get_agent_identity() -> None:
 
 def test_web_identity_is_forwarded_for_reasoning_text_and_tool_events() -> None:
     message = SimpleNamespace(
+        id="message-1",
         payload={
             "event_type": "chat.reasoning",
             "content": "reasoning",

@@ -282,6 +282,32 @@ def _detect_shell_capabilities(os_type: str) -> ShellCapabilities:
     )
 
 
+def shell_capability_facts(language: str, os_type: str, capabilities: ShellCapabilities) -> str:
+    """Render verified shell availability for a runtime attachment."""
+    chinese = language == "cn"
+    label = "- Shell 能力：" if chinese else "- Shell capabilities: "
+    if not capabilities.detected:
+        return label + ("尚未确认" if chinese else "not yet verified")
+    if os_type.startswith("win"):
+        available = "可用" if chinese else " available"
+        missing = "未找到" if chinese else " not found"
+        path_bash = capabilities.path_bash
+        path_status = available if path_bash else missing
+        if path_bash and _is_wsl_bash_path(path_bash):
+            path_status = "为 WSL stub" if chinese else " is a WSL stub"
+        separator = "，" if chinese else ", "
+        return label + separator.join((
+            "PowerShell" + (available if capabilities.powershell else missing),
+            "Git Bash" + (available if capabilities.git_bash else missing),
+            "PATH bash" + path_status,
+        ))
+    if capabilities.path_bash:
+        return label + ("找到 bash" if chinese else "bash available")
+    if capabilities.posix_shell:
+        return label + ("仅找到 sh" if chinese else "sh only")
+    return label + ("未找到 bash 或 sh" if chinese else "neither bash nor sh found")
+
+
 def build_shell_environment_prompt(
     language: str, os_type: str, *, capabilities: ShellCapabilities
 ) -> str:

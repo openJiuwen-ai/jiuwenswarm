@@ -8,7 +8,7 @@ Typical flow: someone creates a team on Web (e.g. a Gomoku game, a code review g
 
 > Each human role in the team (e.g. `player-1`) has a corresponding Agent. Your messages drive this Agent; by contrast, AI members claim tasks and speak on their own.
 >
-> HITT is **enabled by default** — no extra configuration needed. If your team config has `enable_hitt: false`, human members will be unavailable.
+> HITT is **enabled by default** — no extra configuration needed. On Web, the **Human Members** switch in the input box's "+" menu turns it off for a single team session; it cannot be changed once the team is built. A session that never touched the switch follows the team config, where `enable_hitt: false` makes human members unavailable by default.
 
 ---
 

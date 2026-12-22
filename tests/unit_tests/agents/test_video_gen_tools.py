@@ -21,6 +21,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
 )
 from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sfu
 from jiuwenswarm.agents.harness.common.tools import video_gen_tools as vg
+from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
 
 # The @tool decorator wraps each function in a LocalFunction; ``._func`` is the
 # original plain async function it wraps, callable directly with the same
@@ -1042,7 +1043,8 @@ async def test_deliver_watch_result_falls_back_when_send_file_fails(
 
     monkeypatch.setattr(vg, "send_runtime_push", _fallback_push)
 
-    await vg._deliver_watch_result("job-direct", result, _root_context())
+    with bind_preferred_language_memo(user_id=None, language="zh", session_language="zh"):
+        await vg._deliver_watch_result("job-direct", result, _root_context())
 
     assert len(fallback_pushed) == 1
     content = fallback_pushed[0]["payload"]["content"]
@@ -1090,7 +1092,9 @@ async def test_watcher_pushes_text_notice_when_delivery_fails_despite_completed_
 
     monkeypatch.setattr(vg, "send_runtime_push", _fallback_push)
 
-    with patch.object(sfu, "send_runtime_push", _file_push_unavailable), _bound_root_context(
+    with bind_preferred_language_memo(user_id=None, language="zh", session_language="zh"), patch.object(
+        sfu, "send_runtime_push", _file_push_unavailable
+    ), _bound_root_context(
         _root_context(session_id="sess-nopush", request_id="req-nopush")
     ):
         result = await generate_video(prompt="a cyclist riding through a park", save_dir=str(tmp_path))

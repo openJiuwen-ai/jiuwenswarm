@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -60,17 +59,21 @@ def test_node_failure_is_persisted_with_its_error():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event", ["designer.graph.updated", "designer.run.updated", "designer.node.updated", "designer.leader.activity"])
+@pytest.mark.parametrize("event", ["designer.graph.updated", "designer.run.updated", "designer.node.updated"])
 @pytest.mark.parametrize("channel", ["video_tool", "web"])
-async def test_voice_design_canvas_events_reach_web_session(monkeypatch, event, channel):
-    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+async def test_voice_design_canvas_events_reach_web_session(event, channel):
+    from jiuwenswarm.runtime.host_services import install_runtime_push_handler, restore_runtime_push_handler
     from jiuwenswarm.server.runtime.design.team_bridge import _push_team_event
 
-    host = SimpleNamespace(send_push=AsyncMock())
-    monkeypatch.setattr(AgentWebSocketServer, "get_instance", lambda: host)
+    send_push = AsyncMock(return_value=True)
     payload = {"event_type": event, "session_id": "design-chat", "graph": {"graph_id": "g"}}
-    await _push_team_event(channel, "design-chat", payload, "original-turn")
-    frame = host.send_push.call_args.args[0]
+    previous = install_runtime_push_handler(send_push)
+    try:
+        await _push_team_event(channel, "design-chat", payload, "original-turn")
+    finally:
+        restore_runtime_push_handler(send_push, previous)
+    send_push.assert_awaited_once()
+    frame = send_push.await_args.args[0]
     assert frame["channel_id"] == "web"
     assert frame["session_id"] == "design-chat"
     assert frame["request_id"] == "original-turn"
@@ -89,6 +92,45 @@ def test_success_clears_stale_error():
     state = store.saved[-1]["node_states"]["n_brief"]
     assert state["status"] == "completed"
     assert "error" not in state
+
+
+def test_node_warning_is_lifted_to_the_run_record():
+    bridge, store, _pushed = _bridge()
+    warning = "BGM generation failed: HTTP 429 - using a silent track"
+
+    bridge.on_node_result("n_music", {"text": "silent", "warning": warning})
+
+    saved = store.saved[-1]
+    assert saved["warning"] == warning
+    assert saved["warnings"] == [warning]
+    assert saved["node_states"]["n_music"]["status"] == "completed"
+
+    # A plain successful result must not erase the recorded fallback.
+    bridge.on_node_result("n_compose", {"text": "composed"})
+    saved = store.saved[-1]
+    assert saved["warning"] == warning
+
+
+def test_node_result_without_warning_leaves_no_run_warning():
+    bridge, store, _pushed = _bridge()
+
+    bridge.on_node_result("n_brief", {"text": "v2"})
+
+    saved = store.saved[-1]
+    assert "warning" not in saved
+    assert "warnings" not in saved
+
+
+def test_warnings_are_deduped_after_truncation():
+    bridge, store, _pushed = _bridge()
+    head = "BGM generation failed: " + "x" * 480
+
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " one"})
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " two"})
+
+    saved = store.saved[-1]
+    assert len(saved["warnings"]) == 1
+    assert len(saved["warnings"][0]) == 500
 
 
 def test_restart_clears_stale_error():

@@ -53,11 +53,13 @@ class HistoryCommitter:
         self.pending_final_chunks: list[str] = []
         self.pending_final_started_at: float | None = None
         self.pending_final_order: dict[str, Any] | None = None
+        self.pending_team_segment_id: str | None = None
         self.pending_reasoning_chunks: list[str] = []
         self.pending_reasoning_started_at: float | None = None
         self.pending_reasoning_updated_at: float | None = None
         self.pending_reasoning_order: dict[str, Any] | None = None
         self.final_content = ""
+        self.final_team_segment_id: str | None = None
         self.output_phase_metadata: dict[str, Any] = {}
         self.saw_goal_stream_output = False
         self._team_member_history = None
@@ -267,6 +269,7 @@ class HistoryCommitter:
         self.pending_final_order = None
         self.pending_final_chunks = []
         self.pending_final_started_at = None
+        self.pending_team_segment_id = None
 
     def note_durable_pending_final_delta(
         self, content: str, payload: dict[str, Any]
@@ -274,6 +277,7 @@ class HistoryCommitter:
         if self.pending_final_started_at is None:
             self.pending_final_started_at = time.time()
             self.pending_final_order = payload.get("output_order")
+            self.pending_team_segment_id = payload.get("team_output_segment_id")
         self.pending_final_chunks.append(content)
 
     def note_goal_stream_payload(
@@ -285,17 +289,32 @@ class HistoryCommitter:
             self.saw_goal_stream_output = True
 
     async def persist_pending_final_text(
-        self, *, completed_at: float | None = None
+        self,
+        *,
+        completed_at: float | None = None,
+        partial: bool = False,
     ) -> None:
         await self.retry_pending_writes()
         text = "".join(self.pending_final_chunks)
-        if not text or text == self.final_content:
+        # AG-UI has already reconciled native finals into deltas. Equal text
+        # on opposite sides of a tool call belongs to two distinct segments.
+        duplicate_final = (
+            self.channel_id != "ag-ui" and not self.pending_team_segment_id and text == self.final_content
+        )
+        if not text or duplicate_final:
             self.reset_durable_pending_final()
             return
         extra = {
             **self.output_phase_metadata,
             **({"output_order": self.pending_final_order} if self.pending_final_order else {}),
+            **(
+                {"team_output_segment_id": self.pending_team_segment_id}
+                if self.pending_team_segment_id
+                else {}
+            ),
             **({"completed_at": completed_at} if completed_at is not None else {}),
+            # Cancelled streams keep already-shown body for history restore.
+            **({"partial": True} if partial else {}),
         }
         if self._inherit_request_source:
             extra.update({
@@ -317,8 +336,10 @@ class HistoryCommitter:
             if not self.pending_final_chunks:
                 self.pending_final_started_at = None
                 self.pending_final_order = None
+                self.pending_team_segment_id = None
             self._accept_reasoning(reasoning)
             self.final_content = text
+            self.final_team_segment_id = extra.get("team_output_segment_id")
 
         await self._commit_record(record, accepted)
 
@@ -344,6 +365,8 @@ class HistoryCommitter:
             if content:
                 self.note_durable_pending_final_delta(content, payload)
             return
+        if event_type == "chat.llm_call_start" and payload.get("team_output_segment_id"):
+            await self.persist_pending_final_text()
         if event_type == "chat.reasoning":
             if content:
                 self.note_durable_reasoning_delta(payload)
@@ -352,10 +375,12 @@ class HistoryCommitter:
         if not (event_type.startswith("chat.") or event_type == "context.usage"):
             return
         if event_type == "chat.final":
+            segment_id = payload.get("team_output_segment_id")
+            is_new_segment = bool(segment_id) and segment_id != self.final_team_segment_id
             if not content:
                 await self.persist_pending_final_text()
                 await self.persist_pending_reasoning()
-            elif content != self.final_content or self.pending_final_chunks:
+            elif content != self.final_content or self.pending_final_chunks or is_new_segment:
                 extra = {key: value for key, value in payload.items() if key not in ("event_type", "content")}
                 if self.pending_final_order:
                     extra["output_order"] = self.pending_final_order
@@ -366,6 +391,8 @@ class HistoryCommitter:
             await self.persist_pending_final_text()
             await self.persist_pending_reasoning()
         extra = {key: value for key, value in payload.items() if key not in ("event_type", "content")}
+        if event_type == "chat.client_tool_request":
+            extra["tool_call_id"] = extra.pop("request_id", "")
         record = self._assistant_record(
             event_type, payload.get("content") or payload.get("error") or "",
             self._decorate_record(event_type, extra, payload),

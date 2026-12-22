@@ -10,11 +10,26 @@ from typing import TypeAlias
 import psutil
 
 ProcessIdentity: TypeAlias = float | str
+WindowsProcessIdentity: TypeAlias = tuple[int, int]
 _TICKS_PREFIX = "proc_start_ticks:"
 
 
 class LegacyProcessCreationTimeMismatch(RuntimeError):
     """A validated wall-clock birth field differs from the OS observation."""
+
+
+def windows_process_birth_time(handle: int) -> int:
+    """Read the exact creation time of the process pinned by this handle."""
+    import ctypes
+    from ctypes.wintypes import BOOL, FILETIME, HANDLE
+
+    get_times = ctypes.WinDLL("kernel32", use_last_error=True).GetProcessTimes
+    get_times.argtypes = [HANDLE, *([ctypes.POINTER(FILETIME)] * 4)]
+    get_times.restype = BOOL
+    created, exited, kernel, user = (FILETIME() for _ in range(4))
+    if not get_times(handle, *(ctypes.byref(value) for value in (created, exited, kernel, user))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return (created.dwHighDateTime << 32) | created.dwLowDateTime
 
 
 def proc_start_ticks(pid: int, *, proc_root: Path = Path("/proc")) -> int | None:

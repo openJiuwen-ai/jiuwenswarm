@@ -3,8 +3,9 @@
 """Swarm Connector Hub extension entry.
 
 Registers the ``openjiuwen-hub`` Provider factory into ExtensionRegistry.
-Process ``ConnectorSourceManager`` binds ``default_source_config()`` on first
-``get_connector_source_manager()`` (same idea as skill hub builtins).
+Enterprise ``ConnectorSourceManager`` (facade-owned) binds
+``default_source_config()`` via ``register_default_sources()`` (same idea as
+skill hub builtins).
 """
 
 from __future__ import annotations
@@ -36,8 +37,6 @@ _ENV_REF_RE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 _DEFAULT_TIMEOUT = 60.0
 _DEFAULT_ALLOWED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "openjiuwen-market.obs.*.myhuaweicloud.com",
-    "127.0.0.1",
-    "localhost",
 )
 _DEFAULTS: dict[str, Any] = {
     "endpoint": DEFAULT_HUB_BASE_URL,
@@ -160,6 +159,7 @@ class SwarmConnectorHubSourceExtension(ConnectorSourceExtension):
             display_name=display_name,
             hub_port=hub,
             verify_ssl=config.verify_ssl,
+            allow_insecure_http=config.allow_insecure_http,
             download_allowed_hosts=default_download_allowed_hosts(endpoint),
             trust_policy=trust_policy_from_config(),
         )

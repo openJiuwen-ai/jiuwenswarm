@@ -60,9 +60,11 @@ def package_files(source: Path) -> list[Path]:
     return sorted(files, key=lambda path: path.relative_to(source).as_posix())
 
 
-def build_package(source: Path, output: Path, *, overwrite: bool = False) -> Path:
-    """Validate without executing system plugin code, then atomically write a ZIP."""
+def package_paths(source: Path, output: Path, *, overwrite: bool = False) -> tuple[Path, Path]:
+    """Check the actual delivery path before staging an archive or running tests."""
     source = source.expanduser().resolve()
+    if output.expanduser().is_symlink():
+        raise ValueError("输出 ZIP 不能是符号链接")
     output = output.expanduser().resolve()
     if not source.is_dir():
         raise ValueError(f"系统插件源码目录不存在：{source}")
@@ -72,18 +74,49 @@ def build_package(source: Path, output: Path, *, overwrite: bool = False) -> Pat
         raise ValueError("输出 ZIP 请放在系统插件源码目录之外，避免将 ZIP 产物再次打包")
     if output.exists() and not overwrite:
         raise FileExistsError(f"输出已存在；确认替换时使用 --force：{output}")
+    if output.exists() and not output.is_file():
+        raise ValueError(f"输出必须是文件：{output}")
+    return source, output
 
-    # 使用目标 Core 的实际解析器校验 ID、版本、声明依赖与入口路径；不执行 create_extension。
-    manifest = load_manifest(source, require_domain=True)
+
+def build_package(source: Path, output: Path, *, overwrite: bool = False) -> Path:
+    """Validate without executing system plugin code, then atomically write a ZIP."""
+    source, output = package_paths(source, output, overwrite=overwrite)
+
+    # Validate bundle membership with Core, without importing plugin entry points.
+    package = load_manifest(source, require_domain=True)
+    roots = [source]
+    if package.is_bundle:
+        from openjiuwen.core.extension.bundle import dependency_levels, read_bundle_spec
+
+        bundle = read_bundle_spec(source)
+        dependency_levels(bundle)
+        roots = [member.root for member in bundle.members]
     files = package_files(source)
     names = {path.relative_to(source).as_posix() for path in files}
     if MANIFEST_NAME not in names:
         raise ValueError(f"系统插件根目录必须包含 {MANIFEST_NAME}")
-    for extension in manifest.extensions:
-        # 与 ZIP 的路径格式一致，防止入口落在被排除的缓存或环境目录中。
-        entry = Path(extension.module).as_posix()
-        if entry not in names:
-            raise ValueError(f"代码入口未包含在 ZIP 中：{extension.module}")
+    for root in roots:
+        manifest = load_manifest(root, require_domain=True) if package.is_bundle else package
+        prefix = root.relative_to(source)
+        if (prefix / MANIFEST_NAME).as_posix() not in names:
+            raise ValueError(f"系统插件声明未包含在 ZIP 中：{prefix}")
+        if manifest.domain == "webui":
+            if package.is_bundle:
+                raise ValueError("组合包不支持 webui 成员，请将页内插件作为独立包交付")
+            # Match the host's asset and view checks without executing JavaScript.
+            from jiuwenswarm.extensions_v2.management.webui_package_manager import read_webui_package
+
+            entry = read_webui_package(root).frontend["entry"]
+            if entry not in names:
+                raise ValueError(f"页面入口未包含在 ZIP 中：{entry}")
+            continue
+        if manifest.domain not in {"agentserver", "gateway"}:
+            raise ValueError(f"不支持的系统插件运行域：{manifest.domain}")
+        for extension in manifest.extensions:
+            entry = (prefix / extension.module).as_posix()
+            if entry not in names:
+                raise ValueError(f"代码入口未包含在 ZIP 中：{entry}")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=".extension-package-", suffix=".zip", dir=output.parent)
@@ -92,7 +125,7 @@ def build_package(source: Path, output: Path, *, overwrite: bool = False) -> Pat
     try:
         with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as archive:
             for path in files:
-                # 固定元信息，确保相同源码生成相同字节；ZIP 根目录直接是系统插件内容。
+                # Use stable metadata and paths relative to the manifest directory.
                 entry = ZipInfo(path.relative_to(source).as_posix(), date_time=(2020, 1, 1, 0, 0, 0))
                 entry.compress_type = ZIP_DEFLATED
                 entry.external_attr = 0o644 << 16
@@ -108,7 +141,7 @@ def build_package(source: Path, output: Path, *, overwrite: bool = False) -> Pat
 
 
 def main() -> int:
-    # 终端默认编码因平台而异；客户端输出统一使用 UTF-8，保留中文路径和错误说明。
+    # Keep paths and diagnostics readable even on non-UTF-8 consoles.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")

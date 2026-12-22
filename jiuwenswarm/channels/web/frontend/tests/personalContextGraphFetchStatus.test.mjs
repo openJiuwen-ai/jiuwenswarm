@@ -21,6 +21,16 @@ await build({
   loader: { '.css': 'empty' },
   plugins: [
     {
+      name: 'decorative-svg-components',
+      setup(builder) {
+        builder.onResolve({ filter: /\.svg\?react$/ }, ({ path }) => ({ path, namespace: 'decorative-svg' }));
+        builder.onLoad({ filter: /.*/, namespace: 'decorative-svg' }, () => ({
+          contents: 'export default () => null;',
+          loader: 'js',
+        }));
+      },
+    },
+    {
       name: 'isolate-graph-status-inputs',
       setup(builder) {
         builder.onResolve({ filter: /^\.\.\/\.\.\/stores$/ }, () => ({
@@ -66,7 +76,7 @@ function runProgress(serviceId, runState) {
   };
 }
 
-async function renderEmptyHint(runState) {
+async function renderEmptyHint({ runState = 'succeeded', status = {}, config = {} } = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
   const globals = {
     window: dom.window,
@@ -97,6 +107,7 @@ async function renderEmptyHint(runState) {
       context_root: 'test-context',
       context_ready: false,
       last_error: null,
+      ...status,
     },
     config: {
       configured: true,
@@ -109,6 +120,7 @@ async function renderEmptyHint(runState) {
         { service_id: 'notes', enabled: false },
         { service_id: 'other', enabled: true },
       ],
+      ...config,
     },
     loadGraph: async () => {},
     loadStatus: async () => {},
@@ -137,13 +149,40 @@ async function renderEmptyHint(runState) {
 }
 
 test('idle scheduler is not shown as an active collection', async () => {
-  assert.equal(await renderEmptyHint('succeeded'), 'personalContext.info.noGraph');
+  assert.equal(await renderEmptyHint({ runState: 'succeeded' }), 'personalContext.info.noGraph');
 });
 
 test('running fetch is shown as an active collection', async () => {
-  assert.equal(await renderEmptyHint('running'), 'personalContext.info.collecting');
+  assert.equal(await renderEmptyHint({ runState: 'running' }), 'personalContext.info.collecting');
 });
 
 test('stopping fetch is still shown as an active collection', async () => {
-  assert.equal(await renderEmptyHint('stopping'), 'personalContext.info.collecting');
+  assert.equal(await renderEmptyHint({ runState: 'stopping' }), 'personalContext.info.collecting');
+});
+
+test('no configured fetch service points at adding a source, not at enabling one', async () => {
+  assert.equal(
+    await renderEmptyHint({ config: { fetch_services: [] }, status: { fetch_run_progress: {} } }),
+    'personalContext.info.noServices',
+  );
+});
+
+test('configured but disabled fetch services ask to enable the service', async () => {
+  assert.equal(
+    await renderEmptyHint({
+      config: { fetch_services: [{ service_id: 'notes', enabled: false }] },
+      status: { fetch_run_progress: {} },
+    }),
+    'personalContext.info.serviceDisabled',
+  );
+});
+
+test('collection switched off asks to enable personal context', async () => {
+  assert.equal(
+    await renderEmptyHint({
+      config: { collection_enabled: false },
+      status: { collection_enabled: false, fetch_run_progress: {} },
+    }),
+    'personalContext.info.fetchingDisabled',
+  );
 });

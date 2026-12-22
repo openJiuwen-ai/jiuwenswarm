@@ -171,6 +171,41 @@ def test_validate_cron_expression_accepts_shared_five_and_seven_field_syntax(
     validate_cron_expression(expression, timezone="Asia/Shanghai")
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "0 0 9 31 2 ? *",  # 2 月没有 31 日
+        "0 0 9 31 4 ? *",  # 4 月没有 31 日
+        "0 0 9 31 2 ? 2030",  # 固定年份也无法凑出 2 月 31 日
+        "0 9 31 2 *",  # 5 段写法同样必须拒绝
+    ],
+)
+def test_validate_cron_expression_rejects_impossible_calendar_dates(
+    expression: str,
+) -> None:
+    with pytest.raises(ValueError, match="never matches a real calendar date"):
+        validate_cron_expression(expression, timezone="Asia/Shanghai")
+
+
+def test_validate_cron_expression_keeps_past_one_shot_valid() -> None:
+    # 固定过去年份的一次性任务算不出“下一次”，但表达式本身合法。
+    validate_cron_expression("0 0 9 1 1 ? 2020", timezone="Asia/Shanghai")
+
+
+def test_validate_cron_expression_accepts_new_year_midnight_one_shot() -> None:
+    # get_next() 严格晚于锚点，元旦零点恰好等于旧锚点，必须仍能命中。
+    expression, timezone = iso_to_one_shot_cron(
+        "2027-01-01T00:00:00", timezone="Asia/Shanghai"
+    )
+    assert expression == "0 0 0 1 1 ? 2027"
+    validate_cron_expression(expression, timezone=timezone)
+    validate_cron_expression("0 0 0 1 1 ? 2030", timezone="Asia/Shanghai")
+
+
+def test_validate_cron_expression_accepts_leap_day() -> None:
+    validate_cron_expression("0 0 9 29 2 ? *", timezone="Asia/Shanghai")
+
+
 def test_next_cron_datetime_preserves_seconds_for_seven_fields() -> None:
     timezone = ZoneInfo("Asia/Shanghai")
     base = datetime(2026, 9, 5, 9, 15, 20, tzinfo=timezone)

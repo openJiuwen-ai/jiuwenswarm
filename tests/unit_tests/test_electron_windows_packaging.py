@@ -75,7 +75,7 @@ def test_inno_setup_bootstrap_reuses_shared_installer(tmp_path, scenario, expect
 def test_gateway_build_gate_runs_frozen_exe_and_stops_on_failure(tmp_path, exit_code):
     source = (ROOT / "scripts/build-electron-exe.ps1").read_text(encoding="utf-8")
     start = source.index("    $GatewayVerifier =")
-    end = source.index("    $A2UIVerifier =", start)
+    end = source.index("    $SwarmResourcesVerifier =", start)
     assert source.index("if (-not $FrontendOnly) {", source.index("$ShellExeName =")) < start
     assert end < source.index("# ── 5.")
     script = tmp_path / "verify.ps1"
@@ -103,20 +103,57 @@ def test_gateway_build_gate_runs_frozen_exe_and_stops_on_failure(tmp_path, exit_
     assert ("Frozen Gateway adapter bundle verification failed" if exit_code else "gate passed") in result.stdout
 
 
+def test_electron_uninstall_checks_only_its_own_executables():
+    source = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
+    assert "\nAppMutex=" not in source
+    setup = source.split("function InitializeSetup", 1)[1].split("end;", 1)[0]
+    assert r"CheckForMutexes('JiuwenSwarm.App,Global\JiuwenSwarm.App,WorkSwarm.App,Global\WorkSwarm.App')" in setup
+    uninstall = source.split("function InstallationRunning", 1)[1].split("function IsExistingPerUserInstallDir", 1)[0]
+    assert "CheckForMutexes" not in uninstall
+    assert r"Desktop := ExpandConstant('{app}\{#MyAppExeName}')" in uninstall
+    assert r"Backend := ExpandConstant('{app}\resources\backend\{#BackendExecutableName}')" in uninstall
+    shutdown = uninstall.index("--shutdown-worker --legacy-worker-pid ")
+    recheck = uninstall.index("Continue;", shutdown)
+    warning = uninstall.index("SuppressibleMsgBox(ShutdownWarning", recheck)
+    assert "ShutdownWarning :=" in uninstall[shutdown:recheck]
+    assert "Log(ShutdownWarning)" in uninstall[recheck:warning]
+    assert "Result := True;" in uninstall[warning:]
+
+
 def test_only_legacy_admin_migration_waits_until_install_confirmation():
     source = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
-    assert "function InitializeSetup" not in source
+    shared = (ROOT / "scripts/windows-cli-preservation.iss").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts/preserve-windows-cli.ps1").read_text(encoding="utf-8")
+    setup = source.split("function InitializeSetup", 1)[1].split("end;", 1)[0]
+    assert "GetLegacyAdminUninstaller" not in setup
+    assert "RunLegacyAdminUninstaller" not in setup
     prepare = source[source.index("function PrepareToInstall"):]
-    assert "RunLegacyAdminUninstaller(AdminUninstaller)" in prepare
+    assert prepare.index("GetLegacyAdminUninstaller(AdminUninstaller)") < prepare.index(
+        "RunLegacyAdminUninstaller(AdminUninstaller)"
+    )
     assert "GetLegacyUserUninstaller" not in source
     assert "UserUninstaller" not in source
     assert "Result := '';" in prepare
     assert "Result := False" not in prepare
+    confirmation = shared[shared.index("function NextButtonClick("):shared.index("procedure EnsureCliProgress;")]
+    assert confirmation.index("CurPageID <> wpReady") < confirmation.index("MB_YESNO) = IDYES")
+    assert "if Result then\n    ConfirmedLegacyUninstaller := ExePath" in confirmation
     admin = source[source.index("function RunLegacyAdminUninstaller("):source.index("function PrepareToInstall(")]
-    assert admin.index("ShellExec('runas', ExePath") < admin.index("WaitForLegacyAdminUninstall(ExePath)")
-    wait = source[source.index("function WaitForLegacyAdminUninstall("):source.index("function RunLegacyAdminUninstaller(")]
-    assert "LegacyAdminUninstallEntryExists()" in wait
-    assert "not FileExists(ExePath)" in wait
+    assert admin.index("CompareText(ExePath, ConfirmedLegacyUninstaller)") < admin.index("'Preserve'") < admin.index(
+        "RunBoundedLegacyUninstall(ExePath, LegacyUninstallSubkey, LegacyUninstallWowSubkey)"
+    )
+    wait = shared[
+        shared.index("function RunBoundedLegacyUninstall("):
+        shared.index("function RestoreWindowsCliConfiguration(")
+    ]
+    assert wait.index("'PreserveConfig', ExePath, NativeSubkey, WowSubkey") < wait.index("not FileExists(ExePath)")
+    assert "not RegKeyExists(HKLM, NativeSubkey)" in wait
+    assert "not RegKeyExists(HKLM, WowSubkey)" in wait
+    uninstall = helper[
+        helper.index("function Invoke-LegacyUninstaller("):
+        helper.index("function Assert-LegacyUninstallFinished(")
+    ]
+    assert uninstall.index("Start-Process -FilePath $Filename -Verb RunAs") < uninstall.index("$process.WaitForExit(")
 
 
 def test_legacy_user_upgrade_reuses_app_id_and_previous_install_location():
@@ -133,6 +170,7 @@ def test_legacy_user_upgrade_reuses_app_id_and_previous_install_location():
 def test_electron_upgrade_replaces_stale_resources_and_matches_legacy_close_policy():
     old = (ROOT / "scripts/installer.iss").read_text(encoding="utf-8")
     electron = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
+    shared = (ROOT / "scripts/windows-cli-preservation.iss").read_text(encoding="utf-8")
     assert 'Type: filesandordirs; Name: "{app}\\resources"' in old
     for app_path in ("resources", "_internal", "runtime"):
         assert (
@@ -140,13 +178,26 @@ def test_electron_upgrade_replaces_stale_resources_and_matches_legacy_close_poli
             "Check: IsExistingPerUserInstallDir"
         ) in electron
     cleanup_check = electron[
-        electron.index("function IsExistingPerUserInstallDir("):
+        electron.index("function IsExistingPerUserInstallDir(): Boolean;\nbegin"):
         electron.index("function TryFallbackUninstaller(")
     ]
-    assert "TryRegUninstaller(HKCU" in cleanup_check
-    assert "'InstallLocation'" in cleanup_check
-    assert "ExpandConstant('{app}')" in cleanup_check
-    assert "HKLM" not in cleanup_check
+    assert "MatchesRegisteredPerUserInstall(LegacyUninstallSubkey, LegacyUninstallWowSubkey)" in cleanup_check
+    registration = shared[
+        shared.index("function TryRegisteredPerUserInstall("):
+        shared.index("function MatchesRegisteredPerUserInstall(")
+    ]
+    match = shared.split("function MatchesRegisteredPerUserInstall(", 1)[1].split("\nend;", 1)[0]
+    assert "RegQueryStringValue(HKCU, Subkey, 'UninstallString', Uninstaller)" in registration
+    assert "RegQueryStringValue(HKCU, Subkey, 'InstallLocation', InstallDir)" in registration
+    assert "FileExists(Uninstaller)" in registration
+    assert "ExtractFileDir(Uninstaller)" in registration
+    assert "HKLM" not in cleanup_check + registration + match
+    assert "TryRegisteredPerUserInstall(NativeSubkey, InstallDir)" in match
+    assert "TryRegisteredPerUserInstall(WowSubkey, InstallDir)" in match
+    assert (
+        "Result := CompareText(RemoveBackslashUnlessRoot(InstallDir),\n"
+        "    RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0;"
+    ) in match
     assert "CloseApplications=yes" in old and "CloseApplications=yes" in electron
 
 
@@ -178,7 +229,7 @@ def test_uninstall_takes_the_office_add_ins_back_out():
         assert 'RunOnceId: "RemoveOfficeAddins"' in uninstall_run
     prepare = electron[electron.index("function PrepareToInstall"):]
     assert "--desktop-remove-office-addins" not in prepare
-    assert "_pop_flag(_DESKTOP_REMOVE_OFFICE_ADDINS)" in entry and "remove_all(get_user_workspace_dir())" in entry
+    assert "_DESKTOP_REMOVE_OFFICE_ADDINS in sys.argv" in entry and "remove_all(get_user_workspace_dir())" in entry
 
 
 @pytest.mark.parametrize("receipt_state", ["ok", "missing", "pending", "failed"])
