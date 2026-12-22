@@ -2258,6 +2258,7 @@ const ATTACHMENT_DIALOG_FILTER = [{
 }];
 const IMAGE_PICK_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.jfif']);
 const MAX_IMAGE_PICK_BYTES = 10 * 1024 * 1024;
+const MAX_DOCUMENT_PICK_BYTES = 100 * 1024 * 1024;
 const FORBIDDEN_PICK_EXTENSIONS = new Set([
   '.exe', '.dll', '.msi', '.scr', '.bat', '.cmd', '.ps1', '.vbs', '.wsf', '.hta',
   '.jar', '.lnk', '.bin', '.so', '.dylib', '.app', '.dmg', '.pkg', '.command',
@@ -2344,8 +2345,8 @@ async function resolveFilePickerInitialDir(initialDir) {
 }
 
 async function describeLocalFile(rawPath) {
-  // 与 desktop_app._describe_local_file 同形: 非文件跳过; 图片内联 base64,
-  // 超限/读失败/黑名单扩展名返回 error 字段, 其余为 document。
+  // 与 desktop_app._describe_local_file 同形: 非文件跳过; 图片/文档内联 base64,
+  // 超限/读失败/黑名单扩展名返回 error 字段。
   const input = expandHomePath(rawPath);
   if (!input) return null;
   let absolute;
@@ -2381,7 +2382,16 @@ async function describeLocalFile(rawPath) {
   if (FORBIDDEN_PICK_EXTENSIONS.has(ext)) {
     return { ...base, kind: 'document', error: 'forbidden' };
   }
-  return { ...base, kind: 'document' };
+  if (base.size > MAX_DOCUMENT_PICK_BYTES) {
+    return { ...base, kind: 'document', error: 'too_large' };
+  }
+  try {
+    const payload = await fs.readFile(absolute);
+    return { ...base, kind: 'document', base64: payload.toString('base64') };
+  } catch (error) {
+    console.warn(`[electron] failed to read document ${absolute}:`, error?.message || error);
+    return { ...base, kind: 'document', error: 'read_failed' };
+  }
 }
 
 async function describeLocalPaths(paths) {

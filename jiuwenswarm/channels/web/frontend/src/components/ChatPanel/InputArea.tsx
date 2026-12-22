@@ -2226,11 +2226,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
       updateAttachment(attachment.id, { status: 'uploading', error: undefined });
 
-      // Documents: desktop 走本机路径；浏览器（Docker/远程）走 base64 内容上传。
+      // Documents: desktop native picks carry base64 content (the server no
+      // longer trusts arbitrary host paths); browsers read File objects as base64.
       if (attachment.kind === 'document') {
         const localPath = getLocalFilePath(attachment.file, attachment.localPath);
-        const browserFile = attachment.file && !localPath ? attachment.file : undefined;
-        if (!localPath && !browserFile) {
+        const readableFile = attachment.file;
+        if (!localPath && !readableFile && !attachment.base64Data) {
           const error = t('chat.inputAttachment.localPathUnavailable', {
             name: attachment.filename || t('chat.inputAttachment.unnamedFile'),
           });
@@ -2239,34 +2240,44 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           return;
         }
         void (async () => {
+          const base64Payload = attachment.base64Data
+            ? { base64Data: attachment.base64Data }
+            : readableFile
+              ? await readBinaryFileAsBase64(readableFile)
+              : null;
+          const base64Data = base64Payload?.base64Data;
+          if (readableFile && !base64Data) {
+            updateAttachment(attachment.id, {
+              status: 'error',
+              error: t('chat.inputAttachment.uploadFailed'),
+            });
+            return;
+          }
+          if (!base64Data && !localPath) {
+            updateAttachment(attachment.id, {
+              status: 'error',
+              error: t('chat.inputAttachment.localPathUnavailable', {
+                name: attachment.filename || t('chat.inputAttachment.unnamedFile'),
+              }),
+            });
+            return;
+          }
           if (!canPersistAttachments) {
-            // 新会话尚无服务器侧会话路径：浏览器端无法获得 persistedMediaItem.path，
-            // 需携带 base64 作为发送载体，否则附件进不了 ready 列表、发送按钮保持灰色。
-            const base64Payload = browserFile ? await readBinaryFileAsBase64(browserFile) : null;
-            if (browserFile && !base64Payload?.base64Data) {
-              updateAttachment(attachment.id, {
-                status: 'error',
-                error: t('chat.inputAttachment.uploadFailed'),
-              });
-              return;
-            }
             updateAttachment(attachment.id, {
               persistedMediaItem: {
                 type: 'document',
                 filename: attachment.filename,
                 mime_type: attachment.mimeType,
-                ...(localPath ? { path: localPath, original_path: localPath } : {}),
+                ...(!base64Data && localPath ? { path: localPath, original_path: localPath } : {}),
                 size_bytes: attachment.size,
               },
-              ...(base64Payload?.base64Data ? { base64Data: base64Payload.base64Data } : {}),
+              ...(base64Data ? { base64Data } : {}),
               status: 'ready',
               error: undefined,
             });
             return;
           }
           try {
-            // 浏览器端没有服务器侧路径：读取为 base64，交给 document.persist 落盘到注入目录。
-            const base64Payload = browserFile ? await readBinaryFileAsBase64(browserFile) : null;
             const persisted = await onPersistDocuments('', [
               {
                 type: 'document',
@@ -2274,8 +2285,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 filename: attachment.filename,
                 sizeBytes: attachment.size,
                 size_bytes: attachment.size,
-                ...(localPath ? { path: localPath } : {}),
-                ...(base64Payload?.base64Data ? { base64Data: base64Payload.base64Data } : {}),
+                ...(base64Data ? { base64Data } : { path: localPath }),
               },
             ]);
             const persistedMediaItem = persisted.media_items?.[0];
@@ -2557,6 +2567,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           pushAttachmentAlert(t('chat.inputAttachment.readFileFailed', { name: pick.filename }));
           return items;
         }
+        if (pick.error === 'too_large') {
+          pushAttachmentAlert(
+            t('chat.inputAttachment.fileSizeExceeded', {
+              name: pick.filename,
+              limit: formatAttachmentSize(MAX_FILE_BYTES),
+            }),
+          );
+          return items;
+        }
         if (pick.kind === 'image' && !pick.base64) {
           pushAttachmentAlert(t('chat.inputAttachment.readImageFailed', { name: pick.filename }));
           return items;
@@ -2589,6 +2608,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 previewUrl: `data:${mimeType};base64,${pick.base64}`,
               }
             : {}),
+          ...(pick.kind === 'document' && pick.base64 ? { base64Data: pick.base64 } : {}),
         };
         items.push(draft);
         return items;

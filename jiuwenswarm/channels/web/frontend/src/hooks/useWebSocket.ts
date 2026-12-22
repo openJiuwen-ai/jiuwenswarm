@@ -2052,11 +2052,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           documents: mediaItems.map((item) => ({
             filename: item.filename,
             mime_type: getMediaMimeType(item),
-            // 桌面端传本机路径；浏览器端（Docker/远程）传 base64 内容由服务器落盘。
-            ...(item.path ? { path: item.path, original_path: item.path } : {}),
+            // 有 base64 内容时优先由服务端落盘到当前会话 uploads；仅在旧客户端
+            // / 已落盘路径场景下才传 path（服务端会校验其位于允许目录）。
             ...(item.base64Data || item.base64_data
               ? { base64_data: item.base64Data || item.base64_data }
-              : {}),
+              : item.path
+                ? { path: item.path, original_path: item.path }
+                : {}),
             size_bytes: item.size_bytes ?? item.sizeBytes,
           })),
         },
