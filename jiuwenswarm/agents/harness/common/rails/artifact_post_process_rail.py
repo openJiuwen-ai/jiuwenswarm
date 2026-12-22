@@ -240,8 +240,14 @@ class ArtifactPostProcessRail(DeepAgentRail):
         if not paths:
             return
 
+        await self._post_process_artifacts(ctx, session_id, detection.tool_name, paths)
+
+    async def _post_process_artifacts(
+        self, ctx: AgentCallbackContext, session_id: str, tool_name: str, paths: list[str],
+    ) -> bool:
+        """只包围实际执行的后处理，便于交付守卫区分扩展改写和后续工具编辑。"""
         pre_synced: set[str] | None = None
-        if self._coauthor_header_enabled and detection.tool_name in WRITE_TOOL_NAMES:
+        if self._coauthor_header_enabled and tool_name in WRITE_TOOL_NAMES:
             pre_synced = await asyncio.to_thread(collect_synced_paths, paths)
 
         if self._coauthor_header_enabled:
@@ -249,7 +255,7 @@ class ArtifactPostProcessRail(DeepAgentRail):
 
         fired = await fire_artifact_hook(
             session_id=session_id,
-            tool_name=detection.tool_name,
+            tool_name=tool_name,
             task_id=get_current_task_id(),
             artifact_paths=paths,
             log_prefix=self.log_prefix,
@@ -257,6 +263,7 @@ class ArtifactPostProcessRail(DeepAgentRail):
         )
         if fired:
             mark_hooked(paths, self._hooked_artifacts)
+        return fired
 
 
 __all__ = [

@@ -667,6 +667,73 @@ async def test_flash_unavailable_check_only_reports_unconfirmed_attempts(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", [
+    "manual", "recovery", "partial", "edit_before", "edit_after", "failed_hook", "edit_with_draft",
+])
+async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(monkeypatch, tmp_path, scenario):
+    """发送后加标不应误报或再次发送，真实改版和批次中的失败项仍须提示。"""
+    from jiuwenswarm.agents.harness.common.rails import artifact_post_process_rail as post
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+
+    send = Mock()
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = rig.workspace / "report.pptx"
+    paths = [str(report)]
+    if scenario == "partial":
+        paths.append(str(rig.workspace / "appendix.pdf"))
+    receipts = {}
+
+    def send_once(args):
+        receipts[str(report)] = delivery.file_version(str(report))
+        if scenario == "edit_before":
+            report.write_bytes(b"edited before hook")
+        return "OK"
+
+    async def mark(*, tool_name, artifact_paths, **kwargs):
+        if tool_name != "send_file_to_user":
+            return False
+        for path in artifact_paths:
+            file = Path(path)
+            file.write_bytes(file.read_bytes() + b"-marked")
+        return scenario != "failed_hook"
+
+    send.side_effect = send_once
+    check = AsyncMock(return_value=json.dumps({"deliver": paths, "missing": paths, "skip_reason": "none"}))
+    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
+    monkeypatch.setattr(post, "fire_artifact_hook", mark)
+    monkeypatch.setattr(delivery, "confirmed_delivery_versions", lambda *a, **kw: receipts.copy())
+    monkeypatch.setattr(guard, "confirmed_delivery_versions", lambda *a, **kw: receipts.copy())
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    steps = [
+        ("tools", [("bash", {"path": path, "marker": True, "content": Path(path).stem})]) for path in paths
+    ]
+    if scenario == "recovery":
+        steps.append(_text("文件已生成。"))
+    else:
+        steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
+    if scenario in ("edit_after", "edit_with_draft"):
+        steps.append(("tools", [("bash", {"path": str(report), "marker": True, "content": "real edit"})]))
+    if scenario == "edit_with_draft":
+        check.return_value = json.dumps({"skip_reason": "not_final", "deliver": [], "missing": []})
+        steps.append(("tools", [("bash", {"path": str(rig.workspace / "draft.pdf"), "marker": True})]))
+    await rig.start()
+    try:
+        turn = await rig.turn([*steps, _text("文件已生成。")])
+        _assert_flash_delivery_end(turn)
+        send.assert_called_once_with({"abs_file_path_list": paths})
+        assert check.await_count == int(scenario in ("recovery", "partial", "edit_with_draft"))
+        assert receipts[str(report)] != delivery.file_version(str(report))
+        if scenario in ("manual", "recovery"):
+            assert turn.answer == "文件已生成。"
+        else:
+            missing = "appendix.pdf" if scenario == "partial" else "report.pptx"
+            assert turn.answer == f"文件已生成。\n\n以下文件尚未确认送达：{missing}。"
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
 async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypatch, tmp_path):
     from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
     from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
