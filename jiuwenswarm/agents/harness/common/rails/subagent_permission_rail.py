@@ -28,7 +28,6 @@ from openjiuwen.harness.rails.skills.skill_lifecycle_events import (
 )
 from openjiuwen.harness.security.models import PermissionLevel
 from openjiuwen.harness.security.skill_authorization import (
-    compose_skill_permissions,
     is_skill_authorization_enabled,
 )
 from openjiuwen.harness.security.skill_authorization.grant_store import (
@@ -50,7 +49,10 @@ from openjiuwen.harness.security.skill_authorization.subagent_approval_registry 
 from jiuwenswarm.agents.harness.common.rails.leader_exclusive_tools import (
     EXCLUDED_TOOLS_SPAWN,
 )
-from jiuwenswarm.runtime.run_permissions import overlay_run_permissions
+from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.model_scope import rejected_step
+from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.composition import (
+    compose_tool_permissions,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
     TOOL_PERMISSION_CONTEXT,
     _resolve_owner_scope_level,
@@ -236,7 +238,7 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         grant = self._grant_store.get_active(session_id, agent_scope_id)
         overlay = grant.overlay_snapshot if grant is not None else None
         if overlay:
-            return overlay_run_permissions(compose_skill_permissions(base, overlay))
+            return compose_tool_permissions(base, overlay)
         return base
 
     def _adjudication_config(self, session_id: str, agent_scope_id: str) -> dict[str, Any]:
@@ -300,6 +302,8 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
+        if rejected_step(ctx):
+            return
         # 执行期兜底：EXCLUDED_TOOLS_SPAWN 中的工具在装配时已从子 Agent 工具列表
         # 剔除；若经其他路径混入子 Agent（如继承异常、直接注入），在此无条件拒绝。
         # 与工具列表剔除保持一致，且不受动态授权开关影响。
