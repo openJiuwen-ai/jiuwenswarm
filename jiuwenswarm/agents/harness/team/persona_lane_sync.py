@@ -42,6 +42,62 @@ logger = logging.getLogger(__name__)
 # divergence is a hand evolution and always wins (framework rule).
 _PROPAGATED_KEY = "propagated_sha256"
 
+# Owner segment the expert-team batch activation appends to the leader prompt
+# (server/runtime/expert_team_batch.py imports it from here). Defined here
+# because restore sync must recognize and preserve it: a chat-path restore
+# spec carries the bare package persona and cannot re-derive the segment.
+OWNER_PROMPT_SEGMENT = (
+    "You also own this team organization. Keep your expert role, receive the user's requests, "
+    "coordinate the other invited expert teams, and deliver the final result to the user. "
+    "Do not create a separate coordinator team to take over this responsibility."
+)
+_OWNER_SUFFIX = f"\n\n{OWNER_PROMPT_SEGMENT}"
+
+# Cap on stacked trailing segments recognized in one lane body.
+_MAX_PRESERVED_SEGMENTS = 3
+
+
+def _known_runtime_segments() -> tuple[str, ...]:
+    """Instruction blocks the runtime appends to a leader prompt.
+
+    A restore spec can never re-derive them, so a lane rewrite must carry
+    them over. Imported lazily: the swarm bootstrap module sits outside
+    this package's import cone.
+    """
+    try:
+        from jiuwenswarm.agents.swarm.group_org_bootstrap import (
+            _FOLLOWUP_PROMPT_SUFFIX,
+            _MEMBER_SILENCE,
+            _OWNER_PROMPT_SUFFIX,
+        )
+    except ImportError:
+        # Keep the owner-segment preservation working on its own.
+        return (_OWNER_SUFFIX,)
+    return (
+        _OWNER_SUFFIX,
+        _OWNER_PROMPT_SUFFIX,
+        _MEMBER_SILENCE,
+        _FOLLOWUP_PROMPT_SUFFIX,
+    )
+
+
+def _preserved_runtime_tail(body: str, prompt: str) -> str:
+    """Trailing runtime segments in ``body`` that ``prompt`` does not carry."""
+    segments = _known_runtime_segments()
+    tail: list[str] = []
+    rest = body
+    for _ in range(_MAX_PRESERVED_SEGMENTS):
+        matched = ""
+        for seg in segments:
+            if rest.endswith(seg) and not prompt.endswith(seg):
+                matched = seg
+                break
+        if not matched:
+            break
+        tail.append(matched)
+        rest = rest[: -len(matched)]
+    return "".join(reversed(tail))
+
 
 def sync_leader_prompt_lane(spec: Any) -> bool:
     """Refresh the leader ``member_prompt`` lane from a freshly enriched spec.
@@ -78,20 +134,28 @@ def _sync(spec: Any) -> bool:
     meta, body = read_frontmatter(path.read_text(encoding="utf-8"))
     if body == prompt:
         return False
-    if body.startswith(prompt) and meta.get(_PROPAGATED_KEY) != body_sha256(body):
-        # The lane carries the prompt plus a runtime-appended segment (owner
-        # instruction, group-chat suffix) that the spec cannot re-derive:
-        # leave it alone. Our own previous write (marker match) stays
-        # overwritable so a revert to a shorter persona is still delivered.
-        return False
-    if is_evolved(meta, body) and meta.get(_PROPAGATED_KEY) != body_sha256(body):
+    ours = meta.get(_PROPAGATED_KEY) == body_sha256(body)
+    # Runtime-appended instruction blocks (batch owner segment, group-chat
+    # suffixes) live only in this lane: carry them across the overwrite.
+    preserved = _preserved_runtime_tail(body, prompt)
+    if not ours:
+        if body.startswith(prompt):
+            # The lane carries the prompt plus a runtime-appended segment (owner
+            # instruction, group-chat suffix) that the spec cannot re-derive:
+            # leave it alone. Our own previous write (marker match) stays
+            # overwritable so a revert to a shorter persona is still delivered.
+            return False
+        if is_evolved(meta, body):
+            return False
+    new_body = prompt + preserved
+    if new_body == body:
         return False
     new_meta = {
         **meta,
         "updated_at": int(round(time.time() * 1000)),
-        _PROPAGATED_KEY: body_sha256(prompt),
+        _PROPAGATED_KEY: body_sha256(new_body),
     }
-    atomic_write(path, write_frontmatter(new_meta, prompt))
+    atomic_write(path, write_frontmatter(new_meta, new_body))
     logger.info(
         "[persona-lane-sync] leader lane refreshed team=%s member=%s group=%s",
         team_name,

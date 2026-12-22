@@ -35,6 +35,35 @@ const groupCardSource = readFileSync(
   new URL('../src/components/AgentManagementPanel/GroupCard.tsx', import.meta.url),
   'utf8',
 );
+const cardMoreMenuSource = readFileSync(
+  new URL('../src/components/AgentManagementPanel/CardMoreMenu.tsx', import.meta.url),
+  'utf8',
+);
+
+// 团卡与专家卡共享的「⋯」菜单受控语义 + 动作区键盘显形 CSS 口径
+function assertMenuControl(source, css) {
+  // 受控 open 态：触发器点击切换（触屏同路径）、aria-expanded 同步
+  assert.match(source, /const \[open, setOpen\] = useState\(false\);/);
+  assert.match(source, /aria-haspopup="menu"/);
+  assert.match(source, /aria-expanded=\{open\}/);
+  assert.match(source, /setOpen\(\(value\) => !value\);/);
+  // 外点 pointerdown 与 Esc 收起（Esc 后焦点交还触发器）；菜单项点击经 capture 收起
+  assert.match(source, /document\.addEventListener\('pointerdown', onPointerDown\)/);
+  assert.match(source, /e\.key === 'Escape'/);
+  assert.match(source, /triggerRef\.current\?\.focus\(\)/);
+  assert.match(source, /onClickCapture=\{\(\) => setOpen\(false\)\}/);
+  // 打开态钉住显形，关闭态保留悬停通道（与「我的技能」卡片同交互）
+  assert.match(source, /className=\{open \? 'block' : 'hidden group-hover:block'\}/);
+  assert.match(source, /data-open=\{open \? 'true' : undefined\}/);
+  assert.match(source, /className="dropdown-menu"/);
+  assert.match(source, /role="menu"/);
+  // 键盘显形走 :focus-visible（鼠标点击后无焦点滞留）；打开期间 data-open 保持可见
+  assert.match(
+    css,
+    /\.page-card-actions-hover:has\(:focus-visible\),\s*\.page-card-actions-hover\[data-open='true'\] \{\s*opacity: 1;/,
+  );
+  assert.doesNotMatch(css, /\.page-card:focus-within \.page-card-actions-hover/);
+}
 const agentManagementCss = readFileSync(
   new URL('../src/components/AgentManagementPanel/agentManagement.css', import.meta.url),
   'utf8',
@@ -80,6 +109,7 @@ const agentTagPickerSource = readFileSync(
   'utf8',
 );
 const pageCardSource = readFileSync(new URL('../src/components/ui/PageCard/PageCard.tsx', import.meta.url), 'utf8');
+const pageCardCss = readFileSync(new URL('../src/components/ui/PageCard/PageCard.css', import.meta.url), 'utf8');
 const pickerDrawerSource = readFileSync(
   new URL('../src/components/ui/PickerDrawer/PickerDrawer.tsx', import.meta.url),
   'utf8',
@@ -169,7 +199,7 @@ test('expert catalog renders inside the standard page shell and toolbar', async 
   assert.match(markup, /data-testid="agent-management-search"[^>]*class="relative flex-shrink-0"/);
 });
 
-test('expert editor confirms only changed drafts and preserves edits when the switch is declined', async () => {
+test('expert editor hides create tabs while editing and confirms changed drafts before switching', async () => {
   const { AgentManagementPanel, webClient } =
     await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
   const { createRoot } = await import('react-dom/client');
@@ -206,17 +236,34 @@ test('expert editor confirms only changed drafts and preserves edits when the sw
     await click('agent-card');
     await click('agent-management-detail-edit-btn');
   };
+  const clickVariant = async (id, variant) => {
+    const target = container.querySelector(`[data-testid="${id}"][data-variant="${variant}"]`);
+    assert.ok(target, `${id}[${variant}]`);
+    await act(async () => target.click());
+  };
+  const openCreate = async () => {
+    await clickVariant('agent-management-primary-tab', 'mine');
+    await click('agent-management-create-button');
+    await clickVariant('agent-management-create-menu-item', 'create-first');
+  };
   try {
     const navigationRequest = { requestId: 1, target: 'agent' };
     await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'clean', navigationRequest })));
     await openEditor();
     assert.equal(find('agent-editor-name').value, 'Existing reviewer');
+    // 编辑态不渲染「创建专家/创建专家团」页签（与专家团编辑器编辑态一致）
+    assert.equal(find('agent-editor-group-tab'), null);
+    assert.equal(find('agent-management-editor-tabs'), null);
+    await click('agent-management-editor-back');
+    // 创建态保留页签；干净草稿切换不询问
+    await openCreate();
+    assert.equal(find('agent-editor-name').value, '');
     await click('agent-editor-group-tab');
     assert.equal(confirms, 0);
     assert.ok(find('agent-group-editor-form'));
 
     await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'dirty', navigationRequest })));
-    await openEditor();
+    await openCreate();
     const name = find('agent-editor-name');
     await act(async () => Simulate.change(name, { target: { value: 'Unsaved reviewer' } }));
     await click('agent-editor-group-tab');
@@ -775,7 +822,7 @@ test('group install success surfaces a top-right global toast (#7803)', () => {
 test('group card menu carries edit/uninstall on the mine scope and created groups install before listing', () => {
   // 「⋯」菜单仅在我的页出现；编辑只开放本地创建的团（与后端 NOT_EDITABLE 一致），
   // 卸载沿用安装态 + 能力位。详情页的卸载按钮保留。
-  assert.match(groupCardSource, /data-testid="agent-group-card-more"/);
+  assert.match(groupCardSource, /triggerTestId="agent-group-card-more"/);
   assert.match(
     groupCardSource,
     /const canEdit = scope === 'mine' && item\.source === 'local' && Boolean\(onEdit\);/,
@@ -784,8 +831,13 @@ test('group card menu carries edit/uninstall on the mine scope and created group
     groupCardSource,
     /const canUninstall = scope === 'mine' && item\.installed && item\.capabilities\.canUninstall && Boolean\(onUninstall\);/,
   );
-  assert.match(groupCardSource, /testId="agent-group-card-edit"/);
-  assert.match(groupCardSource, /testId="agent-group-card-uninstall"/);
+  assert.match(groupCardSource, /data-testid="agent-group-card-edit"/);
+  assert.match(groupCardSource, /data-testid="agent-group-card-uninstall"/);
+  // 共享 CardMoreMenu 受控 open 态：点击/触屏可开、外点与 Esc 收起、无 DropdownMenu portal
+  assert.match(groupCardSource, /<CardMoreMenu/);
+  assert.doesNotMatch(groupCardSource, /DropdownMenu/);
+  assert.equal((groupCardSource.match(/role="menuitem"/g) || []).length, 2);
+  assertMenuControl(cardMoreMenuSource, pageCardCss);
   assert.match(groupCatalogSource, /onEdit=\{onEdit\}/);
   assert.match(groupCatalogSource, /onUninstall=\{onUninstall\}/);
   assert.match(groupDetailSource, /data-variant="uninstall"/);
@@ -892,18 +944,19 @@ test('manual expert create success surfaces a top-right global toast (#7061)', (
     /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
   );
   // Manual create announces success with the user-facing display name; the
-  // edit path must not replay the create toast. The install outcome is captured
-  // and the toast is gated on a non-failed/non-uncertain install, so a failed
-  // or uncertain install never shows the create-success toast alongside the
-  // error feedback. Anchors tightened to the setView('mine') trailing fragment
-  // instead of a greedy span across the whole try block.
+  // edit path announces its own updateSuccess toast instead of replaying the
+  // create one. The install outcome is captured and the create toast is gated
+  // on a non-failed/non-uncertain install, so a failed or uncertain install
+  // never shows the create-success toast alongside the error feedback. Anchors
+  // tightened to the setView('mine') trailing fragment instead of a greedy
+  // span across the whole try block.
   assert.match(
     panelSource,
     /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/,
   );
   assert.match(
     panelSource,
-    /setView\('mine'\);\s*(?:\/\/[^\n]*\n\s*)*if \(!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain'\) \{\s*showActionSuccess\(t\('agentManagement\.states\.createSuccess', \{ name: draft\.name\.trim\(\) \}\)\);/,
+    /setView\('mine'\);\s*(?:\/\/[^\n]*\n\s*)*if \(isEdit\) \{\s*showActionSuccess\(t\('agentManagement\.states\.updateSuccess', \{ name: draft\.name\.trim\(\) \}\)\);\s*\} else if \(installOutcome !== 'failed' && installOutcome !== 'uncertain'\) \{\s*showActionSuccess\(t\('agentManagement\.states\.createSuccess', \{ name: draft\.name\.trim\(\) \}\)\);/,
   );
   for (const locale of ['zh', 'en']) {
     const messages = locale === 'zh' ? zhLocale : enLocale;
@@ -1275,9 +1328,9 @@ test('installed Expert Team cards offer use; mine scope adds the ⋯ menu, catal
   assert.equal(card.querySelector('.agent-group-avatar'), null);
   assert.equal(card.querySelectorAll('[data-testid="agent-group-card-action"]').length, 1);
   assert.equal(card.querySelector('[data-testid="agent-group-card-action"]').getAttribute('data-variant'), 'use');
-  assert.equal(card.querySelector('[data-variant="uninstall"]'), null);
-  // 默认（无 scope）与广场 scope 不渲染管理菜单
+  // 默认（无 scope）与广场 scope 不渲染管理菜单（菜单项现在内联在卡片里，一并断言）
   assert.equal(card.querySelector('[data-testid="agent-group-card-more"]'), null);
+  assert.equal(card.querySelector('[data-testid="agent-group-card-uninstall"]'), null);
   const catalogMarkup = renderToStaticMarkup(
     React.createElement(GroupCard, { ...baseProps, item, scope: 'catalog' }),
   );
@@ -1285,19 +1338,195 @@ test('installed Expert Team cards offer use; mine scope adds the ⋯ menu, catal
     new JSDOM(catalogMarkup).window.document.querySelector('[data-testid="agent-group-card-more"]'),
     null,
   );
-  // 我的 scope：本地已安装团出现「⋯」菜单触发器，主按钮不受影响
+  // 我的 scope：本地已安装团出现「⋯」与内联菜单项（手写菜单不走 portal），主按钮不受影响
   const mineMarkup = renderToStaticMarkup(
     React.createElement(GroupCard, { ...baseProps, item, scope: 'mine' }),
   );
   const mineCard = new JSDOM(mineMarkup).window.document;
   assert.ok(mineCard.querySelector('[data-testid="agent-group-card-more"]'));
+  // 初始渲染 open=false：aria-expanded 同步收起态，菜单项仍在 DOM（hidden 类）
+  assert.equal(
+    mineCard.querySelector('[data-testid="agent-group-card-more"]').getAttribute('aria-expanded'),
+    'false',
+  );
+  assert.ok(mineCard.querySelector('[data-testid="agent-group-card-edit"]'));
+  assert.ok(mineCard.querySelector('[data-testid="agent-group-card-uninstall"]'));
   assert.equal(mineCard.querySelectorAll('[data-testid="agent-group-card-action"]').length, 1);
-  // Hub 来源不可编辑但可卸载：菜单仍在（菜单项门控由源码断言覆盖）
+  // Hub 来源不可编辑但可卸载
   const hubMarkup = renderToStaticMarkup(
     React.createElement(GroupCard, { ...baseProps, item: { ...item, source: 'hub' }, scope: 'mine' }),
   );
-  assert.ok(new JSDOM(hubMarkup).window.document.querySelector('[data-testid="agent-group-card-more"]'));
+  const hubCard = new JSDOM(hubMarkup).window.document;
+  assert.ok(hubCard.querySelector('[data-testid="agent-group-card-more"]'));
+  assert.equal(hubCard.querySelector('[data-testid="agent-group-card-edit"]'), null);
+  assert.ok(hubCard.querySelector('[data-testid="agent-group-card-uninstall"]'));
   assert.match(groupDetailSource, /data-variant="uninstall"/);
+});
+
+test('expert cards carry the same hover menu on the mine scope', async () => {
+  // 与团卡同交互；门控沿用详情页口径：编辑=本地（decision-4，无论安装态），
+  // 本地=删除（无论安装态），市场来源已安装=卸载。广场 scope 不出菜单。
+  assert.match(catalogPageSource, /triggerTestId="agent-card-more"/);
+  // 受控 open 态：与团卡菜单共享 CardMoreMenu 同一套语义
+  assert.match(catalogPageSource, /<CardMoreMenu/);
+  assert.equal((catalogPageSource.match(/role="menuitem"/g) || []).length, 3);
+  assert.match(
+    catalogPageSource,
+    /const canEdit = isMine && item\.source === 'local' && Boolean\(onEdit\);/,
+  );
+  assert.match(
+    catalogPageSource,
+    /const canDelete = isMine && item\.source === 'local' && Boolean\(onDelete\);/,
+  );
+  assert.match(
+    catalogPageSource,
+    /const canUninstall = isMine && item\.installed && item\.source !== 'local' && Boolean\(onUninstall\);/,
+  );
+  assert.match(
+    panelSource,
+    /onEdit=\{handleEdit\}\s*onDelete=\{requestDeleteAgent\}\s*onUninstall=\{requestUninstallAgent\}/,
+  );
+
+  const { CatalogPage } = await import('../node_modules/.cache/agent-management-layout/CatalogPage.mjs');
+  const { JSDOM } = await import('jsdom');
+  const baseProps = {
+    totalItems: 1,
+    query: '',
+    category: '',
+    status: 'success',
+    error: null,
+    busyIds: new Set(),
+    onCategoryChange() {},
+    onRetry() {},
+    onOpen() {},
+    onUse() {},
+    onReconnect() {},
+    onInstall() {},
+    onCreate() {},
+    onEdit() {},
+    onDelete() {},
+    onUninstall() {},
+  };
+  const localItem = {
+    id: 'expert-1',
+    runtimePackageName: 'expert-1',
+    displayName: '测试专家',
+    description: '测试',
+    category: '',
+    source: 'local',
+    installed: true,
+    connectionState: 'connected',
+    tags: [],
+    avatarUrl: null,
+  };
+  const mineMarkup = renderToStaticMarkup(
+    React.createElement(CatalogPage, { ...baseProps, scope: 'mine', items: [localItem] }),
+  );
+  const mineDoc = new JSDOM(mineMarkup).window.document;
+  assert.ok(mineDoc.querySelector('[data-testid="agent-card-more"]'));
+  assert.equal(
+    mineDoc.querySelector('[data-testid="agent-card-more"]').getAttribute('aria-expanded'),
+    'false',
+  );
+  assert.ok(mineDoc.querySelector('[data-testid="agent-card-menu"][role="menu"]'));
+  assert.ok(mineDoc.querySelector('[data-testid="agent-card-edit"]'));
+  assert.ok(mineDoc.querySelector('[data-testid="agent-card-delete"]'));
+  assert.equal(mineDoc.querySelectorAll('[role="menuitem"]').length, 2);
+  assert.equal(mineDoc.querySelector('[data-testid="agent-card-uninstall"]'), null);
+  // decision-4：本地专家未安装也保留编辑/删除入口（与详情页、团卡口径一致）
+  const uninstalledMarkup = renderToStaticMarkup(
+    React.createElement(CatalogPage, {
+      ...baseProps,
+      scope: 'mine',
+      items: [{ ...localItem, installed: false, connectionState: 'disconnected' }],
+    }),
+  );
+  const uninstalledDoc = new JSDOM(uninstalledMarkup).window.document;
+  assert.ok(uninstalledDoc.querySelector('[data-testid="agent-card-edit"]'));
+  assert.ok(uninstalledDoc.querySelector('[data-testid="agent-card-delete"]'));
+  const catalogMarkup = renderToStaticMarkup(
+    React.createElement(CatalogPage, { ...baseProps, scope: 'catalog', items: [localItem] }),
+  );
+  assert.equal(
+    new JSDOM(catalogMarkup).window.document.querySelector('[data-testid="agent-card-more"]'),
+    null,
+  );
+  const hubMarkup = renderToStaticMarkup(
+    React.createElement(CatalogPage, {
+      ...baseProps,
+      scope: 'mine',
+      items: [{ ...localItem, source: 'hub' }],
+    }),
+  );
+  const hubDoc = new JSDOM(hubMarkup).window.document;
+  assert.ok(hubDoc.querySelector('[data-testid="agent-card-uninstall"]'));
+  assert.equal(hubDoc.querySelector('[data-testid="agent-card-edit"]'), null);
+  assert.equal(hubDoc.querySelector('[data-testid="agent-card-delete"]'), null);
+});
+
+test('unrecognized stored runtime provider is passed through, never nulled', () => {
+  // 编辑器无法回填的存量 provider（后端白名单外的旧数据/未来值）：draft 记录
+  // passthrough，保存 payload 省略 runtime 键（后端按保留旧配置处理）。
+  // 开关拨动不得消费 passthrough：payload 的开关分支本就优先，保留透传才能
+  // 让「拨开又拨回」的往返保存仍是无操作，不静默清空存量配置。
+  assert.match(
+    panelSource,
+    /runtimePassthrough: detail\.runtime && !useExternalHarness \? \{ \.\.\.detail\.runtime \} : null,/,
+  );
+  assert.match(panelSource, /runtimePassthrough: null,\s*\};/);
+  assert.match(agentEditorSource, /\{ useExternalHarness: true, mcpRefs: \[\] \}/);
+  assert.doesNotMatch(agentEditorSource, /runtimePassthrough: null/);
+});
+
+test('save failures toast top-right without inline error and expert edit save announces success', () => {
+  // 重名预检与保存接口失败都走右上角错误 toast（inline:false），不再写进编辑器
+  // 左下角内联；表单字段校验（超长标签）仍保留 setCreateError 内联错误。
+  assert.match(
+    panelSource,
+    /showActionError\(t\('agentManagement\.states\.duplicateName'\), \{ inline: false \}\);/,
+  );
+  assert.match(
+    panelSource,
+    /showActionError\(t\('agentManagement\.group\.states\.duplicateName'\), \{ inline: false \}\);/,
+  );
+  assert.match(
+    panelSource,
+    /showActionError\(formatActionError\(error, t\('agentManagement\.form\.saveError'\)\), \{ inline: false \}\);/,
+  );
+  assert.match(
+    panelSource,
+    /formatActionError\(error, t\('agentManagement\.group\.form\.saveError'\), resolveAgentName\),\s*\{ inline: false \},/,
+  );
+  assert.match(panelSource, /variant: 'error', position: 'right'/);
+  assert.match(panelSource, /setCreateError\(t\('agentManagement\.form\.customTagTooLong'/);
+  // 编辑专家保存成功给右上角成功提示（与创建、专家团保存一致）
+  assert.match(
+    panelSource,
+    /if \(isEdit\) \{\s*showActionSuccess\(t\('agentManagement\.states\.updateSuccess', \{ name: draft\.name\.trim\(\) \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.updateSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('symlink rejection gets its own copy and expert editing hides the create tabs', () => {
+  // 符号链接拒收是加固新增的错误类：不能掉进「创建未完成/检查表单」兜底
+  // 文案（编辑场景两处都误导）。专家与团保存共用这条映射。
+  assert.match(
+    panelSource,
+    /if \(\/\^symbolic links are not allowed in package:\/i\.test\(normalizedMessage\)\) \{\s*return translate\('agentManagement\.states\.packageSymlinkRejected'\);/,
+  );
+  // 专家编辑态与专家团编辑器对齐：只留标题，不渲染创建页签，也不提供跨类型切换。
+  assert.match(
+    agentEditorSource,
+    /mode === 'edit' \? \(\s*<span>\{t\('agentManagement\.form\.editTitle'\)\}<\/span>/,
+  );
+  assert.match(panelSource, /onCreateGroup=\{editingId \? undefined : \(\) => confirmEditorSwitch\(/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.ok(messages.agentManagement.states.packageSymlinkRejected);
+  }
 });
 
 test('Expert Team editing reuses the create form and confirms member drift before saving', () => {
@@ -1324,6 +1553,12 @@ test('Expert Team editing reuses the create form and confirms member drift befor
   assert.match(panelSource, /setPendingMemberSync\(outcome\.needsMemberSync\)/);
   assert.match(panelSource, /handleGroupSave\(\{ forceMemberSync: true \}\)/);
   assert.match(panelSource, /agent-management-member-sync-confirm/);
+  // 面板切走清编辑态时确认框一并关闭：groupEditingId 已清，陈旧确认再点会落进
+  // 创建分支误报重名
+  assert.match(
+    panelSource,
+    /if \(view === 'group-create'\) \{\s*setGroupEditingId\(null\);\s*groupEditDetailRef\.current = null;[\s\S]*?setPendingMemberSync\(null\);\s*\}/,
+  );
   assert.match(panelSource, /openGroupDetail\(editedId, 'mine'\)/);
   for (const locale of ['zh', 'en']) {
     const messages = locale === 'zh' ? zhLocale : enLocale;

@@ -14,7 +14,15 @@ from openjiuwen.agent_teams.team_workspace.frontmatter import (
 )
 
 from jiuwenswarm.agents.harness.team import persona_lane_sync
-from jiuwenswarm.agents.harness.team.persona_lane_sync import sync_leader_prompt_lane
+from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+    OWNER_PROMPT_SEGMENT,
+    sync_leader_prompt_lane,
+)
+from jiuwenswarm.agents.swarm.group_org_bootstrap import (
+    _FOLLOWUP_PROMPT_SUFFIX,
+    _MEMBER_SILENCE,
+    _OWNER_PROMPT_SUFFIX,
+)
 
 TEAM = "jiuwen_team_web_demo"
 LEADER = "team-leader"
@@ -171,6 +179,91 @@ def test_edited_restore_delivers_edit_with_owner_segment(lane):
 
     _, body = _meta_of(lane)
     assert body == "新人设\n\n属主指令"
+
+
+def test_chat_restore_after_batch_sync_keeps_owner_segment(lane):
+    """The batch activation synced the full owner prompt (marker = sha(body));
+    a later chat-path restore spec carries the bare persona and cannot
+    re-derive the owner segment. Our own write must keep the segment instead
+    of stripping the leader's owner role.
+    """
+    body = f"旧人设\n\n{OWNER_PROMPT_SEGMENT}"
+    _write_lane(lane, body, baseline=body_sha256("V0"), propagated=body_sha256(body))
+
+    assert sync_leader_prompt_lane(_spec("旧人设")) is False
+
+    _, after = _meta_of(lane)
+    assert after == body
+
+
+def test_chat_restore_edit_after_batch_sync_preserves_owner_segment(lane):
+    """An edited persona lands and the owner segment survives the overwrite."""
+    body = f"旧人设\n\n{OWNER_PROMPT_SEGMENT}"
+    _write_lane(lane, body, baseline=body_sha256("V0"), propagated=body_sha256(body))
+
+    assert sync_leader_prompt_lane(_spec("新人设")) is True
+
+    meta, after = _meta_of(lane)
+    assert after == f"新人设\n\n{OWNER_PROMPT_SEGMENT}"
+    assert meta["propagated_sha256"] == body_sha256(after)
+
+
+@pytest.mark.parametrize(
+    "suffix", [_OWNER_PROMPT_SUFFIX, _MEMBER_SILENCE, _FOLLOWUP_PROMPT_SUFFIX]
+)
+def test_build_lane_group_suffix_survives_edit(lane, suffix):
+    """A build-written lane carries the group-chat suffix as its only storage;
+    an edited cold restore must re-append it instead of dropping it.
+    """
+    _write_lane(lane, f"旧人设\n{suffix}")
+
+    assert sync_leader_prompt_lane(_spec("新人设")) is True
+
+    meta, body = _meta_of(lane)
+    assert body == f"新人设{suffix}"
+    assert meta["propagated_sha256"] == body_sha256(body)
+
+
+def test_group_suffix_sync_is_idempotent(lane):
+    """The rewritten lane (persona + suffix) matches the next sync's output:
+    no second rewrite, no updated_at churn.
+    """
+    _write_lane(lane, f"旧人设\n{_OWNER_PROMPT_SUFFIX}")
+    assert sync_leader_prompt_lane(_spec("新人设")) is True
+    meta_before, _ = _meta_of(lane)
+
+    assert sync_leader_prompt_lane(_spec("新人设")) is False
+
+    meta_after, body_after = _meta_of(lane)
+    assert body_after == f"新人设{_OWNER_PROMPT_SUFFIX}"
+    assert meta_after["updated_at"] == meta_before["updated_at"]
+
+
+def test_batch_spec_keeps_group_suffix(lane):
+    """Stacked segments: the batch spec already carries the owner segment, so
+    only the lane's group-chat suffix is preserved on top of the new prompt.
+    """
+    _write_lane(lane, f"旧人设\n{_OWNER_PROMPT_SUFFIX}")
+
+    spec_prompt = f"新人设\n\n{OWNER_PROMPT_SEGMENT}"
+    assert sync_leader_prompt_lane(_spec(spec_prompt)) is True
+
+    _, body = _meta_of(lane)
+    assert body == f"{spec_prompt}{_OWNER_PROMPT_SUFFIX}"
+
+
+def test_own_write_with_group_suffix_repropagates(lane):
+    """Our previous write carried a group suffix (marker match): the next
+    edited restore re-delivers the persona and keeps the suffix.
+    """
+    body = f"旧人设{_MEMBER_SILENCE}"
+    _write_lane(lane, body, baseline=body_sha256("V0"), propagated=body_sha256(body))
+
+    assert sync_leader_prompt_lane(_spec("新人设")) is True
+
+    meta, after = _meta_of(lane)
+    assert after == f"新人设{_MEMBER_SILENCE}"
+    assert meta["propagated_sha256"] == body_sha256(after)
 
 
 def test_revert_to_prefix_of_own_previous_write_is_delivered(lane):

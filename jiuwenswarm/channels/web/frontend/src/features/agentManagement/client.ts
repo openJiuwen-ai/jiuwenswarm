@@ -35,7 +35,7 @@ export { AgentManagementError } from './port';
 export type { AgentCatalogListOptions, AgentInstallResult, AgentManagementClient, SkillListOptions } from './port';
 
 function agentTemplateWritePayload(draft: AgentDraft) {
-  return {
+  const payload = {
     id: draft.id,
     name: draft.name,
     description: draft.description,
@@ -44,10 +44,20 @@ function agentTemplateWritePayload(draft: AgentDraft) {
     skills: draft.skillRefs,
     mcps: draft.useExternalHarness ? [] : draft.mcpRefs,
     quickInputs: draft.suggestedPrompts.filter((prompt) => prompt.trim().length > 0),
-    ...(draft.useExternalHarness
-      ? { runtime: { provider_name: draft.externalHarnessProvider, config: {} } }
-      : {}),
   };
+  // runtime 三态（§3.7⑥）：开=编辑后的配置回写；关=显式 null 清空；存量
+  // provider 未识别=键缺席，后端按「保留旧配置」处理——原样回写会被后端
+  // provider 白名单拒绝，显式 null 则会静默清掉存量配置。
+  if (draft.useExternalHarness) {
+    return {
+      ...payload,
+      runtime: { provider_name: draft.externalHarnessProvider, config: draft.externalHarnessConfig },
+    };
+  }
+  if (draft.runtimePassthrough) {
+    return payload;
+  }
+  return { ...payload, runtime: null };
 }
 
 const POD_RETRY_INTERVAL_MS = 2_000;

@@ -169,6 +169,14 @@ export function normalizeAgentGroupDetail(raw: RawAgentGroupDetail, locale: Supp
   };
 }
 
+/** runtime.config 原样透传（§3.7⑥）：编辑回填靠它，保存才不会清空运行配置。 */
+function normalizeRuntimeConfig(raw: { runtime?: { config?: unknown } }) {
+  const config = raw.runtime?.config;
+  return config && typeof config === 'object' && !Array.isArray(config)
+    ? { config: config as Record<string, unknown> }
+    : {};
+}
+
 export function normalizeAgentTemplateListItem(raw: RawAgentTemplateListItem, locale: SupportedLocale): AgentCatalogItem {
   const source = normalizeAgentSource(raw.source);
   const identity = normalizeEquipmentIdentity(raw);
@@ -194,7 +202,7 @@ export function normalizeAgentTemplateListItem(raw: RawAgentTemplateListItem, lo
         }
       : {}),
     ...(typeof raw.runtime?.provider_name === 'string' && raw.runtime.provider_name
-      ? { runtime: { provider_name: raw.runtime.provider_name } }
+      ? { runtime: { provider_name: raw.runtime.provider_name, ...normalizeRuntimeConfig(raw) } }
       : {}),
   };
 }
@@ -217,7 +225,7 @@ export function normalizeAgentTemplateDetail(raw: RawAgentTemplateDetail, locale
       ? raw.pending_connectors.filter((item) => typeof item === 'string' && item.length > 0)
       : [],
     ...(typeof raw.runtime?.provider_name === 'string' && raw.runtime.provider_name
-      ? { runtime: { provider_name: raw.runtime.provider_name } }
+      ? { runtime: { provider_name: raw.runtime.provider_name, ...normalizeRuntimeConfig(raw) } }
       : {}),
   };
 }

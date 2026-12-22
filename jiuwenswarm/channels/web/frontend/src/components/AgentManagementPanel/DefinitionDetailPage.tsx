@@ -244,6 +244,20 @@ export function DefinitionDetailPage({
                 </>
               ) : (
                 <>
+                  {/* decision-4：本地专家编辑不以安装为前提（与团详情页、卡片菜单口径一致） */}
+                  {detail.source === 'local' ? (
+                    <button
+                      type="button"
+                      className="detail-action"
+                      disabled={busy}
+                      aria-busy={busy}
+                      onClick={() => onEdit(detail.id)}
+                      data-testid="agent-management-detail-edit-btn"
+                    >
+                      <EditIcon aria-hidden="true" />
+                      {t('agentManagement.actions.edit')}
+                    </button>
+                  ) : null}
                   {canDelete ? (
                     <button
                       type="button"
