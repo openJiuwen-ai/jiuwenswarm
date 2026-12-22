@@ -492,15 +492,19 @@ async def test_cancellation_propagates_and_releases_query_frame(state_host, monk
     assert (await _read(fixture))["loaded"] is False
 
 
-async def test_real_example_zip_and_command_use_host_context(state_host, tmp_path):
-    fixture = state_host
+async def _install_state_example(fixture, tmp_path):
     directory = Path(__file__).resolve().parents[3] / "examples/extensions_v2/session_state"
     archive = tmp_path / "session-state.zip"
     with ZipFile(archive, "w") as package:
-        for path in directory.iterdir():
-            package.write(path, path.name)
+        for name in ("manifest.json", "extension.py", "README.md", "README_EN.md"):
+            package.write(directory / name, name)
     assert (await fixture.host.manager.install([archive]))[0].status == "SUCCESS"
     await fixture.coordinator.register_session("session-a", "web")
+
+
+async def test_real_example_zip_and_command_use_host_context(state_host, tmp_path):
+    fixture = state_host
+    await _install_state_example(fixture, tmp_path)
     execute = AsyncMock(return_value=NativeCommandResult(None))
     record_context = AsyncMock()
     result = await dispatch_server_run_command(
@@ -515,9 +519,30 @@ async def test_real_example_zip_and_command_use_host_context(state_host, tmp_pat
     assert (await _read(fixture))["state"] == "ready"
 
 
+@pytest.mark.parametrize("code", ["DENIED", "STATE_UNAVAILABLE"])
+async def test_example_command_returns_only_query_error_without_fallback(state_host, tmp_path, code):
+    async def deny(event, ops, next_handler):
+        return {"deny": "private policy reason"}
+
+    await _install_state_example(state_host, tmp_path)
+    if code == "DENIED":
+        state_host.host.bus.register_event_handler("session.state", deny, {}, HandlerLevel.USER)
+    else:
+        state_host.server._runtime = None
+    execute = AsyncMock(return_value=NativeCommandResult(None))
+    record_context = AsyncMock()
+    result = await dispatch_server_run_command(
+        state_host.host.bus, state_host.context, command="session_state", args="",
+        origin=CommandOrigin("composer"), execute=execute, record_context=record_context,
+    )
+    execute.assert_not_awaited()
+    record_context.assert_not_awaited()
+    assert json.loads(result.output.text) == {"error": code}
+
+
 @pytest.mark.parametrize("entry", ["process_message", "execute_message", "process_message_stream"])
 @pytest.mark.parametrize("user_id", ["alice", "bob"])
-async def test_native_request_command_builds_its_own_usable_context(state_host, tmp_path, caplog, entry, user_id):
+async def test_native_request_command_builds_its_own_usable_context(state_host, tmp_path, entry, user_id):
     from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
     from jiuwenswarm.server.runtime.session.history_context import bound_history_context
@@ -538,13 +563,7 @@ async def test_native_request_command_builds_its_own_usable_context(state_host, 
             response = await self._process_message(request, schedule_session=False)
             yield AgentResponseChunk(request.request_id, request.channel_id, payload=response.payload)
 
-    directory = Path(__file__).resolve().parents[3] / "examples/extensions_v2/session_state"
-    archive = tmp_path / "native-session-state.zip"
-    with ZipFile(archive, "w") as package:
-        for name in ("manifest.json", "extension.py", "README.md", "README_EN.md"):
-            package.write(directory / name, name)
-    assert (await fixture.host.manager.install([archive]))[0].status == "SUCCESS"
-    await fixture.coordinator.register_session("session-a", "web")
+    await _install_state_example(fixture, tmp_path)
     adapter = JiuWenSwarmDeepAdapter()
     native = AsyncMock(return_value={"result_type": "text", "output": "native fallback"})
     adapter._handle_native_slash_command = native
@@ -559,16 +578,14 @@ async def test_native_request_command_builds_its_own_usable_context(state_host, 
         payload = chunks[-1].payload
     else:
         payload = (await getattr(facade, entry)(request)).payload
+    assert payload.get("source") == "extension", payload
+    view = json.loads(payload["output"])
     if user_id == "alice":
-        assert payload.get("source") == "extension", payload
-        view = json.loads(payload["output"])
         assert view == {"session_id": "session-a", "loaded": True, "generation": 1,
                         "state": "ready", "executions": []}
-        native.assert_not_awaited()
     else:
-        assert payload.get("source") != "extension"
-        assert "STATE_ACCESS_DENIED" in caplog.text
-        native.assert_awaited_once()
+        assert view == {"error": "STATE_ACCESS_DENIED"}
+    native.assert_not_awaited()
     assert bound_history_context("session-a") is None
     (tmp_path / "command-receipt.json").write_text(json.dumps({
         "entry": entry, "request_user": user_id, "request_channel": "web", "payload": payload,
