@@ -291,6 +291,71 @@ def load_checkpoint_snapshot(session_id: str, reference: Any, contexts: Any = No
         raise HistoryReplayError("The committed context snapshot is missing or invalid") from exc
 
 
+async def load_agent_snapshot(session_id: str, agent_id: str) -> ContextSnapshot | None:
+    """Read the effective context and replay boundary from one executor's committed state.
+
+    The native checkpoint reader uses the effective store without repairing or
+    deleting persisted state. The host loader handles both legacy snapshot files
+    and native version-2 context records.
+    """
+    from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import _read_member_state
+
+    state = await _read_member_state(session_id, agent_id, allow_memory=True, readonly=True)
+    reference = state.get(SNAPSHOT_KEY)
+    if reference is None:
+        return None
+    return await run_history_io(load_checkpoint_snapshot, session_id, reference, state.get("context"))
+
+
+async def read_mode_context_snapshot(session_id: str, mode: str) -> dict[str, Any] | None:
+    """Return detached structured messages for a native Agent or Team leader.
+
+    The caller selects a mode of the bound Session. Executor identities are
+    resolved by the host from its own state; no caller-supplied card ID or
+    filesystem path is accepted.
+    """
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata, normalize_switchable_session_mode, session_mode_switch_blocker,
+    )
+
+    if mode not in ("agent", "team"):
+        raise ValueError("context_snapshot mode must be agent or team")
+    metadata = await run_history_io(get_session_metadata, session_id, cache_bust=True, enable_writeback=False)
+    if (not metadata or normalize_switchable_session_mode(metadata.get("mode")) is None
+            or session_mode_switch_blocker(metadata) is not None):
+        return None
+    if mode == "agent":
+        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _AGENT_CARD_ID
+
+        agent_id = _AGENT_CARD_ID
+    else:
+        from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import _read_team_namespace
+
+        team_name = str(metadata.get("team_name") or "")
+        if not team_name:
+            return None
+        namespace = await _read_team_namespace(session_id, team_name, readonly=True)
+        leader = ((namespace.get("spec") or {}).get("agents") or {}).get("leader") or {}
+        agent_id = (leader.get("card") or {}).get("id")
+        if not isinstance(agent_id, str) or not agent_id:
+            context = namespace.get("context") or {}
+            member_name = context.get("member_name")
+            if context.get("role") != "leader" or not isinstance(member_name, str) or not member_name:
+                return None
+            agent_id = f"{team_name}_{member_name}"
+    snapshot = await load_agent_snapshot(session_id, agent_id)
+    if snapshot is None:
+        return None
+    return {
+        "mode": mode,
+        "agent_id": agent_id,
+        "contexts": {
+            context_id: {"messages": [message.model_dump(mode="json") for message in state["messages"]]}
+            for context_id, state in snapshot.contexts.items()
+        },
+    }
+
+
 def _replay_metadata(session_id: str, cursor: HistoryReplayCursor, covered: set[str],
                      voice_cursor: HistoryReplayCursor | None, voice_ids: set[str]) -> dict[str, Any]:
     value = {"version": 2, "session_id": session_id, "source": _cursor_payload(cursor),

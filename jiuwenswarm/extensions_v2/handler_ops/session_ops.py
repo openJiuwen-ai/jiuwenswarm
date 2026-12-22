@@ -1,9 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bound-session catalog: read-only event proxies plus existing append/file Ops.
+"""Bound-session catalog: event proxies and direct append, file and snapshot Ops.
 
-The older direct reader functions remain storage-level compatibility helpers;
-they are not the methods registered in the public Handler Ops catalog.
+The older paged transcript reader remains a storage-level compatibility helper.
 """
 
 from __future__ import annotations
@@ -139,6 +138,31 @@ async def session_messages(
     return await asyncio.to_thread(read_session_messages, context.session_id, limit, cursor)
 
 
+async def session_context_snapshot(
+    ops: EventHandlerOps, mode: str, *, hide_team_dm: bool = False,
+) -> dict[str, Any] | None:
+    """Read the committed model-context messages of the bound Session's executor.
+
+    Args:
+        ops: Handler operations with a host-bound SessionContext.
+        mode: Agent ("agent") or Team leader ("team").
+        hide_team_dm: Host's Team plugin-query visibility policy.
+
+    Returns:
+        Detached message lists by context ID, or None without a saved snapshot.
+    """
+    from jiuwenswarm.server.runtime.session.context_snapshot import read_mode_context_snapshot
+
+    context = _require_session(ops, "session.context_snapshot")
+    if not is_valid_session_id(context.session_id):
+        raise ValueError("invalid session_id")
+    if mode == "team" and hide_team_dm:
+        # A model snapshot can contain direct messages in several native
+        # message types, so the transcript's row-level filter is insufficient.
+        raise PermissionError("Team context snapshot is unavailable under hide_dm")
+    return await read_mode_context_snapshot(context.session_id, mode)
+
+
 async def session_append(
     ops: EventHandlerOps,
     message: object,
@@ -194,6 +218,7 @@ async def session_ops_build(
     next_handler: EventNext,
     *,
     bus: ExtensionEventBus | None = None,
+    hide_team_dm: bool = False,
 ) -> EventHandlerOpsBuilder:
     """Contribute the session namespace to the host's shared Ops catalog."""
     del ops
@@ -207,6 +232,11 @@ async def session_ops_build(
         builder.add_method("session", event_type.split(".", 1)[1], session_query_method(bus, event_type))
     builder.add_method("session", "state", session_query_method(bus, "session.state"))
     builder.add_method("session", "append", partial(session_append, bus=bus))
+
+    async def context_snapshot(ops: EventHandlerOps, mode: str) -> dict[str, Any] | None:
+        return await session_context_snapshot(ops, mode, hide_team_dm=hide_team_dm)
+
+    builder.add_method("session", "context_snapshot", context_snapshot)
     return builder
 
 
@@ -233,6 +263,7 @@ def register_session_ops(
     authorization_service=None,
     tag_service=None,
     measurement_service=None,
+    hide_team_dm: bool = False,
 ) -> None:
     """Register session capabilities before Registry initializes Ops once."""
 
@@ -277,7 +308,7 @@ def register_session_ops(
         ops: EventHandlerOps | None,
         next_handler: EventNext,
     ) -> EventHandlerOpsBuilder:
-        builder = await session_ops_build(event, ops, next_handler, bus=bus)
+        builder = await session_ops_build(event, ops, next_handler, bus=bus, hide_team_dm=hide_team_dm)
         builder.add_method("session", "id", session_id)
         builder.add_method("session", "surfaces", surfaces)
         builder.add_method("session", "version", version)

@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 编号 | S_06 / session-history-ops |
-| 最近修订日期 | 2026-10-31 |
+| 最近修订日期 | 2026-12-22 |
 | 关联特性与字段填写手册 | [F_16 追加](../features/F_16_session-append.md) / [F_18 查询](../features/F_18_session-messages.md) |
 
 本规约维护稳定边界和不变量。[F_16 第 3 节](../features/F_16_session-append.md#3-事件契约)逐字段说明事件输入、message/origin 嵌套字段和输出；[第 4 节](../features/F_16_session-append.md#4-方法契约)说明 append 参数、默认值、填写示例和迁移。[F_18 第 4 节](../features/F_18_session-messages.md#4-方法契约)独立说明 messages 的无参数调用、消息数组字段和错误；两份 feature 共用本规约，不复制另一套不变量。追加类型实现于 event_types/session_history.py，查询协议实现于 event_types/session_queries.py，不另维护一份完整 Schema。
@@ -78,3 +78,20 @@ event_types 只定义/校验/注册，history_events 触发，history_message �
 | toolResults[j].isError | bool，必有 | 工具结果状态 | 工具明确报错为 True，否则 False；不要与 assistant 可省略的字段混淆 | False |
 | toolResults[j].result | JSON 值，可缺省 | 存档中的公开工具结果 | 存档确有该结果时提供；不把 UI 进度或内部元数据当成结果 | {'ok': True} |
 | 不返回的字段 | handle/id/uuid/request_id/产品 extra | 无须填写 | Claude messages() 不带 compact 专用 handle；产品原始字段不混入此消息视图 | 追加后要核对行身份，使用 append 的真实提交回执 |
+
+
+## 6. session.context_snapshot：读取已提交的模型上下文
+
+`await ops.session.context_snapshot(mode="agent")` 读取当前绑定原生会话的单 Agent 已提交上下文，`mode="team"` 读取同一会话已提交的 Team Leader 上下文。该方法通过 `ops.build` 登记为直接读取方法，不启动同名查询事件。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| mode（参数） | `"agent"` 或 `"team"` | 指定会话内的执行模式。宿主解析执行者标识，调用者不能指定会话 ID、Agent Card ID 或路径 |
+| mode（返回） | str | 实际读取的模式 |
+| agent_id | str | 宿主解析的 Agent 或 Team Leader Card ID |
+| contexts | dict[str, dict] | 按原生 context ID 返回独立的消息集合。每个 context 含 messages，按模型上下文顺序排列 |
+| messages | list[dict] | 已提交的结构化消息副本，保留 role、content、metadata、tool_calls 和 tool_call_id 等原生消息字段；其中的 context_message_id 可用于身份比对 |
+
+- 读取宿主已提交的执行者 checkpoint；兼容由已提交引用指向的 v1 快照文件和 v2 原生 checkpoint 上下文。只返回消息内容及标识，不暴露 checkpoint 路径、原始存储状态或回放游标。修改结果字典不会改变保存状态。
+- 会话不存在、执行者固定、不属于可切换原生模式、尚无对应执行者或尚无有效快照时返回 `None`。存储损坏等读失败仍报错。调用不恢复历史、写入消息、发起模型调用或改变模式。历史文件可由宿主读取以校验快照回放边界。
+- 没有 SessionContext 抛 RuntimeError，非法 mode 或会话 ID 抛 ValueError。宿主的 Team `hide_dm` 为 True 时，Team 快照可能包含私聊内容，因此 `mode="team"` 抛 PermissionError；调用者不能更改此策略。
