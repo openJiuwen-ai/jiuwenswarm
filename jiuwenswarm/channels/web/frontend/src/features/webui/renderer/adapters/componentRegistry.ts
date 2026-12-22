@@ -1,5 +1,6 @@
 import { createRendererRegistry } from '../types.ts';
 import { WebUIBox } from './webuiBox/WebUIBox.tsx';
+import { WebUITitle } from './webuiTitle/WebUITitle.tsx';
 import { WebUIText } from './webuiText/WebUIText.tsx';
 import { WebUIButton } from './webuiButton/WebUIButton.tsx';
 import { WebUIInput } from './webuiInput/WebUIInput.tsx';
@@ -26,6 +27,7 @@ import { WebUIForm, WebUIFormItem } from './webuiForm/WebUIForm.tsx';
 import { WebUIDropdown } from './webuiDropdown/WebUIDropdown.tsx';
 import { WebUIIcon } from './webuiIcon/WebUIIcon.tsx';
 import { WebUIMediaSurface } from './webuiMediaSurface/WebUIMediaSurface.tsx';
+import { WebUIModeItem } from './webuiModeItem/WebUIModeItem.tsx';
 import { WebUIFileImport } from './webuiFileImport/WebUIFileImport.tsx';
 import { WebUIApplicationSurface } from './webuiApplicationSurface/WebUIApplicationSurface.tsx';
 
@@ -33,8 +35,10 @@ export function createComponentRendererRegistry() {
   return createRendererRegistry({
     Box: WebUIBox,
     Text: WebUIText,
+    Title: WebUITitle,
     Button: WebUIButton,
     Input: WebUIInput,
+    'Input.Password': WebUIInput,
     TextArea: WebUITextArea,
     Checkbox: WebUICheckbox,
     Modal: WebUIModal,
@@ -59,6 +63,7 @@ export function createComponentRendererRegistry() {
     Dropdown: WebUIDropdown,
     Icon: WebUIIcon,
     MediaSurface: WebUIMediaSurface,
+    ModeItem: WebUIModeItem,
     FileImport: WebUIFileImport,
     ApplicationSurface: WebUIApplicationSurface,
   });

@@ -374,6 +374,7 @@ TTSE is independent of Skill-body evolution and is controlled by `react.ttse` (a
 |---------|------|---------|-------------|
 | **Enable TTSE** | `react.ttse.enabled` | `false` | Mount `TTSERail` (Host skips if agent-core lacks it); also auto-acquires the observability provider for trajectory capture |
 | **Induce** | `react.ttse.evolve_enabled` | `true` | Induce FACT/TIP from trajectories |
+| **Self-check interval** | `react.ttse.review_interval` | `5` | Ordinary task iterations between self-checks; values below 1 fall back to 5 |
 | **Inject** | `react.ttse.inject_enabled` | `true` | Inject system-prompt guidance |
 | **Auto-dream** | `react.ttse.dream_enabled` | `true` | Silent bank hygiene |
 | **Embedding** | `react.ttse.embedding.*` | `${EMBED_*}` | Optional; hybrid recall when all three resolve |
@@ -787,3 +788,23 @@ trajectory_ui:
 Restart services after editing. Session archival requires an explicit operation; there is no scheduled automatic archival. These settings leave manual archive/delete operations and ordinary log/OTel file-exporter rotation available. Disk usage grows as history accumulates.
 
 When the SQLite schema is incompatible, the SQLite backup API first saves the old database, including committed WAL contents, as a standalone database. Only a successful backup permits rebuilding the active store. Archives keep the original filename and schema inside a sibling directory named `<database-filename>.schema-<old-version>.<UTC-timestamp>.<unique-id>.archive/`. They are never automatically expired or overwritten by later upgrades. Archive failure stops initialization and preserves the original database. Read archived history offline with tools compatible with its old schema; the current trajectory UI reads only the new database.
+
+
+## Remote ADX tools
+
+AgentOS uses `sandbox.type: adx-environment`. Deployment prepares the runtime, rootfs template, mounts and network policy; AgentServer binds the current node endpoint and credentials. Tool user/group names are resolved to numeric IDs in AgentServer before ADX dispatch. Existing files and workspace ownership are preserved.
+
+### Dataset evaluation
+
+Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to enter evaluation mode. The switch controls both history writes and capability assembly:
+
+Server evaluation clients select the standalone mode with `mode="normal"` when creating a session and sending requests. All channels (including Web) accept the mode; the Web UI offers no mode entry yet, so callers must pass the parameter explicitly. The server resolves the legacy `minimal` value to `normal`. The evaluation switch applies independently to Work, Code, and Normal.
+
+- Each single-agent Normal, Work or Code evaluation uses a fresh session ID. Send `session.create` and `chat.send` to the same Worker. Evaluation clients with a unique session ID can also send `chat.send` directly with explicit mode and project parameters.
+- A turn can include multiple model and tool calls. Collect the answer and usage from live responses. The Worker keeps metadata and prompt state in memory until the turn ends. It saves no transcript, checkpoint, context snapshot or usage ledger for recovery. Tool changes to the workspace persist. Evaluation reduces routine logging while retaining warnings and errors.
+- In evaluation mode, new single-agent sessions retain base prompts, file and shell tools, streaming, and context compression. Work and Code use the built-in filesystem tools and `todo_write`, with their existing image-read settings. Code also loads its existing project instruction files (`agent.md` and `claude.md`). Normal exposes `bash` and `read_file`, including its existing image-read capability.
+- Work and Code honor `progressive_tool_enabled` and `progressive_tool_optimize`. When progressive disclosure is enabled, `tool_search` and `tool_call` operate on registered deferred tools within the evaluation allowlist. Normal exposes its tools directly.
+- The first request skips optional plugins, MCP, user Rails, subagents, long-term memory, review, and approval. Set up the evaluation workspace and its execution boundary before starting the agent.
+- Evaluation disables next-input suggestions. Single-agent Work and Code text requests skip interactive A2UI instructions. Explicit A2UI client events still follow the configured A2UI settings.
+
+The option is disabled by default. Evaluation results apply to the reduced set of prompts and tools.

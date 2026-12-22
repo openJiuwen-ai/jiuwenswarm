@@ -1,6 +1,5 @@
 """Validate bundle delivery through the skill's actual packaging helper."""
 
-import importlib.util
 import json
 from pathlib import Path
 from zipfile import ZipFile
@@ -10,19 +9,7 @@ from openjiuwen.core.extension import ExtensionFailure
 from openjiuwen.core.extension.bundle import read_bundle_spec
 from openjiuwen.core.extension.package_manager import PackageManager
 
-
-SKILL_ROOT = (
-    Path(__file__).parents[3]
-    / "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities"
-    / "jiuwen-system-plugin-dev"
-)
-
-
-def _builder():
-    spec = importlib.util.spec_from_file_location("bundle_skill_builder", SKILL_ROOT / "scripts/build_package.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.build_package
+from .system_plugin_skill import load_script
 
 
 def _write_manifest(root: Path, document: dict) -> None:
@@ -47,7 +34,7 @@ def _source(root: Path) -> Path:
 
 
 def test_bundle_archive_is_readable_by_core_without_executing_members(tmp_path: Path) -> None:
-    archive = _builder()(_source(tmp_path / "source"), tmp_path / "bundle.zip")
+    archive = load_script("build_package").build_package(_source(tmp_path / "source"), tmp_path / "bundle.zip")
     with ZipFile(archive) as zip_file:
         assert {"manifest.json", "a/manifest.json", "b/manifest.json", "a/entry.py", "b/entry.py"} <= set(
             zip_file.namelist(),
@@ -55,6 +42,36 @@ def test_bundle_archive_is_readable_by_core_without_executing_members(tmp_path: 
     with PackageManager(tmp_path / "opened").open_source(archive) as opened:
         spec = read_bundle_spec(opened.root)
         assert {member.domain for member in spec.members} == {"agentserver", "gateway"}
+
+
+def test_bundle_can_have_several_members_in_the_same_domain(tmp_path: Path) -> None:
+    root = _source(tmp_path / "source")
+    document = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    document["members"].append({"path": "c"})
+    _write_manifest(root, document)
+    third = json.loads((root / "a/manifest.json").read_text(encoding="utf-8"))
+    third["package"]["id"] = "test.c"
+    _write_manifest(root / "c", third)
+    (root / "c/entry.py").write_text("pass\n", encoding="utf-8")
+    archive = load_script("build_package").build_package(root, tmp_path / "three.zip")
+    with PackageManager(tmp_path / "opened").open_source(archive) as opened:
+        domains = [member.domain for member in read_bundle_spec(opened.root).members]
+        assert domains.count("agentserver") == 2 and domains.count("gateway") == 1
+
+
+def test_browser_plugin_cannot_be_a_bundle_member(tmp_path: Path) -> None:
+    root = _source(tmp_path / "source")
+    browser = root / "b"
+    document = json.loads((browser / "manifest.json").read_text(encoding="utf-8"))
+    document["package"]["domain"] = "webui"
+    document.pop("extensions")
+    document["frontend"] = {"entry": "assets/index.mjs"}
+    (browser / "assets").mkdir()
+    (browser / "assets/index.mjs").write_text("export function register() {}", encoding="utf-8")
+    _write_manifest(browser, document)
+    with pytest.raises(ValueError, match="webui"):
+        load_script("build_package").build_package(root, tmp_path / "invalid.zip")
+    assert not (tmp_path / "invalid.zip").exists()
 
 
 @pytest.mark.parametrize("invalid", ["duplicate", "missing", "cycle", "nested", "excluded-entry"])
@@ -81,5 +98,5 @@ def test_invalid_bundle_cannot_be_delivered(tmp_path: Path, invalid: str) -> Non
     _write_manifest(root / "a", document)
     output = tmp_path / "invalid.zip"
     with pytest.raises((ExtensionFailure, ValueError)):
-        _builder()(root, output)
+        load_script("build_package").build_package(root, output)
     assert not output.exists()

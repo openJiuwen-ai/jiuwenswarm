@@ -9,7 +9,6 @@
   "webuiExtensions": {
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
-    "actionFailed": "The extension could not complete this action.",
     "retry": "Retry"
   },
   "pluginReplacement": {
@@ -2520,10 +2519,6 @@
   },
   "team": {
     "delivery": {
-      "system": "System notification",
-      "default": "Default delivery",
-      "noExplicitMode": "Private message (source and mode unspecified)",
-      "loading": "Loading",
       "refreshFailed": "Refresh failed; existing values are from the last observation",
       "missingRecord": "Delivery status unavailable. Any values shown are from the last update.",
       "requested": "Requested mode",
@@ -2531,9 +2526,8 @@
       "receiverDecision": "Receiver decision",
       "handled": "Handled",
       "pending": "Pending",
-      "unrecorded": "No receiver decision recorded yet",
       "unavailable": "No receipt yet",
-      "evidenceTip": "System notifications come from the framework. Default delivery means the sender omitted the mode. Jev does not route private messages. Handled means consumed, not task completion.",
+      "evidenceTip": "Jev does not route private messages. A handled receipt confirms message consumption only.",
       "modes": {
         "steer": "steer: notify at a tool boundary",
         "follow_up": "follow_up: process after the current task",
@@ -4750,6 +4744,7 @@
       "teamSkill": "Team skill",
       "nonTeamSkill": "Non-team skill",
       "sourceTimeout": "The online source search timed out",
+      "unsupportedSource": "This online source does not support search. Please choose another source.",
       "sourceStatus": {
         "success": "Available ({{count}})",
         "error": "Unavailable",
@@ -5295,6 +5290,7 @@
         "saveTokenFailed": "Failed to save token",
         "searchFailed": "Search failed",
         "downloadFailed": "Download failed",
+        "skillMdNotFound": "The download is incomplete or the package is missing SKILL.md. Please retry.",
         "tokenNotConfigured": "ClawHub CLI Token not configured. Please configure it first.",
         "skillAlreadyInstalled": "This skill is already installed",
         "httpError": "Request failed. Please check your token or try again later if you've been making frequent requests."
@@ -5313,7 +5309,16 @@
       },
       "errors": {
         "searchFailed": "Search failed",
-        "installFailed": "Install failed"
+        "installFailed": "Install failed",
+        "deleteFailed": "Delete failed. Please try again later.",
+        "publishFailed": "Publish failed. Please try again later."
+      }
+    },
+    "swarmskillshub": {
+      "errors": {
+        "detailNotFound": "Skill details were not found.",
+        "detailFailed": "Failed to load skill details. Please try again later.",
+        "recommendFailed": "Failed to load recommended skills. Please try again later."
       }
     },
     "marketplacesAvailable": "Available marketplaces: {{names}}",
@@ -7127,6 +7132,7 @@
       "builtinConflictTitle": "Built-in system plugin conflict",
       "builtinConflictHelp": "Ask the publisher to check the included plugins and exclusions. After the fix, quit the entire application and restart it.",
       "builtinId": "Plugin ID “{{id}}” is used by a built-in system plugin. Change package.id in manifest.json before reinstalling.",
+      "installIdentityMismatch": "The package ID or version does not match the selection for “{{id}}”. Nothing was installed.",
       "conflictTitle": "System plugin conflict",
       "conflictInvolved": "Plugins involved",
       "conflictChoose": "Choose a plugin to resolve",
@@ -7183,6 +7189,8 @@
       "switchVersion": "Switch version",
       "switchVersionConfirm": "Switch \"{{name}}\" from v{{installed}} to v{{target}}? The current version will stop running, but its files stay in the workspace and are not deleted, so you can switch back later.",
       "versionLoadFailed": "Version v{{version}} failed to load and was rolled back to v{{previous}}. Reason: {{error}}",
+      "versionNotSwitched": "The switch to v{{version}} was cancelled. v{{previous}} was kept.",
+      "versionNotConfirmed": "Could not confirm whether v{{version}} is active. v{{previous}} was kept. Refresh to check.",
       "versionUnavailable": "This version failed to load and cannot be selected",
       "busyMessage": "A running task is using this plugin. Wait for the task to finish or terminate it before trying again.",
       "hostVersionTooLow": "This WorkSwarm version is too low for the plugin. Upgrade WorkSwarm or install a compatible plugin version.",

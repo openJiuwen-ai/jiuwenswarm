@@ -21,21 +21,20 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 import yaml
-
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.core.sys_operation.cwd import get_cwd, init_cwd
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.prompts.prompt_attachment_manager import (
     PromptAttachmentKind,
 )
-
 from openjiuwen.harness.rails.base import DeepAgentRail
-from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
-    SystemPromptPriority,
-)
+
 from jiuwenswarm.agents.harness.common.prompt.deferred_tool_catalog import (
     RUNTIME_ENVIRONMENT_SECTION,
     register_deferred_tool_catalog_prefix,
+)
+from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
+    SystemPromptPriority,
 )
 from jiuwenswarm.agents.harness.common.prompt.shell_environment import (
     get_shell_capabilities,
@@ -48,18 +47,16 @@ from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
     multimodal_image_files_for_context,
     user_origin_attachment_content,
 )
-from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import AgentsMdPromptRail
-from jiuwenswarm.common.paths import (
-    get_agent_teams_dir,
-    get_config_dir,
+from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import (
+    AgentsMdPromptRail,
 )
 from jiuwenswarm.common.paths import (
+    get_agent_teams_dir,
     get_agent_workspace_dir,
+    get_config_dir,
     get_runtime_state_path,
     logger,
 )
-
-
 
 A4P_PROMPT_VERSION = "2026-10-19.1"
 # The model name a Team model-group pool gives every member; the router picks
@@ -149,7 +146,9 @@ class RuntimePromptRail(DeepAgentRail):
     def _apply_voice_summary_policy(self, ctx: AgentCallbackContext) -> None:
         """Apply voice receipt policy only when the optional module is present."""
         try:
-            from jiuwenswarm.server.runtime.session.session_receipts import apply_summary_policy
+            from jiuwenswarm.server.runtime.session.session_receipts import (
+                apply_summary_policy,
+            )
         except ModuleNotFoundError as exc:
             if exc.name != "jiuwenswarm.server.runtime.session.session_receipts":
                 raise
@@ -250,8 +249,12 @@ class RuntimePromptRail(DeepAgentRail):
         if not self._trusted_dirs or not callable(find_rails):
             return []
 
-        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import merge_permission_trusted_dirs
-        from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import AutoPermissionInterruptRail
+        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+            merge_permission_trusted_dirs,
+        )
+        from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import (
+            AutoPermissionInterruptRail,
+        )
         from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
             JiuwenSwarmPermissionInterruptRail,
         )
@@ -689,6 +692,10 @@ class RuntimePromptRail(DeepAgentRail):
                 "internal data and startup configuration directories. Write internal assets only when the user "
                 "requests their management. Verify the target and scope before changing an existing asset."
             )
+        if windows:
+            from jiuwenswarm.agents.harness.common.tools.windows_elevation import elevation_guidance
+
+            shell += "\n" + elevation_guidance(chinese)
         builder = self.system_prompt_builder
         language = "cn" if chinese else "en"
         builder.add_section(PromptSection(
@@ -729,7 +736,10 @@ class RuntimePromptRail(DeepAgentRail):
     def _ensure_code_context_prompt(self, mode: str) -> None:
         """Keep Code's continuation guidance when no processor rail is mounted."""
         from agent_gateway.common.mode_matrix import is_code_profile_mode
-        from openjiuwen.harness.prompts.sections.reload import CONTEXT_RELOAD_SECTION, build_reload_section
+        from openjiuwen.harness.prompts.sections.reload import (
+            CONTEXT_RELOAD_SECTION,
+            build_reload_section,
+        )
 
         builder = self.system_prompt_builder
         if is_code_profile_mode(mode) and not builder.has_section(CONTEXT_RELOAD_SECTION):
@@ -783,7 +793,9 @@ class RuntimePromptRail(DeepAgentRail):
         try:
             if not path.is_file() or path.resolve().parent != Path(self._project_dir).resolve():
                 return ""
-            from jiuwenswarm.agents.harness.common.rails.project_memory.files import MAX_MEMORY_CHARACTER_COUNT
+            from jiuwenswarm.agents.harness.common.rails.project_memory.files import (
+                MAX_MEMORY_CHARACTER_COUNT,
+            )
 
             with path.open(encoding="utf-8-sig") as handle:
                 return handle.read(MAX_MEMORY_CHARACTER_COUNT).strip()
@@ -795,17 +807,22 @@ class RuntimePromptRail(DeepAgentRail):
         ctx: AgentCallbackContext,
     ) -> dict[str, Any]:
         """Refresh runtime and git sections without touching the system prefix."""
-        runtime_state: dict[str, Any] = {}
-        state_path = get_runtime_state_path(self._session_id)
-        try:
-            with open(state_path, encoding="utf-8") as f:
-                loaded_state = yaml.safe_load(f) or {}
-                if isinstance(loaded_state, dict):
-                    runtime_state = loaded_state
-        except FileNotFoundError:
-            pass
-        except Exception as exc:
-            logger.warning("Failed to read runtime state file %s: %s", state_path, exc)
+        from jiuwenswarm.common import eval_sessions
+
+        runtime_state = eval_sessions.runtime(self._session_id)
+        if runtime_state is None:
+            runtime_state = {}
+            state_path = get_runtime_state_path(self._session_id)
+            try:
+                # Blocking read kept intentional: tiny YAML file, unchanged baseline path.
+                with open(state_path, encoding="utf-8") as f:  # noqa: ASYNC230
+                    loaded_state = yaml.safe_load(f) or {}
+                    if isinstance(loaded_state, dict):
+                        runtime_state = loaded_state
+            except FileNotFoundError:
+                pass
+            except Exception as exc:  # noqa: BLE001 - degrade to defaults, never fail the prompt
+                logger.warning("Failed to read runtime state file %s: %s", state_path, exc)
 
         configured_models: list[str] = []
         raw_available_models = runtime_state.get("available_models") or []
@@ -1064,7 +1081,9 @@ class RuntimePromptRail(DeepAgentRail):
             return
         resolution_error = False
         try:
-            from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+            from jiuwenswarm.agents.harness.common.a4p.runtime import (
+                is_a4p_preauthorization_active,
+            )
             from jiuwenswarm.agents.harness.common.tools.a4p_tools import (
                 get_a4p_supported_action_names,
             )

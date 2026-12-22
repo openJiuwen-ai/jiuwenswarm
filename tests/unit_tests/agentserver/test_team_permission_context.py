@@ -612,7 +612,7 @@ async def test_team_recovery_retains_or_commits_native_checkpoint(monkeypatch, c
         return True
 
     save = AsyncMock(side_effect=persist)
-    monkeypatch.setattr(team_permission_recovery, "save_context_snapshot", save)
+    monkeypatch.setattr(team_permission_recovery, "commit_context", save)
     state = SimpleNamespace(session_id=sid, team_name=TEAM, members={}, paused_intent=None)
     spec = SimpleNamespace(resolve_db_config=lambda: None)
 
@@ -864,3 +864,39 @@ async def test_non_web_team_does_not_migrate_or_project_web_selection(monkeypatc
     assert await team_helpers.resolve_team_permission_selection("non-web", manager) is None
     manager.get_team_agent.assert_not_called()
     checkpoint.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
+@pytest.mark.parametrize("enabled,expected", [(False, "full_access"), (True, "default")])
+def test_team_binding_distinguishes_always_on_checks_from_ordinary_approval(mode, enabled, expected):
+    from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
+
+    config = {"permissions": {"enabled": enabled, "always_on_components": ["host_guard"]}}
+    agents = {}
+    for role in ("leader", "teammate"):
+        rails, _ = build_member_capability_specs(config, mode, role, enable_permissions=True)
+        agents[role] = {"rails": [rail.model_dump() for rail in rails]}
+    spec = {"enable_permissions": True, "agents": agents}
+    assert team_helpers._bound_spec_permission_profile(spec) == expected
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "conflict", "malformed", "no_guard", "named"])
+def test_incomplete_or_inconsistent_ordinary_spec_cannot_imply_full_access(case):
+    from jiuwenswarm.agents.swarm.registry import PERMISSION_INTERRUPT
+
+    def policy(enabled):
+        return {"type": PERMISSION_INTERRUPT, "params": {
+            "permissions_config": {"enabled": enabled, "always_on_components": ["host_guard"]},
+        }}
+
+    agents = {role: {"rails": [policy(False)]} for role in ("leader", "teammate")}
+    if case == "named":
+        agents["expert"] = {"rails": [policy(True)]}
+    else:
+        agents["teammate"]["rails"] = {
+            "missing": [], "duplicate": [policy(False), policy(False)], "conflict": [policy(True)],
+            "malformed": [policy(0)], "no_guard": [{"type": PERMISSION_INTERRUPT, "params": {
+                "permissions_config": {"enabled": False},
+            }}],
+        }[case]
+    assert team_helpers._bound_spec_permission_profile({"enable_permissions": True, "agents": agents}) == "default"

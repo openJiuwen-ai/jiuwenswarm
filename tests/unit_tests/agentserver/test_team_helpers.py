@@ -4133,7 +4133,8 @@ async def test_cron_team_followup_retains_bounded_round_ownership(monkeypatch, r
 
     task = asyncio.create_task(_consume())
     try:
-        await asyncio.wait_for(interacted.wait(), timeout=1.0)
+        # Allow for cold imports and CI scheduling before checking round ownership.
+        await asyncio.wait_for(interacted.wait(), timeout=10.0)
         assert manager.is_round_owner("sess-cron-bounded", request_id) is True
         assert admission.is_user_active("sess-cron-bounded") is True
         assert (
@@ -11666,3 +11667,86 @@ async def test_login_namesake_without_credentials_clears_nothing(saved_team_sess
 
     assert saved_team_session.metadata()["model_selection"]["id"] == "mdl-paid"
     assert saved_team_session.store.get_team_selection("research") == saved_team_session.selection
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_drops_stale_team_idle_before_and_after_snapshot(monkeypatch):
+    """_consume_stream_with_query drops team.idle frames whose activity_epoch < last_accepted_epoch."""
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    tm = TeamManager()
+    broadcasted: list[dict] = []
+
+    async def _fake_broadcast(session_id: str, event: dict, *, channel_id: str | None = None) -> bool:
+        broadcasted.append(dict(event))
+        return True
+
+    monkeypatch.setattr(tm, "broadcast_event", _fake_broadcast)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: tm)
+
+    # First idle has epoch=0 while accepted_epoch is already 1 -> dropped before snapshot.
+    # Second idle has epoch=1; during _broadcast_member_execution_snapshot accepted_epoch
+    # advances to 2 -> dropped after snapshot!
+    # Third idle has epoch=2 -> delivered and settles last_idle_epoch=2.
+    tm.record_accepted_activity_epoch("sess-stale", "stream-x", 1)
+
+    snapshot_calls = 0
+
+    async def _fake_snapshot(channel_id: str, session_id: str, team_name: str) -> None:
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        if snapshot_calls == 1:
+            # Simulates a follow-up interact accepted during the 43ms snapshot await.
+            tm.record_accepted_activity_epoch(session_id, "stream-x", 2)
+
+    async def _fake_stream(**kwargs):
+        for epoch in (0, 1, 2):
+            yield SimpleNamespace(
+                type="message",
+                payload={
+                    "event_type": "team.idle",
+                    "member_count": 1,
+                    "members": {"team-leader": "ready"},
+                    "stream_id": "stream-x",
+                    "activity_epoch": epoch,
+                },
+                role=TeamRole.LEADER,
+            )
+
+    class _FakeRunner:
+        run_agent_team_streaming = staticmethod(_fake_stream)
+
+        @staticmethod
+        async def get_agent_team_monitor(team_name: str, session_id: str, hide_dm: bool = False):
+            return None
+
+    monkeypatch.setattr(team_helpers, "Runner", _FakeRunner)
+    monkeypatch.setattr(team_helpers, "_broadcast_member_execution_snapshot", _fake_snapshot)
+    monkeypatch.setattr(team_helpers, "ensure_team_evolution_watcher", lambda *args, **kwargs: None)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda session_id, **kwargs: {})
+    monkeypatch.setattr(team_helpers, "update_session_metadata", lambda **kwargs: None)
+    monkeypatch.setattr(team_helpers, "_persist_team_notice", lambda *a, **kw: None)
+
+    team_spec = SimpleNamespace(
+        team_name="team-stale",
+        language="cn",
+        leader=SimpleNamespace(member_name="team-leader"),
+    )
+
+    await team_helpers._consume_stream_with_query(
+        "web",
+        "sess-stale",
+        team_spec,
+        "hello",
+        round_id=1,
+    )
+
+    # Snapshot ran for epoch=1 and epoch=2 (NOT epoch=0).
+    assert snapshot_calls == 2
+    # Only epoch=2 emitted the idle close-up processing_status(false).
+    idle_terminals = [
+        ev for ev in broadcasted
+        if ev.get("event_type") == "chat.processing_status" and ev.get("is_processing") is False
+    ]
+    assert len(idle_terminals) == 1
+    assert tm.has_unsettled_accepted_activity("sess-stale") is False

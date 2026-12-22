@@ -127,7 +127,7 @@ def _install_product_hooks(
     monkeypatch.setattr(
         RuntimeSessionProvisioner,
         "_is_prewarm_model_eligible",
-        staticmethod(lambda _model: True),
+        staticmethod(lambda _model, _selection, _config: True),
     )
 
 
@@ -868,6 +868,33 @@ async def test_after_delivery_kvc_failure_is_logged_and_drained(
     assert warnings == []
     assert provisioner._participant_registry.target("created-session") is not None
     await provisioner.close_background_tasks()
+
+
+@pytest.mark.asyncio
+async def test_token_retry_uses_one_snapshot_for_permission_and_equipment(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    first = await provisioner.prepare_session_create(_input())
+    await provisioner.abort_session_provision(first)
+    reads = []
+    original = session_metadata.get_session_metadata
+
+    def read(session_id, *, cache_bust=False):
+        reads.append(session_id)
+        return original(session_id, cache_bust=cache_bust)
+
+    monkeypatch.setattr(session_metadata, "get_session_metadata", read)
+    retry = await provisioner.prepare_session_create(_input())
+    try:
+        assert not retry.result.created
+        assert retry.result.permission_selection == first.result.permission_selection
+        assert retry.result.session_equipment == first.result.session_equipment
+        assert reads == ["created-session"]
+    finally:
+        await provisioner.abort_session_provision(retry)
 
 
 @pytest.mark.asyncio

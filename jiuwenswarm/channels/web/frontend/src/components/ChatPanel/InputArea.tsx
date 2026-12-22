@@ -21,6 +21,7 @@ import {
   FormEvent,
   Fragment,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
   type SVGProps,
 } from 'react';
@@ -112,6 +113,7 @@ import {
   materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
+  replaceComposerDraftText,
   splitComposerSlashChip,
 } from './composerDraftHydrate';
 import {
@@ -172,6 +174,21 @@ import SkillIcon from '../../assets/agent-management/agent-skill.svg?react';
 import CommandIcon from '../../assets/chat/command.svg?react';
 import closeSvg from '../../assets/work-mode/close.svg?raw';
 import { insertPlainText } from '../../utils/textEditCommands';
+import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
+
+const pluginModelBeforeStyles: WebUIStyleOverrides = {
+  Button: {
+    className: 'chat-input-actions__plugin-btn',
+    iconClassName: 'chat-input-actions__plugin-btn-icon',
+    labelClassName: 'chat-input-actions__plugin-btn-label',
+  },
+  Dropdown: { className: 'chat-input-actions__plugin-dropdown' },
+  Box: { unstyled: true, className: 'flex min-w-0 items-center gap-1.5' },
+  Icon: { className: 'chat-input-actions__plugin-media' },
+  Avatar: { className: 'chat-input-actions__plugin-media' },
+  Image: { className: 'chat-input-actions__plugin-media' },
+  Text: { className: 'chat-input-actions__plugin-text' },
+};
 // 个人上下文图标——文档/知识库隐喻，与 SessionSidebar 的 personalContextNavIcon 同源内联 SVG。
 function PersonalContextIcon(props: SVGProps<SVGSVGElement>) {
   return (
@@ -439,9 +456,11 @@ interface InputAreaProps {
    * 真的空闲，空闲才会真正发送，不会重复触发。
    */
   onDrainTaskQueueIfIdle?: (sessionId: string) => void;
+  workContextActions?: ReactNode;
 }
 
 export type InputAreaHandle = {
+  replaceDraft: (text: string) => void;
   appendLocalFilePicks: (picks: LocalFilePick[]) => void;
 };
 
@@ -894,6 +913,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onRefreshGoal,
     onClearGoal,
     onDrainTaskQueueIfIdle,
+    workContextActions,
   },
   ref,
 ) {
@@ -1416,6 +1436,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hittOptionEnabled = useTeamSessionOptionEnabled('hitt');
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
+  // Metadata can count the first user message before team.runtime_ready binds the profile.
+  // Only a binding locks the editor, so keep this display fallback separate.
+  const firstTeamPermission = useSessionStore((s) => {
+    if (
+      !showTeamPermissionStatus || httpReadOnly || !isProcessing || teamDispatchScheduled || planActive ||
+      !activeSession || (activeSession.message_count !== 0 && activeSession.message_count !== 1) ||
+      activeSession.team_name || activeSession.cron_id || activeSession.agent_group_name
+    ) return null;
+    const selection = s.runtimes[activeSession.session_id]?.permissionSelection;
+    return selection && !selection.bound_team_name ? selection.profile : null;
+  });
   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
   // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁走入口隐藏（菜单项
   // 渲染条件），不通过置灰锁表达，也不外溢到这两个开关。
@@ -2633,8 +2664,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     ref,
     () => ({
       appendLocalFilePicks: acceptExternalLocalFilePicks,
+      replaceDraft(text) {
+        const editor = inputRef.current;
+        if (!editor) return;
+        replaceComposerDraftText(editor, text);
+        clearSelectedSkills(NEW_CONVERSATION_ID);
+        useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
+        setComposerSuggestion(null);
+        savedRangeRef.current = null;
+        editor.focus();
+        const selection = editor.ownerDocument.getSelection();
+        selection?.selectAllChildren(editor);
+        selection?.collapseToEnd();
+      },
     }),
-    [acceptExternalLocalFilePicks],
+    [acceptExternalLocalFilePicks, clearSelectedSkills],
   );
 
   useEffect(() => {
@@ -5701,7 +5745,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     ))}
                     teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
-                    selectedTeamPermission={boundTeamPermission ?? null}
+                    selectedTeamPermission={boundTeamPermission ?? firstTeamPermission}
                     onSavePermission={onSavePermission}
                     controlPending={permissionControlPending}
                     retryNeeded={(activeSessionId === NEW_CONVERSATION_ID || pendingPermissionChange) && !permissionControlPending}
@@ -5965,6 +6009,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           )} */}
 
                 {(isAgentMode || isTeamMode) && <ContextUsageIndicator />}
+
+                <WebUIHost
+                  slotId="conversation.input.model.before"
+                  layout="row"
+                  className={cx('chat-input-actions__plugin-slot', isListening && 'chat-input-actions__plugin-slot--hidden')}
+                  instanceClassName="flex min-w-0 items-center gap-1.5"
+                  styles={pluginModelBeforeStyles}
+                />
 
                 {isListening ? <RecordingWaveform level={audioLevel} /> : workMode === 'design' ? (
                   <DesignerModelSelector sessionId={activeSessionId ?? undefined}
@@ -6234,6 +6286,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {workMode === 'code' ? (
                   <CodeBranchSelector project={displayedProject} disabled={isProcessing} compact />
                 ) : null}
+                {workContextActions}
                 {projectDirError && !workDialogOpen ? (
                   <div className="app-toast-wrapper app-toast-wrapper--top-center">
                     <div

@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-12-17。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-19。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
 
 ## 范围与适用条件
 
@@ -11,8 +11,8 @@
 [组件目录](../../catalog/componentCatalog.ts) 列出前端可识别的组件。[渲染注册表](../../renderer/adapters/componentRegistry.ts) 为每个组件指定适配器。
 各端支持范围、属性、默认值及事件数据以 [S_17 组件属性规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md) 为准。
 
-槽位目录包含应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function` 与 `task.function.main`；
-其余 9 个槽位默认使用会话范围，设置槽位也允许显式应用范围。
+槽位目录包含应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main`；
+各槽位的作用域和容量见[槽位目录](../../../../../../../../resources/extensions_v2/webui/slots.json)。会话列表前后图标的上下文见[页面组合](S_03_page-composition.md#会话列表标题)。
 
 ## 表单、菜单与应用插槽
 
@@ -20,9 +20,11 @@
   低于 `visibleFrom` 指定的视口宽度时，容器退出布局，子树停止派发事件。尺寸、滚动与背景图行为见 [S_03 页面布局](S_03_page-composition.md)。
 - Image.fit 支持 contain/cover，preview=false 可用于 Logo 和宣传图。背景图和内容图均由插件提供 URL，不内置登录图片或官网样式。
 - Avatar 使用 props.children 声明原样显示的文本；src 传给 AntD，alt 只作为图片描述，gap、size、shape 使用原生行为。
-  style 只接受 backgroundColor、color（3/4/6/8 位 CSS 十六进制颜色）和 fontSize（1–4096 的数值像素）；gap 接受 0–4096。
+  AgentServer 下发的 style 只接受 backgroundColor、color（3/4/6/8 位 CSS 十六进制颜色）和 fontSize（1–4096 的数值像素）；gap 接受 0–4096。
   图像优先、加载失败后的 children 显示及文本缩放由 AntD 处理；允许空头像，不再接受 name。
   首字母、配色、字色和字号由插件声明，宿主不推导账号展示。显式 src 仍须为合法的非空资源地址。
+- Title 使用原生标题层级，显示本地化的 `value`。Text 保持普通文本语义。
+- Input 和 Input.Password 在挂载时将 `autoFocus` 交给 React。密码显隐由 Ant Design 在当前组件内管理，切换显隐不触发字段编辑或表单提交。
 - Input.autoComplete 为可选字符串，直接传给 AntD Input 的原生自动填充属性；插件可声明 off，但浏览器密码管理器可以忽略此偏好，宿主不承诺禁止保存密码弹窗。
 - Form 可匿名、可空，禁止嵌套。若提供标识，同一实例内按 `id ?? name` 唯一关联。无名 Form.Item 仅负责布局，可包含多个节点。
   具名 Form.Item 必须位于 Form 内，同一表单中的字段名按单段字面值解释且不得重复，每项直接绑定一个[支持的控件](../../../../../../../../resources/extensions_v2/webui/components/form-fields.json)。
@@ -47,6 +49,9 @@
   - 入口内的下拉菜单、气泡和弹窗挂载在当前原生对话框内，可以接收点击和焦点。
   - 入口打开时，原生对话框与 `inert` 阻止用户操作工作台。入口拦截键盘事件，内层 Modal 无法通过 Esc 请求取消。
 - application.sidebar.footer 是应用级 list 槽位，不依赖聊天 session；最多显示 3 个实例，优先显示有效帧，在左侧图标栏底部排列，每个实例最大宽度与侧栏一致、最大高度为 48px，超出内容由实例自身裁剪，宿主为底部保留 12px 间距。侧栏导航区高度不足时独立滚动，footer 位于该滚动区之外，始终完整显示。
+- conversation.input.model.before 是会话级 list 槽位，位于输入框下方工具栏的模型选择器左侧；横向排列、最多显示 3 个实例，优先显示有效帧，超出宽度由槽位容器裁剪以避免挤压模型名与发送按钮。录音态通过 CSS 隐藏容器，不卸载槽位实例。
+- task.mode.menu 是应用级 list 槽位，只接受 ModeItem 根（槽位规则 strictRoot），位于任务侧边栏顶部模式切换下拉菜单的内置模式项（工作 / Code / 设计 / ACP）下方并与之平级，不设分割线。宿主直接复用内置模式项的 DOM 与样式渲染图标、标题、副标题与右侧勾选态，顶部触发器同步显示当前选中的模式标题；点击启用项后收起菜单、按标准 `webui.dispatch` 派发 `ui.click`（若节点声明），并以同包同 `instanceKey` 打开应用级 `task.mode.main` 主页面（保留左侧会话栏）。
+- task.mode.main 是应用级 single 槽位（`keep-mounted`），与 `task.function.main` 一致，允许 Iframe 专用根与普通组件树。主页面沿用左侧会话栏；在自定义模式主页面点击“新建任务”或“定时任务”时重载当前插件页面而不离开该模式。主侧栏与 peek 侧栏共享同一份 `task.mode.menu` 挂载和模式项；已匹配到当前目标后若对应 ModeItem 消失，主页面关闭并回到会话列表。Iframe 根在主页面中隐藏宿主工具栏以铺满工作区。
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
 - `application.splash` 只接受 MediaSurface 根，由 WebUISplashGate 播放。每个启动标识最多自动尝试一次，门控开放前 `application.entry` 对话框不弹出。优先使用本轮 WebUI 发布清单，按 `order`、包 ID、视图 ID 升序选取第一项。只有未选中 WebUI 开场时才使用 Gateway 的有效提供者列表，保留停用、自定义顺序和无自定义时的配色优先规则，只取第一项。原有手动预览与主题规则不变。
 - 页面已有本轮索引地址时直接读取其声明。否则 `/extension-splash/hint` 的 `webuiCandidates` 只决定是否等待发布，明确无候选不等待，未知最多等待 3 秒，有候选的发现与准备阶段总计最多 30 秒。候选不授权加载未发布资源。选定前发布通知使旧查询失效，选定后失败、跳过、超时均结束本轮开场。选中包和依赖按发布顺序提前注册，同一激活的普通视图与设置项等配置就绪再开放，不重复注册。
@@ -57,7 +62,9 @@
 
 The host owns slot placement, baseline spacing, theme and lifecycle. Plugins declare page presentation through the exposed AntD and native layout properties; the renderer performs generic validation and adaptation without login-specific styling branches.
 
-Avatar passes props.children text, alt, gap, size, shape and controlled style directly to AntD, using src for images. AntD owns image priority, children rendering after image failure and text scaling. Empty avatars are allowed; name is rejected. Style accepts only backgroundColor/color in 3-, 4-, 6- or 8-digit CSS hexadecimal notation, and numeric fontSize from 1 to 4096 pixels; gap is numeric from 0 to 4096. Plugins provide initials, colors and typography. An explicit src must be a valid, nonempty resource address.
+Avatar passes props.children text, alt, gap, size, shape and controlled style directly to AntD, using src for images. AntD owns image priority, children rendering after image failure and text scaling. Empty avatars are allowed; name is rejected. AgentServer style accepts only backgroundColor/color in 3-, 4-, 6- or 8-digit CSS hexadecimal notation, and numeric fontSize from 1 to 4096 pixels; gap is numeric from 0 to 4096. Plugins provide initials, colors and typography. An explicit src must be a valid, nonempty resource address.
+
+Title renders a localized heading. Input and Input.Password pass autoFocus to React on mount. Toggling password visibility leaves the field value unchanged.
 
 Input.autoComplete is an optional string passed directly to AntD Input. Plugins may declare off; browser password managers can override this preference, so it does not guarantee suppression of browser credential prompts.
 
@@ -71,7 +78,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 
 ## 接口与不变量
 
-槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input 和 TextArea 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
+槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main`、`task.mode.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input、Input.Password 和 TextArea 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
 
 - C-01：`createCatalog` 拒绝重复组件、重复槽位、未声明的默认属性和白名单之外的组件事件。
 - C-02：组件事件白名单为 ui.click、ui.change、ui.values_change、ui.press_enter、ui.search、ui.clear、ui.select、ui.ok、ui.cancel。
@@ -93,6 +100,8 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   适配器校验目标包的槽位贡献；包、实例、会话身份不做字符串强制转换。
   同一宿主切换目标时，先释放旧挂载，再登记新挂载，随后才向匹配的插件发送 `ui.ready`。页内视图可以立即提交首帧。
   Runtime 按槽位挂载记录校验页内绘制目标。视图地址只用于区分自身画面和插件新增实例，不授予绘制权限。
+  除只接收会话行摘要的列表图标槽位外，已挂载的页内会话视图在 `ui.ready` 成功后可通过 [registerWsEventHandler](../../../../../../../../extensions_v2/webui/README.md#订阅当前会话的-websocket-事件) 接收当前会话的 WebSocket 事件。订阅随挂载生效，不依赖实例首帧，清屏和替换内容不撤销订阅。
+  订阅按事件名和会话 ID 匹配。连接断开时，旧连接的待投递事件失效，正在执行的回调失去写权限。仍挂载的视图在重连后沿用原订阅。
 - C-10：插件 registry 保留已下发树的只读快照，后续原始字典修改不改变已声明事件。
   门禁只保证进入事件链时有效，不锁住 Handler 的整个执行期。
 - C-11：独立前端协议管线只接受 events 节点，拒绝 action 和未知节点字段；规范化树与输入隔离并递归冻结。
@@ -100,16 +109,17 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 - C-12：Tabs 的内容节点使用与普通子节点相同的遍历器和预算，路径形如 `0.items.1.children.0`。
   Panel/Iframe 只能作为目录允许槽位的根节点，右侧面板根组件必须匹配其 `rootComponents`。
   其余槽位的 rootComponents 只声明可用的专用根组件，普通 Box/Card 等仍可作为根；
-  application.menu.main 和 task.function.main 均接受普通组件树。
+  application.menu.main、task.function.main 和 task.mode.main 均接受普通组件树。
 - C-13：交互绑定同时关联挂载句柄、实例、localFrameId 与节点。只有当前代次已确认显示、
   渲染成功且连接有效时才能发送。禁用或加载中的控件不能发送交互。禁用表单中显式启用的字段仍可触发表单变化。
   内容停用期间普通按钮保留原有外观，统一渲染器释放其事件绑定。关联表单的提交和重置按钮同时停用，避免触发表单操作。
-  Input 和 TextArea 的 ui.click 携带当前编辑值 `{value}`；只读时允许 ui.click，禁止 ui.change。
+  Input、Input.Password 和 TextArea 的 ui.click 携带当前编辑值 `{value}`；只读时允许 ui.click，禁止 ui.change。
 - C-14：replace、clear、断连、渲染失败或所属消费者释放均使旧节点绑定失效。
   同 revision 重建也分配新的 localFrameId；旧显示确认和失败反馈不能作用于新代次。
 - C-15：每次合法组件回调独立发送，包括值相同且前一个请求未完成的回调。
   等待回执期间绑定或代次失效时返回 `stale` 并保留已收到的回执，不表示服务端副作用已撤销。
-- C-16：渲染器只接受规范化节点，插件只能使用组件白名单内的样式。Form 和 Form.Item 允许声明 `className`，不加载外部样式表。宿主外观优先。
+- C-16：组件及语义区域采用 [S_17 第 2.1.1 节](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#211-组件样式与页内视图样式表) 的样式属性。组件根节点合并类名，宿主外观优先于同名内联属性。
+  页内视图的 CSS 归目标视图所有。声明实例与动态实例共享样式，隐藏但保留挂载时继续生效，最后一个实例释放或插件停用后移除。弹层沿用原生挂载容器。Popover 的 `className` 和 `style` 用于触发容器，弹层外观使用 `classNames` 和 `styles`。
   Box/Button 的 unstyled 外观使用原生元素，Button 仍保留禁用、可访问标签与事件派发语义。
 - C-17：WebUI 主题配置仅作用于 Provider 子树，使用宿主语义 token 和语言设置；
   Button 逐字显示插件标签，不自动在两个中文字之间添加空格。
@@ -126,17 +136,18 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   插件通过 minWidth 声明最小视口宽度，默认为 0；容器较窄时由外层横向滚动容器承载，
   不再提供宽度模式切换，容器尺寸变化不重建文档；replace 仍整树重建。重新加载操作重建当前文档；新标签页入口打开配置的 src 并隔离 opener。
   加载 15 秒后显示非阻塞慢加载提示，继续接受 load；超时不等同加载失败，load 不证明远端业务可用。
-- C-19：Input 和 TextArea 只为已绑定的 ui.change 派发 `{value, isComposing}`；组合输入结束发送一次提交值，
+- C-19：Input、Input.Password 和 TextArea 只为已绑定的 ui.change 派发 `{value, isComposing}`；组合输入结束发送一次提交值，
   其后浏览器重复的同值提交不再派发。未绑定 change 时允许本地编辑；disabled、readOnly 和断连时不派发。
   草稿重置遵循所在槽位的重绘策略。拒绝的更新保留当前草稿，清空发送空字符串。
   `maxLength` 由插件指定并交给原生控件处理，前端不据此过滤初始文本或编辑事件。
-- C-20：Input 和 TextArea 仅在声明 ui.press_enter 时将 Enter 回调派发为 `{value}`，value 取当前编辑值，允许空字符串。
+- C-20：Input、Input.Password 和 TextArea 仅在声明 ui.press_enter 时将 Enter 回调派发为 `{value}`，value 取当前编辑值，允许空字符串。
   只读时仍可接收已绑定的回车事件。禁用、断连、组合输入中、原生事件标记 isComposing 或 keyCode 为 229 时不派发。
   Enter 与 change 分别绑定，每次有效回调独立发送，不等待前一请求完成。可编辑的 TextArea 保留原生换行。
 - C-21：Switch 的 checked 优先于 defaultChecked，均未指定时初始化为 false；初始化和合法 replace 不派发事件。
   本地切换仅为已绑定的 ui.change 发送布尔值 `{checked}`；未绑定时仍可切换，disabled、loading 和断连时禁用。
   ui.click 独立绑定并携带切换后的 `{checked}`；同时绑定两项时，点击先派发 change，再派发 click。
-- C-22：Select 的 ui.select 发送本次选择的单个选项值 `{value}`，ui.search 发送 `{searchValue}`，ui.clear 发送 `{}`。
+- C-22：Select 的 `popupMatchSelectWidth` 只控制下拉列表的宽度匹配与虚拟滚动行为，选择框本身的宽度不变。
+  Select 的 ui.select 发送本次选择的单个选项值 `{value}`，ui.search 发送 `{searchValue}`，ui.clear 发送 `{}`。
   可选 ui.change 发送完整选择值 `{value}`，单选为字符串或数值，多选/tags 为数组，清空后分别为 null 和空数组。
   四项分别绑定，取消选项也发送 change；未绑定事件时仍可本地操作。disabled 或断连时禁用。
   change 检查模式、选项、重复值和 maxCount；禁用选项只能保留下发的初始选择，不能通过事件新增。
@@ -170,7 +181,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 - C-29：尺寸统一推荐 small/medium/large，sm/md/lg 为兼容别名并在前端准备阶段转换。
   Switch/Card 只有 small/medium 两档；Avatar 使用 `src` 指定图片地址，还接受 default（medium 的别名）与原有像素数值。
 - C-30：Button 和 Text 的文案统一使用字符串 `value`，不接受 `props.children` 或节点子组件；宿主将 `value` 映射为 React 子内容。
-  Text 样式对齐 Ant Design `Typography.Text`（`type`、`strong`、`italic`、`underline`、`delete`、`code`、`mark`、`keyboard`、`disabled`、`ellipsis`）；宿主 `appearance.style` 最后覆盖外观。
+  Text 样式对齐 Ant Design `Typography.Text`（`type`、`strong`、`italic`、`underline`、`delete`、`code`、`mark`、`keyboard`、`disabled`、`ellipsis`）；宿主 `hostStyle.style` 最后覆盖外观。
   Button 文案使用 `value`，样式对齐 Ant Design `Button` 属性（`type`、`color`、`variant`、`shape`、`size`、`danger`、`ghost`、`disabled`、`block`、`loading`、`href`、`target`、`icon`、`iconPlacement`、`aria-label`）：`color` 使用 Ant Design 预设色，`loading` 支持布尔或 `{delay}`，`href` 走 HTTP(S)/相对地址校验，`target` 需与 `href` 同时声明；纯图标按钮要求非空 `aria-label`。
 - C-31：Icon 是叶子组件，只接受图标白名单中的 `name`（含 `refresh` 兼容别名），不声明子节点与事件。
   `size` 可选 small/medium/large，兼容 sm/md/lg，缺省 medium；省略 `aria-label` 时按装饰图标渲染 `aria-hidden`，
@@ -212,8 +223,8 @@ Select 与 TreeSelect 的 ui.change 用于承载整体选择值，ui.select 仍�
 事件 data 中的文本按单字段 UTF-8 字节数校验，默认上限为 16 KiB；
 包含 action_id、args、data、node_key 和 revision 的完整 payload 序列化后按 maxFrameBytes 校验，默认上限为 256 KiB。
 前后端校验完整组件树，包括 Tabs 页签、Modal 自定义底栏和 Popover 正文。隐藏的节点也计入整树的深度与节点数量限制。
-Panel、Iframe、MediaSurface 和 ApplicationSurface 只能作为允许它们的槽位根节点。
-`application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function` 与 `task.function.main` 使用 application 范围，以当前 Web 连接为身份，不要求会话。
+Panel、Iframe、MediaSurface、ApplicationSurface 和 ModeItem 只能作为允许它们的槽位根节点。
+`application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用 application 范围，以当前 Web 连接为身份，不要求会话。
 `application.settings` 默认 session，允许按声明显式使用 application；两种范围的实例和挂载所有权隔离，
 清理会话不清理应用范围设置。其他槽位使用 session 范围。设置菜单、分类、位置及实例准入见
 [设置 location 规约](../../../../../../../../extensions_v2/docs/specs/S_18_settings-location.md)。

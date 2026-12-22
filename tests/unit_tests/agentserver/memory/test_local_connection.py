@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import yaml
 
+pytest.importorskip("jiuwen_memory_entry.local", reason="Local is retained but inactive with HTTP 0.2.2")
+
 from jiuwen_memory_entry.local import home as memory_home, install
 from jiuwen_memory_entry.local.discovery import ServiceUnavailable
 

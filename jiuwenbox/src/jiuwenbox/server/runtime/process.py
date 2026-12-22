@@ -37,7 +37,6 @@ import yaml
 
 from jiuwenbox import perf_trace
 from jiuwenbox.logging_config import configure_logging
-from jiuwenbox.supervisor.landlock import encode_landlock_payload
 from jiuwenbox.supervisor.id_map import install_identity_id_map
 from jiuwenbox.supervisor.posix_id import resolve_posix_id
 from jiuwenbox.models.policy import CgroupPolicy, NetworkMode, NetworkPolicy, SecurityPolicy
@@ -85,7 +84,10 @@ from jiuwenbox.supervisor.daemon_ipc import (
     recv_frame,
     send_frame,
 )
-from jiuwenbox.supervisor.landlock import encode_landlock_payload
+from jiuwenbox.supervisor.landlock import (
+    encode_landlock_launcher_payload,
+    encode_landlock_payload,
+)
 from jiuwenbox.supervisor.seccomp import build_seccomp_filter
 from jiuwenbox.supervisor.environment import build_process_env
 from jiuwenbox.supervisor.filesystem import materialize_directories, materialize_files
@@ -1236,7 +1238,7 @@ class ProcessRuntime(RuntimeAdapter):
         payload = self._landlock_payloads.get(sandbox_id)
         if payload is not None:
             return payload
-        payload = encode_landlock_payload(policy)
+        payload = encode_landlock_launcher_payload(policy)
         self._landlock_payloads[sandbox_id] = payload
         return payload
 

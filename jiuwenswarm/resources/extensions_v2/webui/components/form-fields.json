@@ -1,5 +1,6 @@
 {
   "Input": { "valuePropName": "value", "defaultValueProp": "defaultValue" },
+  "Input.Password": { "valuePropName": "value", "defaultValueProp": "defaultValue" },
   "TextArea": { "valuePropName": "value", "defaultValueProp": "defaultValue" },
   "Switch": { "valuePropName": "checked", "defaultValueProp": "defaultChecked" },
   "Checkbox": { "valuePropName": "checked", "defaultValueProp": "defaultChecked" },

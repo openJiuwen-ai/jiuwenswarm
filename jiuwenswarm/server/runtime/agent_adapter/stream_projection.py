@@ -16,6 +16,7 @@ from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.common.schema.message import EventType
 from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
 from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
+from jiuwenswarm.server.runtime.session.history_io import skips_process_history
 
 
 logger = logging.getLogger(__name__)
@@ -676,7 +677,7 @@ class StreamResponsePipeline:
                     await self.history_committer.persist_pending_final_text()
                     final_segment_started_at = None
 
-            if should_record:
+            if should_record and not skips_process_history(et):
                 payload_dict = dict(data.payload)
                 extra_fields = {
                     k: v
@@ -951,7 +952,7 @@ class StreamResponsePipeline:
                 await self.history_committer.persist_pending_final_text()
                 final_segment_started_at = None
 
-        if should_record:
+        if should_record and not skips_process_history(et):
             extra_fields = {
                 k: v for k, v in data.items() if k not in ("event_type", "content")
             }

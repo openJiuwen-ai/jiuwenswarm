@@ -30,6 +30,21 @@ HTTP 使用 `/api/v1/chat/completions`，上述对象为请求体；保留原有
 如果其他 USER 在 next 返回后移除了部分示例字段，提示消费者对缺失字段使用上述默认值；
 整个命名空间被移除或清空时，不添加示例提示块。
 
+### 用 `/report_preview` 验证 `ops.request.params()`
+
+使用已提供 `ops.request.params()` 的 Server，安装本目录的 1.1.0 版。把上面请求的
+`query` 改为 `/report_preview`，保留同一条请求里的 `extension_params`。
+`server.run_command` 的 USER Handler 在模型执行前调用 `await ops.request.params()`，
+只展示周报明确使用的三个字段。上述输入得到以下命令文本。
+
+```json
+{"style": "brief", "max_items": 3, "include_summary": false}
+```
+
+再直接发送一次 `/report_preview`，省略扩展字段。此时看到的是本次 `chat.params`
+补齐的默认值 `brief / 5 / true`。其他插件可以在同一有效请求的任意 Handler 中使用相同
+Ops，无需订阅 `prompt.context`。请求结束后无法用此方法查看上一条请求。
+
 日志 `CHAT_PARAMS_READY session=... request=...` 表示参数链已经过该 USER；确定性验收
 还需检查 Adapter 最终输入含规则，不能只以日志或模型回答为准。
 传 `max_items=0` 得到 `CHAT_PARAMS_DENIED`，原因码 `EXAMPLE_REPORT_INVALID_COUNT`，

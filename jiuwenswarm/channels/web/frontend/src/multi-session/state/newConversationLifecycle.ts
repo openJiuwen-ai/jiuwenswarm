@@ -139,6 +139,9 @@ export function registerCreatedConversation(
     is_processing: true,
   };
   locallyCreatedConversations.set(sessionId, session);
+  if (settings.mode === 'team' && session.permission_selection) {
+    useSessionStore.getState().setSessionPermissionSelection(sessionId, session.permission_selection);
+  }
   useSessionStore.getState().addSession(session);
   return session;
 }

@@ -9,7 +9,7 @@
 | 关联计划 | EXTV2-07 界面项声明、挂载与上行交互 |
 | 所属模块 | `jiuwenswarm/extensions_v2/webui/{contributions,adapter}.py` |
 | 设计依据 | [F_05 平台事件](F_05_platform-events.md)、[F_06 渲染服务](F_06_render-service.md)、[详细架构](../designs/extensions-v2-architecture.md) |
-| 最近一次修订日期 | 2026-12-17 |
+| 最近一次修订日期 | 2026-12-19 |
 | 方案状态 | 已实现 |
 
 ## 1. 问题与目标
@@ -88,7 +88,8 @@ flowchart LR
 | 槽位 | 展示模式 | 说明 |
 | --- | --- | --- |
 | `conversation.input.above` | `list` | 输入区上方，可并列多个实例 |
-| `conversation.input.below` | `single` | 输入区下方，只展示最新实例 |
+| `conversation.input.below` | `list` | 输入区下方，最多显示 2 个实例。支持已有会话（`session`），页内插件还支持新会话草稿（`draft`） |
+| `conversation.input.footer.actions` | `list` | 新会话工作栏右端，最多显示 3 个实例，仅供页内插件以 `draft` 作用域挂载 |
 | `conversation.panel.right` | `list` | 右侧工作区，可并列多个实例；插件实例与原生页签并列 |
 | `conversation.header.title.after` | `list` | 会话标题之后，横向排列；最多 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，横向排列；最多 3 个实例 |
@@ -114,10 +115,10 @@ flowchart LR
 离开菜单或任务页面查看聊天时，宿主保留已打开的应用范围页面及其 iframe，仅隐藏页面容器；
 返回同一入口复用原页面，选择其他插件页面时释放原页面。
 设置范围见 [S_18](../specs/S_18_settings-location.md)。
-平台在 `webui/constants.py` 的 `SLOT_SPECS` 中维护槽位的范围、展示模式和可选的 `max_instances`；
+AgentServer 从[槽位目录](../../../resources/extensions_v2/webui/slots.json)中读取带 `agentServer` 的声明，排除 `draft` 后生成 `SLOT_SPECS`。草稿视图的就绪和交互都在浏览器内处理。
 范围及目标字段见 [F_06 第 3.2 节](F_06_render-service.md#32-数据模型)。`list` 槽位默认不限制实例数，
 声明 `max_instances` 后，超过上限的新实例在 `render_core` 被拒绝，已有实例仍可更新；计数范围与容量组一致，
-会话槽位按会话、应用槽位按连接。前端 `catalog/slots.ts` 用相同的 `maxVisible` 截断显示，优先保留有效帧；仅错误实例在有空位时显示，同类实例按到达顺序排列。
+会话槽位按会话、应用槽位按连接。前端按 `maxVisible` 限制可见数量，输入区的显示上限不限制服务端登记数量。槽位优先保留有效帧；仅错误实例在有空位时显示，同类实例按到达顺序排列。
 当前标题后槽位为 2、头部操作区为 3、侧栏底部为 3。
 新增槽位还需要接入前端，不能只改后端表项；前端挂载方式见
 [F_08 第 4.5 节](F_08_frontend-render.md#45-会话与全局槽位的挂载)。
@@ -452,4 +453,4 @@ Chrome 159 使用 Web Client 的请求适配器，经本地测试通道调用 `W
 - 目录随生效记录刷新、包卸载后目录失效尚未单独验证；当前用例只覆盖实例清理。
 - 本地化资源已声明和校验，但尚未参与标题解析。
 - 界面项不支持运行时禁用、灰度或按用户过滤。
-- 当前槽位为 15 个位置：应用范围包含 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 和 `task.function.main`；其余 9 个位置默认使用会话范围，设置槽位还允许显式应用范围。新增槽位时，前后端登记的名称、范围、展示模式和可选实例上限（`max_instances` / `maxVisible`）必须一致，未知槽位或范围不一致的目标会被拒绝。
+- 槽位及其作用域见[第 3.3 节](#33-槽位)。只有支持 AgentServer 的槽位才登记服务端范围和容量限制。

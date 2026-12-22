@@ -18,6 +18,7 @@ from jiuwenswarm.extensions_v2.event_types.session_attach import register_sessio
 from jiuwenswarm.extensions_v2.event_types.session_detach import register_session_detach_event
 from jiuwenswarm.extensions_v2.event_types.session_end import register_session_end_event
 from jiuwenswarm.extensions_v2.event_types.session_history import register_session_history_events
+from jiuwenswarm.extensions_v2.event_types.session_measure import register_session_measure_event
 from jiuwenswarm.extensions_v2.event_types.session_start import register_session_start_event
 from jiuwenswarm.extensions_v2.event_types.session_queries import register_session_query_events
 from jiuwenswarm.extensions_v2.event_types.session_state import register_session_state_event
@@ -34,6 +35,7 @@ from jiuwenswarm.extensions_v2.handler_ops.request import register_request_ops
 
 if TYPE_CHECKING:
     from openjiuwen.core.events import EventHandlerOps, ExtensionEventBus
+    from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
     from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 
     from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
@@ -49,6 +51,7 @@ def register_event_types(
     webui.register_event_types(bus)
     register_chat_params_events(bus)
     register_context_usage_events(bus)
+    register_session_measure_event(bus)
     register_package_lifecycle_events(bus)
     register_prompt_context_events(bus)
     register_request_method_event(bus)
@@ -73,17 +76,20 @@ def register_handlers(
     webui: WebUIRuntime,
     *,
     file_service: SessionFileService | None = None,
+    surface_reader: Callable[[str], list[str]] | None = None,
     compact_service=None,
     authorization_service=None,
     request_invocation_guard: Callable[[EventHandlerOps], bool],
     tag_service=None,
+    measurement_service: SessionMeasurementService | None = None,
 ) -> None:
     """Register BUILTIN handlers for existing event types."""
 
     webui.register_handlers(bus)
     register_session_query_handlers(bus)
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
-                         authorization_service=authorization_service, tag_service=tag_service)
+                         authorization_service=authorization_service, tag_service=tag_service,
+                         measurement_service=measurement_service, surface_reader=surface_reader)
     register_authorization_lifecycle_handlers(bus, authorization_service)
     register_request_ops(bus, invocation_guard=request_invocation_guard)
     _register_team_ops(bus)

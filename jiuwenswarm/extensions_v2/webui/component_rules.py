@@ -76,6 +76,11 @@ def _load_component_rule(filename: str) -> dict[str, Any]:
 
 
 _BOX = _load_component_rule("box.json")
+_TITLE = _load_component_rule("title.json")
+_INPUT = _load_component_rule("input.json")
+# Only page and Gateway plugins support autoComplete on plain Input (S_17 section 4.4).
+_INPUT["props"].pop("autoComplete")
+_PASSWORD = _load_component_rule("input-password.json")
 _TEXT_AREA = _load_component_rule("textarea.json")
 _CHECKBOX = _load_component_rule("checkbox.json")
 _MODAL = _load_component_rule("modal.json")
@@ -84,10 +89,12 @@ _FORM = _load_component_rule("form.json")
 _FORM_ITEM = _load_component_rule("form-item.json")
 _FORM_BUTTON = _load_definition("form-button.json")
 FIELD_BINDINGS = _load_definition("form-fields.json")
+_PRESENTATION = _load_definition("presentation.json")
 
 # The same rule vocabulary as catalog/types.ts, without UI adapters or callbacks.
 COMPONENT_RULES: dict[str, dict[str, Any]] = {
     _BOX["name"]: _BOX,
+    _TITLE["name"]: _TITLE,
     _FORM["name"]: _FORM,
     _FORM_ITEM["name"]: _FORM_ITEM,
     "Text": {"props": {
@@ -106,16 +113,8 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "loading": union(BOOL, obj({"delay": NUMBER})), "href": TEXT, "target": token("_self", "_blank"),
         "icon": token(*WEBUI_ICON_NAMES), "iconPlacement": token("start", "end"), "aria-label": LOCALIZED_TEXT,
     }, "events": _FORM_BUTTON["events"]},
-    "Input": {"props": {
-        **INPUT_PROPS,
-        "ariaLabel": LOCALIZED_TEXT, "value": TEXT, "defaultValue": TEXT,
-        "placeholder": TEXT, "maxLength": INTEGER,
-        "allowClear": BOOL, "showCount": BOOL, "type": token("text", "email", "tel", "url", "password"),
-        "readOnly": BOOL,
-    }, "events": {
-        "ui.click": VALUE_TEXT, "ui.change": obj({"value": TEXT, "isComposing": BOOL}, "value", "isComposing"),
-        "ui.press_enter": VALUE_TEXT,
-    }},
+    _INPUT["name"]: _INPUT,
+    _PASSWORD["name"]: _PASSWORD,
     _TEXT_AREA["name"]: _TEXT_AREA,
     _CHECKBOX["name"]: _CHECKBOX,
     _MODAL["name"]: _MODAL,
@@ -136,6 +135,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "defaultValue": union(OPTION_VALUE, NIL, array(OPTION_VALUE)), "placeholder": TEXT, "allowClear": BOOL,
         "mode": token("multiple", "tags"), "maxCount": {"kind": "number", "integer": True, "min": 1},
         "maxTagCount": union(INTEGER, token("responsive")), "showSearch": BOOL,
+        "popupMatchSelectWidth": union(BOOL, NUMBER),
     }, "required": ("options",), "events": {
         "ui.change": obj({"value": union(OPTION_VALUE, NIL, array(OPTION_VALUE))}, "value"),
         "ui.select": obj({"value": OPTION_VALUE}, "value"),
@@ -226,6 +226,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "minWidth": {"kind": "number", "min": 0, "max": 4096},
         "icon": token(*WEBUI_ICON_NAMES),
         "permissions": array(TEXT),
+        "hideRoute": BOOL,
     }, "required": ("title",)},
     "Dropdown": {
         "props": {
@@ -246,7 +247,40 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "props": {"name": token(*WEBUI_ICON_NAMES), "size": SIZE, "aria-label": TEXT},
         "required": ("name",),
     },
+    "ModeItem": {
+        "props": {
+            "title": LOCALIZED_TEXT,
+            "description": LOCALIZED_TEXT,
+            "icon": token(*WEBUI_ICON_NAMES),
+            "disabled": BOOL,
+        },
+        "required": ("title",),
+        "events": {"ui.click": NO_DATA},
+    },
 }
+
+
+def _semantic_fields(spec: Mapping[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+    fields = {region: value for region in spec["regions"]}
+    if "popup" in spec:
+        fields["popup"] = obj({region: value for region in spec["popup"]})
+    return obj(fields)
+
+
+def _install_presentation_rules() -> None:
+    """Share semantic keys with the Web Client while retaining server style restrictions."""
+    style = obj({key: rule for key, rule in _BOX["props"]["style"]["fields"].items() if key != "backgroundImage"})
+    for component, spec in _PRESENTATION["components"].items():
+        props = COMPONENT_RULES[component]["props"]
+        if not spec.get("semanticOnly"):
+            props.setdefault("className", TEXT)
+            props.setdefault("style", style)
+        if "regions" in spec:
+            props["classNames"] = _semantic_fields(spec, TEXT)
+            props["styles"] = spec.get("serviceStyles") or _semantic_fields(spec, style)
+
+
+_install_presentation_rules()
 
 
 def finite_number(value: Any) -> bool:
@@ -431,9 +465,6 @@ def _validate_form_props(component: str, props: Mapping[str, Any]) -> str | None
         return "validateTrigger accepts false or field event names"
     if component == "Form.Item" and props.get("name") in ("__proto__", "constructor", "prototype"):
         return "invalid field name"
-    for style in (props.get("style", {}), *props.get("styles", {}).values()):
-        if "backgroundImage" in style or validate_props("Box", {"style": style}):
-            return "invalid form style"
     for rule in props.get("rules", ()):
         if not set(rule).difference({"message", "warningOnly"}):
             return "missing form constraint"
@@ -447,6 +478,12 @@ def _validate_form_props(component: str, props: Mapping[str, Any]) -> str | None
     return None
 
 
+def _uses_scope_class(value: object) -> bool:
+    if isinstance(value, str):
+        return any(token.startswith(_PRESENTATION["scopeClassPrefix"]) for token in value.split())
+    return isinstance(value, Mapping) and any(_uses_scope_class(child) for child in value.values())
+
+
 def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     """Validate types, required fields and dependent component properties."""
     rule = COMPONENT_RULES[component]
@@ -456,6 +493,16 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     for key, value in props.items():
         if key not in rule["props"] or not check_value(rule["props"][key], value):
             return f"invalid {component}.{key}"
+    if _uses_scope_class(props.get("className")) or _uses_scope_class(props.get("classNames")):
+        return "reserved view scope class"
+    if component not in ("Avatar", "Box"):
+        styles = props.get("styles", {})
+        regions = [value for key, value in styles.items() if key != "popup"]
+        regions.extend(styles.get("popup", {}).values())
+        if "style" in props:
+            regions.append(props["style"])
+        if any("backgroundImage" in style or validate_props("Box", {"style": style}) for style in regions):
+            return "invalid component style"
     if component in ("Form", "Form.Item"):
         return _validate_form_props(component, props)
     preference = props.get("preference") if component == "Switch" else None
@@ -570,6 +617,16 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
             return "invalid preview URL"
     if component == "Panel" and not props["title"].strip():
         return "title is required"
+    if component == "ModeItem":
+        title = props["title"]
+        titles = [title] if isinstance(title, str) else list(title.values())
+        if any(not value.strip() or len(value.encode("utf-8")) > 200 for value in titles):
+            return "invalid mode item title"
+        description = props.get("description")
+        if description is not None:
+            descriptions = [description] if isinstance(description, str) else list(description.values())
+            if any(not value.strip() or len(value.encode("utf-8")) > 400 for value in descriptions):
+                return "invalid mode item description"
     if component == "Iframe":
         title = props["title"]
         titles = [title] if isinstance(title, str) else list(title.values())
@@ -698,7 +755,7 @@ def validate_event_data(component: str, event: str, data: Mapping[str, Any], pro
         return False
     if component == "Button":
         return submits_form(props) or not data
-    if component in ("Input", "TextArea"):
+    if component in ("Input", "Input.Password", "TextArea"):
         return not (props.get("readOnly") and event == "ui.change")
     if component == "Slider":
         return slider_value_allowed(props, data["value"])

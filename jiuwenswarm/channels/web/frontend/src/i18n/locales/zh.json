@@ -9,7 +9,6 @@
   "webuiExtensions": {
     "startupFailed": "无法加载本次部署的工作台扩展。",
     "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
-    "actionFailed": "扩展未能完成此操作。",
     "retry": "重试"
   },
   "pluginReplacement": {
@@ -2520,10 +2519,6 @@
   },
   "team": {
     "delivery": {
-      "system": "系统通知（system）",
-      "default": "默认投递",
-      "noExplicitMode": "普通私信（未标注来源和模式）",
-      "loading": "正在获取",
       "refreshFailed": "更新失败，已有值为上次记录",
       "missingRecord": "本次未获取到投递状态，已有值为上次记录",
       "requested": "发送模式",
@@ -2531,9 +2526,8 @@
       "receiverDecision": "接收方决策",
       "handled": "已处理",
       "pending": "待处理",
-      "unrecorded": "暂无接收方决策记录",
       "unavailable": "暂无接收回执",
-      "evidenceTip": "系统通知由框架生成。默认投递表示发送者没有指定模式。私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
+      "evidenceTip": "私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
       "modes": {
         "steer": "steer：在工具调用边界通知",
         "follow_up": "follow_up：当前任务结束后处理",
@@ -4747,6 +4741,7 @@
       "teamSkill": "团队技能",
       "nonTeamSkill": "非团队技能",
       "sourceTimeout": "该在线源搜索超时",
+      "unsupportedSource": "该在线源不支持搜索，请更换来源。",
       "sourceStatus": {
         "success": "可用（{{count}}）",
         "error": "不可用",
@@ -5292,6 +5287,7 @@
         "saveTokenFailed": "保存 Token 失败",
         "searchFailed": "搜索失败",
         "downloadFailed": "下载失败",
+        "skillMdNotFound": "下载未完成或内容不完整，未找到 SKILL.md，请重试。",
         "tokenNotConfigured": "未配置 ClawHub CLI Token，请先配置",
         "skillAlreadyInstalled": "该技能已安装",
         "httpError": "请求失败，请检查token或者访问太频繁，稍后重试"
@@ -5310,7 +5306,16 @@
       },
       "errors": {
         "searchFailed": "搜索失败",
-        "installFailed": "安装失败"
+        "installFailed": "安装失败",
+        "deleteFailed": "删除失败，请稍后重试。",
+        "publishFailed": "发布失败，请稍后重试。"
+      }
+    },
+    "swarmskillshub": {
+      "errors": {
+        "detailNotFound": "未找到该技能的详情信息。",
+        "detailFailed": "获取技能详情失败，请稍后重试。",
+        "recommendFailed": "获取推荐技能失败，请稍后重试。"
       }
     },
     "marketplacesAvailable": "可用 marketplace: {{names}}",
@@ -7124,6 +7129,7 @@
       "builtinConflictTitle": "内置系统插件冲突",
       "builtinConflictHelp": "请发布方检查随应用提供的插件和排除配置，修正后完全退出并重新启动应用。",
       "builtinId": "插件 ID “{{id}}” 已被内置系统插件使用，请修改 manifest.json 中的 package.id 后重新安装。",
+      "installIdentityMismatch": "插件“{{id}}”的安装包与所选 ID 或版本不一致，本次未安装任何插件。",
       "conflictTitle": "检测到系统插件冲突",
       "conflictInvolved": "涉及插件",
       "conflictChoose": "选择要处理的插件",
@@ -7180,6 +7186,8 @@
       "switchVersion": "切换版本",
       "switchVersionConfirm": "将「{{name}}」从 v{{installed}} 切换到 v{{target}}？切换后当前版本将停止生效，但文件会保留在工作区（不会删除），之后可随时切回。",
       "versionLoadFailed": "版本 v{{version}} 加载失败，已恢复到 v{{previous}}，原因：{{error}}",
+      "versionNotSwitched": "未切换到 v{{version}}，已保留 v{{previous}}。",
+      "versionNotConfirmed": "暂时无法确认 v{{version}} 是否生效，已保留 v{{previous}}。请刷新后查看。",
       "versionUnavailable": "该版本加载失败，无法切换",
       "busyMessage": "存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。",
       "hostVersionTooLow": "当前 WorkSwarm 版本过低，无法使用该插件。请升级 WorkSwarm 或安装兼容的插件版本。",

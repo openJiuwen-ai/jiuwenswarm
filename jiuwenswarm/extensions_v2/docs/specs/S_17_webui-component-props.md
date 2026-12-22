@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-12-17 |
+| 最近修订 | 2026-12-19 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -12,8 +12,8 @@
 Ant Design 文档、示例插件、前后端规则表和已经安装的插件副本都不能独立定义另一套属性。
 后端负责最终拒绝非法输入，但“后端负责校验”不代表后端可以脱离本文件修改契约。
 
-前端可用组件见[组件目录](../../../channels/web/frontend/src/features/webui/catalog/componentCatalog.ts)。页内插件和 AgentServer 共用 Box、Form、Form.Item 与表单按钮的声明规则，并支持 Popover 和 TextArea。
-Gateway 使用独立校验器。Gateway 插件支持 Box 的既有顶层布局属性，不支持 `Box.props.style`、Popover 或 TextArea。
+前端可用组件见[组件目录](../../../channels/web/frontend/src/features/webui/catalog/componentCatalog.ts)。页内插件和 AgentServer 共用 Box、Form、Form.Item 与表单按钮的声明规则，并支持 Popover、TextArea、Title、Input 和 Input.Password。
+Gateway 使用独立校验器。Gateway 插件支持 Box 的既有顶层布局属性，不支持 `Box.props.style`、Popover、TextArea、Title、Input.Password、Input.autoFocus 或 Select.popupMatchSelectWidth。
 Gateway 支持 Form / Form.Item、MediaSurface、FileImport、Button.form、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface，暂不支持独立 Icon 节点和 Dropdown.icon。
 
 Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿主支持范围不同不代表可以恢复旧版 Button、Text 或 Avatar 属性。
@@ -70,8 +70,16 @@ Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿�
 普通数据数组不参与组件路径解析。
 
 Python `RenderNode.children=()` 是模型默认值，序列化时省略；直接构造 JSON 时，叶子组件应省略节点级 children，不能传 `children: []`。
-插件不能传入任意 `className`、`style`、`onClick`、`srcdoc` 或 ReactNode。Box、Avatar 和表单样式分别遵循第 4.1、4.19、4.22 节的白名单。
-宿主的 `appearance`、主题 token、连接状态和本地交互状态也不是插件 props。
+插件只能使用组件公开的样式属性。禁止传入任意事件回调、`srcdoc` 或 ReactNode。
+宿主的 `hostStyle`、主题 token、连接状态和本地交互状态也不是插件 props。
+
+#### 2.1.1 组件样式与页内视图样式表
+
+第 4 章各组件的字段表与[样式区域清单](../../../resources/extensions_v2/webui/components/presentation.json)共同定义可用属性。除仅开放语义区域的 Dropdown 外，清单内的组件支持可选的 `className`（字符串）和 `style`（React 驼峰属性对象）。Popover 的 `style` 和 `className` 作用于触发容器，`styles` 和 `classNames` 作用于弹层。Dropdown 只开放弹层语义区域，服务端下发的 `styles` 仅支持第 4.20 节的菜单宽度。声明了区域的组件还支持 `classNames` 与 `styles`，分别将区域映射到类名和样式对象。弹层区域按 `popup.root` 等嵌套对象传递。所有区域均可省略，不接受函数、未知区域或节点级 `part`。Form 的区域见第 4.22 节。类名中的 `webui-view-scope-` 前缀由宿主保留，适用于根节点与所有语义区域。
+
+页内插件的内联样式值为字符串或有限数值。Box 的背景图片仍填写图片地址。AgentServer 的样式沿用第 4.1 节 Box 的字段和尺寸约束，除 Box 外不接受 `backgroundImage`，Avatar 仍按第 4.19 节校验。Gateway 使用独立规则。组件先应用自身默认值，再应用插件内联样式，最后合并宿主外观，类名并存。样式表按浏览器层叠规则生效。
+
+可信页内插件可在 `registrar.view(id, { styleSheet })` 注册 CSS 文本。样式表属于目标视图，在本次插件激活期间由该视图的实例共享，覆盖其所属弹层。最后一个实例释放或插件停用后移除。支持选择器列表、嵌套样式、媒体查询、条件规则和关键帧动画。定位和层级可能超出视图的可见范围，作用域只限制样式匹配，不提供安全沙箱。`url()` 和 `image-set()` 的包内相对地址从插件包根目录解析。关键帧名称应直接写在样式表的动画声明或 `var()` 回退值中。运行时由自定义属性提供的动画名称不会自动转换。沿用宿主字体，不支持 `fonts`、`@font-face` 或 `@import`。渲染树不能声明 `styleSheet`。
 
 ### 2.2 基础类型、尺寸与默认值
 
@@ -114,13 +122,21 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | Form.Item | 见第 4.23 节 | 无名项用于布局；具名项在表单内绑定一个直接子控件 |
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
 | ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
+| ModeItem | 不允许 | 只能作为 task.mode.menu 的树根；由宿主模式菜单直接渲染标题、副标题、图标与勾选态 |
 | Tabs | 不允许 | 内容必须放在 items[].children |
 | 其余已实现组件 | 不允许 | 包括 Button、Text、Iframe、文件组件和媒体组件 |
 
-Panel / Iframe 只能作为允许其使用的槽位的树根。
+页内插件必须在清单中显式声明输入区视图的 `scope`。输入框下方的 `conversation.input.below` 在新会话欢迎页使用 `draft`，在已有会话中使用 `session`。工作栏右侧的 `conversation.input.footer.actions` 仅在新会话工作栏显示时挂载，作用域为 `draft`。显示名额见[槽位目录](../../../resources/extensions_v2/webui/slots.json)。
+草稿只在当前页面内生效，`ops.page.sessionId` 为 `undefined`。插件可用 `ops.page.workMode` 决定内容。仅输入框下方的草稿视图可调用 `ops.conversationInput.setDraft(text)` 用纯文本（字符串，最多 32768 个 UTF-16 码元）替换输入框内容，同时清空已选技能和技能位置，保留附件，不发送消息。输入框尚未挂载时调用不产生效果，已失效的调用会被拒绝。草稿不接收服务端帧，也不向服务端发送就绪通知。
+
+页内插件可在会话列表标题前后使用 `conversation.list.item.prefix` 和 `conversation.list.item.suffix`。
+每处显示一个 Icon 或关闭预览的 Image，禁止绑定交互。会话行上下文与布局见[页面组合](../../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md)。
+
+Panel / Iframe / ModeItem 只能作为允许其使用的槽位的树根。
 `conversation.panel.right` 的根白名单为 Panel / Iframe，二者的 title 同时作为右侧页签名称，可选的 icon 作为页签图标。
-`application.menu.main` 和 `task.function.main` 允许 Iframe 专用根，也允许普通组件树。
-`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
+`task.mode.menu` 只接受 ModeItem 根，点击后按同包同 `instanceKey` 打开 `task.mode.main` 并派发可选的 `ui.click`。
+`application.menu.main`、`task.function.main` 和 `task.mode.main` 允许 Iframe 专用根，也允许普通组件树。
+`application.menu`、`application.menu.main`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
 空对话也可挂载，切换会话不重新挂载入口、不改变实例归属或关闭已打开的页面。入口与页面共享包和实例标识。
 在应用作用域槽位的 Handler 中 `ops.session_context` 为 `None`，插件构造 `RenderTarget` 时应传 `session_id=""`（或直接复用 `request.target.session_id`）且不得声明 `scope="session"`；此前按会话作用域编写并强依赖 `ops.session_context` 或显式 `scope="session"` 的 `application.menu` 插件需移除会话依赖并重载/重装。
 切到聊天时，当前应用范围页面仅隐藏、保留实例与 iframe；返回同一入口不重建页面。
@@ -156,7 +172,7 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 
 ### 2.6 重渲染策略与本地状态
 
-`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件。其余槽位默认按新帧重建。非受控初始值通常在组件挂载时生效；Switch、Slider、TreeSelect 的默认值变化时重新初始化，默认值不变时保留本地编辑，新帧中的受控值会重新应用。Iframe 来源或权限变化时重新挂载文档。独立 Input 和 TextArea 的跨帧重置条件见 [Input](#44-input)。需要由服务端决定跨帧值时，使用受控属性（例如 Tabs.activeKey）并处理对应事件。
+`application.menu.main`、`task.function.main`、`task.mode.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件。其余槽位默认按新帧重建。非受控初始值通常在组件挂载时生效；Switch、Slider、TreeSelect 的默认值变化时重新初始化，默认值不变时保留本地编辑，新帧中的受控值会重新应用。Iframe 来源或权限变化时重新挂载文档。独立 Input 和 TextArea 的跨帧重置条件见 [Input](#44-input)。需要由服务端决定跨帧值时，使用受控属性（例如 Tabs.activeKey）并处理对应事件。
 
 ## 3. 嵌套数据结构
 
@@ -184,7 +200,7 @@ FileTree 子项路径必须以父目录路径加 `/` 为前缀。
 
 ## 4. 组件属性完整清单
 
-本章各表是该组件的全部顶层 props；表后列出依赖字段、交互和显示行为。
+本章各表和第 2.1.1 节共同定义组件的顶层 props；表后列出依赖字段、交互和显示行为。
 “必填”不包含子节点要求，子节点另见第 2.3 节。第 5 章列出事件 data 的完整结构。
 
 ### 4.1 Box
@@ -217,7 +233,7 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 
 `style` 是可选对象。完整字段和类型见 [box.json 的 props.style.fields](../../../resources/extensions_v2/webui/components/box.json)。
 字段名使用 React 的驼峰写法。浏览器解析 CSS 值，协议校验字段类型、枚举、尺寸和图片地址。
-不接受白名单外的字段，包括定位、层级、变换和可直接加载资源的样式简写。
+AgentServer 不接受白名单外的字段，包括定位、层级、变换和可直接加载资源的样式简写。
 
 | 用途 | 顶层属性 | 对应的 `style` 写法 |
 | --- | --- | --- |
@@ -251,8 +267,17 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 | `disabled` | boolean | 否 | — | 禁用文字样式 |
 | `ellipsis` | boolean | 否 | — | 单行省略 |
 
-省略 value 显示空文案，字号显示回退 medium；不接受任何 children 或事件。宿主 appearance.style 在适配器中最后覆盖排版样式。
+省略 value 显示空文案，字号显示回退 medium；不接受任何 children 或事件。宿主 `hostStyle.style` 在适配器中最后覆盖排版样式。
 天气等业务状态通过普通 Text.value 的本地化符号与文案、Text.type 的语义色表达；状态分级由插件负责，不新增专用组件或属性。
+
+#### 4.2.1 Title
+
+独立标题使用 Ant Design `Typography.Title`。两项属性均可省略，不接受子节点或事件。普通 Text 的排版规则保持不变。
+
+| 属性 | 类型 | 语义 |
+| --- | --- | --- |
+| `value` | LocalizedText | 标题文案，省略时为空 |
+| `level` | 1 至 5 的整数 | 对应 h1 至 h5，Ant Design 默认为 1，字号由主题决定 |
 
 ### 4.3 Button
 
@@ -305,9 +330,10 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 | `showCount` | boolean | 否 | — | 显示字符计数 |
 | `type` | `text` / `email` / `tel` / `url` / `password` | 否 | `"text"` | 输入类型 |
 | `readOnly` | boolean | 否 | — | 禁止编辑，点击与回车规则见第 5 章 |
-| `autoComplete` | string | 否 | — | Gateway 原生自动填充提示；浏览器可以忽略 off |
+| `autoComplete` | string | 否 | — | 页内插件和 Gateway 的原生自动填充提示，浏览器可以忽略 off |
+| `autoFocus` | boolean | 否 | — | 挂载时由 React 处理自动聚焦，更新属性不会重新请求焦点 |
 
-页内插件和 AgentServer 插件可为 Input 和 TextArea 指定 `maxLength`。前端将通过类型校验的值原样交给 Ant Design。
+页内插件和 AgentServer 插件可为 Input、Input.Password 和 TextArea 指定 `maxLength`。前端将通过类型校验的值原样交给 Ant Design。
 宿主不按此值拒绝或截断 `value`、`defaultValue` 或事件中的 `data.value`。保存时的业务校验由插件负责。
 第 2.2 节的文本字节数和整帧大小限制独立生效。Gateway 的独立校验器仍按 `maxLength` 校验 Input 初值和事件值。
 
@@ -316,6 +342,15 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 在保留组件树的槽位中，同一位置的独立 Input 在 `ariaLabel`、`type`、生效的 `defaultValue` 或事件绑定变更时重新初始化。未提供 `value` 时，仅更新 `placeholder` 等展示属性会保留草稿。绑定参数的对象字段顺序不影响判断。由 Form.Item 管理的 Input 使用表单本身的草稿规则。
 
 独立 Input 在输入法组合期间保留正在编辑的文本。组合期间收到的 `value` 不覆盖草稿，组合结束后收到的新帧会应用显式 `value`。同一 `value` 在新帧中重复下发时也会同步到输入框。
+
+#### 4.4.1 Input.Password
+
+[密码输入框](../../../resources/extensions_v2/webui/components/input-password.json) 独立声明属性和事件，支持 Form.Item 绑定。
+输入值、草稿和事件行为与 Input 一致。页内插件与 AgentServer 均可指定 `autoComplete`。不接受 `type`，显隐状态由 Ant Design `Input.Password` 管理。
+`visibilityToggle` 是可选布尔值，默认 `true`，设为 `false` 时隐藏切换按钮。仅使用原生图标，不接受受控显隐对象、回调或自定义图标。
+普通 `Input` 的 `type="password"` 仍只提供掩码输入。
+
+切换显隐不会修改字段值。密码掩码仅影响显示，绑定的输入事件和表单事件仍按第 5 章传送字段值。
 
 ### 4.5 Switch
 
@@ -352,6 +387,7 @@ checked 优先于 defaultChecked。支持 ui.click、ui.change，初始化不派
 | `maxCount` | integer（>= 1） | 否 | — | 多选或 tags 的最大选择数 |
 | `maxTagCount` | integer（>= 0） / `responsive` | 否 | — | 显示标签数量或自适应标签数量 |
 | `showSearch` | boolean | 否 | — | 允许搜索 |
+| `popupMatchSelectWidth` | boolean 或 number | 否 | — | 默认匹配选择框宽度。false 允许下拉框更宽并关闭虚拟滚动，数值指定下拉框宽度，最小宽度仍为选择框宽度 |
 
 options 的 value 非空、唯一且同类型；tags 仅接受字符串，允许创建非空新值。单选 value / defaultValue 为标量或 null，多选 / tags 必须为无重复数组，且不超过 maxCount。未提供 showSearch 时，准备阶段按是否声明 mode 决定。支持 ui.select、ui.change、ui.search、ui.clear，门禁见第 5 章。
 
@@ -579,6 +615,7 @@ FrontendOnly 模式通过 `file://` 加载本地前端，V2 iframe 使用基础�
 | `minWidth` | number（>= 0，<= 4096） | 否 | `0` | iframe 文档的最小宽度，单位 px；容器不足此宽度时由宿主外层提供横向滚动 |
 | `icon` | IconName | 否 | — | 右侧页签图标；省略时使用宿主默认插件图标，未知名称按非法属性拒绝 |
 | `permissions` | string[] | 否 | — | `src` 页面申请的浏览器能力。每项为单个非空名称，只含 ASCII 字母、数字、`-`、`_`、`.`。`srcDoc` 忽略该字段 |
+| `hideRoute` | boolean | 否 | `true` | 为 `true`（默认）时，宿主隐藏 iframe 控制栏中的来源地址和“在新窗口打开”链接，只保留刷新按钮；插件显式传入 `false` 时展示。仅影响展示，不改变沙盒、`allow` 或加载行为 |
 
 URL 额外拒绝控制字符、反斜杠、三斜杠开头、凭据、无效 authority 与端口。宿主基本沙盒为 `allow-scripts allow-forms allow-popups allow-modals allow-downloads`。
 
@@ -617,7 +654,7 @@ FrontendOnly mode loads the local frontend through `file://`. V2 iframes use the
 
 src 显式提供时须为非空合法 URL；允许仅有文本或空头像。图片优先，图片失败后的 children 显示、文本缩放和 gap 使用 AntD 原生行为。
 alt 只描述图片，不作为显示文本；宿主不从账号名推导首字素、配色或字号，相关展示由插件声明。
-style 不接受其他键，宿主 appearance.style 最后覆盖组件样式。size 的 default 别名映射为 medium，
+AgentServer 的 style 不接受其他键，宿主 `hostStyle.style` 最后覆盖组件样式。size 的 default 别名映射为 medium，
 数值只要求有限且在 1..4096，不额外要求整数。无节点级 children 或事件。
 
 ### 4.20 Dropdown
@@ -633,7 +670,7 @@ style 不接受其他键，宿主 appearance.style 最后覆盖组件样式。si
 | `align` | DropdownAlign | 否 | — | Gateway 菜单锚点与偏移 |
 | `autoFocus` | boolean | 否 | — | Gateway 菜单自动聚焦；显示回退 false |
 | `destroyOnHidden` | boolean | 否 | — | Gateway 菜单隐藏时销毁 |
-| `styles` | {root?: {width?: number}} | 否 | — | Gateway 菜单宽度，0..4096px；不接受其他样式字段 |
+| `styles` | {root?: {width?: number}} | 否 | — | 服务端菜单宽度，0..4096px。页内视图可用第 2.1.1 节的弹层语义区域 |
 
 items 必须非空，key 非空且唯一，label 去空白后非空。非空节点 children 与 icon 必须且只能提供一种；icon 模式要求非空 ariaLabel。支持 ui.select，仅允许选择有效未禁用项；菜单开关为本地状态。
 Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 label 节点数组只允许 Box、Text、Avatar、Image、Tag，
@@ -667,7 +704,7 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 | `validateTrigger` | 默认 onBlur。支持 onChange、onBlur、二者的数组或 false；关闭自动校验仍保留提交校验 |
 | `scrollToFirstError` | boolean 或 {focus?: boolean}，默认关闭 |
 | `autoComplete`、`aria-label` | 原生字符串，Form 不接受 `ariaLabel` 别名 |
-| `className`、`style` | 根节点类名和内联样式。样式限 Box 的 CSS 字段白名单，排除 backgroundImage，尺寸沿用第 4.1 节约束 |
+| `className`、`style` | 根节点类名和内联样式。样式规则见第 2.1.1 节 |
 | `classNames`、`styles` | root、label、content、help、helpItem、extra 可选，分别为类名字符串或上述样式对象。不接收函数，不加载外部样式表 |
 
 浏览器负责编辑和校验。保留挂载的隐藏页签和暂时停用保留字段值；断连、replace、clear、实例释放或内容销毁后重新初始化。
@@ -875,9 +912,9 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | --- | --- | --- | --- |
 | Button | ui.click | 普通和重置按钮为 {}；提交按钮直接携带已注册字段的键值对象 | 见第 4.3 节，字段必须属于关联表单且类型匹配 |
 | Form | ui.values_change | {changedValues, allValues} | 用户编辑后派发。变化字段非空且与当前字段值一致。初始化、重置不会派发 |
-| Input、TextArea | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
-| Input、TextArea | ui.change | value: string、isComposing: boolean（均必填） | 只读时禁止修改，组合输入期间 isComposing 为 true |
-| Input、TextArea | ui.press_enter | value: string（必填） | 页内插件与 AgentServer 的只读输入框仍可绑定回车。禁用、断连及输入法组合期间不派发。Gateway 独立校验器仍拒绝只读 Input 的回车事件 |
+| Input、Input.Password、TextArea | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
+| Input、Input.Password、TextArea | ui.change | value: string、isComposing: boolean（均必填） | 只读时禁止修改，组合输入期间 isComposing 为 true |
+| Input、Input.Password、TextArea | ui.press_enter | value: string（必填） | 页内插件与 AgentServer 的只读输入框仍可绑定回车。禁用、断连及输入法组合期间不派发。Gateway 独立校验器仍拒绝只读 Input 的回车事件 |
 | Popover | ui.change | open: boolean（必填） | 原生 onOpenChange 请求打开或关闭，且已绑定 |
 | Modal | ui.ok | {} | 点击默认确定按钮且已绑定 |
 | Modal | ui.cancel | {} | 取消按钮、右上角关闭按钮、遮罩或 Esc 触发原生 onCancel，且已绑定 |
@@ -944,9 +981,10 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | --- | --- | --- | --- |
 | Box | [共享规则](../../../resources/extensions_v2/webui/components/box.json)、[box.ts](../../../channels/web/frontend/src/features/webui/catalog/components/box.ts) | webuiBox：行列布局、尺寸、溢出与宿主覆盖 | 工作台组合视图、Token Weather、用户菜单布局 |
 | Text | basic.ts | webuiText：文案、语义色与排版 | 工作台文字、Token Weather、Tabs / Divider 内容 |
+| Title | [共享规则](../../../resources/extensions_v2/webui/components/title.json) | webuiTitle：本地化标题与标题层级 | 页内插件、AgentServer |
 | Button | basic.ts | webuiButton：标签、图标、链接、loading、点击 | 侧栏入口、任务入口、聊天头部、轮次用量与操作、登录 / 登出视图 |
 | Form、Form.Item | [表单](../../../resources/extensions_v2/webui/components/form.json)、[字段](../../../resources/extensions_v2/webui/components/form-item.json)、[按钮](../../../resources/extensions_v2/webui/components/form-button.json) | webuiForm、webuiButton：编辑、重置、校验与提交 | 页内插件、AgentServer，Gateway 仅支持既有登录子集 |
-| Input | input.ts | webuiInput：编辑、输入法组合、Enter | 插件输入与参数编辑 |
+| Input、Input.Password | [Input](../../../resources/extensions_v2/webui/components/input.json)、[Input.Password](../../../resources/extensions_v2/webui/components/input-password.json)、input.ts | webuiInput：编辑、输入法组合、Enter、自动聚焦与密码显隐 | 插件输入与参数编辑 |
 | TextArea | [共享规则](../../../resources/extensions_v2/webui/components/textarea.json)、[input.ts](../../../channels/web/frontend/src/features/webui/catalog/components/input.ts) | webuiTextArea：多行编辑、换行与自适应高度 | 页内插件、AgentServer |
 | Popover | [共享规则](../../../resources/extensions_v2/webui/components/popover.json) | webuiPopover：触发区、正文和开关请求 | 页内插件、AgentServer |
 | Modal | [共享规则](../../../resources/extensions_v2/webui/components/modal.json) | webuiModal：标题、正文、显隐和确定、取消事件 | 页内插件、AgentServer |
@@ -981,11 +1019,11 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | --- | --- | --- |
 | 首次欢迎页：application.entry | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIEntryHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIEntryHost.tsx) | Avatar、Card、Button、首次显示与关闭 |
 | 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx) | 应用作用域、按钮、头像、Dropdown 触发区与菜单 |
-| 任务功能入口：task.function | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx) | 入口组件、导航及应用作用域 |
-| 菜单 / 任务主页面：application.menu.main、task.function.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
+| 任务功能与模式菜单入口：task.function、task.mode.menu | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx)、[useWebUIModeItems.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIModeItems.tsx) | ModeItem 标题/副标题/图标/禁用态、单选互斥、顶部标题联动、下拉菜单收起及应用作用域 |
+| 菜单 / 任务 / 模式主页面：application.menu.main、task.function.main、task.mode.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
 | 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
 | 聊天标题和操作：conversation.header.title.after、conversation.header.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 文案、图标、Button 与 Dropdown |
-| 聊天输入区：conversation.input.above、conversation.input.below | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 输入、选择、禁用、草稿和局部布局 |
+| 聊天输入区：conversation.input.above、conversation.input.below、conversation.input.footer.actions、conversation.input.model.before | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx)、[InputArea.tsx](../../../channels/web/frontend/src/components/ChatPanel/InputArea.tsx) | 输入、选择、禁用、草稿、模型前窄态收起与局部布局 |
 | 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、状态与事件参数 |
 | 设置页：application.settings | [SettingsPageLayout.tsx](../../../channels/web/frontend/src/features/settings/SettingsPageLayout.tsx) | 表单组件、共享布局与滚动 |
 | 扩展设置（Gateway 包经共享目录，S_18） | [usePluginSettings.tsx](../../../channels/web/frontend/src/features/settings/registry/usePluginSettings.tsx) | 插件菜单按 location 合成，例如排在“扩展”之后；表单组件、FileImport、共享布局与滚动 |
@@ -995,7 +1033,7 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 
 普通槽位通过 [WebUIHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIHost.tsx) 挂载实例；
 右侧页签由 useWebUIPanels 管理，二者共用 WebUIInstanceView 和运行时的挂载租约。
-宿主 React props（如 appearance、layout、active）不属于第 4 章的插件 props，不可直接下发到渲染树。
+宿主 React props（如 hostStyle、layout、active）不属于第 4 章的插件 props，不可直接下发到渲染树。
 
 ## 7. 变更同步与验收
 
