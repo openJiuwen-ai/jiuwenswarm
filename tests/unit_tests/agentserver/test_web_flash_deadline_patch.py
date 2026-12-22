@@ -12,7 +12,6 @@ a nested declaration must resolve exactly as before.
 from __future__ import annotations
 
 import contextlib
-import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -228,7 +227,6 @@ def test_patch_skips_runtime_whose_resolver_takes_tool_name_by_keyword_only(
 
 
 def test_patch_skips_without_raising_when_resolver_has_no_introspectable_signature(
-    caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ``inspect.signature(type)`` raises ValueError (no text signature). The
@@ -240,16 +238,21 @@ def test_patch_skips_without_raising_when_resolver_has_no_introspectable_signatu
         AbilityManager, "_timeout_seconds_from_args", staticmethod(type)
     )
 
-    with caplog.at_level(
-        logging.DEBUG,
-        logger=patch_logger.name,
-    ):
-        assert apply_web_flash_deadline_patch() is False
+    # ``setup_logger()`` (run at import of common.utils) sets propagate=False on
+    # the ``jiuwenswarm`` namespace logger, so records never reach the root
+    # handler caplog relies on. Intercept ``debug`` on the module logger
+    # directly instead of depending on propagation or the pytest version.
+    debug_calls: list[str] = []
+
+    def _record_debug(message: str, *args: Any) -> None:
+        debug_calls.append(message % args if args else message)
+
+    monkeypatch.setattr(patch_logger, "debug", _record_debug)
+
+    assert apply_web_flash_deadline_patch() is False
 
     assert _resolver() is type
-    skip_lines = [
-        r.getMessage() for r in caplog.records if "patch skipped" in r.getMessage()
-    ]
+    skip_lines = [message for message in debug_calls if "patch skipped" in message]
     assert len(skip_lines) == 1
     assert "no signature available" in skip_lines[0]
 
