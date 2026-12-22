@@ -116,6 +116,13 @@ test('only model output truncation gets the output limit guidance', () => {
   }
 });
 
+test('sse outbound overflow uses the reload guidance', () => {
+  assert.equal(
+    describeChatError({ code: 'SSE_OUTBOUND_OVERFLOW' }, 'SSE outbound queue overflow', t),
+    '<chat.sseOutboundOverflow>',
+  );
+});
+
 test('errors without a known code are shown as-is', () => {
   assert.equal(describeChatError({}, RAW, t), RAW);
   assert.equal(describeChatError({ code: 'something_else', upstream: true }, RAW, t), RAW);
