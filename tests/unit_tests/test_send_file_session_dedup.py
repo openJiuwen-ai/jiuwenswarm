@@ -890,7 +890,10 @@ async def test_flash_cross_request_postprocess_dedup(tmp_path, monkeypatch, scen
     session = types.SimpleNamespace(get_session_id=lambda: sid)
     server = _install_push_server(monkeypatch)
     monkeypatch.setattr(file_transfer_config, "get_file_transfer_config", lambda: types.SimpleNamespace(enabled=False))
-    monkeypatch.setattr("jiuwenswarm.server.runtime.session.session_history.append_history_record", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+        lambda *a, **k: None,
+    )
 
     async def mark(**kwargs):
         temp = path.with_suffix(".tmp")
