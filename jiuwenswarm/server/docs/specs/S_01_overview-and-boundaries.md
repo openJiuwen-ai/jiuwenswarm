@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_01 / overview-and-boundaries |
 | 关联模块 | jiuwenswarm/server/ |
-| 最近一次修订日期 | 2026-12-20 |
-| 关联 feature | [外接记忆观测](../../../agents/harness/docs/features/F_08_memory-provider-observability.md) |
+| 最近一次修订日期 | 2026-10-15 |
+| 关联 feature | 暂无 |
 
 ## 范围 / 边界
 
@@ -113,11 +113,6 @@ parse_dotenv_early                # 零依赖早期
   → await stop_event.wait()
   → finally: cleanup                # usage_reconciler.stop → MCP registry stop → HTTP stop → server.stop() → sandbox DELETE + runner.stop → perf flush → observability shutdown → history.flush
 ```
-
-`AgentWebSocketServer.stop()` 在主服务停止后等待当前事件循环的外接记忆任务收尾。
-agent-core 的 `drain_external_memory` 默认给后台任务 5 秒，超时后取消并清理，随后关闭插件。
-再由既有观测生命周期刷新和关闭导出器。未加载外接记忆或 SDK 不提供该接口时沿用原关闭路径。
-单个插件的收尾失败不应阻断其余服务清理。
 
 ### P2：请求处理流水线（WS / HTTP 汇合）
 
