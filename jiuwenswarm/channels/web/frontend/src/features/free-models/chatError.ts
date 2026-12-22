@@ -99,6 +99,7 @@ export function describeChatError(
   if (MODEL_OUTPUT_LIMIT_PATTERN.test(rawErrorMsg)) return t('chat.modelOutputLimit');
   const code = typeof payload.code === 'string' ? payload.code : '';
   if (code === 'model_not_configured') return t('chat.modelNotConfigured');
+  if (code === 'SSE_OUTBOUND_OVERFLOW') return t('chat.sseOutboundOverflow');
   const lifecycleKey = LIFECYCLE_ERROR_KEYS[code];
   if (lifecycleKey) return t(lifecycleKey);
   // 部分路径只在 error/detail 字符串里带 WORKSPACE_QUOTA_EXCEEDED。
