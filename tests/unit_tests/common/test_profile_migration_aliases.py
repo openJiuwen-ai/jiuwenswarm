@@ -145,3 +145,13 @@ def test_profile_migration_creates_runtime_state_link_without_legacy_data(tmp_pa
     assert (root / "runtime_state").resolve() == state.resolve()
     assert paths.is_migration_link(root / "config" / "runtime_state")
     assert (root / "config" / "runtime_state").resolve() == state.resolve()
+    # 迁移为先建 config/runtime_state 兼容链接会创建空 config 目录（无
+    # prepare_workspace 播种环节），_resolve_paths 不能把空目录当作
+    # "工作区已初始化"，须回退包内 resources 模板；否则独立启动的进程
+    # （supervisor spawn 的 worker）get_config 直接 FileNotFoundError
+    monkeypatch.setattr(paths, "_initialized", False)
+    monkeypatch.setattr(paths, "_config_dir", None)
+    monkeypatch.setattr(paths, "_workspace_dir", None)
+    monkeypatch.setattr(paths, "_root_dir", None)
+    assert paths.get_config_dir() != root / "config"
+    assert paths.get_config_file().is_file()

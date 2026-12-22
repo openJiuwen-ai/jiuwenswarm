@@ -389,7 +389,13 @@ def _resolve_paths() -> None:
     # 落 profile/agent/workspace（见 get_agent_workspace_dir）。
     user_config_dir = workspace_dir / "config"
     user_workspace_dir = get_agent_workspace_dir()
-    if user_config_dir.exists():
+    # 判定依据是 config.yaml 本体而非目录：迁移会为先建的 config/runtime_state
+    # 兼容链接创建空 config 目录（全新安装、prepare_workspace 尚未播种），
+    # 若只看目录存在性，独立启动的进程（supervisor spawn 的 worker）会把
+    # _config_dir 指向没有 config.yaml 的目录，get_config 直接
+    # FileNotFoundError。回退分支读取包内 resources 模板，prepare_workspace
+    # 播种后经 reset_path_caches 重新解析切回正主。
+    if (user_config_dir / "config.yaml").is_file():
         _root_dir = workspace_dir
         _config_dir = user_config_dir
         _workspace_dir = user_workspace_dir
@@ -2173,8 +2179,9 @@ def ensure_config_runtime_state_compat_link(workspace_dir: Path, *, require_targ
     config_dir = workspace_dir / "config"
     if not is_migration_link(config_dir):
         # config 目录本体保持真实目录不迁移（业务配置不共享），仅 runtime_state
-        # 子目录出链。首次安装时 config 目录由其后的模板同步创建，此处先建，
-        # 保证兼容链接不因目录缺席被跳过（缺失则降级后老版本会话运行态分叉）。
+        # 子目录出链。首次安装时目录尚不存在，此处先建以承载兼容链接；
+        # _resolve_paths 以 config.yaml 本体判定初始化状态，空目录不会被误判
+        # （缺失则降级后老版本会话运行态分叉）。
         config_dir.mkdir(parents=True, exist_ok=True)
         _ensure_compat_dir_link(
             config_dir / "runtime_state",
