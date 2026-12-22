@@ -10187,10 +10187,25 @@ class JiuWenSwarmDeepAdapter:
         if callable(getattr(react_agent, "set_llm", None)):
             react_agent.set_llm(model)
         config = getattr(react_agent, "_config", None)
+        kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(
+            getattr(self, "_config_base_cache", None),
+            model,
+        )
+        self._kv_cache_affinity_enabled = (
+            kv_cache_affinity_config.enable_kv_cache_affinity
+        )
         if config is not None:
             config.model_name = model.model_config.model_name
             config.model_client_config = model.model_client_config
             config.model_config_obj = model.model_config
+            config.kv_cache_affinity_config = kv_cache_affinity_config
+            for _processor_name, processor_config in (
+                getattr(config, "context_processors", None) or ()
+            ):
+                if hasattr(processor_config, "enable_kv_cache_affinity"):
+                    processor_config.enable_kv_cache_affinity = (
+                        self._kv_cache_affinity_enabled
+                    )
 
             # ``ContextEngine`` keeps contexts by session/context ID.  Update
             # its global config for future contexts and rebind only the active
@@ -10268,6 +10283,19 @@ class JiuWenSwarmDeepAdapter:
             except (AttributeError, TypeError) as exc:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] deep config context binding skipped: %s",
+                    exc,
+                )
+        for deep_owner in (
+            deep_config,
+            getattr(self._instance, "deep_config", None),
+        ):
+            if deep_owner is None:
+                continue
+            try:
+                deep_owner.kv_cache_affinity_config = kv_cache_affinity_config
+            except (AttributeError, TypeError) as exc:
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] deep config kv affinity binding skipped: %s",
                     exc,
                 )
         # TaskCompletionRail 的 transcript assessor 读的是 deep_config.model，
