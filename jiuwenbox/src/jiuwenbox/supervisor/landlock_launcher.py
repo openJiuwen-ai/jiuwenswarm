@@ -30,6 +30,7 @@ import binascii
 import ctypes
 import marshal
 import os
+import stat
 import sys
 import time
 import types
@@ -217,17 +218,8 @@ def _fail_or_continue(payload: dict, message: str) -> bool:
 
 
 def _rule_anchor_path(path: str) -> str:
-    """Landlock path-beneath rules must be anchored on a directory fd.
-
-    For file mounts such as /etc/resolv.conf, fall back to the parent
-    directory (e.g. /etc) so rule installation remains valid.
-    """
-    if os.path.isdir(path):
-        return path
-
-    normalized = path.rstrip("/") or "/"
-    parent = os.path.dirname(normalized) or "/"
-    return parent
+    """Anchor the exact declared object; a file must not authorize its parent."""
+    return path
 
 
 def _add_rule(ruleset_fd: int, path: str, access: int) -> None:
@@ -235,13 +227,17 @@ def _add_rule(ruleset_fd: int, path: str, access: int) -> None:
         return
 
     anchor_path = _rule_anchor_path(path)
-    if not os.path.exists(anchor_path):
-        return
-
     fd = os.open(anchor_path, os.O_PATH | os.O_CLOEXEC, 0o600)
     try:
         rule = LandlockPathBeneathAttr()
-        rule.allowed_access = access
+        # Landlock rejects directory-only rights on files. Keep file rights
+        # instead of widening the rule to the parent directory.
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            rule.allowed_access = access
+        else:
+            rule.allowed_access = access & (READ_FILE | WRITE_FILE | EXECUTE | TRUNCATE)
+        if not rule.allowed_access:
+            return
         rule.parent_fd = fd
         ret = _syscall(
             LANDLOCK_ADD_RULE,

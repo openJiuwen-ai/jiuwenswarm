@@ -129,10 +129,13 @@ def _run(payload: dict, channel: socket.socket) -> None:
         channel.send(f"Ecwd{exc.errno or errno.EIO}".encode("ascii"))
         return
     try:
-        _apply_write_confinement(payload["plan"]["filesystem_json"])
+        _apply_write_confinement(payload["filesystem_json"])
     except Exception as exc:
         try:
-            os.write(2, f"failed to apply sandbox write confinement: {exc}\n".encode("utf-8", "replace"))
+            os.write(
+                2,
+                f"failed to apply sandbox write confinement: {exc}\n".encode("utf-8", "replace"),
+            )
         except OSError:
             pass
         raise
