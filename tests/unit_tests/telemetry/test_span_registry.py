@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import importlib
+import sys
 import threading
 from collections.abc import Iterator
+from types import ModuleType
 
 import pytest
 from opentelemetry import trace
@@ -9,6 +12,20 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
 from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
+
+_SPAN_CONTEXT_MODULE = "openjiuwen.extensions.observability.span_context"
+_NATIVE_MEMORY_SCOPE = "openjiuwen.harness.observability.rail.memory"
+
+try:
+    from openjiuwen.extensions.observability.span_context import MEMORY_TRACER_NAME
+except ImportError:
+    MEMORY_TRACER_NAME = _NATIVE_MEMORY_SCOPE
+
+_REQUEST_ATTRIBUTES = {
+    "openjiuwen.request.id": "r1",
+    "openjiuwen.session.id": "s1",
+    "openjiuwen.agent.mode": "chat",
+}
 
 
 def _remote_parent(*, trace_id: int, span_id: int):
@@ -26,6 +43,19 @@ def otel_provider() -> Iterator[TracerProvider]:
     provider = TracerProvider()
     yield provider
     provider.shutdown()
+
+
+@pytest.fixture
+def memory_tracer_name(monkeypatch: pytest.MonkeyPatch) -> str:
+    try:
+        module = importlib.import_module(_SPAN_CONTEXT_MODULE)
+    except ImportError:
+        module = ModuleType(_SPAN_CONTEXT_MODULE)
+        monkeypatch.setitem(sys.modules, _SPAN_CONTEXT_MODULE, module)
+    monkeypatch.setattr(
+        module, "MEMORY_TRACER_NAME", MEMORY_TRACER_NAME, raising=False
+    )
+    return MEMORY_TRACER_NAME
 
 
 def test_child_span_inherits_trace_attributes_without_overwriting_nonempty_values(
@@ -264,3 +294,263 @@ def test_concurrent_traces_with_same_remote_parent_span_id_do_not_cross_talk(
     for thread in threads:
         thread.join()
     assert registry.active_count() == 0
+
+
+# ---------------------------------------------------------------------------
+# 记忆追踪器子 Span 的请求字段继承（只认直接父项）
+# ---------------------------------------------------------------------------
+
+
+def test_memory_child_span_inherits_request_attributes_from_indexed_parent(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    parent = otel_provider.get_tracer("test").start_span(
+        "tool.external_memory_search",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+        attributes=_REQUEST_ATTRIBUTES,
+    )
+    child = otel_provider.get_tracer(memory_tracer_name).start_span(
+        "vector_search", context=trace.set_span_in_context(parent)
+    )
+
+    assert child.attributes["openjiuwen.request.id"] == "r1"
+    assert child.attributes["openjiuwen.session.id"] == "s1"
+    assert child.attributes["openjiuwen.agent.mode"] == "chat"
+    child.end()
+    parent.end()
+
+
+def test_memory_child_span_keeps_its_own_request_attributes(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    parent = otel_provider.get_tracer("test").start_span(
+        "tool.external_memory_search",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+        attributes=_REQUEST_ATTRIBUTES,
+    )
+    child = otel_provider.get_tracer(memory_tracer_name).start_span(
+        "vector_search",
+        context=trace.set_span_in_context(parent),
+        attributes={"openjiuwen.request.id": "from-child"},
+    )
+
+    assert child.attributes["openjiuwen.request.id"] == "from-child"
+    assert child.attributes["openjiuwen.session.id"] == "s1"
+    child.end()
+    parent.end()
+
+
+def test_non_memory_span_does_not_inherit_request_attributes(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    parent = otel_provider.get_tracer("test").start_span(
+        "tool.external_memory_search",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+        attributes=_REQUEST_ATTRIBUTES,
+    )
+    child = otel_provider.get_tracer("plugin.tracer").start_span(
+        "vector_search", context=trace.set_span_in_context(parent)
+    )
+
+    assert child.instrumentation_scope.name != memory_tracer_name
+    assert "openjiuwen.request.id" not in child.attributes
+    assert "openjiuwen.session.id" not in child.attributes
+    assert "openjiuwen.agent.mode" not in child.attributes
+    child.end()
+    parent.end()
+
+
+def test_memory_child_span_falls_back_to_matching_parent_after_eviction(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=1, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    tracer = otel_provider.get_tracer("test")
+    parent = tracer.start_span(
+        "tool.external_memory_search",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+        attributes=_REQUEST_ATTRIBUTES,
+    )
+    noise = tracer.start_span(
+        "noise", context=_remote_parent(trace_id=0xBBB, span_id=0x200)
+    )
+    parent_context = parent.get_span_context()
+    assert registry.find(parent_context.trace_id, parent_context.span_id) is None
+
+    child = otel_provider.get_tracer(memory_tracer_name).start_span(
+        "vector_search", context=trace.set_span_in_context(parent)
+    )
+
+    assert child.attributes["openjiuwen.request.id"] == "r1"
+    assert child.attributes["openjiuwen.session.id"] == "s1"
+    assert child.attributes["openjiuwen.agent.mode"] == "chat"
+    child.end()
+    noise.end()
+    parent.end()
+
+
+def test_memory_child_span_falls_back_to_current_parent_without_context(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    untracked = TracerProvider()
+    try:
+        parent = untracked.get_tracer("test").start_span(
+            "tool.external_memory_search",
+            context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+            attributes=_REQUEST_ATTRIBUTES,
+        )
+        child = untracked.get_tracer(memory_tracer_name).start_span(
+            "vector_search", context=trace.set_span_in_context(parent)
+        )
+        with trace.use_span(parent, end_on_exit=False):
+            registry.on_start(child)
+
+        assert child.attributes["openjiuwen.request.id"] == "r1"
+        child.end()
+        parent.end()
+    finally:
+        untracked.shutdown()
+
+
+def test_memory_child_span_ignores_unrelated_parent_context(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    untracked = TracerProvider()
+    try:
+        tracer = untracked.get_tracer("test")
+        parent = tracer.start_span(
+            "tool.external_memory_search",
+            context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+            attributes=_REQUEST_ATTRIBUTES,
+        )
+        stranger = tracer.start_span(
+            "other.request",
+            context=_remote_parent(trace_id=0xAAA, span_id=0x101),
+            attributes={**_REQUEST_ATTRIBUTES, "openjiuwen.request.id": "other"},
+        )
+        child = untracked.get_tracer(memory_tracer_name).start_span(
+            "vector_search", context=trace.set_span_in_context(parent)
+        )
+        registry.on_start(child, parent_context=trace.set_span_in_context(stranger))
+
+        assert "openjiuwen.request.id" not in child.attributes
+        assert "openjiuwen.session.id" not in child.attributes
+        assert "openjiuwen.agent.mode" not in child.attributes
+        child.end()
+        stranger.end()
+        parent.end()
+    finally:
+        untracked.shutdown()
+
+
+def test_memory_child_span_ignores_parent_that_stopped_recording(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    untracked = TracerProvider()
+    try:
+        parent = untracked.get_tracer("test").start_span(
+            "tool.external_memory_search",
+            context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+            attributes=_REQUEST_ATTRIBUTES,
+        )
+        child = untracked.get_tracer(memory_tracer_name).start_span(
+            "vector_search", context=trace.set_span_in_context(parent)
+        )
+        parent.end()
+        registry.on_start(child, parent_context=trace.set_span_in_context(parent))
+
+        assert "openjiuwen.request.id" not in child.attributes
+        child.end()
+    finally:
+        untracked.shutdown()
+
+
+def test_memory_root_span_without_parent_is_left_empty(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    span = otel_provider.get_tracer(memory_tracer_name).start_span("search_memory")
+
+    assert span.parent is None
+    assert "openjiuwen.request.id" not in span.attributes
+    span.end()
+
+
+def test_memory_child_span_keeps_registration_when_parent_probe_raises(
+    otel_provider: TracerProvider,
+    memory_tracer_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    registry.bind_trace_attributes(0xAAA, {"jiuwenclaw.session.id": "s1"})
+    untracked = TracerProvider()
+    try:
+        parent = untracked.get_tracer("test").start_span(
+            "tool.external_memory_search",
+            context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+            attributes=_REQUEST_ATTRIBUTES,
+        )
+        child = untracked.get_tracer(memory_tracer_name).start_span(
+            "vector_search", context=trace.set_span_in_context(parent)
+        )
+
+        def _raise() -> bool:
+            raise RuntimeError("span already disposed")
+
+        monkeypatch.setattr(parent, "is_recording", _raise)
+        registry.on_start(child, parent_context=trace.set_span_in_context(parent))
+
+        assert "openjiuwen.request.id" not in child.attributes
+        assert "openjiuwen.session.id" not in child.attributes
+        assert "openjiuwen.agent.mode" not in child.attributes
+        assert child.attributes["jiuwenclaw.session.id"] == "s1"
+        child_context = child.get_span_context()
+        assert registry.find(child_context.trace_id, child_context.span_id) is child
+        assert registry.active_count() == 1
+        child.end()
+        parent.end()
+    finally:
+        untracked.shutdown()
+
+
+def test_memory_inheritance_skipped_without_sdk_constant(
+    otel_provider: TracerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(
+        sys.modules,
+        "openjiuwen.extensions.observability.span_context",
+        ModuleType("openjiuwen.extensions.observability.span_context"),
+    )
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    parent = otel_provider.get_tracer("test").start_span(
+        "tool.external_memory_search",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+        attributes=_REQUEST_ATTRIBUTES,
+    )
+    child = otel_provider.get_tracer(MEMORY_TRACER_NAME).start_span(
+        "vector_search", context=trace.set_span_in_context(parent)
+    )
+
+    assert "openjiuwen.request.id" not in child.attributes
+    child.end()
+    parent.end()

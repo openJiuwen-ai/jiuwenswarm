@@ -32,12 +32,6 @@ class _FakeRail:
         self.provider = provider
 
 
-class _RecordingRail(_FakeRail):
-    def __init__(self, provider, *, recorder=None, **kwargs):
-        super().__init__(provider, **kwargs)
-        self.recorder = recorder
-
-
 class _FakeOpenjiuwenProvider:
     last_init_kwargs = None
 
@@ -254,35 +248,6 @@ def reset_spy_state():
 def test_empty_provider_returns_none():
     cfg = {"memory": {"engine": "external", "external": {"provider": ""}}}
     assert emb.build_external_memory_rail(cfg) is None
-
-
-def test_build_injects_per_rail_recorder_without_changing_provider_config(monkeypatch):
-    class TestRecorder:
-        pass
-
-    recorder_mod = _ensure_module("jiuwenswarm.telemetry.recorder", monkeypatch)
-    monkeypatch.setattr(recorder_mod, "TraceRecorder", TestRecorder, raising=False)
-    monkeypatch.setattr(sys.modules["openjiuwen.harness.rails"], "ExternalMemoryRail", _RecordingRail)
-    cfg = {"memory": {"engine": "external", "external": {"provider": "officeace_cloud"}}}
-    first = emb.build_external_memory_rail(cfg)
-    second = emb.build_external_memory_rail(cfg)
-    assert isinstance(first.recorder, TestRecorder)
-    assert isinstance(second.recorder, TestRecorder)
-    assert first.recorder is not second.recorder
-    assert "recorder" not in first.provider.kwargs
-    assert "recorder" not in cfg["memory"]["external"]
-
-
-def test_broken_recorder_does_not_disable_memory(monkeypatch):
-    def broken_recorder():
-        raise RuntimeError("telemetry unavailable")
-
-    recorder_mod = _ensure_module("jiuwenswarm.telemetry.recorder", monkeypatch)
-    monkeypatch.setattr(recorder_mod, "TraceRecorder", broken_recorder, raising=False)
-    monkeypatch.setattr(sys.modules["openjiuwen.harness.rails"], "ExternalMemoryRail", _RecordingRail)
-    rail = emb.build_external_memory_rail({"memory": {"external": {"provider": "officeace_cloud"}}})
-    assert rail.recorder is None
-    assert isinstance(rail.provider, _FakeAgentArtsProvider)
 
 
 def test_engine_builtin_still_builds_caller_must_gate():

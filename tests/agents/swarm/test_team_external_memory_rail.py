@@ -11,12 +11,19 @@ Keeps imports narrow so the suite does not depend on interface_deep / RSI.
 
 from __future__ import annotations
 
+import importlib
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock
 
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 
 from jiuwenswarm.agents.swarm import SwarmBuildContext, register_swarm_providers
 from jiuwenswarm.agents.swarm import registry
@@ -29,6 +36,14 @@ from jiuwenswarm.agents.swarm.providers import external_memory
 
 _CFG_MOD = "jiuwenswarm.agents.harness.common.memory.external_memory_config"
 _BUILDER_MOD = "jiuwenswarm.agents.harness.common.memory.external_memory_builder"
+
+_SPAN_CONTEXT_MODULE = "openjiuwen.extensions.observability.span_context"
+_NATIVE_MEMORY_SCOPE = "openjiuwen.harness.observability.rail.memory"
+
+try:
+    from openjiuwen.extensions.observability.span_context import MEMORY_TRACER_NAME
+except ImportError:
+    MEMORY_TRACER_NAME = _NATIVE_MEMORY_SCOPE
 
 
 class _FakeProvider:
@@ -118,6 +133,39 @@ def _ctx(**kwargs: Any) -> SwarmBuildContext:
     kwargs.setdefault("config", {"stub": True})
     kwargs.setdefault("session_id", "sess-1")
     return SwarmBuildContext(**kwargs)
+
+
+@pytest.fixture
+def memory_tracer(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Rail 在调用插件方法期间激活的记忆追踪器 Span。"""
+    try:
+        module = importlib.import_module(_SPAN_CONTEXT_MODULE)
+    except ImportError:
+        module = ModuleType(_SPAN_CONTEXT_MODULE)
+        monkeypatch.setitem(sys.modules, _SPAN_CONTEXT_MODULE, module)
+    monkeypatch.setattr(
+        module, "MEMORY_TRACER_NAME", MEMORY_TRACER_NAME, raising=False
+    )
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        yield SimpleNamespace(
+            exporter=exporter,
+            tracer=provider.get_tracer(MEMORY_TRACER_NAME),
+            other=provider.get_tracer("plugin.tracer"),
+        )
+    finally:
+        provider.shutdown()
+
+
+def _skip_events(exporter: InMemorySpanExporter) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (span.name, dict(event.attributes))
+        for span in exporter.get_finished_spans()
+        for event in span.events
+        if event.name == "jiuwen.memory.skipped"
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -425,44 +473,34 @@ def test_thread_id_forwarded_only_for_officeace(
 # ---------------------------------------------------------------------------
 
 
-async def test_team_rail_passes_recorder_through_facade(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_team_rail_builds_without_observability_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """装配层不再向 Rail 或包装类注入任何观测对象。"""
     from openjiuwen.harness import rails
 
-    class RecordingRail:
-        def __init__(self, provider, *, recorder, **kwargs):
+    class StrictRail:
+        def __init__(self, provider, *, user_id, scope_id, session_id, thread_id):
             self.provider = provider
-            self.recorder = recorder
+            self.user_id = user_id
+            self.scope_id = scope_id
+            self.session_id = session_id
+            self.thread_id = thread_id
 
-    recorder = object()
-    monkeypatch.setitem(
-        sys.modules, "jiuwenswarm.telemetry.recorder", SimpleNamespace(TraceRecorder=lambda: recorder)
-    )
-    monkeypatch.setattr(rails, "ExternalMemoryRail", RecordingRail)
+    monkeypatch.setattr(rails, "ExternalMemoryRail", StrictRail)
     fake = _FakeProvider()
-    fake.supports_memory_observability = True
-    fake.initialize = AsyncMock()
     _patch_gates(monkeypatch)
     _patch_builder(monkeypatch, fake)
     rail = external_memory._build_team_external_memory_rail({}, _ctx(role="teammate"))
-    assert rail.recorder is recorder
-    assert rail.provider.supports_memory_observability is True
-    await rail.provider.initialize(recorder=rail.recorder)
-    fake.initialize.assert_awaited_once_with(recorder=recorder)
+
+    assert rail is not None
+    assert rail.provider.inner is fake
+    assert not hasattr(rail.provider, "supports_memory_observability")
 
 
-@pytest.mark.parametrize("declared", [True, False, "true", 1, None])
-def test_facade_only_forwards_explicit_observability_opt_in(declared: Any) -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
-
-    fake = _FakeProvider()
-    fake.supports_memory_observability = declared
-    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
-    assert facade.supports_memory_observability is (declared is True)
-
-
-async def test_policy_skip_reports_why_without_calling_the_plugin() -> None:
+async def test_policy_skip_reports_why_without_calling_the_plugin(
+    memory_tracer: Any,
+) -> None:
     from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
         TeamScopedProviderFacade,
     )
@@ -470,18 +508,87 @@ async def test_policy_skip_reports_why_without_calling_the_plugin() -> None:
     fake = _FakeProvider()
     fake.prefetch = AsyncMock()
     fake.sync_turn = AsyncMock()
-    recorder = Mock()
-    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False, recorder=recorder)
-    assert await facade.prefetch("private query") == ""
-    await facade.sync_turn("private query", "private response")
-    assert recorder.add_event.call_args_list == [
-        call("jiuwen.memory.skipped", {"jiuwen.memory.prefetch_disabled": True}),
-        call("jiuwen.memory.skipped", {"jiuwen.memory.sync_disabled": True}),
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
+    with memory_tracer.tracer.start_as_current_span("search_memory"):
+        assert await facade.prefetch("private query") == ""
+        assert await facade.prefetch("<team-inbound>") == ""
+    with memory_tracer.tracer.start_as_current_span("jiuwen.memory.sync_turn"):
+        await facade.sync_turn("private query", "private response")
+
+    assert _skip_events(memory_tracer.exporter) == [
+        ("search_memory", {"jiuwen.memory.prefetch_disabled": True}),
+        ("search_memory", {"jiuwen.memory.internal_message": True}),
+        ("jiuwen.memory.sync_turn", {"jiuwen.memory.sync_disabled": True}),
     ]
-    recorder.add_event.side_effect = RuntimeError("disabled")
-    assert await facade.prefetch("<team-inbound>") == ""
     fake.prefetch.assert_not_called()
     fake.sync_turn.assert_not_called()
+
+
+async def test_policy_skip_reports_missing_user_message_on_finalization(
+    memory_tracer: Any,
+) -> None:
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=True)
+    with memory_tracer.tracer.start_as_current_span("jiuwen.memory.sync_turn"):
+        await facade.sync_turn("本轮团队讨论已收束。请基于以下成员最终汇报", "最终汇总")
+        await facade.sync_turn('<team-event kind="task-board">', "收到")
+
+    assert _skip_events(memory_tracer.exporter) == [
+        ("jiuwen.memory.sync_turn", {"jiuwen.memory.missing_user_message": True}),
+        ("jiuwen.memory.sync_turn", {"jiuwen.memory.internal_message": True}),
+    ]
+    assert fake.sync_calls == []
+
+
+async def test_policy_skip_requires_matching_memory_operation(
+    memory_tracer: Any,
+) -> None:
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
+    # 无当前 Span、非记忆追踪器、操作名不符、Span 已结束——都不采集，策略不变。
+    assert await facade.prefetch("q") == ""
+    with memory_tracer.other.start_as_current_span("search_memory"):
+        assert await facade.prefetch("q") == ""
+    with memory_tracer.tracer.start_as_current_span("tool.external_memory_search"):
+        assert await facade.prefetch("q") == ""
+    ended = memory_tracer.tracer.start_span("search_memory")
+    ended.end()
+    with trace.use_span(ended, end_on_exit=False):
+        assert await facade.prefetch("q") == ""
+    await facade.sync_turn("u", "a")
+
+    assert _skip_events(memory_tracer.exporter) == []
+    assert fake.prefetch_calls == []
+    assert fake.sync_calls == []
+
+
+async def test_policy_skip_survives_sdk_without_memory_tracer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "openjiuwen.extensions.observability.span_context",
+        ModuleType("openjiuwen.extensions.observability.span_context"),
+    )
+    fake = _FakeProvider()
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
+
+    assert await facade.prefetch("q") == ""
+    await facade.sync_turn("u", "a")
+    assert fake.prefetch_calls == []
+    assert fake.sync_calls == []
 
 
 async def test_facade_delegates_tool_face_and_lifecycle() -> None:
@@ -493,7 +600,6 @@ async def test_facade_delegates_tool_face_and_lifecycle() -> None:
     facade = TeamScopedProviderFacade(fake, allow_prefetch=True, allow_sync=True)
 
     assert facade.name == "fake"
-    assert facade.supports_memory_observability is False
     assert facade.is_available() is True
     assert facade.get_tool_schemas() == fake.get_tool_schemas()
     assert facade.system_prompt_block() == fake.system_prompt_block()
