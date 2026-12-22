@@ -122,22 +122,18 @@
       "sources": ["jiuwenswarm/resources/agent/workspace/plugins/plugin_packages/agent-memory-plugin/rails/memory_rail.py"],
       "tests": ["tests/unit_tests/agentserver/memory/test_bundled_memory_plugin.py"]
     },
-    "deepseek-plugin-converter": {
-      "sources": ["jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/deepseek-harness-plugin-converter/references/deepseek-harness-plugin.md"],
-      "tests": ["tests/unit_tests/resources/test_deepseek_harness_plugin_converter_skill.py"]
-    },
     "system-plugin-dev": {
       "sources": [
-        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/assets/package_example/test_package.py",
-        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/references/package-workflow.md",
-        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/references/source-reading.md",
-        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/scripts/build_package.py",
-        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/scripts/finalize_package.py",
-        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/scripts/run_tests.py"
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/",
+        "tests/unit_tests/resources/system_plugin_skill.py"
       ],
       "tests": [
         "tests/unit_tests/resources/test_system_plugin_dev_skill.py",
-        "tests/unit_tests/resources/test_system_plugin_bundle_builder.py"
+        "tests/unit_tests/resources/test_system_plugin_builder.py",
+        "tests/unit_tests/resources/test_system_plugin_bundle_builder.py",
+        "tests/unit_tests/resources/test_system_plugin_finalizer.py",
+        "tests/unit_tests/resources/test_system_plugin_template.py",
+        "tests/unit_tests/test_builtin_catalog.py"
       ]
     },
     "catalog-scripts": {
@@ -383,6 +379,7 @@
     },
     "builtin-skill-catalog": {
       "sources": [
+        "jiuwenswarm/common/builtin_skills.py",
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/SKILL.md",
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/legacy_hashes.json",
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/legacy_versions.json",

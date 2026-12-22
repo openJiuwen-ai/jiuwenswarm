@@ -10,7 +10,7 @@ from typing import Any
 
 from jiuwenswarm.common.schema.message import SESSION_REQUEST_COMPLETED_EVENT
 from jiuwenswarm.server.runtime.session import lifecycle as lc
-from jiuwenswarm.server.runtime.session.context_snapshot import bind_recovery_boundary, save_context_snapshot
+from jiuwenswarm.server.runtime.session.context_snapshot import bind_recovery_boundary, commit_context
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayCursor, HistoryReplayError, is_context_record
 from jiuwenswarm.server.runtime.session.history_stream import (
@@ -314,7 +314,7 @@ async def _migrate_history_context(*, context_engine: Any, session: Any, process
         bind_recovery_boundary(context, cursor, covered)
         context.duplex_history_ids = set()
         started = time.monotonic()
-        await save_context_snapshot(context_engine=context_engine, session=session)
+        await commit_context(context_engine=context_engine, session=session)
         logger.info("context history migrated: session=%s records=%d compactions=%d retained_bytes=%d "
                     "pages=%d end_offset=%d compression_ms=%.1f snapshot_ms=%.1f",
                     session_id, count, compactions, _message_bytes(context), pages, cursor.offset,

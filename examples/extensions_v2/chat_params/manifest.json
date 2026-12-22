@@ -1,12 +1,12 @@
 {
   "package_type": "extension",
   "schemaVersion": 1,
-  "package": {"id": "example.chat-params", "domain": "agentserver", "version": "1.0.0"},
+  "package": {"id": "example.chat-params", "domain": "agentserver", "version": "1.1.0"},
   "display": {
     "name": {"zh": "聊天自定义参数示例", "en": "Custom chat parameters example"},
     "description": {
-      "zh": "发送前校验周报参数，再通过 prompt.context 添加本轮提示规则。",
-      "en": "Validate report parameters before execution and consume them through prompt.context."
+      "zh": "校验周报参数，用 /report_preview 预览本次配置，或在生成周报时加入提示规则。",
+      "en": "Validate report parameters, preview them with /report_preview or apply them to the report prompt."
     }
   },
   "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]

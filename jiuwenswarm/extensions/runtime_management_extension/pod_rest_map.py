@@ -260,7 +260,6 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.file_guard.workspace.access.get", "GET", "/permissions/file-guard/workspace/access"),
     ("permissions.file_guard.workspace.access.set", "PUT", "/permissions/file-guard/workspace/access"),
     ("config.cache_clear", "POST", "/config/actions/cache-clear"),
-    ("hub.expert_packages.catalog", "GET", "/hub/expert-packages/catalog"),
     ("agent.reload_config", "POST", "/config/actions/agent-reload"),
     ("sync_agents_configs", "POST", "/config/actions/sync-agents"),
     ("agent.prewarm_sync", "POST", "/config/actions/prewarm-sync"),
@@ -339,6 +338,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("cron.command.ack", "POST", "/cron/command-ack"),
     ("cron.run_now.ack", "POST", "/cron/run-now-ack"),
     ("cron.jobs.sync", "POST", "/cron/jobs-sync"),
+    # 删除定时任务时级联清执行会话。个人版走 WebSocket，企业版 Gateway→Pod 走 HTTP。
+    ("cron.sessions.delete", "DELETE", "/cron/{cron_id}/sessions"),
     # 语言配置在 AgentServer 的 ConfigAdapter。个人版 WebSocket 客户端仍由 Gateway 本地读写。
     ("locale.get_conf", "GET", "/locale"),
     ("locale.set_conf", "PUT", "/locale"),
@@ -401,8 +402,8 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
     - ``channel_context.cron`` → ``X-Cron-Meta`` → ``metadata["cron"]``
     Agent 侧用同一套 ``metadata.get("cron")`` 识别无人值守执行（与个人版一致）。
 
-    平台展示身份 ``channel_context.agent_identity`` 中只透传 ``agent_id`` /
-    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``，
+    模板引用 ``channel_context.agent_identity`` 中只透传 ``runtime_template_id`` /
+    ``agent_template_id``（``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``），
     且仅企业版透传（个人版请求即使携带也不下发）。``agent_name`` 不属于身份链路。
 
     企业版另附 ``X-Jiuwenswarm-Expert-Packages``。值按这只 bot 的专家包模板展开，
@@ -469,19 +470,18 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
         headers["X-Cron-Meta"] = json.dumps(
             cron_meta, ensure_ascii=True, separators=(",", ":"),
         )
-    # 展示身份只透传可用于跨进程的 id / 模板 id，且仅企业版透传：个人版请求
-    # 即使 channel_context 携带 agent_identity 也不下发。``X-Agent-Id`` 已被
-    # 路由层 Agent id 占用，展示 id 改用 ``X-Agent-Identity-Id``。
+    # 模板引用只透传模板 id，且仅企业版透传：个人版请求即使 channel_context
+    # 携带 agent_identity 也不下发。``X-Agent-Id`` 已被路由层 Agent id 占用，
+    # 模板 id 用独立的 ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id`` 头。
     from agent_gateway.enterprise.edition import is_enterprise
 
     if is_enterprise():
-        display_identity = read_agent_identity(channel_context)
+        template_identity = read_agent_identity(channel_context)
         for field, header_name in (
-            ("agent_id", "X-Agent-Identity-Id"),
             ("runtime_template_id", "X-Runtime-Template-Id"),
             ("agent_template_id", "X-Agent-Template-Id"),
         ):
-            value = display_identity.get(field)
+            value = template_identity.get(field)
             if value:
                 headers[header_name] = value
     encoded_ext = encode_internal_header(channel_context.get(METADATA_KEY))

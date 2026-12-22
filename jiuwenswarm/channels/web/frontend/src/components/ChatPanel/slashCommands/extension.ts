@@ -21,7 +21,7 @@ interface InstalledCopy {
 }
 
 interface InstalledPackage extends InstalledCopy {
-  generation: number;
+  generation?: number;
 }
 
 interface ActivePackage {
@@ -168,12 +168,15 @@ function localPackageStates(state: PackageState): {
 function appendRuntimeState(
   lines: string[],
   records: readonly LocalPackageState[],
-  reportedVersion: string | null,
+  report: ReportedPackage | null,
   t: ExtensionCommandTranslate,
 ): void {
   for (const record of records) {
-    if (record.version !== reportedVersion) lines.push(t('extensionCommand.version', { version: record.version }));
-    lines.push(t(record.active ? 'extensionCommand.activeState' : 'extensionCommand.inactiveState'));
+    const current = record.version === report?.active_version;
+    if (!current) lines.push(t('extensionCommand.version', { version: record.version }));
+    // Published WebUI packages have no backend runtime entry in state.active.
+    const published = report?.domain === 'webui' && record.domain === 'webui' && current;
+    lines.push(t(record.active || published ? 'extensionCommand.activeState' : 'extensionCommand.inactiveState'));
     lines.push(t('extensionCommand.installPath', { path: record.installPath }));
   }
 }
@@ -187,7 +190,7 @@ function formatState(state: PackageState, t: ExtensionCommandTranslate): string 
       t('extensionCommand.domain', { domain: report.domain ?? '-' }),
     ];
     if (report.active_version) lines.push(t('extensionCommand.activeVersion', { version: report.active_version }));
-    appendRuntimeState(lines, local.byPackage.get(report.package_id) ?? [], report.active_version, t);
+    appendRuntimeState(lines, local.byPackage.get(report.package_id) ?? [], report, t);
     local.byPackage.delete(report.package_id);
     blocks.push(lines.join('\n'));
   }
@@ -217,6 +220,19 @@ function validState(value: unknown): value is PackageState {
   if (!value || typeof value !== 'object') return false;
   const state = value as Partial<PackageState>;
   return Array.isArray(state.active) && Array.isArray(state.installed);
+}
+
+function installedCopy(report: PackageReport, copies?: InstalledPackage[]): InstalledPackage | undefined {
+  if (!Array.isArray(copies)) return undefined;
+  if (typeof report.current_generation === 'number') {
+    return copies.find((item) =>
+      item.package_id === report.package_id && item.generation === report.current_generation,
+    );
+  }
+  // WebUI has no backend generation. Only use an unambiguous copy from this install response.
+  if (report.current_generation !== null) return undefined;
+  const matches = copies.filter((item) => item.package_id === report.package_id && item.domain === 'webui');
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function formatReports(
@@ -251,9 +267,7 @@ function formatReports(
       t('extensionCommand.packageId', { packageId }),
     ];
     if (intent.action === 'install') {
-      const record = result.installed_packages?.find((item) =>
-        item.package_id === packageId && item.generation === report.current_generation,
-      );
+      const record = installedCopy(report, result.installed_packages);
       if (record?.install_path) {
         lines.push(t('extensionCommand.version', { version: record.version }));
         lines.push(t('extensionCommand.installPath', { path: record.install_path }));
@@ -282,7 +296,10 @@ function formatRequestError(error: unknown, intent: ExtensionSlashIntent, t: Ext
     lines.push(t('extensionCommand.serviceUnavailable'));
   } else if (code === 'INVALID_PARAMS' && intent.action === 'install') {
     lines.push(t('extensionCommand.installSourceInvalid'));
-  } else lines.push(code ? `${code}: ${reason}` : reason);
+  } else {
+    // The transport assigns BAD_REQUEST to a message-only rejection.
+    lines.push(code && code !== 'BAD_REQUEST' ? `${code}: ${reason}` : reason);
+  }
   if (unknownOutcome) {
     if (validState(payload?.state)) {
       lines.push(t('extensionCommand.currentState'), formatState(payload.state, t));
@@ -315,8 +332,10 @@ export async function runExtensionCommand(
   if (intent.action === 'install') {
     params.paths = [intent.path];
     params.locale = locale;
+  } else if (intent.packageId) {
+    params.package_id = intent.packageId;
+    if (intent.action === 'uninstall') params.locale = locale;
   }
-  else if (intent.packageId) params.package_id = intent.packageId;
   try {
     // Allow time for archive downloads and loading. A conflict returns a pending result immediately.
     const result = await request(`extensions.v2.${intent.action}`, params, { timeoutMs: 330_000 });

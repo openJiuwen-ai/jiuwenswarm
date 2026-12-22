@@ -69,19 +69,20 @@ export function WebUIInstanceView({
     runtime.reportPageClosed(instanceKey, reason, revision, presentationId);
   }, [runtime, instanceKey]);
   if (!clientFrameActive) return null;
-  return <>
-    {/* A page instance reports a failed first frame itself; the alert below then stands in for the tree. */}
-    {(instance?.frame || !page) && <WebUIInstanceContent
+  return (
+    <WebUIInstanceContent
       instance={instance}
-      // A page frame was checked against the component catalog, so it renders with that catalog's adapters.
       registry={page ? componentRendererRegistry : registry}
-      styles={styles} selected={selected}
+      styles={styles}
+      selected={selected}
       keepMounted={!!frame && runtime.getCatalog().getSlot(frame.target.slotId)?.rerender === 'keep-mounted'}
-      bindNode={bindNode} onDisplay={onDisplay} onFailure={onFailure} openPanel={openPanel}
+      bindNode={bindNode}
+      onDisplay={onDisplay}
+      onFailure={onFailure}
+      openPanel={openPanel}
       onPresentationClosed={page ? presentationClosed : undefined}
-    />}
-    {page && instance?.actionFailed && <PageActionFailure />}
-  </>;
+    />
+  );
 }
 
 /**
@@ -123,12 +124,6 @@ function InstanceErrorBanner({ error }: { error: WebUIInstanceError }) {
     </div>
   );
 }
-
-function PageActionFailure() {
-  const { t } = useTranslation();
-  return <p role="alert" data-testid="web-extensions-view-error">{t('webuiExtensions.actionFailed')}</p>;
-}
-
 interface WebUIInstanceContentProps {
   instance: WebUIInstanceSnapshot | undefined;
   registry: WebUIRendererRegistry;

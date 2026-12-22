@@ -152,20 +152,19 @@ export function createWebUIInstance({
     return true;
   }
 
-  /** Remember or forget that the package failed to handle an event of the current frame. */
-  function setActionFailed(failed: boolean): void {
-    if (!snapshot || snapshot.actionFailed === failed) return;
-    snapshot = { ...snapshot, actionFailed: failed };
-    notify();
-  }
-
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    replace, setError, clear, dispatch, bindNode, reportDisplayed, reportRenderFailure, setActionFailed,
+    replace,
+    setError,
+    clear,
+    dispatch,
+    bindNode,
+    reportDisplayed,
+    reportRenderFailure,
     setConnected(connected: boolean) {
       if (!connected) leases.clear();
       if (snapshot && snapshot.connected !== connected) snapshot = { ...snapshot, connected };

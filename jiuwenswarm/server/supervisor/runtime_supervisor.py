@@ -747,7 +747,9 @@ class RuntimeSupervisor:
     ) -> None:
         """Forward one execution request and wait until the Worker finishes it."""
         supervise_task = self._loop_task
+        started_at = time.perf_counter()
         history_revision = await self._capture_failure_history_revision(request)
+        revision_at = time.perf_counter()
         if supervise_task is not None and supervise_task.done():
             await self._emit_error(
                 ws, request, send_lock, "runtime worker stopped", history_revision=history_revision,
@@ -808,6 +810,7 @@ class RuntimeSupervisor:
                 self._streams[dispatch_id] = stream
         try:
             try:
+                send_started_at = time.perf_counter()
                 await conn.send(
                     {
                         "kind": KIND_REQUEST,
@@ -822,6 +825,12 @@ class RuntimeSupervisor:
                 )
                 logger.info("[Supervisor] request_sent request_id=%s dispatch_id=%s generation=%s",
                             request_id, dispatch_id, self._peer_generation)
+                sent_at = time.perf_counter()
+                logger.debug(
+                    "Runtime dispatch request_id=%s failure_history_ms=%.2f route_ms=%.2f ipc_send_ms=%.2f",
+                    request_id, (revision_at - started_at) * 1000,
+                    (send_started_at - revision_at) * 1000, (sent_at - send_started_at) * 1000,
+                )
             except IpcSendBusy:
                 raise
             except (OSError, RuntimeError) as exc:

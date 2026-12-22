@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -231,6 +232,52 @@ async def test_frozen_helpers_cover_common_ptc_control_flow():
     assert '"frozen": true' in result.rendered_text
     assert '"writable": false' in result.rendered_text
     assert '"configurable": false' in result.rendered_text
+
+
+@pytest.mark.asyncio
+async def test_frozen_helpers_map_concurrent_stream_yields_completion_order():
+    manager = PTCScriptRunManager(runtime=InProcessV8Runtime())
+
+    async def work(_name: str, args: dict[str, Any]) -> Any:
+        delays = {0: 0.08, 1: 0.01, 2: 0.01}
+        await asyncio.sleep(delays[args["item"]])
+        if args["item"] == 1:
+            raise RuntimeError("item failed")
+        return args["item"] * 2
+
+    context = PTCExecutionContext(
+        session_id="helpers-stream-v1",
+        tool_names=("work",),
+        all_tools=({"name": "work", "category": "test", "description": "work"},),
+        executor=work,
+        config=PTCConfig(enabled=True, store_enabled=False),
+    )
+    result = await manager.start_run(
+        "helpers-stream-v1",
+        code="""
+        const observed = [];
+        for await (const item of helpers.mapConcurrentStream(
+            [0, 1, 2],
+            value => tools.work({item: value}),
+            2
+        )) {
+            observed.push({index: item.index, ok: item.ok, value: item.value, error: item.error});
+        }
+        return observed;
+        """,
+        description="stream concurrent helper results",
+        ctx=context,
+    )
+
+    assert result.ok is True
+    assert (
+        '"index": 1, "ok": false, "error": "TOOL_EXECUTION_ERROR: item failed"'
+        in result.rendered_text
+    )
+    assert '"index": 2, "ok": true, "value": 4' in result.rendered_text
+    assert '"index": 0, "ok": true, "value": 0' in result.rendered_text
+    assert result.rendered_text.index('"index": 1') < result.rendered_text.index('"index": 2')
+    assert result.rendered_text.index('"index": 2') < result.rendered_text.index('"index": 0')
 
 
 @pytest.mark.asyncio

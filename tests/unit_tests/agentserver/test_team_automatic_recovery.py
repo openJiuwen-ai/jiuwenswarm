@@ -323,6 +323,7 @@ async def test_recovery_stream_is_owned_by_coordinator_and_user_cancel_stops_it(
     runtime._started = True
     runtime._session_coordinator = RuntimeSessionCoordinator()
     runtime._team_recovery_consumers = set()
+    runtime._pending_session_registrations = set()
     runtime._session_runtime_locks = {}
     runtime._session_run_end_tasks = {}
     runtime.resolve_manager = AsyncMock(return_value=SimpleNamespace())

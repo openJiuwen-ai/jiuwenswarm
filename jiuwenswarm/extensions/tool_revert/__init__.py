@@ -1,0 +1,1 @@
+"""Tool revert Gateway extension."""

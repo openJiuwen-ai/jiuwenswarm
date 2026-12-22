@@ -83,6 +83,13 @@ class ResponsePromptRail(DeepAgentRail):
         if self.system_prompt_builder is None:
             return
 
+        # Core's persistent loop may not inherit the producer's context.
+        from jiuwenswarm.common.config import turn_config_scope
+
+        with turn_config_scope():
+            self._prepare_response_sections(ctx)
+
+    def _prepare_response_sections(self, ctx: AgentCallbackContext) -> None:
         from jiuwenswarm.server.runtime.a2ui.integration import is_a2ui_channel
 
         language = self.system_prompt_builder.language or "cn"
@@ -244,8 +251,8 @@ class ResponsePromptRail(DeepAgentRail):
             from jiuwenswarm.server.runtime.a2ui.runtime.prompt import build_a2ui_prompt_section
 
             is_web_channel = is_a2ui_channel(channel)
-            enabled = get_current_a2ui_config().enabled if is_web_channel else False
-            injected = is_web_channel and enabled and not skip_a2ui
+            enabled = get_current_a2ui_config().enabled if is_web_channel and not skip_a2ui else None
+            injected = enabled is True
 
             if not injected:
                 self.system_prompt_builder.remove_section(LocalSectionName.A2UI)

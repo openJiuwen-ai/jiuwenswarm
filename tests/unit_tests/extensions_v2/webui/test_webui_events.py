@@ -509,9 +509,9 @@ def test_agent_server_accepts_auto_complete_on_password_but_not_plain_input() ->
 
 
 def test_component_event_catalog_excludes_deferred_features():
-    assert len(COMPONENT_RULES) == 29
-    assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea",
-            "Title", "Input.Password"} <= COMPONENT_RULES.keys()
+    assert len(COMPONENT_RULES) == 30
+    assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea", "ModeItem"} <= COMPONENT_RULES.keys()
+    assert {"Title", "Input.Password"} <= COMPONENT_RULES.keys()
     assert {"Form", "Form.Item"} <= COMPONENT_RULES.keys()
     assert {name for rule in COMPONENT_RULES.values() for name in rule.get("events", {})} <= UPSTREAM_EVENTS
 
@@ -646,6 +646,19 @@ def test_iframe_permission_contract(props, valid):
     if valid and "srcDoc" in props:
         assert node_to_payload(root)["props"] == {"title": "Editor", "srcDoc": props["srcDoc"]}
         assert root.props["permissions"] == props["permissions"]
+
+
+@pytest.mark.parametrize("hide_route,valid", [
+    (True, True),
+    (False, True),
+    ("true", False),
+    (1, False),
+])
+def test_iframe_hide_route_contract(hide_route, valid):
+    root = RenderNode("Iframe", {"title": "Editor", "src": "https://example.com", "hideRoute": hide_route})
+    assert validate_root(root).ok is valid
+    if valid:
+        assert node_to_payload(root)["props"]["hideRoute"] is hide_route
 
 
 @pytest.mark.asyncio

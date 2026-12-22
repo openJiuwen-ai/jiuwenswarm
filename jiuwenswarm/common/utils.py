@@ -3619,7 +3619,7 @@ def _sanitize_log_text(text: str) -> str:
     Metrics can contain 18 decimal digits; applying an identity-number regex to
     serialized JSON corrupts them. Plain text retains the existing redaction.
     """
-    decoder = json.JSONDecoder()
+    decoder = None
     start_pattern = re.compile(r'[\{\[]')
     chunks: list[str] = []
     copy_from = 0
@@ -3637,6 +3637,8 @@ def _sanitize_log_text(text: str) -> str:
         candidates += 1
         if not _has_possible_json_container_prefix(text, start):
             continue
+        if decoder is None:
+            decoder = json.JSONDecoder()
         try:
             value, end = decoder.raw_decode(text, start)
         except (ValueError, RecursionError):
@@ -3925,6 +3927,17 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
 
     root = logging.getLogger("jiuwenswarm")
     root.setLevel(levels.logger)
+    from jiuwenswarm.common.eval_mode import is_eval_mode
+
+    if is_eval_mode():
+        # Keep errors, warnings, lifecycle telemetry and dedicated audit loggers.
+        for name in (
+            "jiuwenswarm.server.front.connection", "jiuwenswarm.server.front.protocol",
+            "jiuwenswarm.server.runtime.agent_adapter.interface",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_code",
+        ):
+            logging.getLogger(name).setLevel(max(logging.WARNING, levels.logger))
     root.propagate = False
     for handler in root.handlers[:]:
         handler.close()

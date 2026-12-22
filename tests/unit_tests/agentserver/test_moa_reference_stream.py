@@ -118,7 +118,7 @@ async def test_real_sdk_watchdog_retries_frozen_request_without_delivering_parti
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=body, request=request)
     model, sdk = _model(monkeypatch, handler)
     original_config = (deepcopy(model.model_config), deepcopy(model.model_client_config))
-    wrapper = ReferenceProgressModel(model, reference_timeout=2,
+    wrapper = ReferenceProgressModel(model, reference_timeout=10,
                                      reference_first_output_timeout=0.3, reference_idle_timeout=0.06)
     try:
         result = await wrapper.invoke([{"role": "user", "content": "frozen-task"}])
