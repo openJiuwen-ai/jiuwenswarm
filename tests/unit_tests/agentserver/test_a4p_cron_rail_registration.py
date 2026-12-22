@@ -10,6 +10,10 @@ from jiuwenswarm.agents.harness.common.a4p.execution_context import (
     AUTHORIZATION_EXECUTION_CONTEXTS,
     AuthorizationExecutionContext,
 )
+from jiuwenswarm.agents.harness.common.a4p.runtime import (
+    is_a4p_preauthorization_active,
+    unbind_session_a4p_config,
+)
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.agents.swarm.providers.code_rails import build_permission_interrupt
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
@@ -211,3 +215,99 @@ async def test_cron_rail_reaches_live_agent_after_configure(config):
         assert Runner.callback_framework.list_callbacks(event)
     finally:
         await agent._agent_callback_manager.clear()
+
+
+def test_team_permission_rail_keeps_member_a4p_snapshot(config, monkeypatch):
+    """Team assembly must pass member a4p into the permission rail snapshot."""
+    captured: dict[str, object] = {}
+
+    def fake_build_permission_rail(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.build_permission_rail",
+        fake_build_permission_rail,
+    )
+    rail = build_permission_interrupt(
+        {"permissions_config": config["permissions"], "model_name": "unused"},
+        SwarmBuildContext(
+            config=config,
+            mode="team.work.normal",
+            role="leader",
+            session_id="cron-test",
+            channel_id="web",
+            request_metadata={"cron": {"job_id": "job-1"}},
+        ),
+    )
+    assert rail is not None
+    assert captured["config"]["permissions"] == config["permissions"]
+    assert captured["config"]["a4p"] == {"enabled": True}
+
+
+@pytest.mark.asyncio
+async def test_team_cron_checks_token_when_process_a4p_is_off(config, monkeypatch):
+    """Enterprise team cron must see member a4p even if process config is off."""
+    process = {
+        "a4p": {"enabled": False},
+        "permissions": {"enabled": True, "tools": {"bash": "ask"}},
+    }
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: process)
+    runtime = SimpleNamespace(
+        find_valid_cron_intent_token=AsyncMock(return_value={"tokenId": "ok"}),
+    )
+    monkeypatch.setattr(a4p_runtime, "get_a4p_runtime", lambda: runtime)
+    AUTHORIZATION_EXECUTION_CONTEXTS.activate(AuthorizationExecutionContext(
+        request_id="cron-request",
+        session_id="cron-test",
+        agent_id="agent-1",
+        channel_id="web",
+        metadata={"cron": {"job_id": "job-1"}},
+    ))
+    rail = build_permission_interrupt(
+        {"permissions_config": config["permissions"], "model_name": "unused"},
+        SwarmBuildContext(
+            config=config,
+            mode="team.work.normal",
+            role="leader",
+            session_id="cron-test",
+            channel_id="web",
+            request_metadata={"cron": {"job_id": "job-1"}},
+        ),
+    )
+    decision = await rail.resolve_interrupt(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "cron-test"), extra={}),
+        tool_call=SimpleNamespace(name="bash", arguments={"command": "date"}, id="call-1"),
+        user_input=None,
+    )
+    assert isinstance(decision, ApproveResult)
+    assert runtime.find_valid_cron_intent_token.await_count == 1
+
+
+def test_team_turn_binds_enterprise_a4p_when_process_config_is_off(monkeypatch):
+    """Team turns skip _update_runtime_config, so they must bind the session gate."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.effective.apply_advanced_config.is_enterprise",
+        lambda: True,
+        raising=False,
+    )
+    process = {
+        "a4p": {"enabled": False},
+        "permissions": {"enabled": True, "mode": "manual"},
+    }
+    enterprise = {
+        "a4p": {"enabled": True},
+        "permissions": {"enabled": True, "mode": "manual"},
+    }
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: process)
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = enterprise
+    session_id = "team-cron-a4p"
+    unbind_session_a4p_config(session_id)
+    try:
+        bound = adapter._bind_team_turn_a4p_config(session_id, "cron-request")
+        assert bound["a4p"]["enabled"] is True
+        assert is_a4p_preauthorization_active(process, session_id=session_id) is True
+    finally:
+        unbind_session_a4p_config(session_id)
