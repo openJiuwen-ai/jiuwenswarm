@@ -145,16 +145,13 @@ async def run_segment_stream(
             ]
             state.result = _result(
                 skill, accelerator, 'needs_accelerator', candidates=candidates, error_code='needs_accelerator',
-                error='尚未执行：仅传 skill 是能力查询。完整技能执行请选择 accelerator="__full__"，'
-                      '任务要求写入 query，不传 params；阶段执行请选择候选阶段：'
+                error='尚未执行：仅传 skill 是能力查询。请选择候选阶段：'
                       + '、'.join(f"{item['id']}（{item['summary']}）" for item in candidates)
                       + '。fresh_start 不负责选择入口。',
             )
             return
         if not record.manifest_valid or spec is None:
             raise SegmentInputError('invalid_args', 'unknown_or_invalid_accelerator')
-        if accelerator == '__full__':
-            raise SegmentInputError('invalid_args', 'full_pipeline_requires_legacy_boundary')
         from .execution_contract import prepare_contract, check_scope
         await prepare_contract(env, session, skill, inputs, resume_ctx=resume_ctx)
         check_scope(inputs, [accelerator])

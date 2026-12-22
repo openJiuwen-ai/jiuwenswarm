@@ -82,6 +82,9 @@ class SkillTurboPlanner:
                 return None
         else:
             skill_obj = skill
+        if (skill_obj.external_name != "pptx-craft" or skill_obj.manifest_source
+                or skill_obj.accelerators or not skill_obj.manifest_valid):
+            return None
         return self._build_skill_plan_code(skill_obj)
 
     async def _match_skill(

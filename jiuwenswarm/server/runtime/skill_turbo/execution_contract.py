@@ -216,26 +216,6 @@ def check_scope(inputs, selected):
         raise SegmentInputError('blocked', 'execution_scope_violation')
 
 
-async def authorize_full(env, inputs, *, resume=False):
-    turn = current_turn()
-    if turn is None:
-        return
-    record = env.skills.get(env.skill_name)
-    skill = (record.external_name or record.name) if record else env.skill_name
-    if not AcceleratorRegistry(env).list_for(skill):
-        return
-    from openjiuwen.core.session.agent import create_agent_session
-    from .resume_context import set_skill_turbo_id
-    card = env.config.get('card')
-    session = create_agent_session(session_id=turn.session_id, card=card)
-    set_skill_turbo_id(session, card)
-    try:
-        await prepare_contract(env, session, skill, inputs, resume_ctx={'inputs': inputs} if resume else None)
-        check_scope(inputs, [spec.id for spec in AcceleratorRegistry(env).list_for(skill)])
-    finally:
-        await session.close_stream()
-
-
 def auto_selection(inputs, selected, *, explicit=False):
     policy = inputs.get('execution_contract')
     if policy is None or explicit:
@@ -439,7 +419,7 @@ async def finish_call(result, policy):
                 '按 task_progress.next_action 的 mode 继续；standard 阶段使用原技能工具，'
                 '按后续加速段声明准备真实前置文件，再调用获准加速段。'
                 '保留原始需求和阶段执行方式，不得改用标准流程替代明确要求加速的阶段，'
-                '不得重复提交越界组合或改走 full。无法满足时说明阻塞并保留未完成状态。',
+                '不得重复提交越界组合。无法满足时说明阻塞并保留未完成状态。',
             'allowed_accelerators': [step['id'] for step in policy['steps'] if step['mode'] == 'turbo'],
             'task_progress': result['task_progress'],
         }, ensure_ascii=False)

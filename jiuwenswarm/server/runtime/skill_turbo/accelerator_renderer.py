@@ -30,8 +30,8 @@ ard-flow or other-skill requests. Load the skill for full schemas, then use skil
 hful_user_goal, skill=exact_name, accelerator=exact_id, params=declared_arguments). A skill-only call returns \
 candidates; explicitly select a segment. Standard tools and segments may alternate; skip completed steps and f\
 ollow next_steps. No batch or force parameter is supported.
-Execution modes: If the user explicitly requests the full skill workflow or full Turbo workflow, use accelerator="__full__" even when one batch can cover all stages. A complete deliverable alone does not specify an execution mode. Ordinary accelerator IDs execute stages. For __full__, put all task requirements in query and omit params (including an empty object), accelerators and auto_batch=true. Example: skill_acceleration_exec(query=faithful_goal, skill=exact_name, accelerator="__full__"). A skill-only call queries capabilities without execution; fresh_start does not select an entry. Preserve the user-selected execution mode on retry; if it cannot be honored, report that limitation.
-Mixed execution follows the contract's standard/turbo modes and each segment's declared prerequisites. Complete standard prerequisites with ordinary skill tools and produce their real handoff files before calling an authorized accelerated stage. execution_scope_violation rejects the selected scope, not the acceleration capability: follow task_progress.next_action, preserve the required modes, and do not repeat the rejected selection, switch to full, or replace a required turbo stage with standard work. If the required mode cannot be honored, report the blocker and keep the task incomplete.
+For a complete workflow, follow the declared stages. A skill-only call queries capabilities without execution. Preserve the user-selected execution mode on retry.
+Mixed execution follows the contract's standard/turbo modes and each segment's declared prerequisites. Complete standard prerequisites with ordinary skill tools and produce their real handoff files before calling an authorized accelerated stage. execution_scope_violation rejects the selected scope, not the acceleration capability: follow task_progress.next_action, preserve the required modes, and do not repeat the rejected selection, or replace a required turbo stage with standard work. If the required mode cannot be honored, report the blocker and keep the task incomplete.
 Reuse the original task/todo across segments; changing query or fresh_start does not create a new task. For a new independent deliverable, first successfully create a new outer todo, then invoke serially. Do not copy paths to forge producer provenance or bypass prerequisites. Completed segments return already_done without rerunning. Retry only unfinished work lawfully. Resume the original card/identity/inputs; definition changes invalidate its checkpoint. A can_pause=false failure is not a waiting card. Cancellation stops execution. Unified tool permission does not remove business review.
 Missing pages or merge failure means failed, no partial automatic delivery. Unknown send outcome means unconfi\
 rmed: preserve files and evidence; never automatically resend through fallback/retry/resume. Historical delive\
@@ -40,8 +40,8 @@ d send. Cached last-good declarations are display only; execution revalidates cu
     return '''有阶段清单的技能：根据可见能力、适用场景、前提和进度选择是否使用段，无需用户明确说出“加速”；遵从禁用加速、普通流程或指定其他技能的要求，不扩写用户意图。加载技能查看完整schema，再调用 \
 skill_acceleration_exec(query=忠实需求, skill=准确技能名, accelerator=准确段id, params=声明参数)。仅传skill返回候选，仍须显式选段。普通工具与段可交替，\
 跳过已完成步骤，按next_steps继续。不支持批量或force参数。
-执行模式：用户明确要求执行技能完整流程（包括 Turbo 完整流程）时，必须使用 accelerator="__full__"，即使一次组批能覆盖全部阶段。仅要求完整交付物不代表指定执行模式。普通accelerator id执行阶段。__full__的全部任务要求写入query，省略params（包括空对象）、accelerators和auto_batch=true。示例：skill_acceleration_exec(query=忠实目标, skill=准确技能名, accelerator="__full__")。仅传skill是能力查询，尚未执行；fresh_start不选择入口。重试须保留用户限定的执行方式，不能满足时如实说明。
-混合执行按契约的standard/turbo模式和各段声明前提进行。前置为standard时先用原技能普通工具完成准备并生成真实交接文件，再调用获准加速段。execution_scope_violation是本次选段越界，不表示加速能力不可用；按task_progress.next_action继续并保留阶段模式，不重复越界组合、不改走full，不得将明确要求加速的阶段改成标准执行。无法满足时说明阻塞并保留任务未完成。
+完整流程按声明的阶段执行。仅传 skill 查询能力，不执行任务。重试须保留用户限定的执行方式。
+混合执行按契约的standard/turbo模式和各段声明前提进行。前置为standard时先用原技能普通工具完成准备并生成真实交接文件，再调用获准加速段。execution_scope_violation是本次选段越界，不表示加速能力不可用；按task_progress.next_action继续并保留阶段模式，不重复越界组合，不得将明确要求加速的阶段改成标准执行。无法满足时说明阻塞并保留任务未完成。
 各段复用原任务/todo；改query或fresh_start不能创建新任务。新增独立交付物须先成功创建新外层todo，再串行调用；禁止并行建todo与调用。不可复制路径伪造producer或绕过前提，合法改稿由下一段核验。已完成段already_done跳过，无强制重跑；未完成段合法重试与原卡恢复保留。恢复使用原身份/inputs，声明或源码变化使原断点失效；can_pause=false已failed不等待卡片，取消则停止。统一工具授权仍保留业务审阅。
 缺页、合并失败为failed，不自动发送部分成果。发送结果不明则交付未确认，保留文件和依据，普通回退、后续调用、恢复均不可自动重发；明确要求重发走既有发送工具授权。历史交付、already_done不产生新发送或总结。p\
 ersisted=false仅存储告警，不否定可信发送。last-good清单仅供展示，执行须重新核验当前声明与源码。'''
@@ -97,11 +97,11 @@ Minimal skill_acceleration_exec arguments for a new PPT with no execution mode s
 For an outline-only deliverable, use [prep, outline] only when both stages are authorized for acceleration. For a complete deck with only outline accelerated, finish standard preparation first, write the actual selected topic/total_pages/style_id and other declared business fields to a workspace JSON file, and pass its absolute path as prep_state_path; do not forge a Turbo prep producer. Then resume standard generation/export.
 {{"query":"<original user goal>","skill":"pptx-craft","accelerator":"outline","auto_batch":false,"params":{{"prep_state_path":"<absolute path of actual standard preparation JSON>"}}}}
 For generated pages without export, explicitly select [prep, outline, generate] when those stages are authorized for acceleration, then return to the outer agent for review. No page-review card is built into generate.
-For preparation only (including do preparation first), use prep with auto_batch=false. For outline approval before generation, enable outline_review and stop at the outline boundary. For pages without export, use generate with auto_batch=false. For explicitly selected stages use accelerators. Omitted/null mode preserves explicit accelerators lists, __full__, skill-only discovery and query-only routing; explicit true conflicts with accelerators or __full__.
+For preparation only (including do preparation first), use prep with auto_batch=false. For outline approval before generation, enable outline_review and stop at the outline boundary. For pages without export, use generate with auto_batch=false. For explicitly selected stages use accelerators. Omitted/null mode preserves explicit accelerators lists and skill-only discovery; explicit true conflicts with accelerators.
 """
         return text + f"""skill_acceleration_exec(query=faithful_goal, skill=exact_name,\
  accelerators=[{{"id":"segment_id","params":{{}},"force":false}}], params=shared_arguments).
-accelerators and accelerator are mutually exclusive. Shared params must be valid for every target; step.params non-None values override them. Do not share prep-only arguments with later schemas. Keep declaration order; no duplicate IDs or __full__. batch.standalone=false permits only an exclusive one-element batch, including step.force=true. There is no top-level single-segment force.
+accelerators and accelerator are mutually exclusive. Shared params must be valid for every target; step.params non-None values override them. Do not share prep-only arguments with later schemas. Keep declaration order; no duplicate IDs. batch.standalone=false permits only an exclusive one-element batch, including step.force=true. There is no top-level single-segment force.
 Skip completed work by default. An explicit step.force rerun first persists invalidation and never bypasses pe\
 rmissions, provenance, review or send protection. After an upstream rerun, decide whether stale downstream out\
 puts need recomputation; they are not silently regenerated. A batch stops on failure/blocking. Repair stopped_\
@@ -127,11 +127,11 @@ params只给起始段，每批1～{min(max_batch_steps, 8)}段，每条声明链
 “只交付大纲”且prep、outline都获准加速时，才用显式[prep, outline]列表，不额外要求批准。“仅大纲加速”的完整PPT任务先标准准备，将实际确定的topic、total_pages、style_id及其他声明业务字段写入工作区JSON，再以prep_state_path传真实绝对路径，禁止伪造Turbo prep producer；大纲成功后标准制作和导出。
 {{"query":"<原始需求>","skill":"pptx-craft","accelerator":"outline","auto_batch":false,"params":{{"prep_state_path":"<标准准备实际生成的JSON绝对路径>"}}}}
 “页面生成后审阅，暂不导出”显式选[prep, outline, generate]，生成后交外层询问，generate没有内置页面审阅卡。
-「只做需求准备」或「先做需求准备」用prep、auto_batch=false；「先给我大纲，确认后再生成」启用outline_review，停在大纲边界；「只生成页面，暂时不要导出」用generate、auto_batch=false；「按这几个阶段执行」提交显式accelerators列表。省略/null不改变显式列表、__full__、仅skill查询和旧query路由；显式true与accelerators或__full__冲突即报错。
+「只做需求准备」或「先做需求准备」用prep、auto_batch=false；「先给我大纲，确认后再生成」启用outline_review，停在大纲边界；「只生成页面，暂时不要导出」用generate、auto_batch=false；「按这几个阶段执行」提交显式accelerators列表。省略/null不改变显式列表和仅skill查询；显式true与accelerators冲突即报错。
 """
     return text + f"""skill_acceleration_exec(query=忠实目标, skill=准确技能名,\
  accelerators=[{{"id":"准确段id","params":{{}},"force":false}}], params=共享参数)。
-accelerators与accelerator互斥；共享params须在每个目标schema均合法，step.params的非None值覆盖共享值，prep专属参数不要共享给后段。按声明顺序，不重复id，不放__full__。batch.standalone=false只能独占单元素批量，也可使用步骤内force=true；不新增单段顶层force。
+accelerators与accelerator互斥；共享params须在每个目标schema均合法，step.params的非None值覆盖共享值，prep专属参数不要共享给后段。按声明顺序，不重复id。batch.standalone=false只能独占单元素批量，也可使用步骤内force=true；不新增单段顶层force。
 默认跳过已完成段；明确step.force重跑须先可靠保存失效，不绕过权限、producer、文件、审阅或发送保护。上游重跑后由外层判断下游是否重算，不自动重做、不宣称旧下游基于新事实生成。失败/阻断即停，先修复stop\
 ped_at，再按实际前提调用resume_remaining。review默认停批，仅continue_after_resume=true且stop_after=never双条件同时成立才续；clarify按其字段，未\
 答卡始终等待。恢复原整批调用，不另开新批重做前段。success只表示本批范围完成；全部already_done/历史发送不构成本批新交付。"""
