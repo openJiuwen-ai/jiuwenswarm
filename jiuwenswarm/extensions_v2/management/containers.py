@@ -57,7 +57,7 @@ from agent_gateway.common.extension_packages import (
 from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
-from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change
+from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change, has_remaining_package_copy
 from jiuwenswarm.extensions_v2.management.webui_conflicts import order_source_indices, select_webui, snapshot_records
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
@@ -1848,6 +1848,9 @@ async def uninstall_container(
         # Keep a tombstone; the Gateway removes the directory and records in its
         # post-response sync (or at startup) after the runtime is idle.
         await _tombstone_bundle_version(store, record.bundle_id, record.version)
+        await _cleanup_uninstalled_bundle_data(
+            manager, store, record, excluding_bundle=(record.bundle_id, record.version),
+        )
         return {"reports": [_success_report(record.bundle_id)], "bundle": None}
     root = bundle_version_dir(manager.install_dir, record.bundle_id, record.version)
     if root.exists():
@@ -1860,7 +1863,47 @@ async def uninstall_container(
     if bundle_dir.is_dir() and not any(bundle_dir.iterdir()):
         await asyncio.to_thread(_remove_directory, bundle_dir)
     await asyncio.to_thread(_refresh_bundle_statuses, store, record.bundle_id)
+    await _cleanup_uninstalled_bundle_data(manager, store, record)
     return {"reports": [_success_report(record.bundle_id)], "bundle": None}
+
+
+async def _cleanup_uninstalled_bundle_data(
+    manager: Any,
+    store: ExtensionInstallState,
+    record: ExtensionBundleRecord,
+    *,
+    excluding_bundle: tuple[str, str] | None = None,
+) -> None:
+    """Delete durable state/store for AgentServer members with no remaining installed copy."""
+
+    cleanup = getattr(manager, "cleanup_package_data", None)
+    if cleanup is None:
+        return
+    accepted_roots = getattr(manager, "accepted_roots", None)
+    roots = tuple(accepted_roots()) if callable(accepted_roots) else ()
+    for member in record.member_records:
+        if member.domain != DOMAIN_AGENT_SERVER:
+            continue
+        if has_remaining_package_copy(
+            manager.install_dir,
+            store,
+            member.package_id,
+            excluding_bundle=excluding_bundle,
+            accepted_roots=roots,
+        ):
+            continue
+        # The bundle copy and its records are already removed (or tombstoned); a
+        # durable-data cleanup failure must not turn this uninstall into an error.
+        try:
+            await cleanup(member.package_id)
+        except Exception:  # best-effort cleanup after a completed uninstall
+            logger.warning(
+                "[ExtensionsV2] durable state/store cleanup failed after uninstalling bundle %s@%s member %s",
+                record.bundle_id,
+                record.version,
+                member.package_id,
+                exc_info=True,
+            )
 
 
 async def _tombstone_bundle_version(
