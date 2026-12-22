@@ -631,12 +631,13 @@ def test_repository_editable_metadata_uses_actual_configuration(tmp_path):
     requirements = [Requirement(raw) for raw in parsed.get_all("Requires-Dist", [])]
     sdk_requirements = [item for item in requirements if item.name == "openjiuwen"]
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    for raw in config["project"]["dependencies"]:
-        expected = Requirement(raw)
-        if expected.name in {"openjiuwen", "openjiuwen-agent-gateway"}:
-            assert [item for item in requirements if item.name == expected.name and item.marker is None] == [expected]
+    source = config["tool"]["uv"]["sources"]["openjiuwen"]
+    direct = [item for item in sdk_requirements if item.marker is None]
+    assert len(direct) == 1
+    assert direct[0].url == f"git+{source['git']}@{source['rev']}"
     optional = [item for item in sdk_requirements if item.marker is not None]
     assert optional and all(item.url is None for item in optional)
+    assert any(item.name == "openjiuwen-agent-gateway" and item.url for item in requirements)
 
 
 @pytest.mark.parametrize("hook", ["build_wheel", "build_sdist", "build_editable"])
@@ -678,14 +679,17 @@ def test_official_sdk_pin_preserves_opt_in_extras():
     overrides = [Requirement(raw) for raw in config["tool"]["uv"]["override-dependencies"]]
     requirements = [Requirement(raw) for raw in config["project"]["dependencies"]]
     for name, package in (("openjiuwen", sdk), ("openjiuwen-agent-gateway", gateway)):
-        assert name not in config["tool"]["uv"]["sources"]
-        assert package["source"] == {"registry": "https://pypi.org/simple"}
-        assert next(item for item in requirements if item.name == name) == Requirement(f"{name}=={package['version']}")
-    sdk_pin = f"=={sdk['version']}"
+        source = config["tool"]["uv"]["sources"][name]
+        expected_url = f"git+{source['git']}@{source['rev']}"
+        assert next(item.url for item in requirements if item.name == name) == expected_url
+        expected_lock_url = f"{source['git']}?rev={source['rev']}"
+        assert package["source"]["git"] == f"{expected_lock_url}#{source['rev']}"
+    source = config["tool"]["uv"]["sources"]["openjiuwen"]
+    expected_url = f"git+{source['git']}@{source['rev']}"
     sdk_overrides = [item for item in overrides if item.name == "openjiuwen"]
-    assert {str(item.specifier) for item in sdk_overrides} == {sdk_pin}
+    assert {item.url for item in sdk_overrides} == {expected_url}
     lock_overrides = [item for item in lock["manifest"]["overrides"] if item["name"] == "openjiuwen"]
-    assert {item["specifier"] for item in lock_overrides} == {sdk_pin}
+    assert {item["git"] for item in lock_overrides} == {f"{source['git']}?rev={source['rev']}"}
     assert any(item["name"] == "openjiuwen" for item in swarm["dependencies"])
     assert any(item["name"] == "openjiuwen" for item in gateway["dependencies"])
     for extra, expected in {
@@ -693,7 +697,6 @@ def test_official_sdk_pin_preserves_opt_in_extras():
     }.items():
         requirement = Requirement(config["project"]["optional-dependencies"][extra][0])
         assert requirement.name == "openjiuwen" and requirement.url is None
-        assert str(requirement.specifier) == sdk_pin
         assert requirement.extras == expected
         active = [item for item in sdk_overrides if item.marker is None or item.marker.evaluate({"extra": extra})]
         assert set().union(*(item.extras for item in active)) == expected
@@ -704,16 +707,14 @@ def test_official_sdk_pin_preserves_opt_in_extras():
 
 def test_installed_gateway_does_not_require_a_conflicting_sdk_revision():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    direct = map(Requirement, config["project"]["dependencies"])
-    sdk = next(item for item in direct if item.name == "openjiuwen")
-    installed = distribution("openjiuwen").version
-    assert sdk.specifier.contains(installed)
+    source = config["tool"]["uv"]["sources"]["openjiuwen"]
+    expected_url = f"git+{source['git']}@{source['rev']}"
     requirements = [Requirement(raw) for raw in distribution("openjiuwen-agent-gateway").requires or []]
     sdk_requirements = [item for item in requirements if item.name == "openjiuwen"]
     assert sdk_requirements
     for requirement in sdk_requirements:
-        assert requirement.url is None
-        assert requirement.specifier.contains(installed)
+        assert requirement.url in (None, expected_url)
+        assert requirement.specifier.contains(distribution("openjiuwen").version)
 
 
 def test_skip_build_cannot_bypass_the_wheel_release_gate(tmp_path):
