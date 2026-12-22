@@ -21394,7 +21394,7 @@ class JiuWenSwarmDeepAdapter:
                     )
 
                     unbind_session_a4p_config(
-                        authorization_context.session_id,
+                        session_id,
                         authorization_context.request_id,
                     )
             return
