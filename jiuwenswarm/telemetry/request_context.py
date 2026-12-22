@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 import logging
-from contextlib import ExitStack
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from threading import RLock
@@ -198,22 +197,6 @@ class TraceBindingRegistry:
             self._latest_session.pop(session_id, None)
         else:
             self._latest_session[session_id] = latest
-
-
-def bind_run_request(stack: ExitStack, root: Span | None) -> None:
-    """绑定实际执行根。排队前捕获，清理时只恢复当前请求所在任务。"""
-    try:
-        from openjiuwen.extensions.observability.request_context import (
-            RequestSnapshot,
-            use_request,
-        )
-    except ImportError:
-        # 已发布的旧 SDK 还没有请求快照。
-        return
-    try:
-        stack.enter_context(use_request(RequestSnapshot.from_root(root)))
-    except Exception:
-        logger.warning("Failed to bind run context", exc_info=True)
 
 
 def bind_incoming_request(request: object) -> IncomingRequestBinding:
