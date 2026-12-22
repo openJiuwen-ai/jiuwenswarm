@@ -334,11 +334,11 @@ function resolveFileDownloadSecret(): string | null {
   const envSecret = process.env.JIUWENSWARM_FILE_DOWNLOAD_SECRET
   if (envSecret && envSecret.length >= 32) return envSecret
 
-  const workspace = process.env.JIUWENSWARM_WORKSPACE || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
+  const workspace = process.env.JIUWENSWARM_WORKSPACE || process.env.JIUWENSWARM_DATA_DIR || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
   const secretPath = path.join(workspace, 'config', '.file_download_secret')
   try {
     const secret = fs.readFileSync(secretPath, 'utf8').trim()
-    return secret.length >= 32 ? secret : null
+    return secret.length >= 32 && !secret.startsWith('sg://') ? secret : null
   } catch {
     return null
   }

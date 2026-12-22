@@ -586,6 +586,13 @@ def _build_child_env(
     else:
         env.pop("JIUWENSWARM_DESKTOP_TOKEN", None)
     env["JIUWENSWARM_RUNTIME_WORKSPACE_READY"] = "1"
+    if name == "gateway":
+        try:
+            from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
+
+            inject_file_download_secret_env(env, create=True)
+        except Exception:  # noqa: BLE001 - download secret injection must not block startup
+            logger.debug("[desktop] could not inject file download secret", exc_info=True)
     # Desktop now starts Gateway directly, so preserve the original launcher
     # command here instead of relying on jiuwenswarm.app to add it. The
     # updater inherits this value from Gateway when it constructs a restart.
