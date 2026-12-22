@@ -2,6 +2,7 @@ import { Loader2, PanelLeft } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import chatOrbIcon from '../../../assets/designer/xiaoyi-app-icon.png';
+import { musicFeedback } from '../designerMusicFeedback';
 import { collectDesignerMaterials } from '../designerMaterials';
 import { seedDesignerChatHistory } from '../designerEntry';
 import { bindDesignerRuntime, useDesignerRunStore } from '../designerRunStore';
@@ -93,8 +94,9 @@ export function DesignerPage({
   const resetForGraph = useDesignerRunStore((state) => state.resetForGraph);
   const boundGraphId = useDesignerRunStore((state) => state.boundGraphId);
   const run = useDesignerRunStore((state) => state.run);
-  const runError = useDesignerRunStore((state) => state.runError);
+  const rawError = useDesignerRunStore((state) => state.runError);
   const runWarning = useDesignerRunStore((state) => state.runWarning);
+  const runError = rawError && musicFeedback(rawError, t);
   const selectedMaterialId = useDesignerUiStore((state) => state.selectedMaterialId);
   const viewerOpen = useDesignerUiStore((state) => state.viewerOpen);
   const editRequestKey = useDesignerUiStore((state) => state.editRequestKey);
@@ -312,7 +314,7 @@ export function DesignerPage({
         ) : null}
         {runWarning ? (
           <p className="designer-page__warning" data-testid="designer-warning">
-            {runWarning}
+            {musicFeedback(runWarning, t)}
           </p>
         ) : null}
 

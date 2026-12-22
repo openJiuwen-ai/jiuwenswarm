@@ -522,6 +522,8 @@
       "controlLabel": "Run controls",
       "execute": "Run",
       "continue": "Continue",
+      "musicDisabled": "Music generation is switched off. Enable Music Generation in Settings and try again.",
+      "musicFallback": "Music generation failed ({{reason}}). The film uses a silent track.",
       "retryFailed": "Retry failed nodes",
       "running": "Running…",
       "moreActions": "More run actions",
