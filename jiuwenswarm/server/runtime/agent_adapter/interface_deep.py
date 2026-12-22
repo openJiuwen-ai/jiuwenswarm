@@ -1284,6 +1284,16 @@ class JiuWenSwarmDeepAdapter:
             _ensure_image_dependencies()
 
         ensure_mcp_transport_patches()
+        # web_flash's fetch timeout may be written nested (``fetch.timeout_seconds``);
+        # agent-core's argument-timeout resolver reads only top-level keys, so a
+        # nested declaration used to fall back to the 300s default. Wrap the
+        # resolver once per process (Flash calls web_flash directly, so no rail
+        # sits in between). Idempotent; skipped on a runtime without the hook.
+        from jiuwenswarm.agents.harness.flash.tools.web_flash_deadline_patch import (
+            apply_web_flash_deadline_patch,
+        )
+
+        apply_web_flash_deadline_patch()
         # MCP Apps: tag UI-linked MCP tool results with an ``mcp_app`` block
         # (resourceUri + raw CallToolResult) for the web renderer. Idempotent.
         apply_mcp_apps_patch()
