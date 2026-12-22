@@ -356,6 +356,68 @@ async def test_run_request_serves_despite_activation_failure(
 
     assert len(dispatched) == 1
 
+
+@pytest.mark.asyncio
+async def test_run_request_binds_session_id_as_log_trace() -> None:
+    """Turn logs must carry the session id instead of the default trace id."""
+    from openjiuwen.core.common.logging import get_session_id
+
+    seen: list[str | None] = []
+
+    class _Runtime:
+        async def dispatch_parsed_request(self, bridge, request, lock):
+            seen.append(get_session_id())
+
+    instance = _bare_dispatcher(_Runtime())
+
+    await instance._run_request(_request(), 1)
+
+    assert seen == ["sess-1"]
+    assert get_session_id() == "default_trace_id"
+
+
+@pytest.mark.asyncio
+async def test_run_request_keeps_log_binding_when_dispatch_fails() -> None:
+    """A failing turn must still be attributable to its session."""
+    from openjiuwen.core.common.logging import get_session_id
+
+    seen: list[str | None] = []
+
+    class _Runtime:
+        async def dispatch_parsed_request(self, bridge, request, lock):
+            seen.append(get_session_id())
+            raise RuntimeError("boom")
+
+    instance = _bare_dispatcher(_Runtime())
+
+    await instance._run_request(_request(), 1)
+
+    assert seen == ["sess-1"]
+    assert get_session_id() == "default_trace_id"
+
+
+@pytest.mark.asyncio
+async def test_run_request_without_session_id_keeps_previous_trace() -> None:
+    """Requests without a session id must not inherit the previous turn's trace."""
+    from openjiuwen.core.common.logging import get_session_id, set_session_id
+
+    seen: list[str | None] = []
+
+    class _Runtime:
+        async def dispatch_parsed_request(self, bridge, request, lock):
+            seen.append(get_session_id())
+
+    instance = _bare_dispatcher(_Runtime())
+    request = _request()
+    request.session_id = None
+    set_session_id("outer-trace")
+    try:
+        await instance._run_request(request, 1)
+        assert seen == ["outer-trace"]
+        assert get_session_id() == "outer-trace"
+    finally:
+        set_session_id("default_trace_id")
+
 # --- from test_worker_session_owner_recovery.py ---
 
 class Gateway:
