@@ -381,9 +381,46 @@ def test_load_config_prefers_detected_bocha_and_explicit_petal():
     )
     assert explicit_petal["WEB_SEARCH_ENGINE_NAME"] == "petal"
     assert explicit_petal["WEB_SEARCH_API_KEY"] == "petal-key"
-    assert explicit_petal["WEB_SEARCH_URL"] == (
-        "https://maas.example/v1/ai-tools/web-search"
+    # Petal search URL is never derived from the model API_BASE; without an
+    # explicit PETAL_API_URL / PETAL_SEARCH_URL it stays empty so the downstream
+    # search-config validation surfaces a clear 'search config missing' error.
+    assert explicit_petal["WEB_SEARCH_URL"] == ""
+
+
+def test_load_config_does_not_derive_petal_search_url_from_api_base():
+    """Regression: an Ultimate/test model gateway must not become the search URL.
+
+    Previously _resolve_petal_search_url derived `/v1/ai-tools/web-search` from
+    API_BASE, which sent DeepResearch searches to a model-inference gateway that
+    returns HTTP 500 and ultimately failed with an opaque [211502]. The URL must
+    now come only from dedicated PETAL_API_URL / PETAL_SEARCH_URL config.
+    """
+    from jiuwenswarm.agents.harness.common.tools.deepresearch_task_manager import (
+        load_deepresearch_config,
     )
+
+    ultimate = {
+        "MODEL_NAME": "global-model",
+        "MODEL_PROVIDER": "openai",
+        "API_BASE": "https://officeace-ultimate.cn-north-7.huawei-applicationplatform.cn/v2",
+        "API_KEY": "global-key",
+        "WEB_SEARCH_ENGINE_NAME": "petal",
+        "PETAL_API_KEY": "petal-key",
+    }
+
+    # No explicit petal URL -> empty, NOT the derived Ultimate gateway endpoint.
+    cfg = load_deepresearch_config(ultimate)
+    assert cfg["WEB_SEARCH_URL"] == ""
+    assert "officeace-ultimate" not in cfg["WEB_SEARCH_URL"]
+
+    # Explicit dedicated URLs are honored regardless of API_BASE.
+    via_api_url = load_deepresearch_config({**ultimate, "PETAL_API_URL": "https://petal.example/s"})
+    assert via_api_url["WEB_SEARCH_URL"] == "https://petal.example/s"
+
+    via_search_url = load_deepresearch_config(
+        {**ultimate, "PETAL_SEARCH_URL": "https://petal.example/search"}
+    )
+    assert via_search_url["WEB_SEARCH_URL"] == "https://petal.example/search"
 
 
 def test_explicit_petal_snapshot_never_reads_bound_tenant_overlay():

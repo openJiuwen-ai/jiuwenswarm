@@ -212,7 +212,21 @@ class DeepResearchTaskManager:
 
     @staticmethod
     def _resolve_petal_search_url(env: Mapping[str, str] | None = None) -> str:
-        """Build Petal Search URL from LLM API_BASE."""
+        """Resolve an explicitly configured Petal search URL.
+
+        Never derive the search endpoint from the LLM ``API_BASE``: a model
+        gateway (e.g. the Ultimate/test gateway) only serves model inference,
+        not the web-search AI tool, and returns HTTP 500 for
+        ``/v1/ai-tools/web-search``. This mirrors ``web_search/paid.py`` which
+        reads the dedicated ``PETAL_SEARCH_URL`` and refuses to fall back to
+        ``API_BASE``.
+
+        The search URL must come from a dedicated config (``PETAL_API_URL`` or
+        ``PETAL_SEARCH_URL``); when neither is set, return empty so the
+        downstream ``_validate_deepresearch_search_config`` surfaces a clear
+        'search config missing' startup error instead of silently hitting the
+        wrong endpoint and failing with an opaque ``[211502]``.
+        """
 
         def read(name: str, default: str = "") -> str:
             return DeepResearchTaskManager._read_config_value(name, default, env)
@@ -220,23 +234,7 @@ class DeepResearchTaskManager:
         petal_api_url = read("PETAL_API_URL").strip()
         if petal_api_url:
             return petal_api_url
-        api_base = (
-            read("API_BASE")
-            or read("OPENAI_BASE_URL")
-            or read("OPENAI_API_BASE")
-            or ""
-        )
-        if isinstance(api_base, str):
-            api_base = api_base.strip()
-        else:
-            api_base = str(api_base or "").strip()
-        if not api_base:
-            return ""
-        trimmed = api_base.rstrip("/")
-        if trimmed.lower().endswith("/v2"):
-            trimmed = trimmed[:-3]
-        trimmed = trimmed.rstrip("/")
-        return f"{trimmed}/v1/ai-tools/web-search"
+        return read("PETAL_SEARCH_URL").strip()
 
     @staticmethod
     def _detect_configured_search_engines(
