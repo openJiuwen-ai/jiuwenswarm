@@ -134,7 +134,7 @@ sequenceDiagram
     participant Server as A4P Server
     participant Front as Web 前端
     participant User as 用户
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
 
     Agent->>Cron: 创建 disabled cron job(enabled=false)
     Cron-->>Agent: job.id
@@ -172,7 +172,7 @@ sequenceDiagram
 sequenceDiagram
     participant Cron as Cron Scheduler
     participant Rail as PermissionInterruptRail
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
     participant Runtime as A4P Runtime
     participant Server as A4P Server
     participant Agent as LLM Agent
@@ -219,7 +219,7 @@ sequenceDiagram
 | 授权类型 | 默认有效期 | 保存方式 |
 |---|---|---|
 | 会话授权 | 1 小时 | 当前服务进程内保存；重启服务或关闭 A4P 后不保留 |
-| 定时任务授权 | 30 天 | 与具体任务绑定并持久化保存 |
+| 定时任务授权 | 30 天 | 与具体任务绑定并持久化保存。个人版写入本地 `cron_intent_tokens.sqlite3`；企业版写入网关库 `a4p_cron_intent_token`，任意 AgentServer 都能读取 |
 
 申请时可指定有效期，定时任务应覆盖计划执行的持续时间。用户确认等待时间为 3 分钟。
 

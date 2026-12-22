@@ -1539,7 +1539,7 @@ async def test_a4p_cron_intent_token_persists_and_matches_job(
     )
     assert completed.intentToken is not None
 
-    runtime.store_cron_intent_token("cron-job-1", completed.intentToken)
+    await runtime.store_cron_intent_token("cron-job-1", completed.intentToken)
 
     store_path = tmp_path / "a4p" / CRON_INTENT_TOKENS_DB_FILENAME
     with closing(sqlite3.connect(store_path)) as connection:
@@ -1597,7 +1597,7 @@ async def test_a4p_cron_token_allows_repeated_checks_across_restart(
         {"signedMandate": signed}
     )
     assert completed.intentToken is not None
-    runtime.store_cron_intent_token("cron-job-1", completed.intentToken)
+    await runtime.store_cron_intent_token("cron-job-1", completed.intentToken)
 
     first = await runtime.find_valid_cron_intent_token(
         cron_job_id="cron-job-1",
@@ -1627,7 +1627,8 @@ async def test_a4p_cron_token_allows_repeated_checks_across_restart(
     ]
 
 
-def test_a4p_cron_authorization_summary_exposes_scope_without_token(
+@pytest.mark.asyncio
+async def test_a4p_cron_authorization_summary_exposes_scope_without_token(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -1647,9 +1648,9 @@ def test_a4p_cron_authorization_summary_exposes_scope_without_token(
         },
         "expireAt": "2099-01-01T00:00:00Z",
     }
-    runtime.store_cron_intent_token("job-1", token)
+    await runtime.store_cron_intent_token("job-1", token)
 
-    summary = runtime.cron_intent_authorization_summary("job-1")
+    summary = await runtime.cron_intent_authorization_summary("job-1")
 
     assert summary == {
         "cronJobId": "job-1",
