@@ -1216,13 +1216,28 @@ async def test_task_update_uses_only_out_of_band_on_success(_skill_turbo_runtime
 
 @pytest.mark.asyncio
 async def test_snapshot_delivery_stays_on_fifo_after_zero_delivery(_skill_turbo_runtime):
+    from asyncio import Queue
+
+    from jiuwenswarm.common.e2a.wire_codec import parse_agent_server_wire_chunk
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.transports.push_registry import PushRegistry
 
     adapter, _ = _skill_turbo_runtime
-    parent = SimpleNamespace(write_stream=AsyncMock(), get_session_id=lambda: "session")
+    fifo = Queue()
+    received = []
+    parent = SimpleNamespace(write_stream=fifo.put, get_session_id=lambda: "session")
     registry = PushRegistry()
-    sink = SimpleNamespace(send_wire=AsyncMock(side_effect=[True, False, True, True, True]))
+    attempts = []
+
+    async def send_wire(wire):
+        status = parse_agent_server_wire_chunk(wire).payload["tasks"][0]["status"]
+        attempts.append(status)
+        if len(attempts) == 2:
+            return False
+        received.append(status)
+        return True
+
+    sink = SimpleNamespace(send_wire=send_wire)
     registry.register("gateway", sink, drop_on_stall=False)
     server = object.__new__(AgentWebSocketServer)
 
@@ -1244,18 +1259,20 @@ async def test_snapshot_delivery_stays_on_fifo_after_zero_delivery(_skill_turbo_
         result = await skill_turbo.invoke({"query": _QUERY})
 
         assert result["success"] is True
-        # FIFO 只入队，直到本轮结束才消费。恢复可用的 OOB 不能越过已排队的进行中快照。
-        assert sink.send_wire.await_count == 2
+        # 模拟父流积压：直推立即消费，FIFO 到本轮结束才排空。
+        assert attempts == ["pending", "in_progress"]
+        assert received == ["pending"]
         assert any("delivered=0" in call.args[0] for call in warning.call_args_list)
-        queued = [call.args[0].payload for call in parent.write_stream.await_args_list]
-        assert [item["tasks"][0]["status"] for item in queued] == ["in_progress", "completed"]
+        while not fifo.empty():
+            received.append(fifo.get_nowait().payload["tasks"][0]["status"])
+        assert received == ["pending", "in_progress", "completed"]
         assert task_slot_guard.peek_leaked_task_slot("session") is None
 
-        parent.write_stream.reset_mock()
+        received.clear()
         result = await skill_turbo.invoke({"query": _QUERY})
         assert result["success"] is True
-        assert sink.send_wire.await_count == 5
-        parent.write_stream.assert_not_awaited()
+        assert received == ["pending", "in_progress", "completed"]
+        assert fifo.empty()
 
 
 @pytest.mark.asyncio
