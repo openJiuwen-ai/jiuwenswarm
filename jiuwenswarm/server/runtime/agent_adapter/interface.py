@@ -2085,6 +2085,17 @@ class JiuWenSwarm:
             logger.info("[JiuWenSwarm] Initialized adapter: sdk=%s, mode=%s", self._sdk_name, mode)
         return self._adapter
 
+    def managed_session_ids(self) -> set[str]:
+        """Session ids the owned adapter currently hosts.
+
+        Consulted by the tenant-pool keepalive scan (B_20261221_2120, defect
+        B) against the live-run session set: a manager hosting a waiting
+        swarmflow run must not age out of the LRU while the run is alive.
+        Adapters without session hosting return an empty set.
+        """
+        getter = getattr(self._adapter, "managed_session_ids", None)
+        return set(getter()) if callable(getter) else set()
+
     @staticmethod
     def _begin_enterprise_a2ui(adapter: Any):
         """企业版本轮开始时挂上当前 Agent 的 A2UI 快照。个人版返回 None。"""
