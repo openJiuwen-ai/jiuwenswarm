@@ -162,8 +162,8 @@ def statistics(directory: Path) -> dict:
     collections = list(record["workers"].values())
     if len(collections) != 2 or not collections[0] or any(ids != collections[0] for ids in collections):
         raise ValueError("Missing, empty, or inconsistent worker collections")
-    skips = [skip for case in cases if (skip := case.find("skipped")) is not None]
-    collection_skips = [skip for skip in skips if skip.get("message") == "collection skipped"]
+    skips = [case.find("skipped") for case in cases]
+    collection_skips = [skip for skip in skips if skip is not None and skip.get("message") == "collection skipped"]
     if len(collection_skips) != len(set(record["skipped_modules"])):
         raise ValueError("Collection skips disagree with JUnit")
     if len(collections[0]) + len(collection_skips) != result["tests"] or result["tests"] <= result["skipped"]:
