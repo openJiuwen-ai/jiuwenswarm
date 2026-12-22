@@ -140,6 +140,68 @@ api_key: exec:pass show openai/api-key                       # pass
 - **Supported scope**: only `models.*.model_client_config.api_key` and `custom_headers` values in `config.yaml` support references; enterprise templates and `${VAR}` env placeholders do not. The dict form of `custom_headers` is supported (the JSON-string form is not).
 - **Gateway forwarding constraint (transitional)**: the Gateway process does not yet resolve `exec:` references (copy sync is planned as a separate change). During the transition, some Gateway-forwarded paths cannot use reference-style keys — verify with an actual Worker session call after configuring a reference `api_key`.
 
+#### security-gateway reference keys (sg://)
+
+When enabled, new model `api_key` values are written to the `openjiuwen-security`
+encrypted store and `config.yaml` keeps only a reference:
+
+```
+api_key: sg://jiuwenswarm/config/models/<model_id>/api_key
+```
+
+The reference is resolved when the configuration is loaded, so readers still
+receive plaintext. The current scope is
+`models.defaults/default/agentos.*.model_client_config.api_key` plus
+`models.image_gen.model_client_config.api_key` (and its
+`model_config.api_key` alias). `image_gen` has no `model_id` and uses the fixed
+binding ID `image_gen`, e.g.
+`jiuwenswarm-secrets set-model-api-key --model-id image_gen`; migration
+encrypts its plaintext key as well. `models.video/audio/vision` are managed by
+the multimodal catalogue (`multimodal`), which persists their credentials in
+the catalogue and `.env`; this change does not migrate them. Migration warns
+and skips plaintext or `sg://` values in those sections, and
+`set-model-api-key` rejects those three IDs; use the multimodal catalogue's
+own credential handling for them. Other configuration fields keep their
+existing encryption behavior; migration warns (but does not rewrite) plaintext
+keys in unsupported sections.
+
+- **Enable**: off by default in regular deployments
+  (`JIUWENSWARM_SECURITY_GATEWAY_ENABLED` is not enabled in `.env.template`),
+  and on by default under the AgentOS runtime
+  (`JIUWENSWARM_RUNTIME_PROFILE=agentos`). Set it explicitly to `1` or `0` to
+  override the runtime default, or set `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR`
+  directly.
+- **Independent directory**: defaults to `<data-root>/security-gateway/vault`,
+  never inside the config directory. Override it with
+  `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR`.
+- **Cipher**: `JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE`, `aes` (default) or
+  `sm`; it is fixed once the vault is initialized.
+- **Set one model key**: run
+  `jiuwenswarm-secrets set-model-api-key --model-id <model_id>` and enter the
+  key at the prompt (or pass `--key`, though shell history may capture it).
+  The command writes the vault record and replaces that model's `api_key`
+  in `config.yaml` with the reference.
+- **Migrate existing plaintext**: run
+  `jiuwenswarm-secrets migrate-model-api-keys`; add `--dry-run` first to count
+  without writing. It encrypts plaintext and adds a missing `api_base` binding
+  to older `sg://` records; a record whose `api_base_hash` does not match the
+  current `api_base` is skipped unless `--rebind-api-base` is passed
+  explicitly. `${VAR}`, `exec:` and references pointing at another model are
+  skipped.
+- **Settings page**: the edit dialog echoes the reference itself (`sg://...`),
+  never the resolved plaintext; saving without edits preserves the reference.
+- **Model/endpoint binding**: the vault record stores `model_id` (`image_gen`
+  uses the fixed ID `image_gen`) and a hash of the normalized `api_base`.
+  Loading requires both to match; changing `api_base` or pointing another
+  model's reference at this entry degrades to an empty key instead of sending
+  the secret to a new endpoint. After a legitimate `api_base` change, run
+  `set-model-api-key` again to rebind.
+- **Gateway scope**: this phase resolves references in AgentServer and the
+  configuration panel; the Gateway configuration copy does not resolve
+  `sg://` yet, matching the existing `exec:` transition state.
+- **Failure behavior**: an unresolvable reference degrades to an empty key with
+  a warning; the `sg://` string is never sent upstream as a credential.
+
 ### 2.3 Multi-Model Management and Aliases
 
 The **Model List** section in the configuration panel supports maintaining multiple models simultaneously for quick switching between different models.
