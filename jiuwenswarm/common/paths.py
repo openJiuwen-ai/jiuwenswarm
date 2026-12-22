@@ -1048,12 +1048,12 @@ def parse_logging_section(content: str) -> dict[str, Any]:
 
 def _warn_logging_config(message: str, *args: object) -> None:
     """Report configuration errors without calling handlers that resolve log paths."""
-    logger = logging.Logger(f"{__name__}.logging_config", level=logging.WARNING)
+    config_logger = logging.Logger(f"{__name__}.logging_config", level=logging.WARNING)
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(logging.Formatter("[jiuwenswarm] %(message)s"))
-    logger.addHandler(handler)
+    config_logger.addHandler(handler)
     try:
-        logger.warning(message, *args)
+        config_logger.warning(message, *args)
     finally:
         handler.close()
 
