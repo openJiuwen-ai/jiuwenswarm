@@ -12,6 +12,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 RULES = json.loads((ROOT / 'scripts/ut_selection.json').read_text(encoding='utf-8'))
 BASELINE = set(RULES['baseline'])
+DOCUMENT_TESTS = set(RULES['features']['documentation-tools']['tests'])
+DOCUMENT_TEST_ROOT = '.agents/skills/jw-design/tests'
+SELECTOR_TESTS = set(RULES['features']['ut-selection']['tests'])
 FULL = {'tests/unit_tests'}
 ICON = 'jiuwenswarm/channels/web/frontend/public/favicon.png'
 SVG = 'jiuwenswarm/channels/web/frontend/public/slack.svg'
@@ -49,7 +52,7 @@ def select_changes(tmp_path):
             capture_output=True, text=True, check=True,
         )
         paths = set(result.stdout.splitlines())
-        assert ('UT full suite:' in result.stderr) == (paths == FULL)
+        assert ('UT full suite:' in result.stderr) == FULL.issubset(paths)
         return paths
 
     git('init', '-q', '--template=')
@@ -66,6 +69,8 @@ def select_changes(tmp_path):
         RULES['features']['dependency-metadata']['tests'],
         RULES['features']['diagnostic-worker-fixture']['tests'],
         RULES['features']['translation-catalog']['tests'],
+        DOCUMENT_TESTS,
+        SELECTOR_TESTS,
     ):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +110,69 @@ def test_model_whitespace_uses_baseline(select_changes):
 def test_image_alone_uses_baseline(select_changes):
     image = ROOT / 'jiuwenswarm/channels/browser/frontend/icons/icon-32.png'
     assert select_changes({ICON: image.read_bytes()}) == BASELINE
+
+
+@pytest.mark.parametrize('path', [
+    '.agents/skills/jw-coding-flow/SKILL.md',
+    '.agents/skills/jw-design/references/document-metadata.md',
+    '.agents/skills/jw-dev/assets/templates/feature.md',
+    'jiuwenswarm/AGENTS.md',
+    'jiuwenswarm/extensions_v2/AGENTS.md',
+])
+def test_workflow_document_changes_use_baseline(select_changes, path):
+    assert select_changes({path: b'# Instructions'}) == BASELINE
+    assert select_changes({path: None}) == BASELINE
+
+
+@pytest.mark.parametrize('path', [
+    '.agents/skills/jw-design/scripts/sync_documents.py',
+    '.agents/skills/jw-design/scripts/module_indexes.py',
+    '.agents/skills/jw-design/tests/test_document_sync.py',
+    '.agents/skills/jw-design/tests/test_feature_paths.py',
+])
+def test_document_tool_changes_select_real_regressions(select_changes, path):
+    assert select_changes({path: b'# Updated tool or regression'}) == BASELINE | DOCUMENT_TESTS
+    expected = FULL | {DOCUMENT_TEST_ROOT} if path in DOCUMENT_TESTS else BASELINE | DOCUMENT_TESTS
+    assert select_changes({path: None}) == expected
+
+
+@pytest.mark.parametrize('path', ['scripts/select_ut.py', 'scripts/ut_imports.py', 'scripts/ut_resources.py'])
+def test_selector_changes_select_all_selector_regressions(select_changes, path):
+    # Keep the temporary CLI runnable while changing its source bytes.
+    assert select_changes({path: (ROOT / path).read_bytes() + b'\n# Updated selector\n'}) == (
+        BASELINE | SELECTOR_TESTS
+    )
+
+
+def test_document_and_selector_changes_combine_regressions(select_changes):
+    assert select_changes({
+        '.agents/skills/jw-dev/SKILL.md': b'# Instructions',
+        '.agents/skills/jw-design/scripts/sync_documents.py': b'# Updated tool',
+        '.agents/skills/jw-design/tests/test_feature_paths.py': b'# Updated regression',
+        'jiuwenswarm/AGENTS.md': b'# Instructions',
+        'scripts/ut_selection.json': (ROOT / 'scripts/ut_selection.json').read_bytes() + b'\n',
+        'tests/unit_tests/scripts/test_ut_resources.py': b'# Updated selector regression',
+    }) == BASELINE | DOCUMENT_TESTS | SELECTOR_TESTS
+
+
+def test_missing_document_regression_runs_full_suite(select_changes):
+    assert select_changes({
+        '.agents/skills/jw-design/scripts/sync_documents.py': b'# Updated tool',
+        '.agents/skills/jw-design/tests/test_document_sync.py': None,
+    }) == FULL | {DOCUMENT_TEST_ROOT}
+
+
+@pytest.mark.parametrize('changes', [
+    {'.agents/skills/jw-design/scripts/new_tool.py': b'# Unregistered tool'},
+    {'.agents/skills/jw-design/tests/test_unknown.py': b'# Unregistered regression'},
+    {'.agents/skills/jw-design/tests/conftest.py': b'# Shared fixture'},
+    {'.agents/skills/jw-design/scripts/sync_documents.py': b'# Updated tool',
+     'jiuwenswarm/common/config.py': b'# Shared business source'},
+    {'.agents/skills/jw-design/scripts/sync_documents.py': b'# Updated tool',
+     'scripts/unknown.py': b'# Unknown source'},
+])
+def test_full_fallback_keeps_document_regressions(select_changes, changes):
+    assert select_changes(changes) == FULL | {DOCUMENT_TEST_ROOT}
 
 
 @pytest.mark.parametrize('legacy,current', [
@@ -165,6 +233,10 @@ def test_missing_build_marker_runs_full(select_changes):
     {FIXTURE: None},
     {FIXTURE: b'# updated', 'tests/unit_tests/conftest.py': b'# shared'},
     {'tests/fixtures/unknown.json': b'{}'},
+    {'.agents/skills/jw-design/config.json': b'{}'},
+    {'.agents/unknown.md': b'# Unknown path'},
+    {'.agents/skills/jw-dev/SKILL.md': b'# Instructions',
+     'jiuwenswarm/common/config.py': b'# Shared business source'},
     {'.agents/agent-docs/feature-impl/assets/unregistered/migration-map.json': b'{}'},
     {'.agents/agent-docs/feature-impl/assets/document-assets-20261105/other.json': b'{}'},
     {'jiuwenswarm/agents/harness/minimal/docs/features/F_unknown.md': b'# Other'},
