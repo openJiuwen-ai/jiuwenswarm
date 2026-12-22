@@ -14023,23 +14023,10 @@ class JiuWenSwarmDeepAdapter:
                     if reconcile or snapshot[0] != self._permission_state.permission_epoch:
                         if self._permission_work_pending(sid):
                             raise RuntimeError("permission_session_busy:retry_after_settlement")
-                        if self._is_host_permission_update_input(request):
-                            with self._permission_state.updating():
-                                await self._replace_permission_group(scoped_config, snapshot=snapshot, profile=profile)
-                        else:
-                            # Internal dispatches (goal attach, heartbeat, automation)
-                            # carry no authority to consume a pending Permission
-                            # version; failing them mid-flight kills unrelated
-                            # agent work after an externally caused drift. Keep
-                            # the currently installed group for this interaction
-                            # and let the next external user input reconcile it.
-                            logger.warning(
-                                "[PermissionAdmission] permission version drift pending but "
-                                "request is not external-user-authored; skipping reconcile "
-                                "until next user input (session=%s, method=%s)",
-                                sid,
-                                getattr(request, "req_method", None),
-                            )
+                        if not self._is_host_permission_update_input(request):
+                            raise RuntimeError("permission_update_requires_external_input")
+                        with self._permission_state.updating():
+                            await self._replace_permission_group(scoped_config, snapshot=snapshot, profile=profile)
                 self._mark_session_active(sid)
 
         builder = self._permissions_external_input_context_builder
