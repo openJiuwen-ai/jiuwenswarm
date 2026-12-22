@@ -887,6 +887,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         try:
             if isinstance(ctx.inputs, InvokeInputs) and ctx.session is not None:
                 await self._project_complete_interruption(ctx)
+                await self._emit_final_todo_snapshot(ctx)
         finally:
             token = ctx.extra.pop(self._SHELL_SID_TOKEN_KEY, None)
             if token is not None:
@@ -901,6 +902,30 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                         "[StreamEventRail] reset_shell_session_id failed",
                         exc_info=True,
                     )
+
+    async def _emit_final_todo_snapshot(self, ctx: AgentCallbackContext) -> None:
+        """Publish the authoritative todo list when the agent turn ends.
+
+        The task loop marks a task completed in the TaskPlan, and
+        ``TaskPlanningRail._sync_todos_from_plan`` mirrors that into ``todo.json``
+        during AFTER_TASK_ITERATION. ``todo.updated`` is otherwise only published
+        after a ``todo_write`` tool call, so without this final projection the
+        frontend's progress tab keeps the stale ``in_progress`` state even though
+        the job finished; the terminal-settle fallback then flips it to
+        ``cancelled``. Republish here so the last persisted state (completed or
+        otherwise) always reaches the client before the round settles.
+        """
+        session = ctx.session
+        if session is None:
+            return
+        sid = self._resolve_sid(ctx, session)
+        conv_id = self._conversation_ids.get(sid, "")
+        if not conv_id:
+            raw_conv_id = getattr(ctx.inputs, "conversation_id", "") or ""
+            conv_id = raw_conv_id.strip() if isinstance(raw_conv_id, str) else ""
+        if not conv_id:
+            return
+        await self._emit_todo_updated(session, conv_id)
 
     async def _project_complete_interruption(
         self,
