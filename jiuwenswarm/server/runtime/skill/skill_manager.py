@@ -1648,6 +1648,28 @@ def _parse_list_page_query(params: dict[str, Any]) -> str | None:
     return text or None
 
 
+_LIST_FLAG_TRUE_TEXT = frozenset({"true", "1"})
+
+
+def _parse_list_flag(params: dict[str, Any], key: str) -> bool:
+    """Read a skills.list boolean flag without truthiness coercion.
+
+    The WebSocket entry delivers JSON booleans, but the REST entry delivers
+    text: the Gateway southbound puts the flag into the query string and the
+    enterprise Front process hands the raw string to the Worker. Taking
+    ``bool()`` of any non-empty string turns an explicit false into true, so
+    only the boolean itself and the ``true`` / ``1`` literals count as true.
+    """
+    value = params.get(key)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    if isinstance(value, str):
+        return value.strip().lower() in _LIST_FLAG_TRUE_TEXT
+    return False
+
+
 def _parse_skills_list_page(params: dict[str, Any]) -> dict[str, Any]:
     """校验分页参数。失败时抛出 SkillRpcError，调用方不得继续扫描。"""
     order = _parse_list_page_enum(params, "order", frozenset({"asc", "desc"})) or "asc"
@@ -1828,12 +1850,14 @@ class SkillManager:
             with_installed: bool (可选, 默认 False)
                 为 True 时，同一次响应中附带 plugins（与 skills.installed 一致），
                 避免网关串行处理两次 RPC 导致列表刷新超时或排队过久。
+            两个开关只认 JSON 布尔和 true / 1 字面量；REST 查询串里的 "false" / "0"
+            等文本一律按 False 处理，不会附带 plugins 或触发市场同步。
         """
-        refresh_marketplaces = bool(params.get("refresh_marketplaces", False))
+        refresh_marketplaces = _parse_list_flag(params, "refresh_marketplaces")
         out: dict[str, Any] = {
             "skills": await self._collect_listed_skills(refresh_marketplaces=refresh_marketplaces),
         }
-        if bool(params.get("with_installed", False)):
+        if _parse_list_flag(params, "with_installed"):
             installed = await self.handle_skills_installed(params)
             out["plugins"] = installed.get("plugins") or []
         return out
