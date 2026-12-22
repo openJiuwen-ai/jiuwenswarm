@@ -23,6 +23,7 @@ from jiuwenswarm.common.process_identity import (
     process_identity_matches,
     validate_process_identity,
 )
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
@@ -1860,9 +1861,9 @@ class RuntimeSupervisor:
             if stderr_path is not None:
                 directory = stderr_path.parent
             else:
-                from jiuwenswarm.common.paths import get_logs_dir
+                from jiuwenswarm.common.paths import get_run_dir
 
-                directory = get_logs_dir() / "runtime_diagnostics"
+                directory = get_run_dir() / "worker-logs"
             self._last_dump_path = dump_runtime_state(directory, snapshot)
             self._observed_loop_lag = 0.0
             logger.warning(
@@ -2080,18 +2081,21 @@ class RuntimeSupervisor:
         try:
             async with asyncio.timeout(_FORWARD_TIMEOUT):
                 delivered = await self._forwarder.send(payload, ws=ws, send_lock=send_lock)
-                if delivered is not True:
-                    logger.warning(
-                        "[Supervisor] wire_not_delivered request_id=%s dispatch_id=%s sequence=%s "
-                        "reason=sender_returned_false",
-                        request_id, route_key, sequence,
-                    )
-                elif (
-                    not (payload.get("is_stream") or payload.get("is_complete") is not None)
-                    or payload.get("is_complete") is True
-                ):
-                    logger.info("[Supervisor] wire_delivered request_id=%s dispatch_id=%s sequence=%s generation=%s",
-                                request_id, route_key, sequence, message.get("generation"))
+                with log_request_scope(payload.get("session_id"), request_id or None):
+                    if delivered is not True:
+                        logger.warning(
+                            "[Supervisor] wire_not_delivered request_id=%s dispatch_id=%s sequence=%s "
+                            "reason=sender_returned_false",
+                            request_id, route_key, sequence,
+                        )
+                    elif (
+                        not (payload.get("is_stream") or payload.get("is_complete") is not None)
+                        or payload.get("is_complete") is True
+                    ):
+                        logger.info(
+                            "[Supervisor] wire_delivered request_id=%s dispatch_id=%s sequence=%s generation=%s",
+                            request_id, route_key, sequence, message.get("generation"),
+                        )
                 if delivered is True and stream is not None and type(sequence) is int:
                     stream.after = max(stream.after, sequence)
         except asyncio.TimeoutError:
@@ -2243,6 +2247,12 @@ class RuntimeSupervisor:
             self._worker_stall_context = {}
 
     def _finish_request(self, message: dict[str, Any]) -> None:
+        # Logs written for this completion carry its request id. A completion
+        # message does not name the session.
+        with log_request_scope(None, message.get("request_id")):
+            self._finish_tracked_request(message)
+
+    def _finish_tracked_request(self, message: dict[str, Any]) -> None:
         dispatch_id = str(message.get("dispatch_id") or message.get("request_id") or "")
         logger.info(
             "[Supervisor] completed dispatch_id=%s request_id=%s generation=%s "

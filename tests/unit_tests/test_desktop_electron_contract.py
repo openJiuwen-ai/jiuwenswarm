@@ -25,6 +25,7 @@ DESKTOP_APP_PY = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "desktop_a
 MAIN_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "main.cjs"
 PRELOAD_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "preload.cjs"
 FILE_PICKER_PY = GATEWAY_ROOT / "channel_manager" / "web" / "file_picker.py"
+ATTACHMENT_SAFETY_PY = GATEWAY_ROOT / "common" / "attachment_safety.py"
 APP_WEB_PY = REPO_ROOT / "jiuwenswarm" / "channels" / "web" / "app_web.py"
 VITE_ENV_DTS = (
     REPO_ROOT / "jiuwenswarm" / "channels" / "web" / "frontend" / "src" / "vite-env.d.ts"
@@ -504,21 +505,10 @@ def test_file_picker_whitelists_match() -> None:
     assert electron_forbidden == python_forbidden
     python_max_image = _py_literal(_desktop_app_assignments()["MAX_IMAGE_BYTES"])
     assert _js_number_const(main_source, "MAX_IMAGE_PICK_BYTES") == python_max_image
-    # desktop_app 与 file_picker 的同形常量也互相钉住, 防止 Python 内部漂移。
-    for name in (
-        "ATTACHMENT_DIALOG_EXTENSIONS",
-        "IMAGE_EXTENSIONS",
-        "FORBIDDEN_DOCUMENT_EXTENSIONS",
-        "MAX_IMAGE_BYTES",
-    ):
-        if name == "ATTACHMENT_DIALOG_EXTENSIONS":
-            assert list(_py_assignment_value(FILE_PICKER_PY, name)) == list(python_attachments)
-        elif name == "IMAGE_EXTENSIONS":
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_images
-        elif name == "FORBIDDEN_DOCUMENT_EXTENSIONS":
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_forbidden
-        else:
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_max_image
+    assert python_attachments == _py_literal(_desktop_app_assignments()["ATTACHMENT_DIALOG_EXTENSIONS"])
+    assert _py_assignment_value(FILE_PICKER_PY, "IMAGE_EXTENSIONS") == python_images
+    assert _py_assignment_value(FILE_PICKER_PY, "MAX_IMAGE_BYTES") == python_max_image
+    assert _py_assignment_value(ATTACHMENT_SAFETY_PY, "FORBIDDEN_DOCUMENT_EXTENSIONS") == python_forbidden
 
 
 def test_desktop_env_flag_matches() -> None:

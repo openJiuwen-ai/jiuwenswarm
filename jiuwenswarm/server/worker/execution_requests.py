@@ -355,10 +355,14 @@ class ExecutionRequests:
                     ws, self.services.encode_response(response, response_id=request.request_id)
                 )
             return
-        if request.req_method == ReqMethod.TTS_SYNTHESIZE:
-            # The Gateway's voice extension owns synthesis. A missing handler
-            # can forward this call, but it must never start a chat turn.
-            wire = self.services.error_payload(request, "Text-to-speech is unavailable.", "METHOD_NOT_FOUND")
+        if request.req_method in (ReqMethod.TTS_SYNTHESIZE, ReqMethod.COMMAND_COMPACT_STATUS):
+            # Gateway owns synthesis. Swarm's compact command completes synchronously.
+            error = (
+                "Text-to-speech is unavailable."
+                if request.req_method == ReqMethod.TTS_SYNTHESIZE
+                else "unknown method: command.compact.status"
+            )
+            wire = self.services.error_payload(request, error, "METHOD_NOT_FOUND")
             async with send_lock:
                 await self.services.send(ws, wire)
             return

@@ -41,6 +41,7 @@ from e2a.models import E2AEnvelope
 from e2a.wire_codec import encode_json_parse_error_wire
 
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.plan import PlanModeController
@@ -528,21 +529,24 @@ class AgentWebSocketServer(WorkerExecutionHost):
                     return
                 request = _payload_to_request(legacy)
             else:
-                logger.info(
-                    "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
-                    env.request_id,
-                    env.channel,
-                    env.method,
-                    env.is_stream,
-                )
+                # Logs written from here on belong to the request being received.
+                with log_request_scope(env.session_id, env.request_id):
+                    logger.info(
+                        "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
+                        env.request_id,
+                        env.channel,
+                        env.method,
+                        env.is_stream,
+                    )
                 request = e2a_to_agent_request(env)
         _strip_untrusted_session_message_context(request)
-        logger.info(
-            "[AgentWebSocketServer] 收到请求: request_id=%s channel_id=%s is_stream=%s",
-            request.request_id,
-            request.channel_id,
-            request.is_stream,
-        )
+        with log_request_scope(request.session_id, request.request_id):
+            logger.info(
+                "[AgentWebSocketServer] 收到请求: request_id=%s channel_id=%s is_stream=%s",
+                request.request_id,
+                request.channel_id,
+                request.is_stream,
+            )
         await self.dispatch_parsed_request(ws, request, send_lock)
 
 

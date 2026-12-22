@@ -355,9 +355,10 @@ def _build_jiuwen_sdk_config_dict(
     log_file = str(sdk_cfg.get("log_file") or "").strip()
     if not log_file:
         try:
-            from jiuwenswarm.common.paths import get_logs_dir
-            get_logs_dir().mkdir(parents=True, exist_ok=True)
-            log_file = str(get_logs_dir() / "jiuwen_memory.log")
+            from jiuwenswarm.common.paths import get_worker_logs_dir
+            worker_logs_dir = get_worker_logs_dir()
+            worker_logs_dir.mkdir(parents=True, exist_ok=True)
+            log_file = str(worker_logs_dir / "jiuwen_memory.log")
         except Exception as exc:
             logger.warning(
                 "[ExternalMemoryBuilder] resolve agent-memory log dir failed: %s", exc,
@@ -365,6 +366,16 @@ def _build_jiuwen_sdk_config_dict(
     if log_file:
         globals_["log_file"] = log_file
         log_level = str(sdk_cfg.get("log_level") or "").strip().upper()
+        if not log_level:
+            # The memory feature has no level of its own, so jiuwen_memory.log takes the level configured
+            # for it in config.yaml, or ``level`` when none is written. The module accepts a level name only.
+            try:
+                from jiuwenswarm.common.paths import configured_log_levels
+
+                name = logging.getLevelName(configured_log_levels().of("worker", "jiuwen_memory"))
+                log_level = name if name.isalpha() and name.isupper() else ""
+            except Exception:  # noqa: BLE001 - the level of one log must not keep memory from being set up
+                log_level = ""
         if log_level:
             globals_["log_level"] = log_level
     # LLM credentials → globals (openai_llm/dashscope_llm read from globals)

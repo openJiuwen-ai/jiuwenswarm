@@ -27,7 +27,7 @@ def desktop_app(monkeypatch):
 
 
 def _runtime(desktop_app, tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(desktop_app, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(desktop_app, "get_channel_logs_dir", lambda: tmp_path / "logs")
     return desktop_app.DesktopRuntime(
         frontend_host="127.0.0.1",
         ports=calculate_instance_ports(0),
@@ -63,7 +63,7 @@ def test_start_process_persists_child_stdout_and_stderr(
     desktop_app, tmp_path: Path, monkeypatch
 ) -> None:
     logs_dir = tmp_path / "logs"
-    monkeypatch.setattr(desktop_app, "get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(desktop_app, "get_channel_logs_dir", lambda: logs_dir)
     command = [
         sys.executable,
         "-c",
@@ -83,7 +83,7 @@ def test_start_process_persists_child_stdout_and_stderr(
     )
 
     assert process.wait(timeout=10) == 15
-    content = (logs_dir / "child-probe.log").read_text(encoding="utf-8")
+    content = (logs_dir / "desktop" / "child-probe.log").read_text(encoding="utf-8")
     assert "[desktop] starting probe" in content
     assert "issue-4299-stdout" in content
     assert "issue-4299-stderr" in content
@@ -95,7 +95,7 @@ def test_start_process_uses_startup_directory_when_logs_directory_is_unavailable
     blocked_path = tmp_path / "blocked"
     blocked_path.write_text("not a directory", encoding="utf-8")
     startup_dir = tmp_path / "startup"
-    monkeypatch.setattr(desktop_app, "get_logs_dir", lambda: blocked_path)
+    monkeypatch.setattr(desktop_app, "get_channel_logs_dir", lambda: blocked_path)
 
     process = desktop_app._start_process(
         "gateway",
@@ -114,7 +114,7 @@ def test_start_process_closes_parent_log_handle_when_spawn_fails(
     desktop_app, tmp_path: Path, monkeypatch
 ) -> None:
     captured: dict[str, object] = {}
-    monkeypatch.setattr(desktop_app, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(desktop_app, "get_channel_logs_dir", lambda: tmp_path / "logs")
 
     def fail_spawn(_command, **kwargs):
         captured["stdout"] = kwargs["stdout"]
@@ -141,7 +141,7 @@ def test_start_process_does_not_spawn_without_a_child_log(
     blocked_startup = tmp_path / "blocked-startup"
     blocked_logs.write_text("not a directory", encoding="utf-8")
     blocked_startup.write_text("not a directory", encoding="utf-8")
-    monkeypatch.setattr(desktop_app, "get_logs_dir", lambda: blocked_logs)
+    monkeypatch.setattr(desktop_app, "get_channel_logs_dir", lambda: blocked_logs)
 
     def unexpected_spawn(*_args, **_kwargs):
         raise AssertionError("child started without a persistent log")

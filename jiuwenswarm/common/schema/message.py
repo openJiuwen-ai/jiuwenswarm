@@ -48,6 +48,7 @@ class ReqMethod(Enum):
     COMMAND_ADD_DIR = "command.add_dir"
     COMMAND_CHROME = "command.chrome"
     COMMAND_COMPACT = "command.compact"
+    COMMAND_COMPACT_STATUS = "command.compact.status"
     COMMAND_COMPACT_PARTIAL = "command.compact_partial"
     COMMAND_CONTEXT = "command.context"
     COMMAND_RECAP = "command.recap"

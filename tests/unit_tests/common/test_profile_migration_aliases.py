@@ -70,9 +70,9 @@ def test_profile_migration_preserves_prepared_log_directories(tmp_path, monkeypa
     import logging
 
     root = tmp_path / "data"
-    agent_logs = root / "logs" / "agent"
+    server_logs = root / "logs" / "server"
     gateway_logs = root / "logs" / "gateway"
-    for directory in (agent_logs, gateway_logs):
+    for directory in (server_logs, gateway_logs):
         directory.mkdir(parents=True)
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(root))
     monkeypatch.setattr(paths, "_workspace_base_dir", root)
@@ -84,10 +84,59 @@ def test_profile_migration_preserves_prepared_log_directories(tmp_path, monkeypa
 
     paths.migrate_profile_data_root_layout()
 
-    for directory in (agent_logs, gateway_logs):
+    for directory in (server_logs, gateway_logs):
         handler = logging.FileHandler(directory / "gateway.log", encoding="utf-8")
         try:
             handler.emit(logging.makeLogRecord({"msg": "gateway ready", "levelno": logging.INFO}))
         finally:
             handler.close()
         assert "gateway ready" in (directory / "gateway.log").read_text(encoding="utf-8")
+
+
+def _link_directory(target, link):
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_stale_log_compat_links_are_removed_but_real_directories_stay(tmp_path):
+    """The three log links of an earlier release go; what they point to and real directories stay."""
+    root = tmp_path / "data"
+    old_logs = root / "logs" / "agent"
+    old_logs.mkdir(parents=True)
+    (old_logs / "old.log").write_text("old log", encoding="utf-8")
+    (root / "profile" / "agent").mkdir(parents=True)
+    real_logs = root / "profile" / "agent" / "process_cli_logs"
+    real_logs.mkdir()
+    (real_logs / "trace.txt").write_text("real data", encoding="utf-8")
+    _link_directory(old_logs, root / "profile" / "agent" / ".logs")
+    _link_directory(old_logs, root / "logs" / "logs")
+
+    paths._remove_stale_log_compat_links(root)
+    paths._remove_stale_log_compat_links(root)
+
+    assert not os.path.lexists(root / "profile" / "agent" / ".logs")
+    assert not os.path.lexists(root / "logs" / "logs")
+    assert (old_logs / "old.log").read_text(encoding="utf-8") == "old log"
+    assert (real_logs / "trace.txt").read_text(encoding="utf-8") == "real data"
+
+
+def test_leftover_old_log_directory_is_not_pending_migration(tmp_path):
+    """Old logs stay where they are, so a leftover ``.logs`` is not data waiting to be migrated.
+
+    Otherwise Windows would look for processes holding files under the data root at every start.
+    """
+    root = tmp_path / "data"
+    (root / ".logs").mkdir(parents=True)
+    (root / ".logs" / "old.log").write_text("old line", encoding="utf-8")
+
+    assert paths._has_unmigrated_legacy_layout(root) is False
+
+    # A directory of the old layout counts only when it holds a file.
+    (root / "agent" / "sessions").mkdir(parents=True)
+    (root / "agent" / "sessions" / "session.json").write_text("{}", encoding="utf-8")
+
+    assert paths._has_unmigrated_legacy_layout(root) is True
