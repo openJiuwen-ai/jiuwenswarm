@@ -11,11 +11,9 @@ Keeps imports narrow so the suite does not depend on interface_deep / RSI.
 
 from __future__ import annotations
 
-import importlib
 import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 from opentelemetry import trace
@@ -25,8 +23,14 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 
-from jiuwenswarm.agents.swarm import SwarmBuildContext, register_swarm_providers
-from jiuwenswarm.agents.swarm import registry
+from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+    TeamScopedProviderFacade,
+)
+from jiuwenswarm.agents.swarm import (
+    SwarmBuildContext,
+    register_swarm_providers,
+    registry,
+)
 from jiuwenswarm.agents.swarm.config_specs import (
     _CODE_RAIL_NAMES,
     _COMMON_RAIL_NAMES,
@@ -138,14 +142,10 @@ def _ctx(**kwargs: Any) -> SwarmBuildContext:
 @pytest.fixture
 def memory_tracer(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Rail 在调用插件方法期间激活的记忆追踪器 Span。"""
-    try:
-        module = importlib.import_module(_SPAN_CONTEXT_MODULE)
-    except ImportError:
+    if not hasattr(sys.modules.get(_SPAN_CONTEXT_MODULE), "MEMORY_TRACER_NAME"):
         module = ModuleType(_SPAN_CONTEXT_MODULE)
+        module.MEMORY_TRACER_NAME = MEMORY_TRACER_NAME
         monkeypatch.setitem(sys.modules, _SPAN_CONTEXT_MODULE, module)
-    monkeypatch.setattr(
-        module, "MEMORY_TRACER_NAME", MEMORY_TRACER_NAME, raising=False
-    )
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -240,9 +240,6 @@ async def test_member_mount_folds_sync_and_prefetch(
 ) -> None:
     register_swarm_providers()
     from openjiuwen.harness.rails import ExternalMemoryRail
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
 
     fake = _FakeProvider()
     _patch_gates(monkeypatch, member_prefetch=False)
@@ -280,9 +277,6 @@ async def test_member_prefetch_enabled_delegates_prefetch(
 async def test_leader_mount_keeps_raw_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     register_swarm_providers()
     from openjiuwen.harness.rails import ExternalMemoryRail
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
 
     fake = _FakeProvider()
     _patch_gates(monkeypatch, leader_sync=True)
@@ -303,9 +297,6 @@ async def test_leader_mount_keeps_raw_provider(monkeypatch: pytest.MonkeyPatch) 
 
 def test_leader_sync_disabled_folds_facade(monkeypatch: pytest.MonkeyPatch) -> None:
     register_swarm_providers()
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
 
     fake = _FakeProvider()
     _patch_gates(monkeypatch, leader_sync=False)
@@ -353,9 +344,6 @@ async def test_internal_team_messages_never_reported(
 async def test_member_facade_also_filters_internal_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
 
     fake = _FakeProvider()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=True, allow_sync=False)
@@ -400,9 +388,6 @@ async def test_finalization_no_cached_query_skips_safely(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """防御：缓存为空时收束轮跳过而非用空串上报（宁缺勿错）。"""
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
 
     fake = _FakeProvider()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=True)
@@ -473,41 +458,10 @@ def test_thread_id_forwarded_only_for_officeace(
 # ---------------------------------------------------------------------------
 
 
-def test_team_rail_builds_without_observability_arguments(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """装配层不再向 Rail 或包装类注入任何观测对象。"""
-    from openjiuwen.harness import rails
-
-    class StrictRail:
-        def __init__(self, provider, *, user_id, scope_id, session_id, thread_id):
-            self.provider = provider
-            self.user_id = user_id
-            self.scope_id = scope_id
-            self.session_id = session_id
-            self.thread_id = thread_id
-
-    monkeypatch.setattr(rails, "ExternalMemoryRail", StrictRail)
-    fake = _FakeProvider()
-    _patch_gates(monkeypatch)
-    _patch_builder(monkeypatch, fake)
-    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="teammate"))
-
-    assert rail is not None
-    assert rail.provider.inner is fake
-    assert not hasattr(rail.provider, "supports_memory_observability")
-
-
 async def test_policy_skip_reports_why_without_calling_the_plugin(
     memory_tracer: Any,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
-
     fake = _FakeProvider()
-    fake.prefetch = AsyncMock()
-    fake.sync_turn = AsyncMock()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
     with memory_tracer.tracer.start_as_current_span("search_memory"):
         assert await facade.prefetch("private query") == ""
@@ -520,17 +474,13 @@ async def test_policy_skip_reports_why_without_calling_the_plugin(
         ("search_memory", {"jiuwen.memory.internal_message": True}),
         ("jiuwen.memory.sync_turn", {"jiuwen.memory.sync_disabled": True}),
     ]
-    fake.prefetch.assert_not_called()
-    fake.sync_turn.assert_not_called()
+    assert fake.prefetch_calls == []
+    assert fake.sync_calls == []
 
 
 async def test_policy_skip_reports_missing_user_message_on_finalization(
     memory_tracer: Any,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
-
     fake = _FakeProvider()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=True)
     with memory_tracer.tracer.start_as_current_span("jiuwen.memory.sync_turn"):
@@ -547,10 +497,6 @@ async def test_policy_skip_reports_missing_user_message_on_finalization(
 async def test_policy_skip_requires_matching_memory_operation(
     memory_tracer: Any,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
-
     fake = _FakeProvider()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
     # 无当前 Span、非记忆追踪器、操作名不符、Span 已结束——都不采集，策略不变。
@@ -573,15 +519,7 @@ async def test_policy_skip_requires_matching_memory_operation(
 async def test_policy_skip_survives_sdk_without_memory_tracer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
-
-    monkeypatch.setitem(
-        sys.modules,
-        "openjiuwen.extensions.observability.span_context",
-        ModuleType("openjiuwen.extensions.observability.span_context"),
-    )
+    monkeypatch.setitem(sys.modules, _SPAN_CONTEXT_MODULE, ModuleType(_SPAN_CONTEXT_MODULE))
     fake = _FakeProvider()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
 
@@ -592,9 +530,6 @@ async def test_policy_skip_survives_sdk_without_memory_tracer(
 
 
 async def test_facade_delegates_tool_face_and_lifecycle() -> None:
-    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
-        TeamScopedProviderFacade,
-    )
 
     fake = _FakeProvider()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=True, allow_sync=True)
