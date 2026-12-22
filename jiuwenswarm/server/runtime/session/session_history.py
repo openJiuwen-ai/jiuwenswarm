@@ -1611,14 +1611,8 @@ def _write_item(
             from jiuwenswarm.server.runtime.session.history_stream import rewrite_legacy_json
 
             item = externalize_history_record(session_id, item)
-            if _is_error_record(item):
-                skip_append = lambda record: _has_request_error([record], item)
-            elif _is_failure_completion(item):
-                skip_append = lambda record: _is_request_failure_completion(record, item)
-            else:
-                skip_append = None
             rewrite_legacy_json(session_id, target_path, target_path, append_record=item,
-                                skip_append=skip_append)
+                                skip_append=_legacy_duplicate_predicate(item))
             return
 
         target_path = _ensure_jsonl_bootstrap(session_id)
@@ -1657,6 +1651,19 @@ def _has_request_failure_completion(
     item: dict[str, Any],
 ) -> bool:
     return any(_is_request_failure_completion(record, item) for record in records)
+
+
+def _legacy_duplicate_predicate(item: dict[str, Any]) -> Callable[[Any], bool] | None:
+    """Skip a row already persisted when rewriting legacy JSON history."""
+    if _is_error_record(item):
+        def skip_error(record: Any) -> bool:
+            return _has_request_error([record], item)
+        return skip_error
+    if _is_failure_completion(item):
+        def skip_failure_completion(record: Any) -> bool:
+            return _is_request_failure_completion(record, item)
+        return skip_failure_completion
+    return None
 
 
 def _is_error_record(item: dict[str, Any]) -> bool:
