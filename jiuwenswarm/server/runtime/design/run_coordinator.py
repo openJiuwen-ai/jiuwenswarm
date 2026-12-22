@@ -469,7 +469,9 @@ class RunCoordinator:
         # trigger, while the completed ones are already durable in the
         # Store (per-node writeback) and compile-time frozen.
         outputs = result if isinstance(result, dict) else {}
-        failed_nodes = [nid for nid, text in outputs.items() if text is None]
+        failed_nodes = [
+            nid for nid, output in outputs.items() if bridge.workflow_output_failed(nid, output)
+        ]
         if failed_nodes:
             run["status"] = "failed"
             failed_set = set(failed_nodes)

@@ -92,3 +92,11 @@ test('music feedback translates the banner while retaining provider detail and u
   assert.equal(musicFeedback(bgmFallback, translate), 'designer.run.musicFallback/HTTP 429 rate limited');
   assert.equal(musicFeedback('No image', translate), 'No image');
 });
+
+test('music feedback preserves repeated suffixes and disabled text inside provider diagnostics', () => {
+  const reason = 'Music generation is switched off.\nProvider - using a silent track';
+  const message = 'BGM generation failed: ' + reason + ' - using a silent track';
+  assert.equal(musicFeedback(message, (key, args) => key + '/' + args?.reason), 'designer.run.musicFallback/' + reason);
+  const incomplete = 'BGM generation failed:  - using a silent track';
+  assert.equal(musicFeedback(incomplete, () => 'unexpected'), incomplete);
+});

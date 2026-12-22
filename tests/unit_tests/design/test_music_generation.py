@@ -82,7 +82,8 @@ def test_switch_off_disables_a_configured_slot(monkeypatch: pytest.MonkeyPatch) 
 
     _configure(monkeypatch, protocol="vllm-omni", api_base="http://gpu:8091/v1", enabled="false")
     assert not music_slot().complete
-    assert "switched off" in (music_generation.music_problem() or "")
+    # The canvas recognizes this prefix in both raw and gateway-wrapped errors.
+    assert (music_generation.music_problem() or "").startswith("Music generation is switched off.")
     assert detect_audio_backends()["can_music"] is False
 
 
@@ -471,9 +472,9 @@ async def test_render_bgm_failure_leaves_silence_with_warning(
     assert result.output_ref is not None
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: OpenRouter google/lyria-3-pro-preview: HTTP 429 rate limited" in result.message
-    assert result.warning.startswith("BGM generation failed:")
+    assert result.warning.startswith("BGM generation failed: ")
     assert "HTTP 429" in result.warning
-    assert result.warning.endswith("- using a silent track")
+    assert result.warning.endswith(" - using a silent track")
     assert len(events) == 1 and "HTTP 429" in events[0]
 
 
