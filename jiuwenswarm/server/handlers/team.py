@@ -20,6 +20,10 @@ from agent_gateway.common.mode_matrix import is_team_mode
 from jiuwenswarm.common.i18n import t
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.enterprise.team.session_cleanup import (
+    purge_team_control_plane_after_delete,
+    resolve_team_delete_via_control_plane,
+)
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.runtime.session.session_history import (
     read_member_history_records,
@@ -520,44 +524,27 @@ async def handle_team_delete(ctx: RequestContext) -> None:
             metadata=request.metadata,
         )
     else:
+        # The gateway fills user_id into params (tenant query keys); the
+        # owner check keeps the fallback and purge scoped to the caller's
+        # own leftover row.
+        owner_user_id = str(params.get("user_id") or "").strip()
         try:
             result = await services.execution_runtime().delete_team(
                 team_name=team_name,
                 channel_id=request.channel_id,
             )
-            # Sessions that were deleted must drop their team and quota rows even
-            # when another Session of the same team failed. A partial delete keeps
-            # the team entity for the survivors, so only the removed Sessions'
-            # own rows are purged; the name fallback is safe on a full delete.
-            session_only = not result.deleted
-            purges: list[tuple[str, str]] = [(sid, "") for sid in result.session_ids]
-            if not purges and result.deleted:
-                purges = [("", team_name)]
-            try:
-                from jiuwenswarm.enterprise.team.session_cleanup import (
-                    purge_team_for_deleted_session,
-                )
-
-                from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
-            except Exception:
-                logger.exception("[Team] quota release after delete failed: %s", team_name)
-            else:
-                for sid, purge_name in purges:
-                    try:
-                        await run_team_store(
-                            purge_team_for_deleted_session,
-                            session_id=sid,
-                            team_name=purge_name,
-                            session_only=session_only,
-                        )
-                    except Exception:
-                        logger.exception(
-                            "[Team] quota release after delete failed: %s "
-                            "session_id=%s team_name=%s",
-                            team_name,
-                            sid or "-",
-                            purge_name or "-",
-                        )
+            # Same control-plane contract as the WS worker path
+            # (management/teams.py): when the runtime reports NOT_FOUND the
+            # control-plane row is the existence authority (creation in
+            # flight, or local resources already swept), and a successful
+            # delete purges the rows immediately instead of waiting for the
+            # background sweep. Both steps live in session_cleanup.
+            result = await resolve_team_delete_via_control_plane(
+                result, team_name=team_name, owner_user_id=owner_user_id
+            )
+            await purge_team_control_plane_after_delete(
+                result, team_name=team_name, owner_user_id=owner_user_id
+            )
             payload = {
                 "team_name": result.team_name,
                 "session_ids": list(result.session_ids),
