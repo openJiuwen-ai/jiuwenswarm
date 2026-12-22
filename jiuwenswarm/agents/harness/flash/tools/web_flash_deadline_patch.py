@@ -37,8 +37,13 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+from jiuwenswarm.common.utils import logger
+
 WEB_FLASH_TOOL_NAME = "web_flash"
 _WEB_FLASH_NESTED_TIMEOUT_ACTION = "fetch"
+# Monkey-patching an upstream private hook is the point of this module; the
+# name lives in one place and is set through setattr (G.CLS.11).
+_RESOLVER_ATTR = "_timeout_seconds_from_args"
 # Same order agent-core reads them in: ms keys first, then seconds keys.
 TIMEOUT_ARG_KEYS = (
     "timeout_ms",
@@ -111,22 +116,37 @@ def apply_web_flash_deadline_patch() -> bool:
     Returns ``True`` when the wrap is (or already was) installed. When the
     runtime has no ``AbilityManager._timeout_seconds_from_args``, or that
     function does not accept a ``tool_name`` parameter (agent-core before
-    83d128a5f), the patch is skipped and ``False`` is returned: the class is
-    left untouched, behaviour stays at the status quo (300s outer deadline)
-    and startup is never blocked. The signature check matters: the wrap
-    forwards ``tool_name`` to the original, so installing it on an older
-    runtime would raise ``TypeError`` on *every* tool call.
+    83d128a5f) or only accepts it by keyword, the patch is skipped and
+    ``False`` is returned: the class is left untouched, behaviour stays at the
+    status quo (300s outer deadline) and startup is never blocked. The
+    signature check matters: the wrap forwards ``tool_name`` by position to
+    the original, so installing it on such a runtime would raise
+    ``TypeError`` on *every* tool call. Skips are logged (debug) because the
+    300s truncation silently remains in that case.
     """
     try:
         from openjiuwen.core.single_agent.ability_manager import AbilityManager
     except ImportError:
+        logger.debug(
+            "[web-flash-deadline] agent-core AbilityManager unavailable, patch skipped"
+        )
         return False
-    original = getattr(AbilityManager, "_timeout_seconds_from_args", None)
+    original = getattr(AbilityManager, _RESOLVER_ATTR, None)
     if original is None:
+        logger.debug(
+            "[web-flash-deadline] AbilityManager.%s missing, patch skipped",
+            _RESOLVER_ATTR,
+        )
         return False
     if getattr(original, _PATCH_FLAG, False):
         return True
     if not _accepts_tool_name(original):
+        logger.debug(
+            "[web-flash-deadline] AbilityManager.%s signature %s cannot take a positional "
+            "tool_name, patch skipped (nested web_flash timeouts stay capped at the default)",
+            _RESOLVER_ATTR,
+            inspect.signature(original),
+        )
         return False
 
     @functools.wraps(original)
@@ -136,12 +156,16 @@ def apply_web_flash_deadline_patch() -> bool:
         )
 
     setattr(_timeout_seconds_from_args, _PATCH_FLAG, True)
-    AbilityManager._timeout_seconds_from_args = staticmethod(_timeout_seconds_from_args)
+    setattr(AbilityManager, _RESOLVER_ATTR, staticmethod(_timeout_seconds_from_args))
     return True
 
 
 def _accepts_tool_name(func: Callable[..., Any]) -> bool:
-    """True when ``func`` can be called as ``func(tool_args, tool_name)``."""
+    """True when ``func`` can be called as ``func(tool_args, tool_name)``.
+
+    Only positional forms count: the wrap forwards ``tool_name`` by position,
+    so a keyword-only ``tool_name`` must be rejected rather than installed.
+    """
     try:
         parameters = inspect.signature(func).parameters
     except (TypeError, ValueError):  # builtins / C-callables without a signature
@@ -150,7 +174,6 @@ def _accepts_tool_name(func: Callable[..., Any]) -> bool:
         if name == "tool_name" and parameter.kind in (
             inspect.Parameter.POSITIONAL_ONLY,
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            inspect.Parameter.KEYWORD_ONLY,
         ):
             return True
     return False
@@ -166,7 +189,7 @@ def remove_web_flash_deadline_patch() -> None:
     # Reading the original back from the module global would instead restore
     # whatever function happened to be on the class when the wrap was applied,
     # which may since have been superseded.
-    current = getattr(AbilityManager, "_timeout_seconds_from_args", None)
+    current = getattr(AbilityManager, _RESOLVER_ATTR, None)
     if current is None or not getattr(current, _PATCH_FLAG, False):
         return
-    AbilityManager._timeout_seconds_from_args = staticmethod(current.__wrapped__)
+    setattr(AbilityManager, _RESOLVER_ATTR, staticmethod(current.__wrapped__))

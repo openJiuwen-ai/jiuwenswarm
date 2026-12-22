@@ -207,6 +207,25 @@ def test_patch_skips_runtime_whose_resolver_has_no_tool_name(
     assert not hasattr(_resolver(), "_jws_web_flash_nested_timeout")
 
 
+def test_patch_skips_runtime_whose_resolver_takes_tool_name_by_keyword_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _keyword_only_resolver(tool_args: Any, *, tool_name: str) -> float | None:
+        return 42.0 if tool_name else None
+
+    monkeypatch.setattr(
+        AbilityManager,
+        "_timeout_seconds_from_args",
+        staticmethod(_keyword_only_resolver),
+    )
+
+    # The wrap forwards tool_name by position; a keyword-only original would
+    # raise TypeError on every tool call, so it must be left unpatched too.
+    assert apply_web_flash_deadline_patch() is False
+    assert _resolver() is _keyword_only_resolver
+    assert _resolver()(NESTED_600, tool_name="web_flash") == 42.0
+
+
 def test_without_patch_nested_declaration_is_invisible() -> None:
     # Baseline pin: documents the bug the patch fixes (and keeps the guard
     # meaningful if agent-core ever starts reading nested keys itself).
@@ -383,6 +402,12 @@ async def test_direct_call_is_killed_at_the_declared_deadline_not_the_default(
         await anyio.sleep(3600)
 
     monkeypatch.setattr(am_mod, "invoke_with_context", slow_invoke_with_context)
+    # Another patch (common/mcp_call_timeout_patch) may have replaced
+    # ``am_mod.anyio`` with a proxy whose fail_after enforces the deadline
+    # inside the invoke wrapper instead of via a cancel scope. This test
+    # replaces that wrapper with a sleeper, so it must run against the real
+    # cancel scope whatever earlier tests left behind in the process.
+    monkeypatch.setattr(am_mod, "anyio", anyio)
     monkeypatch.setattr(
         Runner.resource_mgr,
         "get_tool",
@@ -440,4 +465,8 @@ def test_timeout_key_table_matches_agent_core_order() -> None:
         "timeout_seconds",
         "timeout_sec",
         "timeout",
+    )
+    # ... which must itself stay identical to agent-core's tables, in order.
+    assert TIMEOUT_ARG_KEYS == (
+        am_mod._TIMEOUT_ARG_KEYS_MS + am_mod._TIMEOUT_ARG_KEYS_SECONDS
     )
