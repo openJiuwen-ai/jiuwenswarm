@@ -19,6 +19,31 @@ export function isBackgroundRefreshTimeout(error: unknown, hasSnapshot: boolean)
   return hasSnapshot && (error as { code?: string } | null)?.code === 'REQUEST_TIMEOUT';
 }
 
+export function isGroupNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'NOT_FOUND') return true;
+  const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+  return /\bgroup not found\b/i.test(message);
+}
+
+/**
+ * Whether switching to `activeGroupId` should trigger one directory reload.
+ *
+ * Returns true only when `activeGroupId` is missing from `groups` and has not
+ * already triggered a reload, preventing an infinite `group.list` loop when the
+ * group was deleted or lies beyond the loaded page.
+ */
+export function shouldReloadDirectoryForActiveGroup(
+  activeGroupId: string | undefined,
+  groups: ReadonlyArray<{ group_id: string }>,
+  lastReloadedGroupId: string | undefined,
+): boolean {
+  if (!activeGroupId) return false;
+  if (groups.some((item) => item.group_id === activeGroupId)) return false;
+  return lastReloadedGroupId !== activeGroupId;
+}
+
 export function groupMessageContent(message: GroupMessage): string {
   let content = message.content;
   for (const file of message.attachments ?? []) {
