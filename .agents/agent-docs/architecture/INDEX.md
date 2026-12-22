@@ -9,6 +9,13 @@ generated: true
 
 仅列出模块概览与架构文档；完整文档按模块查阅[总索引](../INDEX.md)。
 
+## agent-server
+
+| 文档 | 类型 | 标题 | 作者 |
+|---|---|---|---|
+| [agent-server-architecture](agent-server/architecture.md) | architecture | AgentServer 架构与执行生命周期管理 | douran |
+| [agent-server-overview](agent-server/overview.md) | overview | AgentServer 模块概览 | douran |
+
 ## jiuwenmate
 
 | 文档 | 类型 | 标题 | 作者 |
