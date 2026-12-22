@@ -3206,6 +3206,46 @@ async def test_design_and_code_welcome_skip_packaged_presets(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_enterprise_disabled_welcome_hides_packaged_presets(tmp_path, monkeypatch):
+    """Enterprise manager-off must not serve the personal packaged stand-in."""
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.edition.is_enterprise",
+        lambda: True,
+    )
+    clock = [1_700_000_000.0]
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    service = TopicService(
+        store,
+        generate=None,
+        search_provider_id="test",
+        config_loader=lambda: ArkBackgroundConfig(
+            api_key="test", model="test", context_window_tokens=131072,
+        ),
+        enabled=False,
+        now=lambda: clock[0],
+    )
+    try:
+        work = service.serve(
+            "session-work",
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+            project_id=None,
+            work_mode="work",
+        )
+        assert work["available"] is False
+        assert work["reason"] == "disabled"
+        assert work["preparation_state"] == "disabled"
+        assert "topics" not in work
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_design_welcome_serves_personalized_pool(tmp_path):
     """design/code skip packaged presets and serve a personalized pool only while on."""
 
