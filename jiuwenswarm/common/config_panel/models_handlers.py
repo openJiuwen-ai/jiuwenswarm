@@ -32,6 +32,7 @@ from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
     _ensure_model_business_ids,
     _merge_config_dict,
+    _new_business_id,
     resolve_env_vars,
     _normalize_legacy_model_nulls,
     _parse_custom_headers,
@@ -40,11 +41,18 @@ from jiuwenswarm.common.config import (
     get_config_raw,
     get_available_models,
     get_default_models,
-    public_api_key,
     raw_model_credential_references_by_id,
     update_default_models_in_config,
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
+from jiuwenswarm.common.security.security_gateway import (
+    MEDIA_MODEL_SECTIONS,
+    encrypt_model_api_key,
+    get_security_gateway_crypto_provider,
+    is_media_model_api_key_reference,
+    is_secret_reference,
+    resolve_secret_reference,
+)
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     parse_positive_int,
@@ -273,6 +281,95 @@ def resolve_persisted_mcc_for_validate(model_name: str) -> dict[str, Any]:
     return {}
 
 
+def resolve_persisted_model_id_for_validate(
+    model_name: str, params: dict[str, Any] | None = None
+) -> str:
+    """Return the stable ``model_id`` for a config.validate_model probe."""
+    explicit = str((params or {}).get("model_id") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        _cfg = get_config()
+        for entry in get_default_models(_cfg):
+            if not isinstance(entry, dict):
+                continue
+            mcc = entry.get("model_client_config")
+            if not isinstance(mcc, dict):
+                continue
+            entry_model_name = str(mcc.get("model_name", "")).strip()
+            entry_alias = str(entry.get("alias", "")).strip()
+            if entry_model_name == model_name or entry_alias == model_name:
+                return str(entry.get("model_id") or "").strip()
+    except Exception as exc:  # noqa: BLE001 - fall back to a broken-reference error
+        logger.warning(
+            "[config.validate_model] failed to resolve persisted model_id for '%s': %s",
+            model_name,
+            exc,
+        )
+    return ""
+
+
+def resolve_validate_media_section(api_key: str, params: dict[str, Any]) -> str:
+    """Identify the media section bound to a canonical sg:// reference."""
+    explicit = str((params or {}).get("media_section") or "").strip()
+    if explicit:
+        return explicit
+    for section in MEDIA_MODEL_SECTIONS:
+        if is_media_model_api_key_reference(api_key, section):
+            return section
+    return ""
+
+
+async def resolve_validate_api_key(
+    api_key: str,
+    *,
+    api_base: str,
+    model: str,
+    params: dict[str, Any],
+) -> str:
+    """Resolve echoed api_key references before a connection probe."""
+    if is_secret_reference(api_key):
+        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+        media_section = resolve_validate_media_section(api_key, params)
+        if media_section:
+            if not is_media_model_api_key_reference(api_key, media_section):
+                # Match the config read path: hand-written non-canonical
+                # references in media sections use generic resolution.
+                return await asyncio.to_thread(
+                    resolve_secret_reference,
+                    api_key,
+                    field_path=f"models.{media_section}.model_client_config.api_key",
+                )
+            return await asyncio.to_thread(
+                resolve_secret_reference,
+                api_key,
+                field_path=f"models.{media_section}.model_client_config.api_key",
+                media_section=media_section,
+                expected_api_base=resolved_api_base,
+            )
+        model_id = resolve_persisted_model_id_for_validate(model, params)
+        if not model_id:
+            logger.warning(
+                "[config.validate_model] cannot resolve an sg:// reference without model_id"
+            )
+            return ""
+        return await asyncio.to_thread(
+            resolve_secret_reference,
+            api_key,
+            field_path="models.*.model_client_config.api_key",
+            expected_model_id=model_id,
+            expected_api_base=resolved_api_base,
+        )
+    if is_reference(api_key):
+        return await asyncio.to_thread(
+            resolve_credential_ref,
+            api_key,
+            field_path="models.*.model_client_config.api_key",
+            probe=True,
+        )
+    return api_key
+
+
 def resolve_validate_endpoint_profile(
     params: dict[str, Any],
     persisted_mcc: dict[str, Any],
@@ -407,21 +504,27 @@ def _merge_models_for_replace_all(
     out: list[dict[str, Any]] = []
     for item in parsed:
         origin_idx = item.get("origin_index")
-        model_id = item.get("model_id")
-        if model_id:
+        requested_model_id = item.get("model_id")
+        model_id = requested_model_id
+        if requested_model_id:
             origin_idx = next((i for i, entry in enumerate(raw_defaults)
-                               if isinstance(entry, dict) and entry.get("model_id") == model_id), None)
+                               if isinstance(entry, dict) and entry.get("model_id") == requested_model_id), None)
             if origin_idx is None:
-                raise ConfigPanelBadRequest(f"unknown model_id: {model_id}")
+                raise ConfigPanelBadRequest(f"unknown model_id: {requested_model_id}")
+        if not model_id:
+            model_id = _new_business_id("mdl")
         raw_entry = None
         resolved_entry = None
         if isinstance(origin_idx, int) and 0 <= origin_idx < len(raw_defaults):
             raw_entry = raw_defaults[origin_idx]
+            if isinstance(raw_entry, dict) and raw_entry.get("model_id"):
+                model_id = str(raw_entry["model_id"])
             if 0 <= origin_idx < len(resolved_defaults):
                 resolved_entry = resolved_defaults[origin_idx]
 
         if raw_entry is not None and isinstance(raw_entry, dict):
             new_entry = _copy.deepcopy(raw_entry)
+            new_entry["model_id"] = model_id
             # setdefault 对"键存在但值为 null"的脏条目返回 None，归一回空 dict
             new_mcc = new_entry.setdefault("model_client_config", {})
             if not isinstance(new_mcc, dict):
@@ -489,21 +592,33 @@ def _merge_models_for_replace_all(
             # plaintext (would be encrypted, corrupting it) nor ciphertext.
             # Unchanged → keep raw (placeholder/ciphertext/reference);
             # changed → encrypt new plaintext value.
-            if is_reference(str(item["api_key"] or "")):
+            if is_reference(str(item["api_key"] or "")) or is_secret_reference(item["api_key"]):
                 new_mcc["api_key"] = item["api_key"]
             elif item.get("api_key_provided", True) and not _values_match(item["api_key"], resolved_mcc.get("api_key")):
-                new_mcc["api_key"] = (
-                    crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"]
+                new_mcc["api_key"] = encrypt_model_api_key(
+                    item["api_key"],
+                    crypto=crypto,
+                    model_id=str(model_id or ""),
+                    api_base=str(item.get("api_base") or new_mcc.get("api_base") or ""),
+                    field_path="models.defaults.model_client_config.api_key",
                 )
         else:
             # New entry — frontend payload is the source of truth.
             new_entry = {
+                "model_id": model_id,
                 "model_client_config": {
                     "api_base": item["api_base"],
                     "api_key": (
                         item["api_key"]
                         if is_reference(str(item["api_key"] or ""))
-                        else (crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"])
+                        or is_secret_reference(item["api_key"])
+                        else encrypt_model_api_key(
+                            item["api_key"],
+                            crypto=crypto,
+                            model_id=str(model_id or ""),
+                            api_base=str(item.get("api_base") or ""),
+                            field_path="models.defaults.model_client_config.api_key",
+                        )
                     ),
                     "model_name": item["model_name"],
                     "client_provider": item["model_provider"],
@@ -587,12 +702,16 @@ merge_models_for_replace_all = _merge_models_for_replace_all  # noqa: F401 — �
 
 
 def _get_crypto_provider() -> Any:
-    """经 common 钩子取 crypto provider（未注册/未就绪返回 None）。
+    """Return the model api_key provider.
 
-    gateway 进程由 ``extensions.registry`` 在 create_instance 时安装桥接；
-    AgentServer 进程无 crypto 扩展时 api_key 以明文落库（与原实现一致）。
+    A security-gateway-backed provider wins when the feature is enabled; the
+    legacy extension bridge is used otherwise.  Tests replace this function
+    directly, so the fallback chain stays local to production wiring.
     """
     try:
+        provider = get_security_gateway_crypto_provider()
+        if provider is not None:
+            return provider
         from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 
         return get_crypto_provider()
@@ -830,14 +949,15 @@ async def config_validate_model_handler(
     # what runtime chat would do with the same broken reference.
     # to_thread: the resolve may run a subprocess for up to 30s — that must
     # never sit on the event loop with every WebSocket connection waiting.
-    original_api_key = api_key
-    if is_reference(api_key):
-        api_key = await asyncio.to_thread(
-            resolve_credential_ref,
-            api_key, field_path="models.*.model_client_config.api_key", probe=True,
-        )
     model = str(params.get("model") or "").strip()
     model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
+    original_api_key = api_key
+    api_key = await resolve_validate_api_key(
+        api_key,
+        api_base=api_base,
+        model=model,
+        params=params,
+    )
     needs_api_key = not is_openai_account_provider(model_provider)
     if not all([api_base, model, model_provider]) or (needs_api_key and not api_key):
         # A reference that resolved to empty is a *broken reference*, not a
@@ -847,6 +967,11 @@ async def config_validate_model_handler(
                 f"the exec: reference in api_key failed to resolve "
                 f"(command: {original_api_key[len('exec:'):].strip() or '<empty>'}); "
                 f"check the secret-manager command"
+            )
+        elif is_secret_reference(original_api_key) and not api_key:
+            error = (
+                "the sg:// reference in api_key failed to resolve; "
+                "check the security-gateway vault record and its model_id/api_base binding"
             )
         else:
             error = "api_base, model, model_provider, and api_key for non-OAuth providers are required"
