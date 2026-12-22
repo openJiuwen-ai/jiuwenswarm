@@ -94,9 +94,13 @@ class WorkerGatewayBridge:
         self.events = WorkerEventStore()
         self._publication_locks: WeakValueDictionary[tuple[str, ...], asyncio.Lock] = WeakValueDictionary()
         # wire id -> (future, delivery flag, owning generation, ids of the request: session id, request id)
-        self._acks: dict[str, tuple[asyncio.Future[bool] | None, DeliveryFlag | None, int, tuple[str | None, str | None]]] = {}
+        self._acks: dict[
+            str, tuple[asyncio.Future[bool] | None, DeliveryFlag | None, int, tuple[str | None, str | None]]
+        ] = {}
         self._ack_lock = threading.Lock()
-        self._ack_diagnostics: deque[tuple[int, str, tuple[Any, ...], tuple[str | None, str | None] | None]] = deque(maxlen=128)
+        self._ack_diagnostics: deque[
+            tuple[int, str, tuple[Any, ...], tuple[str | None, str | None] | None]
+        ] = deque(maxlen=128)
         self._ack_diagnostics_dropped = 0
         self._ack_diagnostics_scheduled = False
         self._diagnostic_loop: asyncio.AbstractEventLoop | None = None

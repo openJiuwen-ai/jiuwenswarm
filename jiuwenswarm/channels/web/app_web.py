@@ -4210,7 +4210,10 @@ def main() -> None:
     parser.add_argument(
         "--log-level",
         default=None,
-        help="Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR; default: the level of ws-dev.log in config.yaml",
+        help=(
+            "Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR; "
+            "default: the level of ws-dev.log in config.yaml"
+        ),
     )
     parser.add_argument(
         "--ws-disable-compress",

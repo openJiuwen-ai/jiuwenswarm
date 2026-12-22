@@ -83,7 +83,8 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   ├── launcher/                           启动器：service_exits / jiuwen / recovery
     │   ├── gateway/                            网关进程：gateway / jiuwen / context_usage / faulthandler-gateway，
     │   │                                                  以及网关包自带 handler 的 agent_gateway/
-    │   ├── server/                             AgentServer：agent_server（OpenJiuwen 在这个进程里的日志也写在这里）/ permissions / faulthandler-agentserver
+    │   ├── server/                             AgentServer：agent_server / permissions / faulthandler-agentserver
+    │   │                                                  此进程中的 OpenJiuwen 日志也写入 agent_server
     │   ├── worker/                             Worker：openjiuwen 全家族（jiuwen / llm / session / runner / server /
     │   │                                                  team / sys_operation / tool / memory / context_engine /
     │   │                                                  harness_providers）、jiuwen_memory、Worker 崩溃栈文件
@@ -994,7 +995,7 @@ _NO_DIRECTORY = r"(?![ \t\r]*(?:$|#|[\"']{2}[ \t\r]*(?:$|#)|(?i:~|null)[ \t\r]*(
 # logging 段里和日志位置有关的写法：``unified_dir`` 或 ``dir`` 写了位置，或者这一段是别的段的别名。
 # 模板里这两个键的值都是空的，这样的配置不用解析 YAML。
 _LOG_DIR_SETTING = re.compile(
-    r"(?m)(?<!\w)(?:unified_)?dir[\"']?\s*:\s*" + _NO_DIRECTORY + r"\S|\*[A-Za-z0-9_]+"
+    rf"(?m)(?<!\w)(?:unified_)?dir[\"']?\s*:\s*{_NO_DIRECTORY}\S|\*[A-Za-z0-9_]+"
 )
 
 _logging_section_lock = threading.RLock()
@@ -1045,12 +1046,24 @@ def parse_logging_section(content: str) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
+def _warn_logging_config(message: str, *args: object) -> None:
+    """Report configuration errors without calling handlers that resolve log paths."""
+    logger = logging.Logger(f"{__name__}.logging_config", level=logging.WARNING)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("[jiuwenswarm] %(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.warning(message, *args)
+    finally:
+        handler.close()
+
+
 def _log_dir_path(value: Any, key: str) -> Path | None:
     """logging 段里写的一个位置；没写，或者写的不是字符串时，返回 None。相对路径接在数据目录后面。"""
     if value is None:
         return None
     if not isinstance(value, str):
-        print(f"[jiuwenswarm] logging.{key} in config.yaml must be a path; it is not used", file=sys.stderr)
+        _warn_logging_config("logging.%s in config.yaml must be a path; it is not used", key)
         return None
     value = value.strip()
     if not value:
@@ -1066,7 +1079,7 @@ def _read_configured_log_dirs() -> dict[str, Path | None]:
     try:
         content = config.read_text(encoding="utf-8") if config.is_file() else ""
     except OSError as exc:
-        print(f"[jiuwenswarm] cannot read {config}; logs go to the default directories ({exc})", file=sys.stderr)
+        _warn_logging_config("cannot read %s; logs go to the default directories (%s)", config, exc)
         return dirs
     section = _logging_section_text(content)
     if not _LOG_DIR_SETTING.search(section if section is not None else content):
@@ -1074,9 +1087,8 @@ def _read_configured_log_dirs() -> dict[str, Path | None]:
     try:
         settings = parse_logging_section(content)
     except Exception as exc:
-        print(
-            f"[jiuwenswarm] cannot read the logging section of {config}; logs go to the default directories ({exc})",
-            file=sys.stderr,
+        _warn_logging_config(
+            "cannot read the logging section of %s; logs go to the default directories (%s)", config, exc,
         )
         return dirs
     dirs["logs"] = _log_dir_path(settings.get("unified_dir"), "unified_dir")
@@ -1124,9 +1136,8 @@ def _log_dir(name: str, default: Path) -> Path:
                 if _directory_usable(configured):
                     location = configured
                 else:
-                    print(
-                        f"[jiuwenswarm] log directory {configured} cannot be used; logs go to {default} instead",
-                        file=sys.stderr,
+                    _warn_logging_config(
+                        "log directory %s cannot be used; logs go to %s instead", configured, default,
                     )
             _log_dirs[name] = cached = (workspace, location)
         return cached[1]
@@ -1318,7 +1329,7 @@ def resolve_log_levels(section: Mapping[str, Any]) -> ConfiguredLogLevels:
     written = section.get("level")
     default = logging.INFO if written is None or written == "" else _log_level_of(written)
     if default is None:
-        print("[jiuwenswarm] logging.level in config.yaml is not a log level; INFO is used", file=sys.stderr)
+        _warn_logging_config("logging.level in config.yaml is not a log level; INFO is used")
         default = logging.INFO
     console = _log_level_of(section.get("console_level")) if section.get("console_level") not in (None, "") else None
     levels: dict[tuple[str, str], int] = {}
@@ -1326,11 +1337,10 @@ def resolve_log_levels(section: Mapping[str, Any]) -> ConfiguredLogLevels:
     def take(directory: str, name: str, value: Any, key: str) -> None:
         level = _log_level_of(value)
         if level is None:
-            print(f"[jiuwenswarm] logging.{key} in config.yaml is not a log level; it is not used", file=sys.stderr)
+            _warn_logging_config("logging.%s in config.yaml is not a log level; it is not used", key)
         elif name not in LOG_LEVEL_FILES.get(directory, ()):
-            print(
-                f"[jiuwenswarm] logging.{key} in config.yaml is not the name of a log whose level can be set; it is not used",
-                file=sys.stderr,
+            _warn_logging_config(
+                "logging.%s in config.yaml is not the name of a log whose level can be set; it is not used", key,
             )
         else:
             levels[(directory, name)] = level
@@ -1353,14 +1363,13 @@ def _read_configured_log_levels(workspace: Path) -> ConfiguredLogLevels:
     try:
         content = config.read_text(encoding="utf-8") if config.is_file() else ""
     except OSError as exc:
-        print(f"[jiuwenswarm] cannot read {config}; logs use the default levels ({exc})", file=sys.stderr)
+        _warn_logging_config("cannot read %s; logs use the default levels (%s)", config, exc)
         return ConfiguredLogLevels()
     try:
         return resolve_log_levels(parse_logging_section(content))
     except Exception as exc:
-        print(
-            f"[jiuwenswarm] cannot read the logging section of {config}; logs use the default levels ({exc})",
-            file=sys.stderr,
+        _warn_logging_config(
+            "cannot read the logging section of %s; logs use the default levels (%s)", config, exc,
         )
         return ConfiguredLogLevels()
 

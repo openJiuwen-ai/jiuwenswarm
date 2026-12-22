@@ -3246,21 +3246,6 @@ def _set_file_handlers_level(log_file: Path, level: int) -> None:
                 candidate.setLevel(level)
 
 
-def _harness_root_level() -> str | None:
-    """Return the log level the enterprise edition assigned to openjiuwen, if any.
-
-    A missing column, an empty value, an invalid value and a failed cold load
-    all return ``None``. The personal edition never records a level.
-    """
-    try:
-        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import (
-            explicit_harness_log_level,
-        )
-    except Exception:  # noqa: BLE001 - logging setup must not block the process
-        return None
-    return explicit_harness_log_level()
-
-
 def _jiuwen_log_files() -> dict[str, Path]:
     """Return the file of each of the four jiuwenswarm logs.
 
@@ -3370,6 +3355,7 @@ def configure_openjiuwen_logging(
     *,
     log_file: str = "jiuwen.log",
     output: Sequence[str] = ("console", "file"),
+    harness_level: str | None = None,
     suppress_level: int | None = None,
 ) -> bool:
     """Configure openjiuwen's logging for this process.
@@ -3384,6 +3370,7 @@ def configure_openjiuwen_logging(
         log_dir: Directory of openjiuwen's own logs in this process.
         log_file: File name of openjiuwen's common category.
         output: Where openjiuwen's own logs go: any of ``console`` and ``file``.
+        harness_level: Validated level from the service's enterprise logging policy.
         suppress_level: Level applied to openjiuwen's own loggers when neither
             the enterprise edition nor ``config/logging.yaml`` sets the level.
 
@@ -3401,7 +3388,6 @@ def configure_openjiuwen_logging(
         except Exception as exc:  # noqa: BLE001 - logging setup must not block the process
             logger.warning("openjiuwen logging is not available: %s", exc)
             return False
-        harness_level = _harness_root_level()
         logging_yaml = get_user_core_logging_yaml() if harness_level is None else None
         user_managed = False
         if logging_yaml is not None:
@@ -4513,7 +4499,7 @@ def update_log_levels(
     if full is not None:
         levels = replace(levels, full=_parse_log_level(full, levels.full))
     if not levels.permissions_own:
-        # permissions.log has no level of its own in config.yaml: it follows agent_server, also when that is changed here.
+        # Without a level in config.yaml, permissions.log follows agent_server, including updates made here.
         levels = replace(levels, permissions=levels.agent_server)
 
     logger_level = min(levels.gateway, levels.channel, levels.agent_server, levels.full, levels.console)

@@ -534,7 +534,8 @@ class WorkerDispatcher:
             except ValueError as exc:
                 with log_request_scope(request.session_id, request.request_id):
                     logger.warning(
-                        "[Worker] request_rejected reason=registration_failed request_id=%s dispatch_id=%s error_type=%s",
+                        "[Worker] request_rejected reason=registration_failed "
+                        "request_id=%s dispatch_id=%s error_type=%s",
                         request.request_id, dispatch_id, type(exc).__name__,
                     )
                 await self._done(conn, str(request.request_id or ""), generation=generation,

@@ -2092,8 +2092,10 @@ class RuntimeSupervisor:
                         not (payload.get("is_stream") or payload.get("is_complete") is not None)
                         or payload.get("is_complete") is True
                     ):
-                        logger.info("[Supervisor] wire_delivered request_id=%s dispatch_id=%s sequence=%s generation=%s",
-                                    request_id, route_key, sequence, message.get("generation"))
+                        logger.info(
+                            "[Supervisor] wire_delivered request_id=%s dispatch_id=%s sequence=%s generation=%s",
+                            request_id, route_key, sequence, message.get("generation"),
+                        )
                 if delivered is True and stream is not None and type(sequence) is int:
                     stream.after = max(stream.after, sequence)
         except asyncio.TimeoutError:

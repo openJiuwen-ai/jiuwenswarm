@@ -27,7 +27,6 @@ def _configure_openjiuwen_logging() -> None:
     from jiuwenswarm.common.paths import get_env_file, get_worker_logs_dir
     from jiuwenswarm.common.utils import (
         _attach_jiuwen_file_handlers,
-        _harness_root_level,
         apply_free_search_runtime_defaults,
         configure_openjiuwen_logging,
         keep_permission_results_out_of_the_common_file,
@@ -42,19 +41,25 @@ def _configure_openjiuwen_logging() -> None:
 
     # 企业版冷加载记下合法 harness 时，根级别以该值为准，不读 logging.yaml。
     # 空列、无此列（单机版、旧表、冷加载失败）时才认 YAML，否则默认 INFO。
-    _core_level = _harness_root_level()
+    try:
+        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import explicit_harness_log_level
+
+        core_level = explicit_harness_log_level()
+    except Exception:  # noqa: BLE001 - use workspace logging if the policy is unavailable
+        core_level = None
     # 单机版和无 YAML 的默认装配把框架 logger 压到 CRITICAL。
     # 企业版已写下合法 harness 时根级别就是该值，不再压低。
     _user_managed = configure_openjiuwen_logging(
         get_worker_logs_dir(),
-        suppress_level=logging.CRITICAL if _core_level is None else None,
+        harness_level=core_level,
+        suppress_level=logging.CRITICAL if core_level is None else None,
     )
     if _user_managed:
         return
 
     _common_logger = logging.getLogger("common")
     # 无合法 harness 时上面的配置会把 common 压到 CRITICAL，这里拉回根级别。
-    _common_logger.setLevel(getattr(logging, _core_level, logging.INFO) if _core_level else logging.INFO)
+    _common_logger.setLevel(core_level or logging.INFO)
     _common_logger.propagate = False
     # The results of permission checks are written through ``common`` with the prefix
     # ``[PermissionEngine]``. They belong to permissions.log only, as before the logs were split by
