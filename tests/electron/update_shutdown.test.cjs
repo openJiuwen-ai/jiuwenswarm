@@ -50,7 +50,7 @@ for (const failure of ['exit', 'spawn', 'timeout', 'service', 'survivor']) {
     let spawns = 0;
     let saves = 0;
     const context = vm.createContext({
-      mainWindow: null, applicationPresentation: null, recoveryRestartWatcher: null, shutdownPromise: null, finalShutdownPromise: null, shutdownComplete: false,
+      mainWindow: null, applicationPresentation: null, startupSurface: null, recoveryRestartWatcher: null, shutdownPromise: null, finalShutdownPromise: null, shutdownComplete: false,
       shuttingDown: false, quitRequested: false, requestedExitCode: 0, isFrontendOnly: false,
       serviceProcesses: new Map([['agent', { pid: 123 }]]), RUNTIME_SHUTDOWN_TIMEOUT_MS: 1,
       terminateService: async () => { if (failure === 'service') throw new Error('Front cleanup failed'); },
@@ -290,7 +290,7 @@ test('Front helper gets time to finish its own deadline after process startup la
   assert.ok(timers.every(timer => timer.cleared));
 });
 
-test('startup failure preserves its original error and consumes background cleanup failures', async () => {
+test('startup failure without recovery preserves its original error and consumes background cleanup failures', async () => {
   const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
   const block = source.slice(source.indexOf('async function startBackendServices('), source.indexOf('function signalServiceTree('));
   const startupError = new Error('Backend startup failed');
@@ -298,7 +298,8 @@ test('startup failure preserves its original error and consumes background clean
   const context = vm.createContext({
     BACKEND_HOST: '127.0.0.1', shuttingDown: false, path, recoveryRestartSignalPath: '',
     fs: { mkdir: async () => {}, unlink: async () => {} }, app: { getPath: () => '.' },
-    prepareRuntimeWorkspace: async () => {}, spawnService: name => ({ name }),
+    spawnService: name => ({ name, exitCode: name === 'recovery' ? 1 : null }),
+    serviceTreeRunning: child => child.exitCode === null,
     waitForTcp: async () => { throw startupError; },
     terminateService: async () => { throw new Error('Background stop failed'); },
     console: { error: (...args) => errors.push(args) },

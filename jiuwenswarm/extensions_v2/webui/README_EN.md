@@ -554,7 +554,7 @@ Installation details may include the English validation reason. Use these phrase
 | `package_type must be 'extension'`, `schemaVersion must be 1` | Use `package_type: "extension"` and the number `1` for `schemaVersion`. |
 | `package.domain must be a nonempty string` | Set `package.domain` to `webui`. |
 | `WebUI packages may contain browser modules only` | Omit `extensions` and declare the browser entry under `frontend.entry`. |
-| `Unknown WebUI frontend field` | Use only `entry` under `frontend`. |
+| `Unknown WebUI frontend field` | Use `entry` and optional `services` under `frontend`. |
 | `WebUI asset is missing or has an unsupported format` | Confirm that the entry exists under `assets/`, ends in `.js` or `.mjs`, and matches the exact path and case. |
 | `Unsupported WebUI contributions` | Use the number `1` for `ui.apiVersion` and an array for `ui.items`. |
 | `Invalid WebUI slot contribution`, `Invalid WebUI slot scope` | Check `type: "web.slot.contribution"`, the slot ID and its `scope`. |
@@ -705,11 +705,67 @@ The records a plugin keeps live in the memory of the current page only, so its i
 
 Page plugins handle their own business error messages. The event bus logs uncaught handler errors to the browser console, except for cancellations. A failed component action leaves the current view in place without a generic alert. If `ui.ready` fails, the host removes any content drawn at that view’s mounted address and leaves no error placeholder.
 
+### One-shot HTTP service requests
+
+In the personal edition, an in-page plugin in the desktop window or a local browser can declare services under `frontend.services`. The plugin chooses the device host, credentials and timing. The host applies the package's current published declaration.
+
+The following example shows the `frontend` section of `manifest.json`. For older manifests, rename `nativeServices` to `services` and rebuild the package. Do not specify both fields. Only HTTP services are supported.
+
+```json
+{
+  "entry": "assets/index.js",
+  "services": {
+    "device": {
+      "http": { "transport": "https", "port": 443, "routes": ["/health", "/api/"] },
+      "requestBindings": [
+        { "phase": "http", "in": "header", "name": "Authorization", "auth": "token", "path": "/api/" }
+      ]
+    }
+  }
+}
+```
+
+```js
+const probe = await ops.services.request('device', { host, method: 'GET', path: '/health', auth: {} });
+const result = await ops.services.request('device', {
+  host, method: 'POST', path: '/api/action', auth: { token }, body: { action }, signal,
+});
+```
+
+- An ESM entry is required. A package declares up to 16 services. Each HTTP target has an `http` or `https` transport, a port from 1 to 65535, and 1–32 path prefixes in `routes`. Each service can have up to 32 bindings. Only `http` and optional `requestBindings` are accepted per service. Bindings use `phase: "http"`.
+- Supply a hostname or IP in `host`. Supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. The path may include a query string. Prefix matching uses the decoded path. The optional body is JSON. Supply exactly the matching binding keys in `auth`, or `{}` if none match. Each nonempty string replaces the named `header`, `query` parameter or top-level field in a JSON object `body`. Bindings for the same destination field must use disjoint paths. Header names are case-insensitive. Host, Cookie, transport and proxy headers are reserved. Keep credentials out of logs and error messages.
+- Await the result inside a mounted view handler, including a pre-workspace entry. Public messages do not inherit this permission. Pass an optional `AbortSignal` to cancel the wait. Returning from the handler, unmounting the view, leaving the entry for the workspace or retiring the activation invalidates outstanding results. Cancellation cannot undo an operation already received by the service. The host never retries it.
+- The result is `{status, body}`, including upstream statuses such as 401 and 404. The body is parsed JSON, plain text for non-JSON content, or `null` for an empty response. The host does not follow redirects or relay browser cookies or upstream response headers. The Web access layer reports policy violations as `NATIVE_SERVICE_DENIED` and unreachable services as `NATIVE_SERVICE_UNAVAILABLE`. Same-origin plugins share the page's trust boundary. Package identity and activation identify the current publication.
+
+### Startup, identity and workspace entry
+
+A resource-only WebUI package can omit `frontend` and declare a nonempty top-level `appearance`. Asset paths start with `assets/`. Interactive contributions still require an ESM entry. Each dynamic part replaces the same package's static default until withdrawn. Settings views may call `ops.appearance.apply` while the package's `application.appearance` is mounted.
+
+Preparation of `application.appearance` and `application.background` starts as soon as workspace entry is allowed, without waiting for configuration. The full load uses the release verified at entry unless a newer one supersedes it. Independent packages prepare in parallel. A consumer module runs only after its dependencies register successfully. Stages of one release share import and registration results, including failures, for the same activation. Failed packages and their unavailable dependents no longer supply static appearance. This does not invalidate resource-only packages or declarations still loading.
+
+Local first-screen preparation runs alongside the intro and waits at most three seconds. An empty release or ordinary menus without a look add no wait for a service appearance receipt. Warmup and opening share the current images' decodes and ignore replaced images. Background views open in view order, not download order. Service frames retain priority; page instances retain their first-registration order. Only the selected media's first picture, poster or definitive failure matters, not hidden backgrounds' receipts. Clearing a frame or replacing a source reevaluates readiness. Expiry does not cancel valid late contributions or let a late page background displace the displayed page instance.
+
+Static `appearance.identity.name` accepts `{zh, en}` or a legacy string. An empty string hides the name. Dynamic `ops.appearance.apply` still takes a single string. Each name is limited to 32 Unicode code points. Identity also accepts `logo`, `favicon`, `sidebarLogo` and a silent `splash` waiting screen with `kind` (`image` or `html`), `src`, optional `poster`, `layout` (`center` or `viewport`) and `label: {zh, en}`. Missing display values come from the host. Each asset retains its original owner. The waiting screen remains until the next page, media frame or poster is visible.
+
+Static `identity.appIcon` may declare ICNS, ICO and PNG assets for `macos`, `windows` and `linux`. WorkSwarm validates the assets and ships its own application name and system icons. Distributors own custom install identifiers, system icons, data directories and the native first-launch screen. See [built-in system plugins](../../../docs/en/extension/BuiltInSystemPlugins.md) for packaging WebUI plugins.
+
+An `application.entry` contribution uses an overlay by default. A WebUI contribution can set `entryMode: "beforeWorkspace"`. Exactly one candidate is required. Returning from the first `ui.ready` without a frame, a clear request or an entry decision counts as an initialization failure and opens the native workspace. The waiting screen stays visible until the first entry frame. The host offers a retry if the view clears itself, initialization times out, the current entry request is cancelled or the publication cannot be verified. There is no business timeout on a displayed sign-in form.
+
+Only the mounted entry's `ui.ready` and directed interaction handlers may call `await ops.workspace.enter()`. When the host verifies the current publication, mount and activation including dependencies, it immediately accepts entry and expires entry Ops. A later exception or a stalled handler cannot reverse that decision. Keep the business decision in the current activation and persist it from an authorized workspace view's `ui.ready`. On sign-out, clear plugin state first and call `ops.page.reload({path: "/chat/new"})` during a live directed `ui.click` or `ui.select` action. The host adds the deployment prefix. Public messages, background work and expired bindings cannot reload the page.
+
+The entry and intro load shared dependencies once, with the entry taking priority. Once the entry module loads successfully, intro-only modules have a separate 1.5-second loading window. This does not count against the entry’s 15-second limit. A slow intro cannot invalidate a ready entry. Independent packages can open while the import continues. Its ordinary views and dependent packages can register once it resolves, provided the activation is still current. A late result never replays the intro or revives a retired activation.
+
+Declare `startup: [{id: "intro", src: "assets/boot/index.html", policy: "daily"}]` alongside `splash` on an `application.splash` contribution. Optional `audio` and `poster` must belong to the same package. Call `await ops.splash.select({intent: "select", id: "intro", enabled: true, sound: false, volume: 0.6})` from a directed user action. Use `intent: "restore"` during initialization to preserve any existing active choice. Volume ranges from 0 to 1 and defaults to 1. Optional `policy` is `session`, `daily` or `version`. A return value of `true` means accepted, `false` means conflict. Validation and storage errors reject the call. Keep the previous settings and offer retry on failure. Use `id: null` to withdraw your intro. Use `enabled: false` to keep the selection but disable automatic playback. The browser host stores the provider, activation, option ID and enabled state per origin. Store theme, sound, volume and frequency in the plugin. Its intro view decides whether and what to play during `ui.ready`. The desktop main process retains the parameters needed for offline playback. Removal, deactivation and replacement invalidate the previous activation.
+
+Desktop HTML reads `context.role` (`splash` or `background`), `context.muted`, `context.volume`, locale and reduced motion from the MediaSurface `start` message. Do not duplicate a host-managed audio track. Browser plugins still submit media in `ui.ready`. Desktop storage migrates a legacy key visible at the current origin on first read, removes the old copy only after a successful write, and records deletion to prevent recovery of stale copies.
+
+HTML pages inside a package (the waiting screen, `startup` intros and media pages with `kind: "html"`) may run scripts but cannot make network requests. Their scripts, styles, images, fonts and media must come from the same package directory; images may also use `data:` URLs. Nested frames, workers and `blob:` URLs are not available.
+
 ### When page plugin changes appear
 
 The workspace loads ordinary page plugins after receiving the initial service configuration. If loading fails, users can retry just the plugins without losing the current page or draft. Render views when they receive `ui.ready`.
 
-Each launch automatically attempts at most one `application.splash`. The host selects the first WebUI declaration in ascending order of `order`, package ID and view ID, then registers its package and dependencies early. The workspace reuses those registrations and exposes the remaining views and settings only after configuration. If no WebUI splash is declared, the first enabled Gateway provider in the effective order is selected. Failure, skipping, or timeout ends the attempt. Manual previews and theme layering are unchanged.
+Each launch automatically attempts at most one `application.splash`. The host prefers the selected provider. Otherwise it selects the first WebUI declaration in ascending order of `order`, package ID and view ID, then registers its package and dependencies early. The workspace reuses those registrations and exposes the remaining views and settings only after configuration. If no WebUI splash is declared, the first enabled Gateway provider in the effective order is selected. Failure, skipping, or timeout ends the attempt. Manual previews and theme layering are unchanged.
 
 After a user installs, enables, disables, reloads, or uninstalls a plugin in My Extensions, the current window checks the published index and applies any changes on the same page. Mounted views are retained when the publication is unchanged.
 
@@ -727,6 +783,6 @@ When the full index confirms that a plugin has been disabled or uninstalled, the
 
 ### Page plugin local storage
 
-Page handlers use `ops.localStorage.get(key)`, `set(key, value)`, and `delete(key)` asynchronously. Every view of an active package shares its keys in the current browser, including when no Gateway is connected. An absent key returns `undefined`; a stored JSON `null` returns `null`. The last successful write wins and failures reject the Promise. Keys are nonblank strings of at most 128 UTF-8 bytes. JSON values are limited to 64 KiB and a nesting depth of 8. The host determines ownership from the active package. Gateway plugins retain their separate package and Gateway instance scope and queue commands with `ops.client.local_storage.set/delete`.
+Page handlers use `ops.localStorage.get(key)`, `set(key, value)`, and `delete(key)` asynchronously. Browsers isolate storage by origin. Desktop storage follows the data root across port changes. Keep credentials out of this store. Every view of an active package shares its keys in the current browser, including when no Gateway is connected. An absent key returns `undefined`; a stored JSON `null` returns `null`. The last successful write wins and failures reject the Promise. Keys are nonblank strings of at most 128 UTF-8 bytes. JSON values are limited to 64 KiB and a nesting depth of 8. The host determines ownership from the active package. Gateway plugins retain their separate package and Gateway instance scope and queue commands with `ops.client.local_storage.set/delete`.
 
 Page plugins can declare menus, sections and items in `application.settings`. The host composes the catalog and mounts the owning plugin. The plugin handles control events and decides how to persist values. See [S_18 settings locations](../docs/specs/S_18_settings-location.md).

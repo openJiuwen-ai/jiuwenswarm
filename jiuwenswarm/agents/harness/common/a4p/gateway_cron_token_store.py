@@ -16,11 +16,22 @@ _EXPIRE_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def _row_mapping(row: Any) -> dict[str, Any]:
+    """Normalize a Gateway DB row without importing gateway storage internals."""
     if isinstance(row, dict):
         return dict(row)
-    from agent_gateway.storage.backends.db.reader import row_to_dict
-
-    return row_to_dict(row)
+    mapping = getattr(row, "_mapping", None)
+    if mapping is not None:
+        return dict(mapping)
+    keys_fn = getattr(type(row), "keys", None)
+    if callable(keys_fn):
+        return {key: row[key] for key in keys_fn(row)}
+    if hasattr(row, "__table__") or hasattr(row, "__dict__"):
+        return {
+            key: value
+            for key, value in vars(row).items()
+            if not key.startswith("_sa_")
+        }
+    return dict(row)
 
 
 def _token_from_encoded(encoded: Any) -> dict[str, Any] | None:
@@ -57,9 +68,9 @@ class GatewayCronIntentTokenStore:
     """Read and write cron intent tokens through the Gateway DB handler."""
 
     async def _handler(self) -> Any:
-        from agent_gateway.enterprise.db.database import Database
+        from jiuwenswarm.infrastructure.db.database import gateway_db_handler
 
-        return await Database.current().ensure_ready(log_prefix="a4p_cron_token")
+        return await gateway_db_handler(log_prefix="a4p_cron_token")
 
     async def put(self, cron_job_id: str, token: dict[str, Any]) -> None:
         job_id = str(cron_job_id or "").strip()

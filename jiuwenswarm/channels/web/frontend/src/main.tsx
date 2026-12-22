@@ -1,4 +1,6 @@
 import './i18n';
+import { useLayoutEffect } from 'react';
+import { reportPainted } from './features/webuiExtensionsV2/desktopStartup';
 import ReactDOM from 'react-dom/client';
 import { A2UIProvider } from '@a2ui/react';
 import type { A2UIClientEventMessage } from '@a2ui/react';
@@ -24,8 +26,12 @@ import './index.css'
 import './features/a2ui/a2ui.css'
 import { PresentationWindow } from './features/webui/presentation/PresentationWindow.tsx';
 import { WebUIExtensionRoot } from './features/webuiExtensionsV2/WebUIExtensionRoot';
-import { readCurrentWebUIStartup, readWebUIStartup, type WebUIStartup } from './features/webuiExtensionsV2/readInstalledExtensions';
+import { EntryRecovery } from './features/webuiExtensionsV2/EntryRecovery';
+import { beginPlaybackCheck } from './features/webuiExtensionsV2/playbackSelection';
+import { readEntryPublication } from './features/webuiExtensionsV2/entryPublication';
+import { readWebUIStartup, type WebUIStartup } from './features/webuiExtensionsV2/readInstalledExtensions';
 import { webClient } from './services/webClient';
+import { appRoutePath } from './multi-session/routing/route';
 
 // Durable desktop drop bridge — must exist before ChatPanel mounts / effect cleanup.
 installDesktopLocalFilesBridge();
@@ -75,6 +81,11 @@ function subscribeConnectionReady(listener: () => void): () => void {
 
 const webUIEnabled = supportsWebUIExtensions();
 
+function Painted() {
+  useLayoutEffect(reportPainted, []);
+  return null;
+}
+
 function Workspace({ startup }: { startup: WebUIStartup | null }) {
   const workspace = (
     <EnterpriseEntry>
@@ -86,8 +97,12 @@ function Workspace({ startup }: { startup: WebUIStartup | null }) {
   );
   if (!webUIEnabled) return workspace;
   return (
-    <WebUIExtensionRoot startup={startup} subscribePublicationChanged={subscribePublicationChanged}
-      subscribeConnectionReady={subscribeConnectionReady}>
+    <WebUIExtensionRoot
+      startup={startup}
+      initialCheck={initialCheck}
+      subscribePublicationChanged={subscribePublicationChanged}
+      subscribeConnectionReady={subscribeConnectionReady}
+    >
       <WebUIAppRoot>{workspace}</WebUIAppRoot>
     </WebUIExtensionRoot>
   );
@@ -107,6 +122,9 @@ const runnerJobId = window.location.pathname === '/share-export-runner'
   ? runnerQuery.get('job_id')?.trim() || null
   : null
 const enterpriseLogin = isEnterprise() && isUserLoginRoute(userWebPaths().route)
+const initialCheck = webUIEnabled && !presentationWindow && !browserRunner && !runnerJobId && !runnerSessionId && !enterpriseLogin
+  ? beginPlaybackCheck()
+  : undefined;
 let extensionStartup: WebUIStartup | null = null;
 try {
   // The embedded descriptor can report built-in conflicts even when WebUI extensions are disabled.
@@ -123,8 +141,9 @@ function mountApplication(extensionStartup: WebUIStartup | null) {
   }
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
-    builtinConflicts.length ? <BuiltinConflictModal issues={builtinConflicts} /> :
+    builtinConflicts.length ? <><BuiltinConflictModal issues={builtinConflicts} /><Painted /></> :
     <A2UIProvider onAction={handleA2UIAction}>
+      {!webUIEnabled && <Painted />}
       {presentationWindow ? <PresentationWindow /> : browserRunner || runnerJobId || runnerSessionId ? (
         <ShareImageExportRunner
           jobId={runnerJobId}
@@ -140,12 +159,23 @@ function mountApplication(extensionStartup: WebUIStartup | null) {
   )
 }
 
-// Vite serves its own HTML without Python's embedded startup information.
-if (import.meta.env.DEV && webUIEnabled && !extensionStartup && location.protocol !== 'file:') {
-  void readCurrentWebUIStartup('', new AbortController().signal).then(mountApplication, (error) => {
-    console.error('Development WebUI startup is unavailable', error);
-    mountApplication(null);
-  });
+// The first desktop navigation can precede publication. Never infer an absent entry from a pending descriptor.
+if (
+  webUIEnabled &&
+  !extensionStartup &&
+  !presentationWindow &&
+  !browserRunner &&
+  !runnerJobId &&
+  !runnerSessionId &&
+  location.protocol !== 'file:'
+) {
+  void readEntryPublication(appRoutePath('/').slice(0, -1), new AbortController().signal).then(
+    mountApplication,
+    (error) => {
+      console.error('WebUI startup is unavailable', error);
+      ReactDOM.createRoot(document.getElementById('root')!).render(<EntryRecovery issue="entryUnavailable" />);
+    },
+  );
 } else {
   mountApplication(extensionStartup);
 }

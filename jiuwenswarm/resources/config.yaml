@@ -668,7 +668,25 @@ observability:
   langfuse_public_key: ""           # Langfuse OTLP 认证 public key（可选）
   langfuse_secret_key: ""           # Langfuse OTLP 认证 secret key（可选）
   traces_dir: ""                    # file exporter 输出目录，默认 ~/.jiuwenswarm/.trace
-  file_retention_days: 7            # file exporter 文件保留天数
+  file_retention_days: 7            # file 模式旧文件保留天数（按 mtime 惰性清理，默认 7 天）
+  # ---- 插件遥测记录（telemetry.log / telemetry.mark → OTel Logs 信号）----
+  # 出厂模板显式开启（SDK 层缺省仍是关闭：省略 enabled 视为 false）。
+  # 整个 telemetry_logs 子节省略时，ops.telemetry.log / mark 保持可调用
+  # 但静默返回 None，不产生任何输出。
+  # exporter 等导出配置独立于上面的 trace；总开关 observability.enabled
+  # 仍需开启（trace / trajectory / evolution 任一需求拉起 provider 均可）。
+  # exporter: file 时：目录在开关打开时创建；telemetry-<YYYY-MM-DD>.jsonl
+  # 文件在首条记录提交时才生成（零插件 / 零调用 = 只有空目录，无文件、无轮询）。
+  telemetry_logs:
+    enabled: true
+    exporter: file                  # otlp_grpc / otlp_http / file / console
+    # logs_dir: ""                  # file 输出目录；默认 ~/.jiuwenswarm/.trace/.telemetry-logs
+    #                               # （与 trace 观测数据同根）；空值视为未配置；
+    #                               # 显式相对路径相对 ~/.jiuwenswarm 解析，绝对路径原样使用
+    # file_retention_days: 7        # file 模式旧文件保留天数（按 mtime 惰性清理，默认 7 天）
+    # endpoint: ""                  # 仅 otlp_* 使用；空值视为未配置，回退上面 trace 的 endpoint，
+    #                               # 单一 Collector 时无需填写（otlp_http 常配 4318 端口，
+    #                               # 如 http://localhost:4318/v1/logs）
 
 session_cleanup:
   # Automatic expiry only; explicit session archive/delete operations remain available.

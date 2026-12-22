@@ -53,6 +53,7 @@ import { supportsPlanMode } from '../../features/planMode/wireMode';
 import { isModelGroupMoaToggleVisible } from '../../multi-session/state/conversationModelSelection';
 import { setConversationMoaModelEnabled } from '../../multi-session/state/modelSelectionActions';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
+import { isTeamExecuting } from '../../features/teamAgentActivity';
 import { applyPlanToggle, evaluatePlanToggle } from '../../features/planMode/planModeGate';
 import { applyGoalArm, evaluateGoalArm } from '../../features/goalMode/goalModeGate';
 import { queueOrAddGoalObjectiveMessage } from '../../features/goalPendingObjectiveBubble';
@@ -1297,6 +1298,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     !activeSession.team_name && !activeSession.cron_id && !activeSession.agent_group_name &&
     !organizationTeam && !isProcessing && !boundTeamPermission
   );
+  // 首条消息建队后，空闲时可以为会话团队选择下一轮模型。
+  const teamModelSwitchable = Boolean(
+    isTeamMode && hasHistory && !activeSession?.cron_id && (!organizationTeam || organizationTeam.is_owner),
+  );
+  // 集群模式下 leader 或任一成员在执行时不能切换模型。只看 isProcessing 不够：
+  // leader 重试耗尽后它就是 false，而成员可能还在执行。
+  const teamAgentsExecuting = useSessionStore((s) => {
+    // Acknowledged pause can arrive before the final member status events.
+    if (isPaused) return false;
+    const teamRuntime = s.runtimes[activeSessionId ?? ''];
+    return teamRuntime?.mode === 'team' && isTeamExecuting(teamRuntime.teamLeader, teamRuntime.teamMembers);
+  });
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
@@ -1403,6 +1416,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const selectedModelSelection = useSessionStore(
     (s) => s.runtimes[activeSessionId ?? '']?.selectedModelSelection ?? null,
   );
+  const switchingSingleTeamModel =
+    teamModelSwitchable && !canConfigureTeam && selectedModelSelection?.type !== 'model_group';
   const moaModelEnabled = useSessionStore(
     (s) => s.runtimes[activeSessionId ?? '']?.moaModelEnabled ?? true,
   );
@@ -5598,7 +5613,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               />
                             </div>
                           )}
-                          {!enterprise && personalContextMasterEnabled && (
+                          {!enterprise && !isPtcMode && personalContextMasterEnabled && (
                           <div
                             className="chat-mode-select__option"
                             role="menuitem"
@@ -6071,9 +6086,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     disabled={isProcessing || composerDisabled} readOnly={!isDesignLanding} />
                 ) : <ChatModelSelector
                   disabled={
-                    isProcessing || composerDisabled || (!isAgentMode && !canConfigureTeam)
+                    isProcessing || composerDisabled
+                    || (!isAgentMode && !teamModelSwitchable && !canConfigureTeam)
+                    || teamAgentsExecuting
                   }
-                  includeModelGroups={!isDesignLanding}
+                  includeModelGroups={!isDesignLanding && !switchingSingleTeamModel}
                 />}
 
                 {taskAsrEnabled && <button
@@ -6932,7 +6949,9 @@ function PermissionSelector({
     : permissionProfile === null && mode === 'agent'
       ? null
       : effectivePermissionProfile(permissionProfile ?? 'default', mode, teamSmartSupported);
-  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
+  const permissionOptions: Permission[] = mode === 'ptc'
+    ? ['full_access']
+    : permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
   const unavailableReason = controlPending ? t('chat.sessionModeSwitch.uncertain')
     : httpReadOnly ? t('chat.config.permission.httpReadOnly')
     : teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;

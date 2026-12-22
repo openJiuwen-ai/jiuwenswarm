@@ -107,6 +107,7 @@ generated: true
 | [symphony-integration](#module-symphony-integration) |
 | [tenant-management](#module-tenant-management) |
 | [tests](#module-tests) |
+| [web-channel](#module-web-channel) |
 | [web-ui](#module-web-ui) |
 
 <a id="module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime"></a>
@@ -249,6 +250,7 @@ generated: true
 | [F_20261215_2310_builtin_system_plugins](F_20261215_2310_builtin_system_plugins.md) | F | 内置系统插件交付与普通插件开关迁移 | lizhiyuan | 无独立 D：沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。 |
 | [F_20261219_1650_webui_plugin_conflicts](F_20261219_1650_webui_plugin_conflicts.md) | F | WebUI 系统插件冲突检测与处理 | lizhiyuan | 无独立 D：沿用系统插件冲突检测设计和 S_02 管理接口，补充 WebUI 独立插件的选版、处理及发布规则。 |
 | [F_20261214_1720_session-measure](F_20261214_1720_session-measure.md) | F | session.measure / ops.session.measure 会话用量变化通知 | 刘瑜 | 无独立 D：沿用会话用量读取和 EventBus 的现有设计，增加快照变化通知与无参检查，保留旧事件。 |
+| [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -1066,6 +1068,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
 
+<a id="module-web-channel"></a>
+
+## web-channel
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
+
 <a id="module-web-ui"></a>
 
 ## web-ui
@@ -1074,6 +1084,8 @@ generated: true
 |---|---|---|---|---|
 | [F_20261214_1520_request-method](F_20261214_1520_request-method.md) | F | request.method / ops.request.method 自定义方法分发 | 刘瑜 | 无独立 D：用户明确要求在 develop 实现自定义方法命名空间；沿用既有 EventBus 与 Ops Builder，不另设独立架构设计或审批结论。 |
 | [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：2026-12-15 确认 chat.params 方案，2026-12-21 确认用 ops.request.params() 读取本次请求的最终扩展参数。 |
+| [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：按 2026-12-15 会话确认的 chat.send 自定义参数 HTML 方案开发第一版，无独立 D 文档；只实现 Event，不增加读取 Ops。 |
+| [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
 
 
 <a id="module-extension-runtime"></a>

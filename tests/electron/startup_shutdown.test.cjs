@@ -35,7 +35,7 @@ function fixture(platform, frontendOnly = false) {
   app.exit = code => exits.push(code);
   const context = vm.createContext({
     app, path, fs: { mkdir: async () => {}, unlink: async () => {} }, mainWindow: null, applicationPresentation: null, isFrontendOnly: frontendOnly, VITE_DEV_MODE: false, hasCdp: false,
-    browserTargetResolver: null, forceManagedBrowser: false, startupDiagnosticsDir: null,
+    browserTargetResolver: null, forceManagedBrowser: false, startupDiagnosticsDir: null, startupSurface: null,
     desktopLockToken: 'isolated', BACKEND_HOST: '127.0.0.1', FRONTEND_HOST: '127.0.0.1',
     process: { platform, argv: ['workswarm'], execPath: 'workswarm',
       env: { JIUWENSWARM_DATA_DIR: 'isolated' }, kill(group, signal) {
@@ -258,6 +258,99 @@ function windowFixture() {
   return { ...f, window };
 }
 
+function navigationFixture(locale = 'zh-CN') {
+  const f = windowFixture();
+  f.window.webContents = new EventEmitter();
+  f.context.app.getLocale = () => locale;
+  Object.assign(f.context, {
+    URL, Buffer, currentFrontendUrl: '', isFrontendOnly: false,
+    mainLogPath: () => 'electron-main.log', resolveLogoSvg: () => '',
+    startupSurface: {
+      fail: () => f.events.push('stop-media'),
+      close: () => f.events.push('remove-cover'),
+    },
+  });
+  vm.runInContext([
+    section('function escapeHtml(', 'function diagnosingHtml('),
+    section('async function showStartupFailure(', 'function trustedSender('),
+    section('async function loadStartupFrontend(', 'async function createMainWindow('),
+  ].join('\n'), f.context);
+  f.open = () => f.context.loadStartupFrontend('http://127.0.0.1:5173/?dt=private-token');
+  return f;
+}
+
+for (const [locale, status, title, code] of [
+  ['zh-CN', 0, '主页面加载失败', 'ERR_CONNECTION_RESET'],
+  ['zh-CN', 403, '主页面加载失败', 'HTTP 403'],
+  ['en-US', 503, 'Could not load the main page', 'HTTP 503'],
+]) {
+  test(`main page failure shows a safe local error before removing the cover (${code})`, async () => {
+    const f = navigationFixture(locale);
+    let html;
+    f.window.loadURL = async url => {
+      if (url.startsWith('data:')) {
+        html = Buffer.from(url.split(',')[1], 'base64').toString();
+        f.events.push('error-page');
+        return;
+      }
+      f.events.push('navigate');
+      if (!status) throw Object.assign(new Error('Failed to load ' + url), { code });
+      f.window.webContents.emit('did-navigate', {}, url, status);
+    };
+    await f.open();
+    assert.deepEqual(f.events, ['navigate', 'stop-media', 'error-page', 'remove-cover']);
+    assert.ok(html.includes(title) && html.includes(code));
+    assert.ok(html.includes('close-button'));
+    assert.doesNotMatch(html + JSON.stringify(f.errors), /private-token/);
+    assert.equal(f.window.shows, 1);
+    assert.equal(f.context.shuttingDown, false);
+    assert.equal(f.window.webContents.listenerCount('did-navigate'), 0);
+  });
+}
+
+test('a service diagnostic page takes precedence over a pending main page error', async () => {
+  const f = navigationFixture();
+  const dialogs = [];
+  f.context.dialog = { showErrorBox: (...args) => dialogs.push(args) };
+  f.window.loadURL = async url => {
+    if (!url.startsWith('data:')) throw new Error('Network failure');
+    f.context.shuttingDown = true;
+    throw Object.assign(new Error('Replaced by diagnostics'), { code: 'ERR_ABORTED' });
+  };
+  await f.open();
+  assert.deepEqual(f.events, ['stop-media']);
+  assert.deepEqual(dialogs, []);
+  assert.equal(f.window.shows, 0);
+  assert.equal(f.context.quitRequested, false);
+});
+
+test('successful main navigation leaves the handoff to the painted receipt', async () => {
+  const f = navigationFixture();
+  f.window.loadURL = async url => {
+    f.window.webContents.emit('did-navigate', {}, url, 200);
+  };
+  await f.open();
+  assert.deepEqual(f.events, []);
+  assert.equal(f.window.shows, 1);
+  assert.equal(f.context.currentFrontendUrl, 'http://127.0.0.1:5173');
+  assert.equal(f.window.webContents.listenerCount('did-navigate'), 0);
+});
+
+for (const reason of ['quit', 'service failure', 'superseded']) {
+  test(`a late navigation rejection does not replace the current view after ${reason}`, async () => {
+    const f = navigationFixture();
+    f.window.loadURL = async () => {
+      if (reason === 'quit') f.context.quitRequested = true;
+      if (reason === 'service failure') f.context.shuttingDown = true;
+      throw Object.assign(new Error('cancelled'), { code: reason === 'superseded' ? 'ERR_ABORTED' : 'ERR_FAILED' });
+    };
+    await f.open();
+    assert.deepEqual(f.events, []);
+    assert.equal(f.window.shows, 0);
+    assert.equal(f.errors.length, 0);
+  });
+}
+
 test('hide to tray keeps services running and supports tray restoration', async () => {
   const f = windowFixture();
   await f.context.handleMainWindowCloseRequest();
@@ -274,16 +367,12 @@ test('hide to tray keeps services running and supports tray restoration', async 
 });
 
 test('Quit hides the window and removes tray before cleanup; queued wakeups cannot restore it', async () => {
-  const f = windowFixture();
+  const f = navigationFixture();
   f.context.ensureTray();
   const tray = f.context.tray;
   let finishLoad;
   f.window.loadURL = () => new Promise(resolve => { finishLoad = resolve; });
-  Object.assign(f.context, {
-    URL, navigated: false, currentFrontendUrl: '',
-  });
-  vm.runInContext(section('  const onWebReady =', '  let webStartup =')
-    + '\nonWebReady("http://127.0.0.1:5173");', f.context);
+  const opening = f.open();
   let finishCleanup;
   f.context.stopServices = () => {
     assert.equal(f.window.visible, false);
@@ -299,7 +388,7 @@ test('Quit hides the window and removes tray before cleanup; queued wakeups cann
   f.context.app.emit('activate');
   f.window.emit('ready-to-show');
   finishLoad();
-  await Promise.resolve();
+  await opening;
   assert.equal(f.window.visible, false);
   assert.equal(f.window.shows, 0);
   finishCleanup();

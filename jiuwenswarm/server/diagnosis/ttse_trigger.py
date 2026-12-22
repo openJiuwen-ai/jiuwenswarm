@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 MAX_SIGNALS = 50
 _DEFAULT_SUCCESS_THRESHOLD = 0.7
+_TTSE_MODULE_ID = "ttse"
 _background_tasks: set[asyncio.Task[None]] = set()
 
 
@@ -83,29 +84,43 @@ def _ttse_enabled_in_config() -> bool:
         return False
 
 
-async def _resolve_rail(agent: Any, session_id: str) -> Any:
-    """Return this session's resident ``TTSERail``, mounting it when config asks.
+def _extract_ttse_target(adapter: Any) -> tuple[Any | None, Any | None]:
+    """Resolve (EvolutionManager, TTSEEvolutionModule) first, falling back to (None, legacy _ttse_rail)."""
+    manager = getattr(adapter, "_evolution_manager", None)
+    if manager is not None:
+        getter = getattr(manager, "get_module", None)
+        if callable(getter):
+            module = getter(_TTSE_MODULE_ID)
+            if module is not None:
+                return manager, module
+    return None, getattr(adapter, "_ttse_rail", None)
 
-    Turning the setting on only marks the session stale. The rail is normally
-    built on the next chat turn, so a trigger that arrives first mounts it now.
-    """
+
+async def _resolve_target(agent: Any, session_id: str) -> tuple[Any | None, Any | None]:
+    """Return ``(manager, target)`` for this session's resident TTSE pipeline."""
     adapter = _resident_adapter(agent, session_id)
     if adapter is None:
-        return None
-    rail = getattr(adapter, "_ttse_rail", None)
-    if rail is not None:
-        return rail
+        return None, None
+    manager, target = _extract_ttse_target(adapter)
+    if target is not None:
+        return manager, target
     if getattr(adapter, "_instance", None) is None or not _ttse_enabled_in_config():
-        return None
+        return None, None
     ensure = getattr(adapter, "_ensure_ttse_rail_registered", None)
     if not callable(ensure):
-        return None
+        return None, None
     try:
         await ensure()
     except Exception:  # noqa: BLE001
-        logger.warning("[diagnosis] TTSE rail mount failed: session_id=%s", session_id, exc_info=True)
-        return None
-    return getattr(adapter, "_ttse_rail", None)
+        logger.warning("[diagnosis] TTSE mount failed: session_id=%s", session_id, exc_info=True)
+        return None, None
+    return _extract_ttse_target(adapter)
+
+
+async def _resolve_rail(agent: Any, session_id: str) -> Any:
+    """Return this session's resident TTSE target, mounting it when config asks."""
+    _, target = await _resolve_target(agent, session_id)
+    return target
 
 
 def explicit_score(outcome: str, score: float, threshold: float) -> float:
@@ -188,10 +203,12 @@ async def trigger_ttse_induction(
             )
         except Exception:  # noqa: BLE001
             logger.warning("[diagnosis] agent lookup failed: session_id=%s", session_id, exc_info=True)
-    rail = await _resolve_rail(agent, session_id)
+    manager, rail = await _resolve_target(agent, session_id)
     if rail is None:
         return {"ok": False, "error": "TTSE is not enabled for this session", "code": "TTSE_UNAVAILABLE"}
-    config = getattr(rail, "_ttse_config", None)
+    config = getattr(rail, "ttse_config", None)
+    if config is None:
+        config = getattr(rail, "_ttse_config", None)
     if not bool(getattr(config, "evolve_enabled", True)):
         return {"ok": False, "error": "TTSE evolution is disabled", "code": "TTSE_UNAVAILABLE"}
     threshold = float(getattr(config, "success_threshold", _DEFAULT_SUCCESS_THRESHOLD))
@@ -223,9 +240,25 @@ async def trigger_ttse_induction(
         )
         results[signal_id] = _result("triggered")
     if jobs:
-        task = asyncio.create_task(_run_induction(rail, jobs), name=f"diagnosis-ttse-{session_id}")
-        _background_tasks.add(task)
-        task.add_done_callback(_background_tasks.discard)
+        dispatch_silent = getattr(manager, "dispatch_silent", None) if manager is not None else None
+        if callable(dispatch_silent):
+            for job in jobs:
+                # Pass session_id=None so out-of-band diagnosis tasks never mark
+                # an active user conversation turn as already TTSE-dispatched, and
+                # dispatch per-signal so each job keeps its own full 300s budget.
+                receipt = dispatch_silent(
+                    _TTSE_MODULE_ID,
+                    lambda j=job: _run_induction(rail, [j]),
+                    session_id=None,
+                    task_label="diagnosis",
+                )
+                if not getattr(receipt, "accepted", False):
+                    reason = str(getattr(receipt, "reason", "") or "rejected")
+                    results[job["id"]] = _result("failed", reason)
+        else:
+            task = asyncio.create_task(_run_induction(rail, jobs), name=f"diagnosis-ttse-{session_id}")
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard)
     return {"ok": True, "payload": {"results": results}}
 
 

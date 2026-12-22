@@ -1,3 +1,5 @@
+import { readStartupDescriptor } from '../../features/webuiExtensionsV2/startupDescriptor';
+
 export type ChatRoute =
   | { kind: 'chat-new' }
   | { kind: 'group-chat'; groupId?: string }
@@ -5,9 +7,18 @@ export type ChatRoute =
   | { kind: 'design-project'; projectId: string; sessionId?: string }
   | { kind: 'not-found'; pathname: string };
 
+// Routes can be built during module initialization, before React mounts the workspace.
 function basePath(): string {
-  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
-  return base === '.' || base === '/' ? '' : base;
+  if (typeof document !== 'undefined') {
+    try {
+      const { prefix } = readStartupDescriptor(document);
+      if (prefix !== undefined) return prefix;
+    } catch {
+      // The startup host handles invalid descriptors and retries discovery.
+    }
+  }
+  const base = (import.meta.env?.BASE_URL || '/').replace(/\/+$/, '');
+  return base === '.' ? '' : base;
 }
 
 function withBasePath(pathname: string): string {
@@ -18,8 +29,7 @@ export function appRoutePath(pathname: string): string {
   return withBasePath(pathname.startsWith('/') ? pathname : `/${pathname}`);
 }
 
-export function parseChatRoute(pathname: string): ChatRoute | null {
-  const base = basePath();
+export function parseChatRoute(pathname: string, base = basePath()): ChatRoute | null {
   if (base && pathname !== base && !pathname.startsWith(`${base}/`)) return null;
   const appPath = base ? pathname.slice(base.length) || '/' : pathname;
   const path = appPath.length > 1 ? appPath.replace(/\/+$/, '') : appPath;

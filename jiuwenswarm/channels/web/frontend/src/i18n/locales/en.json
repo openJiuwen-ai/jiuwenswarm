@@ -7,6 +7,9 @@
     "invalidResult": "The custom chat parameter extension returned an invalid result."
   },
   "webuiExtensions": {
+    "entryCleared": "The entry page was cleared. Reload to continue.",
+    "entryTimeout": "The entry page did not respond. Try again.",
+    "entryUnavailable": "The current entry could not be verified. Reload to continue.",
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
     "retry": "Retry"
@@ -522,9 +525,12 @@
       "controlLabel": "Run controls",
       "execute": "Run",
       "continue": "Continue",
+      "musicDisabled": "Music generation is switched off. Enable Music Generation in Settings and try again.",
+      "musicFallback": "Music generation failed ({{reason}}). The film uses a silent track.",
       "retryFailed": "Retry failed nodes",
       "running": "Running…",
       "moreActions": "More run actions",
+      "referenceConflict": "Uploads changed in another session. Copy your unsaved edits, then reload the canvas to resume saving.",
       "restart": "Rerun workflow",
       "cancel": "Cancel"
     },
@@ -2512,7 +2518,9 @@
         "humanAgentNotEnabled": "Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.",
         "noTeamBackend": "Team backend not ready, please try again later",
         "agentUnavailable": "Target member not available, please check the member name",
-        "sendFailed": "Failed to send message, please try again later"
+        "sendFailed": "Failed to send message, please try again later",
+        "modelSwitchBusy": "Members of the team are still executing, so the model cannot be switched yet. Send the message again once the team has stopped.",
+        "modelSwitchFailed": "The model could not be switched. The team was left unchanged. Pause the team, then send the message again."
       }
     }
   },

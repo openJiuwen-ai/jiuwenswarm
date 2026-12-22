@@ -82,7 +82,8 @@ def test_switch_off_disables_a_configured_slot(monkeypatch: pytest.MonkeyPatch) 
 
     _configure(monkeypatch, protocol="vllm-omni", api_base="http://gpu:8091/v1", enabled="false")
     assert not music_slot().complete
-    assert "switched off" in (music_generation.music_problem() or "")
+    # The canvas recognizes this prefix in both raw and gateway-wrapped errors.
+    assert (music_generation.music_problem() or "").startswith("Music generation is switched off.")
     assert detect_audio_backends()["can_music"] is False
 
 
@@ -471,9 +472,9 @@ async def test_render_bgm_failure_leaves_silence_with_warning(
     assert result.output_ref is not None
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: OpenRouter google/lyria-3-pro-preview: HTTP 429 rate limited" in result.message
-    assert result.warning.startswith("BGM generation failed:")
+    assert result.warning.startswith("BGM generation failed: ")
     assert "HTTP 429" in result.warning
-    assert result.warning.endswith("- using a silent track")
+    assert result.warning.endswith(" - using a silent track")
     assert len(events) == 1 and "HTTP 429" in events[0]
 
 
@@ -570,7 +571,17 @@ def test_canvas_music_rerun_refuses_invalid_settings_before_dispatch(monkeypatch
     assert reason in error
 
 
-def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch):
+def test_music_preflight_follows_registered_handler(monkeypatch):
+    from jiuwenswarm.server.runtime.designer.handlers import NODE_HANDLERS
+    from jiuwenswarm.server.runtime.gateway_adapter.designer_adapter import _music_rerun_problem
+
+    _configure(monkeypatch, enabled="false")
+    monkeypatch.setitem(NODE_HANDLERS, "audio", NODE_HANDLERS["text"])
+    assert _music_rerun_problem({}, {"type": "audio", "config": {}}) is None
+
+
+@pytest.mark.parametrize("location", ["path", "uri"])
+def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch, location):
     from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter
 
     _configure(monkeypatch, enabled="false")
@@ -582,7 +593,9 @@ def test_canvas_music_gate_respects_other_audio_paths(tmp_path, monkeypatch):
     assert check({}, {"id": "scene", "type": "image"}) is None
     track = tmp_path / "track.mp3"
     track.write_bytes(b"audio")
-    graph = {"metadata": {"user_references": [{"id": "ref_01", "kind": "audio", "uri": track.as_uri()}]}}
+    source = str(track) if location == "path" else track.as_uri()
+    ref = {"id": "ref_01", "kind": "audio", location: source}
+    graph = {"metadata": {"user_references": [ref]}}
     assert check(graph, audio) is None
     assert check(graph, {**audio, "config": {"prompt": "  "}}) is None
     requested = {**audio, "config": {"pipeline": "music", "prompt": "new piano theme"}}
@@ -750,3 +763,32 @@ def test_bgm_caption_leads_with_the_node_prompt(tmp_path: Path, monkeypatch: pyt
     ctx.graph["metadata"]["bgm_lock"] = {"user_request": "欢快的钢琴小品", "mood": "bright"}
     lines = audio_nodes.bgm_caption(node, ctx, "solo piano, 100 bpm").splitlines()
     assert lines[:3] == ["欢快的钢琴小品", "solo piano, 100 bpm", "mood: bright"]
+
+
+@pytest.mark.asyncio
+async def test_bgm_prompt_override_generates_music_despite_user_audio_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime.designer.handlers import audio_nodes
+
+    _configure(monkeypatch, protocol="vllm-omni", api_base="http://gpu:8091/v1", model_name="MiniMax-Music3")
+    seen = _mock_http(
+        monkeypatch,
+        lambda _r: httpx.Response(200, content=b"RIFFwav", headers={"content-type": "audio/wav"}),
+    )
+    song = tmp_path / "theme.mp3"
+    song.write_bytes(b"ID3" + b"\0" * 128)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.designer.user_references.user_reference_audio_path",
+        lambda _graph: song,
+    )
+    ctx = _music_ctx(tmp_path, monkeypatch, [])
+    ctx.graph["nodes"][0]["config"]["prompt"] = "gentle new piano theme"
+
+    result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
+
+    assert len(seen) == 1
+    assert _body(seen[0])["instructions"].startswith("gentle new piano theme")
+    assert result.output_ref is not None
+    assert "user_ref" not in Path(str(result.output_ref["uri"])).name
+    assert result.message.startswith("music ")

@@ -7,6 +7,9 @@
     "invalidResult": "聊天自定义参数扩展返回了无效结果。"
   },
   "webuiExtensions": {
+    "entryCleared": "入口页面已关闭，请重新加载。",
+    "entryTimeout": "入口页面未响应，请重试。",
+    "entryUnavailable": "无法确认当前入口，请重新加载。",
     "startupFailed": "无法加载本次部署的工作台扩展。",
     "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
     "retry": "重试"
@@ -522,9 +525,12 @@
       "controlLabel": "执行控制",
       "execute": "执行",
       "continue": "继续",
+      "musicDisabled": "音乐生成已关闭。请在设置中启用音乐生成后重试。",
+      "musicFallback": "音乐生成失败（{{reason}}），已使用静音音轨。",
       "retryFailed": "重试失败节点",
       "running": "执行中…",
       "moreActions": "更多执行动作",
+      "referenceConflict": "其他会话已更改上传的素材。请复制未保存的修改，然后重新加载画布以继续保存。",
       "restart": "重跑工作流",
       "cancel": "取消"
     },
@@ -2512,7 +2518,9 @@
         "humanAgentNotEnabled": "团队未启用人类成员，无法使用 $ 指定成员。联系 AI 成员请使用 @成员名。",
         "noTeamBackend": "团队后端尚未就绪，请稍后再试",
         "agentUnavailable": "目标成员不可用，请检查成员名称",
-        "sendFailed": "消息发送失败，请稍后再试"
+        "sendFailed": "消息发送失败，请稍后再试",
+        "modelSwitchBusy": "团队有成员正在执行，暂不能切换模型，请等团队停下后重新发送",
+        "modelSwitchFailed": "切换模型失败，团队未做改动，请先暂停团队，再重新发送"
       }
     }
   },

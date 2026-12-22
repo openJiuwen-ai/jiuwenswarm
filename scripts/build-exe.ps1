@@ -389,6 +389,16 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # Verify the actual frozen runtime, not only the PyInstaller source configuration.
 $FrozenDir = Join-Path $ProjectRoot "dist\$BuildDistDirName"
 $FrozenExe = Join-Path $FrozenDir $BuildExecutableNameWindows
+
+# The native build is the source of truth for the packaged PTC capability.
+# The frozen entry consumes this marker before importing application modules.
+$PtcMarkerPath = Join-Path $FrozenDir ".ptc-enabled"
+if ($PtcBuildEnabled) {
+    Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+} else {
+    Remove-Item -LiteralPath $PtcMarkerPath -Force -ErrorAction SilentlyContinue
+}
+
 $MemoryVerifier = Join-Path $ProjectRoot "scripts\verify_memory_bundle.py"
 uv run --no-sync python $MemoryVerifier --executable $FrozenExe
 if ($LASTEXITCODE -ne 0) {

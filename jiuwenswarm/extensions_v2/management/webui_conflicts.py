@@ -10,12 +10,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from agent_gateway.common.extension_packages import builtin_ids, builtin_members
+from agent_gateway.common.extension_packages import STATE_VERSION, builtin_ids, builtin_members
 from openjiuwen.core.extension import ExtensionFailure, Manifest
 from openjiuwen.core.extension.conflicts import ConflictIssue, detect_conflicts
 from openjiuwen.core.extension.versions import parse_version
 
-from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI, WebUIStartupCandidates
+from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI, legacy_webui_enabled
+from jiuwenswarm.extensions_v2.webui_loading import selected_webui_versions
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallRecord
 
 
@@ -83,8 +84,12 @@ def select_webui(
     for bundle in data.get("bundles", ()):
         backend.add(bundle["bundle_id"])
         backend.update(item["package_id"] for item in bundle.get("member_records", ()))
-    choices = WebUIStartupCandidates(records)
-    if enabling and enabling not in choices.existing:
+    existing = {(item.package_id, item.version): item for item in records if item.domain == DOMAIN_WEBUI}
+    versions = None
+    if starting and existing and data.get("schema_version") == STATE_VERSION:
+        versions = selected_webui_versions(install_dir, dict(data))
+    eligible = legacy_webui_enabled(records) if starting and versions is None else None
+    if enabling and enabling not in existing:
         enabling = None
     selected: dict[str, Manifest] = {}
     roots: dict[str, Path] = {}
@@ -100,7 +105,9 @@ def select_webui(
             # Built-ins provide dependencies but have no user action. Only mutable copies belong in roots.
             selected[key] = replace(manifest, enable=True)
 
-    for (key, version), row in choices.existing.items():
+    for (key, version), row in existing.items():
+        if versions is not None and versions.get(key) != version:
+            continue
         if key in reserved or key in backend or row.status == "uninstalling":
             continue
         if enabling and key == enabling[0] and version != enabling[1]:
@@ -110,7 +117,7 @@ def select_webui(
             invalid.add(key)
             continue
         if starting:
-            enabled = choices.eligible(manifest)
+            enabled = eligible(manifest) if eligible is not None else row.enabled
         else:
             enabled = row.active and row.enabled and row.status in {"active", "pending"}
         if enabling == (key, version):

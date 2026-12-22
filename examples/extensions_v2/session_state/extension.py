@@ -5,6 +5,7 @@
 import json
 
 from jiuwenswarm.extensions_v2.event_types.server_run_command import ServerRunCommandResult
+from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
 
 
 class SessionStateProbe:
@@ -15,7 +16,11 @@ class SessionStateProbe:
         registrar.register_event_handler("session.state", self.on_query, {}, "user")
 
     async def on_command(self, event, ops, next_handler):
-        view = await ops.session.state()
+        # Consume the command even when the query fails. Only the error code is public.
+        try:
+            view = await ops.session.state()
+        except SessionQueryError as error:
+            return ServerRunCommandResult(text=json.dumps({"error": error.code}))
         return ServerRunCommandResult(text=json.dumps(view, ensure_ascii=False))
 
     async def on_query(self, event, ops, next_handler):

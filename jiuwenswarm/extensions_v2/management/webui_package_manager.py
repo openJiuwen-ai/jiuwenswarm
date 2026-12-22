@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 import tempfile
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +19,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import uuid4
 
+from agent_gateway.extensions_v2.webui.appearance import validate_colors, validate_welcome
 from agent_gateway.extensions_v2.webui.bridge import BrowserBridge, SPLASH_SLOT
 from agent_gateway.extensions_v2.webui.models import valid_instance_key
 from openjiuwen.core.extension.manifest import parse_manifest_mapping
@@ -24,11 +27,13 @@ from openjiuwen.core.extension.schema.manifest import Manifest
 from openjiuwen.core.extension.selection import resolve_install_set
 
 from jiuwenswarm.channels.web.webui_startup import (
+    _read_scoped_file,
     desktop_publication_session,
     publication_lock,
     read_current_publication,
     read_publication_entries,
 )
+from jiuwenswarm.common.extension_config import resolve_install_dir
 from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI
@@ -38,7 +43,13 @@ from jiuwenswarm.extensions_v2.webui.settings import SETTINGS_SLOT, parse_settin
 PUBLIC_PREFIX = "/webui/releases/"
 _IDENTITY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 _PATH_PART = re.compile(r"[a-zA-Z0-9._-]+")
-
+_BINDING_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+_BINDING_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
+_BINDING_PATH = re.compile(r"/[A-Za-z0-9._~!$&'()*+,=:@/-]{0,511}")
+_RESERVED_HTTP_HEADERS = frozenset({
+    "connection", "content-length", "content-type", "cookie", "expect", "forwarded", "host", "keep-alive",
+    "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade",
+})
 
 
 class WebUIPackageError(ValueError):
@@ -99,6 +110,261 @@ def _ids(value: object) -> list[str]:
     return items
 
 
+_IMAGES = {".svg", ".png", ".webp", ".gif"}
+_STATIC_PARTS = {"colors", "identity", "welcome", "mascot", "replyAvatar", "subagentAvatar", "teamMemberAvatars"}
+
+
+_AVATAR_STATES = {
+    "replyAvatar": {"default", "generating", "done", "error", "question", "cancelled"},
+    "subagentAvatar": {"default", "running", "done", "error", "cancelled"},
+    "teamMemberAvatars": {"default", "running", "done", "error", "question", "cancelled",
+                          "restarting", "dormant", "shutdown"},
+}
+_SURFACE_FIELDS = {"backgroundColor", "backgroundImage", "backgroundPosition", "backgroundSize", "backgroundRepeat"}
+_IMAGE_URL = re.compile(r"""url\(\s*(['"]?)(assets/[^'"()\\\s]+)\1\s*\)""")
+_GRADIENT = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient", re.IGNORECASE)
+_GRADIENT_VALUE = re.compile(
+    r"rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|calc|min|max|clamp", re.IGNORECASE,
+)
+
+
+def _valid_gradient(image: str) -> bool:
+    name, opening, _ = image.partition("(")
+    if not opening or not _GRADIENT.fullmatch(name) or not image.endswith(")"):
+        return False
+    if re.search(r"""[\\;{}'"@]|/\*""", image):
+        return False
+    for function in re.findall(r"([-\w]+)\(", image):
+        if not _GRADIENT.fullmatch(function) and not _GRADIENT_VALUE.fullmatch(function):
+            return False
+    return True
+
+
+def _validate_surfaces(value: object, resources: tuple[str, ...]) -> None:
+    surfaces = _mapping(value, "colors.surfaces")
+    if not surfaces or set(surfaces) - {"sidebar", "newConversation"}:
+        raise WebUIPackageError("Invalid WebUI surface")
+    for region in surfaces.values():
+        style = _mapping(region, "surface style")
+        if not style or set(style) - _SURFACE_FIELDS or any(
+            not isinstance(field, str) or not field.strip() for field in style.values()
+        ):
+            raise WebUIPackageError("Invalid WebUI surface style")
+        image = style.get("backgroundImage", "none").strip()
+        if image == "none":
+            continue
+        match = _IMAGE_URL.fullmatch(image)
+        if match:
+            _asset(match[2], resources, _IMAGES)
+            continue
+        if not _valid_gradient(image):
+            raise WebUIPackageError("Invalid WebUI background image")
+
+
+def _validate_avatars(part: str, value: object, resources: tuple[str, ...]) -> None:
+    members = part == "teamMemberAvatars"
+    values = value if members else [value]
+    if not isinstance(values, list) or not values:
+        raise WebUIPackageError("Missing WebUI avatar states")
+    identifiers = set()
+    for item in values:
+        fields = dict(_mapping(item, part))
+        if members and ("role" in fields or "memberId" in fields):
+            key = "role" if "role" in fields else "memberId"
+            name = fields.pop(key)
+            if not isinstance(name, str) or not name or name != name.strip():
+                raise WebUIPackageError("Invalid WebUI member avatar selector")
+            if (key, name) in identifiers or (key == "role" and name != "leader"):
+                raise WebUIPackageError("Invalid WebUI member avatar selector")
+            identifiers.add((key, name))
+        if not fields or fields.keys() - _AVATAR_STATES[part]:
+            raise WebUIPackageError("Unknown WebUI avatar state")
+        for path in fields.values():
+            _asset(path, resources, _IMAGES)
+
+
+def _validate_static_parts(appearance: dict, resources: tuple[str, ...]) -> None:
+    """Use shared wire validators for shared vocabulary and enforce page-specific resources here."""
+    if "colors" in appearance:
+        colors = dict(_mapping(appearance["colors"], "colors"))
+        if "surfaces" in colors:
+            _validate_surfaces(colors.pop("surfaces"), resources)
+        if colors or "surfaces" not in appearance["colors"]:
+            validate_colors(colors)
+    if "welcome" in appearance:
+        welcome = _mapping(appearance["welcome"], "welcome")
+        # Empty text is allowed in page contributions, including localized welcome lines.
+        for key, text in welcome.items():
+            if key == "default":
+                _welcome_line(text)
+            elif key == "modes":
+                modes = _mapping(text, "welcome.modes")
+                if not modes or modes.keys() - {"work", "code", "design"}:
+                    raise WebUIPackageError("Invalid WebUI welcome modes")
+                for line in modes.values():
+                    _welcome_line(line)
+        shared = {key: item for key, item in welcome.items() if key not in {"default", "modes"}}
+        if shared or not welcome:
+            validate_welcome(shared)
+    if "mascot" in appearance:
+        mascot = _mapping(appearance["mascot"], "mascot")
+        has_animation = "hoverSrc" in mascot
+        hover_ms = mascot.get("hoverMs")
+        if mascot.keys() - {"src", "hoverSrc", "hoverMs", "playOn"} or has_animation != ("hoverMs" in mascot):
+            raise WebUIPackageError("Invalid WebUI mascot")
+        if "playOn" in mascot and (not has_animation or mascot.get("playOn") not in ("hover", "enter")):
+            raise WebUIPackageError("Invalid WebUI mascot")
+        _asset(mascot.get("src"), resources, _IMAGES)
+        if has_animation:
+            _asset(mascot.get("hoverSrc"), resources, _IMAGES)
+            if type(hover_ms) is not int or not 500 <= hover_ms <= 30000:
+                raise WebUIPackageError("Invalid WebUI mascot duration")
+    for part in appearance.keys() & _AVATAR_STATES.keys():
+        _validate_avatars(part, appearance[part], resources)
+
+
+def _welcome_line(value: object) -> None:
+    line = _mapping(value, "welcome line")
+    if not line or line.keys() - {"en", "zh"} or any(
+        not isinstance(text, str) or len(text.strip()) > 64
+        or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in text.strip())
+        for text in line.values()
+    ):
+        raise WebUIPackageError("Invalid localized WebUI welcome line")
+
+
+def _static_appearance(value: object, resources: tuple[str, ...]) -> dict:
+    appearance = _mapping(value, "appearance")
+    if not appearance or set(appearance) - _STATIC_PARTS:
+        raise WebUIPackageError("Invalid WebUI appearance parts")
+    try:
+        _validate_static_parts(appearance, resources)
+    except (ValueError, TypeError) as exc:
+        raise WebUIPackageError("Invalid static WebUI appearance") from exc
+    if "identity" not in appearance:
+        return appearance
+    identity = _mapping(appearance["identity"], "identity")
+    if not identity or set(identity) - {"name", "logo", "sidebarLogo", "favicon", "splash", "appIcon"}:
+        raise WebUIPackageError("Invalid WebUI identity")
+    if "name" in identity:
+        name = identity["name"]
+        names = [name] if isinstance(name, str) else _localized(name).values()
+        for text in names:
+            if len(text) > 32 or any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in text):
+                raise WebUIPackageError("Invalid WebUI name")
+    for field in {"logo", "sidebarLogo", "favicon"} & identity.keys():
+        _asset(identity[field], resources, _IMAGES)
+    if "appIcon" in identity:
+        icons = _mapping(identity["appIcon"], "identity.appIcon")
+        formats = {"macos": ".icns", "windows": ".ico", "linux": ".png"}
+        if not icons:
+            raise WebUIPackageError("Invalid WebUI icon platforms")
+        for platform, path in icons.items():
+            suffix = formats.get(platform)
+            if suffix is None:
+                raise WebUIPackageError("Invalid WebUI icon platforms")
+            _asset(path, resources, {suffix})
+    if "splash" in identity:
+        splash = _mapping(identity["splash"], "identity.splash")
+        if (set(splash) - {"kind", "src", "layout", "label", "poster"}
+                or splash.get("kind") not in ("image", "html")
+                or splash.get("layout", "center") not in ("center", "viewport")):
+            raise WebUIPackageError("Invalid WebUI waiting screen")
+        _asset(splash.get("src"), resources, _IMAGES if splash["kind"] == "image" else {".html"})
+        if "label" in splash:
+            _localized(splash["label"])
+        if "poster" in splash:
+            _asset(splash["poster"], resources, _IMAGES)
+    return appearance
+
+
+def _startup_media(items: object, resources: tuple[str, ...]) -> list[dict]:
+    if not isinstance(items, list) or not 1 <= len(items) <= 32:
+        raise WebUIPackageError("Invalid WebUI startup list")
+    choices = [_mapping(item, "startup") for item in items]
+    _ids([item.get("id") for item in choices])
+    for item in choices:
+        if (set(item) - {"id", "src", "poster", "audio", "policy"}
+                or item.get("policy") not in ("session", "daily", "version")):
+            raise WebUIPackageError("Invalid WebUI playback option")
+        _asset(item.get("src"), resources, {".html"})
+        if "poster" in item:
+            _asset(item["poster"], resources, _IMAGES | {".jpg", ".jpeg"})
+        if "audio" in item:
+            _asset(item["audio"], resources, {".m4a", ".mp3", ".ogg", ".wav"})
+    return choices
+
+
+def _services(value: object) -> dict:
+    services = _mapping(value, "frontend.services")
+    if not 1 <= len(services) <= 16:
+        raise WebUIPackageError("Expected 1 to 16 WebUI services")
+    result = {}
+    for key, declaration in services.items():
+        service_id = _identity(key)
+        rule = _mapping(declaration, "WebUI service")
+        if set(rule) - {"http", "requestBindings"}:
+            raise WebUIPackageError("Unknown WebUI service field")
+        target = _http_target(rule.get("http"))
+        service = {"http": target}
+        if "requestBindings" in rule:
+            service["requestBindings"] = _request_bindings(rule["requestBindings"], target["routes"])
+        result[service_id] = service
+    return result
+
+
+def _valid_service_route(value: object) -> bool:
+    return bool(isinstance(value, str) and _BINDING_PATH.fullmatch(value)
+                and "//" not in value and not {".", ".."}.intersection(value.split("/")))
+
+
+def _http_target(value: object) -> dict:
+    """Validate the HTTP target and its allowed path prefixes."""
+    rule = _mapping(value, "WebUI service HTTP target")
+    if set(rule) != {"transport", "port", "routes"} or rule.get("transport") not in ("http", "https"):
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
+    port = rule.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
+    routes = rule.get("routes")
+    if not isinstance(routes, list) or not 1 <= len(routes) <= 32:
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
+    if any(not _valid_service_route(route) for route in routes) or len(set(routes)) != len(routes):
+        raise WebUIPackageError("Invalid WebUI service HTTP target")
+    return dict(rule)
+
+
+def _request_bindings(value: object, routes: list[str]) -> list[dict]:
+    """Reject ambiguous credential destinations before publishing the service."""
+    if not isinstance(value, list) or len(value) > 32:
+        raise WebUIPackageError("Invalid WebUI request bindings")
+    destinations: dict[tuple[str, str], set[str]] = {}
+    for item in value:
+        rule = _mapping(item, "WebUI request binding")
+        if set(rule) != {"phase", "in", "auth", "name", "path"} or rule["phase"] != "http":
+            raise WebUIPackageError("Invalid WebUI request binding fields")
+        position = rule["in"]
+        if position not in ("header", "query", "body"):
+            raise WebUIPackageError("Invalid WebUI request binding position")
+        key, name = rule["auth"], rule["name"]
+        if not isinstance(key, str) or not _BINDING_KEY.fullmatch(key):
+            raise WebUIPackageError("Invalid WebUI request binding key or name")
+        if not isinstance(name, str) or not _BINDING_NAME.fullmatch(name):
+            raise WebUIPackageError("Invalid WebUI request binding key or name")
+        target = rule["path"]
+        if not _valid_service_route(target) or not any(target.startswith(route) for route in routes):
+            raise WebUIPackageError("WebUI request binding path is outside the HTTP routes")
+        if position == "header":
+            name = name.lower()
+            if name in _RESERVED_HTTP_HEADERS or name.startswith(("proxy-", "sec-", "x-forwarded-")):
+                raise WebUIPackageError("Reserved WebUI service header")
+        previous = destinations.setdefault((position, name), set())
+        if any(target.startswith(path) or path.startswith(target) for path in previous):
+            raise WebUIPackageError("Overlapping WebUI request bindings")
+        previous.add(target)
+    return [dict(rule) for rule in value]
+
+
 def read_webui_package(root: Path) -> WebUIPackage:
     """Read one manifest and validate it for both Core and WebUI."""
     root = root.expanduser().resolve()
@@ -111,13 +377,23 @@ def read_webui_package(root: Path) -> WebUIPackage:
     if len(resources) > 1024 or any(len(path) > 512 or not all(_PATH_PART.fullmatch(part) and not part.startswith(".")
                                                              for part in path.split("/")) for path in resources):
         raise WebUIPackageError("Invalid WebUI package resource paths")
-    frontend = _mapping(raw.get("frontend"), "frontend")
-    if set(frontend) - {"entry"}:
+    frontend = _mapping(raw.get("frontend", {}), "frontend")
+    if set(frontend) - {"entry", "services"}:
         raise WebUIPackageError("Unknown WebUI frontend field")
-    declared = {"entry": _asset(frontend.get("entry"), resources, {".js", ".mjs"})}
+    declared = {}
+    if "appearance" in raw:
+        declared["appearance"] = _static_appearance(raw["appearance"], resources)
+    if "entry" in frontend:
+        declared["entry"] = _asset(frontend["entry"], resources, {".js", ".mjs"})
+    if "services" in frontend:
+        if "entry" not in declared:
+            raise WebUIPackageError("Services require a WebUI module")
+        declared["services"] = _services(frontend["services"])
     raw_ui = _mapping(raw.get("ui", {"apiVersion": 1, "items": []}), "ui")
     if raw_ui.get("apiVersion") != 1 or not isinstance(raw_ui.get("items"), list):
         raise WebUIPackageError("Unsupported WebUI contributions")
+    if "entry" not in declared and (not declared or raw_ui["items"]):
+        raise WebUIPackageError("An interactive WebUI package requires a frontend entry")
     views = []
     settings = []
     ids = []
@@ -135,6 +411,11 @@ def read_webui_package(root: Path) -> WebUIPackage:
             raise WebUIPackageError("Invalid WebUI slot contribution")
         if type(order) is not int or abs(order) > 1_000_000:
             raise WebUIPackageError("Invalid WebUI slot contribution")
+        if "entryMode" in item and (slot != "application.entry"
+                                    or item["entryMode"] not in ("beforeWorkspace", "overlay")):
+            raise WebUIPackageError("Invalid WebUI entry mode")
+        if "startup" in item and slot != SPLASH_SLOT:
+            raise WebUIPackageError("Startup media requires application.splash")
         item_id = _identity(item.get("id"))
         ids.append(item_id)
         if slot == SETTINGS_SLOT:
@@ -155,6 +436,10 @@ def read_webui_package(root: Path) -> WebUIPackage:
         if not isinstance(scope, str) or scope not in spec["scopes"]:
             raise WebUIPackageError("Invalid WebUI slot scope")
         view = dict(id=item_id, slot=slot, scope=scope, order=order)
+        if "entryMode" in item:
+            view["entryMode"] = item["entryMode"]
+        if "startup" in item:
+            view["startup"] = _startup_media(item["startup"], resources)
         if slot == SPLASH_SLOT and splash:
             view["splash"] = {"skippable": splash["skippable"], "maxDurationMs": splash["max_duration_ms"]}
         if "instanceKey" in item:
@@ -183,20 +468,100 @@ def _json(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def published_package(publication: Path, package_id: str, package_version: str) -> dict | None:
+def published_package(
+    publication: Path, package_id: str, package_version: str, *, activation: str | None = None,
+) -> dict | None:
     """Return the package version's entry in the committed WebUI release."""
     if not publication.is_dir():
         return None
     with publication_lock(publication):
         current = read_current_publication(publication)
-        return next((pkg for pkg in _published_entries(publication, current)
-                     if pkg["id"] == package_id and pkg["version"] == package_version), None)
+        if activation is not None:
+            session = desktop_publication_session()
+            if session and current.get("_desktopSession") != session:
+                return None
+        for pkg in _published_entries(publication, current):
+            if pkg.get("id") != package_id or pkg.get("version") != package_version:
+                continue
+            if activation is None or pkg.get("activation") == activation:
+                return pkg
+        return None
 
 
 def _published_entries(publication: Path, current: dict) -> list[dict]:
     if not current:
         return []
     return read_publication_entries(publication, Path(current["indexUrl"].removeprefix("/webui/")))
+
+
+def _needs_desktop_assets(package: WebUIPackage) -> bool:
+    """Only authorized offline surfaces need a copy of a custom installation."""
+    identity = package.frontend.get("appearance", {}).get("identity", {})
+    if any(identity.get(key) for key in ("logo", "favicon", "sidebarLogo", "splash")):
+        return True
+    # A dynamic identity may choose any published HTML and its relative imports.
+    return any(view.get("startup") or view.get("slot") == "application.appearance" for view in package.views)
+
+
+def _desktop_source(
+    publication: Path, installed_root: Path, prepared: PreparedWebUIPackage, activation: str, created: set[str],
+) -> str | None:
+    """Use managed roots directly and project offline assets only for custom installations."""
+    workspace = publication.parent
+    package = prepared.package
+    version_path = Path(package.manifest.package_id, package.manifest.version)
+    installed = package.root == installed_root / version_path
+    if package.root.is_relative_to(workspace):
+        relative = package.root.relative_to(workspace)
+        builtin = relative.parts[:1] == ("builtin_extension_pkgs",) and not installed
+        if relative == Path("extension_pkgs") / version_path or builtin:
+            return relative.as_posix()
+    if installed and _needs_desktop_assets(package):
+        return _project_desktop_assets(publication, prepared, activation, created)
+    return None
+
+
+def _project_desktop_assets(
+    publication: Path, package: PreparedWebUIPackage, activation: str, created: set[str],
+) -> str:
+    """Project a custom install into an activation-scoped offline directory without exposing its path."""
+    if not re.fullmatch(r"[0-9a-f]{32}", activation):
+        raise WebUIPackageError("Invalid WebUI activation")
+    store = publication / "desktop-assets"
+    store.mkdir(exist_ok=True)
+    target = store / activation
+    if target.resolve() != target:
+        raise WebUIPackageError("Redirected WebUI projection")
+    if not target.exists():
+        staging = Path(tempfile.mkdtemp(dir=store, prefix=".publish-"))
+        try:
+            for resource, digest in package.hashes.items():
+                data = _read_scoped_file(package.package.root, Path(resource))
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise WebUIPackageError("WebUI resource changed during publication")
+                dest = staging / resource
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+            staging.rename(target)
+            created.add(target.relative_to(publication.parent).as_posix())
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+    return target.relative_to(publication.parent).as_posix()
+
+
+def _retire_projections(publication: Path, candidates: set[str], current: dict) -> None:
+    """Retire only generated directories that the committed pointer no longer references."""
+    after = set(current.get("_desktopRoots", {}).values())
+    for name in candidates - after:
+        if not re.fullmatch(r"webui/desktop-assets/[0-9a-f]{32}", name):
+            continue
+        target = publication.parent / name
+        if target.resolve() == target and target.is_dir():
+            try:
+                shutil.rmtree(target)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not retire WebUI desktop projection %s", name)
 
 
 class WebUIPackageManager:
@@ -229,16 +594,23 @@ class WebUIPackageManager:
         self.publication.mkdir(parents=True, exist_ok=True)
         with publication_lock(self.publication):
             current = read_current_publication(self.publication)
-            updated = self._publish(packages, current, installed, reactivate=reactivate)
+            created: set[str] = set()
             try:
+                updated = self._publish(packages, current, installed, created, reactivate=reactivate)
                 commit()
             except BaseException:
-                if updated != current:
-                    if current:
-                        self._write_current(current)
-                    else:
-                        (self.publication / "current.json").unlink(missing_ok=True)
+                # Keep the publication lock through pointer recovery. A failed rollback
+                # must never retire a projection still named by the live pointer.
+                try:
+                    if read_current_publication(self.publication) != current:
+                        if current:
+                            self._write_current(current)
+                        else:
+                            (self.publication / "current.json").unlink(missing_ok=True)
+                finally:
+                    _retire_projections(self.publication, created, read_current_publication(self.publication))
                 raise
+            _retire_projections(self.publication, set(current.get("_desktopRoots", {}).values()), updated)
             return updated != current
 
     def order_packages(self, selected: dict[str, WebUIPackage]) -> list[WebUIPackage]:
@@ -251,11 +623,14 @@ class WebUIPackageManager:
 
     def _publish(
         self, prepared: dict[str, PreparedWebUIPackage], current: dict, installed: Sequence[str],
-        *, reactivate: str | None = None,
+        created: set[str], *, reactivate: str | None = None,
     ) -> dict:
         packages = {package_id: item.package for package_id, item in prepared.items()}
         ordered = self.order_packages(packages)
         startup_fields = {}
+        session = desktop_publication_session()
+        sources = {}
+        installed_root = resolve_install_dir().resolve() if session else None
         previous = {item["id"]: item for item in _published_entries(self.publication, current)}
         changed = set()
         items = []
@@ -272,6 +647,10 @@ class WebUIPackageManager:
                 "dependencies": dependencies,
                 "hashes": prepared[package_id].hashes,
             }
+            if any(view.get("entryMode") == "beforeWorkspace" for view in pkg.views):
+                startup_fields["beforeWorkspace"] = True
+            if "appearance" in pkg.frontend:
+                startup_fields["staticAppearance"] = True
             if pkg.settings:
                 item["settings"] = list(pkg.settings)
             before = previous.get(package_id, {})
@@ -280,13 +659,19 @@ class WebUIPackageManager:
                     or any(dep["id"] in changed for dep in dependencies)):
                 activation = uuid4().hex
                 changed.add(package_id)
+            if installed_root is not None:
+                source = _desktop_source(
+                    self.publication, installed_root, prepared[package_id], activation, created,
+                )
+                if source is not None:
+                    sources[package_id] = source
             items.append({**item, "activation": activation})
         index = _json({"schemaVersion": 1, "packages": items, **startup_fields})
         revision = hashlib.sha256(index).hexdigest()
         descriptor = {"schemaVersion": 1, "indexUrl": f"{PUBLIC_PREFIX}{revision}/index.json", **startup_fields}
-        session = desktop_publication_session()
         if session:
             descriptor["_desktopSession"] = session
+            descriptor["_desktopRoots"] = sources
         releases = self.publication / "releases"
         releases.mkdir(exist_ok=True)
         release = releases / revision

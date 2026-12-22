@@ -51,6 +51,8 @@
       "jiuwenswarm/agents/harness/minimal/docs/features/INDEX.md",
       "jiuwenswarm/channels/web/frontend/src/components/teamArea/docs/features/F_01_member-conversation-mode.md",
       "AGENTS.md",
+      "jiuwenswarm/AGENTS.md",
+      "jiuwenswarm/extensions_v2/AGENTS.md",
       "TESTING.md",
       "tests/README.md",
       "CODEREVIEWER",
@@ -60,6 +62,7 @@
       ".gitcode/PULL_REQUEST_TEMPLATE.zh-CN.md"
     ],
     "suffixes_by_prefix": {
+      ".agents/skills/": [".md"],
       "jiuwenbox/docs/": [".md"],
       "jiuwenswarm/docs/": [".md"],
       "jiuwenswarm/extensions_v2/docs/": [".md"],
@@ -469,6 +472,15 @@
         "tests/unit_tests/server/test_gateway_adapter.py"
       ]
     },
+    "session-state-example": {
+      "sources": [
+        "examples/extensions_v2/session_state/extension.py",
+        "examples/extensions_v2/session_state/manifest.json",
+        "examples/extensions_v2/session_state/README.md",
+        "examples/extensions_v2/session_state/README_EN.md"
+      ],
+      "tests": ["tests/unit_tests/extensions_v2/test_session_state.py"]
+    },
     "session-metadata": {
       "sources": [
         "jiuwenswarm/server/runtime/session/session_metadata.py",
@@ -601,9 +613,44 @@
       ],
       "tests": ["tests/unit_tests/resources/test_advanced_daily_report_skill.py"]
     },
+    "documentation-tools": {
+      "sources": [
+        ".agents/skills/jw-design/scripts/document_identity.py",
+        ".agents/skills/jw-design/scripts/feature_records.py",
+        ".agents/skills/jw-design/scripts/generate_index.py",
+        ".agents/skills/jw-design/scripts/lib_frontmatter.py",
+        ".agents/skills/jw-design/scripts/module_indexes.py",
+        ".agents/skills/jw-design/scripts/module_registry.py",
+        ".agents/skills/jw-design/scripts/sync_documents.py",
+        ".agents/skills/jw-design/scripts/validate_feature_designs.py",
+        ".agents/skills/jw-design/scripts/validate_frontmatter.py",
+        ".agents/skills/jw-design/tests/test_design_migration.py",
+        ".agents/skills/jw-design/tests/test_document_sync.py",
+        ".agents/skills/jw-design/tests/test_feature_paths.py",
+        ".agents/skills/jw-design/tests/test_module_indexes.py"
+      ],
+      "tests": [
+        ".agents/skills/jw-design/tests/test_design_migration.py",
+        ".agents/skills/jw-design/tests/test_document_sync.py",
+        ".agents/skills/jw-design/tests/test_feature_paths.py",
+        ".agents/skills/jw-design/tests/test_module_indexes.py"
+      ]
+    },
     "ut-selection": {
-      "sources": ["scripts/ut_selection.json"],
-      "tests": ["tests/unit_tests/scripts/test_ut_imports.py", "tests/unit_tests/scripts/test_ut_schedule.py"]
+      "sources": [
+        "scripts/select_ut.py",
+        "scripts/ut_imports.py",
+        "scripts/ut_resources.py",
+        "scripts/ut_selection.json",
+        "tests/unit_tests/scripts/test_ut_imports.py",
+        "tests/unit_tests/scripts/test_ut_resources.py",
+        "tests/unit_tests/scripts/test_ut_schedule.py"
+      ],
+      "tests": [
+        "tests/unit_tests/scripts/test_ut_imports.py",
+        "tests/unit_tests/scripts/test_ut_resources.py",
+        "tests/unit_tests/scripts/test_ut_schedule.py"
+      ]
     }
   }
 }
