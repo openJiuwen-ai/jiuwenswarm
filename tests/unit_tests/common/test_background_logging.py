@@ -320,27 +320,36 @@ def test_unavailable_diagnostic_stream_does_not_stop_fanout(monkeypatch, missing
     assert writer.sink_failures["emit"] == writer.diagnostic_failures == 1
 
 
-def test_enterprise_level_reload_updates_queued_sinks(monkeypatch, tmp_path):
+def test_level_reload_updates_queued_sinks(monkeypatch):
+    """A level change in the log panel reaches the file sinks behind the Worker's queue."""
     from jiuwenswarm.common import utils
 
-    output = io.StringIO()
-    console = logging.StreamHandler(output)
-    file_handler = utils.SafeRotatingFileHandler(str(tmp_path / "gateway.log"))
-    console.setLevel(logging.WARNING)
-    file_handler.setLevel(logging.WARNING)
-    target = logging.Logger("jiuwenswarm", logging.WARNING)
-    target.handlers = [console, file_handler]
+    root = logging.getLogger("jiuwenswarm")
+    utils.update_log_levels("INFO", gateway="INFO")
+    file_handlers = dict(utils._jiuwen_file_handlers)
+    console = next(
+        handler for handler in root.handlers
+        if getattr(handler.formatter, "_fmt", None) == utils._CONSOLE_LOG_FORMAT
+    )
+    gateway_file = file_handlers["gateway"].baseFilename
+    channel_file = file_handlers["channel"].baseFilename
     writer = BackgroundLogWriter()
-    writer.wrap(target)
-    monkeypatch.setattr(utils.logging, "getLogger", lambda name=None: target)
+    writer.wrap(root)
     try:
-        utils.update_log_levels("DEBUG", console_level="ERROR", gateway="DEBUG")
-        target.debug("file only")
-        target.error("both sinks")
-        assert target.handlers[0].level == logging.DEBUG
-        assert file_handler.level == logging.DEBUG
+        # Only the gateway log is lowered to DEBUG; the other files keep INFO.
+        utils.update_log_levels(console_level="ERROR", gateway="DEBUG")
+        (proxy,) = root.handlers
+        # The queue lets a record through by the lowest level of the sinks it wraps.
+        assert proxy.level == min(sink.level for sink in proxy.handlers)
+        assert console in proxy.handlers
         assert console.level == logging.ERROR
+        assert file_handlers["gateway"].level == logging.DEBUG
+        assert file_handlers["channel"].level == logging.INFO
+        logging.getLogger("jiuwenswarm.app").debug("queued gateway debug line")
+        logging.getLogger("jiuwenswarm.channels.web").debug("queued channel debug line")
     finally:
         assert writer.stop()
-    assert output.getvalue() == "both sinks\n"
-    assert "file only" in (tmp_path / "gateway.log").read_text()
+    with open(gateway_file, "r", encoding="utf-8") as stream:
+        assert "queued gateway debug line" in stream.read()
+    with open(channel_file, "r", encoding="utf-8") as stream:
+        assert "queued channel debug line" not in stream.read()

@@ -71,8 +71,7 @@ FROM base
 RUN mkdir -p /app
 
 # 创建 .jiuwenswarm 目录并设置权限
-RUN mkdir -p /home/app/.jiuwenswarm/agent/.logs && \
-    mkdir -p /home/app/.jiuwenswarm/agent/pids && \
+RUN mkdir -p /home/app/.jiuwenswarm/agent/pids && \
     chown -R app:app /home/app/.jiuwenswarm
 
 COPY --chown=app:app . /app/jiuwenswarm/

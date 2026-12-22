@@ -191,6 +191,7 @@ import { readAgentTemplateName } from '../features/agentIdentity';
 import { isTeamPanelTeammate, normalizeTeamLeaderIdentity } from '../features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from '../features/teamGroupIdentity';
 import { readSnapshotRoster, reconcileSnapshotRoster, type TeamRosterSnapshot } from '../features/teamMemberDeparture';
+import { applyAgentStateEvent, readSnapshotLeader } from '../features/teamAgentActivity';
 import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
 import { toTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import { getMcpAppContexts } from '../features/mcpApps/mcpAppContext';
@@ -1539,10 +1540,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       if (response?.runtime_available === false) {
         freezeTeamExecutionPresentation(sessionId, 'runtime_unavailable');
+        // Without a runtime no agent is executing.
+        useSessionStore.getState().setTeamLeader(sessionId, null);
         return;
       }
       const runtime = useSessionStore.getState().getRuntime(sessionId);
       if (!response || runtime?.mode !== 'team') return;
+      // The leader's state is part of the snapshot itself. It is kept even when
+      // the roster is empty or has nothing to reconcile, as for a leader that
+      // works alone.
+      useSessionStore.getState().setTeamLeader(sessionId, readSnapshotLeader(response));
       const roster = readSnapshotRoster(response, runtime.teamMembers, runtime.teamDepartedMembers ?? []);
       if (!roster) return;
       const changedMemberIds = requestState.changedMemberIds;
@@ -6888,6 +6895,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             target_status?: string;
           };
           const timestamp = eventTimestampMs({ timestamp: e.timestamp ?? payload.timestamp });
+          // The roster never lists the leader. Keep its state separately, so the
+          // page can tell whether the team is still executing.
+          if (e.member_id) {
+            const leader = useSessionStore.getState().getRuntime(sessionId)?.teamLeader;
+            if (leader?.member_id === e.member_id) {
+              useSessionStore.getState().setTeamLeader(sessionId, applyAgentStateEvent(leader, e));
+            }
+          }
           const existingMember = e.member_id && useSessionStore.getState().getRuntime(sessionId)?.teamMembers.some(
             member => member.member_id === e.member_id
           );

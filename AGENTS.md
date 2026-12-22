@@ -89,13 +89,13 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 - **团队数据** `<root>/profile/.agent_teams/`（企业版租户在 `<root>/profile/profile_{tk}/.agent_teams/`，按租户隔离）：
   - `team.db`：所有团队的成员名册、任务、消息（SQLite，由 agent-core `openjiuwen.agent_teams` 维护）。
   - `<team_name>/`（web 会话默认 `jiuwen_team_<session_id>`）：`sessions/<session_id>/tasks/task-*.md` 任务正文；`team-workspace/prompts/` 是 `build_team` 时物化的全部系统提示词与工具描述（`infra/`、`tool/<domain>/`、`tool/fragments/`、`tool/tool.param.<lang>.md`），**不按 dispatch_mode 过滤**，成员可用文件工具读到；`team-workspace/artifacts/` 交付物；`workspaces/<member>_workspace/` 成员私有工作区。
-- **日志**（数据根 `logs/` 下，按组件分子目录；企业版容器打印 stdout 由客户采集留存，文件副本随 Pod 本地存储（随 Pod 生命周期，企业版由客户从 stdout 采集留存））：业务日志 `<root>/logs/agent/`：`agent_server.log`（agents / server）、`gateway.log`、`full.log`（汇总）、`context_usage.jsonl`；core 日志 `<root>/logs/core/jiuwen.log` 与 `jiuwen_details.log`；CLI 诊断 `<root>/logs/process_cli/`。gateway 日志目录可由 `AGENTOS_GATEWAY_LOG_DIR` 单独指定。
+- **日志**默认按服务保存在 `<root>/logs/` 下。AgentServer 的运行日志与权限检查结果位于 `server/`，Worker 的框架日志位于 `worker/`，网关日志位于 `gateway/`。业务代码通过 `jiuwenswarm/common/paths.py` 的日志路径函数获取目录。日志位置由 `config.yaml` 的 `logging` 段配置。企业版容器的控制台日志由部署方采集，文件副本保存在 Pod 本地。完整目录和配置方法见[日志指南](docs/zh/日志.md)。
 - **观测轨迹库**（`trajectory_ui.enabled` 开启时）：`<root>/.trace/sessions/` 下每 session 一个 SQLite（+WAL/SHM，文件名 = 会话 ID 哈希；SQLite WAL 不上共享卷 → 留在数据根 Pod 本地存储，不迁移），路径解析见 `jiuwenswarm/observability/config.py`。
 
 快速定位一个 session 的全部落点：
 
 ```bash
-grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_state" "<root>/logs/agent"
+grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_state" "<root>/logs"
 ```
 
 ## 配置与智能体协作

@@ -154,6 +154,29 @@ def _split_roster(members: Iterable[dict[str, Any]]) -> dict[str, list[dict[str,
     return {"members": roster, "departed_members": departed}
 
 
+def _find_member(members: Iterable[Any], member_name: str | None) -> Any | None:
+    """Return the row of ``member_name``, or ``None`` when there is no such member."""
+    if not member_name:
+        return None
+    return next((member for member in members if member.member_name == member_name), None)
+
+
+def _leader_state(leader: Any | None) -> dict[str, Any] | None:
+    """Return the leader's own status for the team snapshot.
+
+    The roster never lists the leader. The page still needs the leader's
+    state, for example to tell whether any agent of the team is executing.
+    """
+    if leader is None:
+        return None
+    return {
+        "member_id": leader.member_name,
+        "name": getattr(leader, "display_name", None),
+        "status": getattr(leader, "status", None),
+        "execution_status": getattr(leader, "execution_status", None),
+    }
+
+
 # 框架模板消息（SDK ``message_template``）的模板 key → 前端交接类型。
 # 模板 key 是 SDK ``prompts/<lang>/<key>.md`` 的文件名；未登记的模板退化为 ``other``，
 # 前端显示通用的「调度消息」文案，SDK 新增模板时在这里补一行即可。
@@ -519,6 +542,7 @@ class TeamMonitorHandler(BaseMonitorHandler):
             members = await self._monitor.get_members()
             team_info = await self._monitor.get_team_info()
             leader_name = team_info.leader_member_name if team_info else None
+            leader = _find_member(members, leader_name)
             if leader_name:
                 members = [m for m in members if m.member_name != leader_name]
             tasks = await self._monitor.get_tasks() or []
@@ -539,6 +563,8 @@ class TeamMonitorHandler(BaseMonitorHandler):
                     }
                     for m in members
                 ),
+                # 花名册不列 leader，但页面需要知道 leader 是否在执行。
+                "leader": _leader_state(leader),
                 "tasks": [
                     {
                         "task_id": t.task_id,
@@ -740,6 +766,7 @@ class TeamMonitorHandler(BaseMonitorHandler):
                 else ""
             )
             members = await db.member.get_team_members(tname, status=None) or []
+            leader = _find_member(members, leader_name)
             if leader_name:
                 members = [m for m in members if m.member_name != leader_name]
             tasks = await db.task.get_team_tasks(tname) or []
@@ -759,6 +786,7 @@ class TeamMonitorHandler(BaseMonitorHandler):
                     }
                     for m in members
                 ),
+                "leader": _leader_state(leader),
                 "tasks": [
                     {
                         "task_id": t.task_id,

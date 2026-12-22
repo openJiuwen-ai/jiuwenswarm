@@ -66,6 +66,29 @@ def test_absent_method_stays_available_for_internal_requests() -> None:
     assert request.req_method is None
 
 
+@pytest.mark.asyncio
+async def test_compact_status_request_returns_method_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr("jiuwenswarm.server.agent_ws_server.send_wire_payload", send)
+    payload = {"request_id": "compact-status", "channel": "web", "method": "command.compact.status"}
+    request = parse_raw_message(json.dumps(payload))
+    assert isinstance(request, AgentRequest)
+
+    await AgentWebSocketServer.dispatch_parsed_request(
+        object.__new__(AgentWebSocketServer), object(), request, asyncio.Lock()
+    )
+
+    send.assert_awaited_once()
+    response = parse_agent_server_wire_unary(send.await_args.args[1])
+    assert response.request_id == "compact-status"
+    assert response.ok is False
+    assert response.payload["code"] == "METHOD_NOT_FOUND"
+
+
 def test_enterprise_only_methods_are_declared_in_the_enum() -> None:
     assert ENTERPRISE_ONLY_METHODS <= {method.value for method in ReqMethod}
 

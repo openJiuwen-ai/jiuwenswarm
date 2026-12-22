@@ -504,6 +504,16 @@ _INTERACT_REASON_ERROR_MAP: dict[str, tuple[str, str]] = {
         "teams.errors.interact.agentUnavailable",
         "Target member not available, please check the member name",
     ),
+    "model_switch_busy": (
+        "teams.errors.interact.modelSwitchBusy",
+        "Members of the team are still executing, so the model cannot be switched yet. "
+        "Send the message again once the team has stopped.",
+    ),
+    "model_switch_failed": (
+        "teams.errors.interact.modelSwitchFailed",
+        "The model could not be switched. The team was left unchanged. "
+        "Pause the team, then send the message again.",
+    ),
 }
 _INTERACT_REASON_DEFAULT_DETAIL_KEY = "teams.errors.interact.sendFailed"
 _INTERACT_REASON_DEFAULT_ERROR = "Failed to send message, please try again later"
@@ -2458,6 +2468,90 @@ async def _team_session_has_runtime(team_manager: TeamManager, session_id: str) 
         or team_manager.is_runtime_pending(session_id)
         or bool(team_manager.has_stream_task(session_id))
     )
+
+
+async def _switch_live_team_model(
+    team_manager: TeamManager,
+    session_id: str,
+    team_spec,
+) -> str | None:
+    """Switch the model of a team that is running when the request chose another one.
+
+    The session model is the model the request selects for the leader. When it
+    differs from the model the running team uses, the leader and every member
+    that follows that model are moved to the new one without a restart. A
+    round that is executing when the request arrives ends first: the model is
+    replaced between two rounds.
+    A team without a running runtime is left alone: the request builds it on
+    the requested model. The message is refused, and the team is left as it
+    is, when an agent is waiting for the user's answer, when a background
+    workflow is running, when the team cannot be switched in place, and when
+    the switch fails with an error.
+
+    Returns:
+        The reason the message is refused, or ``None`` when it may go on.
+        Nothing is changed when a reason is returned.
+    """
+    if not await _team_session_has_runtime(team_manager, session_id):
+        # Paused or stopped: the request rebuilds the team on the requested model.
+        return None
+    get_team_agent = getattr(team_manager, "get_team_agent", None)
+    leader = get_team_agent(session_id) if callable(get_team_agent) else None
+    if leader is None:
+        return None
+    from openjiuwen.agent_teams.agent.team_agent import (
+        agent_model,
+        requested_session_model,
+        session_model_identity,
+    )
+
+    live = session_model_identity(agent_model(leader))
+    requested = session_model_identity(requested_session_model(team_spec))
+    if live is None or requested is None or live == requested:
+        return None
+
+    workflow_handler = team_manager.get_workflow_handler(session_id)
+    if workflow_handler is not None and any(
+        _run_lamp_active(run) for run in workflow_handler.get_run_states().values()
+    ):
+        logger.info(
+            "[TeamHelpers] model switch refused, a workflow is still running: session_id=%s",
+            session_id,
+        )
+        return "model_switch_busy"
+
+    try:
+        result = await Runner.switch_agent_team_model(
+            team_name=team_spec.team_name,
+            session_id=session_id,
+            agent_team=team_spec,
+        )
+    except Exception:  # noqa: BLE001 - the user is told; the team is left as it is
+        logger.exception(
+            "[TeamHelpers] model switch failed, the team is left unchanged: session_id=%s",
+            session_id,
+        )
+        return "model_switch_failed"
+
+    logger.info(
+        "[TeamHelpers] model switch for live team: session_id=%s result=%s detail=%s",
+        session_id,
+        getattr(result, "kind", "failed"),
+        getattr(result, "detail", ""),
+    )
+    if result.kind == "switched":
+        return None
+    if result.kind == "busy":
+        return "model_switch_busy"
+    if result.kind == "failed" and not await _team_session_has_runtime(team_manager, session_id):
+        # The team stopped running while the switch waited for a round, so
+        # nothing was switched. The message is delivered like one for a team
+        # without a running runtime, which builds the team on the requested model.
+        return None
+    # The running team cannot be switched in place, for example because a
+    # member runs on a third-party runtime. Pausing it lets the next message
+    # rebuild the team on the requested model.
+    return "model_switch_failed"
 
 
 async def query_team_human_members_for_join(
@@ -6494,6 +6588,37 @@ async def _process_team_message_stream(
                 session_id,
                 original_event=payload["event_type"],
                 reason="slash_command_result",
+            )
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=channel_id,
+                payload=None,
+                is_complete=True,
+            )
+            await _release_team_create_off_loop(enterprise_create_lease)
+            return
+
+    if not is_first_request:
+        # The request may select another model for a team that is still
+        # running, for example after its model stopped working. The team is
+        # switched before this message is delivered.
+        refusal = await _switch_live_team_model(team_manager, session_id, team_spec)
+        if refusal is not None:
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=channel_id,
+                payload={
+                    "event_type": "chat.error",
+                    **_interact_chat_error_fields(refusal),
+                },
+                is_complete=False,
+            )
+            yield _team_processing_done_chunk(
+                rid,
+                channel_id,
+                session_id,
+                original_event="chat.error",
+                reason=refusal,
             )
             yield AgentResponseChunk(
                 request_id=rid,
