@@ -416,6 +416,14 @@ def test_liveness_check_failure_is_logged_and_still_rejected(tmp_path, monkeypat
 
         return BrokenProcess
 
+    def fake_process_started(process, *, raising_member=broken_member):
+        # Linux reads /proc/<pid>/stat instead of process.create_time(), so a
+        # BrokenProcess member never raises there. Replace the helper itself
+        # to keep both platforms on one controlled failure path.
+        if raising_member == "create_time":
+            raise psutil.NoSuchProcess(pid=process.pid)
+        return "1000.0"
+
     endpoints.publish_portal_endpoint(8137)
     path = endpoints._endpoint_path()
     original_record = path.read_text()
@@ -425,7 +433,9 @@ def test_liveness_check_failure_is_logged_and_still_rejected(tmp_path, monkeypat
         record["started"] = "1000.0"
         path.write_text(json.dumps(record))
     original_process = endpoints.psutil.Process
+    original_started = endpoints._process_started
     monkeypatch.setattr(endpoints.psutil, "Process", broken_process_factory(broken_member))
+    monkeypatch.setattr(endpoints, "_process_started", fake_process_started)
     try:
         with caplog.at_level(logging.WARNING, logger="jiuwenswarm.common.memory_portal_endpoint"):
             assert endpoints.read_portal_port() is None
@@ -434,6 +444,7 @@ def test_liveness_check_failure_is_logged_and_still_rejected(tmp_path, monkeypat
         assert broken_member == "status" or "NoSuchProcess" in caplog.text
     finally:
         monkeypatch.setattr(endpoints.psutil, "Process", original_process)
+        monkeypatch.setattr(endpoints, "_process_started", original_started)
         path.write_text(original_record)
     assert endpoints.read_portal_port() == 8137
 
