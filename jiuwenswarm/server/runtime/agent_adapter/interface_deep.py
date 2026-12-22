@@ -421,6 +421,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context
 from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls import (  # noqa: E402
     SessionTrustedSearchUrls,
 )
+from jiuwenswarm.agents.harness.common.rails.security import PromptInjectionSecurityRail
 from jiuwenswarm.agents.harness.common.rails.skill_retrieval_prompt_rail import (
     SkillRetrievalPromptRail,
 )
@@ -12580,6 +12581,40 @@ class JiuWenSwarmDeepAdapter:
             security_prompt_rail = None
         return security_prompt_rail
 
+    def _build_prompt_injection_rail(
+        self, config_base: dict[str, Any] | None = None
+    ) -> PromptInjectionSecurityRail | None:
+        """Build the L2 prompt-injection input-admission rail.
+
+        Reads ``prompt_injection_guardrail`` from the base config; disabled by
+        config returns None (L1 display rules and L3 authorization stay in
+        place). Only the ``rules`` mode is implemented in P0 — other modes log
+        a warning and fall back to ``rules``.
+        """
+        config_base = config_base or get_config()
+        guardrail_config = config_base.get("prompt_injection_guardrail")
+        if not isinstance(guardrail_config, dict) or guardrail_config.get("enabled", True) is not True:
+            logger.info("[JiuWenSwarmDeepAdapter] PromptInjectionSecurityRail disabled by config")
+            return None
+        mode = str(guardrail_config.get("mode") or "rules")
+        if mode != "rules":
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] prompt_injection_guardrail mode=%s not supported; "
+                "falling back to rules",
+                mode,
+            )
+        try:
+            rail = PromptInjectionSecurityRail(
+                action=str(guardrail_config.get("action") or "reject"),
+                language=self._resolve_user_facing_runtime_language(),
+                custom_patterns=guardrail_config.get("custom_patterns"),
+            )
+            logger.info("[JiuWenSwarmDeepAdapter] PromptInjectionSecurityRail create success")
+            return rail
+        except Exception as exc:
+            logger.warning("[JiuWenSwarmDeepAdapter] PromptInjectionSecurityRail create failed: %s", exc)
+            return None
+
     @staticmethod
     def _build_ssas_rail(
         config_base: dict[str, Any] | None = None,
@@ -13598,6 +13633,11 @@ class JiuWenSwarmDeepAdapter:
             _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail),
             _RailBuildInfo("_task_planning_rail", self._build_task_planning_rail),
             _RailBuildInfo("_security_rail", self._build_security_rail),
+            _RailBuildInfo(
+                "_prompt_injection_rail",
+                self._build_prompt_injection_rail,
+                {"config_base": config_base},
+            ),
             _RailBuildInfo(
                 "_ssas_rail",
                 self._build_ssas_rail,

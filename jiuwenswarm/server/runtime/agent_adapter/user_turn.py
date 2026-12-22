@@ -23,6 +23,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.agents.harness.common.security import prompt_injection as _input_guard
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_ORIGIN_INTERNAL,
     HOST_USER_PROMPT_PREFIX_EN,
@@ -204,6 +205,22 @@ class UserTurn:
             )
         return blocks
 
+    def build_input_risk_summary(
+        self, custom_patterns: list[str] | None = None
+    ) -> dict[str, Any] | None:
+        """Build the L2 risk summary for this turn's text and attachment names.
+
+        Scanned here (server side, before the envelope exists) so the L2 rail
+        never has to guess sources from rendered output. Returns ``None`` when
+        nothing is flagged. Rule ids and identifiers only — no input text.
+        """
+        text = self.text if isinstance(self.text, str) else ""
+        return _input_guard.build_input_risk_summary(
+            text=text,
+            files=self.files or {},
+            custom_patterns=custom_patterns or [],
+        )
+
     def render(self) -> Any:
         """Render this turn into the prompt an agent receives.
 
@@ -301,7 +318,15 @@ class UserTurn:
                     )
         # Scheduled and heartbeat turns carry no user upload.
         if not is_system and not is_agent_session:
-            envelope["files_updated_by_user"] = json.dumps(self.files or {}, ensure_ascii=False)
+            # Display copy only: filenames are sanitized (control characters
+            # stripped, length-capped keeping the extension) and flagged names
+            # carry the server-computed ``name_flagged`` marker. Paths are
+            # untouched so staged-file references stay valid; the original
+            # names never re-enter the envelope.
+            envelope["files_updated_by_user"] = json.dumps(
+                _input_guard.build_display_files_copy(self.files or {}),
+                ensure_ascii=False,
+            )
         envelope["origin_kind"] = origin_kind
 
         skills_to_use = self._resolve_skills(content)

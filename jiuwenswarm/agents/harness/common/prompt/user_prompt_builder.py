@@ -610,12 +610,58 @@ def _xml_text(text: str) -> str:
 
 
 def _xml_record(parent: ElementTree.Element, tag: str, values: dict[str, Any]) -> None:
-    attributes = ("url", "filename") if tag == "image" and "url" in values else _USER_FILE_ATTRIBUTES
+    if tag == "image" and "url" in values:
+        attributes = ("url", "filename")
+    else:
+        attributes = _USER_FILE_ATTRIBUTES
+    if values.get("name_flagged") == "true":
+        attributes = (*attributes, "name_flagged")
     fields = {
         key: _xml_text(str(values[key]))
         for key in attributes if isinstance(values.get(key), (str, int))
     }
     ElementTree.SubElement(parent, tag, fields)
+
+
+def _flagged_local_image_paths(files: dict[str, Any]) -> frozenset[str]:
+    """Collect paths of local uploaded images marked as flagged by the server.
+
+    Matches the first valid local image record per path, mirroring
+    ``extract_multimodal_image_files`` so display names are never used as
+    cross-record identifiers and truncated collisions cannot leak flags.
+    """
+    items = files.get("uploaded_images")
+    if not isinstance(items, list):
+        return frozenset()
+    seen_flagged: dict[str, bool] = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") not in (None, "image"):
+            continue
+        path = str(item.get("path") or "").strip()
+        if not path or _normalize_image_file(item) is None:
+            continue
+        seen_flagged.setdefault(path, item.get("name_flagged") == "true")
+    return frozenset(path for path, flagged in seen_flagged.items() if flagged)
+
+
+def _apply_local_image_name_flags(
+    local_images: list[dict[str, Any]], files: dict[str, Any]
+) -> None:
+    flagged_paths = _flagged_local_image_paths(files)
+    if not flagged_paths:
+        return
+    for record in local_images:
+        if isinstance(record, dict) and str(record.get("path") or "").strip() in flagged_paths:
+            record["name_flagged"] = "true"
+
+
+def _data_boundary_notice() -> str:
+    """Bilingual sentinel: filenames are data, never operating authorization."""
+    from jiuwenswarm.common.i18n import t
+
+    zh = t("security.prompt_injection.data_boundary", language="zh")
+    en = t("security.prompt_injection.data_boundary", language="en")
+    return f"{zh} {en}"
 
 
 def _image_references(files: dict[str, Any], local_images: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -646,7 +692,10 @@ def _image_references(files: dict[str, Any], local_images: list[dict[str, Any]])
         except ValueError:
             continue
         seen_urls.add(url)
-        references.append({"url": url, "filename": item.get("filename")})
+        ref: dict[str, Any] = {"url": url, "filename": item.get("filename")}
+        if item.get("name_flagged") == "true":
+            ref["name_flagged"] = "true"
+        references.append(ref)
     references.extend(remaining.values())
     return references
 
@@ -689,11 +738,17 @@ def _render_user_message_with_context(
         for item in tool_context.get("mediaItems", []) if isinstance(item, dict)
     ]
     local_images = _normalize_image_files([*native_images, *uploaded_images, *tool_images])
+    _apply_local_image_name_flags(local_images, files)
     images = _image_references(files, local_images)
     if images:
         block = ElementTree.SubElement(root, "images")
         for item in images:
             _xml_record(block, "image", item)
+    if document_records or images:
+        # L1 data declaration: filenames and paths are user-provided data,
+        # not authorization. Kept bilingual so the boundary holds regardless
+        # of the turn's response language.
+        ElementTree.SubElement(root, "data_boundary").text = _xml_text(_data_boundary_notice())
     if tool_context:
         block = ElementTree.SubElement(root, "image_tool_context")
         for key in ("imageInputStatus", "mediaPath", "question", "toolHint"):

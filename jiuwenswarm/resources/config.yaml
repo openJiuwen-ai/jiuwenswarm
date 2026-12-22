@@ -1267,6 +1267,17 @@ execution_guard:
     # 未知/错误工具连续调用达到该次数时停止重试并中断
     unknown_tool_threshold: 10
 
+# 提示词注入防御（上传文件名注入场景，design D-20261221-1149）
+prompt_injection_guardrail:
+  # 总开关。false 时不注册 L2 输入准入 rail；L1 展示净化与 L3 工具授权保持独立生效
+  enabled: true
+  # rules | api | local。P0 仅 rules 生效，其余配置打 WARNING 并回落 rules
+  mode: rules
+  # reject | alert。高置信命中的动作；低置信与自定义规则命中一律 alert
+  action: reject
+  # 追加告警规则（Python re 语法）。仅告警不拒绝；无效条目跳过并记录编号
+  custom_patterns: []
+
 # AgentSSAS 安全态势感知系统配置
 ssas:
   # 总开关. 关闭后不注册 AgentSSASSecurityRail. 默认关闭; 如需开启安全感知,

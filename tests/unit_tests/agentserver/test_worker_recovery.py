@@ -174,7 +174,9 @@ async def test_other_scope_eviction_during_snapshot_send_does_not_lose_captured_
 @pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("queue_size", [32, 256])
-async def test_persistent_subprocess_recovers_two_sessions_while_replaying_2048_frames(tmp_path, queue_size):
+async def test_persistent_subprocess_recovers_two_sessions_while_replaying_2048_frames(
+    tmp_path, monkeypatch, queue_size,
+):
     root = Path(__file__).resolve().parents[3]
     fixture = Path(__file__).parent / "fixtures" / "worker_recovery_process.py"
     replay_release = tmp_path / "release-replay"
@@ -246,7 +248,16 @@ async def test_persistent_subprocess_recovers_two_sessions_while_replaying_2048_
 
         reader_task = asyncio.create_task(receive())
         start = time.perf_counter()
-        a_state = await supervisor.get_runtime_snapshot(request(runtime_resume={"after": 0, "worker_instance": resumed["instance"]}))
+
+        # The first subscribe warms lazy imports, reads durable execution state,
+        # and copies/filters 2048 retained frames. Wait longer on that single
+        # query instead of retrying with a second subscribe, which would block
+        # behind the first replay's publication lock and duplicate frames.
+        with monkeypatch.context() as ctx:
+            ctx.setattr(runtime_supervisor, "_SNAPSHOT_WAIT_ATTEMPTS", 50)
+            a_state = await supervisor.get_runtime_snapshot(
+                request(runtime_resume={"after": 0, "worker_instance": resumed["instance"]})
+            )
         assert a_state["cursor"] == 2048
         await asyncio.wait_for(first_replay.wait(), 3)
         b_start = time.perf_counter()

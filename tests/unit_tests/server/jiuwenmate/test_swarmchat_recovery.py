@@ -694,7 +694,9 @@ async def test_aclose_times_out_stuck_accepting_task(tmp_path, monkeypatch):
         await never.wait()
 
     manager.accept_swarmchat_message.side_effect = stuck_accept
-    monkeypatch.setattr(module, "SCAN_TIME_BUDGET_SECONDS", 0.05)
+    # The budget must cover the pre-submit database round trips; a tight
+    # budget lets a loaded CI runner time out before the accept is dispatched.
+    monkeypatch.setattr(module, "SCAN_TIME_BUDGET_SECONDS", 2.0)
     monkeypatch.setattr(module, "CLOSE_DRAIN_TIMEOUT_SECONDS", 0.05)
 
     await bridge.catch_up()

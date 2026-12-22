@@ -48,7 +48,6 @@ from e2a.constants import (
     E2A_INTERNAL_CANCEL_SOURCE_KEY,
 )
 from e2a.hooks import AgentServerHookEvents, MemoryHookContext  # noqa: F401 - facade import kept for compatibility
-
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
     PLAN_EXECUTE_OPTION_VALUES,
     PLAN_REMINDER_ORIGINAL_QUERY_KEY,
@@ -88,6 +87,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context
 from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import (
     USER_INTERACTION_EVENTS,
 )
+from jiuwenswarm.agents.harness.common.security import INPUT_RISK_SUMMARY_KEY
 from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.context_keys import (
@@ -2729,6 +2729,24 @@ class JiuWenSwarm:
         cross_session = metadata.get(SESSION_MESSAGE_INTERNAL_KEY)
         if isinstance(cross_session, dict):
             run_extra[SESSION_MESSAGE_INTERNAL_KEY] = dict(cross_session)
+
+        # L1 risk summary (design D-20261221-1149): computed per turn from the
+        # raw text and the original attachment names, then carried by the
+        # request-scoped RunContext to the L2 rail. The summary never shares a
+        # mutable field across turns and carries rule ids/identifiers only.
+        # Eval (single-use) turns skip the config snapshot entirely and must
+        # not read config (contract: zero config reads in eval mode). Without
+        # an L1 manifest the L2 rail still scans envelope markers, so the
+        # guardrail degrades gracefully instead of crashing.
+        guardrail_config = (config_base or {}).get("prompt_injection_guardrail")
+        # Mirror _build_prompt_injection_rail: active iff enabled resolves to
+        # boolean True (including the default), so non-bool values cannot
+        # enable one layer while disabling the other.
+        run_extra.pop(INPUT_RISK_SUMMARY_KEY, None)
+        if isinstance(guardrail_config, dict) and guardrail_config.get("enabled", True) is True:
+            run_extra[INPUT_RISK_SUMMARY_KEY] = turn.build_input_risk_summary(
+                guardrail_config.get("custom_patterns")
+            )
 
         # Per-request workspace_dir scopes one prompt's cwd to the given
         # directory; threaded into inputs["cwd"] which downstream init_cwd
