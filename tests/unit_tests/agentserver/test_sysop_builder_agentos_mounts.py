@@ -111,3 +111,45 @@ def test_adx_tool_management_overrides_preserve_higher_retained_limits(monkeypat
     assert (extra['cpu'], extra['cpu_limit']) == (2000, 2000)
     assert (extra['memory'], extra['mem_limit']) == (2048, 8192)
     assert extra['idle_timeout'] == 60
+
+
+@pytest.mark.parametrize("settings, uid, configured, expected", [
+    ({"runtime": "runsc"}, 2000, {}, {"USER": "worker", "LOGNAME": "worker"}),
+    ({"runtime": "runsc"}, 2000, {"USER": "custom"}, {"USER": "custom"}),
+    ({"runtime": "runsc"}, 2000, {"LOGNAME": "custom"}, {"LOGNAME": "custom"}),
+    ({"runtime": "runsc"}, 0, {}, {}),
+    ({"runtime": "conch"}, 2000, {}, {}),
+    ({}, 2000, {}, {}),
+    ({"rootfs": {"runtime": "runsc"}}, 2000, {}, {"USER": "worker", "LOGNAME": "worker"}),
+    ({"rootfs": '{"runtime":"runsc"}'}, 2000, {}, {"USER": "worker", "LOGNAME": "worker"}),
+    ({"runtime": "conch", "rootfs": {"runtime": "runsc"}}, 2000, {}, {}),
+])
+def test_runsc_username_uses_tool_identity(monkeypatch, agentos_mount_env, settings, uid, configured, expected):
+    from types import SimpleNamespace
+
+    pwd = pytest.importorskip("pwd")
+    monkeypatch.setattr(sysop_builder.os, "geteuid", lambda: uid)
+    monkeypatch.setattr(pwd, "getpwuid", lambda value: SimpleNamespace(pw_name="worker"))
+    monkeypatch.setenv("USER", "root")
+    env = {"LANG": "C", **configured}
+    endpoint = {**settings, "env": env}
+    monkeypatch.setattr(sysop_builder, "get_sandbox_endpoint", lambda: endpoint)
+
+    extra = sysop_builder._build_adx_extra_params()
+    assert extra["env"] == {"LANG": "C", **expected}
+    assert env == {"LANG": "C", **configured}
+    assert "user" not in extra and "group" not in extra
+
+
+@pytest.mark.parametrize("missing", ["geteuid", "pwd"])
+def test_runsc_skips_unavailable_posix_lookup(monkeypatch, agentos_mount_env, missing):
+    import sys
+
+    monkeypatch.setattr(sysop_builder, "get_sandbox_endpoint", lambda: {"runtime": "runsc"})
+    if missing == "geteuid":
+        monkeypatch.delattr(sysop_builder.os, "geteuid", raising=False)
+    else:
+        monkeypatch.setattr(sysop_builder.os, "geteuid", lambda: 2000, raising=False)
+        monkeypatch.setitem(sys.modules, "pwd", None)
+
+    assert "env" not in sysop_builder._build_adx_extra_params()
