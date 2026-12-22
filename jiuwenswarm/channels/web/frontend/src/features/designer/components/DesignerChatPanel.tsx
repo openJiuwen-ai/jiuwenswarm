@@ -58,15 +58,24 @@ import {
   designerReferenceKindFromMime,
   filesToBootstrapReferences,
   type DesignerReferenceKind,
+  type DesignerDraftAttachment,
 } from '../designerReferences';
 
-type ComposerDraft = {
-  id: string;
-  file: File;
-  kind: DesignerReferenceKind;
-  filename: string;
-  previewUrl: string | null;
-};
+const EMPTY_ATTACHMENTS: DesignerDraftAttachment[] = [];
+
+// Files belong to the session runtime. Only the visible chips need blob URLs.
+function useAttachmentPreviews(files: DesignerDraftAttachment[]) {
+  const [urls, setUrls] = useState(new Map<string, string>());
+  useEffect(() => {
+    const previews = new Map<string, string>();
+    for (const item of files) {
+      if (item.kind === 'image') previews.set(item.id, URL.createObjectURL(item.file));
+    }
+    setUrls(previews);
+    return () => previews.forEach((url) => URL.revokeObjectURL(url));
+  }, [files]);
+  return urls;
+}
 
 export function DesignerEmptyState({
   variant,
@@ -154,9 +163,16 @@ function MentionKindIcon({ type }: { type: string }) {
 const EMPTY_MESSAGES: Message[] = [];
 
 export function DesignerChatPanel() {
+  const sessionId = useDesignerStore((state) =>
+    String(state.domainGraph?.metadata?.session_id ?? '').trim() || null,
+  );
+  // Reset transient controls (mentions, IME and errors) at the session boundary.
+  return <SessionChatPanel key={sessionId} sessionId={sessionId} />;
+}
+
+function SessionChatPanel({ sessionId }: { sessionId: string | null }) {
   const { t } = useTranslation();
   const domainGraph = useDesignerStore((state) => state.domainGraph);
-  const sessionId = String(domainGraph?.metadata?.session_id ?? '').trim() || null;
   const messages = useChatStore((state) =>
     sessionId ? state.runtimes[sessionId]?.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES,
   );
@@ -177,10 +193,27 @@ export function DesignerChatPanel() {
   const toggleChatSidebar = useDesignerUiStore((state) => state.toggleChatSidebar);
   const bodyRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState('');
-  const [attachments, setAttachments] = useState<ComposerDraft[]>([]);
+  const draft = useChatStore((state) => sessionId ? state.runtimes[sessionId]?.inputValue ?? '' : '');
+  const attachments = useChatStore((state) =>
+    (sessionId && state.runtimes[sessionId]?.designerAttachments) || EMPTY_ATTACHMENTS,
+  );
+  const sending = useChatStore((state) => Boolean(sessionId && state.runtimes[sessionId]?.designerSending));
+  const previews = useAttachmentPreviews(attachments);
+  const setDraft = useCallback((value: string) => {
+    if (sessionId) useChatStore.getState().setInputValue(sessionId, value);
+  }, [sessionId]);
+  const updateComposer = useCallback((changes: {
+    designerAttachments?: DesignerDraftAttachment[];
+    designerSending?: boolean;
+  }) => {
+    if (!sessionId) return;
+    useChatStore.setState(({ runtimes }) => {
+      const runtime = runtimes[sessionId];
+      if (!runtime) return {};
+      return { runtimes: { ...runtimes, [sessionId]: { ...runtime, ...changes } } };
+    });
+  }, [sessionId]);
   const [attachError, setAttachError] = useState('');
-  const [sending, setSending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const stopControl = designerChatStopControl({ canStop, stopPending });
   const [atMenu, setAtMenu] = useState<{ start: number; query: string; index: number } | null>(null);
@@ -242,6 +275,7 @@ export function DesignerChatPanel() {
     if (!sessionId || !domainGraph?.graph_id || isDesignerPreviewGraph(domainGraph)) return null;
     try {
       await useDesignerStore.getState().flushSave();
+      if (useDesignerStore.getState().domainGraph?.metadata?.session_id !== sessionId) return null;
       bindDesignerChatSession(sessionId);
       return sessionId;
     } catch (error) {
@@ -307,7 +341,7 @@ export function DesignerChatPanel() {
         el.setSelectionRange(next.caret, next.caret);
       });
     },
-    [atMenu, draft],
+    [atMenu, draft, setDraft],
   );
 
   const onDraftChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>) => {
@@ -315,7 +349,7 @@ export function DesignerChatPanel() {
     setDraft(value);
     const token = detectMentionQuery(value, event.target.selectionStart ?? value.length, allMentionOptions);
     setAtMenu(token ? { ...token, index: 0 } : null);
-  }, [allMentionOptions]);
+  }, [allMentionOptions, setDraft]);
 
   useEffect(() => {
     const el = bodyRef.current;
@@ -349,42 +383,36 @@ export function DesignerChatPanel() {
       const next = Array.from(fileList);
       if (next.length === 0) return;
       setAttachError('');
-      setAttachments((current) => {
-        const counts = { image: 0, video: 0, audio: 0 };
-        for (const item of current) counts[item.kind] += 1;
-        const accepted: ComposerDraft[] = [];
-        for (const file of next) {
-          const kind = designerReferenceKindFromMime(file.type, file.name);
-          if (!kind) {
-            setAttachError(t('designer.chat.unsupported'));
-            continue;
-          }
-          if (counts[kind] >= DESIGNER_REF_LIMITS[kind]) {
-            setAttachError(limitError(kind));
-            continue;
-          }
-          counts[kind] += 1;
-          accepted.push({
-            id: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 8)}`,
-            file,
-            kind,
-            filename: file.name,
-            previewUrl: kind === 'image' ? URL.createObjectURL(file) : null,
-          });
+      if (!sessionId || sending) return;
+      const counts = { image: 0, video: 0, audio: 0 };
+      for (const item of attachments) counts[item.kind] += 1;
+      const accepted: DesignerDraftAttachment[] = [];
+      for (const file of next) {
+        const kind = designerReferenceKindFromMime(file.type, file.name);
+        if (!kind) {
+          setAttachError(t('designer.chat.unsupported'));
+          continue;
         }
-        return accepted.length > 0 ? [...current, ...accepted] : current;
-      });
+        if (counts[kind] >= DESIGNER_REF_LIMITS[kind]) {
+          setAttachError(limitError(kind));
+          continue;
+        }
+        counts[kind] += 1;
+        accepted.push({
+          id: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          kind,
+          filename: file.name,
+        });
+      }
+      if (accepted.length) updateComposer({ designerAttachments: [...attachments, ...accepted] });
     },
-    [limitError, t],
+    [attachments, limitError, sending, sessionId, t, updateComposer],
   );
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((current) => {
-      const target = current.find((item) => item.id === id);
-      if (target?.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(target.previewUrl);
-      return current.filter((item) => item.id !== id);
-    });
-  }, []);
+    if (!sending) updateComposer({ designerAttachments: attachments.filter((item) => item.id !== id) });
+  }, [attachments, sending, updateComposer]);
 
   const handleSend = useCallback(() => {
     const content = draft.trim();
@@ -395,7 +423,8 @@ export function DesignerChatPanel() {
       toast.open({ content: blockedProblem, variant: 'error' });
       return;
     }
-    setSending(true);
+    if (!sessionId) return;
+    updateComposer({ designerSending: true });
     const files = attachments.map((item) => item.file);
     void filesToBootstrapReferences(files)
       .then(async (converted) => {
@@ -410,14 +439,10 @@ export function DesignerChatPanel() {
           setAttachError(map[converted.error] || t('designer.chat.unsupported'));
           return;
         }
-        setDraft('');
-        attachments.forEach((item) => {
-          if (item.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
-        });
-        setAttachments([]);
+        if (useDesignerStore.getState().domainGraph?.metadata?.session_id !== sessionId) return false;
         const existingGraph = domainGraph && !isDesignerPreviewGraph(domainGraph) ? domainGraph : null;
         const projectId = String(existingGraph?.project_id || '');
-        if (!existingGraph?.graph_id || !sessionId) {
+        if (!existingGraph?.graph_id) {
           setAttachError(t('designer.loadErrorFallback'));
           return undefined;
         }
@@ -436,10 +461,17 @@ export function DesignerChatPanel() {
           errorText: t('designer.chat.updateError'),
         });
       })
+      .then((accepted) => {
+        if (!accepted) return;
+        const runtime = useChatStore.getState().getRuntime(sessionId);
+        if (runtime?.inputValue === draft) setDraft('');
+        if (runtime?.designerAttachments === attachments) updateComposer({ designerAttachments: [] });
+      })
+      .catch(() => setAttachError(t('designer.chat.updateError')))
       .finally(() => {
-        setSending(false);
+        updateComposer({ designerSending: false });
       });
-  }, [attachments, blockedProblem, chatBusy, domainGraph, draft, selectedModelName, sessionId, t]);
+  }, [attachments, blockedProblem, chatBusy, domainGraph, draft, sessionId, setDraft, t, updateComposer]);
 
   const handleStop = useCallback(() => {
     if (!sessionId || stopPending) return;
@@ -581,7 +613,8 @@ export function DesignerChatPanel() {
               id: item.id,
               kind: item.kind,
               filename: item.filename,
-              previewUrl: item.previewUrl,
+              mime_type: item.file.type,
+              previewUrl: previews.get(item.id),
             }))}
             onRemove={removeAttachment}
             removeLabel={t('designer.chat.removeAttachment')}
@@ -667,7 +700,7 @@ export function DesignerChatPanel() {
             className="designer-chat-panel__input"
             placeholder={t('designer.chat.inputPlaceholder')}
             value={draft}
-            disabled={sending}
+            disabled={!sessionId || sending}
             data-testid="designer-chat-panel-input"
             onChange={onDraftChange}
             onKeyDown={onKeyDown}

@@ -116,7 +116,7 @@ export async function sendDesignerLeaderMessage(params: {
   errorText?: string;
   /** Choice captured before session metadata can replace the landing selection. */
   modelChoice?: DesignerModelChoice;
-}): Promise<void> {
+}): Promise<boolean> {
   const { sessionId, prompt } = params;
   const chat = useChatStore.getState();
   bindDesignerChatSession(sessionId);
@@ -134,12 +134,14 @@ export async function sendDesignerLeaderMessage(params: {
     chat.setPaused(sessionId, false);
   }
   chat.setThinking(sessionId, true);
+  // A different canvas may be active by the time the save completes.
+  const graph = useDesignerStore.getState().domainGraph;
   try {
     await useDesignerStore.getState().flushSave();
     await flushApplicationConversationHistory(sessionId);
     await webClient.request('chat.send', {
       session_id: sessionId,
-      query: withMentionAppendix(prompt, useDesignerStore.getState().domainGraph),
+      query: withMentionAppendix(prompt, graph),
       mode: DESIGNER_TEAM_MODE,
       ...buildConversationModelPayload({
         mode: DESIGNER_TEAM_MODE,
@@ -154,6 +156,7 @@ export async function sendDesignerLeaderMessage(params: {
         chat.consumePendingQuestion(sessionId, question);
       }
     }
+    return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const current = chat.getRuntime(sessionId);
@@ -172,6 +175,7 @@ export async function sendDesignerLeaderMessage(params: {
       content: `${params.errorText || 'Could not reach the design leader.'}${message ? ` (${message})` : ''}`,
       timestamp: new Date().toISOString(),
     });
+    return false;
   }
 }
 
@@ -249,10 +253,10 @@ export async function composeDesignerSession(params: {
   prompt: string;
   references?: DesignerBootstrapReference[];
   errorText?: string;
-}): Promise<void> {
+}): Promise<boolean> {
   const prompt = params.prompt.trim();
   const references = params.references || [];
-  if (!prompt && references.length === 0) return;
+  if (!prompt && references.length === 0) return false;
   const leaderPrompt = prompt || '根据参考素材创作';
   const modelChoice = resolveDesignerModelChoice(params.sessionId);
   try {
@@ -270,7 +274,9 @@ export async function composeDesignerSession(params: {
       modelSelection: modelChoice.selection,
       references,
     });
-    useDesignerStore.getState().applyGraph(workspace.graph);
+    const store = useDesignerStore.getState();
+    if (store.domainGraph?.metadata?.session_id !== params.sessionId) return false;
+    store.applyGraph(workspace.graph);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     bindDesignerChatSession(params.sessionId);
@@ -280,9 +286,9 @@ export async function composeDesignerSession(params: {
       content: `${params.errorText || 'Failed to compose the design workflow.'}${message ? ` (${message})` : ''}`,
       timestamp: new Date().toISOString(),
     });
-    return;
+    return false;
   }
-  await sendDesignerLeaderMessage({
+  return sendDesignerLeaderMessage({
     sessionId: params.sessionId,
     prompt: leaderPrompt,
     errorText: params.errorText,

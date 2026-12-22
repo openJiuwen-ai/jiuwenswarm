@@ -101,7 +101,7 @@ function fixture() {
     flushApplicationConversationHistory: async () => {},
     webClient: { async request(method, params) { calls.requests.push({ method, params }); } },
   };
-  const entry = evaluate(entryScript, context, '{ bindDesignerChatSession, seedDesignerChatHistory, sendDesignerLeaderMessage, submitDesignComposer }');
+  const entry = evaluate(entryScript, context, '{ bindDesignerChatSession, seedDesignerChatHistory, sendDesignerLeaderMessage, composeDesignerSession, submitDesignComposer }');
   return { calls, chat, sessions, workspace, context, entry };
 }
 
@@ -181,7 +181,7 @@ test('a rejected follow-up leaves the previous paused task resumable', async () 
   chat.ensureRuntime(id).pendingQuestions = [unanswered];
   chat.setPaused(id, true, 'authoring brief');
   context.webClient.request = async () => { throw new Error('offline'); };
-  await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' });
+  assert.equal(await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' }), false);
   assert.equal(chat.runtimes[id].isPaused, true);
   assert.equal(chat.runtimes[id].pausedTask, 'authoring brief');
   assert.deepEqual(chat.runtimes[id].pendingQuestions, [unanswered]);
@@ -392,4 +392,26 @@ test('a late sidebar refresh does not overwrite a project selected after enterin
     await pending;
   }
   assert.equal(state.workspace.selectedProject, next);
+});
+
+test('canvas compose reports acceptance and never applies a delayed graph to another session', async () => {
+  const { context, entry, calls } = fixture();
+  const params = { projectId: 'default', sessionId: 'design-session', prompt: 'make a film' };
+  let active = params.sessionId;
+  let applied = 0;
+  context.useDesignerStore.getState = () => ({
+    domainGraph: { metadata: { session_id: active } },
+    applyGraph() { applied++; },
+    async flushSave() {},
+  });
+  assert.equal(await entry.composeDesignerSession(params), true);
+  assert.equal(applied, 1);
+  const pending = entry.composeDesignerSession(params);
+  active = 'another-session';
+  assert.equal(await pending, false);
+  assert.equal(applied, 1);
+  assert.equal(calls.requests.length, 1);
+  active = params.sessionId;
+  context.designerWorkspaceClient.composeSession = async () => { throw new Error('offline'); };
+  assert.equal(await entry.composeDesignerSession(params), false);
 });
