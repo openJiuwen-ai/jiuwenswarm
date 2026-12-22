@@ -63,6 +63,11 @@ _HEARTBEAT_SESSION_PREFIX = "heartbeat_"
 # 预热产生的内部会话/目录前缀与标记目录，不参与 session.list 等列表展示
 _PREWARM_SESSION_PREFIX = "__prewarm__"
 _PREWARM_MARKER_DIR = ".prewarm"
+# 预热 stage 3 的保留 session_id（与 prewarm.warmup_deep_agent_query 一致）
+_PREWARM_SESSION_ID = "prewarm_session"
+# 预热专用内部 channel；预热会话按 channel_id 判定为内部会话，避免误伤
+# 用户自建的 prewarm_ 前缀会话（如 prewarm_notes）。
+_PREWARM_CHANNEL_ID = "__prewarm__"
 # 诊断 Agent 的一次性会话前缀，不参与 session.list 等列表展示
 _DIAGNOSIS_SESSION_PREFIX = "diagnosis_"
 _DELIVERY_KIND_SERVER_PUSH = "server_push"
@@ -75,9 +80,21 @@ def _is_internal_session_dir(session_id: str) -> bool:
     return (
         session_id.startswith(_HEARTBEAT_SESSION_PREFIX)
         or session_id.startswith(_PREWARM_SESSION_PREFIX)
+        or session_id == _PREWARM_SESSION_ID
         or session_id.startswith(_DIAGNOSIS_SESSION_PREFIX)
         or session_id == _PREWARM_MARKER_DIR
     )
+
+
+def _is_internal_session_metadata(metadata: Any) -> bool:
+    """预热 channel 写入的会话元数据视为内部会话，不进入用户可见列表/概览/归档。
+
+    按 ``channel_id`` 判定而非 session_id 前缀：只有预热请求使用专用 channel
+    ``__prewarm__``；真实用户会话即使 session_id 以 ``prewarm_`` 开头也不会被误滤。
+    """
+    if not isinstance(metadata, dict):
+        return False
+    return str(metadata.get("channel_id") or "").strip() == _PREWARM_CHANNEL_ID
 
 
 def resolve_session_runtime_team_name(metadata: dict[str, Any] | None) -> str:
