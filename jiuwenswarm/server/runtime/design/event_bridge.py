@@ -127,6 +127,16 @@ class DesignEventBridge:
         self._persist_run()
         self._push(node_id)
 
+    def workflow_output_failed(self, node_id: str, output: Any) -> bool:
+        """A worker without fallback text needs a product submitted in this trigger."""
+        if not isinstance(output, dict):
+            return output is None
+        text = output.get("text")
+        if isinstance(text, str) and text.strip():
+            return False
+        submitted = self.produced_for(node_id) or {}
+        return not (submitted.get("text") or submitted.get("output_ref") or submitted.get("output_refs"))
+
     def on_workflow_output(self, node_id: str, output: Any) -> None:
         """Fill an absent worker result without losing a warning from this trigger."""
         result = output if isinstance(output, dict) else {"text": output}
@@ -134,7 +144,9 @@ class DesignEventBridge:
         if not isinstance(text, str) or not text.strip():
             return
         previous = self.produced_for(node_id) or {}
-        warning = result.get("warning") or previous.get("warning")
+        warning = result.get("warning")
+        if not isinstance(warning, str) or not warning.strip():
+            warning = previous.get("warning")
         produced = {"text": text}
         if isinstance(warning, str) and warning.strip():
             produced["warning"] = warning
