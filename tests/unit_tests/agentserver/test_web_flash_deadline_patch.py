@@ -12,6 +12,7 @@ a nested declaration must resolve exactly as before.
 from __future__ import annotations
 
 import contextlib
+import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -224,6 +225,33 @@ def test_patch_skips_runtime_whose_resolver_takes_tool_name_by_keyword_only(
     assert apply_web_flash_deadline_patch() is False
     assert _resolver() is _keyword_only_resolver
     assert _resolver()(NESTED_600, tool_name="web_flash") == 42.0
+
+
+def test_patch_skips_without_raising_when_resolver_has_no_introspectable_signature(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``inspect.signature(type)`` raises ValueError (no text signature). The
+    # skip must still be quiet for the caller: apply() is called unguarded from
+    # the adapter constructor, and the skip log itself must not re-raise.
+    from jiuwenswarm.common.utils import logger as patch_logger
+
+    monkeypatch.setattr(
+        AbilityManager, "_timeout_seconds_from_args", staticmethod(type)
+    )
+
+    with caplog.at_level(
+        logging.DEBUG,
+        logger=patch_logger.name,
+    ):
+        assert apply_web_flash_deadline_patch() is False
+
+    assert _resolver() is type
+    skip_lines = [
+        r.getMessage() for r in caplog.records if "patch skipped" in r.getMessage()
+    ]
+    assert len(skip_lines) == 1
+    assert "no signature available" in skip_lines[0]
 
 
 def test_without_patch_nested_declaration_is_invisible() -> None:

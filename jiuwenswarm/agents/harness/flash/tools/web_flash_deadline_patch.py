@@ -140,12 +140,13 @@ def apply_web_flash_deadline_patch() -> bool:
         return False
     if getattr(original, _PATCH_FLAG, False):
         return True
-    if not _accepts_tool_name(original):
+    accepts_tool_name, signature = _inspect_tool_name(original)
+    if not accepts_tool_name:
         logger.debug(
             "[web-flash-deadline] AbilityManager.%s signature %s cannot take a positional "
             "tool_name, patch skipped (nested web_flash timeouts stay capped at the default)",
             _RESOLVER_ATTR,
-            inspect.signature(original),
+            signature,
         )
         return False
 
@@ -160,23 +161,29 @@ def apply_web_flash_deadline_patch() -> bool:
     return True
 
 
-def _accepts_tool_name(func: Callable[..., Any]) -> bool:
-    """True when ``func`` can be called as ``func(tool_args, tool_name)``.
+def _inspect_tool_name(func: Callable[..., Any]) -> tuple[bool, str]:
+    """Report whether ``func`` can be called as ``func(tool_args, tool_name)``.
 
     Only positional forms count: the wrap forwards ``tool_name`` by position,
     so a keyword-only ``tool_name`` must be rejected rather than installed.
+
+    Returns ``(accepts, signature_text)``. The signature is inspected exactly
+    once here: a callable without an introspectable signature is rejected and
+    described by its ``repr``, so the caller can log the skip without ever
+    re-evaluating ``inspect.signature`` (which would raise again).
     """
     try:
-        parameters = inspect.signature(func).parameters
+        signature = inspect.signature(func)
     except (TypeError, ValueError):  # builtins / C-callables without a signature
-        return False
+        return False, f"<no signature available: {func!r}>"
+    parameters = signature.parameters
     for name, parameter in parameters.items():
         if name == "tool_name" and parameter.kind in (
             inspect.Parameter.POSITIONAL_ONLY,
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
         ):
-            return True
-    return False
+            return True, str(signature)
+    return False, str(signature)
 
 
 def remove_web_flash_deadline_patch() -> None:
