@@ -53,6 +53,7 @@ def select_changes(tmp_path):
         return paths
 
     git('init', '-q', '--template=')
+    copyfile(ROOT / '.gitignore', tmp_path / '.gitignore')
     for name in (
         'scripts/select_ut.py', 'scripts/ut_resources.py', 'scripts/ut_imports.py',
         'scripts/ut_selection.json', 'scripts/build_config.py', 'jiuwenswarm/common/_build_config.py',
@@ -106,6 +107,41 @@ def test_image_alone_uses_baseline(select_changes):
     assert select_changes({ICON: image.read_bytes()}) == BASELINE
 
 
+@pytest.mark.parametrize('legacy,current', [
+    ('.agents/agent-docs/implementation-records/assets/document-assets-20261105/migration-map.json',
+     '.agents/agent-docs/feature-impl/assets/document-assets-20261105/migration-map.json'),
+    ('jiuwenswarm/agents/harness/minimal/docs/features/F_01_minimal-mode.md',
+     '.agents/agent-docs/feature-impl/F_minimal_minimal-mode.md'),
+    ('jiuwenswarm/agents/harness/minimal/docs/features/INDEX.md',
+     '.agents/agent-docs/feature-impl/INDEX.md'),
+    ('jiuwenswarm/channels/web/frontend/src/components/teamArea/docs/features/F_01_member-conversation-mode.md',
+     '.agents/agent-docs/feature-impl/F_team-area_member-conversation-mode.md'),
+])
+def test_feature_migration_map_move_uses_baseline(select_changes, legacy, current):
+    assert select_changes({legacy: b'{}'}) == BASELINE
+    assert select_changes({legacy: None}) == BASELINE
+    assert select_changes({current: b'{}'}) == BASELINE
+    assert select_changes({current: None, legacy: b'{}'}) == BASELINE
+    assert select_changes({legacy: None, current: b'{}'}) == BASELINE
+
+
+def test_generated_bytecode_is_ignored_between_selector_calls(select_changes, tmp_path, monkeypatch):
+    monkeypatch.delenv('PYTHONDONTWRITEBYTECODE', raising=False)
+    monkeypatch.delenv('PYTHONPYCACHEPREFIX', raising=False)
+    legacy = '.agents/agent-docs/implementation-records/assets/document-assets-20261105/migration-map.json'
+    assert select_changes({legacy: b'{}'}) == BASELINE
+    bytecode = list((tmp_path / 'scripts/__pycache__').glob('*.pyc'))
+    assert bytecode, 'The real selector subprocess must exercise normal bytecode generation'
+    assert select_changes({legacy: None}) == BASELINE
+    executable = which('git')
+    assert executable
+    tracked = subprocess.check_output(
+        [str(Path(executable).absolute()), 'ls-files', '-z'], cwd=tmp_path,
+    ).decode().split('\0')
+    assert '.gitignore' in tracked
+    assert not any('__pycache__' in name or name.endswith('.pyc') for name in tracked)
+
+
 def test_image_with_shared_change_runs_full(select_changes):
     image = ROOT / 'jiuwenswarm/channels/browser/frontend/icons/icon-32.png'
     assert select_changes({ICON: image.read_bytes(), 'jiuwenswarm/common/config.py': b'# shared'}) == FULL
@@ -129,6 +165,11 @@ def test_missing_build_marker_runs_full(select_changes):
     {FIXTURE: None},
     {FIXTURE: b'# updated', 'tests/unit_tests/conftest.py': b'# shared'},
     {'tests/fixtures/unknown.json': b'{}'},
+    {'.agents/agent-docs/feature-impl/assets/unregistered/migration-map.json': b'{}'},
+    {'.agents/agent-docs/feature-impl/assets/document-assets-20261105/other.json': b'{}'},
+    {'jiuwenswarm/agents/harness/minimal/docs/features/F_unknown.md': b'# Other'},
+    {'.agents/agent-docs/feature-impl/assets/document-assets-20261105/migration-map.json': b'{}',
+     'jiuwenswarm/common/config.py': b'# shared'},
     {'uv.lock': b'version = true'},
     {'uv.lock': b'['},
     {MODELS: b'{"provider": 1, "provider": 2}'},
