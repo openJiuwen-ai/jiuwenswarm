@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_09 / outer-integration |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（外层接缝：`server/runtime/agent_adapter/interface_deep.py`、`agents/harness/common/rails/*`、`server/agent_ws_server.py`、`common/e2a/gateway_normalize.py`；双仓部署边界见附录） |
-| 最近一次修订日期 | 2026-12-18 |
+| 最近一次修订日期 | 2026-12-22 |
 | 关联 feature | [[F_02]]（outer_todo_pending 第 8 通道 / 附件注入链 / resume 入口统一 / 发卡去重收口）、[[F_03]]（指南多交付物清单编排与串行契约，4.3 规则要点 ⑦）；关联 bugfix [[B_04]]（outer_todo_completed_before 第 9 通道，fresh 守卫后续交付物放行） |
 
 ## 范围 / 边界
@@ -178,7 +178,7 @@ skill_turbo 模块与外层体系之间的**全部接缝**：
 | `awaiting_user_input=true`（chat.invocation_paused） | `is_final=False` 的 in_progress 帧，`event_type=chat.invocation_paused`（客户端不得当任务完成） |
 | 正常 complete | E2A_COMPLETE **SUCCEEDED** |
 
-- **事件端到端流向**（事件类型与转发协议归 [[S_08]]）：executor chunk → 工具层过滤/映射/剥 id → `parent_session.write_stream` → 外层 DeepAgent 主循环 → AgentResponseChunk → AgentWebSocketServer E2A wire → Gateway（PushRegistry + normalize）→ 上层前端（气泡 / taskProgress 槽位 / taskStack segment）。`task.update` 另走 `send_push` 带外旁路直达（全量快照幂等，后到覆盖先到）。
+- **事件端到端流向**（事件类型与转发协议归 [[S_08]]）：executor chunk → 工具层过滤/映射/剥 id → `parent_session.write_stream` → 外层 DeepAgent 主循环 → AgentResponseChunk → AgentWebSocketServer E2A wire → Gateway（PushRegistry + normalize）→ 上层前端（气泡 / taskProgress 槽位 / taskStack segment）。`task.update` 优先经 `send_push` 带外投递，未送达时回退到父会话 FIFO（见 P5）。
 - **心跳机制**（`server/handlers/_default.py`）：`_STREAM_HEARTBEAT_INTERVAL_SECONDS = 10.0`；`_heartbeat_loop`（737-781）空闲超时发 keepalive chunk（payload `{"event_type": "keepalive"}`、is_complete=False、sequence=-1、agent_ref 回带防跨 mode 错路由）；与主循环共用 ctx.sink 同一发送锁；Gateway 侧 message_handler 跳过 keepalive 不投递 IM 通道。
 - **WS backpressure 现状记录**：websockets legacy `serve` 必须传 `max_queue=None`（`agent_ws_server.py:496`）——legacy 协议默认有界接收队列，被不读数据的对端填满后帧处理（含 ping/pong）阻塞，长流水线大量 delta 下可能触发 ping_timeout 断连。`ImportError` 回退的新 API `websockets.serve` 分支（498-508）**未传 max_queue**（现状记录；改 WS 层须两分支同步）。
 
@@ -253,7 +253,7 @@ executor chunk → 工具层 skip/映射/剥 id（[[S_08]]）→ `parent_session
 
 ### P5 带外推送旁路
 
-所有 Turbo 入口优先读取 outer_todo_active，未绑定时按 get_current_task_id() 是否非空判断。无活动外层待办时，完整入口转发节点的 task.start、task.update、task.complete 并保留内部任务 ID。分段入口仅发布加速器级 task.update，普通输出移除内部任务 ID。两种入口均仅对 task.update 另经 send_push 推送，见 [[F_16]]。有活动待办时过滤内部任务事件并移除其他事件的内部任务 ID。已登记任务的终态补发条件见 [[S_08]]、[[F_15]]。
+所有 Turbo 入口优先读取 outer_todo_active，未绑定时按 get_current_task_id() 是否非空判断。无活动外层待办时，完整入口转发节点的 task.start、task.update、task.complete 并保留内部任务 ID。分段入口仅发布加速器级 task.update，普通输出移除内部任务 ID（见 [[F_16]]）。两种入口均仅允许 `task.update` 走 OOB，`task.start` 和 `task.complete` 只走 FIFO。完整流程、分段、批次及终态补发共用本次调用的投递状态。`send_push` 送达数为正时不写 FIFO 副本，未送达时从当前快照起固定走 FIFO，直到本次调用结束（见 B13）。仅在 OOB 送达或 FIFO 写入成功后更新槽位登记（见 [[S_08]] 不变量 4 和 16、[[B_40]]）。有活动待办时过滤内部任务事件并移除其他事件的内部任务 ID。已登记任务的终态补发条件见 [[S_08]]、[[F_15]]。
 
 ### P6 HITL 发卡与暂停收口（adapter 侧）
 
@@ -287,7 +287,7 @@ AbortError 透传到工具层 → 返回 `__skill_turbo_hitl__` 标记 dict → 
 | B10 | 沙箱关闭残留 | `sandbox_config_rpc` 关沙箱时清 Runner.resource_mgr sysop 残留，防 `environment._resolve_sys_operation` 兜底命中已关闭实例 | 无 |
 | B11 | parent_session 为 None | task 事件 drop 并告警（任务列表到不了前端）；resume 侧 session_id 缺失仅告警继续（checkpointer key 可能 miss） | 无专项 |
 | B12 | rail 构建失败 | 两个 rail 工厂异常安全返回 None，不阻塞 adapter 初始化（缺指南注入/交付总结但加速仍可运行） | 无 |
-| B13 | send_push 0 送达 | 无订阅者 / 编码失败 / 过滤无匹配 / sink 全败 → warning + return 0；调用方必须以返回值判定成败（N4） | 任务快照带外推送记录送达数，父流转发不依赖带外推送成功 |
+| B13 | send_push 0 送达 | 无订阅者 / 编码失败 / 过滤无匹配 / sink 全败 → warning + return 0；调用方必须以返回值判定成败（N4） | `send_push` 返回 0、推送不可用或发生普通异常时，当前及本次工具调用的后续 `task.update` 快照均走 FIFO，下一次调用重新尝试 OOB |
 | B14 | ③ 先于 ② 部署 | 新引擎进程扫不到外部 turbo_codes → 清单为空 → PromptRail 不注入 + planner 无匹配 → `SkillTurboNotHandled` 降级（用户表现为"加速不生效"而非报错；只能靠部署顺序与验证日志预防） | 无（部署顺序预防） |
 | B15 | gateway 帧误判 | `chat.error` + is_complete 会被 normalize 为 E2A final FAILED、前端清 activeRequestIdRef 终结本轮——这正是降级路径禁止发 chat.error 的边界（[[S_07]]/[[S_08]]），改事件桥时须逐帧推演 | 部分：test_exit_path_frames（E10/E11 禁发 chat.error）；gateway 帧归 gateway 侧 |
 
