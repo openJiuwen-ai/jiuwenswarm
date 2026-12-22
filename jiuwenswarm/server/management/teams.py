@@ -1277,6 +1277,11 @@ class TeamsManagement:
             session_id or "-",
             len(teams),
         )
+        owner_stopped = False
+        if session_id:
+            owner_stopped = (get_session_metadata(session_id) or {}).get(
+                "organization_owner_stopped", False,
+            )
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=channel_id,
@@ -1285,9 +1290,7 @@ class TeamsManagement:
                 "session_id": session_id, "teams": teams, "default_team_id": default_team_id,
                 "expert_requests": host._expert_request_snapshot(session_id),
                 "organization_requests": host._organization_request_snapshot(session_id),
-                "organization_owner_stopped": (get_session_metadata(session_id) or {}).get(
-                    "organization_owner_stopped", False,
-                ),
+                "organization_owner_stopped": owner_stopped,
             },
         )
         wire = host.services.encode_response(resp, response_id=request.request_id)
