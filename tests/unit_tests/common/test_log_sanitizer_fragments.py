@@ -1,10 +1,12 @@
 """Regressions for wide logs containing many independent JSON fragments."""
 
+import base64
 import json
 import logging
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -290,3 +292,206 @@ def test_record_size_boundary_is_utf8_bytes(multibyte):
     assert json.loads(utils.mask_sensitive(over_limit)) == {
         "api_key": utils._masked_with_fp(secret), "data": padding + "!",
     }
+
+
+def _pem_marker(kind: str, label: str) -> str:
+    """Return a PEM armor marker, e.g. the BEGIN line of a private key block."""
+    return f"-----{kind} {label}-----"
+
+
+def _fake_private_key_block(
+    label: str = "RSA PRIVATE KEY", newline: str = "\n", line_count: int = 4
+) -> tuple[str, str]:
+    """Build a fake PEM block and return it together with its body.
+
+    Every body line is base64 of a filler string around a phone-shaped digit run, so
+    a PII rule that ran before the block rule would alter the body. Nothing here is
+    key material.
+    """
+    lines = []
+    for index in range(line_count):
+        filler = base64.urlsafe_b64encode(f"fake-private-key-line-{index}".encode()).decode()
+        lines.append(filler + "13800138000" + filler)
+    body = newline.join(lines)
+    block = _pem_marker("BEGIN", label) + newline + body + newline + _pem_marker("END", label) + newline
+    return block, body
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    "label",
+    [
+        "PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "DSA PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ],
+)
+def test_private_key_block_is_masked_whole(label: str, newline: str):
+    block, body = _fake_private_key_block(label, newline)
+    text = "request body:\n" + block + "status=ok"
+
+    sanitized = utils.mask_sensitive(text)
+
+    assert sanitized == (
+        "request body:\n"
+        + _pem_marker("BEGIN", label)
+        + newline
+        + utils._masked_with_fp(body)
+        + newline
+        + _pem_marker("END", label)
+        + newline
+        + "status=ok"
+    )
+
+
+def test_private_key_block_on_a_single_line_is_masked():
+    _, body = _fake_private_key_block(line_count=1)
+    text = f"key={_pem_marker('BEGIN', 'PRIVATE KEY')}{body}{_pem_marker('END', 'PRIVATE KEY')} tail"
+
+    assert utils.mask_sensitive(text) == (
+        "key=" + _pem_marker("BEGIN", "PRIVATE KEY") + utils._masked_with_fp(body)
+        + _pem_marker("END", "PRIVATE KEY") + " tail"
+    )
+
+
+@pytest.mark.parametrize("decodable", [False, True])
+def test_private_key_block_inside_serialized_string_is_masked(decodable: bool):
+    block, body = _fake_private_key_block()
+    begin, end = _pem_marker("BEGIN", "RSA PRIVATE KEY"), _pem_marker("END", "RSA PRIVATE KEY")
+    if decodable:
+        message = json.dumps({"role": "user", "content": "prefix " + block, "tail": "suffix"})
+    else:
+        message = "payload=" + repr({"content": "prefix " + block})
+
+    sanitized = utils.mask_sensitive(message)
+
+    if decodable:
+        assert json.loads(sanitized) == {
+            "role": "user",
+            "content": "prefix " + begin + "\n" + utils._masked_with_fp(body) + "\n" + end + "\n",
+            "tail": "suffix",
+        }
+        return
+    # The block stays escaped, so the fingerprint covers the escaped body.
+    escaped_body = "\\n" + body.replace("\n", "\\n") + "\\n"
+    assert sanitized == (
+        "payload={'content': 'prefix " + begin + utils._masked_with_fp(escaped_body) + end + "\\n'}"
+    )
+
+
+def test_private_key_block_under_sensitive_key_is_masked_as_a_value():
+    block, _ = _fake_private_key_block()
+
+    sanitized = json.loads(utils.mask_sensitive(json.dumps({"private_key": block})))
+
+    assert sanitized == {"private_key": utils._masked_with_fp(block)}
+
+
+def test_private_key_block_without_end_marker_masks_remaining_text():
+    block, body = _fake_private_key_block()
+    truncated, _ = block.split(_pem_marker("END", "RSA PRIVATE KEY"))
+    text = "request body:\n" + truncated + "trailing detail: disk full"
+
+    sanitized = utils.mask_sensitive(text)
+
+    assert body not in sanitized
+    assert sanitized == (
+        "request body:\n" + _pem_marker("BEGIN", "RSA PRIVATE KEY") + "\n"
+        + utils._masked_with_fp(body + "\n" + "trailing detail: disk full")
+    )
+
+
+def test_private_key_header_followed_by_text_masks_remaining_text():
+    # A header cannot be told apart from a truncated block once anything but
+    # whitespace follows it, so the rest of the text is treated as key material.
+    header = _pem_marker("BEGIN", "PRIVATE KEY")
+    text = f"expected {header} at the start of the file\nnext line"
+
+    assert utils.mask_sensitive(text) == (
+        f"expected {header} " + utils._masked_with_fp("at the start of the file\nnext line")
+    )
+
+
+def test_bare_private_key_header_leaves_text_untouched():
+    text = f"expected {_pem_marker('BEGIN', 'PRIVATE KEY')}   \n\n"
+
+    assert utils.mask_sensitive(text) == text
+
+
+def test_multiple_private_key_blocks_are_masked_independently():
+    first_block, first_body = _fake_private_key_block("RSA PRIVATE KEY")
+    second_block, second_body = _fake_private_key_block("EC PRIVATE KEY")
+    text = first_block + "middle\n" + second_block + "end"
+
+    sanitized = utils.mask_sensitive(text)
+
+    assert sanitized == (
+        _pem_marker("BEGIN", "RSA PRIVATE KEY") + "\n" + utils._masked_with_fp(first_body) + "\n"
+        + _pem_marker("END", "RSA PRIVATE KEY") + "\nmiddle\n"
+        + _pem_marker("BEGIN", "EC PRIVATE KEY") + "\n" + utils._masked_with_fp(second_body) + "\n"
+        + _pem_marker("END", "EC PRIVATE KEY") + "\nend"
+    )
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_private_key_masking_is_idempotent(closed: bool):
+    block, _ = _fake_private_key_block()
+    text = "request body:\n" + (block if closed else block.split("-----END")[0] + "trailing")
+
+    once = utils.mask_sensitive(text)
+
+    assert utils.mask_sensitive(once) == once
+    assert utils._sanitize_record_text(once) == once
+
+
+def test_source_record_factory_masks_private_key_block_and_restores_state():
+    block, body = _fake_private_key_block()
+    factory = logging.getLogRecordFactory()
+    installed = utils._source_record_masking_installed
+    failures = utils._source_masking_failures
+    try:
+        logging.setLogRecordFactory(logging.LogRecord)
+        utils._source_record_masking_installed = False
+        utils.install_source_record_masking()
+
+        # The framework LLM logger sits outside the jiuwenswarm namespace and relies
+        # on the record factory alone for masking.
+        record = logging.getLogRecordFactory()(
+            "openjiuwen.harness.llm", logging.DEBUG, __file__, 1, "%s", ("request body:\n" + block,), None,
+        )
+
+        assert utils._source_masking_failures == failures
+        assert record.jiuwen_sensitive_sanitized is True
+        assert record.args == ()
+        assert record.getMessage() == (
+            "request body:\n" + _pem_marker("BEGIN", "RSA PRIVATE KEY") + "\n"
+            + utils._masked_with_fp(body) + "\n" + _pem_marker("END", "RSA PRIVATE KEY") + "\n"
+        )
+    finally:
+        logging.setLogRecordFactory(factory)
+        utils._source_record_masking_installed = installed
+        utils._source_masking_failures = failures
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        (_pem_marker("BEGIN", "PRIVATE KEY") + " filler\n") * 20_000,
+        _pem_marker("BEGIN", "PRIVATE KEY") + "\n" + "fakebody" * 40_000,
+        (_pem_marker("BEGIN", "PRIVATE KEY") + "\nfakebody\n" + _pem_marker("END", "PRIVATE KEY") + "\n")
+        * 20_000,
+    ],
+    ids=["unclosed-headers", "unclosed-body", "closed-blocks"],
+)
+def test_private_key_header_runs_stay_linear(text: str):
+    started = time.perf_counter()
+
+    sanitized = utils.mask_sensitive(text)
+
+    assert time.perf_counter() - started < 2.0
+    assert "filler" not in sanitized
+    assert "fakebody" not in sanitized

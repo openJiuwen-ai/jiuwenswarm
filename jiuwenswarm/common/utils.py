@@ -3493,6 +3493,25 @@ _CLI_FLAG_SENSITIVE_PATTERN = re.compile(
     r"access[_-]?token|refresh[_-]?token|apikey|authorization)"
     r"(?:[a-z0-9_-]*)(?:\s*=|',\s*'|\s+))([A-Za-z0-9\-._~+/]+=*)"
 )
+# Matches a whole PEM private key block: ``-----BEGIN <LABEL>-----`` through the END
+# marker, covering the common headers (PKCS#8 ``PRIVATE KEY``, PKCS#1 ``RSA PRIVATE
+# KEY``, ``EC PRIVATE KEY``, ``OPENSSH PRIVATE KEY``, ``PGP PRIVATE KEY BLOCK`` ...).
+# The block is not a key/value shape, so neither the KV patterns nor the quoted-value
+# scan can see it; it is listed separately. The body may span real newlines or carry
+# escaped ``\n`` sequences inside a serialized JSON/Python string.
+# Group 1: the BEGIN marker plus the whitespace after it (kept, so the block type stays
+# identifiable). Group 2: the key body (masked with a fingerprint).
+# A closed block ends at the next END marker. When no END marker follows (the log line
+# or the masking input was truncated), everything from the first body character to the
+# end of the text is treated as key material so a partial body cannot leak.
+_PEM_PRIVATE_KEY_LABEL_PATTERN = r"[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?"
+_PEM_PRIVATE_KEY_END_MARKER = rf"-----END {_PEM_PRIVATE_KEY_LABEL_PATTERN}-----"
+_PEM_PRIVATE_KEY_BLOCK_PATTERN = re.compile(
+    rf"(-----BEGIN {_PEM_PRIVATE_KEY_LABEL_PATTERN}-----\s*)"
+    rf"(\S(?:.*?\S)?(?=\s*{_PEM_PRIVATE_KEY_END_MARKER})"
+    rf"|(?![\s\S]*{_PEM_PRIVATE_KEY_END_MARKER})\S[\s\S]*)",
+    re.DOTALL,
+)
 _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     # 匹配 JWT（header.payload.signature 三段式，常见以 eyJ 开头）。
     re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
@@ -3752,6 +3771,12 @@ def _sanitize_plain_log_text(text: str) -> str:
 
     masked = protected
     masked = _DATA_IMAGE_PATTERN.sub("data:image/*;base64,******", masked)
+    # PEM private key blocks run before the key/value rules so the base64 body is
+    # neither partly consumed nor fingerprinted piecemeal by them.
+    # _PEM_PRIVATE_KEY_BLOCK_PATTERN: group 1 = BEGIN marker, group 2 = key body.
+    masked = _PEM_PRIVATE_KEY_BLOCK_PATTERN.sub(
+        lambda m: f"{m.group(1)}{_masked_with_fp(m.group(2))}", masked
+    )
     # _KV_SENSITIVE_PATTERN: 组1=键名, 组2=分隔符, 组4=值（组3/5 为可选引号）。
     masked = _KV_SENSITIVE_PATTERN.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(4))}", masked
