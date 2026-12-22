@@ -60,9 +60,10 @@ class InvokeToolTool(Tool):
             id=self.TOOL_ID,
             name=self.TOOL_NAME,
             description=(
-                "调用按需可见工具。入参 tool_name 须与 tools_search / 导航列表中的注册名一致，"
+                "仅用于调用当前 tools 列表中未直接提供的按需工具。"
+                "已在 tools 列表中的工具必须直接调用，不要通过 invoke_tool 代理。"
+                "入参 tool_name 须与 tools_search / 导航列表中的注册名一致，"
                 "arguments 根据 tools_search 返回的 input_schema 构造。"
-                "目标工具不在当前 tools schema 中时，须通过本工具间接执行。"
             ),
             input_params=_model_schema(InvokeToolInput),
             properties={"resilience": {"timeout_s": None}},
