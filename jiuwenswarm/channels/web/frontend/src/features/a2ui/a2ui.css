@@ -28,6 +28,16 @@ body .a2ui-surface [role="button"] {
   overflow-wrap: anywhere;
 }
 
+body .a2ui-surface .a2ui-button > button {
+  background-color: var(--color-control-emphasis);
+  color: var(--color-control-emphasis-text);
+  border-radius: var(--radius-full);
+}
+
+body .a2ui-surface .a2ui-button > button:hover:not(:disabled) {
+  background-color: var(--color-control-emphasis-hover);
+}
+
 /* ─── Horizontal scrollable containers (utility class) ─── */
 .a2ui-horizontal-scroll {
   overflow-x: auto;
