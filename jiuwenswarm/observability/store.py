@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -52,6 +53,7 @@ from jiuwenswarm.observability.retention import (
     RetentionRow,
     advance_checkpoint,
     checkpoint_sequence_heads,
+    is_kvc_management_request,
     plan_session_retention,
     record_view_facts,
 )
@@ -62,6 +64,7 @@ logger = logging.getLogger(__name__)
 # store. Archives retain their original schema for offline historical access.
 _SCHEMA_VERSION = 6
 _BUSY_TIMEOUT_MS = 5000
+_KVC_FLAG_CACHE_LIMIT = 4096
 # Serialized name of the OTLP span status code, used to skip parsing a payload
 # that cannot carry an error status. See ``_record_has_error``.
 _STATUS_CODE_KEY = b'"code"'
@@ -74,27 +77,33 @@ _TRAJECTORY_MODE_VALUES = tuple(
     sorted(SINGLE_AGENT_CANONICAL_MODES | TEAM_CANONICAL_MODES),
 )
 _TRAJECTORY_MODE_PLACEHOLDERS = ",".join("?" for _ in _TRAJECTORY_MODE_VALUES)
+# The current table stores running payloads inline and final payloads by
+# reference. Resolve the latter only when the current payload is empty.
+_KVC_REQUEST_SQL = """
+is_kvc_management_request(COALESCE(NULLIF(candidate.raw_json, X''), (
+    SELECT archived.raw_json FROM otlp_span_records AS archived
+    WHERE archived.trace_id = candidate.trace_id AND archived.span_id = candidate.span_id
+)))
+"""
+# CASE short-circuits before any payload lookup for traces with a mode.
+# A foreign mode always wins, even when the trace contains a KVC request.
+_TRACE_ELIGIBLE_SQL = f"""
+CASE
+    WHEN MAX(LOWER(NULLIF(TRIM(agent_mode), '')) NOT IN ({_TRAJECTORY_MODE_PLACEHOLDERS})) THEN 0
+    WHEN COUNT(NULLIF(TRIM(agent_mode), '')) > 0 THEN 1
+    ELSE EXISTS (
+        SELECT 1 FROM trajectory_current_records AS candidate
+        WHERE candidate.trace_id = traces.trace_id
+          AND {_KVC_REQUEST_SQL}
+    )
+END
+"""
 _ELIGIBLE_TRACES_CTE = f"""
 eligible_traces AS (
     SELECT trace_id
-    FROM trajectory_current_records
+    FROM trajectory_current_records AS traces
     GROUP BY trace_id
-    HAVING SUM(
-        CASE
-            WHEN agent_mode IS NOT NULL
-             AND TRIM(agent_mode) <> ''
-             AND LOWER(TRIM(agent_mode)) IN ({_TRAJECTORY_MODE_PLACEHOLDERS})
-            THEN 1 ELSE 0
-        END
-    ) > 0
-       AND SUM(
-        CASE
-            WHEN agent_mode IS NOT NULL
-             AND TRIM(agent_mode) <> ''
-             AND LOWER(TRIM(agent_mode)) NOT IN ({_TRAJECTORY_MODE_PLACEHOLDERS})
-            THEN 1 ELSE 0
-        END
-    ) = 0
+    HAVING {_TRACE_ELIGIBLE_SQL}
 )
 """
 
@@ -396,6 +405,14 @@ def _decode_payload(stored: bytes | None) -> bytes:
     return zlib.decompress(bytes(stored))
 
 
+def _is_stored_kvc_request(stored: bytes | None) -> bool:
+    """Read only mode-less candidates. A malformed span cannot grant visibility."""
+    try:
+        return is_kvc_management_request(_decode_payload(stored))
+    except (zlib.error, TypeError, ValueError, RecursionError, OverflowError):
+        return False
+
+
 class TrajectoryStore:
     """Single-threaded SQLite writer preserving raw bytes; zero days disables expiry."""
 
@@ -433,6 +450,7 @@ class TrajectoryStore:
             connection.execute("PRAGMA synchronous=NORMAL")
             connection.executescript(_SCHEMA_SQL)
             connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+            connection.create_function("is_kvc_management_request", 1, _is_stored_kvc_request)
             self._initialize_store_state(connection)
             self._abandon_running_current(connection)
             connection.commit()
@@ -522,7 +540,7 @@ class TrajectoryStore:
         incoming_trace_ids = sorted({record.trace_id for record in records})
         try:
             connection.execute("BEGIN IMMEDIATE")
-            eligibility_before = self._trace_eligibility(connection, incoming_trace_ids)
+            visible_before = self._visible_trace_ids(connection, incoming_trace_ids)
             for record in records:
                 if record.lifecycle != "final":
                     if self._upsert_current_record(connection, record):
@@ -642,14 +660,9 @@ class TrajectoryStore:
             # trace is reported as changed.
             changed_trace_ids.update(trace_id for _session, trace_id in frame_watermarks)
             changed_trace_ids.update(self._reconcile_orphans(connection, records))
-            eligibility_after = self._trace_eligibility(connection, incoming_trace_ids)
-            visible_trace_removed = any(
-                eligibility_before[trace_id][0]
-                and eligibility_before[trace_id][1]
-                and not eligibility_after[trace_id][1]
-                for trace_id in incoming_trace_ids
-            )
-            if visible_trace_removed:
+            # New traces cannot invalidate an existing reader's cursor.
+            visible_after = self._visible_trace_ids(connection, sorted(visible_before))
+            if visible_before - visible_after:
                 self._rotate_store_epoch(connection)
             else:
                 self._sync_max_ingest_seq(connection)
@@ -1126,12 +1139,14 @@ class TrajectoryStore:
             return 0
         rows_by_session: dict[str | None, list[RetentionRow]] = {}
         for row in connection.execute(
-            """
+            f"""
             SELECT session_id, trace_id, span_id, parent_span_id, agent_mode,
                    view_subject_id, view_subject_kind, view_subject_session_id, view_projected,
+                   CASE WHEN NULLIF(TRIM(agent_mode), '') IS NULL
+                        THEN {_KVC_REQUEST_SQL} ELSE 0 END AS is_kvc_request,
                    turn_id, turn_number, start_time_unix_nano,
                    observed_time_unix_nano, lifecycle, created_at, change_seq
-            FROM trajectory_current_records
+            FROM trajectory_current_records AS candidate
             ORDER BY change_seq ASC
             """
         ):
@@ -1492,58 +1507,25 @@ class TrajectoryStore:
         )
 
     @staticmethod
-    def _trace_eligibility(
+    def _visible_trace_ids(
         connection: sqlite3.Connection,
         trace_ids: Sequence[str],
-    ) -> dict[str, tuple[bool, bool]]:
-        states = {trace_id: (False, False) for trace_id in trace_ids}
+    ) -> set[str]:
+        """Apply the reader's visibility rule to just the traces in this batch."""
         if not trace_ids:
-            return states
+            return set()
         placeholders = ",".join("?" for _ in trace_ids)
         rows = connection.execute(
             f"""
-            SELECT trace_id,
-                   COUNT(*) AS record_count,
-                   SUM(
-                       CASE
-                           WHEN agent_mode IS NOT NULL
-                            AND TRIM(agent_mode) <> ''
-                            AND LOWER(TRIM(agent_mode)) IN (
-                                {_TRAJECTORY_MODE_PLACEHOLDERS}
-                            )
-                           THEN 1 ELSE 0
-                       END
-                   ) AS known_count,
-                   SUM(
-                       CASE
-                           WHEN agent_mode IS NOT NULL
-                            AND TRIM(agent_mode) <> ''
-                            AND LOWER(TRIM(agent_mode)) NOT IN (
-                                {_TRAJECTORY_MODE_PLACEHOLDERS}
-                            )
-                           THEN 1 ELSE 0
-                       END
-                   ) AS rejected_count
-            FROM otlp_span_records
+            SELECT trace_id
+            FROM trajectory_current_records AS traces
             WHERE trace_id IN ({placeholders})
             GROUP BY trace_id
+            HAVING {_TRACE_ELIGIBLE_SQL}
             """,
-            (
-                *_TRAJECTORY_MODE_VALUES,
-                *_TRAJECTORY_MODE_VALUES,
-                *trace_ids,
-            ),
-        ).fetchall()
-        for row in rows:
-            trace_id = str(row["trace_id"])
-            record_count = int(row["record_count"])
-            known_count = int(row["known_count"] or 0)
-            rejected_count = int(row["rejected_count"] or 0)
-            states[trace_id] = (
-                record_count > 0,
-                known_count > 0 and rejected_count == 0,
-            )
-        return states
+            (*trace_ids, *_trajectory_scope_params()),
+        )
+        return {str(row["trace_id"]) for row in rows}
 
     @staticmethod
     def _reconcile_orphans(
@@ -1679,6 +1661,25 @@ class AsyncTrajectoryReader:
         self.session_scoped = session_scoped
         self._usage_locks: dict[str, asyncio.Lock] = {}
         self._usage_cache: dict[str, dict[str, Any]] = {}
+        self._kvc_flags: dict[bytes, bool] = {}
+
+    def _cached_kvc_request(self, stored: bytes | None) -> bool:
+        """Avoid decoding the same mode-less span on every poll or page.
+
+        Key by the compressed contents so revisions and rebuilt stores cannot
+        reuse stale flags. Keep neither the request body nor a database handle.
+        """
+        if not isinstance(stored, bytes) or not stored:
+            return False
+        digest = hashlib.sha256(stored).digest()
+        cached = self._kvc_flags.get(digest)
+        if cached is not None:
+            return cached
+        result = _is_stored_kvc_request(stored)
+        if len(self._kvc_flags) >= _KVC_FLAG_CACHE_LIMIT:
+            self._kvc_flags.clear()
+        self._kvc_flags[digest] = result
+        return result
 
     async def get_session_request_usage(
         self,
@@ -2409,6 +2410,11 @@ class AsyncTrajectoryReader:
             # never as rows this reader would misinterpret.
             await connection.close()
             return None
+        try:
+            await connection.create_function("is_kvc_management_request", 1, self._cached_kvc_request)
+        except BaseException:
+            await connection.close()
+            raise
         return connection
 
 
@@ -2686,6 +2692,7 @@ def _retention_row(row: sqlite3.Row) -> RetentionRow:
         subject_kind=str(row["view_subject_kind"]),
         subject_session_id=row["view_subject_session_id"],
         projected=bool(row["view_projected"]),
+        model_request_management=bool(row["is_kvc_request"]),
         turn_id=row["turn_id"],
         turn_number=None if row["turn_number"] is None else int(row["turn_number"]),
         start_time_unix_nano=int(row["start_time_unix_nano"]),
@@ -2863,11 +2870,8 @@ def _unique_text_hint(rows: Sequence[sqlite3.Row], column: str) -> str | None:
 
 
 def _trajectory_scope_params() -> tuple[Any, ...]:
-    """Return parameters for the trace-level single-Agent eligibility CTE."""
-    return (
-        *_TRAJECTORY_MODE_VALUES,
-        *_TRAJECTORY_MODE_VALUES,
-    )
+    """Return the mode allowlist for the trace eligibility expression."""
+    return _TRAJECTORY_MODE_VALUES
 
 
 async def _session_revision_watermark(

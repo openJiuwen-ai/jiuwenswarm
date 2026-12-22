@@ -53,8 +53,18 @@ const KIND_LABEL: Record<TrajectoryCellKind, string> = {
   context: 'CONTEXT',
   compacted: 'COMPACTED',
   message: 'ASSISTANT',
+  agent_hint: 'PROVIDER',
   tool: 'TOOL',
   subtool: 'SUBTOOL',
+}
+
+function cellKindLabel(cell: TrajectoryCellProps): string {
+  if (cell.kind !== 'agent_hint') return KIND_LABEL[cell.kind]
+  return cell.agentHintManagement === true ? 'KVC' : 'PROVIDER'
+}
+
+function agentHintKindClass(cell: TrajectoryCellProps): string {
+  return cell.agentHintManagement === true ? css.kvcLifecycle : css.providerDispatch
 }
 
 function ToolWrenchIcon(): ReactNode {
@@ -124,6 +134,7 @@ const KIND_ICON: Record<TrajectoryCellKind, ReactNode> = {
   context: <InformationIcon />,
   compacted: <CompactedIcon />,
   message: <IconSparkle16 size={13} />,
+  agent_hint: <InformationIcon />,
   tool: <ToolWrenchIcon />,
   subtool: <ToolWrenchIcon />,
 }
@@ -2529,7 +2540,7 @@ export function TrajectoryTable({
                         ? `Collapsed ${record.collapsedSummaryKind} summary, ${record.collapsedSummary}`
                         : isRequestOnly
                           ? `Request ${request ?? ''}, compaction`
-                          : `${request === undefined ? '' : `Request ${request}, `}${KIND_LABEL[record.cell.kind]}, ${listDisplayText || 'no content'}`}
+                          : `${request === undefined ? '' : `Request ${request}, `}${cellKindLabel(record.cell)}, ${listDisplayText || 'no content'}`}
                       aria-selected={!isCollapsedSummary && !isRequestOnly && selectedIndex === record.cell.index}
                       data-kind={record.cell.kind}
                       data-trajectory-row-key={trajectoryVirtualRecordKey(record)}
@@ -2667,6 +2678,8 @@ export function TrajectoryTable({
                                         ? css.compacted
                                         : record.cell.kind === 'tool'
                                           ? css.toolAmber
+                                          : record.cell.kind === 'agent_hint'
+                                            ? agentHintKindClass(record.cell)
                                           : record.cell.kind === 'message'
                                             ? css.assistantVioletBright
                                             : record.cell.kind === 'subtool'
@@ -2678,7 +2691,7 @@ export function TrajectoryTable({
                                 data-variant={record.cell.kind}
                               >
                                 <Tooltip
-                                  label={KIND_LABEL[record.cell.kind]}
+                                  label={cellKindLabel(record.cell)}
                                   side="right"
                                 >
                                   <span className={css.kindTagIcon} aria-hidden="true">
@@ -2686,7 +2699,7 @@ export function TrajectoryTable({
                                   </span>
                                 </Tooltip>
                                 <span className={css.kindTagLabel}>
-                                  {KIND_LABEL[record.cell.kind]}
+                                  {cellKindLabel(record.cell)}
                                 </span>
                               </span>
                             </span>
@@ -2875,6 +2888,8 @@ export function TrajectoryTable({
                             ? css.compacted
                             : selected.cell.kind === 'tool'
                               ? css.toolAmber
+                              : selected.cell.kind === 'agent_hint'
+                                ? agentHintKindClass(selected.cell)
                               : selected.cell.kind === 'message'
                                 ? css.assistantVioletBright
                                 : selected.cell.kind === 'subtool'
@@ -2882,7 +2897,7 @@ export function TrajectoryTable({
                                   : css[selected.cell.kind]
                       }`}
                       >
-                        {KIND_LABEL[selected.cell.kind]}
+                        {cellKindLabel(selected.cell)}
                       </span>
                       <span className={css.detailsLocation}>
                         {selected.cell.kind === 'compacted'
@@ -3290,10 +3305,20 @@ export function TrajectoryTable({
                       {statusLabel(selectedState)}
                     </dd>
                   </div>
+                  {selected.cell.kind === 'agent_hint'
+                    && selected.cell.agentHintManagement === true
+                    && selected.cell.agentHintFailureReason !== undefined && (
+                    <div>
+                      <dt>Failure reason</dt>
+                      <dd className={css.error}>{selected.cell.agentHintFailureReason}</dd>
+                    </div>
+                  )}
                   {selected.cell.kind === 'message' && (
                     <TokenRows cell={selected.cell} />
                   )}
-                  {(selected.cell.kind === 'user' || selected.cell.kind === 'context') && (
+                  {(selected.cell.kind === 'user'
+                    || selected.cell.kind === 'context'
+                    || selected.cell.kind === 'agent_hint') && (
                     <div>
                       <dt>Duration</dt>
                       <dd>{formatElapsedSeconds(selected.cell.timeSeconds)}</dd>

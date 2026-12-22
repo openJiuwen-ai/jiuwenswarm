@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from jiuwenswarm.runtime.session_lifecycle import (
     RuntimeParticipantRegistry,
     SessionDescriptor,
+    SessionForegroundEvent,
+    SessionInputIntentDisposition,
+    SessionInputIntentEvent,
     SessionKind,
     SessionLifecycleTarget,
 )
@@ -17,6 +23,9 @@ from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_owner impo
 )
 from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_session_lifecycle_participant import (
     KVCacheSessionLifecycleParticipant,
+)
+from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_task_guard import (
+    KVCGuardActionRequest,
 )
 
 
@@ -103,6 +112,69 @@ async def test_owner_off_on_off_on_keeps_terminal_delete_registration(
 
 
 @pytest.mark.asyncio
+async def test_disabled_participant_cancels_queued_activity_and_rejects_new_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    participant = KVCacheSessionLifecycleParticipant(_Runtime())
+    started = asyncio.Event()
+
+    async def dispatch(_action: KVCGuardActionRequest) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(participant, "_dispatch", dispatch)
+    action = KVCGuardActionRequest(
+        action="prefetch",
+        session_id="session-a",
+        is_team=False,
+    )
+    participant._schedule(action)
+    await started.wait()
+
+    await participant.set_activity_enabled(False)
+    assert participant._tasks == set()
+
+    participant._schedule(action)
+    await asyncio.sleep(0)
+    assert participant._tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_agent_config_reload_synchronizes_process_kvc_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.agent_manager import AgentManager
+
+    owner = type("Owner", (), {"set_enabled": AsyncMock()})()
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_owner."
+        "get_kv_cache_application_owner",
+        lambda: owner,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider."
+        "is_kv_cache_affinity_enabled",
+        lambda _config: False,
+    )
+    manager = AgentManager.__new__(AgentManager)
+    manager._reload_lock = asyncio.Lock()
+    manager._latest_env_overrides = {}
+    manager._last_reload_fingerprint = None
+    manager._latest_effective_config = {}
+    manager.agents = {}
+    manager.warm_pool = SimpleNamespace(refresh=AsyncMock())
+
+    await manager.reload_agents_config(
+        {"react": {"context_engine_config": {"enable_kv_cache_affinity": False}}},
+        None,
+        reload_scopes={"agent_runtime"},
+    )
+    await asyncio.sleep(0)
+
+    owner.set_enabled.assert_awaited_once_with(False)
+
+
+@pytest.mark.asyncio
 async def test_delete_participant_release_is_independent_of_before_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -125,6 +197,11 @@ async def test_delete_participant_release_is_independent_of_before_delete(
             return True
 
     monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider."
+        "session_has_kv_cache_affinity_capability",
+        lambda _session_id: True,
+    )
+    monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_task_guard."
         "get_session_kv_cache_task_guard",
         lambda: _Guard(),
@@ -143,6 +220,42 @@ async def test_delete_participant_release_is_independent_of_before_delete(
     await participant.delete_committed(_target())
 
     assert events == ["before", "release", "restore", "forget"]
+
+
+@pytest.mark.asyncio
+async def test_non_affinity_session_does_not_emit_kvc_lifecycle_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    participant = KVCacheSessionLifecycleParticipant(_Runtime())
+    guard = SimpleNamespace(
+        set_foreground=pytest.fail,
+        prepare=pytest.fail,
+        delete=pytest.fail,
+    )
+    monkeypatch.setattr(participant, "_guard", lambda: guard)
+    monkeypatch.setattr(participant, "_schedule", pytest.fail)
+    monkeypatch.setattr(participant, "_target_supports_affinity", lambda _target: False)
+    target = _target()
+
+    disposition = await participant.session_input_intent(
+        SessionInputIntentEvent(
+            target=target,
+            has_history=True,
+            intent_id="intent-a",
+        )
+    )
+    await participant.foreground_changed(
+        SessionForegroundEvent(
+            target=target,
+            view_id="view-a",
+            visible=False,
+            has_history=True,
+        )
+    )
+    await participant.before_delete(target)
+    await participant.release_resources(target)
+
+    assert disposition is SessionInputIntentDisposition.NOT_NEEDED
 
 
 @pytest.mark.asyncio

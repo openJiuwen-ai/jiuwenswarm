@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from agent_gateway.common.model_selection import ModelSelection
 from openjiuwen.core.kv_cache.kv_cache_types import KVCacheIdentity
 from jiuwenswarm.server.runtime.session.kv_cache import kv_cache_application_runtime
 from jiuwenswarm.server.runtime.session.kv_cache import kv_cache_model_provider
@@ -89,6 +90,55 @@ def test_application_runtime_initialization_failure_is_fail_open(
     )
 
     assert kv_cache_application_runtime.get_kv_cache_runtime() is None
+
+
+@pytest.mark.parametrize(
+    ("selection", "capable", "expected"),
+    [
+        (ModelSelection(type="model", id="affinity-model"), True, True),
+        (ModelSelection(type="model", id="plain-model"), False, False),
+        (ModelSelection(type="model_group", id="group-a"), True, False),
+        (None, True, False),
+    ],
+)
+def test_session_capability_follows_selected_model_only(
+    monkeypatch: pytest.MonkeyPatch,
+    selection: ModelSelection | None,
+    capable: bool,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(
+        kv_cache_model_provider,
+        "get_session_model_selection",
+        lambda _session_id: selection,
+    )
+
+    class _Catalog:
+        def __init__(self, _config=None) -> None:
+            pass
+
+        @staticmethod
+        def get_model(model_id: str) -> dict:
+            return {
+                "entry": {
+                    "model_id": model_id,
+                    "model_client_config": {
+                        "model_name": model_id,
+                        "extensions": {
+                            "kv_cache": {
+                                "mode": "affinity" if capable else "none",
+                            },
+                        },
+                    },
+                },
+            }
+
+    monkeypatch.setattr(kv_cache_model_provider, "ModelCatalog", _Catalog)
+
+    assert (
+        kv_cache_model_provider.session_has_kv_cache_affinity_capability("session-a")
+        is expected
+    )
 
 
 @pytest.mark.asyncio

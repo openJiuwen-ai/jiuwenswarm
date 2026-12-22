@@ -153,6 +153,9 @@ class KVCacheApplicationOwner:
                         return
                 else:
                     self._state = KVCacheApplicationState.ENABLED
+                    participant = self._participant
+                    if participant is not None:
+                        await participant.set_activity_enabled(True)
             else:
                 if self._state is KVCacheApplicationState.DISABLED:
                     return
@@ -161,6 +164,10 @@ class KVCacheApplicationOwner:
                 self._state = KVCacheApplicationState.TERMINAL_ONLY
             for registry in tuple(self._registrations):
                 self._publish(registry)
+            if not enabled:
+                participant = self._participant
+                if participant is not None:
+                    await participant.set_activity_enabled(False)
 
     async def _release_registry(
         self,

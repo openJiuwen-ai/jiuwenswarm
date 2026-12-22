@@ -1930,6 +1930,23 @@ class AgentManager:
                     effective_config = get_config()
                 except Exception:
                     effective_config = None
+            # The KVC participant is process-owned rather than agent-owned, so
+            # rebuilding agent adapters does not update its publication state.
+            # Synchronize it explicitly on every config reload. This must run
+            # before fingerprint deduplication: a persisted affinity switch can
+            # change while the cached agent topology remains identical.
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_owner import (
+                get_kv_cache_application_owner,
+            )
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider import (
+                is_kv_cache_affinity_enabled,
+            )
+
+            await get_kv_cache_application_owner().set_enabled(
+                is_kv_cache_affinity_enabled(
+                    effective_config if isinstance(effective_config, dict) else None
+                )
+            )
             if not scope_set or "model" in scope_set:
                 from jiuwenswarm.server.runtime.managed_memory_http import (
                     managed_memory_http,

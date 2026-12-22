@@ -20,6 +20,19 @@
   background: var(--dsw-alias-bg-layer-2);
 }
 
+.plot[data-lane-count='4'],
+.plot[data-lane-count='5'] {
+  grid-template-columns: 104px minmax(0, 1fr);
+}
+
+.plot[data-lane-count='4'] {
+  height: 102px;
+}
+
+.plot[data-lane-count='5'] {
+  height: 124px;
+}
+
 .labels {
   position: relative;
   border-right: 1px solid var(--dsw-alias-border-l1);
@@ -49,6 +62,14 @@
 
 .labels span:nth-child(3) {
   top: 56px;
+}
+
+.labels span:nth-child(4) {
+  top: 78px;
+}
+
+.labels span:nth-child(5) {
+  top: 100px;
 }
 
 .track {
@@ -153,6 +174,22 @@
     var(--dsw-alias-state-success-primary) 68%,
     var(--dsw-alias-label-secondary)
   );
+}
+
+.span[data-timeline-span='agent_hint'] {
+  border: 1px solid var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+  opacity: 1;
+}
+
+.span[data-timeline-span='agent_hint'][data-agent-hint-management='false'] {
+  border-style: dashed;
+  background: transparent;
+}
+
+.span[data-timeline-span='agent_hint'][data-agent-hint-management='true'] {
+  border-color: #d3ac32;
+  background: color-mix(in srgb, #ffd84d 52%, var(--dsw-alias-bg-layer-2));
 }
 
 /* Two-tone block: the leading share is TTFT under recorded time, reasoning on an

@@ -14,6 +14,7 @@ export type TrajectoryCellKind =
   | 'context'
   | 'compacted'
   | 'message'
+  | 'agent_hint'
   | 'tool'
   | 'subtool'
 
@@ -67,6 +68,12 @@ export interface TrajectoryCell {
   /** Stable logical position inside one request when wall-clock timestamps overlap. */
   behaviorOrder?: number
   messageSource?: unknown
+  /** True for an agent-hint request whose context_management asks for an edit. */
+  agentHintManagement?: boolean
+  /** Inference-side result for a completed KVC management request. */
+  agentHintOperationStatus?: boolean
+  /** Minimal provider failure reason; absent for successful management requests. */
+  agentHintFailureReason?: string
   /** Original one-Span OTLP export request for the generic OTel inspector. */
   traceDetail?: unknown
   requestOnly?: boolean
