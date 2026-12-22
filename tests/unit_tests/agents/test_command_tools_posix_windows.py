@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -223,6 +224,168 @@ class TestResolveExecutionPlanNonWindows:
     def test_auto_routes_to_bash(self) -> None:
         plan, use_shell, resolved_shell = _resolve_execution_plan("mkdir -p dir", "auto")
         assert resolved_shell in ("bash", "sh")
+
+
+class TestResolveExecutionPlanNonWindowsSimulated:
+    """Cross-platform coverage for the POSIX no-shell fallback (not OS-dependent)."""
+
+    @pytest.fixture(autouse=True)
+    def _simulate_posix_without_shell(self, monkeypatch) -> None:
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: False)
+        monkeypatch.setattr(command_tools, "_posix_shell_candidates", lambda name: [])
+        monkeypatch.setattr(command_tools.os.path, "exists", lambda path: True)
+        monkeypatch.setattr(command_tools.os, "access", lambda path, mode: False)
+
+    def test_auto_direct_argv(self) -> None:
+        plan, use_shell, resolved_shell = _resolve_execution_plan("echo ok", "auto")
+        assert resolved_shell == "direct"
+        assert use_shell is False
+        assert plan == ["echo", "ok"]
+
+    @pytest.mark.parametrize(
+        "command",
+        ["echo ok | grep ok", "echo ok > out.txt", "cd /tmp && ls", "FOO=bar echo ok", "echo $HOME", "cd /tmp"],
+    )
+    def test_auto_complex_rejected(self, command: str) -> None:
+        with pytest.raises(RuntimeError) as exc_info:
+            _resolve_execution_plan(command, "auto")
+        assert "No executable POSIX shell" in str(exc_info.value)
+
+    def test_explicit_sh_raises(self) -> None:
+        with pytest.raises(RuntimeError) as exc_info:
+            _resolve_execution_plan("echo ok", "sh")
+        assert "No executable POSIX shell" in str(exc_info.value)
+
+    def test_available_unix_shell_raises(self) -> None:
+        with pytest.raises(RuntimeError) as exc_info:
+            command_tools._available_unix_shell(False)
+        assert "No executable POSIX shell" in str(exc_info.value)
+
+    def test_auto_prefers_bash_login_shell_then_sh_then_direct(self, monkeypatch) -> None:
+        candidates = {"bash": ["/usr/bin/bash"], "sh": ["/bin/sh"]}
+        monkeypatch.setattr(command_tools, "_posix_shell_candidates", lambda name: candidates.get(name, []))
+        plans = command_tools._resolve_execution_plans("echo ok", "auto")
+        assert plans == (
+            (["/usr/bin/bash", "-lc", "echo ok"], False, "bash"),
+            (["/bin/sh", "-c", "echo ok"], False, "sh"),
+            (["echo", "ok"], False, "direct"),
+        )
+
+    def test_auto_keeps_direct_plan_after_shell_candidates(self, monkeypatch) -> None:
+        candidates = ["/data/app/bin/sh"]
+        monkeypatch.setattr(
+            command_tools,
+            "_posix_shell_candidates",
+            lambda name: candidates if name == "sh" else [],
+        )
+        plans = command_tools._resolve_execution_plans("echo ok", "auto")
+        assert [plan[2] for plan in plans] == ["sh", "direct"]
+
+    def test_explicit_bash_returns_all_candidates(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            command_tools,
+            "_posix_shell_candidates",
+            lambda name: ["/data/app/bin/bash", "/bin/bash"] if name == "bash" else [],
+        )
+        plans = command_tools._resolve_execution_plans("echo ok", "bash")
+        assert plans == (
+            (["/data/app/bin/bash", "-lc", "echo ok"], False, "bash"),
+            (["/bin/bash", "-lc", "echo ok"], False, "bash"),
+        )
+
+    @pytest.mark.asyncio
+    async def test_explicit_bash_rotates_on_eacces(self, monkeypatch, tmp_path) -> None:
+        calls = []
+
+        class FakeProc:
+            pid = 789
+            returncode = 0
+            stdout = None
+            stdin = None
+            stderr = None
+
+            def poll(self):
+                return 0
+
+            def communicate(self, timeout=None):
+                return "ok", ""
+
+        def fake_popen(plan, **kwargs):
+            calls.append(plan[0])
+            if len(calls) == 1:
+                raise PermissionError(errno.EACCES, "denied", plan[0])
+            return FakeProc()
+
+        monkeypatch.setattr(
+            command_tools,
+            "_posix_shell_candidates",
+            lambda name: ["/data/app/bin/bash", "/bin/bash"] if name == "bash" else [],
+        )
+        monkeypatch.setattr(command_tools.subprocess, "Popen", fake_popen)
+        result, resolved = command_tools._run_command_sync("echo ok", 5, tmp_path, "bash")
+        assert result.returncode == 0
+        assert resolved == "bash"
+        assert calls == ["/data/app/bin/bash", "/bin/bash"]
+
+    @pytest.mark.asyncio
+    async def test_sync_rotates_on_eacces(self, monkeypatch, tmp_path) -> None:
+        calls = []
+
+        class FakeProc:
+            pid = 123
+            returncode = 0
+            stdout = None
+            stdin = None
+            stderr = None
+
+            def poll(self):
+                return 0
+
+            def communicate(self, timeout=None):
+                return "ok", ""
+
+        def fake_popen(plan, **kwargs):
+            calls.append(plan[0])
+            if len(calls) == 1:
+                raise PermissionError(errno.EACCES, "denied", plan[0])
+            return FakeProc()
+
+        monkeypatch.setattr(command_tools, "_resolve_execution_plans", lambda command, shell_type: (
+            (["/data/app/bin/sh", "-c", command], False, "sh"),
+            (["/bin/bash", "-lc", command], False, "bash"),
+        ))
+        monkeypatch.setattr(command_tools.subprocess, "Popen", fake_popen)
+        result, resolved = command_tools._run_command_sync("echo ok", 5, tmp_path, "auto")
+        assert result.returncode == 0
+        assert resolved == "bash"
+        assert calls == ["/data/app/bin/sh", "/bin/bash"]
+
+    @pytest.mark.asyncio
+    async def test_background_rotates_on_eacces(self, monkeypatch, tmp_path) -> None:
+        calls = []
+
+        class FakeProc:
+            pid = 456
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(plan, **kwargs):
+            calls.append(plan[0])
+            if len(calls) == 1:
+                raise PermissionError(errno.EACCES, "denied", plan[0])
+            return FakeProc()
+
+        monkeypatch.setattr(command_tools, "_resolve_execution_plans", lambda command, shell_type: (
+            (["/data/app/bin/sh", "-c", command], False, "sh"),
+            (["/bin/bash", "-lc", command], False, "bash"),
+        ))
+        monkeypatch.setattr(command_tools.subprocess, "Popen", fake_popen)
+        pid, resolved, error = command_tools._run_command_background("sleep 1", tmp_path, "auto")
+        assert pid == 456
+        assert resolved == "bash"
+        assert error is None
+        assert calls == ["/data/app/bin/sh", "/bin/bash"]
 
 
 # ── _runtime_python_dir / Windows PATH hardening ────────────────────
