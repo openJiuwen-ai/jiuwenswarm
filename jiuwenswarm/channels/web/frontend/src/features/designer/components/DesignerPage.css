@@ -1919,6 +1919,11 @@
   }
 }
 
+/* Keep the previous outline measurable while the activity overlay is visible. */
+.designer-node.is-running[data-node-type="text"] .designer-node__text-preview {
+  visibility: hidden;
+}
+
 .designer-node__text-preview {
   margin: 0;
   width: 100%;
