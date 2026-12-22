@@ -387,6 +387,77 @@ def test_discovery_is_private_scoped_and_rejects_pid_reuse(tmp_path, monkeypatch
     assert endpoints.read_portal_port() is None
 
 
+@pytest.mark.parametrize("broken_member", ["create_time", "status", "oserror"])
+def test_liveness_check_failure_is_logged_and_still_rejected(tmp_path, monkeypatch, caplog, broken_member):
+    """A record whose owner cannot be probed stays rejected but explains itself.
+
+    Regression context: a long-lived web process whose psutil probes kept
+    failing made every proxy request report "Memory Portal is not running"
+    while the listener was healthy, and the silent ``except`` left no trace.
+    """
+    import errno
+    import logging
+
+    import psutil
+
+    def broken_process_factory(raising_member):
+        class BrokenProcess:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def create_time(self):
+                if raising_member == "create_time":
+                    raise psutil.NoSuchProcess(pid=self.pid)
+                return 1000.0
+
+            def status(self):
+                if raising_member == "status":
+                    raise psutil.AccessDenied(pid=self.pid)
+                return psutil.STATUS_RUNNING
+
+        return BrokenProcess
+
+    def fake_process_started(process, *, raising_member=broken_member):
+        # Linux reads /proc/<pid>/stat instead of process.create_time(), so a
+        # BrokenProcess member never raises there. Replace the helper itself
+        # to keep both platforms on one controlled failure path.
+        if raising_member == "create_time":
+            raise psutil.NoSuchProcess(pid=process.pid)
+        if raising_member == "oserror":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return "1000.0"
+
+    endpoints.publish_portal_endpoint(8137)
+    path = endpoints._endpoint_path()
+    original_record = path.read_text()
+    if broken_member == "status":
+        # 让时间戳比对通过，异常才发生在 status() 一侧
+        record = json.loads(original_record)
+        record["started"] = "1000.0"
+        path.write_text(json.dumps(record))
+    original_process = endpoints.psutil.Process
+    original_started = endpoints._process_started
+    monkeypatch.setattr(endpoints.psutil, "Process", broken_process_factory(broken_member))
+    monkeypatch.setattr(endpoints, "_process_started", fake_process_started)
+    try:
+        with caplog.at_level(logging.WARNING, logger="jiuwenswarm.common.memory_portal_endpoint"):
+            assert endpoints.read_portal_port() is None
+        assert "owner check failed" in caplog.text
+        assert "8137" in caplog.text
+        if broken_member == "oserror":
+            assert "OSError" in caplog.text
+            assert f"errno={errno.EMFILE}" in caplog.text
+        elif broken_member == "create_time":
+            assert "NoSuchProcess" in caplog.text
+        else:
+            assert "AccessDenied" in caplog.text
+    finally:
+        monkeypatch.setattr(endpoints.psutil, "Process", original_process)
+        monkeypatch.setattr(endpoints, "_process_started", original_started)
+        path.write_text(original_record)
+    assert endpoints.read_portal_port() == 8137
+
+
 def test_enterprise_routes_are_not_claimed(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
