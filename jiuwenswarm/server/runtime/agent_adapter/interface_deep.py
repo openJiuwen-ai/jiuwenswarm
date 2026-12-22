@@ -4682,6 +4682,35 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] idle session eviction task failed",
             )
 
+    @staticmethod
+    def _session_has_active_team_runtime(sid: str) -> bool:
+        """Return whether a team run is alive for the session (B_20261219_1800).
+
+        The idle eviction used to consult only adapter-internal registries. A
+        swarmflow run suspended on human approval keeps no adapter-side
+        counters alive, yet its stream task stays registered on the team
+        manager until the round ends — evicting the adapter here would kill
+        the run's execution context even while the Pod itself is kept alive.
+        """
+        from jiuwenswarm.agents.harness.team.team_manager import (
+            active_team_runtime_session_ids,
+        )
+
+        return sid in active_team_runtime_session_ids()
+
+    def managed_session_ids(self) -> set[str]:
+        """Session ids hosted by this adapter's session registry.
+
+        Tenant-pool TTL/LRU eviction disposes the whole manager when its slot
+        expires, and a swarmflow run suspended on human approval generates no
+        foreground requests to refresh that slot — the next request then
+        replaces the manager and the eviction callback kills the waiting
+        run's execution context in process (B_20261221_2120, defect B). The
+        run keepalive scan intersects these ids with its live-run session set
+        (stream-task freshness filtered) to keep hosting managers pinned.
+        """
+        return set(self._session_adapters)
+
     def _session_has_live_subagents(self, sid: str) -> bool:
         """Return whether the session-scoped adapter still holds live subagents.
 
@@ -4776,14 +4805,7 @@ class JiuWenSwarmDeepAdapter:
                         "_has_live_root_permission_owner",
                         None,
                     )
-                    live_permission_owner = callable(
-                        has_live_permission_owner
-                    ) and has_live_permission_owner(sid)
-                    if (
-                        live_permission_owner
-                        or adapter.is_session_active(sid)
-                        or adapter.is_deep_agent_executing_for_session(sid)
-                    ):
+                    if self._session_has_live_work(adapter, sid):
                         return False
                     try:
                         await adapter.cleanup()
@@ -4807,6 +4829,26 @@ class JiuWenSwarmDeepAdapter:
         if cleaned:
             logger.info("[JiuWenSwarmDeepAdapter] session scoped DeepAgent removed: session_id=%s", sid)
         return cleaned
+
+    def _session_has_live_work(self, adapter: Any, sid: str) -> bool:
+        """Whether the session still holds live work blocking adapter eviction.
+
+        Covers the in-stream permission owner, the deep-agent execution and
+        session registries, and the team-managed run (approval waits keep no
+        adapter-side counters alive, B_20261219_1800).
+        """
+        has_live_permission_owner = getattr(
+            adapter,
+            "_has_live_root_permission_owner",
+            None,
+        )
+        if callable(has_live_permission_owner) and has_live_permission_owner(sid):
+            return True
+        if adapter.is_session_active(sid):
+            return True
+        if adapter.is_deep_agent_executing_for_session(sid):
+            return True
+        return self._session_has_active_team_runtime(sid)
 
     def _is_session_lock_idle(self, sid: str, lock: asyncio.Lock) -> bool:
         """Check whether the session lock is the current one and has no active holders or waiters."""

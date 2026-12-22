@@ -810,6 +810,15 @@ def _register_team_stream_task(
         stream_task,
         generation=generation,
     )
+    # The registered stream task is the worker-side proof that a run is
+    # alive; the keepalive renews the session lease while the run stays
+    # suspended (e.g. human approval) with no traffic to warm it
+    # (B_20261219_1800).
+    from jiuwenswarm.extensions.runtime_management_extension.run_keepalive import (
+        ensure_run_keepalive,
+    )
+
+    ensure_run_keepalive()
 
 
 def _pop_team_stream_task(

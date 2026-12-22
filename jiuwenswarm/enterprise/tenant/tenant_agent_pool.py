@@ -179,6 +179,35 @@ class TenantAgentPool:
         """若池中仍是同一 Manager，则续约 LRU 访问时间."""
         return await self._agent_wrappers.touch_if_same(tenant_key, manager)
 
+    async def touch_managers_hosting_team_runs(self, live_sessions: set[str]) -> int:
+        """续约宿主 ``live_sessions`` 会话的 Manager 槽位，返回续约数量.
+
+        后台 team run（swarmflow 执行 / 人工审批挂起）不经过
+        ``tenant_scope``，其 Manager 的滑动 TTL 会一直老化；下一个前台
+        请求的缓存探测命中过期槽后重建 Manager，淘汰回调随即清空旗下
+        全部 agent——挂起中的 run 执行上下文被进程内杀死
+        （B_20261221_2120 缺陷 B）。run 存活期由 run keepalive 扫描周期
+        传入存活会话集（流任务新鲜度过滤后的 targets，防止已完成工作流
+        的泄漏注册把 Manager 槽位永久钉住），只续约实际宿主；空闲
+        Manager 照常老化淘汰。
+        """
+        touched = 0
+        for cache_key in await self._agent_wrappers.keys():
+            manager = self._agent_wrappers.get_nowait(cache_key)
+            if manager is None:
+                continue
+            getter = getattr(manager, "managed_session_ids", None)
+            if not callable(getter) or not (getter() & live_sessions):
+                continue
+            if await self._agent_wrappers.touch_if_same(cache_key, manager):
+                touched += 1
+        if touched:
+            logger.debug(
+                "[TenantAgentPool] touched %d manager(s) hosting live team runs",
+                touched,
+            )
+        return touched
+
     @classmethod
     def reset_instance(cls) -> None:
         """重置单例（仅用于测试）."""
