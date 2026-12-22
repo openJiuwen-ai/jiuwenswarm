@@ -615,6 +615,7 @@ FrontendOnly 模式通过 `file://` 加载本地前端，V2 iframe 使用基础�
 | `minWidth` | number（>= 0，<= 4096） | 否 | `0` | iframe 文档的最小宽度，单位 px；容器不足此宽度时由宿主外层提供横向滚动 |
 | `icon` | IconName | 否 | — | 右侧页签图标；省略时使用宿主默认插件图标，未知名称按非法属性拒绝 |
 | `permissions` | string[] | 否 | — | `src` 页面申请的浏览器能力。每项为单个非空名称，只含 ASCII 字母、数字、`-`、`_`、`.`。`srcDoc` 忽略该字段 |
+| `hideRoute` | boolean | 否 | `true` | 为 `true`（默认）时，宿主隐藏 iframe 控制栏中的来源地址和“在新窗口打开”链接，只保留刷新按钮；插件显式传入 `false` 时展示。仅影响展示，不改变沙盒、`allow` 或加载行为 |
 
 URL 额外拒绝控制字符、反斜杠、三斜杠开头、凭据、无效 authority 与端口。宿主基本沙盒为 `allow-scripts allow-forms allow-popups allow-modals allow-downloads`。
 

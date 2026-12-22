@@ -13,6 +13,8 @@ export interface SlotInstanceFilter {
   instanceKey?: string;
   /** 只保留这个包；省略表示不过滤。 */
   packageId?: string;
+  /** Host-local display cap. It does not change the slot registration budget. */
+  maxVisible?: number;
 }
 
 export interface SlotSelection {
@@ -70,7 +72,7 @@ export function selectShownInstances(
     }
     if (selected(instance.target, filter)) matching.push(instance);
   }
-  return { matching, shown: withinCapacity(matching, rule) };
+  return { matching, shown: withinCapacity(matching, rule, filter.maxVisible) };
 }
 
 function selected(target: WebUINormalizedTarget, filter: SlotInstanceFilter): boolean {
@@ -81,6 +83,7 @@ function selected(target: WebUINormalizedTarget, filter: SlotInstanceFilter): bo
 function withinCapacity(
   matching: readonly WebUIInstanceSnapshot[],
   rule: WebUISlotRule,
+  maxVisibleOverride?: number,
 ): WebUIInstanceSnapshot[] {
   if (rule.display === 'single') {
     // Service frames come first and the latest of them wins. Without a service frame, the page
@@ -90,11 +93,12 @@ function withinCapacity(
       ? [...service].sort((left, right) => right.localFrameId - left.localFrameId).slice(0, 1)
       : matching.slice(0, 1);
   }
-  if (rule.maxVisible !== undefined && matching.length > rule.maxVisible) {
+  const maxVisible = maxVisibleOverride ?? rule.maxVisible;
+  if (maxVisible !== undefined && matching.length > maxVisible) {
     // Error-only records do not consume capacity reserved for delivered frames.
     const active = matching.filter((instance) => instance.frame);
     const errors = matching.filter((instance) => !instance.frame);
-    return [...active, ...errors].slice(0, rule.maxVisible);
+    return [...active, ...errors].slice(0, maxVisible);
   }
   return [...matching];
 }

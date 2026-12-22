@@ -226,6 +226,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "minWidth": {"kind": "number", "min": 0, "max": 4096},
         "icon": token(*WEBUI_ICON_NAMES),
         "permissions": array(TEXT),
+        "hideRoute": BOOL,
     }, "required": ("title",)},
     "Dropdown": {
         "props": {
