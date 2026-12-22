@@ -28,7 +28,9 @@
 
 SDK 的 `open_agent_run_span` 已调用 `set_root_span`。常驻执行器提交队列时直接用 `get_bound_root_span()` 取本轮根，进入本轮用 `bind_request_root()` 绑定，finally 恢复原绑定。单轮 Agent 在 `after_invoke` 归还 OTel 上下文，避免下一轮沿用已结束的 invoke。后台预取和同步在调度时保存所属根，执行时以它创建子 Span，根结束后仍可关联，根事件只在其活跃时写入。
 
-记忆工具使用标准 `LocalFunction` 的 `invoke_scope` 包住业务调用。`tool_call` 按工具名、调用 ID、Trace ID 和请求归属精确匹配本次真实调用的已有工具 Span，匹配后补齐缺失的请求字段并临时激活。工具框架保留结束权。未匹配、不可记录或激活失败时只在本调用范围内屏蔽请求根和当前 Span，退出恢复原绑定，插件仍执行一次。插件在自建子 Span 前检查 `is_recording()`，没有可记录父级时不另起轨迹。
+记忆工具只在 `_tool_func` 调用插件前用 `tool_call(工具名)` 临时激活已有工具 Span，不额外缓存私有调用 ID。工具 Span 的创建与结束仍由工具框架负责：框架先触发 `TOOL_CALL_STARTED` 并压入工具 Span，`_tool_func` 通过 `get_current_tool_span()` 匹配本次 Span 并激活到 `handle_tool_call` 返回或异常，退出后恢复原上下文，最后由 `TOOL_CALL_FINISHED` 结束。`tool_span(name)` 只接受绑定根存在、仍在记录、与根同 Trace、`gen_ai.tool.name` 相符且请求编号不冲突的最内层未结束工具 Span，命中后补齐缺失的请求字段。并行同名调用各在自己的异步任务上下文看到本任务压入的 Span。真实 `SkillTurboExecutor.use_tool` 经 `SkillTurboEnvironment` 取到的已注册工具没有 `tool_call_id`，同样走这条路径。
+
+未匹配（无根、无未结束工具 Span、名称或请求不符、已结束）、不可记录或激活失败时，只在本调用范围内屏蔽请求根绑定并切到无效当前 Span，退出恢复原绑定，插件仍执行一次。插件在自建子 Span 前检查 `is_recording()`，没有可记录父级时不另起轨迹。匹配不手工压栈或弹栈。边界：同一执行上下文内同名工具重入时按最晚开始且仍在记录的 Span（内层）匹配，内层结束后外层恢复。同一上下文中同名并发复用若内层未建立独立 Span，仅凭工具名无法区分，跨任务隔离依赖框架为每次调用建立并压入独立 Span。
 
 ## 如何复用现有观测链路
 
@@ -48,4 +50,4 @@ agent-core Rail 使用共享追踪器为预取和同步计时。JiuwenSwarm 沿�
 
 ## 回归入口
 
-在加载配套 agent-core 的环境运行 `tests/integration/telemetry/test_memory_observability.py`。它用真实 DeepAgent 和 SQLite、测试模型和测试插件执行普通及流式请求，验证搜索、直接回答、跨轮晚到同步、工具子 span 的请求字段，以及采集关闭时不另起轨迹。再运行 `tests/unit_tests/telemetry/test_span_registry.py`、`tests/unit_tests/server/test_external_memory_shutdown.py`、两处装配用例（`tests/unit_tests/agentserver/memory/test_external_memory_builder.py`、`tests/agents/swarm/test_team_external_memory_rail.py`）及 agent-core 的队列、Rail 和观测测试。生产插件须另行核对实际加载的实现和写入回执。
+在加载配套 agent-core 的环境运行 `tests/integration/telemetry/test_memory_observability.py`。它用真实 DeepAgent 和 SQLite、测试模型和测试插件执行普通及流式请求，验证搜索、直接回答、跨轮晚到同步、工具子 span 的请求字段，以及采集关闭时不另起轨迹；另用同步屏障让两次同名查询真实重叠，核对每次查询事件归属、子 Span 父 ID 和请求字段，并通过真实 `SkillTurboEnvironment` 与 `SkillTurboExecutor.use_tool` 验证无调用 ID 时插件事件仍落在对应工具 Span 且请求字段一致。再运行 `tests/unit_tests/telemetry/test_span_registry.py`、`tests/unit_tests/server/test_external_memory_shutdown.py`、两处装配用例（`tests/unit_tests/agentserver/memory/test_external_memory_builder.py`、`tests/agents/swarm/test_team_external_memory_rail.py`）及 agent-core 的队列、Rail 和观测测试。生产插件须另行核对实际加载的实现和写入回执。
