@@ -152,6 +152,12 @@ async def test_batch_progress_keeps_the_plan(batch_fixture, invoke_segment, monk
     (batch_fixture.segment.code.parent / 'accel_export.py').write_text(
         SOURCE.replace('STAGE', 'export'), encoding='utf-8',
     )
+    push = AsyncMock()
+    monkeypatch.setattr(tools, '_push_task_event_out_of_band', push)
+    titles = ['Stage 1：解析需求与确定风格', 'Stage 2：规划内容与生成大纲',
+              'Stage 3：逐页设计与排版', 'Stage 4：导出与交付 PPT']
+    for spec, title in zip(batch_fixture.specs, titles):
+        spec['display_name'] = title
     for spec, successor in zip(batch_fixture.specs, names[1:]):
         spec['batch'] = {'auto_next': successor}
     batch_fixture.save()
@@ -166,13 +172,14 @@ async def test_batch_progress_keeps_the_plan(batch_fixture, invoke_segment, monk
     assert result['status'] == ('failed' if mode == 'failed' else 'ok')
     rows = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
             if call.args[0].type == 'task.update']
+    assert [call.args[1]['tasks'] for call in push.await_args_list] == rows
     if mode == 'outer':
         assert not rows
         return
     ids = [task['task_id'] for task in rows[0]]
     assert len(set(ids)) == len(names)
     for tasks in rows:
-        assert [task['task_content'] for task in tasks] == names
+        assert [task['task_content'] for task in tasks] == titles
         assert [task['task_id'] for task in tasks] == ids
     statuses = [[task['status'] for task in tasks] for tasks in rows]
     assert statuses[0] == ['in_progress', 'pending', 'pending', 'pending']
@@ -187,6 +194,7 @@ async def test_batch_progress_keeps_the_plan(batch_fixture, invoke_segment, monk
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': True}, {'auto_batch': False}])
 async def test_sdk_start_mode_controls_real_chain(batch_fixture, invoke_segment, monkeypatch, mode):
+    batch_fixture.specs[0]['display_name'] = 'Stage 1：解析需求与确定风格'
     batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
     batch_fixture.save()
     monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
@@ -198,7 +206,9 @@ async def test_sdk_start_mode_controls_real_chain(batch_fixture, invoke_segment,
     assert batch_fixture.calls['outline'] == (0 if mode.get('auto_batch') is False else 1)
     assert batch_fixture.calls['generate'] == 0
     assert result['ledger']['revision'] == (1 if mode.get('auto_batch') is False else 2)
-    expected = ['prep'] if mode.get('auto_batch') is False else ['prep', 'outline']
+    expected = ['Stage 1：解析需求与确定风格']
+    if mode.get('auto_batch') is not False:
+        expected.append('outline')
     rows = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
             if call.args[0].type == 'task.update']
     assert rows and all([task['task_content'] for task in tasks] == expected for tasks in rows)
@@ -256,6 +266,8 @@ async def test_sdk_default_batch_resumes_original_call(batch_fixture, invoke_seg
                  'params': {'pause': True}, **mode}
     paused = await invoke_segment.invoke(arguments)
     assert '__skill_turbo_hitl__' in paused
+    batch_fixture.specs[1]['display_name'] = 'Stage 2：规划内容与生成大纲'
+    batch_fixture.save()
     result = await invoke_segment.invoke(arguments, answers=[{'question': 'Review prep?', 'selected_options': ['yes']}])
     assert result['status'] == 'ok' and result['planned_steps'] == ['prep', 'outline'], result
     assert batch_fixture.calls['leaf:prep'] == 1 and batch_fixture.calls['prep'] == 1
@@ -263,6 +275,7 @@ async def test_sdk_default_batch_resumes_original_call(batch_fixture, invoke_seg
     snapshots = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
                  if call.args[0].type == 'task.update']
     assert [task['task_content'] for task in snapshots[0]] == ['prep', 'outline']
+    assert [task['task_content'] for task in snapshots[-1]] == ['prep', 'Stage 2：规划内容与生成大纲']
     assert len({tuple(task['task_id'] for task in tasks) for tasks in snapshots}) == 1
     assert [task['status'] for task in snapshots[-1]] == ['completed', 'completed']
 
