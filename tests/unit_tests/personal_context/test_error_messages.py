@@ -10,7 +10,7 @@ import pytest
         (154001, "状态", "state"),
         (154002, "文件", "file"),
         (154003, "数据来源", "source"),
-        (154004, "模型", "model"),
+        (154004, "内容处理", "Content processing"),
         (154005, "写入", "write"),
         (154006, "超时", "timed out"),
         (999999, "重试", "retry"),
@@ -70,6 +70,7 @@ def test_organization_reasons_survive_run_and_item_error_localization(language, 
     assert ("超时" if language == "zh" else "timed out") in translated["item_errors"][0]["message"]
     assert ("补问" if language == "zh" else "corrected") in translated["item_errors"][1]["message"]
     assert payload["item_errors"][0]["message"] == "PCS_ORGANIZATION_TIMEOUT"
+    assert translated["item_errors"][0]["kind"] == "request"
 
 
 @pytest.mark.parametrize("identifier,stage", [
@@ -96,6 +97,23 @@ def test_organization_identifiers_require_an_exact_safe_match():
             assert "PCS_ORGANIZATION" not in message
     message = localize_error({"code": 154004, "message": "PCS_ORGANIZATION_TIMEOUT token=private-value"}, "en")
     assert "Content processing failed" in message and "private-value" not in message
+
+
+def test_reference_failure_keeps_code_and_classifies_only_known_diagnostics():
+    from jiuwenswarm.server.personal_context.error_messages import localize_payload
+
+    payload = localize_payload({
+        "run_state": "failed", "last_error": "[154004] PCS_ORGANIZATION_INVALID_REFERENCE",
+        "item_errors": [
+            {"item_ref": "bad/notes.md", "code": 154004, "message": "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE"},
+            {"item_ref": "prior/notes.md", "code": 154002, "message": "legacy read failure"},
+        ],
+    }, "zh")
+    assert (payload["last_error_stage"], payload["last_error_code"]) == ("validation", "154004")
+    assert "无效引用" in payload["last_error"] and "模型" not in payload["last_error"]
+    source, legacy = payload["item_errors"]
+    assert (source["item_ref"], source["kind"]) == ("bad/notes.md", "source_reference")
+    assert "重新采集" in source["message"] and "kind" not in legacy
 
 
 def test_run_records_expose_failure_stage_and_business_code():

@@ -17,6 +17,7 @@ import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { Switch } from '../Switch';
 import { usePersonalContextStore } from '../../stores';
 import {
+  type FetchItemError,
   type FetchProvider,
   type FetchRunProgress,
   type FetchRunRecord,
@@ -46,7 +47,22 @@ const POLL_INTERVAL_MS = 5000;
 /** 图谱节点数刷新间隔：stream_graph 为全量流式拉取，开销大于轻量状态轮询，独立用更长周期。 */
 const GRAPH_REFRESH_INTERVAL_MS = 15000;
 /** 后端 last_error_stage 的稳定标识，未知值统一回退到 unknown 文案。 */
-const FAILURE_STAGES = new Set(['scan', 'fetch', 'pipeline', 'publish', 'config', 'state', 'timeout', 'unknown']);
+const FAILURE_STAGES = new Set(['scan', 'fetch', 'pipeline', 'validation', 'publish', 'config', 'state', 'timeout', 'unknown']);
+
+function failureItemGroup(item: FetchItemError) {
+  if (item.kind === 'request') return 'request';
+  if (item.kind === 'source_reference' || item.kind === 'current_file') return 'current';
+  return 'retry';
+}
+
+function renderFailureItems(items: FetchItemError[]) {
+  return items.map((item) => (
+    <li key={`${item.item_ref}:${item.failed_at}:${item.code}`} className="pc-services__failure-item" data-testid="personal-context-service-failure-item">
+      <span className="pc-services__failure-item-ref">{item.item_ref}</span>
+      <span className="pc-services__failure-item-message">{item.message}</span>
+    </li>
+  ));
+}
 
 function runTimestampValue(value: string | null | undefined): number {
   const timestamp = value ? new Date(value).getTime() : Number.NEGATIVE_INFINITY;
@@ -593,6 +609,18 @@ const ServiceCard = memo(function ServiceCard({
   const failureCode = resultRun?.last_error_code ?? '';
   const itemErrors = resultRun?.item_errors ?? [];
   const omittedItemErrors = resultRun?.omitted_item_errors ?? 0;
+  const currentFileErrors = itemErrors.filter((item) => failureItemGroup(item) === 'current');
+  const currentFileRefs = new Set(currentFileErrors.map((item) => item.item_ref));
+  const retryItems = itemErrors.filter((item) => failureItemGroup(item) === 'retry' && !currentFileRefs.has(item.item_ref));
+  const requestMessages = [...new Set(itemErrors.filter((item) => failureItemGroup(item) === 'request')
+    .map((item) => item.message))];
+  const validationFailed = lastRunFailed && failureStage === 'validation';
+  const blockedCount = validationFailed && resultRun
+    ? Math.max(0, resultRun.total_items - resultRun.completed_items - resultRun.failed_items)
+    : 0;
+  const showFileUnknown = service.provider === 'local_files' && lastRunFailed && requestMessages.length === 0
+    && (failureStage === 'pipeline' || validationFailed)
+    && !currentFileErrors.some((item) => item.kind === 'source_reference');
   const showFailureDetail = !isStopping && !isCollecting
     && (lastRunPartial || (lastRunFailed && !!errorText) || (resultRun?.failed_items ?? 0) > 0 || itemErrors.length > 0);
   const failureDetailId = useId();
@@ -813,28 +841,38 @@ const ServiceCard = memo(function ServiceCard({
             </div>
           ) : null}
           <div className="pc-services__failure-counts" data-testid="personal-context-service-failure-counts">
-            {t('personalContext.services.failureCounts', {
+            {t(validationFailed ? 'personalContext.services.validationFailureCounts'
+              : 'personalContext.services.failureCounts', {
               total: resultRun?.total_items ?? 0,
               completed: resultRun?.completed_items ?? 0,
               failed: resultRun?.failed_items ?? 0,
             })}
           </div>
-          {service.provider === 'local_files' && lastRunFailed && failureStage === 'pipeline' && (
+          {showFileUnknown && (
             <div className="pc-services__failure-message">
               {t('personalContext.services.failureFileUnknown')}
             </div>
           )}
-          {service.provider === 'local_files' && (itemErrors.length > 0 || omittedItemErrors > 0) && (
+          {requestMessages.map((message) => (
+            <div className="pc-services__failure-message" data-testid="personal-context-service-request-failure" key={message}>{message}</div>
+          ))}
+          {currentFileErrors.length > 0 && (
+            <>
+              <div data-testid="personal-context-service-current-failures-title">{t('personalContext.services.currentFileFailures')}</div>
+              <ul className="pc-services__failure-items" data-testid="personal-context-service-current-failures">{renderFailureItems(currentFileErrors)}</ul>
+            </>
+          )}
+          {blockedCount > 0 && (
+            <div data-testid="personal-context-service-failure-unpublished">
+              {t('personalContext.services.failureUnpublished', { count: blockedCount })}
+            </div>
+          )}
+          {service.provider === 'local_files' && (retryItems.length > 0 || omittedItemErrors > 0) && (
             <div>{t('personalContext.services.quarantinedFiles')}</div>
           )}
-          {(itemErrors.length > 0 || omittedItemErrors > 0) && (
+          {(retryItems.length > 0 || omittedItemErrors > 0) && (
             <ul className="pc-services__failure-items">
-              {itemErrors.map((item) => (
-                <li key={`${item.item_ref}:${item.failed_at}`} className="pc-services__failure-item">
-                  <span className="pc-services__failure-item-ref">{item.item_ref}</span>
-                  <span className="pc-services__failure-item-message">{item.message}</span>
-                </li>
-              ))}
+              {renderFailureItems(retryItems)}
               {omittedItemErrors > 0 ? (
                 <li className="pc-services__failure-omitted" data-testid="personal-context-service-failure-omitted">
                   {t('personalContext.services.failureOmitted', { count: omittedItemErrors })}

@@ -15,8 +15,8 @@ _ORGANIZATION_MESSAGES = {
         "The organization request timed out. This error does not trigger a downgrade.",
     ),
     "PCS_ORGANIZATION_REQUEST_FAILED": (
-        "整理请求失败，此错误不会触发降级。",
-        "The organization request failed. This error does not trigger a downgrade.",
+        "整理模型请求失败，请确认所选模型可用后重试。",
+        "The organization model request failed. Check model availability and retry.",
     ),
     "PCS_ORGANIZATION_NO_BODY_CHANGE": (
         "整理结果没有新增或实质修改正文。",
@@ -24,6 +24,14 @@ _ORGANIZATION_MESSAGES = {
     ),
     "PCS_ORGANIZATION_EMPTY_BODY": ("整理后的正文为空。", "The organized knowledge page is empty."),
     "PCS_ORGANIZATION_BODY_HEADING": ("整理后的正文一级标题不符合要求。", "The organized page has an invalid top-level heading count."),
+    "PCS_ORGANIZATION_INVALID_REFERENCE": (
+        "整理结果有无效引用，本轮没有发布。",
+        "The organized result contains an invalid reference and was not published.",
+    ),
+    "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": (
+        "正文引用无效，请修正或移除该引用后重新采集。",
+        "The source text contains an invalid reference. Correct or remove it and collect again.",
+    ),
     "PCS_ORGANIZATION_DIRECTORY_DESCRIPTION": (
         "整理结果缺少有效的目录说明。",
         "The organization result lacks a valid directory description.",
@@ -52,7 +60,17 @@ _ORGANIZATION_MESSAGES = {
     "PCS_ORGANIZATION_IO_FAILED": ("整理时读写文件失败。", "A file could not be read or written during organization."),
     "PCS_ORGANIZATION_PUBLICATION_FAILED": ("整理成果发布失败。", "The organized result could not be published."),
 }
+_FILE_CONVERSION_MESSAGE = (
+    "文件转换后未通过大小或格式校验，请另存为支持的格式后重试。",
+    "The converted file failed size or format validation. Save it in a supported format and retry.",
+)
 _MESSAGES = {
+    "PCS_LOCAL_FILE_CONVERSION_INVALID": _FILE_CONVERSION_MESSAGE,
+    "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID": _FILE_CONVERSION_MESSAGE,
+    "PCS_LOCAL_FILE_RUN_READ_FAILED": (
+        "本轮未能读取或解析该文件，请检查格式、大小和访问权限。",
+        "This file could not be read or parsed in this run. Check its format, size and permissions.",
+    ),
     "vision_model_invalid": (
         "视觉模型不可用，请从已配置的模型中重新选择。",
         "The vision model is unavailable. Select a configured model again.",
@@ -102,8 +120,8 @@ _MESSAGES = {
         "Could not collect from the source. Check its address, network and authorization, then retry.",
     ),
     "pipeline_error": (
-        "内容处理失败，请检查模型配置和可用性后重试。",
-        "Content processing failed. Check the model configuration and availability, then retry.",
+        "内容处理失败，请重新采集。若仍失败，请查看运行日志。",
+        "Content processing failed. Retry or check the run log if it fails again.",
     ),
     "publish_error": (
         "内容写入失败，请检查磁盘空间和目录写入权限后重试。",
@@ -221,11 +239,26 @@ _STAGE_BY_REASON = {
     "timeout": "timeout",
     "unknown": "unknown",
     **dict.fromkeys(_ORGANIZATION_MESSAGES, "pipeline"),
+    "PCS_ORGANIZATION_INVALID_REFERENCE": "validation",
+    "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": "validation",
     "PCS_ORGANIZATION_TIMEOUT": "timeout",
     "PCS_ORGANIZATION_CONFIG_INVALID": "config",
     "PCS_ORGANIZATION_PUBLICATION_FAILED": "publish",
 }
 _EMPTY_DIAGNOSTICS = {"code": "", "stage": ""}
+_FILE_ITEM_REASONS = frozenset({
+    "PCS_LOCAL_FILE_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_READ_FAILED",
+})
+_ITEM_KINDS = {
+    "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": "source_reference",
+    "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID": "current_file",
+    "PCS_LOCAL_FILE_RUN_READ_FAILED": "current_file",
+    "PCS_ORGANIZATION_CONFIG_INVALID": "request",
+    "PCS_ORGANIZATION_AUTHORIZATION_FAILED": "request",
+    "PCS_ORGANIZATION_RATE_LIMITED": "request",
+    "PCS_ORGANIZATION_REQUEST_FAILED": "request",
+    "PCS_ORGANIZATION_TIMEOUT": "request",
+}
 
 
 def _resolve_error_key(error: object, reason: str | None = None) -> str:
@@ -239,12 +272,15 @@ def _resolve_error_key(error: object, reason: str | None = None) -> str:
         status = getattr(getattr(error, "status", None), "name", None)
         reason = reason or getattr(error, "pcs_reason", None)
         message = error if isinstance(error, str) else getattr(error, "message", None)
-    if isinstance(message, str) and message in _ORGANIZATION_MESSAGES:
-        return message
     if isinstance(error, str):
-        # BaseError.__str__ uses this exact wire-independent numeric prefix.
+        # Allow only an exact known, bounded reason after the numeric prefix.
         match = re.match(r"^\[(\d+)\] ", error)
         code = match.group(1) if match else None
+        message = error[match.end():] if match is not None else error
+    if isinstance(message, str) and message in _ORGANIZATION_MESSAGES:
+        return message
+    if isinstance(message, str) and message in _FILE_ITEM_REASONS and str(code) == "154002":
+        return message
     key = reason or _CODE_REASONS.get(str(code)) or _STATUS_REASONS.get(str(status))
     return key if key in _MESSAGES else "unknown"
 
@@ -303,6 +339,10 @@ def localize_payload(value: object, language: str) -> object:
         diagnostics = describe_error(value.get("last_error"))
         result["last_error_code"] = diagnostics["code"]
         result["last_error_stage"] = diagnostics["stage"]
+    if isinstance(value.get("item_ref"), str):
+        item_kind = _ITEM_KINDS.get(_resolve_error_key(value))
+        if item_kind is not None:
+            result["kind"] = item_kind
     return result
 
 

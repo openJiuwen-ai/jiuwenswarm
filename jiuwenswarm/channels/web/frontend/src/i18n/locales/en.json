@@ -4485,7 +4485,8 @@
       "failureStage": {
         "scan": "Failed at: directory scan",
         "fetch": "Failed at: data fetching",
-        "pipeline": "Failed at: content processing (chunking and embedding)",
+        "pipeline": "Failed at: content processing",
+        "validation": "Failed stage: Content validation",
         "publish": "Failed at: index writing",
         "config": "Failed at: configuration validation",
         "state": "Failed at: state check",
@@ -4493,7 +4494,10 @@
         "unknown": "Failed at: unknown stage"
       },
       "failureCode": "Error code {{code}}",
-      "failureFileUnknown": "The content processor did not identify a specific file for this failure.",
+      "validationFailureCounts": "Scanned {{total}} · Completed {{completed}} · Confirmed errors {{failed}}",
+      "failureFileUnknown": "No specific file was identified as the cause of this run stopping. Retry or check the run log if it fails again.",
+      "currentFileFailures": "Files with confirmed errors in this run",
+      "failureUnpublished": "{{count}} other item(s) were not published because this run stopped",
       "quarantinedFiles": "Files awaiting a retry (including earlier runs)",
       "failureCounts": "Scanned {{total}} · succeeded {{completed}} · failed {{failed}}",
       "failureOmitted": "The service did not return details for {{count}} other failed items",

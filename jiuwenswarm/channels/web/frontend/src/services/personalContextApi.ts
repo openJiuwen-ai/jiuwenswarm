@@ -41,6 +41,7 @@ export type FetchItemError = {
   code: number;
   message: string;
   failed_at: string;
+  kind?: 'source_reference' | 'current_file' | 'request';
 };
 
 /** 单服务采集进度（后端 get_fetch_run_status / status.fetch_run_progress[id]）。 */

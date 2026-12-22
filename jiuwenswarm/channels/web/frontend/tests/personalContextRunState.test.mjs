@@ -448,6 +448,31 @@ test('a successful run renders no failure panel', async () => {
   assert.equal(card.failureCounts, undefined);
 });
 
+test('validation distinguishes proven files, unpublished items and model request errors', async () => {
+  const diagnostic = { item_ref: 'bad/notes.md', code: 154004, failed_at: '2026-12-22',
+    message: 'Invalid source reference', kind: 'source_reference' };
+  const card = await renderStatus({ runState: 'failed', failed: 1, result: {
+    total_items: 2, last_error_stage: 'validation', item_errors: [diagnostic],
+  } });
+  assert.ok(card.failureCounts.includes('validationFailureCounts'));
+  assert.ok(card.markup.includes('personalContext.services.currentFileFailures'));
+  assert.ok(card.markup.includes('personalContext.services.failureUnpublished'));
+  assert.ok(!card.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.ok(!card.markup.includes('personalContext.services.quarantinedFiles'));
+  assert.deepEqual(card.failureItems, [{ ref: 'bad/notes.md', message: diagnostic.message }]);
+  const unknown = await renderStatus({ runState: 'failed', result: {
+    total_items: 2, last_error_stage: 'validation',
+  } });
+  assert.ok(unknown.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(unknown.failureItems, []);
+  const request = await renderStatus({ runState: 'failed', result: {
+    last_error_stage: 'pipeline', item_errors: [{ ...diagnostic, kind: 'request', message: 'Model unavailable' }],
+  } });
+  assert.ok(request.markup.includes('Model unavailable'));
+  assert.ok(!request.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(request.failureItems, []);
+});
+
 test('a stopping fetch remains visible in the active task count', async () => {
   assert.equal((await renderStatus({ runState: 'stopping' })).activeCount, '1');
 });
