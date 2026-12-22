@@ -2518,7 +2518,9 @@
         "humanAgentNotEnabled": "Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.",
         "noTeamBackend": "Team backend not ready, please try again later",
         "agentUnavailable": "Target member not available, please check the member name",
-        "sendFailed": "Failed to send message, please try again later"
+        "sendFailed": "Failed to send message, please try again later",
+        "modelSwitchBusy": "Members of the team are still executing, so the model cannot be switched yet. Send the message again once the team has stopped.",
+        "modelSwitchFailed": "The model could not be switched. The team was left unchanged. Pause the team, then send the message again."
       }
     }
   },
