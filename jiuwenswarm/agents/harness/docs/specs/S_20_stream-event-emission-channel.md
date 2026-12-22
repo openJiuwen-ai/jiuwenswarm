@@ -69,8 +69,6 @@ SkillTurbo的新模式在现有工具/文本事件中使用可选turbo_context�
 
 按当前代际过滤并排除持久提醒后，有 `pending` 或 `in_progress` 项则优先展示外层计划。归属不明、读取失败或快照不可靠时保留 `None`，由 Turbo 沿用原任务上下文判断。此过程不额外向前端发送进度事件。
 
-SkillTurbo的新模式在现有工具/文本事件中使用可选turbo_context、turbo_delivery，adapter解析保留任务、外层/子调用和文件归属；不新增事件类型。目录加载和交付总结实际SDK顺序、Flash收尾约束由 `jiuwenswarm/server/runtime/skill_turbo/docs/specs/S_12_model-disclosure-and-delivery.md` 维护；实现/测试记录见同模块F_09。
-
 ## 接口契约
 
 ### agent-core 侧（`core/session/stream/`）

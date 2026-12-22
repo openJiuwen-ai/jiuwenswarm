@@ -1839,24 +1839,30 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 execution_turn = await restore_turn(execution_session, self._skill_turbo_request_metadata)
             except Exception:
                 logger.warning("[StreamEventRail] restore execution contract failed", exc_info=True)
-            if (
+            needs_todo_check = (
                 _outer_todo_active is None and isinstance(ctx.inputs, ToolCallInputs)
-                and tool_name == "skill_acceleration_exec" and sid in self._turbo_todo_plans
-                and not self._member_name and self._main_sessions.get(sid) is execution_session
-            ):
+                and tool_name == "skill_acceleration_exec"
+            )
+            owns_plan = (
+                sid in self._turbo_todo_plans and not self._member_name
+                and self._main_sessions.get(sid) is execution_session
+            )
+            if needs_todo_check and owns_plan:
                 plan = self._turbo_todo_plans[sid]
                 try:
                     todo_tool = self._get_todo_tool()
                     if todo_tool is not None:
                         items = await todo_tool.load_todos(sid)
                         snapshot = getattr(items, "snapshot", None)
-                        if (
-                            snapshot and snapshot.exists and snapshot.read_authoritative
-                            and not snapshot.read_only_backend and snapshot.plan_id
-                            and (plan is None or (snapshot.plan_id == plan[0] and snapshot.revision >= plan[1]))
-                            and self._main_sessions.get(sid) is execution_session
+                        authoritative = snapshot and snapshot.exists and snapshot.read_authoritative
+                        valid_plan = authoritative and not snapshot.read_only_backend and snapshot.plan_id
+                        if valid_plan and plan is not None:
+                            valid_plan = snapshot.plan_id == plan[0] and snapshot.revision >= plan[1]
+                        still_owned = (
+                            self._main_sessions.get(sid) is execution_session
                             and sid in self._turbo_todo_plans and self._turbo_todo_plans[sid] == plan
-                        ):
+                        )
+                        if valid_plan and still_owned:
                             token = get_todo_generation_token(execution_session)
                             rows = filter_todos_for_execution(items, token)
                             self._turbo_todo_plans[sid] = (snapshot.plan_id, snapshot.revision)
@@ -2068,16 +2074,20 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         conv_id = self._conversation_ids.get(sid, "")
         if tool_name in _TODO_TOOL_NAMES:
             result = ctx.inputs.tool_result
-            if (
-                conv_id and not self._member_name and ctx.exception is None
+            main_call = (
+                conv_id and not self._member_name
                 and self._main_sessions.get(sid) is getattr(session, "_parent", session)
-                and getattr(result, "tool_commit_state", None) == "committed"
+            )
+            committed = (
+                ctx.exception is None and getattr(result, "tool_commit_state", None) == "committed"
                 and getattr(result, "todo_read_authoritative", False)
-            ):
+            )
+            if main_call and committed:
                 snapshot = getattr(result, "todo_snapshot", None)
                 plan = self._turbo_todo_plans.get(sid)
-                if snapshot and snapshot.get("plan_id") and (plan is None or snapshot["revision"] >= plan[1]):
-                    self._turbo_todo_plans[sid] = (snapshot["plan_id"], snapshot["revision"])
+                if snapshot and snapshot.get("plan_id"):
+                    if plan is None or snapshot["revision"] >= plan[1]:
+                        self._turbo_todo_plans[sid] = (snapshot["plan_id"], snapshot["revision"])
             # Prefer conversation_id (main session key for todo.json). Fall back
             # to resolved sid so perf/todo.updated still fire if mapping is late.
             todo_sid = conv_id or sid
