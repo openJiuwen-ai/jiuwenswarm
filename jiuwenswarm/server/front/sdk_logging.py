@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from typing import Any
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -58,14 +59,15 @@ def _configure_openjiuwen_logging() -> None:
     directory stays the Front workspace path. An empty or invalid column keeps
     the branches below.
     """
-    from jiuwenswarm.common.paths import (
-        get_config_dir,
-        get_logs_dir,
+    from jiuwenswarm.common.paths import get_logs_dir
+    from jiuwenswarm.common.utils import (
+        get_user_core_logging_yaml,
+        load_default_core_logging_config,
     )
 
     core_level = _harness_root_level()
-    logging_yaml = get_config_dir() / "logging.yaml"
-    if core_level is None and logging_yaml.exists():
+    logging_yaml = get_user_core_logging_yaml()
+    if core_level is None and logging_yaml is not None:
         try:
             from openjiuwen.core.common.logging.log_config import configure_log
 
@@ -81,17 +83,13 @@ def _configure_openjiuwen_logging() -> None:
     try:
         from openjiuwen.core.common.logging.log_config import configure_log_config
 
-        configure_log_config({
-            "backend": "default",
-            "level": core_level or "INFO",
+        overrides: dict[str, Any] = {
             "log_path": f"{get_logs_dir() / 'core'}/",
-            "log_file": "run/jiuwen.log",
             "output": ["file"],
-            "structured_output_format": "json",
-            "interface_log_file": "interface/jiuwen_interface.log",
-            "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
-            "performance_log_file": "performance/jiuwen_performance.log",
-        })
+        }
+        if core_level is not None:
+            overrides["level"] = core_level
+        configure_log_config(load_default_core_logging_config(overrides))
     except Exception:  # noqa: BLE001
         logger.warning(
             "[AgentServer] openjiuwen log config failed; Front keeps default logging",

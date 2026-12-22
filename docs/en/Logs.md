@@ -11,7 +11,7 @@ JiuwenSwarm has two independent logging systems, stored in different directories
 | Log Directory | System | Description |
 |---------|---------|------|
 | `~/.jiuwenswarm/agent/.logs/` | JiuwenSwarm application-layer logs | Records application-layer logs for the gateway, channels, agent server, etc. Managed by `jiuwenswarm/common/utils.py`, configured in the `logging:` section of `config.yaml` |
-| `~/.jiuwenswarm/logs/logs/` | OpenJiuwen framework-layer logs | Records framework-layer logs for runners, sessions, LLM, memory, tools, etc. Managed by the OpenJiuwen framework's own logging system, controlled by a built-in default config (`DEFAULT_INNER_LOG_CONFIG`) and optionally overridden via `config/logging.yaml` |
+| `~/.jiuwenswarm/logs/logs/` | OpenJiuwen framework-layer logs | Records framework-layer logs for runners, sessions, LLM, memory, tools, etc. Managed by the OpenJiuwen framework's own logging system, with built-in defaults in `jiuwenswarm/resources/logging.yaml`, optionally overridden via `config/logging.yaml`. See the [Logging Configuration Guide (Chinese)](../../jiuwenswarm/resources/references/logging-configuration.md) |
 
 ### 1.2 Log File Classification
 
