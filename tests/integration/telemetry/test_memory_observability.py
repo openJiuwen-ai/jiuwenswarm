@@ -2,6 +2,7 @@
 """Offline integration. Only the model and memory service are local fixtures."""
 
 import asyncio
+import json
 from contextlib import ExitStack, suppress
 
 import pytest
@@ -12,6 +13,7 @@ from openjiuwen.core.runner.callback.events import LLMCallEvents
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.extensions.observability.config import ObservabilityConfig
 from openjiuwen.extensions.observability.semconv import (
+    GEN_AI_TOOL_CALL_ARGUMENTS,
     OJ_AGENT_MODE,
     OJ_REQUEST_ID,
     OJ_SESSION_ID,
@@ -52,6 +54,8 @@ from jiuwenswarm.observability.runtime import (
     sync_trajectory_runtime,
 )
 from jiuwenswarm.observability.store import AsyncTrajectoryReader
+from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnvironment
+from jiuwenswarm.server.runtime.skill_turbo.executor import SkillTurboExecutor
 from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
 
 
@@ -63,6 +67,12 @@ class _Provider:
     def __init__(self):
         self.calls = []
         self.release = asyncio.Event()
+        self.entered = []
+        self.inflight = 0
+        self.max_inflight = 0
+        self.barrier_timeouts = 0
+        self.barrier_queries: set[str] = set()
+        self.barrier = asyncio.Event()
 
     async def initialize(self, **config):
         self.calls.append("initialize")
@@ -88,6 +98,19 @@ class _Provider:
 
     async def handle_tool_call(self, tool_name, args):
         self.calls.append("tool")
+        query = args.get("query")
+        self.entered.append(query)
+        if query in self.barrier_queries:
+            self.inflight += 1
+            self.max_inflight = max(self.max_inflight, self.inflight)
+            if self.inflight == len(self.barrier_queries):
+                self.barrier.set()
+            try:
+                await asyncio.wait_for(self.barrier.wait(), timeout=3)
+            except TimeoutError:
+                self.barrier_timeouts += 1
+            finally:
+                self.inflight -= 1
         with ExitStack() as scopes:
             child = None
             with suppress(Exception):
@@ -101,9 +124,11 @@ class _Provider:
                     )
             if child is not None:
                 with suppress(Exception):
+                    child.set_attribute("test.query", query)
                     child.add_event("lookup")
         with suppress(Exception):
             tool = trace.get_current_span()
+            tool.add_event(f"query.{query}")
             tool.add_event("jiuwen.memory.recall", {"count": 8})
             tool.add_event("jiuwen.memory.filtered", {"count": 3})
         return '{"count":3}'
@@ -122,8 +147,9 @@ class _Provider:
 
 
 class _Model:
-    def __init__(self):
+    def __init__(self, queries=None):
         self.search = True
+        self.queries = list(queries) if queries is not None else ["language"]
 
     async def stream(self, **kwargs):
         reply = await self.invoke(**kwargs)
@@ -140,11 +166,14 @@ class _Model:
                 content="",
                 tool_calls=[
                     ToolCall(
-                        id="lookup",
+                        id="lookup" if len(self.queries) == 1 else f"lookup-{index}",
                         type="function",
                         name="external_memory_search",
-                        arguments='{"query":"language"}',
+                        arguments=json.dumps(
+                            {"query": query}, separators=(",", ":")
+                        ),
                     )
+                    for index, query in enumerate(self.queries)
                 ],
             )
         else:
@@ -393,3 +422,105 @@ async def test_real_assembly_fills_plugin_child_span_request_fields(
         assert span.attributes[OJ_REQUEST_ID] == "A"
         assert span.attributes[OJ_SESSION_ID] == sid
         assert span.attributes[OJ_AGENT_MODE] == mode
+
+
+@pytest.mark.asyncio
+async def test_parallel_queries_and_skill_turbo_use_tool_share_matched_span():
+    """同名并行查询各自归属；SkillTurbo 无调用 ID 仍激活本次工具 Span。"""
+    sid = "offline-memory-parallel"
+    mode = min(SINGLE_AGENT_CANONICAL_MODES)
+    tp = TracerProvider()
+    tp.add_span_processor(SpanRegistryProcessor(max_spans=4096, ttl_seconds=900))
+    exporter = InMemorySpanExporter()
+    tp.add_span_processor(SimpleSpanProcessor(exporter))
+    cfg = ObservabilityConfig(enabled=True, backend="otlp")
+    plugin = _Provider()
+    plugin.release.set()
+    plugin.barrier_queries = {"q1", "q2"}
+    rail = ExternalMemoryRail(plugin)
+    init_observability(cfg, tracer_provider_override=tp, owns_provider=False)
+    agent = None
+    root = None
+    try:
+        assert acquire_observability(cfg)
+        agent = DeepAgent(AgentCard(id=sid, name="test", description="Offline test"))
+        agent.configure(
+            DeepAgentConfig(
+                rails=[rail, AgentObservabilityRail()],
+                enable_task_loop=False,
+                max_iterations=3,
+            )
+        )
+        model = _Model(queries=("q1", "q2"))
+        agent._react_agent.set_llm(model)
+        with ExitStack() as scope:
+            root = open_agent_run_span(session_id=sid, request_id="A", mode=mode)
+            assert root is not None
+            scope.callback(close_agent_run_span, root, session_id=sid)
+            await agent.invoke({"query": "check language", "conversation_id": sid})
+            assert rail._sync_task is not None
+            await asyncio.wait_for(rail._sync_task, timeout=3)
+            env = SkillTurboEnvironment(
+                {
+                    "tool_cards": list(agent.ability_manager.list()),
+                    "lookup_tool_card": agent.ability_manager.get,
+                    "model_client": model,
+                    "skills_dir": "",
+                    "skill_codes_dir": "",
+                    "skill_code_import_package": "",
+                }
+            )
+            result = await SkillTurboExecutor(env).use_tool(
+                "external_memory_search", query="turbo"
+            )
+            assert result == {"count": 3}
+        assert get_bound_root_span() is None
+    finally:
+        plugin.release.set()
+        if agent is not None:
+            rail.uninit(agent)
+            await drain_external_memory()
+        release_observability()
+        reset_state()
+        shutdown_observability()
+        tp.shutdown()
+
+    assert plugin.max_inflight == 2
+    assert plugin.barrier_timeouts == 0
+    assert set(plugin.entered) == {"q1", "q2", "turbo"}
+    spans = [
+        span
+        for span in exporter.get_finished_spans()
+        if root is not None and span.context.trace_id == root.context.trace_id
+    ]
+    tool_spans = [span for span in spans if span.name == "tool.external_memory_search"]
+    assert len(tool_spans) == 3
+    owners = {}
+    for query in ("q1", "q2", "turbo"):
+        (owner,) = [
+            span
+            for span in tool_spans
+            if any(event.name == f"query.{query}" for event in span.events)
+        ]
+        owners[query] = owner
+        assert json.dumps(query) in owner.attributes[GEN_AI_TOOL_CALL_ARGUMENTS]
+        assert [
+            event.name for event in owner.events if event.name.startswith("query.")
+        ] == [f"query.{query}"]
+        assert [
+            event.attributes["count"]
+            for event in owner.events
+            if event.name.startswith("jiuwen.memory.")
+        ] == [8, 3]
+        (child,) = [
+            span
+            for span in spans
+            if span.name == "vector_search" and span.attributes.get("test.query") == query
+        ]
+        assert child.parent == owner.context
+        assert child.context.trace_id == owner.context.trace_id
+        for span in (owner, child):
+            assert span.attributes[OJ_REQUEST_ID] == "A"
+            assert span.attributes[OJ_SESSION_ID] == sid
+            assert span.attributes[OJ_AGENT_MODE] == mode
+    assert len({owner.context.span_id for owner in owners.values()}) == 3
