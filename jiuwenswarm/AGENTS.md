@@ -1,5 +1,7 @@
 # JiuwenSwarm 包开发与文档维护规范
 
+F 路径：新记录与存量记录统一放在仓库根 `.agents/agent-docs/feature-impl/`；新文件使用 `F_YYYYMMDD_HHMM_<topic>.md`（Asia/Singapore 创建分钟）。下文旧 F 编号及局部目录说明仅保留历史语境，现行建档按仓库根 `AGENTS.md` 执行。
+
 本文适用于 `jiuwenswarm/` Python 包及其全部子目录，规定代码开发、测试验证与设计文档维护方式。
 具体接口、状态机和算法在所属模块的实现、测试及设计文档中维护。
 

@@ -59,7 +59,7 @@ history_note: 本篇为既有专题原稿补整理，保留原 stage/status 作�
 
 本文依据现有本仓代码、契约与历史 F 补建设计草案，将渐进式工具发现中的双语目录、检索接线和执行契约边界集中说明。登记时间是本文创建时间，不是历史实现、批准或验收时间。当前保留 proposals/draft，正文确认和生命周期调整另行进行。
 
-唯一直接实施依据为[中英文渐进式工具发现 F](../../../features/jiuwenswarm/agents/harness/common/tools/F_20261027_2015_bilingual-progressive-tool-discovery.md)。F 的原始时间、决策、版本与验证记录继续在原处维护，不把历史结果写成本次测试或当前依赖验收。
+唯一直接实施依据为[中英文渐进式工具发现 F](../../../feature-impl/F_20261027_2015_bilingual-progressive-tool-discovery.md)。F 的原始时间、决策、版本与验证记录继续在原处维护，不把历史结果写成本次测试或当前依赖验收。
 
 ## 2. 背景、目标与范围
 
@@ -181,5 +181,5 @@ BM25 是词法召回，英文 query 与相邻工具的排序存在历史已记�
 ## 11. 参考与交接
 
 - 现行契约：[工具发现语言 S](../../../specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md)。
-- 唯一直接实施：[中英文渐进式工具发现 F](../../../features/jiuwenswarm/agents/harness/common/tools/F_20261027_2015_bilingual-progressive-tool-discovery.md)；其余记录不调整。
+- 唯一直接实施：[中英文渐进式工具发现 F](../../../feature-impl/F_20261027_2015_bilingual-progressive-tool-discovery.md)；其余记录不调整。
 - 本轮仅补建设计与文档关联，不触发业务开发或重跑业务测试。后续先确认正文边界，再按本仓已实现范围核定生命周期，不补造历史审批或验收。

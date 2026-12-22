@@ -1,0 +1,268 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Exercise progressive F paths without introducing relationship policy."""
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+import yaml
+
+
+@pytest.fixture
+def sync_module(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    return importlib.import_module("sync_documents")
+
+
+def write(root, relative, metadata, body="# Record\n"):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\n" + yaml.safe_dump(metadata, sort_keys=False) + "---\n\n" + body, encoding="utf-8")
+    return path
+
+
+def fields(identifier="F_20261221_1200_checkpoint", **extra):
+    return dict(id=identifier, type="F", author="Original", author_email="original@example.invalid",
+                modules=[], files=[], designs=[], design_note="No independent design", **extra)
+
+
+def snapshot(root):
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("layout", ["legacy", "mixed", "final"])
+def test_layout_indexes_keep_each_live_record_and_original_bytes(sync_module, tmp_path, layout):
+    root = tmp_path
+    originals = []
+    if layout != "final":
+        originals.append(write(root, "features/harness/F_01_legacy.md", fields("F_01_legacy")))
+    if layout != "legacy":
+        originals.append(write(root, "feature-impl/F_20261221_1200_checkpoint.md", fields()))
+    before = {p: p.read_bytes() for p in originals}
+    sync_module.synchronize(root, None)
+    for path in originals:
+        assert path.read_bytes() == before[path]
+        text = (path.parent.parent / "INDEX.md" if path.parent.name == "harness" else path.parent / "INDEX.md").read_text(encoding="utf-8")
+        assert path.name in text
+        assert (root / "INDEX.md").read_text(encoding="utf-8").count(path.name) == 1
+    assert (root / "features/INDEX.md").exists() == (layout != "final")
+    assert (root / "feature-impl/INDEX.md").exists() == (layout != "legacy")
+    state = snapshot(root)
+    sync_module.synchronize(root, None)
+    assert snapshot(root) == state
+
+
+def test_selected_legacy_maintenance_is_allowed_in_mixed_layout(sync_module, tmp_path):
+    legacy = write(tmp_path, "features/F_01_existing.md", fields("F_01_existing"))
+    current = write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", fields())
+    before = current.read_bytes()
+    sync_module.synchronize(tmp_path, None, legacy)
+    assert current.read_bytes() == before
+    assert "Original" in legacy.read_text(encoding="utf-8")
+    assert "F_01_existing" in (tmp_path / "features/INDEX.md").read_text(encoding="utf-8")
+
+
+def test_pending_legacy_template_is_rejected_atomically_in_mixed_layout(sync_module, tmp_path):
+    (tmp_path / "feature-impl").mkdir()
+    record = write(tmp_path, "features/F_20261221_1200_checkpoint.md", fields(author_pending=True))
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="legacy features layout"):
+        sync_module.synchronize(tmp_path, None, record)
+    assert snapshot(tmp_path) == before
+
+
+def test_new_template_in_final_layout_uses_creator_and_no_owning_d(sync_module, tmp_path):
+    data = fields(author_pending=True)
+    data.update(author=None, author_email=None)
+    record = write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", data)
+    sync_module.synchronize(tmp_path, sync_module.GitIdentity("Creator", "creator@example.invalid"), record)
+    data = yaml.safe_load(record.read_text(encoding="utf-8").split("---", 2)[1])
+    assert data["author"] == "Creator" and data["author_email"] == "creator@example.invalid"
+    assert "author_pending" not in data
+    assert data["designs"] == [] and data["modules"] == []
+    assert not (tmp_path / "features/INDEX.md").exists()
+
+
+@pytest.mark.parametrize("declaration", [None, [], ["SDD-0001", "SDD-0002"], ["peer/SDD-0001"]])
+def test_p1_preserves_existing_relation_semantics(sync_module, tmp_path, declaration):
+    data = fields()
+    data["designs"] = declaration
+    record = write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", data)
+    before = record.read_bytes()
+    # Index-only maintenance preserves historical declarations; no D ownership or body-link rule.
+    sync_module.synchronize(tmp_path, None)
+    assert record.read_bytes() == before
+    doc = sync_module.read_document(record, tmp_path)
+    assert sync_module.feature_records.findings(tmp_path, [doc]) == []
+    if declaration is None:
+        with pytest.raises(ValueError, match="declare designs explicitly"):
+            sync_module.synchronize(tmp_path, None, record)
+    else:
+        sync_module.synchronize(tmp_path, None, record)
+
+
+@pytest.mark.parametrize("change", ["nested", "bad-name", "missing-id", "wrong-type", "historic-override"])
+def test_invalid_new_path_fails_without_partial_writes(sync_module, tmp_path, change):
+    data = fields()
+    relative = "feature-impl/F_20261221_1200_checkpoint.md"
+    if change == "nested":
+        relative = "feature-impl/harness/F_20261221_1200_checkpoint.md"
+    elif change == "bad-name":
+        relative = "feature-impl/F_20261221_1200_other.md"
+    elif change == "missing-id":
+        del data["id"]
+    elif change == "wrong-type":
+        data["type"] = "reference"
+    else:
+        data.update(path_date="2026-09-28", path_date_note="Not verified")
+    record = write(tmp_path, relative, data)
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError):
+        sync_module.synchronize(tmp_path, None, record)
+    assert snapshot(tmp_path) == before
+
+
+def test_assets_are_opaque_and_reference_navigation_is_not_f(sync_module, tmp_path):
+    record = write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", fields())
+    evidence = tmp_path / "feature-impl/assets/F_original.md"
+    evidence.parent.mkdir()
+    evidence.write_text("not YAML and [old](missing.md)\n", encoding="utf-8")
+    navigation = write(tmp_path, "feature-impl/README.md", {"type": "reference", "author": "Original"})
+    before = evidence.read_bytes()
+    assert evidence not in sync_module.source_document_paths(tmp_path)
+    assert sync_module.read_document(navigation, tmp_path).section == "reference"
+    sync_module.synchronize(tmp_path, None)
+    assert evidence.read_bytes() == before
+    assert record.name in (tmp_path / "feature-impl/INDEX.md").read_text(encoding="utf-8")
+    assert "F_original" not in (tmp_path / "INDEX.md").read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        sync_module.synchronize(tmp_path, None, evidence)
+
+
+def historical_record(root, *, designs=None):
+    repository = root.parents[1]
+    subprocess.run(["git", "init", "--quiet", str(repository)], check=True)
+    original = write(root, "features/harness/F_01_checkpoint.md",
+                     dict(id="F_01_checkpoint", type="F", author="Original", author_email="original@example.invalid",
+                          modules=["harness"], files=[], designs=designs,
+                          design_note="Unknown historical design" if designs is None else "No independent original design"),
+                     "# Checkpoint\n\nDate: 2026-09-28\n")
+    subprocess.run(["git", "-C", str(repository), "add", ".agents"], check=True)
+    subprocess.run(["git", "-C", str(repository), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "--quiet", "-m", "Original fixture"], check=True)
+    source = original.relative_to(repository).as_posix()
+    revision = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
+    blob = subprocess.check_output(["git", "-C", str(repository), "rev-parse", revision + ":" + source], text=True).strip()
+    raw = subprocess.check_output(["git", "-C", str(repository), "show", blob])
+    fields = yaml.safe_load(raw.decode().split("---", 2)[1])
+    fields.update(migration_source=source, migration_revision=revision, migration_blob=blob,
+                  migration_sha256=hashlib.sha256(raw).hexdigest(), path_date="2026-09-28",
+                  path_date_note="Original body date", path_topic="checkpoint")
+    record = write(root, "feature-impl/F_20260928_checkpoint.md", fields, "# Checkpoint\n\nDate: 2026-09-28\n")
+    original.unlink()
+    mapping = root / "feature-impl/assets/migration-map.json"
+    mapping.parent.mkdir(parents=True)
+    mapping.write_text(json.dumps({source: record.relative_to(repository).as_posix()}), encoding="utf-8")
+    return record, mapping
+
+
+@pytest.mark.parametrize("alias", [".agents/agent-docs", ".agents/Agent-Docs", ".AGENTS/AGENT-DOCS"])
+def test_fixed_sources_and_mapping_follow_platform_root_semantics(sync_module, tmp_path, alias):
+    root = tmp_path / "repo/.agents/agent-docs"
+    record, mapping = historical_record(root)
+    selected_root = tmp_path / "repo" / alias if os.name == "nt" else root
+    docs = [sync_module.read_document(p, selected_root) for p in sync_module.source_document_paths(selected_root)]
+    assert sync_module.feature_records.findings(selected_root, docs) == []
+    before = record.read_bytes()
+    sync_module.synchronize(selected_root, None)
+    assert record.read_bytes() == before
+
+
+@pytest.mark.parametrize("corruption", ["missing-source-key", "missing-target", "changed-author", "changed-design", "bad-sha",
+                                        "duplicate-source", "outside-target", "live-source", "changed-id", "invented-minute"])
+def test_history_requires_original_identity_precision_and_direct_mapping(sync_module, tmp_path, corruption):
+    root = tmp_path / "repo/.agents/agent-docs"
+    record, mapping = historical_record(root)
+    data = yaml.safe_load(record.read_text(encoding="utf-8").split("---", 2)[1])
+    if corruption == "missing-source-key":
+        mapping.write_text("{}", encoding="utf-8")
+    elif corruption == "missing-target":
+        mapping.write_text(json.dumps({data["migration_source"]: ".agents/agent-docs/missing.md"}), encoding="utf-8")
+    elif corruption == "outside-target":
+        mapping.write_text(json.dumps({data["migration_source"]: "../outside.md"}), encoding="utf-8")
+    elif corruption == "duplicate-source":
+        pair = mapping.read_text(encoding="utf-8")[1:-1]
+        mapping.write_text("{" + pair + "," + pair + "}", encoding="utf-8")
+    elif corruption == "live-source":
+        write(root, "features/harness/F_01_checkpoint.md", fields("F_01_checkpoint"))
+    else:
+        if corruption == "invented-minute":
+            data.update(path_time="12:00", path_time_note="No original minute")
+        else:
+            key = {"changed-author": "author", "changed-design": "designs", "bad-sha": "migration_sha256", "changed-id": "id"}[corruption]
+            data[key] = ["SDD-0001"] if key == "designs" else "Changed"
+        write(root, record.relative_to(root), data)
+    before = snapshot(root)
+    with pytest.raises(ValueError):
+        sync_module.synchronize(root, None)
+    assert snapshot(root) == before
+
+
+def test_cli_reads_mixed_layout_without_rewriting_sources(sync_module, tmp_path):
+    write(tmp_path, "features/F_01_legacy.md", fields("F_01_legacy"))
+    write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", fields())
+    before = snapshot(tmp_path)
+    run = subprocess.run([os.sys.executable, "-B", str(Path(sync_module.__file__)), "--root", str(tmp_path), "--check"],
+                         capture_output=True, text=True, encoding="utf-8", check=False)
+    assert run.returncode == 1  # Missing generated indexes, rather than missing/invalid F.
+    assert "F records must" not in run.stdout + run.stderr
+    assert "exactly one" not in run.stdout + run.stderr
+    assert snapshot(tmp_path) == before
+
+
+
+@pytest.mark.parametrize("scope", ["feature-impl/F_20261221_1200_checkpoint.md", "feature-impl", "."])
+def test_scoped_f_requires_source_declared_id_atomically(sync_module, tmp_path, scope):
+    data = fields()
+    del data["id"]
+    write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", data)
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="explicit stable id"):
+        sync_module.synchronize(tmp_path, None, paths=[scope])
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("layout", ["mixed", "final"])
+@pytest.mark.parametrize("selected", [False, True])
+def test_same_live_f_id_cannot_be_published_at_two_paths(sync_module, tmp_path, layout, selected):
+    if layout == "mixed":
+        write(tmp_path, "features/F_20261221_1200_checkpoint.md", fields())
+    else:
+        write(tmp_path, "feature-impl/F_20261221_1200_other.md", fields(path_topic="other"))
+    record = write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", fields())
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="duplicate F identity"):
+        sync_module.synchronize(tmp_path, None, record if selected else None)
+    assert snapshot(tmp_path) == before
+
+
+def test_legacy_only_duplicate_declarations_remain_baseline_behavior(sync_module, tmp_path):
+    write(tmp_path, "features/one/F_01_old.md", fields("F_01_old"))
+    write(tmp_path, "features/two/F_01_old.md", fields("F_01_old"))
+    sync_module.synchronize(tmp_path, None)
+    assert "F_01_old.md" in (tmp_path / "features/INDEX.md").read_text(encoding="utf-8")
+
+
+def test_cli_mixed_layout_check_succeeds_after_scoped_sync(sync_module, tmp_path):
+    write(tmp_path, "features/F_01_legacy.md", fields("F_01_legacy"))
+    write(tmp_path, "feature-impl/F_20261221_1200_checkpoint.md", fields())
+    sync_module.synchronize(tmp_path, None, paths=["."])
+    before = snapshot(tmp_path)
+    run = subprocess.run([os.sys.executable, "-B", str(Path(sync_module.__file__)), "--root", str(tmp_path), "--check"],
+                         capture_output=True, text=True, encoding="utf-8", check=False)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "0 findings" in run.stdout
+    assert snapshot(tmp_path) == before

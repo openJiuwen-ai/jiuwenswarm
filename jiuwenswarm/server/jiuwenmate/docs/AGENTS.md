@@ -1,5 +1,7 @@
 # jiuwenmate/docs
 
+F 路径：新记录与存量记录统一放在仓库根 `.agents/agent-docs/feature-impl/`；新文件使用 `F_YYYYMMDD_HHMM_<topic>.md`（Asia/Singapore 创建分钟）。下文旧 F 编号及局部目录说明仅保留历史语境，现行建档按仓库根 `AGENTS.md` 执行。
+
 本目录记录 `jiuwenswarm.server.jiuwenmate` 的服务端设计、接口契约与特性变更。
 本文规定文档组织、内容分工、开发中的设计确认与同步，以及特性计划和进度维护；
 具体设计写入对应文档，不写入本 `AGENTS.md`。

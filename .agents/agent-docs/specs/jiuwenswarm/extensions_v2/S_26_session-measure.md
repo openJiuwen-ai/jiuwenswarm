@@ -52,7 +52,7 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 
 CORE 回显 `{"changed":["context"]}`。Ops 在有变化时返回相同结构，无变化或没有有效窗口读数时返回 `{"changed":[]}`。空列表不会触发事件。每次返回独立的字典和列表。
 
-字段示例、填写来源、完整链路、用户示例和获取规则见 [F_20261214_1720_session-measure](../../../features/F_20261214_1720_session-measure.md)。
+字段示例、填写来源、完整链路、用户示例和获取规则见 [F_20261214_1720_session-measure](../../../feature-impl/F_20261214_1720_session-measure.md)。
 
 ## 3. 变化、并发与生命周期
 

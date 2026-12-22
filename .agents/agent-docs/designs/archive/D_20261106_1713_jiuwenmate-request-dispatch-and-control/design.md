@@ -124,9 +124,9 @@ F_19 继续保存定时任务的原实施、确认、测试和遗留；JM-19-V-0
 
 ## 本次承接的原稿与实施入口
 
-- [F_19 定时任务实施记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_19_scheduled-requests.md)
+- [F_19 定时任务实施记录](../../../feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md)
 - [定时任务 D 的完整原文与元数据](../D_20261106_1713_jiuwenmate-scheduled-requests/design.md)
-- [原附件 jiuwenmate-f-19-scheduled-requests-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_19_scheduled-requests.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-19-scheduled-requests-design.md](../../../feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
 
 <details>
 <summary>定时来源合并前的承接 D 完整元数据</summary>
@@ -268,15 +268,15 @@ AgentManager 持有共享的 CommitQueue 及端口实例，ExecutionDriver 为�
 
 ## 新承接的实施与原稿入口
 
-- [F_06_budget-port / F_20261013_jiuwenmate_request-dispatch-and-control_budget-port.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_06_budget-port.md)
-- [F_04_commit-port / F_20261013_jiuwenmate_request-dispatch-and-control_commit-port.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_04_commit-port.md)
-- [F_01_core-contract / F_20261013_jiuwenmate_request-dispatch-and-control_core-contract.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_01_core-contract.md)
-- [F_05_window-backend / F_20261013_jiuwenmate_request-dispatch-and-control_window-backend.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_05_window-backend.md)
+- [F_06_budget-port / F_20261013_jiuwenmate_request-dispatch-and-control_budget-port.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md)
+- [F_04_commit-port / F_20261013_jiuwenmate_request-dispatch-and-control_commit-port.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md)
+- [F_01_core-contract / F_20261013_jiuwenmate_request-dispatch-and-control_core-contract.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md)
+- [F_05_window-backend / F_20261013_jiuwenmate_request-dispatch-and-control_window-backend.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md)
 - [Core 宿主原设计全文、原元数据和全部附件](../D_20261106_1641_jiuwenmate-persistent-agent-host/design.md)
-- [原附件 jiuwenmate-f-01-core-contract-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_01_core-contract.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
-- [原附件 jiuwenmate-f-04-commit-port-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_04_commit-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
-- [原附件 jiuwenmate-f-05-window-backend-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_05_window-backend.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
-- [原附件 jiuwenmate-f-06-budget-port-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_06_budget-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-01-core-contract-design.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_core-contract.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-04-commit-port-design.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_commit-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-05-window-backend-design.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_window-backend.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-06-budget-port-design.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_budget-port.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
 
 <details>
 <summary>进一步合并前的承接 D 完整元数据</summary>
@@ -388,13 +388,13 @@ F_03、F_07、F_12、F_13 分别保存受理、执行、控制和恢复的真实
 
 ## 当前实施与原稿导航
 
-- [F_20261014_jiuwenmate_request-dispatch-and-control_execution-commands.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_12_execution-control.md)
-- [F_20261014_jiuwenmate_request-dispatch-and-control_execution-driver.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_07_execution-driver.md)
-- [F_20261013_jiuwenmate_request-dispatch-and-control_session-intake.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_03_session-request.md)
-- [F_20261015_jiuwenmate_request-dispatch-and-control_settle-and-requeue.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_13_recovery.md)
+- [F_20261014_jiuwenmate_request-dispatch-and-control_execution-commands.md](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md)
+- [F_20261014_jiuwenmate_request-dispatch-and-control_execution-driver.md](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md)
+- [F_20261013_jiuwenmate_request-dispatch-and-control_session-intake.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md)
+- [F_20261015_jiuwenmate_request-dispatch-and-control_settle-and-requeue.md](../../../feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md)
 
 - [被承接 D 的完整原文与附件](../D_20261106_1713_jiuwenmate-request-recovery/design.md)
-- [原附件 jiuwenmate-f-13-recovery-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_13_recovery.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-13-recovery-design.md](../../../feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
 
 <details>
 <summary>承接 D 合并前完整元数据</summary>
@@ -466,9 +466,9 @@ path_date_note: "原设计输入 F_03_session-request、F_07_execution-driver、
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_03](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_03_session-request.md) | ExecutionRepository.resolve_session 与 accept_request 管理会话定位、请求受理和执行归属快照。 | 受理记录不等于已经执行；正式派发和跨仓模式限制仍由调度器及 Core 入口决定。 |
-| [F_07](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_07_execution-driver.md) | SessionScheduler 管理会话排队，ExecutionDriver 通过正式 Core 执行入口运行请求。 | 宿主能排队或构造 Request 不会绕过 Core 对续做、task-loop 和子代理的拒绝门禁。 |
-| [F_12](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_12_execution-control.md) | ExecutionControlService 和 SessionScheduler 提供请求控制、停止或取消的宿主接线。 | 控制请求已记录不等于底层工具、原生流及外部进程已经收敛。 |
+| [F_03](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md) | ExecutionRepository.resolve_session 与 accept_request 管理会话定位、请求受理和执行归属快照。 | 受理记录不等于已经执行；正式派发和跨仓模式限制仍由调度器及 Core 入口决定。 |
+| [F_07](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md) | SessionScheduler 管理会话排队，ExecutionDriver 通过正式 Core 执行入口运行请求。 | 宿主能排队或构造 Request 不会绕过 Core 对续做、task-loop 和子代理的拒绝门禁。 |
+| [F_12](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md) | ExecutionControlService 和 SessionScheduler 提供请求控制、停止或取消的宿主接线。 | 控制请求已记录不等于底层工具、原生流及外部进程已经收敛。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -544,9 +544,9 @@ SessionRecord、RequestRecord、ExecutionRecord 与路由/Access 快照分开持
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_03 | [F_03 JiuwenMate 会话定位与请求受理：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_03_session-request.md) | [test_request_routing.py](../../../../../tests/unit_tests/server/jiuwenmate/test_request_routing.py)、[test_session_scheduler.py](../../../../../tests/unit_tests/server/jiuwenmate/test_session_scheduler.py) |
-| F_07 | [F_07 JiuwenMate 同事管理器、Session 排队器与执行驱动：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_07_execution-driver.md) | [test_session_scheduler.py](../../../../../tests/unit_tests/server/jiuwenmate/test_session_scheduler.py)、[test_persistent_agent_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_persistent_agent_service.py) |
-| F_12 | [F_12 JiuwenMate 执行控制服务：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_12_execution-control.md) | [test_execution_control_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_execution_control_service.py) |
+| F_03 | [F_03 JiuwenMate 会话定位与请求受理：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md) | [test_request_routing.py](../../../../../tests/unit_tests/server/jiuwenmate/test_request_routing.py)、[test_session_scheduler.py](../../../../../tests/unit_tests/server/jiuwenmate/test_session_scheduler.py) |
+| F_07 | [F_07 JiuwenMate 同事管理器、Session 排队器与执行驱动：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md) | [test_session_scheduler.py](../../../../../tests/unit_tests/server/jiuwenmate/test_session_scheduler.py)、[test_persistent_agent_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_persistent_agent_service.py) |
+| F_12 | [F_12 JiuwenMate 执行控制服务：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md) | [test_execution_control_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_execution_control_service.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -588,7 +588,7 @@ SessionRecord、RequestRecord、ExecutionRecord 与路由/Access 快照分开持
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-03、JM-07、JM-12 及 [F_03_session-request](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_03_session-request.md)、[F_07_execution-driver](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_07_execution-driver.md)、[F_12_execution-control](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_12_execution-control.md)，仅校准已有专题的管理阶段。请求受理、会话调度、正式 Core 调用和中止已有组件或本地集成证据；原计划和 F 仍待联合验收，控制入口的浏览器、飞书路由等范围内条件未全部确认，整体交付依据不足。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-03、JM-07、JM-12 及 [F_03_session-request](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md)、[F_07_execution-driver](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md)、[F_12_execution-control](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md)，仅校准已有专题的管理阶段。请求受理、会话调度、正式 Core 调用和中止已有组件或本地集成证据；原计划和 F 仍待联合验收，控制入口的浏览器、飞书路由等范围内条件未全部确认，整体交付依据不足。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -602,9 +602,9 @@ SessionRecord、RequestRecord、ExecutionRecord 与路由/Access 快照分开持
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_03_session-request | [F_03_session-request.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_03_session-request.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_03 JiuwenMate 会话定位与请求受理：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_03_session-request.md) |
-| F_07_execution-driver | [F_07_execution-driver.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_07_execution-driver.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_07 JiuwenMate 同事管理器、Session 排队器与执行驱动：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_07_execution-driver.md) |
-| F_12_execution-control | [F_12_execution-control.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_12_execution-control.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_12 JiuwenMate 执行控制服务：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_12_execution-control.md) |
+| F_03_session-request | [F_03_session-request.md](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_03 JiuwenMate 会话定位与请求受理：实施与决策记录](../../../feature-impl/F_20261013_jiuwenmate-request-dispatch-and-control_session-request.md) |
+| F_07_execution-driver | [F_07_execution-driver.md](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_07 JiuwenMate 同事管理器、Session 排队器与执行驱动：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-driver.md) |
+| F_12_execution-control | [F_12_execution-control.md](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_12 JiuwenMate 执行控制服务：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-request-dispatch-and-control_execution-control.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

@@ -46,6 +46,10 @@
     "files": [
       "docs/zh/Gateway特性与接口清单.tsv",
       ".agents/agent-docs/implementation-records/assets/document-assets-20261105/migration-map.json",
+      ".agents/agent-docs/feature-impl/assets/document-assets-20261105/migration-map.json",
+      "jiuwenswarm/agents/harness/minimal/docs/features/F_01_minimal-mode.md",
+      "jiuwenswarm/agents/harness/minimal/docs/features/INDEX.md",
+      "jiuwenswarm/channels/web/frontend/src/components/teamArea/docs/features/F_01_member-conversation-mode.md",
       "AGENTS.md",
       "TESTING.md",
       "tests/README.md",

@@ -74,10 +74,10 @@ source_plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_11](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_11_group-public-records.md) | ConversationArchive、ChannelRecords 与 HostGroupChatPort 提供群归档、展示和宿主历史读取适配。 | 归档事实不自动授予跨群或来源内容授权；当前权限须在读取时核对。 |
-| [F_21_03](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_03_group-sharing-approval.md) | GroupSharingService、GroupShareRepository 和 CLI 分享处理维护来源审批、窗口状态及内容释放。 | 普通工具许可不等于跨群业务批准；原迁移设计缺失说明、窗口撤销及真实平台未验收项保留。 |
-| [F_21](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_cross-group-search.md) | HostGroupChatPort、ConversationSearch 与分享服务共同承担跨群搜索、游标和授权过滤。 | 命中摘要、读取正文和分享投递有不同权限边界；不能以搜索结果存在代替批准。 |
-| [F_23](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_23_group-reply-mode.md) | 员工配置、群协作提示与群入站路径共同维护群回复与参与行为。 | 业务回复策略、Core 群参与判断及平台入站接线分别核对，不能用某一层结果替代真实渠道验收。 |
+| [F_11](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md) | ConversationArchive、ChannelRecords 与 HostGroupChatPort 提供群归档、展示和宿主历史读取适配。 | 归档事实不自动授予跨群或来源内容授权；当前权限须在读取时核对。 |
+| [F_21_03](../../../feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md) | GroupSharingService、GroupShareRepository 和 CLI 分享处理维护来源审批、窗口状态及内容释放。 | 普通工具许可不等于跨群业务批准；原迁移设计缺失说明、窗口撤销及真实平台未验收项保留。 |
+| [F_21](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md) | HostGroupChatPort、ConversationSearch 与分享服务共同承担跨群搜索、游标和授权过滤。 | 命中摘要、读取正文和分享投递有不同权限边界；不能以搜索结果存在代替批准。 |
+| [F_23](../../../feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md) | 员工配置、群协作提示与群入站路径共同维护群回复与参与行为。 | 业务回复策略、Core 群参与判断及平台入站接线分别核对，不能用某一层结果替代真实渠道验收。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -152,7 +152,7 @@ flowchart LR
 
 附件按原 F 的来源保存历史目标、约束、备选和预期场景，可能包含已被后续修订替代的决定。与当前接口不符时先读本专题的代码输入和相应 F 的演进记录；不能因文件在 proposals 中就重新采用旧草案。
 
-补充历史证据：[F_27 的 §21–22、§27](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_27_employee-dingtalk-cli.md) 保留普通群响应、上下文兼容和共享读取回归；只引用相关章节，F_27 的主要归属与附件仍在钉钉 CLI 专题。
+补充历史证据：[F_27 的 §21–22、§27](../../../feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md) 保留普通群响应、上下文兼容和共享读取回归；只引用相关章节，F_27 的主要归属与附件仍在钉钉 CLI 专题。
 
 ## 6. 影响面与实施设计
 
@@ -160,10 +160,10 @@ flowchart LR
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_11 | [F_11 JiuwenMate 群公共记录与搜索：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_11_group-public-records.md) | [test_group_chat_port.py](../../../../../tests/unit_tests/server/jiuwenmate/test_group_chat_port.py) |
-| F_21_03 | [F_21_03 JiuwenMate 跨群分享审批：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_03_group-sharing-approval.md) | [test_group_sharing_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_group_sharing_service.py)、[test_sharing_cache_revocation.py](../../../../../tests/unit_tests/server/jiuwenmate/test_sharing_cache_revocation.py) |
-| F_21 | [F_21 JiuwenMate 跨群搜索：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_cross-group-search.md) | [test_cross_group_search.py](../../../../../tests/unit_tests/server/jiuwenmate/test_cross_group_search.py) |
-| F_23 | [F_23 JiuwenMate 员工群聊回复模式：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_23_group-reply-mode.md) | [test_group_collaboration.py](../../../../../tests/unit_tests/server/jiuwenmate/test_group_collaboration.py) |
+| F_11 | [F_11 JiuwenMate 群公共记录与搜索：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md) | [test_group_chat_port.py](../../../../../tests/unit_tests/server/jiuwenmate/test_group_chat_port.py) |
+| F_21_03 | [F_21_03 JiuwenMate 跨群分享审批：实施与决策记录](../../../feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md) | [test_group_sharing_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_group_sharing_service.py)、[test_sharing_cache_revocation.py](../../../../../tests/unit_tests/server/jiuwenmate/test_sharing_cache_revocation.py) |
+| F_21 | [F_21 JiuwenMate 跨群搜索：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md) | [test_cross_group_search.py](../../../../../tests/unit_tests/server/jiuwenmate/test_cross_group_search.py) |
+| F_23 | [F_23 JiuwenMate 员工群聊回复模式：实施与决策记录](../../../feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md) | [test_group_collaboration.py](../../../../../tests/unit_tests/server/jiuwenmate/test_group_collaboration.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -205,7 +205,7 @@ flowchart LR
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-11、JM-21、JM-23 及 [F_11_group-public-records](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_11_group-public-records.md)、[F_21_03_group-sharing-approval](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_03_group-sharing-approval.md)、[F_21_cross-group-search](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_cross-group-search.md)、[F_23_group-reply-mode](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_23_group-reply-mode.md)，仅校准已有专题的管理阶段。归档、跨群检索、来源批准与回复策略已有实施和本地证据；F_21 的批量关键词验证、F_21_03 的真实平台审批与窗口失效、F_23 的渠道及浏览器验收未全部关闭，整体交付仍未确认。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-11、JM-21、JM-23 及 [F_11_group-public-records](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md)、[F_21_03_group-sharing-approval](../../../feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md)、[F_21_cross-group-search](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md)、[F_23_group-reply-mode](../../../feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md)，仅校准已有专题的管理阶段。归档、跨群检索、来源批准与回复策略已有实施和本地证据；F_21 的批量关键词验证、F_21_03 的真实平台审批与窗口失效、F_23 的渠道及浏览器验收未全部关闭，整体交付仍未确认。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -219,10 +219,10 @@ flowchart LR
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_11_group-public-records | [F_11_group-public-records.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_11_group-public-records.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_11 JiuwenMate 群公共记录与搜索：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_11_group-public-records.md) |
-| F_21_03_group-sharing-approval | [F_21_03_group-sharing-approval.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_03_group-sharing-approval.md#2-%E8%83%8C%E6%99%AF%E4%B8%8E%E7%9B%AE%E6%A0%87) | [F_21_03 JiuwenMate 跨群分享审批：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_03_group-sharing-approval.md) |
-| F_21_cross-group-search | [F_21_cross-group-search.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_cross-group-search.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_21 JiuwenMate 跨群搜索：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_21_cross-group-search.md) |
-| F_23_group-reply-mode | [F_23_group-reply-mode.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_23_group-reply-mode.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_23 JiuwenMate 员工群聊回复模式：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_23_group-reply-mode.md) |
+| F_11_group-public-records | [F_11_group-public-records.md](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_11 JiuwenMate 群公共记录与搜索：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_group-public-records.md) |
+| F_21_03_group-sharing-approval | [F_21_03_group-sharing-approval.md](../../../feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md#2-%E8%83%8C%E6%99%AF%E4%B8%8E%E7%9B%AE%E6%A0%87) | [F_21_03 JiuwenMate 跨群分享审批：实施与决策记录](../../../feature-impl/F_20261028_jiuwenmate-group-collaboration_group-sharing-approval.md) |
+| F_21_cross-group-search | [F_21_cross-group-search.md](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_21 JiuwenMate 跨群搜索：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-group-collaboration_cross-group-search.md) |
+| F_23_group-reply-mode | [F_23_group-reply-mode.md](../../../feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_23 JiuwenMate 员工群聊回复模式：实施与决策记录](../../../feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

@@ -27,4 +27,4 @@ files:
 3. 结果通过 Web 的既有助手推送事件交付。首个阶段内输出前，系统轮须先发 `chat.output_phase`，后续帧使用同一阶段 ID。输出、分段和 history.jsonl 完成边界使用该轮的请求身份；来源标为 `background_tool_notification`。晚到的系统轮输出和状态不得接管新的用户轮。不增加用户气泡或以系统通知更新会话标题。
 4. 结束会话或宿主退出时取消流及接流等待，并由 Core 停止受管任务。新代不得接收旧代通知。任务侧栏及其控制接口不在此范围。
 
-实现记录见 [Web 后台结果接流](../../../../../features/F_20261208_2115_web-background-notification.md)。
+实现记录见 [Web 后台结果接流](../../../../../feature-impl/F_20261208_2115_web-background-notification.md)。
