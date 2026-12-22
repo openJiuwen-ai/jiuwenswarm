@@ -2407,6 +2407,107 @@ async def test_repeated_owner_team_pause_does_not_republish_completion(
 
 
 @pytest.mark.asyncio
+async def test_team_pause_retry_publishes_after_drain_timeout_once(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A timed-out drain defers close-out; an owner retry publishes it once."""
+    from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
+
+    monkeypatch.setattr(runtime_service_module.logger, "handlers", [caplog.handler])
+    snapshot = SimpleNamespace(
+        session_id="session-a",
+        generation=2,
+        state=RuntimeSessionState.READY,
+        executions=(
+            SimpleNamespace(
+                execution_id="exec-round-2",
+                request_id="req-round-2",
+                team=SimpleNamespace(observation_only=False),
+            ),
+        ),
+    )
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: snapshot,
+        cancel_execution=AsyncMock(
+            side_effect=[
+                CancelExecutionResult(
+                    matched=1, cancelled=0, timed_out=("exec-round-2",),
+                ),
+                CancelExecutionResult(matched=0, cancelled=0, timed_out=()),
+                CancelExecutionResult(matched=0, cancelled=0, timed_out=()),
+            ],
+        ),
+    )
+    publish = AsyncMock()
+    lifecycle = SimpleNamespace(
+        pause_session=AsyncMock(
+            side_effect=[
+                PauseSessionResult(
+                    work_stopped=True, resumable=True, outcome="parked",
+                ),
+                PauseSessionResult(
+                    work_stopped=True, resumable=True, outcome="already_paused",
+                ),
+                PauseSessionResult(
+                    work_stopped=True, resumable=True, outcome="already_paused",
+                ),
+            ],
+        ),
+        publish_pause_completed=publish,
+        begin_request_stop=lambda session_id: None,
+        end_request_stop=lambda session_id: None,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+        session_runtime_lifecycle=lifecycle,
+    )
+    fallback = AsyncMock()
+    monkeypatch.setattr("jiuwenswarm.runtime.request.cancel_request", fallback)
+    fake_team_manager = SimpleNamespace(active_round_request_id=lambda session_id: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_team_manager,
+    )
+    request = AgentRequest(
+        request_id="pause-request",
+        channel_id="web",
+        session_id="session-a",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": "team", "intent": "pause"},
+    )
+
+    first = await runtime.cancel_request(request)
+
+    assert first.ok is True
+    assert first.payload["outcome"] == "parked"
+    publish.assert_not_awaited()
+    assert "skipped after cancellation timeout" in caplog.text
+    assert "session_id=session-a generation=2" in caplog.text
+    caplog.clear()
+
+    retry = await runtime.cancel_request(request)
+
+    assert retry.ok is True
+    assert retry.payload["outcome"] == "already_paused"
+    publish.assert_awaited_once_with("session-a", generation=2, channel_id="web")
+    assert "Skipped Team pause completion without local pause transition" not in caplog.text
+    caplog.clear()
+
+    repeated = await runtime.cancel_request(request)
+
+    assert repeated.ok is True
+    assert repeated.payload["outcome"] == "already_paused"
+    assert publish.await_count == 1
+    assert "Skipped Team pause completion without local pause transition" in caplog.text
+    assert "session_id=session-a generation=2" in caplog.text
+    fallback.assert_not_awaited()
+    test_logger.info("Retry after drain timeout published close-out once")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("new_state", [RuntimeSessionState.READY, RuntimeSessionState.CLOSED])
 async def test_team_pause_does_not_push_completion_to_replaced_session(
     monkeypatch: pytest.MonkeyPatch,

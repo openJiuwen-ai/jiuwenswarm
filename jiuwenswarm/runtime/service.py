@@ -519,6 +519,10 @@ class AgentRuntime:
         ] = {}
         self._session_run_end_tasks: dict[str, tuple[int, asyncio.Task[None]]] = {}
         self._session_runtime_locks: dict[str, asyncio.Lock] = {}
+        # Team pause close-outs parked by this Runtime but not published yet
+        # (for example because the execution drain timed out). A later pause
+        # retry may publish the close-out for the same session generation once.
+        self._pending_team_pause_closeouts: dict[str, int | None] = {}
         self._team_recovery_consumers: set[asyncio.Task] = set()
         self._retiring_team_cards: dict[tuple[str, int, str], tuple[str, AgentRequest | None]] = {}
         self._team_card_notifications: set[asyncio.Task] = set()
@@ -1731,6 +1735,10 @@ class AgentRuntime:
                     raise
                 team_paused = lifecycle_pause_result.work_stopped
                 local_pause_transition = lifecycle_pause_result.outcome == "parked"
+                if local_pause_transition and request.session_id:
+                    self._pending_team_pause_closeouts[request.session_id] = (
+                        snapshot.generation if snapshot is not None else None
+                    )
             elif intent in {"cancel", "stop"}:
                 team_stopped = await self._team_lifecycle().stop_session(
                     context,
@@ -1841,6 +1849,10 @@ class AgentRuntime:
                         and adapter_pause_result.outcome == "parked"
                     ):
                         local_pause_transition = True
+                        if request.session_id:
+                            self._pending_team_pause_closeouts[request.session_id] = (
+                                snapshot.generation if snapshot is not None else None
+                            )
                     if isinstance(response.payload, dict):
                         if merged_pause.resumable:
                             merged_message = "团队已暂停"
@@ -1932,17 +1944,28 @@ class AgentRuntime:
                 )
             ):
                 await self._clear_pending_interaction(request.session_id or "default")
-            if local_pause_transition and cancellation_drained:
-                await self._publish_team_pause_completed(
+            pause_generation = snapshot.generation if snapshot is not None else None
+            pending_closeout = (
+                request.session_id is not None
+                and request.session_id in self._pending_team_pause_closeouts
+                and self._pending_team_pause_closeouts[request.session_id] == pause_generation
+            )
+            if cancellation_drained and pending_closeout and team_paused:
+                # Claim the close-out before awaiting so concurrent retries
+                # cannot publish duplicate frames.
+                self._pending_team_pause_closeouts.pop(request.session_id, None)
+                published = await self._publish_team_pause_completed(
                     request,
-                    generation=snapshot.generation if snapshot is not None else None,
+                    generation=pause_generation,
                 )
+                if not published and request.session_id not in self._pending_team_pause_closeouts:
+                    self._pending_team_pause_closeouts[request.session_id] = pause_generation
             elif team_paused and cancellation_drained:
                 logger.info(
                     "[Runtime] Skipped Team pause completion without local pause transition: "
                     "session_id=%s generation=%s",
                     request.session_id,
-                    snapshot.generation if snapshot is not None else None,
+                    pause_generation,
                 )
             stop_confirmed = team_stopped or team_paused or executions_cancelled or (
                 response.ok and isinstance(response.payload, dict) and response.payload.get("success") is True
@@ -1993,13 +2016,15 @@ class AgentRuntime:
         request: AgentRequest,
         *,
         generation: int | None,
-    ) -> None:
+    ) -> bool:
         """Publish pause completion after business streams exit, retaining observers.
 
         Only the runtime that actually parked the Team transition may publish
-        the close-out. A fanned-out pause reaching another Pod (or an owner
-        after it is already paused) still returns an idempotent success, but
-        its close-out would duplicate the paused member and terminal frames.
+        the close-out. The caller tracks the pending close-out per session
+        generation so an owner retry can publish after a timed-out drain, while
+        a repeated pause after publication or a fanned-out pause reaching
+        another Pod still returns an idempotent success without duplicate
+        paused-member or terminal frames.
         """
         current = self._session_coordinator.snapshot_session(request.session_id)
         current_generation = current.generation if current is not None else None
@@ -2014,7 +2039,7 @@ class AgentRuntime:
                 generation,
                 current_generation,
             )
-            return
+            return False
 
         # Business waiters have exited, and the Gateway may close observers
         # independently. The lifecycle adapter publishes outside those streams.
@@ -2030,6 +2055,8 @@ class AgentRuntime:
                 request.session_id,
                 exc,
             )
+            return False
+        return True
 
     async def _drain_team_pause_executions(
         self,
