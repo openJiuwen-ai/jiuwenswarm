@@ -416,7 +416,7 @@ def _team_delete_ctx(runtime):
         request_id="delete",
         channel_id="web",
         req_method=ReqMethod.TEAM_DELETE,
-        params={"mode": "team", "team_name": "team-a"},
+        params={"mode": "team", "team_name": "team-a", "user_id": "demo-user"},
     )
     return SimpleNamespace(
         request=request,
@@ -465,7 +465,13 @@ async def test_team_delete_handler_releases_quota_for_sessions_of_partial_delete
     # A surviving Session may still own the name, so the partial delete purges
     # only the Session that was actually removed.
     assert purges == [
-        {"session_id": "s1", "team_name": "", "session_only": True},
+        {
+            "session_id": "s1",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
     ]
 
 
@@ -489,8 +495,20 @@ async def test_team_delete_handler_isolates_quota_release_per_session(monkeypatc
     await handle_team_delete(_team_delete_ctx(runtime))
 
     assert purges == [
-        {"session_id": "s1", "team_name": "", "session_only": True},
-        {"session_id": "s2", "team_name": "", "session_only": True},
+        {
+            "session_id": "s1",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
+        {
+            "session_id": "s2",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
     ]
 
 
@@ -530,7 +548,13 @@ async def test_team_delete_handler_releases_quota_by_name_for_full_delete(monkey
     await handle_team_delete(_team_delete_ctx(runtime))
 
     assert purges == [
-        {"session_id": "", "team_name": "team-a", "session_only": False},
+        {
+            "session_id": "",
+            "team_name": "team-a",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": False,
+        },
     ]
 
 

@@ -21,7 +21,7 @@ def _request() -> AgentRequest:
         request_id="req-team-delete",
         channel_id="web",
         req_method=ReqMethod.TEAM_DELETE,
-        params={"mode": "team", "team_name": "team-a"},
+        params={"mode": "team", "team_name": "team-a", "user_id": "demo-user"},
     )
 
 
@@ -69,8 +69,20 @@ async def test_management_partial_delete_purges_removed_sessions_only(monkeypatc
     await TeamsManagement(host)._handle_team_delete(object(), _request(), asyncio.Lock())
 
     assert purges == [
-        {"session_id": "s1", "team_name": "", "session_only": True},
-        {"session_id": "s2", "team_name": "", "session_only": True},
+        {
+            "session_id": "s1",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
+        {
+            "session_id": "s2",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
     ]
     host.services.send.assert_awaited_once()
 
@@ -85,7 +97,13 @@ async def test_management_full_delete_without_session_ids_falls_back_to_name(mon
     await TeamsManagement(host)._handle_team_delete(object(), _request(), asyncio.Lock())
 
     assert purges == [
-        {"session_id": "", "team_name": "team-a", "session_only": False},
+        {
+            "session_id": "",
+            "team_name": "team-a",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": False,
+        },
     ]
     host.services.send.assert_awaited_once()
 
@@ -105,7 +123,13 @@ async def test_management_delete_isolates_quota_release_failure(monkeypatch):
     await TeamsManagement(host)._handle_team_delete(object(), _request(), asyncio.Lock())
 
     assert purges == [
-        {"session_id": "s1", "team_name": "", "session_only": False},
+        {
+            "session_id": "s1",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": False,
+        },
     ]
     host.services.send.assert_awaited_once()
     sent_response = host.services.send.await_args.args[1]
