@@ -168,6 +168,8 @@ async def test_start_interaction_corrupt_checkpoint_raises_clear_error_without_r
     })
 
     monkeypatch.setattr(iface, "diagnose_sqlite_checkpoint_failure", diagnose_mock)
+    monkeypatch.setattr(iface, "history_exists", lambda _sid: False)
+    monkeypatch.setattr(iface, "build_recovery_checkpointer", AsyncMock(return_value=None))
     import openjiuwen.core.session.agent as agent_module
 
     monkeypatch.setattr(agent_module, "create_agent_session", created)
@@ -218,6 +220,8 @@ async def test_start_interaction_retry_failure_raises_clear_error(monkeypatch):
     diagnose_mock = AsyncMock(return_value={"integrity": "ok", "integrity_detail": "ok"})
 
     monkeypatch.setattr(iface, "diagnose_sqlite_checkpoint_failure", diagnose_mock)
+    monkeypatch.setattr(iface, "history_exists", lambda _sid: False)
+    monkeypatch.setattr(iface, "build_recovery_checkpointer", AsyncMock(return_value=None))
     import openjiuwen.core.session.agent as agent_module
 
     monkeypatch.setattr(agent_module, "create_agent_session", created)
@@ -229,6 +233,110 @@ async def test_start_interaction_retry_failure_raises_clear_error(monkeypatch):
     assert created.call_count == 2
     assert diagnose_mock.await_count == 2
     adapter._instance.start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_interaction_corrupt_checkpoint_recovers_from_history(monkeypatch):
+    adapter = _make_adapter()
+    original = _sqlite_operational_error()
+    failed_session = SimpleNamespace(pre_run=AsyncMock(side_effect=original))
+    recovered_session = SimpleNamespace(pre_run=AsyncMock())
+    created = Mock(side_effect=[failed_session, recovered_session])
+    diagnose_mock = AsyncMock(return_value={
+        "integrity": "corrupt",
+        "integrity_detail": "quick_check failed: code=26 file is not a database",
+    })
+    isolated = SimpleNamespace()
+
+    monkeypatch.setattr(iface, "diagnose_sqlite_checkpoint_failure", diagnose_mock)
+    monkeypatch.setattr(iface, "history_exists", lambda _sid: True)
+    monkeypatch.setattr(iface, "build_recovery_checkpointer", AsyncMock(return_value=isolated))
+    import openjiuwen.core.session.agent as agent_module
+
+    monkeypatch.setattr(agent_module, "create_agent_session", created)
+
+    await adapter.start_interaction("test-session-recover")
+
+    assert created.call_count == 2
+    assert iface.build_recovery_checkpointer.await_count == 1
+    adapter._instance.start.assert_awaited_once_with(session=recovered_session)
+
+
+@pytest.mark.asyncio
+async def test_start_interaction_corrupt_checkpoint_raises_when_recovery_checkpointer_unavailable(monkeypatch):
+    adapter = _make_adapter()
+    original = _sqlite_operational_error()
+    failed_session = SimpleNamespace(pre_run=AsyncMock(side_effect=original))
+    created = Mock(return_value=failed_session)
+    diagnose_mock = AsyncMock(return_value={"integrity": "corrupt", "integrity_detail": "x"})
+
+    monkeypatch.setattr(iface, "diagnose_sqlite_checkpoint_failure", diagnose_mock)
+    monkeypatch.setattr(iface, "history_exists", lambda _sid: True)
+    monkeypatch.setattr(iface, "build_recovery_checkpointer", AsyncMock(return_value=None))
+    import openjiuwen.core.session.agent as agent_module
+
+    monkeypatch.setattr(agent_module, "create_agent_session", created)
+
+    with pytest.raises(checkpoint_db.CheckpointUnavailableError) as exc_info:
+        await adapter.start_interaction("test-session-no-checkpointer")
+
+    assert exc_info.value.__cause__ is original
+    assert created.call_count == 1
+    adapter._instance.start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_interaction_retry_failure_recovers_from_history(monkeypatch):
+    adapter = _make_adapter()
+    first = _sqlite_operational_error()
+    second = _sqlite_operational_error()
+    failed_sessions = [
+        SimpleNamespace(pre_run=AsyncMock(side_effect=first)),
+        SimpleNamespace(pre_run=AsyncMock(side_effect=second)),
+    ]
+    recovered_session = SimpleNamespace(pre_run=AsyncMock())
+    created = Mock(side_effect=[*failed_sessions, recovered_session])
+    diagnose_mock = AsyncMock(return_value={"integrity": "ok", "integrity_detail": "ok"})
+
+    monkeypatch.setattr(iface, "diagnose_sqlite_checkpoint_failure", diagnose_mock)
+    monkeypatch.setattr(iface, "history_exists", lambda _sid: True)
+    monkeypatch.setattr(iface, "build_recovery_checkpointer", AsyncMock(return_value=SimpleNamespace()))
+    import openjiuwen.core.session.agent as agent_module
+
+    monkeypatch.setattr(agent_module, "create_agent_session", created)
+
+    await adapter.start_interaction("test-session-retry-recover")
+
+    assert created.call_count == 3
+    adapter._instance.start.assert_awaited_once_with(session=recovered_session)
+
+
+def test_recovery_checkpoint_dir_is_deterministic_and_isolated(monkeypatch, tmp_path):
+    shared = tmp_path / "checkpoint.db"
+    monkeypatch.setattr(checkpoint_db, "local_sqlite_checkpoint_path", lambda: shared)
+
+    first = checkpoint_db.recovery_checkpoint_dir("sess-123")
+    second = checkpoint_db.recovery_checkpoint_dir("sess-123")
+
+    assert first == second
+    assert first.parent.name == "recovered"
+    assert first != shared
+    assert first.name == "sess-123"
+    assert checkpoint_db.recovery_checkpoint_dir("sess-456") != first
+
+
+def test_recovery_checkpoint_dir_none_for_non_sqlite_or_unsafe_id(monkeypatch):
+    monkeypatch.setattr(checkpoint_db, "local_sqlite_checkpoint_path", lambda: None)
+    assert checkpoint_db.recovery_checkpoint_dir("sess-1") is None
+
+    monkeypatch.setattr(
+        checkpoint_db, "local_sqlite_checkpoint_path", lambda: Path("/tmp/checkpoint.db"),
+    )
+    assert checkpoint_db.recovery_checkpoint_dir("") is None
+    assert checkpoint_db.recovery_checkpoint_dir("..") is None
+    unsafe = checkpoint_db.recovery_checkpoint_dir("a/b\\c")
+    assert unsafe is not None
+    assert "/" not in unsafe.name and "\\" not in unsafe.name
 
 
 @pytest.mark.asyncio

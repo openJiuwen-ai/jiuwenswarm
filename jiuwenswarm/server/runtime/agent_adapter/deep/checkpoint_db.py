@@ -226,6 +226,63 @@ def local_sqlite_checkpoint_path() -> Path | None:
     return _resolve_local_sqlite_checkpoint_path_from_env()
 
 
+_RECOVERY_SEGMENT_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+)
+
+
+def _safe_recovery_segment(session_id: str) -> str | None:
+    """Return a path-safe, deterministic directory segment for a session id.
+
+    Arbitrary ids (tenant-scoped, multi-byte, separator-bearing) are hashed into
+    a stable short token rather than written verbatim, so a hostile or unusual
+    ``session_id`` can never escape the recovery directory.
+    """
+    value = str(session_id or "").strip()
+    if not value or value in (".", ".."):
+        return None
+    if any(ch not in _RECOVERY_SEGMENT_CHARS for ch in value):
+        import hashlib
+
+        return "s-" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+    return value
+
+
+def recovery_checkpoint_dir(session_id: str) -> Path | None:
+    """Deterministic isolated checkpoint directory used to recover a session whose
+    shared local-SQLite archive row is unreadable.
+
+    Only meaningful for the local-SQLite persistence backend; returns ``None``
+    for remote / in-memory backends where per-session recovery is out of scope.
+    The directory is stable across requests and process restarts, so a recovered
+    session keeps accumulating its state on later turns instead of re-reading
+    the unreadable shared archive.
+    """
+    shared = local_sqlite_checkpoint_path()
+    if shared is None:
+        return None
+    segment = _safe_recovery_segment(session_id)
+    if segment is None:
+        return None
+    return shared.parent / "recovered" / segment
+
+
+async def build_recovery_checkpointer(session_id: str) -> Any | None:
+    """Create (or reopen) the isolated persistence checkpointer for a recovered session.
+
+    Returns ``None`` when per-session recovery is unavailable so callers fall
+    back to the explicit unreadable-checkpoint error.
+    """
+    base = recovery_checkpoint_dir(session_id)
+    if base is None:
+        return None
+    try:
+        conf = build_checkpointer_conf("persistence", base, tenant_scope=None)
+    except (OSError, CheckpointMigrationError):
+        return None
+    return await create_or_reuse_checkpointer("persistence", conf, base_dir=base)
+
+
 def _file_size(path: Path) -> int | None:
     try:
         return path.stat().st_size if path.is_file() else None
