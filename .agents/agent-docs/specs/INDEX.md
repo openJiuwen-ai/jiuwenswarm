@@ -19,6 +19,7 @@ generated: true
 | [agent-runtime](#module-agent-runtime) |
 | [agent-server](#module-agent-server) |
 | [extension-runtime](#module-extension-runtime) |
+| [extension-webui](#module-extension-webui) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -78,6 +79,8 @@ generated: true
 | [scripts](#module-scripts) |
 | [team-agent](#module-team-agent) |
 | [symphony-integration](#module-symphony-integration) |
+| [web-channel](#module-web-channel) |
+| [web-ui](#module-web-ui) |
 | [未分类](#module-unclassified) |
 
 <a id="module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime"></a>
@@ -121,6 +124,14 @@ generated: true
 |---|---|---|---|---|
 | [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
 | [S_26_session-measure](jiuwenswarm/extensions_v2/S_26_session-measure.md) | S | session.measure / ops.session.measure 会话用量变化通知契约 | 刘瑜 | — |
+
+<a id="module-extension-webui"></a>
+
+## extension-webui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -672,6 +683,22 @@ generated: true
 | [S_01_compose-experience](jiuwenswarm/agents/harness/common/rails/symphony/S_01_compose-experience.md) | S | 单智能体编排经验发现与执行保护 | lin-xiaoyu | — |
 | [S_04_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_04_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
+
+<a id="module-web-channel"></a>
+
+## web-channel
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+
+<a id="module-web-ui"></a>
+
+## web-ui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
 
 <a id="module-unclassified"></a>
 

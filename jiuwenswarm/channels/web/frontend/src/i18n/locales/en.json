@@ -7,6 +7,9 @@
     "invalidResult": "The custom chat parameter extension returned an invalid result."
   },
   "webuiExtensions": {
+    "entryCleared": "The entry page was cleared. Reload to continue.",
+    "entryTimeout": "The entry page did not respond. Try again.",
+    "entryUnavailable": "The current entry could not be verified. Reload to continue.",
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
     "retry": "Retry"

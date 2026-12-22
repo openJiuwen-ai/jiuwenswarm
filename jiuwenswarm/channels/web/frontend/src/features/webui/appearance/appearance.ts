@@ -86,6 +86,14 @@ export interface WebUIIdentity {
   name?: string;
   logo?: string;
   favicon?: string;
+  sidebarLogo?: string;
+  splash?: {
+    kind: 'image' | 'html';
+    src: string;
+    layout?: 'center' | 'viewport';
+    label?: WebUILocalizedText;
+    poster?: string;
+  };
 }
 
 /** What the welcome highlight colours: the brand name only, or the whole line. */
@@ -140,7 +148,13 @@ export interface WebUIAppearanceParts {
 /** What one `ops.appearance.apply` call sets (a value) or withdraws (null) per part. */
 export type WebUIAppearanceChange = { [P in WebUIAppearancePart]?: WebUIAppearanceParts[P] | null };
 
+export interface AppearanceSource {
+  version: string;
+  activation: string;
+}
+
 export interface WebUIAppearancePartValue<T> {
+  source?: AppearanceSource;
   packageId: string;
   value: T;
 }
@@ -172,13 +186,16 @@ const GRADIENT_FUNCTION = /^(?:repeating-)?(?:linear|radial|conic)-gradient$/i;
 const GRADIENT_VALUE_FUNCTION = /^(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|calc|min|max|clamp)$/i;
 
 // Only a single package image can load a resource. The browser interprets gradient syntax.
-function backgroundAsset(image: string): string | null | undefined {
+export function backgroundAsset(
+  image: string,
+  accepts: (src: string) => boolean = validImage,
+): string | null | undefined {
   const value = image.trim();
   if (value === 'none') return undefined;
   const path = /^url\(\s*(?:"([^"\\]+)"|'([^'\\]+)'|([^'"\\()\s]+))\s*\)$/i.exec(value);
   if (path) {
     const src = path[1] ?? path[2] ?? path[3];
-    return validImage(src) ? src : null;
+    return accepts(src) ? src : null;
   }
   const firstCall = value.indexOf('(');
   if (firstCall < 0 || !GRADIENT_FUNCTION.test(value.slice(0, firstCall)) || /[\\;{}'"@]|\/\*/.test(value)) return null;
@@ -192,6 +209,9 @@ export function appearanceAssets(change: WebUIAppearanceChange): string[] {
   const assets = [
     change.identity?.logo,
     change.identity?.favicon,
+    change.identity?.sidebarLogo,
+    change.identity?.splash?.src,
+    change.identity?.splash?.poster,
     change.mascot?.src,
     change.mascot?.hoverSrc,
     ...Object.values(change.replyAvatar ?? {}),
@@ -299,12 +319,31 @@ export function validImage(value: unknown): value is string {
 }
 
 export function validateIdentity(value: unknown, page = false): WebUIIdentity | null {
-  if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, ['name', 'logo', 'favicon'])) return null;
+  const fields = ['name', 'logo', 'favicon'];
+  if (page) fields.push('sidebarLogo', 'splash');
+  if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, fields)) return null;
   const result: { -readonly [K in keyof WebUIIdentity]: WebUIIdentity[K] } = {};
   if ('name' in value) {
     const name = optionalText(value.name, MAX_NAME_CHARS, page);
     if (name === null) return null;
     result.name = name;
+  }
+  if ('sidebarLogo' in value) {
+    if (!validImage(value.sidebarLogo)) return null;
+    result.sidebarLogo = value.sidebarLogo;
+  }
+  if ('splash' in value) {
+    const splash = value.splash;
+    if (!isPlainObject(splash) || !onlyKeys(splash, ['kind', 'src', 'layout', 'label', 'poster'])) return null;
+    const { kind, src, layout, poster, label } = splash;
+    if (typeof src !== 'string' || !validMediaURL(src) || /[?#]/.test(src)) return null;
+    if (kind !== 'image' && kind !== 'html') return null;
+    if (kind === 'image' ? !validImage(src) : !src.endsWith('.html')) return null;
+    if (layout !== undefined && layout !== 'center' && layout !== 'viewport') return null;
+    if (poster !== undefined && !validImage(poster)) return null;
+    const text = label === undefined ? undefined : localized(label, 200);
+    if (text === null || (text && (!text.zh || !text.en))) return null;
+    result.splash = { kind, src, ...(layout && { layout }), ...(poster && { poster }), ...(text && { label: text }) };
   }
   if ('logo' in value) {
     if (!validImage(value.logo)) return null;
@@ -313,7 +352,7 @@ export function validateIdentity(value: unknown, page = false): WebUIIdentity | 
   if ('favicon' in value) {
     if (!validImage(value.favicon)) return null;
     result.favicon = value.favicon;
-  } else if (result.logo !== undefined) {
+  } else if (!page && result.logo !== undefined) {
     result.favicon = result.logo;
   }
   return result;
