@@ -17,7 +17,8 @@ from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.core.single_agent.interrupt.state import ToolInterruptEntry, ToolInterruptionState
 from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
 from openjiuwen.harness import DeepAgent, DeepAgentConfig
-from openjiuwen.harness.rails import EvolutionInterruptRail, SkillEvolutionRail
+from openjiuwen.harness.rails import EvolutionInterruptRail
+from openjiuwen.harness.rails.evolution import UnifiedEvolutionRail
 from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, InterruptResult, RejectResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 
@@ -213,9 +214,15 @@ async def test_permission_profile_changes_evolution_approval_on_same_live_agent(
     monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
     adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
     await adapter._ensure_active_evolution_rails_registered()
-    evolution, = h.instance.find_rails_by_type((SkillEvolutionRail,))
+    unified, = h.instance.find_rails_by_type((UnifiedEvolutionRail,))
     interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
-    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    skill_module = adapter._skill_evolution_module
+    assert skill_module is not None
+    monkeypatch.setattr(
+        skill_module._experience_manager.experience_submission_service,
+        "prepare_evolve_submission",
+        Mock(return_value=None),
+    )
     read_config = Mock(wraps=interface_deep.get_config)
     monkeypatch.setattr(interface_deep, "get_config", read_config)
     # Permission group construction has a separate language-config lookup.
@@ -233,16 +240,19 @@ async def test_permission_profile_changes_evolution_approval_on_same_live_agent(
         h.desired["permissions"]["enabled"] = permission_enabled
         h.desired["react"] = {"evolution": {"skill_evolution": True, "auto_save": not permission_enabled}}
         await h.reload()
-        assert evolution.auto_save is interrupt.auto_save is (not permission_enabled)
+        assert skill_module.auto_save is interrupt.auto_save is (not permission_enabled)
         # Slash commands reuse the registered rail stack through the SDK configurator.
         await adapter._ensure_active_evolution_rails_registered()
-        assert h.instance.find_rails_by_type((SkillEvolutionRail,)) == [evolution]
+        assert h.instance.find_rails_by_type((UnifiedEvolutionRail,)) == [unified]
         assert h.instance.find_rails_by_type((EvolutionInterruptRail,)) == [interrupt]
         assert h.instance.is_registered_rail(interrupt)
-        context = SimpleNamespace(inputs=SimpleNamespace(
-            tool_name="evolve_skill_experiences",
-            tool_args={"subject": {"kind": "skill", "name": "demo"}},
-        ))
+        context = SimpleNamespace(
+            session=None,
+            inputs=SimpleNamespace(
+                tool_name="evolve_skill_experiences",
+                tool_args={"subject": {"kind": "skill", "name": "demo"}},
+            ),
+        )
         decision = await interrupt.resolve_interrupt(context, None, None)
         assert isinstance(decision, expected_decision)
 
@@ -258,13 +268,22 @@ async def test_full_access_preserves_rejection_of_pending_evolution_approval(lif
     adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
     await adapter._ensure_active_evolution_rails_registered()
     interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
-    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    skill_module = adapter._skill_evolution_module
+    assert skill_module is not None
+    monkeypatch.setattr(
+        skill_module._experience_manager.experience_submission_service,
+        "prepare_evolve_submission",
+        Mock(return_value=None),
+    )
     tool = ToolCall(id="call-evolution", name="evolve_skill_experiences", arguments="{}", type="function")
-    context = SimpleNamespace(inputs=SimpleNamespace(
-        tool_name=tool.name,
-        tool_call=tool,
-        tool_args={"subject": {"kind": "skill", "name": "demo"}},
-    ))
+    context = SimpleNamespace(
+        session=None,
+        inputs=SimpleNamespace(
+            tool_name=tool.name,
+            tool_call=tool,
+            tool_args={"subject": {"kind": "skill", "name": "demo"}},
+        ),
+    )
     question = await interrupt.resolve_interrupt(context, tool, None)
     assert isinstance(question, InterruptResult)
     interrupt.stamp_interrupt(question.request)

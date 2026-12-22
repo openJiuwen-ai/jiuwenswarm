@@ -1510,8 +1510,12 @@ function parseSessionHistoryTimelineEntry(
 
   // History stores the original question and its options for display or resume.
   if (eventType === 'chat.ask_user_question') {
-    // Permission approvals share this event but are not clarification questions.
-    if (payload.source === 'permission_interrupt') {
+    // Permission and evolution approvals share this event but are not clarification questions.
+    if (
+      payload.source === 'permission_interrupt' ||
+      payload.source === 'evolution_interrupt' ||
+      payload.source === 'skill_evolution_approval'
+    ) {
       return null;
     }
     const rawQuestions = payload.questions;
