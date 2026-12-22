@@ -1396,11 +1396,13 @@ export const ChatPanel = React.memo(function ChatPanel({
   const [topicStarterErrorKey, setTopicStarterErrorKey] = useState<string | null>(null);
   // Personal: welcome topic shell stays on; personalized generation waits on the switch/RPC.
   // Enterprise: App forces this request on so a stale config.get cannot hide topics.
-  // Whether cards exist is still the topic_starters response.
+  // Cards still follow topic_starters; manager-off must not keep packaged stand-ins.
   const topicStartersEnabled = isEnterprise()
     ? Boolean(topicRecommendationEnabled)
     : true;
-  const visibleTopicSlate = topicStartersEnabled && dynamicSlate?.visitId === topicStarterVisitId
+  const enterpriseTopicsDisabled = isEnterprise() && recommendationState === 'disabled';
+  const visibleTopicSlate = topicStartersEnabled && !enterpriseTopicsDisabled
+    && dynamicSlate?.visitId === topicStarterVisitId
     ? dynamicSlate.slate : null;
   const visibleTopicSlateId = visibleTopicSlate?.slateId;
   const acceptingDynamicRef = useRef(false);
@@ -1951,6 +1953,11 @@ export const ChatPanel = React.memo(function ChatPanel({
       ) return;
       receivedScopeState = true;
       setRecommendationState(payload.state);
+      // Enterprise manager-off retires the welcome cards; personal keeps packaged stand-ins.
+      if (isEnterprise() && payload.state === 'disabled') {
+        setDynamicSlate(null);
+        return;
+      }
       // Preparation that wrote no pool leaves the cards on screen as the pool still serves them.
       const poolUnchanged = payload.pool_written === false && Boolean(visibleTopicSlateRef.current);
       if (acceptingDynamicRef.current && payload.state === "ready" && !poolUnchanged) {
@@ -1974,8 +1981,14 @@ export const ChatPanel = React.memo(function ChatPanel({
         return;
       }
       acceptingDynamicRef.current = true;
-      // Keep whatever is on screen across the switch: presets while off, personalized while on.
-      if (visibleTopicSlateRef.current) keepSlateOnRefreshRef.current = true;
+      if (isEnterprise() && !payload.enabled) {
+        // Manager turned topics off: drop cards immediately instead of keeping presets.
+        keepSlateOnRefreshRef.current = false;
+        setDynamicSlate(null);
+      } else if (visibleTopicSlateRef.current) {
+        // Personal: keep whatever is on screen across the switch: presets while off, personalized while on.
+        keepSlateOnRefreshRef.current = true;
+      }
       recommendationSwitchStateRef.current = payload.enabled ? 'preparing' : 'disabled';
       setRecommendationState(recommendationSwitchStateRef.current);
       setRecommendationRefresh(value => value + 1);
@@ -2003,6 +2016,11 @@ export const ChatPanel = React.memo(function ChatPanel({
         }
         if (!receivedScopeState) {
           setRecommendationState(response.preparation_state || (response.available ? "ready" : response.reason === "disabled" ? "disabled" : response.reason === "v6_pool_miss" ? "preparing" : "missing_configuration"));
+        }
+        if (isEnterprise() && (response.preparation_state === 'disabled' || response.reason === 'disabled')) {
+          setRecommendationState('disabled');
+          setDynamicSlate(null);
+          return;
         }
         const slate = buildDynamicTopicStarterSlate(response, requestParams);
         if (!slate) {
