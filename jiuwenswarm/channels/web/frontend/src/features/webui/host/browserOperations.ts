@@ -6,6 +6,7 @@ import { startDownload, type WebUIDownloadOffer, type WebUIDownloadTarget } from
 export interface LocalAppearance {
   packageId: string;
   defaults?: boolean;
+  source?: import('../appearance/appearance').AppearanceSource;
   order: number;
   change: WebUIAppearanceChange;
 }
@@ -38,11 +39,13 @@ const operations: {
     if (!contributions.length) return remote;
     const parts = { ...remote?.parts };
     // Within a package, live parts override static defaults.
-    for (const { packageId, change } of contributions.sort(
-      (a, b) => a.order - b.order || a.packageId.localeCompare(b.packageId) || Number(!!b.defaults) - Number(!!a.defaults),
+    for (const { packageId, change, source } of contributions.sort(
+      (a, b) =>
+        a.order - b.order || a.packageId.localeCompare(b.packageId) || Number(!!b.defaults) - Number(!!a.defaults),
     )) {
       for (const [part, value] of Object.entries(change)) {
-        if (value !== null) Object.assign(parts, { [part]: { packageId, value } });
+        if (value !== null)
+          Object.assign(parts, { [part]: { packageId, value, ...(part === 'identity' && source && { source }) } });
       }
     }
     return { revision: remote?.revision ?? 1, parts };

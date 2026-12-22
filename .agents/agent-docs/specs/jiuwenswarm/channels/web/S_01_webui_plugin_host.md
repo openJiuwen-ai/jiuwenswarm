@@ -32,11 +32,12 @@ WebUI 包声明 `package.domain = "webui"`。包根包含 `manifest.json` 和 `a
 
 `manifest.appearance` 提供静态外观，路径相对包根。动态视图用 `ops.assets.url` 取得当前包的发布地址，调用 `ops.appearance.apply` 替换指定部件。同包设置视图仅在本包外观声明已挂载时可更新外观。撤回动态值后恢复静态部件。选中整个 `identity` 后不从落选主题拼接字段。
 
-WebUI 身份支持 `name`、`logo`、`favicon`、`sidebarLogo` 以及静音等待画面 `splash`。画面包含 `kind`（`image` 或 `html`）、`src`，以及可选的 `layout`（`center` 或 `viewport`）、双语 `label` 和 `poster`。静态名称可用双语对象或兼容字符串，动态名称为字符串。静态 `identity.appIcon` 按 `macos`、`windows`、`linux` 提供平台图标。构建字段不参与运行时外观。普通贡献缺失的展示字段取自原生默认值。Gateway 的身份协议保持原有字段。
+WebUI 身份支持 `name`、`logo`、`favicon`、`sidebarLogo` 以及静音等待画面 `splash`。画面包含 `kind`（`image` 或 `html`）、`src`，以及可选的 `layout`（`center` 或 `viewport`）、双语 `label` 和 `poster`。静态名称可用双语对象或兼容字符串，动态名称为字符串。静态 `identity.appIcon` 可声明平台图标资源，宿主校验后不用于运行时外观或替换系统图标。身份持久化必须匹配原贡献的版本和激活代次。缺失的展示字段沿用宿主默认值。Gateway 的身份协议保持原有字段。
 
 `application.splash` 是独立开场。贡献项可在 `splash` 同级声明 `startup` 列表。每项包含唯一 `id`、包内 HTML `src`、`policy`（`session`、`daily` 或 `version`），可附带 `poster` 和 `audio`。插件通过 `ops.splash.select({intent, id, enabled, sound, volume?, policy?})` 指定下次选择。音量范围为 0 至 1，默认 1。定向交互使用 `select`，初始化使用 `restore`。冲突返回 false，校验或存储失败抛错。`id: null` 仅撤销本包，`enabled: false` 保留选择并停播。
 
 - 浏览器宿主按源保存提供者的包 ID、激活代次、选项 ID 和启用状态。插件在 `ui.ready` 中从自身设置决定播放频率、媒体和声音。自动恢复不覆盖其他包或同代的不同选择。同包换代时，首屏视图仅可接替启动检查开始后未变化的旧记录。只有完整发布生效才清理仍未变化的退役记录。发布待定、加载失败及损坏的索引不触发清理。损坏的选择只能由用户主动替换。
+- 桌面应用在当前数据根下保存开场选择和插件偏好。没有已保存的有效资源时沿用桌面加载页。后续启动可根据上次发布的包代次和资源摘要，在 Web 就绪前显示已保存的等待画面或播放已选开场。媒体页在独立会话的沙箱内运行，媒体上下文提供角色、静音状态和音量。主进程与 Web 共享一次启动标识，等待下一页绘制后释放启动层。没有预置媒体时仍支持 Web 动态开场。
 
 用户选择优先于默认排序。每次启动最多自动尝试一个开场，刷新和重连不会重播。仅声明静态外观不推迟工作台挂载。开场展示超时只结束本次播放机会。入口与开场共用的依赖按入口所需模块处理。入口模块加载成功后，独立开场模块另计 1.5 秒，不与入口的 15 秒加载时限叠加判断。开场超时不能使已就绪的入口失效。完整阶段复用同一代次在途的导入，先注册独立包。迟到模块及其依赖者只能在发布仍有效时继续注册普通功能。前置阶段不等待工作台的外观视图。
 

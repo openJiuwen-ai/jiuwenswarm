@@ -207,6 +207,7 @@ def read_webui_startup(root: Path) -> dict:
     if session and published_session != session:
         raise FileNotFoundError("WebUI publication pending for this desktop launch")
     value.pop("_appearanceOrder", None)
+    value.pop("_desktopRoots", None)
     return value
 
 

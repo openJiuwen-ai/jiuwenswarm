@@ -7,7 +7,9 @@ When you return to Settings, previously loaded plugin menus appear immediately. 
 An entry plugin can display a sign-in page before the workspace connects. Reloading the page rechecks sign-in. Ordinary plugins load after workspace configuration is ready.
 
 Settings no longer includes a built-in Extensions menu or startup splash settings page. Plugins can provide their own menus or add items to existing settings sections.
-Each launch attempts at most one automatic intro. Plugins can offer settings for sound and playback frequency. After completion, skip, failure or timeout, the application switches when the next page is ready. Reloading and reconnecting do not replay the intro.
+Each launch attempts at most one automatic intro. On first launch the desktop app shows its built-in loading screen until the Web UI can display plugin branding and intros. On subsequent launches the desktop app can show a saved, still valid waiting screen or intro before the Web UI is ready. Plugins can provide sound and playback frequency settings. After completion, skip, failure or timeout, the application switches when the next page is ready. Reloading and reconnecting do not replay the intro.
+
+If the desktop app shows “Could not load the main page” at startup, note the error code, quit and reopen the app. If the problem persists, use the path on the error page to locate the main process log.
 
 If no WebUI intro was selected, the app uses the Gateway playback settings to select an intro plugin. When a sign-in page or another entry page appears first, this selection waits until the entry page allows access to the workspace. The plugin decides whether to play its intro.
 

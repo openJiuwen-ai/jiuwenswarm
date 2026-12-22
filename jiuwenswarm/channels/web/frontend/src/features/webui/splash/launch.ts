@@ -82,28 +82,17 @@ export function resolveLaunch(desktopLaunchId?: string): SplashLaunch {
   const scope = desktop ? 'localStorage' : 'sessionStorage';
   return {
     id: launchId,
-    completed: readItem(COMPLETED_LAUNCH_KEY, scope) === launchId,
+    completed:
+      readItem(COMPLETED_LAUNCH_KEY, scope) === launchId ||
+      !!(desktop && typeof window !== 'undefined' && window.jiuwenDesktop?.startup?.({ type: 'status' })?.claimed),
     firstVisit: readItem(SPLASH_PLAYED_KEY) !== '1',
     markCompleted() {
       // Both gates share this launch even when browser storage is unavailable.
       this.completed = true;
       writeItem(COMPLETED_LAUNCH_KEY, launchId, scope);
+      if (desktop && typeof window !== 'undefined') window.jiuwenDesktop?.startup?.({ type: 'claim' });
     },
   };
-}
-
-/** Keep the static waiting screen until the replacement has had a chance to paint. */
-export function reportPainted() {
-  const cover = document.getElementById('workswarm-neutral');
-  if (!cover) return;
-  if (!cover.hasAttribute('data-waiting') || typeof requestAnimationFrame !== 'function') {
-    cover.remove();
-    return;
-  }
-  let frame = requestAnimationFrame(() => {
-    frame = requestAnimationFrame(() => cover.remove());
-  });
-  return () => cancelAnimationFrame(frame);
 }
 
 /** Ask the local Web server; anything but a well-formed answer counts as unknown. */

@@ -243,7 +243,13 @@ export interface WebUIRuntime {
   setStaticAppearance(
     packages: readonly import('../../webuiExtensionsV2/readInstalledExtensions').InstalledWebUIExtension[],
   ): void;
-  setLocalAppearance(key: string, packageId: string, order: number, change: WebUIAppearanceChange | null): void;
+  setLocalAppearance(
+    key: string,
+    packageId: string,
+    order: number,
+    change: WebUIAppearanceChange | null,
+    source?: import('../appearance/appearance').AppearanceSource,
+  ): void;
   /**
    * Keep accepted snapshots back until the returned release is called, then publish the latest one.
    * Used while appearance providers answer a ready, so their submissions show at once.

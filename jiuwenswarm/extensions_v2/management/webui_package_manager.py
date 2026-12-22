@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -26,11 +27,13 @@ from openjiuwen.core.extension.schema.manifest import Manifest
 from openjiuwen.core.extension.selection import resolve_install_set
 
 from jiuwenswarm.channels.web.webui_startup import (
+    _read_scoped_file,
     desktop_publication_session,
     publication_lock,
     read_current_publication,
     read_publication_entries,
 )
+from jiuwenswarm.common.extension_config import resolve_install_dir
 from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI
@@ -466,6 +469,58 @@ def _published_entries(publication: Path, current: dict) -> list[dict]:
     return read_publication_entries(publication, Path(current["indexUrl"].removeprefix("/webui/")))
 
 
+def _needs_desktop_assets(package: WebUIPackage) -> bool:
+    """Only authorized offline surfaces need a copy of a custom installation."""
+    identity = package.frontend.get("appearance", {}).get("identity", {})
+    if any(identity.get(key) for key in ("logo", "favicon", "sidebarLogo", "splash")):
+        return True
+    # A dynamic identity may choose any published HTML and its relative imports.
+    return any(view.get("startup") or view.get("slot") == "application.appearance" for view in package.views)
+
+
+def _project_desktop_assets(
+    publication: Path, package: PreparedWebUIPackage, activation: str, created: set[str],
+) -> str:
+    """Project a custom install into an activation-scoped offline directory without exposing its path."""
+    if not re.fullmatch(r"[0-9a-f]{32}", activation):
+        raise WebUIPackageError("Invalid WebUI activation")
+    store = publication / "desktop-assets"
+    store.mkdir(exist_ok=True)
+    target = store / activation
+    if target.resolve() != target:
+        raise WebUIPackageError("Redirected WebUI projection")
+    if not target.exists():
+        staging = Path(tempfile.mkdtemp(dir=store, prefix=".publish-"))
+        try:
+            for resource, digest in package.hashes.items():
+                data = _read_scoped_file(package.package.root, Path(resource))
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise WebUIPackageError("WebUI resource changed during publication")
+                dest = staging / resource
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+            staging.rename(target)
+            created.add(target.relative_to(publication.parent).as_posix())
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+    return target.relative_to(publication.parent).as_posix()
+
+
+def _retire_projections(publication: Path, candidates: set[str], current: dict) -> None:
+    """Retire only generated directories that the committed pointer no longer references."""
+    after = set(current.get("_desktopRoots", {}).values())
+    for name in candidates - after:
+        if not re.fullmatch(r"webui/desktop-assets/[0-9a-f]{32}", name):
+            continue
+        target = publication.parent / name
+        if target.resolve() == target and target.is_dir():
+            try:
+                shutil.rmtree(target)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not retire WebUI desktop projection %s", name)
+
+
 class WebUIPackageManager:
     """Publish the WebUI roots selected by V2 without executing their entries."""
 
@@ -496,16 +551,23 @@ class WebUIPackageManager:
         self.publication.mkdir(parents=True, exist_ok=True)
         with publication_lock(self.publication):
             current = read_current_publication(self.publication)
-            updated = self._publish(packages, current, installed, reactivate=reactivate)
+            created: set[str] = set()
             try:
+                updated = self._publish(packages, current, installed, created, reactivate=reactivate)
                 commit()
             except BaseException:
-                if updated != current:
-                    if current:
-                        self._write_current(current)
-                    else:
-                        (self.publication / "current.json").unlink(missing_ok=True)
+                # Keep the publication lock through pointer recovery. A failed rollback
+                # must never retire a projection still named by the live pointer.
+                try:
+                    if read_current_publication(self.publication) != current:
+                        if current:
+                            self._write_current(current)
+                        else:
+                            (self.publication / "current.json").unlink(missing_ok=True)
+                finally:
+                    _retire_projections(self.publication, created, read_current_publication(self.publication))
                 raise
+            _retire_projections(self.publication, set(current.get("_desktopRoots", {}).values()), updated)
             return updated != current
 
     def order_packages(self, selected: dict[str, WebUIPackage]) -> list[WebUIPackage]:
@@ -518,11 +580,14 @@ class WebUIPackageManager:
 
     def _publish(
         self, prepared: dict[str, PreparedWebUIPackage], current: dict, installed: Sequence[str],
-        *, reactivate: str | None = None,
+        created: set[str], *, reactivate: str | None = None,
     ) -> dict:
         packages = {package_id: item.package for package_id, item in prepared.items()}
         ordered = self.order_packages(packages)
         startup_fields = {}
+        session = desktop_publication_session()
+        sources = {}
+        installed_root = resolve_install_dir().resolve() if session else None
         previous = {item["id"]: item for item in _published_entries(self.publication, current)}
         changed = set()
         items = []
@@ -541,6 +606,12 @@ class WebUIPackageManager:
             }
             if any(view.get("entryMode") == "beforeWorkspace" for view in pkg.views):
                 startup_fields["beforeWorkspace"] = True
+            if session and pkg.root.is_relative_to(self.publication.parent):
+                relative = pkg.root.relative_to(self.publication.parent)
+                if (relative == Path("extension_pkgs", package_id, manifest.version)
+                        or (relative.parts and relative.parts[0] == "builtin_extension_pkgs"
+                            and pkg.root != installed_root / package_id / manifest.version)):
+                    sources[package_id] = relative.as_posix()
             if "appearance" in pkg.frontend:
                 startup_fields["staticAppearance"] = True
             if pkg.settings:
@@ -551,13 +622,16 @@ class WebUIPackageManager:
                     or any(dep["id"] in changed for dep in dependencies)):
                 activation = uuid4().hex
                 changed.add(package_id)
+            if (installed_root and package_id not in sources and _needs_desktop_assets(pkg)
+                    and pkg.root == installed_root / package_id / manifest.version):
+                sources[package_id] = _project_desktop_assets(self.publication, prepared[package_id], activation, created)
             items.append({**item, "activation": activation})
         index = _json({"schemaVersion": 1, "packages": items, **startup_fields})
         revision = hashlib.sha256(index).hexdigest()
         descriptor = {"schemaVersion": 1, "indexUrl": f"{PUBLIC_PREFIX}{revision}/index.json", **startup_fields}
-        session = desktop_publication_session()
         if session:
             descriptor["_desktopSession"] = session
+            descriptor["_desktopRoots"] = sources
         releases = self.publication / "releases"
         releases.mkdir(exist_ok=True)
         release = releases / revision

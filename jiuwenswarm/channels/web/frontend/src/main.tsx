@@ -1,4 +1,6 @@
 import './i18n';
+import { useLayoutEffect } from 'react';
+import { reportPainted } from './features/webuiExtensionsV2/desktopStartup';
 import ReactDOM from 'react-dom/client';
 import { A2UIProvider } from '@a2ui/react';
 import type { A2UIClientEventMessage } from '@a2ui/react';
@@ -79,6 +81,11 @@ function subscribeConnectionReady(listener: () => void): () => void {
 
 const webUIEnabled = supportsWebUIExtensions();
 
+function Painted() {
+  useLayoutEffect(reportPainted, []);
+  return null;
+}
+
 function Workspace({ startup }: { startup: WebUIStartup | null }) {
   const workspace = (
     <EnterpriseEntry>
@@ -134,8 +141,9 @@ function mountApplication(extensionStartup: WebUIStartup | null) {
   }
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
-    builtinConflicts.length ? <BuiltinConflictModal issues={builtinConflicts} /> :
+    builtinConflicts.length ? <><BuiltinConflictModal issues={builtinConflicts} /><Painted /></> :
     <A2UIProvider onAction={handleA2UIAction}>
+      {!webUIEnabled && <Painted />}
       {presentationWindow ? <PresentationWindow /> : browserRunner || runnerJobId || runnerSessionId ? (
         <ShareImageExportRunner
           jobId={runnerJobId}

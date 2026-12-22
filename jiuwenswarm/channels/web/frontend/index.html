@@ -75,6 +75,9 @@
           }
           var identity = selected ? selected.identity : cached;
           if (!identity || !neutral) return;
+          var covered = native?.startup?.({ type: 'status' })?.covered;
+          // Desktop must confirm the publication before requesting a previous Gateway brand.
+          var allowGateway = !native?.startup || (startup?.indexUrl && !covered);
           // The server resolves package paths. Pin first-paint assets (including cached ones)
           // to this release without parsing the deployment path or encoded package version again.
           var index = startup?.indexUrl;
@@ -83,7 +86,7 @@
             : null;
           var asset = function (value) {
             if (typeof value !== 'string') return null;
-            if (!selected && value.startsWith('/extension-assets/')) return value;
+            if (!selected && allowGateway && value.startsWith('/extension-assets/')) return value;
             if (!packages || !value.startsWith(packages) || !/\.(png|svg|webp|gif|html)$/.test(value)) return null;
             var url = new URL(value, window.location.href);
             return url.origin === window.location.origin && url.pathname === value ? value : null;
@@ -106,7 +109,7 @@
             else link.removeAttribute('type');
             link.href = favicon;
           }
-          if (!neutral.isConnected) return;
+          if (!neutral.isConnected || covered) return;
           var media = selected && identity.splash;
           var reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
           var src = asset(media?.src);

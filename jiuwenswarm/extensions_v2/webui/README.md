@@ -747,17 +747,19 @@ const result = await ops.services.request('device', {
 
 本地首屏准备与开场并行，最多等待 3 秒。无外观和背景的空发布或普通菜单不额外等待服务外观回执。首屏图片预热和放行共用当前图片的解码，不等已替换的图片。背景按视图顺序开放，不以下载快慢选择；服务端帧优先，页内实例仍按首次登记顺序显示。只等当前选中媒体的第一张画面、海报或确定无图的结果，不等隐藏背景的回执。清空或换源后重新判断。超时不取消仍有效的贡献，迟到结果不得抢占已显示的页内背景。
 
-静态 `appearance.identity.name` 使用 `{zh, en}`，兼容字符串。空字符串表示隐藏名称。动态 `ops.appearance.apply` 的名称仍是单条字符串。每种语言最多 32 个 Unicode 码点。身份还支持 `logo`、`favicon`、`sidebarLogo` 和静音等待画面 `splash`。等待画面声明 `kind`（`image` 或 `html`）、`src`，可选 `poster`、`layout`（`center` 或 `viewport`）及 `label: {zh, en}`。缺省展示值只取宿主默认，资源始终从实际提供它的包读取。等待画面保留到下一页或媒体的画面、封面可见。
+静态 `appearance.identity.name` 使用 `{zh, en}`，兼容字符串。空字符串表示隐藏名称。动态 `ops.appearance.apply` 的名称仍是单条字符串。每种语言最多 32 个 Unicode 码点。身份还支持 `logo`、`favicon`、`sidebarLogo` 和静音等待画面 `splash`。等待画面声明 `kind`（`image` 或 `html`）、`src`，可选 `poster`、`layout`（`center` 或 `viewport`）及 `label: {zh, en}`。缺省展示值取自宿主默认值，资源始终从实际提供它的包读取。等待画面保留到下一页或媒体的画面、封面可见。
 
-静态 `identity.appIcon` 的平台键为 `macos`、`windows`、`linux`，分别对应 ICNS、ICO、PNG。只声明图标不会使合法交互入口失效。
+静态 `identity.appIcon` 可声明 `macos`、`windows` 和 `linux` 平台的 ICNS、ICO 和 PNG 资源。WorkSwarm 校验这些资源，桌面安装包仍使用自带的应用名称和系统图标。产品发行方负责自定义安装标识、系统图标、数据目录及首次启动的原生画面。内置 WebUI 插件的交付方式见[随应用交付系统插件](../../../docs/zh/extension/内置系统插件.md)。
 
 `application.entry` 默认使用欢迎弹层。WebUI 贡献项可声明 `entryMode: "beforeWorkspace"`。只有唯一候选生效。首次 `ui.ready` 结束后既无画面、又未申请进入且未清空视图，按初始化失败处理，打开原生工作台。等待入口首帧期间保留等待画面。主动 `clear`、首次初始化未响应、当前挂载的进入请求被取消或无法核对发布时显示重试界面。已正常显示的登录页不限制业务等待时间。
 
 仅当前入口挂载的 `ui.ready` 或定向交互可以调用 `await ops.workspace.enter()`。核验当前发布、入口及依赖代次成功时立即放行，入口 Ops 随即失效。后续回调异常或不返回都不会逆转结果。需要记住业务选择时，插件在本次激活中持有决定，并在已进入工作台的视图 `ui.ready` 落盘。退出时先清除插件保存的状态，再由仍有效的定向 `ui.click` 或 `ui.select` 回调调用 `ops.page.reload({path: "/chat/new"})`。路径必须为站内路由，宿主添加部署前缀。公共消息、后台回调、失效挂载均无刷新权限。
 
-在 `application.splash` 贡献项的 `splash` 同级声明 `startup: [{id: "intro", src: "assets/boot/index.html", policy: "daily"}]`，可附同包 `audio`、`poster`。播放设置由插件管理。用户定向选择调用 `await ops.splash.select({intent: "select", id: "intro", enabled: true, sound: false, volume: 0.6})`。初始化时使用 `intent: "restore"`，不得替换仍有效的用户选择。音量取 0 至 1，默认 1；可选策略 `policy` 取 `session`、`daily` 或 `version`。返回 `true` 表示已接受，`false` 表示选择冲突，持久化或校验失败会抛错。插件应保留上次有效设置，处理失败并提供重试。`id: null` 撤销本包的开场，`enabled: false` 保留选中项并关闭自动播放。浏览器宿主按源保存提供者、激活代次、选项 ID 和开关。插件在本包保存主题、声音、音量和频率设置，并在开场视图的 `ui.ready` 中决定是否播放、提交哪项媒体。停用、卸载及换代撤销旧代次。重新启用后插件可按当前声明重新申请恢复。
+在 `application.splash` 贡献项的 `splash` 同级声明 `startup: [{id: "intro", src: "assets/boot/index.html", policy: "daily"}]`，可附同包 `audio`、`poster`。播放设置由插件管理。用户定向选择调用 `await ops.splash.select({intent: "select", id: "intro", enabled: true, sound: false, volume: 0.6})`。初始化时使用 `intent: "restore"`，不得替换仍有效的用户选择。音量取 0 至 1，默认 1；可选策略 `policy` 取 `session`、`daily` 或 `version`。返回 `true` 表示已接受，`false` 表示选择冲突，持久化或校验失败会抛错。插件应保留上次有效设置，处理失败并提供重试。`id: null` 撤销本包的开场，`enabled: false` 保留选中项并关闭自动播放。浏览器宿主按源保存提供者、激活代次、选项 ID 和开关。插件在本包保存主题、声音、音量和频率设置，并在开场视图的 `ui.ready` 中决定是否播放、提交哪项媒体。桌面主进程另存离线播放所需的参数。停用、卸载及换代撤销旧代次。重新启用后插件可按当前声明重新申请恢复。
 
 入口和开场共用的依赖只加载一次，优先供入口使用。入口模块加载成功后，独立开场模块另有 1.5 秒加载时间，不占用入口的 15 秒加载时限。开场模块超时不会使已就绪的入口失效，本次也不补播。完整加载沿用同一激活代次的模块导入，独立插件先行可用。迟到模块在仍有效时注册普通视图和依赖它的插件。停用或换代后，旧模块返回不会恢复旧激活。
+
+桌面离线 HTML 通过 MediaSurface 的 `start` 消息读取 `context.role`（`splash` 或 `background`）、`context.muted`、`context.volume`、界面语和减少动态效果偏好。不要重复播放由宿主管理的独立音轨。纯浏览器通过现有 `ui.ready` 提交媒体视图。桌面首次读取插件偏好时可迁入当前浏览器源仍可见的旧值。提交成功后才移除旧键，删除标记阻止旧键再次生效。
 
 包内的 HTML 页面（等待画面、`startup` 开场和 `kind: "html"` 的媒体页面）可以运行脚本，但不能发起网络请求；脚本、样式、图片、字体和音视频只能引用同一个包目录里的文件，图片还可以用 `data:` 地址；不能使用内嵌框架、Worker 和 `blob:` 地址。
 
@@ -783,6 +785,6 @@ const result = await ops.services.request('device', {
 
 ### 页内插件的本地存储
 
-页内 Handler 通过 `ops.localStorage.get(key)`、`set(key, value)` 和 `delete(key)` 异步访问当前浏览器内本包的数据。入口、设置页和其他槽位共享本包的键；无需 Gateway 连接。未写入的键返回 `undefined`，已保存的 JSON `null` 原样返回。写入采用最后一次成功保存的值，失败时 Promise 拒绝。键须为非空白字符串，最多 128 个 UTF-8 字节；JSON 值最多 64 KiB，嵌套深度最多 8 层。数据归属由宿主从活动包确定。Gateway 插件继续使用其独立的包与网关实例范围，通过 `ops.client.local_storage.set/delete` 投递命令。
+页内 Handler 通过 `ops.localStorage.get(key)`、`set(key, value)` 和 `delete(key)` 异步访问本包的数据。浏览器按源隔离，桌面应用按数据根隔离，切换端口后仍可读取。请勿在此保存凭据。入口、设置页和其他槽位共享本包的键；无需 Gateway 连接。未写入的键返回 `undefined`，已保存的 JSON `null` 原样返回。写入采用最后一次成功保存的值，失败时 Promise 拒绝。键须为非空白字符串，最多 128 个 UTF-8 字节；JSON 值最多 64 KiB，嵌套深度最多 8 层。数据归属由宿主从活动包确定。Gateway 插件继续使用其独立的包与网关实例范围，通过 `ops.client.local_storage.set/delete` 投递命令。
 
 页内插件可通过清单声明 `application.settings` 菜单、分组和设置项。宿主合并目录并挂载所属插件；处理控件事件及保存值由插件决定，参见 [S_18 设置位置](../docs/specs/S_18_settings-location.md)。

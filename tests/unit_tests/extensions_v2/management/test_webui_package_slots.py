@@ -195,3 +195,94 @@ def test_invalid_static_appearance_is_rejected_before_publication(tmp_path: Path
     (package / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(WebUIPackageError):
         WebUIPackageManager.validate_source(package)
+
+
+@pytest.mark.parametrize("location", ["plugins-custom", "extension_pkgs/nested", "external"])
+def test_desktop_projects_configured_install_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str) -> None:
+    from jiuwenswarm.common import config, paths
+    from jiuwenswarm.dotenv_early import ELECTRON_ENV_FLAG
+
+    workspace = tmp_path / "workspace"
+    root = workspace / location if location != "external" else tmp_path / location
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(workspace))
+    monkeypatch.setattr(paths, "_workspace_base_dir", None)
+    monkeypatch.setenv(ELECTRON_ENV_FLAG, "1")
+    monkeypatch.setenv("JIUWENSWARM_RECOVERY_SESSION_ID", "qa")
+    if location == "external":
+        monkeypatch.setenv("EXTENSION_INSTALL_DIR", str(root))
+    settings = {} if location == "external" else {"extensions": {"install_dir": location}}
+    monkeypatch.setattr(config, "get_config_without_symphony", lambda: settings)
+    publisher = WebUIPackageManager(workspace)
+    package = root / PACKAGE_ID / "1.0.0"
+    manifest = write_package(package, [contribution("application.settings", "application")])
+    publisher.publish_managed({PACKAGE_ID: package}, commit=lambda: None)
+    settings_only = json.loads((publisher.publication / "current.json").read_text())
+    assert PACKAGE_ID not in settings_only["_desktopRoots"]
+    assert not (publisher.publication / "desktop-assets").exists()
+    manifest["appearance"] = {"identity": {"name": {"zh": "示例", "en": "Example"}}}
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    publisher.publish_managed({PACKAGE_ID: package}, commit=lambda: None)
+    assert not (publisher.publication / "desktop-assets").exists()
+    manifest["appearance"]["identity"]["splash"] = {"kind": "html", "src": "assets/wait.html"}
+    (package / "assets/wait.html").write_text('<script src="main.mjs"></script>', encoding="utf-8")
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    publisher.publish_managed({PACKAGE_ID: package}, commit=lambda: None)
+    current = json.loads((publisher.publication / "current.json").read_text())
+    relative = current["_desktopRoots"][PACKAGE_ID]
+    assert relative.startswith("webui/desktop-assets/")
+    assert str(root) not in json.dumps(current)
+    assert "_desktopRoots" not in read_webui_startup(workspace)
+    projection = workspace / relative
+    assert (projection / "assets/main.mjs").read_bytes() == (package / "assets/main.mjs").read_bytes()
+    publisher.publish_managed({}, commit=lambda: None)
+    assert not projection.exists()
+
+
+def test_desktop_projection_rolls_back_only_new_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from jiuwenswarm.dotenv_early import ELECTRON_ENV_FLAG
+
+    install = tmp_path / "managed"
+    monkeypatch.setattr(webui_package_manager, "resolve_install_dir", lambda: install)
+    monkeypatch.setenv(ELECTRON_ENV_FLAG, "1")
+    monkeypatch.setenv("JIUWENSWARM_RECOVERY_SESSION_ID", "test")
+    publisher = WebUIPackageManager(tmp_path / "workspace")
+    roots = {}
+    for name in ("existing", "alpha", "beta"):
+        root = install / name / "1.0.0"
+        manifest = write_package(root, [contribution("application.appearance", "application")])
+        manifest["package"]["id"] = name
+        (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        roots[name] = root
+    publisher.publish_managed({"existing": roots["existing"]}, commit=lambda: None)
+    directory = publisher.publication / "desktop-assets"
+    sibling = directory / ("a" * 32)
+    sibling.mkdir()
+    before = set(directory.iterdir())
+    pointer = publisher.publication / "current.json"
+    baseline = pointer.read_bytes()
+    prepared = {name: webui_package_manager.prepare_webui_package(path) for name, path in roots.items()}
+
+    def fail() -> None:
+        raise OSError("controlled commit failure")
+
+    for _ in range(2):
+        resource = roots["beta"] / "assets/main.mjs"
+        contents = resource.read_bytes()
+        resource.write_bytes(b"changed")
+        with pytest.raises(WebUIPackageError, match="changed"):
+            publisher.publish_prepared(prepared, commit=lambda: None)
+        resource.write_bytes(contents)
+        assert set(directory.iterdir()) == before
+        with monkeypatch.context() as scoped:
+            scoped.setattr(publisher, "_write_current", lambda _: fail())
+            with pytest.raises(OSError, match="controlled"):
+                publisher.publish_prepared(prepared, commit=lambda: None)
+        assert set(directory.iterdir()) == before
+        with pytest.raises(OSError, match="controlled"):
+            publisher.publish_prepared(prepared, commit=fail)
+        assert set(directory.iterdir()) == before
+        assert pointer.read_bytes() == baseline
+
+    publisher.publish_prepared(prepared, commit=lambda: None)
+    assert len(set(directory.iterdir()) - before) == 2
+    assert sibling.is_dir()

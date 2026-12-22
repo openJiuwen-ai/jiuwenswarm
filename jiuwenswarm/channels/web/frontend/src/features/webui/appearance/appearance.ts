@@ -148,7 +148,13 @@ export interface WebUIAppearanceParts {
 /** What one `ops.appearance.apply` call sets (a value) or withdraws (null) per part. */
 export type WebUIAppearanceChange = { [P in WebUIAppearancePart]?: WebUIAppearanceParts[P] | null };
 
+export interface AppearanceSource {
+  version: string;
+  activation: string;
+}
+
 export interface WebUIAppearancePartValue<T> {
+  source?: AppearanceSource;
   packageId: string;
   value: T;
 }

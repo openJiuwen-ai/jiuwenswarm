@@ -123,7 +123,8 @@ function ExtensionMount({
         if (assets.some((url) => url && !ownURLs.has(url.split(/[?#]/, 1)[0]))) {
           throw new Error('WebUI appearance must use its own package assets');
         }
-        runtime.setLocalAppearance(appearanceKey, view.activation.packageId, view.declaration!.order, change);
+        const {version,activation}=view.activation.extension;
+        runtime.setLocalAppearance(appearanceKey, view.activation.packageId, view.declaration!.order, change,{version,activation});
       } : undefined;
     const writer =
       updateAppearance &&

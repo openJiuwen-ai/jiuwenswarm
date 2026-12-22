@@ -121,6 +121,27 @@ export function WebUIExtensionRoot({
   const snapshot = useSyncExternalStore(registry.subscribe, registry.getSnapshot);
   const [launch] = useState(() => resolveLaunch(window.jiuwenDesktop?.launchId));
   const plan = useOpening(registry, startup, launch);
+  useEffect(() => {
+    const desktop = window.jiuwenDesktop;
+    if (!snapshot.ready || !desktop?.onStartupResult) return;
+    const receive = () => {
+      const result = desktop.startup?.({ type: 'receipt' });
+      if (!result?.reason) return;
+      const view = snapshot.views.find(
+        (item) =>
+          item.activation.packageId === result.id &&
+          item.activation.extension.activation === result.activation &&
+          item.declaration?.startup?.some((option) => option.id === result.choice),
+      );
+      if (view)
+        void registry
+          .closed(view, result.reason, registry.locale)
+          .catch(() => console.warn('WebUI startup receipt failed'));
+    };
+    const off = desktop.onStartupResult(receive);
+    receive();
+    return off;
+  }, [snapshot, registry]);
   const [selected, setSelected] = useState<ReleaseCheck | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
   const page = useRef<string>();

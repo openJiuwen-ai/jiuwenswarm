@@ -650,6 +650,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
             {
               packageId: pkg.id,
               defaults: true,
+              source: { activation: pkg.activation, version: pkg.version },
               order: pkg.views.find((view) => view.slot === 'application.appearance')?.order ?? 0,
               change: pkg.appearance,
             },
@@ -659,12 +660,23 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     if (!appearanceHolds) publishAppearance();
   };
 
-  function setLocalAppearance(key: string, packageId: string, order: number, change: WebUIAppearanceChange | null): void {
+  function setLocalAppearance(
+    key: string,
+    packageId: string,
+    order: number,
+    change: WebUIAppearanceChange | null,
+    source?: import('../appearance/appearance').AppearanceSource,
+  ): void {
     if (disposed) return;
     if (change === null) {
       if (!localAppearance.delete(key)) return;
     } else {
-      localAppearance.set(key, { packageId, order, change: { ...localAppearance.get(key)?.change, ...change } });
+      localAppearance.set(key, {
+        packageId,
+        order,
+        source,
+        change: { ...localAppearance.get(key)?.change, ...change },
+      });
     }
     if (appearanceHolds === 0) publishAppearance();
   }

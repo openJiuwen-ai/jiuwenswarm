@@ -5,6 +5,7 @@
 
 import { appearanceForLocale } from '../../webuiExtensionsV2/readInstalledExtensions';
 import { WaitingSurface } from '../renderer/adapters/webuiMediaSurface/WebUIMediaSurface';
+import { desktopStatus, reportPainted } from '../../webuiExtensionsV2/desktopStartup';
 import {
   useCallback,
   useEffect,
@@ -33,7 +34,7 @@ import {
   type SplashProvider,
   type SplashTimers,
 } from '../splash/controller.ts';
-import { APPEARANCE_PROVIDER_KEY, readItem, reportPainted, type SplashLaunch, type StartupHint } from '../splash/launch.ts';
+import { APPEARANCE_PROVIDER_KEY, readItem, type SplashLaunch, type StartupHint } from '../splash/launch.ts';
 import { APPEARANCE_SLOT_ID, createAppearancePreparation, type AppearancePreparation } from '../appearance/preparation.ts';
 import { BACKGROUND_SLOT_ID, isLookSlot, lookImages, preloadImages, type PictureTasks } from '../appearance/look.ts';
 import type { WorkMode } from '../../workspace/projectTypes';
@@ -143,7 +144,9 @@ export function NeutralBrand() {
   const logo = useBrandImage(identity?.logo, DEFAULT_BRAND_LOGO);
   const { i18n } = useTranslation();
   const locale = i18n.language?.startsWith('zh') ? 'zh' : 'en';
-  const [covered] = useState(() => !!document.getElementById(STATIC_NEUTRAL_ID)?.hasAttribute('data-waiting'));
+  const [covered] = useState(
+    () => desktopStatus()?.covered || !!document.getElementById(STATIC_NEUTRAL_ID)?.hasAttribute('data-waiting'),
+  );
   const [failed, setFailed] = useState<string>();
   const splash = identity?.splash;
   const reduced = prefersReducedMotion();

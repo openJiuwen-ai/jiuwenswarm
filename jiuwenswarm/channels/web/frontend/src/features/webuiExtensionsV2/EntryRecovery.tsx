@@ -1,7 +1,7 @@
 import { useLayoutEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui/Button/Button';
-import { reportPainted } from '../webui/splash/launch';
+import { reportPainted } from './desktopStartup';
 
 export type EntryIssue = 'entryCleared' | 'entryTimeout' | 'entryUnavailable';
 

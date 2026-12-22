@@ -590,10 +590,11 @@ test('deactivating an entry cancels its outstanding handler before a late decisi
   assert.equal(entered, false);
 });
 
-function windowFor(t) {
+function windowFor(t, startup) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const dom = new JSDOM('', { url: 'http://localhost/portal/chat/new' });
   Object.defineProperty(globalThis, 'window', { value: dom.window, configurable: true });
+  if (startup) dom.window.jiuwenDesktop = { startup };
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, 'window', previous);
     else delete globalThis.window;
@@ -670,6 +671,51 @@ test('only active directed click and select events may reload, never nested publ
   assert.deepEqual(outcomes, ['blocked', 'ui.click', 'blocked', 'ui.select']);
   await load('b', []);
   assert.throws(() => held.page.reload({ path: '/groups' }), { name: 'AbortError' });
+});
+
+test('desktop refusal propagates and no competing origin preference is read or written', async (t) => {
+  const win = windowFor(t, (message) => {
+    if (message.type === 'status') return { managed: true };
+    if (message.type === 'selection')
+      return { selection: { id: 'second', activation: '2'.repeat(32), choice: 'intro', enabled: true } };
+    return { value: false };
+  });
+  const key = 'workswarm.webui.startup.provider';
+  win.localStorage.setItem(key, 'first');
+  const modules = ['first', 'second'].map((id, index) => ({
+    ...descriptor(id, String(index + 1)),
+    views: [
+      {
+        id: 'sample',
+        scope: 'application',
+        slot: 'application.splash',
+        order: index,
+        splash: { skippable: true, maxDurationMs: 3000 },
+        startup: [{ id: 'intro', policy: 'session', src: 'assets/start.html' }],
+      },
+    ],
+    resources: ['assets/index.js', 'assets/start.html'],
+  }));
+  const result = [];
+  const registry = new WebUIRegistry(async () =>
+    entry(async (_, ops) => {
+      const settings = { id: 'intro', enabled: true, sound: false };
+      result.push(await ops.splash.select({ ...settings, intent: 'restore' }));
+      await assert.rejects(ops.splash.select({ ...settings, intent: 'select' }), /interaction/);
+    }),
+  );
+  t.after(() => registry.dispose());
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ schemaVersion: 1, packages: modules }));
+  const startup = { schemaVersion: 1, indexUrl: '/webui/releases/' + 'd'.repeat(64) + '/index.json' };
+  const plan = await registry.loadOpening(startup, new AbortController().signal, { beforeWorkspace: true, play: true });
+  assert.equal(plan.splash.activation.packageId, 'second');
+  await registry.loadInstalled(startup);
+  await registry.ready(
+    registry.getSnapshot().views.find((v) => v.activation.packageId === 'first'),
+    { locale: 'zh', signal: new AbortController().signal },
+  );
+  assert.deepEqual(result, [false]);
+  assert.equal(win.localStorage.getItem(key), 'first');
 });
 
 test('early appearance restores an upgrade without overwriting a newer tab', async (t) => {
@@ -767,9 +813,73 @@ test('static assets are mapped by field and build-only icons do not suppress an 
   }
 });
 
-for (const broken of ['{', '{}']) {
+test('desktop startup preserves the difference between an omitted and an empty brand name', async (t) => {
+  const saved = [];
+  windowFor(t, (request) => {
+    if (request.type === 'status') return { managed: true };
+    saved.push(structuredClone(request.value));
+    return { value: true };
+  });
+  const { persistIdentity, packageResourceUrl } = await import('../node_modules/.cache/webui-events/events.mjs');
+  const file = 'assets/brand.svg';
+  const pkg = { ...descriptor('brand'), resources: [file], deploymentPath: '' };
+  const indexUrl = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
+  const release = { ready: true, packages: [pkg], startup: { indexUrl } };
+  const source = { version: pkg.version, activation: pkg.activation };
+  const logo = packageResourceUrl(indexUrl, pkg, file);
+  for (const value of [{ logo }, { splash: { kind: 'image', src: logo } }, { name: '', logo }]) {
+    persistIdentity(release, { parts: { identity: { packageId: pkg.id, source, value } } });
+  }
+  assert.equal(Object.hasOwn(saved[0], 'name'), false);
+  assert.equal(saved[0].logo, file);
+  assert.equal(Object.hasOwn(saved[1], 'name'), false);
+  assert.equal(saved[1].splash.src, file);
+  assert.equal(saved[2].name, '');
+});
+
+test('publication changes cannot transfer an identity between activations even during failed writes', async (t) => {
+  const messages = [];
+  windowFor(t, (request) => {
+    if (request.type === 'status') return { managed: true };
+    messages.push(request);
+    return { error: true };
+  });
+  const { persistIdentity, packageResourceUrl, executeBrowserOperation } =
+    await import('../node_modules/.cache/webui-events/events.mjs');
+  const file = 'assets/icons/assets/app.svg';
+  const old = { ...descriptor('assets'), resources: [file], deploymentPath: '/assets' };
+  const current = { ...old, version: '2.0.0', activation: '2'.repeat(32) };
+  const url = (rev) => '/assets/webui/releases/' + rev.repeat(64) + '/index.json';
+  const release = { ready: true, packages: [current], startup: { indexUrl: url('b') } };
+  const identity = (pkg, value) =>
+    executeBrowserOperation('composeAppearance', null, [
+      {
+        packageId: pkg.id,
+        source: { version: pkg.version, activation: pkg.activation },
+        order: 1,
+        change: { identity: value },
+      },
+    ]);
+  persistIdentity(release, identity(old, { name: 'Before' }));
+  persistIdentity(release, identity(old, { name: 'Before', logo: packageResourceUrl(url('a'), old, file) }));
+  assert.deepEqual(messages, []);
+  assert.throws(
+    () =>
+      persistIdentity(release, identity(current, { name: 'Next', logo: packageResourceUrl(url('a'), current, file) })),
+    /publication/,
+  );
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].value.name, 'Next');
+  assert.equal(messages[0].value.logo, file);
+  assert.equal(messages[0].activation, current.activation);
+});
+
+for (const broken of ['{', '{}', 'desktop']) {
   test('unavailable playback preference does not block an entry: ' + broken, async (t) => {
-    const win = windowFor(t);
+    const win = windowFor(
+      t,
+      broken === 'desktop' ? (req) => (req.type === 'status' ? { managed: true } : { error: true }) : undefined,
+    );
     win.localStorage.setItem('workswarm.webui.startup.provider', broken);
     const login = descriptor('login');
     login.views = [

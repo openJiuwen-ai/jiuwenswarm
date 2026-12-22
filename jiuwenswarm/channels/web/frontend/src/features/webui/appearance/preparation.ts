@@ -66,7 +66,14 @@ export function createAppearancePreparation(options: AppearancePreparationOption
   const holdingListeners = new Set<() => void>();
   // Snapshots stay back while a ready is answered, at most APPEARANCE_READY_MS per ready.
   const holds: Array<{ release: () => void; handle: unknown }> = [];
-  const record = options.localOnly ? null : readIdentityRecord();
+  // Only an active desktop surface owns the waiting screen. Ordinary windows reuse the Gateway record.
+  const recorded = options.localOnly ? null : readIdentityRecord();
+  const record =
+    [recorded?.logo, recorded?.favicon].some((url) => url?.startsWith('/extension-assets/')) &&
+    typeof window !== 'undefined' &&
+    window.jiuwenDesktop?.startup?.({ type: 'status' })?.covered
+      ? null
+      : recorded;
   let settled = false;
   let disposed = false;
   let answered = false;

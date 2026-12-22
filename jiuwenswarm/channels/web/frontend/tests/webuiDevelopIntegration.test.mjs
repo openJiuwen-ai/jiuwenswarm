@@ -1219,15 +1219,16 @@ test('first paint restores Gateway images only outside pending, entry and brande
   const logo = indexUrl.replace('index.json', 'packages/brand/1.0.0/assets/logo.svg');
   const buildLogo = logo.replace('1.0.0', '1.0.0%2Bbuild.2');
   const site = '/demo~team';
-  for (const [descriptor, desktop, expected, record = cached] of [
+  for (const [descriptor, covered, expected, record = cached] of [
+    [{}, undefined, defaults],
+    [{ beforeWorkspace: true, indexUrl }, undefined, defaults],
+    [null, false, defaults],
+    [{ indexUrl }, false, cached],
+    [{ indexUrl }, true, defaults],
+    [{ indexUrl }, true, { logo: defaults.logo, favicon: logo }, { logo }],
     [{}, false, defaults],
     [{ beforeWorkspace: true, indexUrl }, false, defaults],
-    [null, true, cached],
-    [{ indexUrl }, true, cached],
-    [{ indexUrl }, false, { logo, favicon: logo }, { logo }],
-    [{}, true, defaults],
-    [{ beforeWorkspace: true, indexUrl }, true, defaults],
-    [{ indexUrl, identities: [{ id: 'brand', identity: { logo } }] }, true, { logo, favicon: logo }],
+    [{ indexUrl, identities: [{ id: 'brand', identity: { logo } }] }, false, { logo, favicon: logo }],
     [{ indexUrl, identities: [{ id: 'brand', identity: { logo: buildLogo } }] }, false, { logo: buildLogo, favicon: buildLogo }],
     [
       { indexUrl: site + indexUrl, deploymentPath: site, identities: [{ id: 'brand', identity: { logo: site + logo } }] },
@@ -1243,7 +1244,7 @@ test('first paint restores Gateway images only outside pending, entry and brande
       url: 'http://localhost/',
       runScripts: 'dangerously',
       beforeParse(window) {
-        if (desktop) window.jiuwenDesktop = { launchId: 'desktop' };
+        if (covered !== undefined) window.jiuwenDesktop = { launchId: 'desktop', startup: () => ({ covered }) };
         window.localStorage.setItem('workswarm.appearance.identity', JSON.stringify(record));
       },
     });

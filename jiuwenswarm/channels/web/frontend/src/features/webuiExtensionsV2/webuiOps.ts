@@ -1,4 +1,6 @@
+import { readItem, writeItem } from '../webui/splash/launch';
 import { choosePlayback, type PlaybackCheck } from './playbackSelection';
+import { desktopStatus, updateDesktop } from './desktopStartup';
 import { appRoutePath, parseChatRoute } from '../../multi-session/routing/route';
 import type { InstalledWebUIExtension } from './readInstalledExtensions';
 import { isJSONData } from '../webui/protocol/utils';
@@ -135,6 +137,21 @@ function reloadPage(owner: ExtensionActivation | null, options?: { path: string 
   executeBrowserOperation('reload', () => window.location.reload());
 }
 
+function pluginStorage(call: OpsCall, method: 'get' | 'set' | 'delete', key: string, value?: string) {
+  const address = packageStorageKey(call, key);
+  if (desktopStatus()?.managed && call.owner) {
+    const legacy = method === 'get' ? readItem(address) : undefined;
+    const result = updateDesktop(call.owner.extension, { type: 'storage', method, key, value, legacy });
+    // A failed desktop operation must leave the old browser copy available for retry.
+    if (method !== 'get' || legacy !== null) writeItem(address, null);
+    if (method === 'get' && result != null && typeof result !== 'string') throw new Error('Invalid preference receipt');
+    return typeof result === 'string' ? result : null;
+  }
+  if (method === 'get') return window.localStorage.getItem(address);
+  executeBrowserOperation('writeStorage', window.localStorage, address, value ?? null);
+  return null;
+}
+
 const platformMethods: PlatformMethods = {
   services: {
     request: async (call, id, request) => {
@@ -181,20 +198,22 @@ const platformMethods: PlatformMethods = {
     },
   },
   localStorage: {
-    get: (call, key) => call.run(() => {
-      const raw = window.localStorage.getItem(packageStorageKey(call, key));
-      if (raw === null) return undefined;
-      const value: unknown = JSON.parse(raw);
-      if (!validStorageValue(value)) throw new TypeError('Invalid stored WebUI localStorage value');
-      return value as JsonValue;
-    }),
-    set: (call, key, value) => call.run(() => {
-      const address = packageStorageKey(call, key);
-      executeBrowserOperation('writeStorage', window.localStorage, address, encodeStorageValue(value));
-    }),
-    delete: (call, key) => call.run(() => {
-      executeBrowserOperation('writeStorage', window.localStorage, packageStorageKey(call, key), null);
-    }),
+    get: (call, key) =>
+      call.run(() => {
+        const raw = pluginStorage(call, 'get', key);
+        if (raw === null) return undefined;
+        const value: unknown = JSON.parse(raw);
+        if (!validStorageValue(value)) throw new TypeError('Invalid stored WebUI localStorage value');
+        return value as JsonValue;
+      }),
+    set: (call, key, value) =>
+      call.run(() => {
+        pluginStorage(call, 'set', key, encodeStorageValue(value));
+      }),
+    delete: (call, key) =>
+      call.run(() => {
+        pluginStorage(call, 'delete', key);
+      }),
   },
   assets: {
     url: (call, path) => {

@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { reportPainted } from '../webui/splash/launch';
+import { reportPainted } from './desktopStartup';
 import { useSplashGateOpen } from '../webui/react/splashGateContext';
 import { ExtensionCover, WebUIExtensionSlot } from './WebUIExtensionRoot';
 import { ENTRY_INITIALIZATION_MS, readEntryPublication } from './entryPublication';

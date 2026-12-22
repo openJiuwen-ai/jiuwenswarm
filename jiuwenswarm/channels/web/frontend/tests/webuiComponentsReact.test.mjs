@@ -6731,7 +6731,7 @@ test('the welcome suffix follows the work mode, then the default, then the host'
   assert.equal(localizedText({ zh: '中文', en: 'English' }, 'ZH-tw'), '中文');
 });
 
-test('appearance reuses Gateway images while waiting for the workspace, never during entry', async () => {
+test('desktop appearance reuses Gateway images while waiting for the workspace, never during entry', async () => {
   await withBrandRecords(async () => {
     const key = splashModule.APPEARANCE_IDENTITY_KEY;
     const identity = {
@@ -6743,12 +6743,18 @@ test('appearance reuses Gateway images while waiting for the workspace, never du
     const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
     runtime.start();
     try {
-      for (const localOnly of [true, false]) {
+      for (const [localOnly, covered] of [
+        [true, false],
+        [false, true],
+        [false, false],
+      ]) {
+        window.jiuwenDesktop = { startup: () => ({ covered }) };
         const preparation = appearanceModule.createAppearancePreparation({ runtime, localOnly });
-        assert.deepEqual(preparation.getIdentity(), localOnly ? null : identity);
+        assert.deepEqual(preparation.getIdentity(), localOnly || covered ? null : identity);
         preparation.dispose();
       }
     } finally {
+      delete window.jiuwenDesktop;
       runtime.dispose();
     }
   });
