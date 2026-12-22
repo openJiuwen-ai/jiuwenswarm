@@ -64,7 +64,7 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 2. **plan.started 必须最先**：execute_plan_stream 在 root 准备前即 yield；前端依赖它创建规划流根节点。
 3. **`_make_chunk` 是 AgentResponseChunk 唯一构造出口**：所有 `_make_*` 系列集中经它构造（request_id / channel_id / payload / is_complete），防止字段漂移。
 4. **task.start / task.complete 与 chat.\* 保持 FIFO 同序，禁止 OOB**；唯一允许带外推送的是幂等全量快照 `task.update`（按不变量 16 选择通道，不双发）。
-5. **外层有活跃 todo 时内部 task 事件整体抑制**：task.start / task.complete / task.update 三类全 skip + 剥 `task_` 前缀 task_id（防覆盖外层 todo 槽位 / taskStack 嵌套 / segment 分裂）。**唯一例外（[[B_03]]）**：skip 入口终止性出口（成功 / 未处理 / 普通异常；AbortError 暂停除外）若槽位登记簿（`task_slot_guard`）显示本会话槽位曾被本引擎任务集占用未闭合（入口 gate 误判 forwarded 的竞态遗留），补发缓存的终态 task.update 快照关账（按不变量 16 投递）成功后注销——关账而非污染；task.start / task.complete 在清算路径同样禁止。
+5. **外层有活跃 todo 时内部 task 事件整体抑制**：task.start / task.complete / task.update 三类全 skip + 剥 `task_` 前缀 task_id（防覆盖外层 todo 槽位 / taskStack 嵌套 / segment 分裂）。**唯一例外（[[B_03]]）**：skip 入口终止性出口（成功 / 未处理 / 普通异常；AbortError 暂停除外）若槽位登记簿（`task_slot_guard`）显示本会话槽位曾被本引擎任务集占用未闭合（入口 gate 误判 forwarded 的竞态遗留），补发终态 task.update 快照关账（按不变量 16 投递）成功后注销——关账而非污染；task.start / task.complete 在清算路径同样禁止。
 6. **暂停态禁止终态帧**：executor 的 AbortError 分支零终态帧（无 plan.finished / 无 complete / 无 chat.error / 无 chat.final），直接 raise；由 adapter 以 `chat.invocation_paused`（is_complete=True）终结。executor 从不构造 chat.final——"谁发终帧"是两层契约。
 7. **异常退出统一 flush 生命周期事件**：FallbackContractError / FallbackLimitExceededError / AbortError / 普通异常四分支均先排空 deferred + drain task 事件再 raise / 事件化；唯一例外 CancelledError / KeyboardInterrupt 直接 raise（现状）。
 8. **缓冲集合封闭**：仅 `chat.delta` / `chat.reasoning` 可缓冲（`_BUFFERABLE_EVENT_TYPES`）；首个 chunk 立即发（低首字延迟）；非缓冲事件透传前必须先 flush 全部缓冲。
@@ -95,7 +95,7 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 普通段与批次向父会话写流时，普通异常记录 warning 并继续消费执行流，段验收、台账保存和结果返回仍正常进行；AbortError 与 CancelledError 保持透传。
 
 1. **skip 集**（`_SKILL_TURBO_SKIP_EVENT_TYPES`，plan/node 生命周期 4 类：plan.started / plan.finished / node.started / node.finished）→ 丢弃。防御动机：plan.started 的 content 会被外层 `_parse_stream_chunk` fallback 误改写为 chat.delta 泄露给用户。`plan.finished(failed)` 虽不转发，但 `skill_acceleration_exec` 工具层必须在丢弃前消费为失败终态（[[S_07]] 不变量 19 / [[B_30]]）。
-2. **外层 todo 抑制**：外层有活跃 todo（`get_current_task_id()` 或 rebound ContextVar）→ 内部 `task.*` 三类全 skip + `_without_inner_task_routing` 剥 `task_` 前缀 task_id；被抑制的 task.update 缓存最后一条，供终止性出口的槽位清算（`_TaskUpdateDelivery.settle` + `task_slot_guard` 登记簿，例外口径见不变量 5 与 [[B_03]]）——转发分支放行非终态 task.update 时登记占用（`claim_task_slot`），终态快照即行注销；外层 rail 发自身 task.update 亦注销（`task_execution_rail._emit_task_update_event`，槽位被外层夺回）。
+2. **外层 todo 抑制**：外层有活跃 todo（`get_current_task_id()` 或 rebound ContextVar）→ 内部 `task.*` 三类全 skip + `_without_inner_task_routing` 剥 `task_` 前缀 task_id；完整入口缓存最后一条被抑制的 task.update，分段与批次入口在生成终态时直接检查槽位（`_TaskUpdateDelivery.settle` + `task_slot_guard` 登记簿，例外口径见不变量 5 与 [[B_03]]）——按不变量 16 投递成功后，非终态快照登记占用（`claim_task_slot`），终态快照注销；外层 rail 发自身 task.update 亦注销（`task_execution_rail._emit_task_update_event`，槽位被外层夺回）。
 3. **反向映射**：`_prepare_parent_stream_output` 经 `_SKILL_TURBO_EVENT_TYPE_TO_OUTPUT_TYPE`（9 项）把 event_type 映射为 DeepAgent OutputSchema.type → `parent_session.write_stream(OutputSchema)` 转发。9 项：
 
 | event_type（键） | OutputSchema.type |
@@ -308,7 +308,7 @@ execute_plan_stream 消费循环对 chat.delta / chat.reasoning 按 (source_id, 
 3. **resume 重放抑制**：completed stage 跳过 start / complete；in_progress stage 跳过重复 start（判定内联于 `_before_subplan_execute`，技能侧"开始执行"横幅 resume 重入时正常重发，[[F_02]] D7）；`_park_later_in_progress_tasks` 保证同时只有一个 running。
 4. **task.update OOB**：唯一允许绕过 FIFO 的 task 事件（幂等全量快照经 `send_push` 旁路直达，防 delta 淹没致任务列表滞后）。
 5. **外层 todo 抑制**：见接口契约 tool 层第 2 步。
-6. **槽位泄漏清算**（[[B_03]]）：skip 抑制的 task.update 由 tool 层缓存最后一条；终止性出口（成功 / 未处理 / 普通异常）查 `task_slot_guard` 登记簿——有未闭合占用且缓存快照终态（tasks 全部 completed/failed/skipped）→ `_TaskUpdateDelivery.settle` 补发关账（按不变量 16 投递）成功后注销。AbortError 暂停不清算；FIFO 写失败保留登记重试；登记簿键 = 外层父会话 session_id，上限 4096 会话按插入序淘汰。
+6. **槽位泄漏清算**（[[B_03]]）：完整入口在成功、未处理或普通异常出口检查最后一条被抑制的快照。单段和批次入口在生成被抑制的终态快照时检查。仅当父会话仍有未闭合登记且任务列表非空、状态全部为 completed/failed/skipped 时，`_TaskUpdateDelivery.settle` 才按不变量 16 补发，成功后注销。AbortError 暂停不清算；FIFO 写失败保留登记重试；登记簿键 = 外层父会话 session_id，上限 4096 会话按插入序淘汰。
 
 ### P4 终态收口
 
@@ -409,7 +409,7 @@ task_states 快照恢复（复用 task_id）→ 恢复首段发 task.update 快�
 | 改异常分支 | 对照四分支 flush 义务（FallbackContract / FallbackLimit / AbortError / 普通异常）+ 唯一例外 CancelledError / KeyboardInterrupt 的去留 |
 | 改缓冲 | 围栏保护三规则（粘连 / 拆分 / last_emitted）+ 首 chunk 立即发 + 五个 flush 时机 |
 | 改 task 事件 | FIFO / OOB 归属（仅 task.update 可 OOB）+ 外层 todo 抑制 + deferred 顺序（横幅先行、complete 后置）+ resume 复用 task_id |
-| 改槽位登记簿（task_slot_guard）| 两侧键口径必须一致（turbo 侧 `_parent_session_slot_key` vs rail 侧 `session.get_session_id()`）+ 登记时机（仅转发分支放行非终态快照）+ 注销时机（终态快照进流后 / 外层快照进流后，**不得预测式注销**）+ AbortError 暂停不清算 + 上限淘汰行为 + 登记簿为单进程内存态（多 worker / 进程重启登记丢失、清算不生效，见 [[B_03]] 已知边界） |
+| 改槽位登记簿（task_slot_guard）| 两侧键口径必须一致（turbo 侧 `_parent_session_slot_key` vs rail 侧 `session.get_session_id()`）+ 登记时机（非终态快照投递成功后）+ 注销时机（终态快照投递成功后 / 外层快照进流后，**不得预测式注销**）+ AbortError 暂停不清算 + 上限淘汰行为 + 登记簿为单进程内存态（多 worker / 进程重启登记丢失、清算不生效，见 [[B_03]] 已知边界） |
 | 改交付时序 | 三方契约（P10 写 holder / tool 挂 ContextVar / rail priority=79 晚于 tool_result）+ HITL / 审批中断不发骨架分支 |
 | 改 stream_source_id | 三层透传核对（引擎注入 / gateway / 上层前端分桶），任一环丢失即并发交错 |
 | 改 OOB 推送 | send_push 送达数语义（0 ≠ 成功）+ 仅幂等全量快照可 OOB 的边界 |
