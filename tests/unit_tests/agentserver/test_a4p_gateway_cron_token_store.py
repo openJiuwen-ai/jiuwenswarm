@@ -53,7 +53,13 @@ class _MemoryHandler:
     async def delete(self, table: str, filters: dict[str, Any]) -> bool:
         assert table == A4P_CRON_INTENT_TOKEN_TABLE
         job_id = str(filters.get("job_id") or "")
-        return self.rows.pop(job_id, None) is not None
+        row = self.rows.get(job_id)
+        if row is None:
+            return False
+        if "token_json" in filters and row.get("token_json") != filters["token_json"]:
+            return False
+        del self.rows[job_id]
+        return True
 
 
 def _token(token_id: str = "tok-1", expiry: str = "2099-01-01T00:00:00Z") -> dict[str, Any]:
@@ -112,6 +118,38 @@ async def test_gateway_store_drops_expired_token(memory_handler: _MemoryHandler)
     }
     assert await store.get("job-1") is None
     assert "job-1" not in memory_handler.rows
+
+
+@pytest.mark.asyncio
+async def test_gateway_store_keeps_concurrent_replacement_when_pruning(
+    memory_handler: _MemoryHandler,
+) -> None:
+    store = GatewayCronIntentTokenStore()
+    expired = {"tokenId": "old", "expireAt": "2000-01-01T00:00:00Z"}
+    replacement = _token("new")
+    memory_handler.rows["job-1"] = {
+        "job_id": "job-1",
+        "token_json": expired,
+        "expire_at": datetime(2000, 1, 1, 0, 0, 0),
+    }
+    original_get = memory_handler.get
+    reads = {"count": 0}
+
+    async def _get_then_replace(table: str, filters: dict[str, Any]) -> dict[str, Any] | None:
+        row = await original_get(table, filters)
+        reads["count"] += 1
+        # After the prune re-read, a concurrent put() installs a fresh grant.
+        if reads["count"] == 2 and row is not None:
+            memory_handler.rows["job-1"] = {
+                "job_id": "job-1",
+                "token_json": replacement,
+                "expire_at": datetime(2099, 1, 1, 0, 0, 0),
+            }
+        return row
+
+    memory_handler.get = _get_then_replace  # type: ignore[method-assign]
+    assert await store.get("job-1") is None
+    assert memory_handler.rows["job-1"]["token_json"] == replacement
 
 
 @pytest.mark.asyncio
