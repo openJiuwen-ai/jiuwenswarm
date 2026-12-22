@@ -8648,6 +8648,36 @@ class JiuWenSwarmDeepAdapter:
             warn_label="A4P intent authorization tool",
         )
 
+    def _bind_team_turn_a4p_config(
+        self,
+        session_id: str | None,
+        request_id: str | None,
+    ) -> dict[str, Any]:
+        """Bind the enterprise A4P gate for a team turn.
+
+        Team streams return before ``_update_runtime_config``, so the single-agent
+        session bind never runs. Cron token checks then fall through to process
+        ``get_config()``, where enterprise A4P is often still off.
+        """
+        from jiuwenswarm.agents.harness.common.a4p.runtime import bind_session_a4p_config
+
+        config_base = self._a4p_runtime_config()
+        a4p_slice = (
+            config_base.get("a4p") if isinstance(config_base.get("a4p"), dict) else None
+        )
+        perm_slice = (
+            config_base.get("permissions")
+            if isinstance(config_base.get("permissions"), dict)
+            else None
+        )
+        bind_session_a4p_config(
+            session_id,
+            a4p_slice,
+            permissions=perm_slice,
+            request_id=request_id,
+        )
+        return config_base
+
     @staticmethod
     async def set_checkpoint() -> None:
         await ensure_persistent_checkpointer()
@@ -21282,6 +21312,12 @@ class JiuWenSwarmDeepAdapter:
             token_perm = setup_permission_context(request)
             resolved_language = self._resolve_runtime_language()
             resolved_channel = str(cid or self._resolve_prompt_channel(session_id) or "web").strip() or "web"
+            a4p_config_base = None
+            if not _is_attach_only_subscription(request.params):
+                a4p_config_base = self._bind_team_turn_a4p_config(
+                    session_id,
+                    request.request_id,
+                )
             if self._runtime_prompt_rail:
                 self._runtime_prompt_rail.set_model_name(self._resolve_model_name())
                 self._runtime_prompt_rail.set_mode(mode)
@@ -21290,6 +21326,14 @@ class JiuWenSwarmDeepAdapter:
                 self._runtime_prompt_rail.set_a4p_authorizer_available(
                     authorization_context.is_interactive_web
                 )
+                if a4p_config_base is not None:
+                    from jiuwenswarm.agents.harness.common.a4p.runtime import (
+                        is_a4p_preauthorization_active,
+                    )
+
+                    self._runtime_prompt_rail.set_a4p_preauthorization_active(
+                        is_a4p_preauthorization_active(a4p_config_base)
+                    )
                 self._runtime_prompt_rail.set_request_metadata(request.metadata)
             self._write_runtime_state(
                 mode=mode,
@@ -21350,7 +21394,7 @@ class JiuWenSwarmDeepAdapter:
                     )
 
                     unbind_session_a4p_config(
-                        authorization_context.session_id,
+                        session_id,
                         authorization_context.request_id,
                     )
             return
