@@ -252,6 +252,7 @@ export async function composeDesignerSession(params: {
   sessionId: string;
   prompt: string;
   references?: DesignerBootstrapReference[];
+  onSessionChanged?: () => void;
   errorText?: string;
 }): Promise<boolean> {
   const prompt = params.prompt.trim();
@@ -259,10 +260,16 @@ export async function composeDesignerSession(params: {
   if (!prompt && references.length === 0) return false;
   const leaderPrompt = prompt || '根据参考素材创作';
   const modelChoice = resolveDesignerModelChoice(params.sessionId);
+  const stillActive = () => {
+    if (useDesignerStore.getState().domainGraph?.metadata?.session_id === params.sessionId) return true;
+    params.onSessionChanged?.();
+    return false;
+  };
   try {
     // Same design landing gate as ``submitDesignComposer``: the first message
     // on an empty canvas must fail before the director builds the graph.
     const modelProblem = await findDesignModelsProblem();
+    if (!stillActive()) return false;
     if (modelProblem) {
       throw new Error(modelProblem);
     }
@@ -274,9 +281,8 @@ export async function composeDesignerSession(params: {
       modelSelection: modelChoice.selection,
       references,
     });
-    const store = useDesignerStore.getState();
-    if (store.domainGraph?.metadata?.session_id !== params.sessionId) return false;
-    store.applyGraph(workspace.graph);
+    if (!stillActive()) return false;
+    useDesignerStore.getState().applyGraph(workspace.graph);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     bindDesignerChatSession(params.sessionId);

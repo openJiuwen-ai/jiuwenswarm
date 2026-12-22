@@ -502,6 +502,7 @@
       "updating": "正在根据你的要求改图…",
       "updateError": "改图失败，请稍后重试。",
       "bootstrapError": "搭建工作流失败，请稍后重试。",
+      "sendInterrupted": "消息发送前切换了画布，草稿已保留。",
       "notImplemented": "未实现",
       "send": "发送",
       "running": "设计团长正在执行…",

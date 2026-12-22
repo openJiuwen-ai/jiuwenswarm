@@ -35,3 +35,5 @@ A failed send keeps the draft for retry. An accepted send clears only the submit
 - Switch A to B and back with distinct text and one attachment. Visit New task, return to both canvases, then close and reopen the chat panel.
 - Reject one send and complete another while a different session is visible. Check the first draft is preserved on rejection and the second session stays unchanged on acceptance.
 - Leave a canvas while a voice startup save is pending. Verify the stale request does not start media.
+- Add two same-name images, remove one and switch sessions. Only removed or unmounted chips should release their previews.
+- Switch during file conversion, model readiness or graph composition. Verify no leader message is sent, the draft survives and the interruption notice appears only in the original session.

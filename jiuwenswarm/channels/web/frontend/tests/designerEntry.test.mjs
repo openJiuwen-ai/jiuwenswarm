@@ -396,7 +396,9 @@ test('a late sidebar refresh does not overwrite a project selected after enterin
 
 test('canvas compose reports acceptance and never applies a delayed graph to another session', async () => {
   const { context, entry, calls } = fixture();
-  const params = { projectId: 'default', sessionId: 'design-session', prompt: 'make a film' };
+  let interruptions = 0;
+  const params = { projectId: 'default', sessionId: 'design-session', prompt: 'make a film',
+    onSessionChanged: () => { interruptions++; } };
   let active = params.sessionId;
   let applied = 0;
   context.useDesignerStore.getState = () => ({
@@ -406,12 +408,28 @@ test('canvas compose reports acceptance and never applies a delayed graph to ano
   });
   assert.equal(await entry.composeDesignerSession(params), true);
   assert.equal(applied, 1);
+  assert.equal(interruptions, 0);
+  let resolveCompose;
+  const compose = context.designerWorkspaceClient.composeSession;
+  context.designerWorkspaceClient.composeSession = () => new Promise(resolve => { resolveCompose = resolve; });
   const pending = entry.composeDesignerSession(params);
+  await settle();
+  assert.equal(typeof resolveCompose, 'function');
   active = 'another-session';
+  resolveCompose({ graph: {} });
   assert.equal(await pending, false);
+  assert.equal(interruptions, 1);
   assert.equal(applied, 1);
   assert.equal(calls.requests.length, 1);
+  context.designerWorkspaceClient.composeSession = compose;
+  active = params.sessionId;
+  const beforeCompose = entry.composeDesignerSession(params);
+  active = 'another-session';
+  assert.equal(await beforeCompose, false);
+  assert.equal(interruptions, 2);
+  assert.equal(calls.compose.length, 1);
   active = params.sessionId;
   context.designerWorkspaceClient.composeSession = async () => { throw new Error('offline'); };
   assert.equal(await entry.composeDesignerSession(params), false);
+  assert.equal(interruptions, 2);
 });

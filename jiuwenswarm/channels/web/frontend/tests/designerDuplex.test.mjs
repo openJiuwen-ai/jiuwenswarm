@@ -31,7 +31,7 @@ await build({
       else if (path.endsWith('stores/chatStore')) contents = `
         import { create } from 'zustand';
         export const useChatStore = create((set, get) => ({
-          activeSessionId: 'design-chat', runtimes: { a: {}, b: {} },
+          activeSessionId: 'design-chat', runtimes: { a: {}, b: {}, c: {}, d: {} },
           getRuntime: id => get().runtimes[id],
           setInputValue: (id, inputValue) => set(({ runtimes }) => ({
             runtimes: { ...runtimes, [id]: { ...runtimes[id], inputValue } },
@@ -107,7 +107,7 @@ test('existing Design project starts shared duplex only after its graph is saved
   }
 });
 
-test('canvas drafts survive session switches, unmounts, and rejected or delayed sends (#8609)', async () => {
+async function withCanvasDraft(run) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
   const previous = new Map();
   for (const [name, value] of Object.entries({ window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })) {
@@ -130,12 +130,29 @@ test('canvas drafts survive session switches, unmounts, and rejected or delayed 
     input().dispatchEvent(new window.Event('input', { bubbles: true }));
   });
   const send = () => act(async () => document.querySelector('[data-testid="designer-chat-panel-send"]').click());
+  const attach = file => act(async () => {
+    const fileInput = document.querySelector('input[type=file]');
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
+    fileInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
   try {
+    await run({ show, type, input, send, attach });
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    delete globalThis.designerDuplex;
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+}
+
+test('canvas drafts survive session switches, unmounts, and rejected or delayed sends (#8609)', async () => {
+  await withCanvasDraft(async ({ show, type, input, send, attach }) => {
     await show('a');
     await type('draft A');
-    const fileInput = document.querySelector('input[type=file]');
-    Object.defineProperty(fileInput, 'files', { value: [new File(['audio'], 'a.mp3', { type: 'audio/mpeg' })] });
-    await act(async () => fileInput.dispatchEvent(new window.Event('change', { bubbles: true })));
+    await attach(new File(['audio'], 'a.mp3', { type: 'audio/mpeg' }));
     assert.ok(document.body.textContent.includes('a.mp3'));
     await show('b');
     assert.equal(input().value, '');
@@ -160,13 +177,75 @@ test('canvas drafts survive session switches, unmounts, and rejected or delayed 
     assert.equal(input().value, 'draft A');
     await show('b');
     assert.equal(input().value, '');
-  } finally {
-    await act(async () => root.unmount());
-    dom.window.close();
-    delete globalThis.designerDuplex;
-    for (const [name, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else delete globalThis[name];
+  });
+});
+
+test('image previews follow their own chip and a delayed file read cannot send across sessions', async t => {
+  const created = [];
+  const revoked = [];
+  t.mock.method(URL, 'createObjectURL', file => `blob:test-${created.push(file)}`);
+  t.mock.method(URL, 'revokeObjectURL', url => revoked.push(url));
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'FileReader');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'FileReader', previous);
+    else delete globalThis.FileReader;
+  });
+  const reads = [];
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      reads.push({ file, finish: () => {
+        this.result = 'data:image/png;base64,YQ==';
+        this.onload();
+      } });
     }
-  }
+  };
+  await withCanvasDraft(async ({ show, type, input, send, attach }) => {
+    const previews = () => [...document.querySelectorAll('[data-kind=image] img')].map(img => img.src);
+    const notice = () => document.querySelector('[data-testid="designer-chat-send-interrupted"]');
+    const sent = [];
+    globalThis.designerDuplex.send = async params => { sent.push(params); return true; };
+    const first = new File(['a'], 'same.png', { type: 'image/png' });
+    const second = new File(['b'], 'same.png', { type: 'image/png' });
+    await show('c');
+    await type('draft C');
+    await attach(first);
+    await attach(second);
+    assert.deepEqual(previews(), ['blob:test-1', 'blob:test-2']);
+    await act(async () => document.querySelector('[data-kind=image] button').click());
+    assert.deepEqual(previews(), ['blob:test-2']);
+    assert.deepEqual(revoked, ['blob:test-1']);
+    await send();
+    assert.equal(reads[0].file, second);
+    await show('d');
+    assert.deepEqual(previews(), []);
+    assert.deepEqual(revoked, ['blob:test-1', 'blob:test-2']);
+    await type('draft D');
+    await act(async () => reads[0].finish());
+    assert.deepEqual(sent, []);
+    assert.equal(input().value, 'draft D');
+    assert.equal(input().disabled, false);
+    assert.equal(notice(), null);
+    await show('c');
+    assert.equal(input().value, 'draft C');
+    assert.equal(input().disabled, false);
+    assert.ok(notice());
+    assert.deepEqual(previews(), ['blob:test-3']);
+    await show('new');
+    assert.equal(revoked.at(-1), 'blob:test-3');
+    await show('c');
+    assert.deepEqual(previews(), ['blob:test-4']);
+    assert.deepEqual(created, [first, second, second, second]);
+    await type('revised C');
+    assert.equal(notice(), null);
+    await send();
+    await act(async () => reads[1].finish());
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].sessionId, 'c');
+    assert.equal(sent[0].prompt, 'revised C');
+    assert.equal(sent[0].references[0].mime_type, 'image/png');
+    assert.equal(input().value, '');
+    assert.equal(notice(), null);
+    assert.deepEqual(previews(), []);
+    assert.deepEqual(revoked, ['blob:test-1', 'blob:test-2', 'blob:test-3', 'blob:test-4']);
+  });
 });
