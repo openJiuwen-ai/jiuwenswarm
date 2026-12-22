@@ -16,7 +16,6 @@ Dispatches on `memory.external.provider`:
 Any failure returns None — the main flow is never blocked.
 """
 
-import inspect
 import logging
 import os
 from typing import Any, Dict, Optional
@@ -77,19 +76,6 @@ def build_memory_provider(
         return None
 
 
-def memory_recorder_kwargs(rail_type: type) -> dict[str, Any]:
-    """旧版 agent-core 不接受 recorder，构造前检查签名，避免因内部 TypeError 重试构造。"""
-    try:
-        if "recorder" not in inspect.signature(rail_type.__init__).parameters:
-            return {}
-        from jiuwenswarm.telemetry.recorder import TraceRecorder
-
-        return {"recorder": TraceRecorder()}
-    except Exception:
-        logger.warning("[ExternalMemoryBuilder] 观测初始化失败，继续挂载记忆插件", exc_info=True)
-        return {}
-
-
 def build_external_memory_rail(
     config: Optional[Dict[str, Any]] = None,
     workspace_dir: str = ".",
@@ -144,7 +130,6 @@ def build_external_memory_rail(
             scope_id=ext_cfg.get("scope_id", "__default__"),
             session_id=rail_session_id,
             thread_id=rail_thread_id,
-            **memory_recorder_kwargs(ExternalMemoryRail),
         )
         logger.info(
             "[ExternalMemoryBuilder] ExternalMemoryRail built (provider=%s, session_id=%s, thread_id=%s)",

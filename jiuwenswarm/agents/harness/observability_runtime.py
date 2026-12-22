@@ -13,9 +13,82 @@ SDK cannot own: turning this platform's ``config.yaml`` section into an
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
+from threading import Lock
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# 记忆插件自建的子 Span 只由 SpanRegistryProcessor 补三个请求字段，而它此前只有
+# 统一 telemetry 装自己的 provider 时才挂上：仅本地轨迹、复用宿主/统一 provider、
+# 或 agent-core 早于 telemetry 初始化时，插件子 Span 都会缺字段。
+_SPAN_REGISTRY_LOCK = Lock()
+_SPAN_REGISTRY: Any | None = None
+# 只用来读 SDK provider 当前扇出的处理器列表，不产生任何 Span。
+_PROBE_TRACER_NAME = "jiuwenswarm.telemetry.span_registry"
+
+
+def _attached_span_processors() -> tuple[Any, ...]:
+    """Return the processors the SDK tracer currently fans out to."""
+    from openjiuwen.extensions.observability.setup import get_tracer
+
+    try:
+        tracer = get_tracer(_PROBE_TRACER_NAME)
+    except Exception:  # noqa: BLE001 - 观测性装配不得影响业务
+        return ()
+    multi = getattr(tracer, "span_processor", None) or getattr(
+        tracer, "_span_processor", None
+    )
+    processors = getattr(multi, "_span_processors", None)
+    if isinstance(processors, (tuple, list)):
+        return tuple(processors)
+    return ()
+
+
+def ensure_span_registry_processor(config: Any) -> None:
+    """保证 SDK 实际使用的 provider 上恰好挂着一个仍在工作的 SpanRegistryProcessor。
+
+    插件的记忆子 Span 取自 SDK 运行时的 tracer，所以处理器必须挂在那个 provider
+    上，而不是全局 provider（它可能属于宿主 wheel 或统一 telemetry）。装配走 SDK
+    自己的处理器注册入口：按对象身份去重、并用 SafeSpanProcessor 隔离处理器失败；
+    provider 上已有仍在工作的注册表（统一 telemetry 装的，或上一次调用装的）时直接
+    跳过，不重复注册，也不必为每个请求重新装配。
+
+    借用宿主 provider 时 shutdown_observability 只关掉本进程装的包装器、宿主仍持有
+    它：已关闭的适配器不再转发 Span，必须当作不存在重新装一个，否则重开同一个
+    provider 后记忆子 Span 又会缺字段。
+    """
+
+    from openjiuwen.extensions.observability.runtime import SafeSpanProcessor
+    from openjiuwen.extensions.observability.setup import (
+        init_observability,
+        is_initialized,
+    )
+
+    from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
+
+    global _SPAN_REGISTRY
+    if not is_initialized():
+        return
+    with _SPAN_REGISTRY_LOCK:
+        for processor in _attached_span_processors():
+            # SDK 注册额外处理器时会包一层 SafeSpanProcessor。
+            if not isinstance(
+                getattr(processor, "_processor", processor), SpanRegistryProcessor
+            ):
+                continue
+            # 关闭标志只由 SDK 的包装器维护，用它的实际类型判定，别猜属性来源。
+            if isinstance(processor, SafeSpanProcessor) and processor._shutdown_called:
+                continue
+            return
+        if _SPAN_REGISTRY is None:
+            _SPAN_REGISTRY = SpanRegistryProcessor(max_spans=4096, ttl_seconds=900)
+        try:
+            init_observability(config, additional_span_processors=(_SPAN_REGISTRY,))
+        except Exception as exc:  # noqa: BLE001 - 补字段是旁路，装配失败不得影响请求
+            logger.warning("[Observability] span registry attach failed: %s", exc)
 
 
 def bind_agentarts_tracer_provider(config: Any) -> bool:

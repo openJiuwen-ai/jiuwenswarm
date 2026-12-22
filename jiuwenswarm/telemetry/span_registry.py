@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from threading import RLock
 from typing import Any
 
+from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 
@@ -59,6 +61,23 @@ def _has_value(value: object) -> bool:
     return True
 
 
+# 插件自建的记忆子 Span 不自动继承业务属性，只补齐这三个请求字段。
+_MEMORY_REQUEST_ATTRIBUTES = (
+    "openjiuwen.request.id",
+    "openjiuwen.session.id",
+    "openjiuwen.agent.mode",
+)
+
+
+def _memory_tracer_name() -> str | None:
+    """旧版 SDK 没有记忆追踪器常量时不做继承。"""
+    try:
+        from openjiuwen.extensions.observability.span_context import MEMORY_TRACER_NAME
+    except ImportError:
+        return None
+    return MEMORY_TRACER_NAME
+
+
 class SpanRegistryProcessor(SpanProcessor):
     """Index active SDK spans and enrich children without owning their lifecycle."""
 
@@ -73,6 +92,7 @@ class SpanRegistryProcessor(SpanProcessor):
         self._trace_attributes: dict[int, _TraceAttributes] = {}
         self._sequence = 0
         self._lock = RLock()
+        self._memory_tracer_name = _memory_tracer_name()
 
     def bind_trace_attributes(self, trace_id: int, attributes: dict[str, Any]) -> None:
         now = time.monotonic()
@@ -147,7 +167,6 @@ class SpanRegistryProcessor(SpanProcessor):
             return self._prune_locked(prune_at)
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
-        del parent_context
         now = time.monotonic()
         span_context = span.get_span_context()
         parent = span.parent
@@ -166,6 +185,8 @@ class SpanRegistryProcessor(SpanProcessor):
                     for key, value in parent_entry.span.attributes.items():
                         if key in _INHERITED_CONTEXT_ATTRIBUTES and _has_value(value):
                             inherited[key] = value
+            with suppress(Exception):
+                inherited.update(self._memory_request_attributes(span, parent_context))
 
             existing = span.attributes
             for key, value in inherited.items():
@@ -186,6 +207,54 @@ class SpanRegistryProcessor(SpanProcessor):
                 sequence=self._next_sequence_locked(),
             )
             self._limit_spans_locked()
+
+    def _memory_request_attributes(
+        self, span: Span, parent_context: Context | None
+    ) -> dict[str, Any]:
+        """补齐记忆追踪器子 Span 的三个请求字段，只认直接父项。
+
+        父项过期或因容量限制被移出索引时，只接受仍在记录且标识与 ``span.parent``
+        完全相符的 OTel 直接父；无法确认就留空，不按会话推断，避免串到别的请求。
+        """
+        tracer_name = self._memory_tracer_name
+        if tracer_name is None:
+            return {}
+        scope = getattr(getattr(span, "instrumentation_scope", None), "name", None)
+        if scope != tracer_name:
+            return {}
+        parent = span.parent
+        if parent is None or not parent.is_valid:
+            return {}
+        entry = self._spans.get((parent.trace_id, parent.span_id))
+        source: Span | None = entry.span if entry is not None else None
+        if source is None:
+            source = self._otel_parent(span, parent_context)
+        attributes = getattr(source, "attributes", None)
+        if attributes is None:
+            return {}
+        return {
+            key: attributes[key]
+            for key in _MEMORY_REQUEST_ATTRIBUTES
+            if _has_value(attributes.get(key))
+        }
+
+    @staticmethod
+    def _otel_parent(span: Span, parent_context: Context | None) -> Span | None:
+        """索引未命中时的兜底：只取标识完全相符且仍在记录的直接父。"""
+        parent = span.parent
+        if parent is None:
+            return None
+        candidate = trace.get_current_span(parent_context)
+        if candidate is None or not candidate.is_recording():
+            return None
+        context = candidate.get_span_context()
+        if (
+            context is None
+            or context.trace_id != parent.trace_id
+            or context.span_id != parent.span_id
+        ):
+            return None
+        return candidate
 
     def on_end(self, span: ReadableSpan) -> None:
         span_context = span.get_span_context()

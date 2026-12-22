@@ -78,6 +78,7 @@ from jiuwenswarm.common.config import (
 from jiuwenswarm.agents.harness.observability_runtime import (
     bind_agentarts_tracer_provider,
     build_observability_config,
+    ensure_span_registry_processor,
 )
 from jiuwenswarm.observability.config import load_trajectory_store_settings  # noqa: E402
 from jiuwenswarm.observability.runtime import sync_trajectory_runtime  # noqa: E402
@@ -208,6 +209,8 @@ def sync_team_observability() -> None:
         )
         agentarts_bound = bind_agentarts_tracer_provider(obs_cfg)
         provider_existed = team_observability.acquire_observability(obs_cfg)
+        # 与单代理同一缺口：记忆插件子 Span 的三个请求字段靠这个处理器补齐。
+        ensure_span_registry_processor(obs_cfg)
         if agentarts_bound and cfg.get("exporter", "otlp_grpc") == "file":
             # Preserve local traces while the wheel owns the shared APM exporter.
             from jiuwenswarm.agents.harness.agent_observability import (

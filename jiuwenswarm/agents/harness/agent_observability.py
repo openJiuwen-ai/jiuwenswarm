@@ -39,6 +39,7 @@ from openjiuwen.harness.observability import (
 from jiuwenswarm.agents.harness.observability_runtime import (
     bind_agentarts_tracer_provider,
     build_observability_config,
+    ensure_span_registry_processor,
 )
 from jiuwenswarm.common.config import (
     get_config,
@@ -227,6 +228,9 @@ def sync_agent_observability(*, force: bool = False) -> None:
         )
         bind_agentarts_tracer_provider(obs_cfg)
         provider_existed = acquire_observability(obs_cfg)
+        # 记忆插件子 Span 的三个请求字段靠这个处理器补齐：统一 telemetry 只在自己
+        # 装 provider 时挂它，本地轨迹或复用已有 provider 时这里补挂一次。
+        ensure_span_registry_processor(obs_cfg)
         was_active = _agent_observability_active
         _agent_observability_active = True
         try:

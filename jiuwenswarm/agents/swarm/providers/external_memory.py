@@ -74,7 +74,6 @@ def _build_team_external_memory_rail(
 
     from jiuwenswarm.agents.harness.common.memory.external_memory_builder import (
         build_memory_provider,
-        memory_recorder_kwargs,
     )
     from jiuwenswarm.agents.harness.common.memory.external_memory_config import (
         get_external_memory_config,
@@ -133,9 +132,8 @@ def _build_team_external_memory_rail(
         )
 
     try:
-        recorder_kwargs = memory_recorder_kwargs(ExternalMemoryRail)
         provider = TeamScopedProviderFacade(
-            provider, allow_prefetch=allow_prefetch, allow_sync=allow_sync, **recorder_kwargs
+            provider, allow_prefetch=allow_prefetch, allow_sync=allow_sync
         )
         rail = ExternalMemoryRail(
             provider,
@@ -143,7 +141,6 @@ def _build_team_external_memory_rail(
             scope_id=ext_cfg.get("scope_id", _DEFAULT_ID),
             session_id=rail_session_id or _DEFAULT_ID,
             thread_id=rail_thread_id,
-            **recorder_kwargs,
         )
     except Exception as exc:
         logger.warning(
