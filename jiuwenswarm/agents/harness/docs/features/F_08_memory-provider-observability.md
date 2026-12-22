@@ -24,11 +24,11 @@
 
 ## 装配和请求归属
 
-单 Agent 的 `build_external_memory_rail` 和团队的 `_build_team_external_memory_rail` 使用同一个装配函数，只传身份参数，不向 Rail 或插件注入任何上报对象，也不传 TracerProvider。插件在 `prefetch`、`handle_tool_call`、`sync_turn` 内用 `trace.get_current_span()` 写业务结果；需要给内部步骤单独计时时，用 `get_tracer(MEMORY_TRACER_NAME)` 自建子 Span 并自行结束。团队包装类核对当前 Span 的追踪器名称和操作名后写 `jiuwen.memory.skipped`，无法识别时跳过采集，角色策略不变。
+单 Agent 的 `build_external_memory_rail` 和团队的 `_build_team_external_memory_rail` 共享 `build_memory_provider` 选择插件并各自组装 `ExternalMemoryRail`，只传身份参数，不向 Rail 或插件注入任何上报对象，也不传 TracerProvider。插件在 `prefetch`、`handle_tool_call`、`sync_turn` 内用 `trace.get_current_span()` 写业务结果。需要给内部步骤单独计时时，用 `get_tracer(MEMORY_TRACER_NAME)` 自建子 Span 并自行结束。团队包装类核对当前 Span 的追踪器名称和操作名后写 `jiuwen.memory.skipped`，无法识别时跳过采集，角色策略不变。
 
-普通和流式入口在创建运行根之后调用 `bind_run_request`。快照保存不可变的父级标识、请求编号、会话编号和模式，活动根的弱引用仅用于补充等待和调度事件。交互队列传递快照，任务队列按当前轮次取回快照。异步同步任务在提交时确定归属，在真正开始工作时创建 span。即使下一轮复用会话，上一轮的同步依然使用原根上下文。
+SDK 的 `open_agent_run_span` 已调用 `set_root_span`。常驻执行器提交队列时直接用 `get_bound_root_span()` 取本轮根，进入本轮用 `bind_request_root()` 绑定，finally 恢复原绑定。单轮 Agent 在 `after_invoke` 归还 OTel 上下文，避免下一轮沿用已结束的 invoke。后台预取和同步在调度时保存所属根，执行时以它创建子 Span，根结束后仍可关联，根事件只在其活跃时写入。
 
-工具通过 SDK 调用编号、工具名和请求归属核对已有 span。工具框架保留结束权。匹配失败时插件仍运行，同时清除请求快照并临时激活无效 Span；插件在自建子 Span 前检查 `is_recording()`，不在无父级时另起轨迹。
+记忆工具使用标准 `LocalFunction` 的 `invoke_scope` 包住业务调用。`tool_call` 按工具名、调用 ID、Trace ID 和请求归属精确匹配本次真实调用的已有工具 Span，匹配后补齐缺失的请求字段并临时激活。工具框架保留结束权。未匹配、不可记录或激活失败时只在本调用范围内屏蔽请求根和当前 Span，退出恢复原绑定，插件仍执行一次。插件在自建子 Span 前检查 `is_recording()`，没有可记录父级时不另起轨迹。
 
 ## 如何复用现有观测链路
 
