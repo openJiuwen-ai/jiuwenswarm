@@ -648,6 +648,19 @@ def test_iframe_permission_contract(props, valid):
         assert root.props["permissions"] == props["permissions"]
 
 
+@pytest.mark.parametrize("hide_route,valid", [
+    (True, True),
+    (False, True),
+    ("true", False),
+    (1, False),
+])
+def test_iframe_hide_route_contract(hide_route, valid):
+    root = RenderNode("Iframe", {"title": "Editor", "src": "https://example.com", "hideRoute": hide_route})
+    assert validate_root(root).ok is valid
+    if valid:
+        assert node_to_payload(root)["props"]["hideRoute"] is hide_route
+
+
 @pytest.mark.asyncio
 async def test_text_area_modal_events_preserve_newlines_and_text_over_max_length():
     field = RenderNode("TextArea", {

@@ -3933,6 +3933,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }, ARCHIVE_EVENT_REFRESH_DEBOUNCE_MS);
     };
 
+    const shouldIgnoreBackgroundTurn = (payload: Record<string, unknown>, startsTurn = false): boolean => {
+      if (payload.message_origin !== 'background_tool_notification') return false;
+      const sessionId = getPayloadSessionId(payload);
+      const requestId = pickString(payload.turn_request_id, getPayloadRequestId(payload));
+      if (!sessionId || !requestId || localSendPendingRef.current.has(sessionId)) return true;
+      if (processingRequestIdsRef.current.get(sessionId) === requestId) return false;
+      // A background start may claim an idle Session, but its subsequent frames
+      // only belong to that request. A newer foreground request takes priority.
+      return !startsTurn || useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing === true;
+    };
+    const shouldIgnoreTurnOutput = (payload: Record<string, unknown>): boolean =>
+      shouldIgnoreBackgroundTurn(payload) || shouldIgnoreSessionOutput(payload);
+
     const unsubs = [
       webClient.on('runtime.snapshot', ({ payload }) => restoreForegroundFromSnapshot(payload)),
       webClient.on('cron.run.updated', ({ payload }) => {
@@ -4005,6 +4018,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       ...['chat.input_received', 'chat.output_phase'].map((event) => webClient.on(event, ({ payload }) => {
+        if (shouldIgnoreBackgroundTurn(payload)) return;
         const targetSessionId = getPayloadSessionId(payload);
         const messages = targetSessionId ? useChatStore.getState().getRuntime(targetSessionId)?.messages : undefined;
         if (isRestoredOutputReplay(messages ?? [], payload)) return;
@@ -4034,7 +4048,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       webClient.on('chat.delta', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.delta', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
           const sessionId = resolveEventSessionId(payload, 'chat.delta');
@@ -4216,7 +4230,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       webClient.on('chat.reasoning', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.reasoning', payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.reasoning');
         if (!sessionId) return;
@@ -4244,7 +4258,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (payload.session_usage) {
           useSessionStore.getState().receiveSessionTokenUsage(payload.session_usage);
         }
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         // Supplemental requests never own a separate answer or task lifecycle.
         if (handleTaskInputReceipt('chat.final', payload)) return;
         const crossSession = extractCrossSessionMessage(payload);
@@ -5153,7 +5167,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       webClient.on('chat.tool_call', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.tool_call', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.tool_call');
@@ -5269,6 +5283,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         applyToolUpdatePayload(sessionId, payload);
       }),
       webClient.on('chat.tool_result', ({ payload }) => {
+        if (shouldIgnoreBackgroundTurn(payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.tool_result');
         if (!sessionId) return;
         const duplicate = shouldDropDuplicatedEvent('chat.tool_result', payload);
@@ -5691,6 +5706,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           logDecision('ignored_missing_session');
           return;
         }
+        if (shouldIgnoreBackgroundTurn(payload, payload.is_processing === true)) {
+          logDecision('ignored_background_turn_owner');
+          return;
+        }
         const wireMetadata = isRecord(payload.metadata) ? payload.metadata : {};
         const committedRevision = typeof payload.runtime_state_revision === 'number'
           ? payload.runtime_state_revision : wireMetadata.runtime_state_revision;
@@ -6031,7 +6050,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setGlobalTaskRunning(Boolean(payload?.running));
       }),
       webClient.on('chat.error', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.error', payload)) return;
         const terminalForwardError = payload.code === 'GATEWAY_FORWARD_FAILED' && payload.is_complete === true;
         if (terminalForwardError) {

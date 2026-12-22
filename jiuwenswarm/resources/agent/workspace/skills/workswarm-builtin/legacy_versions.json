@@ -24,6 +24,18 @@
       {
         "digest": "4b0276a37db211c6e7f75cc0307effefb4f49840eb9bd67b3839be4ab1958e76",
         "revision": "0693c1bd93b64a86f58dcbcf1889eecfad3929f3"
+      },
+      {
+        "digest": "7c9f0569be10b8104c0d8310a8d0b09f5cbfec46f2dc8595db50b58aa46df815",
+        "revision": "1055a8796320a6c058b2da4ab205811e722e293a"
+      },
+      {
+        "digest": "0bd4278ceab8736decfe1c58e7b7f202099138171a1b8455aaeaae2a55be59bb",
+        "revision": "ae67fab11c3f047cc146704c9b21ff07039275de"
+      },
+      {
+        "digest": "09092002b2bf7ff54b339bdc52ced6db67498d260fa9a2ee6edf1c911daaef8f",
+        "revision": "7e117febf9fe12befd3d51ff66bbc43fe4dc7286"
       }
     ],
     "skill_display.md": [
@@ -34,6 +46,10 @@
       {
         "digest": "f3e477c034d4bb49a1d35c9c69842799ebe204d1cc10d7af9aa35e26bd296b84",
         "revision": "4b1b4fcff703578308871a5828d338b90797c05d"
+      },
+      {
+        "digest": "75bb12a030d9dae4e0616a63caf2d0e594b02402b1aed7e6658e93163baad4df",
+        "revision": "726f753031a112bec5f6f4cf5b51ef95c63bdb72"
       }
     ],
     "references/catalog.md": [
@@ -44,6 +60,18 @@
       {
         "digest": "d34e3f20fc5bdcb8e7f758fb1634cfb4223135f8b1dc96a5d9a6976f90bc3385",
         "revision": "4b1b4fcff703578308871a5828d338b90797c05d"
+      },
+      {
+        "digest": "631f57b79a8a5e3e879c0887cd7274a50eb145cdd0d284b1483f49b33c237368",
+        "revision": "1055a8796320a6c058b2da4ab205811e722e293a"
+      },
+      {
+        "digest": "4c194978ff4f25f8d17a9710698d602a4c162e8e3874bae2ec0e4ce5fc17f7a8",
+        "revision": "0693c1bd93b64a86f58dcbcf1889eecfad3929f3"
+      },
+      {
+        "digest": "85b488676856310618bb4491c9ab8080d45364bf538553dfd5e02ac9bc16fb95",
+        "revision": "54b1a83736a5bc358417be6b539b785d84d95515"
       }
     ],
     "references/capabilities/workswarm-app-builder/SKILL.md": [
@@ -89,6 +117,10 @@
     {
       "digest": "9806597e3af7848e1badf2b89a5fc18c7cc8cc47acd690a9721263acc3e092dc",
       "revision": "b83ab2c2e6ba30d98c781cd9852b5f6e08c3b3df"
+    },
+    {
+      "digest": "ce93db122388f48da0e7a7ba95746ebbcdc51778401e35110201db4b7d98ba03",
+      "revision": "1055a8796320a6c058b2da4ab205811e722e293a"
     }
   ],
   "huawei-cloud-maas-setup": [
@@ -121,6 +153,38 @@
     {
       "digest": "db36b7b00f8750c009eff431bd236ee069f4e4539404f0533afadd93e1f07f46",
       "revision": "b83ab2c2e6ba30d98c781cd9852b5f6e08c3b3df"
+    },
+    {
+      "digest": "2b07ee353fb501dec09ed0d8b598017b6afc8c9214ff55ca733466254409d7c4",
+      "revision": "1055a8796320a6c058b2da4ab205811e722e293a"
+    },
+    {
+      "digest": "a53f5f42c4bf023b049a92333021a25ab5865de50525cda9a24725fb87faaa21",
+      "revision": "020e98a9800699184b2ea95a8555ae8b8af79d19"
+    },
+    {
+      "digest": "7f614cd3f3df48bb538881fe978cd626ef31329373dfab3780705bc7afd62ceb",
+      "revision": "c0c03e5fb775c94d9a3c3136d8ec7be29426c3a5"
+    },
+    {
+      "digest": "dc10a60f658aa66bb14c6f606793afac4acf30e1080538e261a0e7f510d5b120",
+      "revision": "fe4366871c58ab9461777ef7723bbd66442c56e6"
+    },
+    {
+      "digest": "0d3ecbcad2e2877c3074c53a39819458365e477537f57b539290b4bd8d77bec1",
+      "revision": "622b3d16420d39f87d2cd23e0b868e31a5ddb831"
+    },
+    {
+      "digest": "cab996a79202ffb4913010b9725d540362fbece95d7e8b0f225f082005f5816a",
+      "revision": "d35f8bad36bdb904cd169c98bce9a4abd3f463ce"
+    },
+    {
+      "digest": "884d7b4aa39b4c48790518e826c554f1e55577dbfe1b4d347a1eedc3924c6ebb",
+      "revision": "b5c94974fd906c041718b136cf41e109cd531e66"
+    },
+    {
+      "digest": "9d1f4f4f85911a19a386b5c5f649c1b3735a668edeb3aebc96df337275a6a7f3",
+      "revision": "b7a6b4d2de398ea3b642a358388de9800dc02961"
     }
   ],
   "plugin-creator": [

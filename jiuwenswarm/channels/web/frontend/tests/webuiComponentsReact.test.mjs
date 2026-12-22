@@ -49,13 +49,14 @@ after(() => {
   dom.window.close();
 });
 
-const { act, createElement, useEffect, useState, useSyncExternalStore } = await import('react');
+const { act, createElement, useEffect, useRef, useState, useSyncExternalStore } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const { theme } = await import('antd');
 const {
   componentCatalog, componentRendererRegistry, createProtocolPipeline, WebUISchemaRenderer, FileTree, createComponentState,
   createWebUIRuntime, createWebUIAppRuntime, createMockTransport, WebUIHost, WebUIEntryHost, WebUIProvider, WebUIThemeProvider,
+  AnchoredMenu,
   WebUISlotProvider, WebUIContentActivity, resolveWebUITheme, i18n, buttonIcon, browserClientCapabilities, GatewayImage,
   usePluginSettings,
   bindIframeMessageBridge, publishWebUIIframeMessage, sendWebUIIframeMessage,
@@ -516,7 +517,7 @@ async function pressKey(element, name, code) {
   await act(async () => element.dispatchEvent(new window.KeyboardEvent('keydown', init)));
   await act(async () => element.dispatchEvent(new window.KeyboardEvent('keyup', init)));
 }
-async function setup(tree, scope = target, transportOptions = {}, frameExtra = {}) {
+async function setup(tree, scope = target, transportOptions = {}, frameExtra = {}, hostProps = {}) {
   const transport = createMockTransport(transportOptions);
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
   runtime.start();
@@ -525,7 +526,7 @@ async function setup(tree, scope = target, transportOptions = {}, frameExtra = {
   let active = true;
   const render = () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
     createElement(WebUIContentActivity, { active },
-      createElement(WebUIHost, { sessionId: scope.session_id, slotId: scope.slot_id }))));
+      createElement(WebUIHost, { sessionId: scope.session_id, slotId: scope.slot_id, ...hostProps }))));
   await act(async () => render());
   await act(async () => transport.injectRenderFrame({ ...frame(tree, 1, scope), ...frameExtra }));
   return {
@@ -848,6 +849,7 @@ test('Iframe selects complete localized documents and keeps the fixed sandbox wi
       props: {
         title: { zh: '用量详情', en: 'Usage details' },
         srcDoc: documents,
+        hideRoute: false,
       },
     },
     { ...target, slot_id: 'conversation.panel.right' },
@@ -904,6 +906,239 @@ test('Iframe selects localized file URLs, releases the old document and retains 
   }
 });
 
+test('list instances beyond maxVisible render into the container the mounting UI provides', async () => {
+  const base = { session_id: 'sess-1', slot_id: 'conversation.header.actions', package_id: 'pkg.0', instance_key: 'main' };
+  const container = document.createElement('div');
+  document.body.append(container);
+  const counts = [];
+  const app = await setup({ component: 'Text', props: { value: '0' } }, base, {}, {}, {
+    maxVisible: 2,
+    overflow: { container, onCountChange: (count) => counts.push(count) },
+  });
+  try {
+    for (const index of [1, 2]) {
+      await act(async () => app.transport.injectRenderFrame(frame(
+        { component: 'Text', props: { value: String(index) } },
+        1,
+        { ...base, package_id: `pkg.${index}` },
+      )));
+    }
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 2);
+    // The third instance is not in the host but in the element the owner provided.
+    assert.equal(container.querySelectorAll('[data-testid="webui-host-instance"]').length, 1);
+    assert.equal(counts.at(-1), 1);
+  } finally {
+    await app.close();
+    container.remove();
+  }
+  assert.equal(counts.at(-1), 0, 'the owner is told when the host goes away');
+});
+
+test('list instances beyond maxVisible stay unmounted while the owner has no container', async () => {
+  const base = { session_id: 'sess-1', slot_id: 'conversation.header.actions', package_id: 'pkg.0', instance_key: 'main' };
+  const counts = [];
+  const app = await setup({ component: 'Text', props: { value: '0' } }, base, {}, {}, {
+    maxVisible: 0,
+    overflow: { container: null, onCountChange: (count) => counts.push(count) },
+  });
+  try {
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 0);
+    assert.equal(document.querySelectorAll('[data-testid="webui-host-instance"]').length, 0);
+    assert.equal(counts.at(-1), 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('activating an overflow instance triggers both onActivate and overflow.onActivate', async () => {
+  const base = { session_id: 'sess-1', slot_id: 'conversation.header.actions', package_id: 'pkg.0', instance_key: 'main' };
+  const container = document.createElement('div');
+  document.body.append(container);
+  const activated = [];
+  let overflowActivated = 0;
+  const app = await setup(
+    { component: 'Button', props: { value: 'Run' } },
+    base,
+    {},
+    {},
+    {
+      maxVisible: 0,
+      onActivate: (activatedTarget) => activated.push(activatedTarget),
+      overflow: {
+        container,
+        onCountChange: () => {},
+        onActivate: () => { overflowActivated += 1; },
+      },
+    },
+  );
+  try {
+    const button = container.querySelector('[data-testid="webui-host-instance"] button');
+    assert.ok(button);
+    await act(async () => button.click());
+    assert.equal(activated.length, 1);
+    assert.equal(activated[0].packageId, 'pkg.0');
+    assert.equal(overflowActivated, 1);
+  } finally {
+    await app.close();
+    container.remove();
+  }
+});
+
+test('AnchoredMenu handles Escape focus return, keyboard cycling, and outside clicks', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  let closed = 0;
+  let trigger = null;
+
+  function Harness() {
+    const anchorRef = useRef(null);
+    return createElement('div', null,
+      createElement('button', {
+        type: 'button',
+        ref: (node) => { anchorRef.current = node; trigger = node; },
+        'data-testid': 'menu-trigger',
+      }, 'More'),
+      createElement(AnchoredMenu, {
+        anchorRef,
+        onClose: () => { closed += 1; },
+        testId: 'test-anchored-menu',
+      },
+      createElement('button', { type: 'button', role: 'menuitem', 'data-testid': 'item-1' }, 'One'),
+      createElement('button', { type: 'button', role: 'menuitem', 'data-testid': 'item-2' }, 'Two'),
+      createElement('button', { type: 'button', role: 'menuitem', 'data-testid': 'item-3' }, 'Three'),
+      ));
+  }
+
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    const menu = document.body.querySelector('[data-testid="test-anchored-menu"]');
+    const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    assert.equal(items.length, 3);
+
+    // Trigger -> ArrowDown -> first item -> ArrowUp -> wrap to last item -> Home -> End
+    await act(async () => trigger.focus());
+    await pressKey(trigger, 'ArrowDown', 'ArrowDown');
+    assert.equal(document.activeElement, items[0]);
+    await pressKey(items[0], 'ArrowUp', 'ArrowUp');
+    assert.equal(document.activeElement, items[2]);
+    await pressKey(items[2], 'Home', 'Home');
+    assert.equal(document.activeElement, items[0]);
+    await pressKey(items[0], 'End', 'End');
+    assert.equal(document.activeElement, items[2]);
+
+    // Inside and trigger mousedown do not close; outside mousedown closes.
+    await act(async () => items[0].dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+    await act(async () => trigger.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+    assert.equal(closed, 0);
+    await act(async () => document.body.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+    assert.equal(closed, 1);
+
+    // Escape closes and returns focus to trigger.
+    await act(async () => items[1].focus());
+    await pressKey(items[1], 'Escape', 'Escape');
+    assert.equal(closed, 2);
+    assert.equal(document.activeElement, trigger);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('AnchoredMenu repositions and clamps to viewport when menu size grows via ResizeObserver', async () => {
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  const observers = [];
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.observed = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target) { this.observed.push(target); }
+    unobserve() {}
+    disconnect() { this.disconnected = true; }
+  };
+
+  const originalHeight = window.innerHeight;
+  const originalWidth = window.innerWidth;
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  let menuHeight = 100;
+  let menuWidth = 200;
+
+  function Harness() {
+    const anchorRef = useRef(null);
+    return createElement('div', null,
+      createElement('button', {
+        type: 'button',
+        ref: (node) => {
+          anchorRef.current = node;
+          if (node) {
+            node.getBoundingClientRect = () => ({ top: 450, right: 64, bottom: 498, left: 16, width: 48, height: 48 });
+          }
+        },
+      }, 'More'),
+      createElement(AnchoredMenu, {
+        anchorRef,
+        onClose: () => {},
+        testId: 'resize-anchored-menu',
+      }, createElement('button', { type: 'button', role: 'menuitem' }, 'Item')));
+  }
+
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    const menu = document.body.querySelector('[data-testid="resize-anchored-menu"]');
+    Object.defineProperty(menu, 'offsetHeight', { configurable: true, get: () => menuHeight });
+    Object.defineProperty(menu, 'offsetWidth', { configurable: true, get: () => menuWidth });
+
+    assert.equal(observers.length, 1);
+    assert.equal(observers[0].observed[0], menu);
+
+    // First resize callback with height 100 fits at anchor top 450 (450 + 100 <= 592).
+    await act(async () => observers[0].callback());
+    assert.equal(menu.style.top, '450px');
+    assert.equal(menu.style.left, '72px');
+
+    // Simulate async plugin content growing the menu to 420px tall; top clamps to 600 - 420 - 8 = 172px.
+    menuHeight = 420;
+    await act(async () => observers[0].callback());
+    assert.equal(menu.style.top, '172px');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    assert.equal(observers[0]?.disconnected, true);
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+    globalThis.ResizeObserver = OriginalResizeObserver;
+  }
+});
+
+test('Iframe hides the route by default and shows it only when hideRoute is false', async () => {
+  const url = '/extension-assets/_agent/route/set/page.html';
+  for (const [props, expectRoute] of [
+    [{ title: 'Details', src: url }, false],
+    [{ title: 'Details', src: url, hideRoute: true }, false],
+    [{ title: 'Details', src: url, hideRoute: false }, true],
+  ]) {
+    const app = await setup({
+      component: 'Iframe', props,
+    }, { ...target, slot_id: 'conversation.panel.right' });
+    try {
+      assert.equal(!!app.container.querySelector('[data-testid="webui-iframe-source"]'), expectRoute);
+      assert.equal(!!app.container.querySelector('[data-testid="webui-iframe-open-source"]'), expectRoute);
+      assert.ok(app.container.querySelector('iframe'));
+      assert.ok(app.container.querySelector('[data-testid="webui-iframe-actions"] button'));
+    } finally {
+      await app.close();
+    }
+  }
+});
+
 for (const { pageUrl, apiBase, expectedBase } of [
   {
     pageUrl: 'file:///Applications/Jiuwen/dist/index.html',
@@ -930,7 +1165,7 @@ for (const { pageUrl, apiBase, expectedBase } of [
     assert.equal(window.location.href, pageUrl);
     window.jiuwenDesktop = { apiBase };
     try {
-      app = await setup({ component: 'Iframe', props: { title: 'Details', src: resourcePath } },
+      app = await setup({ component: 'Iframe', props: { title: 'Details', src: resourcePath, hideRoute: false } },
         { ...target, slot_id: 'conversation.panel.right' });
       const iframe = app.container.querySelector('iframe');
       const expected = expectedBase + resourcePath;
@@ -3160,7 +3395,7 @@ test('plugin selection cannot return new-session ranges through a stale completi
 });
 
 test('Iframe releases inactive documents and resets loading on source changes and reconnection', async () => {
-  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
+  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview', hideRoute: false } });
   const app = await setup(tree('https://example.com/first'), { ...target, slot_id: 'conversation.panel.right' });
   const state = () => app.container.querySelector('[data-testid="webui-iframe-state"]');
   const iframe = () => app.container.querySelector('iframe');
@@ -3202,7 +3437,7 @@ test('Iframe releases inactive documents and resets loading on source changes an
 });
 
 test('Iframe keeps the browsing context when only the fragment changes', async () => {
-  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
+  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview', hideRoute: false } });
   const app = await setup(tree('https://example.com/panel#c=first'), { ...target, slot_id: 'conversation.panel.right' });
   const state = () => app.container.querySelector('[data-testid="webui-iframe-state"]');
   try {
@@ -3314,6 +3549,7 @@ test('Iframe reload keeps the URL and minimum width without adding permissions',
         src: 'https://example.com/retry',
         title: 'Retry page',
         minWidth: 720,
+        hideRoute: false,
       },
     },
     { ...target, slot_id: 'conversation.panel.right' },
@@ -5557,6 +5793,45 @@ test('translucent preset uses theme bases, concrete colors and only applies with
   assert.match(css, /--effect-surface-floating-backdrop:blur\(24px\) saturate\(1\.3\)/);
   assert.doesNotMatch(css.replace(/:root[^{]*\{/g, '{'), /\.[a-z][a-z0-9_-]*[\s,{]/, 'no business selectors');
   assert.match(buildAppearanceCss({ surface: 'translucent' }, bases), /rgba\(245, 247, 249, 0\.361\)/, 'default opacity 0.86');
+});
+
+test('sidebar tokens are used as given over the translucent preset and an assistant bubble color adds its layout', () => {
+  const { buildAppearanceCss, readSurfaceBases } = appearanceModule;
+  const bases = readSurfaceBases(() => '');
+  const tokens = {
+    '--color-sidebar-surface': '#f6e0be',
+    '--color-surface-floating': 'rgba(246, 224, 190, 0.95)',
+    '--color-sidebar-action-hover': '#ecd3a8',
+    '--color-chat-message-text': '#3b2a14',
+  };
+  const [accentRule, translucentRule] = buildAppearanceCss({ surface: 'translucent', surfaceOpacity: 0.5, tokens }, bases).split('\n');
+  // Without a background the tokens apply on the accent root as they are.
+  assert.match(accentRule, /--color-sidebar-surface:#f6e0be/);
+  assert.match(accentRule, /--color-chat-message-text:#3b2a14/);
+  // With a background the surfaces the package set win over the derived ones; the others keep the preset.
+  assert.match(translucentRule, /--color-sidebar-surface:#f6e0be/);
+  assert.match(translucentRule, /--color-surface-floating:rgba\(246, 224, 190, 0\.95\)/);
+  assert.match(translucentRule, /--color-settings-nav-surface:rgba\(247, 248, 248, 0\.35\)/);
+  assert.doesNotMatch(translucentRule, /--color-sidebar-action-hover|--color-chat-message-text/, 'non-surface tokens stay on the accent rule');
+  assert.doesNotMatch(accentRule, /--chat-bubble-assistant-padding/, 'no assistant bubble without its color');
+  const bubble = buildAppearanceCss({ tokens: { '--color-chat-bubble-assistant': 'rgba(255, 255, 255, 0.6)' } }, bases);
+  assert.match(bubble, /--color-chat-bubble-assistant:rgba\(255, 255, 255, 0\.6\);--chat-bubble-assistant-padding:16px 20px;--chat-bubble-assistant-radius:0 24px 24px 24px/);
+});
+
+test('the default theme keeps the original chat look: one declaration per new variable, no assistant bubble', () => {
+  const lightTheme = readFileSync(new URL('../src/styles/themes/default/light.css', import.meta.url), 'utf8');
+  const expected = {
+    '--color-chat-bubble-user': '#f3f3f3',
+    '--color-chat-bubble-assistant': 'transparent',
+    '--color-chat-message-text': 'var(--color-text-primary)',
+    '--color-chat-message-meta': 'var(--color-text-meta)',
+    '--color-conversation-active-hover-surface': 'var(--color-sidebar-action-hover)',
+  };
+  for (const [name, value] of Object.entries(expected)) {
+    // A second declaration later in the block would win and change the default look.
+    const values = [...lightTheme.matchAll(new RegExp(`^\\s*${name}:\\s*([^;]+);`, 'gm'))].map((match) => match[1].trim());
+    assert.deepEqual(values, [value], name);
+  }
 });
 
 test('WebUIAppearanceHost writes the contribution layer and removes it on revoke and unmount', async () => {

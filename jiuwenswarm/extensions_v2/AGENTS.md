@@ -12,6 +12,7 @@
   同时遵守适用的 `AGENTS.local.md`。
 - 本模块关注 V2 扩展机制的公共抽象、装配与生命周期，以及同宿主和业务扩展的职责边界。
   具体能力、代码归属与依赖方向须经设计明确；业务模块负责所属业务逻辑，不将业务实现直接耦合进扩展基础设施。
+- 新增或调整扩展能力时，先按[系统插件开发 Skill 维护要求](docs/designs/system-plugin-package-guide.md#扩展能力变更时的维护要求)评估影响。
 - 当前目录已建立分类目录、[设计概览](docs/designs/extensions-v2-overview.md)、
   [详细架构](docs/designs/extensions-v2-architecture.md)、包管理与 WebUI 特性方案及
   [门面规约](docs/specs/S_01_extension-management-facade.md)，以及
@@ -72,11 +73,8 @@
 - [assembly.py](assembly.py)：AgentServer 进程内唯一装配入口，负责 EventBus、管理门面、WebUI 运行时、启动加载与退出顺序。
 - [management/](management/)：包管理门面与本地后端；调用方只依赖 `ExtensionManager`。
 - [webui/](webui/)：WebUI 事件、渲染校验、实例登记、下行传输与上行适配。
-- [examples/auth_login_demo/](examples/auth_login_demo/)：登录与注册示例包，声明 `package.domain: gateway`，由 Gateway 加载；
-  示例源码集中管理，包的运行宿主由 manifest 决定。
-- [examples/token_weather_glass/](examples/token_weather_glass/)：上下文用量示例包，验证槽位声明、事件 Handler、
-  运行时渲染树和 `ui.ready` 恢复。
-- [examples/webui_workbench_v2/](examples/webui_workbench_v2/)：插槽与组件示例包，覆盖应用入口、侧栏、任务区与对话区域。
+- [系统插件示例](../../examples/extensions_v2/)提供会话状态查询和自定义方法等后端插件。
+- [内置开发模板](../resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/templates/system-plugin/)展示 `ui.ready` 和后端渲染流程。
 
 ## 命名与编号
 

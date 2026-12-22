@@ -406,3 +406,47 @@ def test_builtin_fallback_still_pins_core_loggers(
     finally:
         common.setLevel(previous_level)
         common.handlers[:] = previous_handlers
+
+
+def test_broken_logging_yaml_falls_back_to_builtin_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A malformed logging.yaml warns and applies the built-in worker defaults."""
+    from jiuwenswarm.enterprise.capabilities.logging import policy_reload
+    from jiuwenswarm.server.worker import runtime_backend
+
+    monkeypatch.setattr(policy_reload, "_harness_column_present", False)
+    monkeypatch.setattr(policy_reload, "_harness_log_level", None)
+    _stub_worker_openjiuwen_config(monkeypatch, tmp_path)
+    from jiuwenswarm.common.paths import get_root_dir
+
+    config_dir = get_root_dir() / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    # The real loader rejects the unknown key.
+    (config_dir / "logging.yaml").write_text(
+        "logging:\n  backend: default\n  unknown_key: 1\n", encoding="utf-8",
+    )
+    captured: dict = {}
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log_config",
+        captured.update,
+    )
+    probe = _LevelProbe()
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.manager.LogManager.get_all_loggers",
+        classmethod(lambda cls: {"interface": probe}),
+    )
+    common = logging.getLogger("common")
+    previous_level = common.level
+    previous_handlers = list(common.handlers)
+    try:
+        with caplog.at_level(logging.WARNING, logger=runtime_backend.__name__):
+            runtime_backend._configure_openjiuwen_logging()
+    finally:
+        common.setLevel(previous_level)
+        common.handlers[:] = previous_handlers
+
+    assert "logging.yaml config failed" in caplog.text
+    assert captured["level"] == "INFO"
+    assert captured["log_file"] == "run/jiuwen.log"
+    assert probe.level == logging.CRITICAL

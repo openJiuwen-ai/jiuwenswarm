@@ -3297,12 +3297,49 @@ def configure_openjiuwen_runtime_logging() -> None:
         logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)
 
 
+def get_user_core_logging_yaml() -> Path | None:
+    """Return the user-managed ``logging.yaml``, or None when there is none.
+
+    Before the workspace is initialized the config directory resolves to the
+    packaged ``resources`` directory. The ``logging.yaml`` shipped there holds
+    the built-in defaults and must not be treated as a user file.
+    """
+    logging_yaml = _paths.get_config_dir() / "logging.yaml"
+    if not logging_yaml.exists():
+        return None
+    if logging_yaml.resolve() == _packaged_core_logging_yaml().resolve():
+        return None
+    return logging_yaml
+
+
+def _packaged_core_logging_yaml() -> Path:
+    """Return the path of the packaged default ``logging.yaml``."""
+    return _paths.find_package_root() / "resources" / "logging.yaml"
+
+
+def load_default_core_logging_config(overrides: dict[str, Any]) -> dict[str, Any]:
+    """Load the packaged core logging defaults and apply per-process values.
+
+    Args:
+        overrides: Fields that depend on the calling process. ``log_path`` is
+            always required because the packaged file cannot know it.
+
+    Returns:
+        A config mapping accepted by core's ``configure_log_config``.
+    """
+    from ruamel.yaml import YAML
+
+    content = _packaged_core_logging_yaml().read_text(encoding="utf-8")
+    defaults = YAML(typ="safe").load(content)["logging"]
+    return {**defaults, **overrides}
+
+
 def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> bool:
     """Point openjiwen core logs at the current log directory.
 
-    When ``config/logging.yaml`` exists it is loaded as-is. Otherwise a
-    built-in config writes under :func:`_paths.get_logs_dir`. Failures are logged
-    and swallowed.
+    When the user's ``config/logging.yaml`` exists it is loaded as-is.
+    Otherwise the packaged ``resources/logging.yaml`` defaults apply and write
+    under :func:`_paths.get_logs_dir`. Failures are logged and swallowed.
 
     Args:
         suppress_level: Level applied to every core logger when the user does
@@ -3312,8 +3349,8 @@ def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> b
         True when the user's ``logging.yaml`` was applied.
     """
     user_managed = False
-    logging_yaml = _paths.get_config_dir() / "logging.yaml"
-    if logging_yaml.exists():
+    logging_yaml = get_user_core_logging_yaml()
+    if logging_yaml is not None:
         try:
             from openjiuwen.core.common.logging.log_config import configure_log
 
@@ -3329,17 +3366,10 @@ def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> b
         try:
             from openjiuwen.core.common.logging.log_config import configure_log_config
 
-            configure_log_config({
-                "backend": "default",
-                "level": "INFO",
+            configure_log_config(load_default_core_logging_config({
                 "log_path": f"{_paths.get_logs_dir() / 'core'}/",
                 "log_file": "jiuwen.log",
-                "output": ["console", "file"],
-                "structured_output_format": "json",
-                "interface_log_file": "interface/jiuwen_interface.log",
-                "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
-                "performance_log_file": "performance/jiuwen_performance.log",
-            })
+            }))
         except Exception as exc:  # noqa: BLE001
             logger.warning("openjiwen core logging bootstrap failed: %s", exc)
         if suppress_level is not None:
@@ -3619,7 +3649,7 @@ def _sanitize_log_text(text: str) -> str:
     Metrics can contain 18 decimal digits; applying an identity-number regex to
     serialized JSON corrupts them. Plain text retains the existing redaction.
     """
-    decoder = json.JSONDecoder()
+    decoder = None
     start_pattern = re.compile(r'[\{\[]')
     chunks: list[str] = []
     copy_from = 0
@@ -3637,6 +3667,8 @@ def _sanitize_log_text(text: str) -> str:
         candidates += 1
         if not _has_possible_json_container_prefix(text, start):
             continue
+        if decoder is None:
+            decoder = json.JSONDecoder()
         try:
             value, end = decoder.raw_decode(text, start)
         except (ValueError, RecursionError):
@@ -3925,6 +3957,17 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
 
     root = logging.getLogger("jiuwenswarm")
     root.setLevel(levels.logger)
+    from jiuwenswarm.common.eval_mode import is_eval_mode
+
+    if is_eval_mode():
+        # Keep errors, warnings, lifecycle telemetry and dedicated audit loggers.
+        for name in (
+            "jiuwenswarm.server.front.connection", "jiuwenswarm.server.front.protocol",
+            "jiuwenswarm.server.runtime.agent_adapter.interface",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_code",
+        ):
+            logging.getLogger(name).setLevel(max(logging.WARNING, levels.logger))
     root.propagate = False
     for handler in root.handlers[:]:
         handler.close()

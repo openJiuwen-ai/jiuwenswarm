@@ -14,6 +14,7 @@ from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.front.router import MethodRouter
 from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
+from jiuwenswarm.server.gateway_push.wire import is_cron_command
 from jiuwenswarm.server.http_chat import is_http_chat_method
 from jiuwenswarm.server.transports.http_sink import SSESink, UnaryHTTPSink
 
@@ -43,6 +44,9 @@ class HTTPReply:
     async def send_e2a_frame(self, wire: dict[str, Any]) -> bool:
         metadata = wire.get("metadata") or {}
         if metadata.get(E2A_WIRE_SERVER_PUSH_KEY):
+            # Cron commands target Gateway even when they share the live chat's request ID.
+            if is_cron_command(wire):
+                return get_http_push_hub().publish(wire) > 0
             matches_stream = self.request.is_stream and wire.get("request_id") == self.request.request_id
             if self._is_committed_web_status(wire, metadata):
                 # A refreshed page subscribes to session live. Relay only the

@@ -10,11 +10,13 @@ import pytest
 
 from jiuwenswarm.agents.harness.common.rails.symphony.skillpack_route import PackRoute
 from tests.unit_tests.agentserver.test_skillpack_backend import _write_skill
-from tests.unit_tests.agentserver.test_skillpack_inventory_guard_concurrency import installed_route
+from tests.unit_tests.agentserver import test_skillpack_inventory_guard_concurrency as inventory_fixtures
+
+installed_route = inventory_fixtures.installed_route
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["confirmation", "execution"])
+@pytest.mark.parametrize("phase", ["validation", "execution"])
 @pytest.mark.parametrize("change", ["install", "uninstall", "disable", "edit", "reinstall"])
 async def test_unrelated_skill_change_preserves_selected_pack(installed_route, phase, change):
     context = installed_route
@@ -27,7 +29,7 @@ async def test_unrelated_skill_change_preserves_selected_pack(installed_route, p
         inventory_revision=before["inventory_revision"],
     )
     if phase == "execution":
-        assert await context.router.confirm(route, "release-pack", source="confirmed_query_match")
+        assert await context.router.confirm(route, "release-pack", source="compose_experience")
 
     if change == "install":
         _write_skill(unrelated, "unrelated")
@@ -45,15 +47,15 @@ async def test_unrelated_skill_change_preserves_selected_pack(installed_route, p
 
     after = await context.router.snapshot()
     assert before["inventory_revision"] != after["inventory_revision"]
-    if phase == "confirmation":
-        assert await context.router.confirm(route, "release-pack", source="confirmed_query_match")
+    if phase == "validation":
+        assert await context.router.confirm(route, "release-pack", source="compose_experience")
     assert await context.router.is_current(route)
     assert route.token.allowed_member_ids == ("summary", "risk")
     assert not route.changed and not route.blocked
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["confirmation", "execution"])
+@pytest.mark.parametrize("phase", ["validation", "execution"])
 @pytest.mark.parametrize("target", ["release-pack", "summary"])
 @pytest.mark.parametrize("change", ["edit", "disable", "remove"])
 async def test_selected_pack_or_member_change_still_revokes_authorization(installed_route, phase, target, change):
@@ -64,7 +66,7 @@ async def test_selected_pack_or_member_change_still_revokes_authorization(instal
         inventory_revision=before["inventory_revision"],
     )
     if phase == "execution":
-        assert await context.router.confirm(route, "release-pack", source="confirmed_query_match")
+        assert await context.router.confirm(route, "release-pack", source="compose_experience")
     directory = context.skills / target
     if change == "edit":
         (directory / "new-script.py").write_text("print('changed authorized code')\n", encoding="utf-8")
@@ -72,8 +74,8 @@ async def test_selected_pack_or_member_change_still_revokes_authorization(instal
         context.manager.set_skill_enabled(target, False)
     else:
         shutil.rmtree(directory)
-    if phase == "confirmation":
-        assert not await context.router.confirm(route, "release-pack", source="confirmed_query_match")
+    if phase == "validation":
+        assert not await context.router.confirm(route, "release-pack", source="compose_experience")
         assert route.token is None and route.changed
     else:
         assert not await context.router.is_current(route)

@@ -147,6 +147,98 @@
   background: var(--color-sidebar-nav-active);
 }
 
+.icon-rail-overflow {
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* AnchoredMenu portals this to document.body and sets its fixed position. */
+.icon-rail-overflow-menu {
+  box-sizing: border-box;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 184px;
+  max-width: 248px;
+  max-height: min(70vh, 420px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  background: var(--color-surface-popover);
+  box-shadow: var(--effect-shadow-lg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-default) transparent;
+}
+
+.icon-rail-overflow-menu::-webkit-scrollbar {
+  width: 6px;
+}
+
+.icon-rail-overflow-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.icon-rail-overflow-menu::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--color-border-default);
+}
+
+.icon-rail-overflow-menu .icon-rail-nav-item {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  margin: 0;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.icon-rail-overflow-menu .icon-rail-nav-item__icon {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+.icon-rail-overflow-menu .icon-rail-nav-item__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+}
+
+/* Plugin entries that did not fit are rendered here, below the built-in ones. */
+.icon-rail-overflow-webui {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.icon-rail-overflow-webui:empty {
+  display: none;
+}
+
+.icon-rail-nav-item + .icon-rail-overflow-webui:not(:empty) {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.icon-rail-overflow-menu .webui-host-instance {
+  width: 100%;
+  flex-shrink: 0;
+}
+
 /* Spacer pushes bottom items down */
 .icon-rail-spacer {
   flex: 1 1;

@@ -448,14 +448,15 @@ export class WebUIRegistry {
 
   private publish(startup: WebUIStartup, errors: Map<string, string>, opening?: ViewDeclaration): void {
     const packages = [...this.active.values()];
+    const views = packages.flatMap((pkg) => pkg.views)
+      .filter((view) => !opening || view.declaration === opening)
+      .sort((a, b) => compareViews(a.declaration!, a.activation.packageId, b.declaration!, b.activation.packageId));
     this.snapshot = Object.freeze({
       ready: !opening,
       startup,
       errors,
       settings: Object.freeze(opening ? [] : packages.flatMap((pkg) => pkg.activation.extension.settings ?? [])),
-      views: Object.freeze(packages.flatMap((pkg) => pkg.views)
-        .filter((view) => !opening || view.declaration === opening)
-        .sort((a, b) => compareViews(a.declaration!, a.activation.packageId, b.declaration!, b.activation.packageId))),
+      views: Object.freeze(views),
     });
     this.notify();
   }

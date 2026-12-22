@@ -112,7 +112,8 @@ Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentSer
 | `package_type` | 是 | Core | 固定为 `extension` |
 | `package.id`、`package.version` | 是 | Core | 包标识与版本 |
 | `extensions[]` | 后端域 | Core | `id`、`runtime=backend`、`module`；模块文件须位于包内。WebUI 独立包省略此字段 |
-| `package.domain` | 是 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer，`webui` 由 WebUI 发布器处理 |
+| `package.domain` | 独立包、组合包成员 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer。`webui` 由 WebUI 发布器处理，仅支持独立包 |
+| `is_bundle`、`members[].path` | 组合包根 | Core / 宿主 | 根声明 `is_bundle: true` 和成员相对路径，不声明 `package.domain` 或 `extensions`。各成员独立声明后端运行域 |
 | `frontend` | WebUI 域 | WebUI 发布器 | `entry` 指向包内 `assets/` 下的 `.js` 或 `.mjs` |
 | `enable` | 否 | 宿主兼容旧清单 | 仅在首次迁移旧工作区时作为开关来源。新包不需要此字段，安装和切换不补写。用户开关保存在安装记录的 `enabled` |
 | `expose` | 否 | 宿主 | 本地预设扫描用；为 `true` 才出现在本地插件广场 |
@@ -317,11 +318,11 @@ EXE、DMG 使用现有后端程序的 `extension` 分发，参数与结果使用
 
 | 命令参数 | 语义 |
 | --- | --- |
-| `install <ZIP>` | 读取最终 ZIP 的 ID、版本与 `package.domain`，再交给对应的运行宿主安装 |
+| `install <ZIP>` | 接受独立 `agentserver`、`gateway`、`webui` 插件和后端组合包。组合包传根 ZIP |
 | `query [package_id]` | 无包 ID 时合并两个宿主的状态；有包 ID 时按包归属查询 |
 | `reload <package_id>` | 按包归属从安装副本重载 |
 | `uninstall <package_id>` | 按包归属卸载包或未生效副本 |
-| `--domain agentserver/gateway` | install 与 ZIP 声明必须一致；其它操作可显式指定宿主 |
+| `--domain agentserver/gateway/webui` | 安装时须与独立包声明或组合包选定的入口一致。`webui` 仅适用于安装独立 WebUI 插件，其余操作仍用 `agentserver` 或 `gateway` 选择宿主 |
 | `--json` | 结构化输出；当前默认也输出 JSON |
 | `--timeout <seconds>` | 每次本机请求的超时，缺省为配置的依赖等待上限加 30 秒，必须为正的有限数 |
 | `--server-path <ZIP>` | 宿主已可读取的绝对路径；不执行上传 |
@@ -339,15 +340,26 @@ Gateway 与 AgentServer 分别保存自己的记录，位置为数据目录下�
 该入口供当前操作系统账号使用，不提供远程用户授权；Web 请求继续使用原登录和路由规则。
 关闭入口时撤销连接记录，旧连接信息不能用于重新启动的宿主。
 
-未传 `--domain` 时，本机 CLI 与 Web `/extension` 使用相同的路由语义：install 按 ZIP 的
-`package.domain` 选择宿主；无参数 query 汇总 Gateway 和 AgentServer 状态；带包 ID 的 query、reload 和
-uninstall 先检查 Gateway 是否拥有安装副本，否则由 AgentServer 处理。显式 `--domain` 保留为调用方固定
-选择宿主的兼容入口。
+安装独立包时，`agentserver` 和 `webui` 交给 AgentServer，`gateway` 交给 Gateway。
+组合包根清单声明 `is_bundle: true`，不指定运行域。CLI 按 `members[].path` 读取各成员清单。
+只含 AgentServer 成员时直接交给 AgentServer。含 Gateway 成员时通过 Gateway 转发，等待两个宿主完成各自的加载。
+每次只提交一次根 ZIP。缺少所需宿主时在写入前退出。
+
+未指定宿主时，无参数 query 汇总 Gateway 和 AgentServer 状态。带包 ID 的 query、reload 和 uninstall
+先检查 Gateway 是否拥有安装副本，否则由 AgentServer 处理。
 
 ### 5.2 结果与失败
 
-CLI 安装前查询同 ID 状态。目标版本已激活或已有安装副本时返回 `PACKAGE_ALREADY_PRESENT`，包括未激活的副本。
-只有其他版本时，宿主将新版本安装到独立目录并保留旧副本。CLI 收到成功 Report 后再次核对目标版本、generation 与目录。
+CLI 安装前查询当前状态。发现同 ID、同版本副本时返回 `PACKAGE_ALREADY_PRESENT`。只有其他版本时保留旧副本。
+安装后按包类型核对宿主返回的状态。
+
+| 类型 | 生效依据 |
+| --- | --- |
+| 后端独立包 | `state.active` 中的 ID、版本、激活序号和目录与本次操作一致 |
+| 独立 WebUI 包 | `state.packages` 中对应记录的 `status` 为 `success`、`active_version` 为目标版本，且 `state.installed_packages` 记录了该版本的安装目录。无需后端激活序号 |
+| 组合包 | `bundle` 的根 ID、版本匹配且 `overallStatus` 为 `enabled`，全部成员报告成功。按实际宿主核对每个成员的运行域、版本、所属目录和报告提供的激活序号。`install_path` 返回整包目录 |
+
+组合包安装结果的 `before_state` 和 `state` 只返回本次涉及的成员。冲突待处理时保留 `pending_conflict` 和待处理对象，返回非零退出码。
 输出保留 `reports`、`before_state`、`state`，并分别记录 `operation_status`、`verification_status` 与总体 `status`。
 `business_verification` 固定为 `not_run`；有页面通知时附 `ui_notified`，不将通知送达解释为页面已验收。
 

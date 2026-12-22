@@ -38,6 +38,8 @@ export type { WebUIHostProps } from './react/WebUIHost.tsx';
 export { WebUISlotProvider } from './react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from './react/WebUINavigation.tsx';
 export { useWebUISlotContext } from './react/WebUISlotContext.ts';
+export { AnchoredMenu } from './react/AnchoredMenu.tsx';
+export type { AnchoredMenuProps } from './react/AnchoredMenu.tsx';
 export type { WebUIPageTarget } from './react/WebUISlotContext.ts';
 export {
   TASK_MODE_MAIN_SLOT,

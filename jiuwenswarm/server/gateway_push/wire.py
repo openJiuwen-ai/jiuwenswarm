@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from e2a.constants import (
+    E2A_RESPONSE_KIND_CRON,
     E2A_RESPONSE_STATUS_SUCCEEDED,
     E2A_WIRE_INTERNAL_METADATA_KEYS,
     E2A_WIRE_SERVER_PUSH_KEY,
@@ -16,6 +17,14 @@ from e2a.wire_codec import encode_agent_chunk_for_wire
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 
 _CONVERTER = "jiuwenswarm.server.gateway_push.wire:build_server_push_wire"
+
+
+def is_cron_command(wire: dict[str, Any]) -> bool:
+    """Gateway executes both typed cron commands and legacy cron.response chunks."""
+    if wire.get("response_kind") == E2A_RESPONSE_KIND_CRON:
+        return True
+    body = wire.get("body") or wire.get("payload")
+    return isinstance(body, dict) and body.get("event_type") == "cron.response"
 
 
 def build_server_push_wire(msg: dict[str, Any]) -> dict[str, Any]:
