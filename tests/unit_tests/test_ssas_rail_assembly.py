@@ -113,7 +113,9 @@ def test_fingerprint_excludes_rail_knobs_and_is_order_insensitive():
 
 
 @pytest.mark.asyncio
-async def test_init_failure_evicts_cache_for_retry(tmp_path):
+async def test_init_failure_evicts_cache_for_retry(tmp_path, monkeypatch):
+    # 隔离旧事件循环的缓存，避免装配时为其他用例的 backend 派发关闭任务。
+    monkeypatch.setattr(m, "_SSAS_BACKEND_CACHE", {})
     cfg = _cfg(tmp_path)
     rail = m.JiuWenSwarmDeepAdapter._build_ssas_rail(cfg)
     await m._await_ssas_init_tasks()
