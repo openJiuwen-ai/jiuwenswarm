@@ -2622,20 +2622,25 @@ class ProgressiveToolRail(DeepAgentRail):
         # 常驻可见（BUG20261117410859）。floor 命中按卡片规范名小写归一
         # 比较（CR-14），与 schema floor 分支 / deferred 池 / 反查同一策略。
         floor_names = {item.lower() for item in self._protected_eager_tools}
-        resident_floor = (
-            registered_card is not None
-            and str(getattr(registered_card, "name", "") or "").strip().lower()
-            in floor_names
-        )
+        canonical_name = str(getattr(registered_card, "name", "") or "").strip()
+        resident_floor = bool(canonical_name) and canonical_name.lower() in floor_names
         resident_visible = (
             tool_name in self.eager_tools
             or _is_pinned_schema_tool(tool_name, registered_card)
             or resident_floor
         )
         if resident_visible:
+            if canonical_name:
+                error = (
+                    "常驻可见工具可直接调用，本次 invoke_tool 未执行目标工具。"
+                    f"请在本轮使用原始 arguments 直接调用 {canonical_name}，"
+                    "不要只回复调用计划或等待用户说「继续」。"
+                )
+            else:
+                error = f"当前工具列表中未找到 '{tool_name}'，无法通过 invoke_tool 调用。"
             return {
                 "success": False,
-                "error": f"工具 '{tool_name}' 是常驻可见工具，可直接调用，无需通过 invoke_tool。",
+                "error": error,
                 "tool_name": tool_name,
             }
 

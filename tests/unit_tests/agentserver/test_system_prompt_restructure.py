@@ -179,6 +179,22 @@ def test_build_agent_identity_prompt_contains_identity_section_only():
     assert "若运行时提供加载目录，则以其为准" in prompt
 
 
+@pytest.mark.parametrize(
+    ("language", "direct", "retry"),
+    [
+        ("cn", "直接调用 `send_file_to_user`", "在本轮用原参数"),
+        ("en", "call `send_file_to_user` directly", "in the same turn with the original arguments"),
+    ],
+    ids=["cn", "en"],
+)
+def test_agent_prompt_requires_direct_file_delivery(language, direct, retry):
+    prompt = build_agent_identity_prompt(language=language)
+    assert direct in prompt
+    assert "`abs_file_path_list`" in prompt
+    assert "`tools_search`" in prompt and "`invoke_tool`" in prompt
+    assert retry in prompt
+
+
 def test_build_agent_identity_prompt_english_uses_logical_paths():
     prompt = build_agent_identity_prompt(language="en")
 
