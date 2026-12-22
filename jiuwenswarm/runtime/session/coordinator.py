@@ -987,12 +987,12 @@ class RuntimeSessionCoordinator:
                     )
                 else:
                     team_work_pending = False
-                    if (
+                    is_persistent_team_owner = (
                         team is not None
                         and team.waiter_kind is TeamWaiterKind.PERSISTENT
                         and not team.observation_only
-                        and team_work_active is not None
-                    ):
+                    )
+                    if is_persistent_team_owner and team_work_active is not None:
                         try:
                             team_work_pending = bool(
                                 team_work_active(handle.session_id, handle.generation)
