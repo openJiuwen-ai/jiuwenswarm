@@ -577,3 +577,72 @@ async def test_a2ui_system_prompt_stays_stable_across_request_scoped_rules(monke
     rendered = await _render_session_attachments(manager, "sess_stable")
     assert "A2UI output is disabled for this request" in rendered
     assert "browser_preflight_submit" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_a2ui_attachments_are_cleared_when_a2ui_no_longer_applies(monkeypatch):
+    """Disabling A2UI or switching off Web clears request-scoped A2UI attachments."""
+    enabled = {"value": True}
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.a2ui.config.get_current_a2ui_config",
+        lambda: A2UIConfig(enabled=enabled["value"]),
+    )
+    rail = ResponsePromptRail()
+    builder = _FakePromptBuilder()
+    agent, manager = _attachment_agent(builder)
+    rail.init(agent)
+    session = _FakeSession("sess_cleanup")
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "帮我预订北京的酒店"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert {
+        item.section for item in await manager.collect_for_session("sess_cleanup")
+    } == {"a2ui.browser_workflow"}
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "skip_a2ui": True},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert {
+        item.section for item in await manager.collect_for_session("sess_cleanup")
+    } == {"a2ui.disabled"}
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "生成一个酒店介绍 A2UI 卡片"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert await manager.collect_for_session("sess_cleanup") == []
+
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "帮我预订北京的酒店"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    enabled["value"] = False
+    await rail.before_model_call(
+        SimpleNamespace(
+            inputs={"channel": "web", "query": "帮我预订北京的酒店"},
+            extra={},
+            agent=agent,
+            session=session,
+        )
+    )
+    assert LocalSectionName.A2UI not in builder.sections
+    assert await manager.collect_for_session("sess_cleanup") == []
