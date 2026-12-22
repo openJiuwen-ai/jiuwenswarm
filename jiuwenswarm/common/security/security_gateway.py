@@ -228,15 +228,19 @@ def api_base_hash(api_base: str) -> str:
 def security_gateway_enabled() -> bool:
     """Whether new secrets should be written through the security gateway.
 
-    The path variable is enough on its own: setting a vault directory is an
-    explicit request to use it.  ``JIUWENSWARM_SECURITY_GATEWAY_ENABLED`` can
-    turn the feature on with the default directory, or off while a path is
-    still present for reading old references.
+    An explicit ``JIUWENSWARM_SECURITY_GATEWAY_ENABLED`` wins, so an AgentOS
+    deployment can still opt out.  Otherwise the path variable is enough on
+    its own, and AgentOS deployments default to enabled without extra
+    configuration.
     """
     raw_enabled = os.getenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", "").strip().lower()
     if raw_enabled:
         return raw_enabled in {"1", "true", "yes", "on"}
-    return bool(os.getenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", "").strip())
+    if os.getenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", "").strip():
+        return True
+    from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+    return is_agentos_runtime()
 
 
 def security_gateway_vault_dir() -> Path:

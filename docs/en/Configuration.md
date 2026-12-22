@@ -165,9 +165,12 @@ own credential handling for them. Other configuration fields keep their
 existing encryption behavior; migration warns (but does not rewrite) plaintext
 keys in unsupported sections.
 
-- **Enable**: off by default (`JIUWENSWARM_SECURITY_GATEWAY_ENABLED` is not
-  enabled in `.env.template`). Set it to `1` to use the vault, or set
-  `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR` directly.
+- **Enable**: off by default in regular deployments
+  (`JIUWENSWARM_SECURITY_GATEWAY_ENABLED` is not enabled in `.env.template`),
+  and on by default under the AgentOS runtime
+  (`JIUWENSWARM_RUNTIME_PROFILE=agentos`). Set it explicitly to `1` or `0` to
+  override the runtime default, or set `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR`
+  directly.
 - **Independent directory**: defaults to `<data-root>/security-gateway/vault`,
   never inside the config directory. Override it with
   `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR`.
