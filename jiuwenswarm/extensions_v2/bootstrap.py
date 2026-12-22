@@ -30,6 +30,7 @@ from jiuwenswarm.extensions_v2.event_types.server_run_command import register_se
 from jiuwenswarm.extensions_v2.event_types.session_send import register_session_send_event
 from jiuwenswarm.extensions_v2.event_handlers.session_queries import register_session_query_handlers
 from jiuwenswarm.extensions_v2.event_handlers.session_authorize import register_authorization_lifecycle_handlers
+from jiuwenswarm.extensions_v2.handler_ops.group import register_group_ops
 from jiuwenswarm.extensions_v2.handler_ops.session_ops import SessionFileService, register_session_ops
 from jiuwenswarm.extensions_v2.handler_ops.request import register_request_ops
 
@@ -92,6 +93,7 @@ def register_handlers(
                          measurement_service=measurement_service, surface_reader=surface_reader)
     register_authorization_lifecycle_handlers(bus, authorization_service)
     register_request_ops(bus, invocation_guard=request_invocation_guard)
+    register_group_ops(bus)
     _register_team_ops(bus)
 
 
