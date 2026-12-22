@@ -6,7 +6,10 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 import json
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 NO_USER_OUTPUT_SENTINEL = "<NO_USER_OUTPUT/>"
 FOLLOW_UP_ROUND_BOUNDARY_EVENT = "follow_up_round_boundary"
@@ -21,6 +24,17 @@ _SILENT_TOOL_EVENT_TYPES = frozenset({
     "chat.tool_result",
     "chat.tool_update",
 })
+
+
+def _parse_json_argument(raw: Any) -> Any:
+    """Parse a JSON-encoded tool argument string, returning None on invalid JSON."""
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        logger.debug("[evolution_stream_filter] skip non-JSON tool args: %s", exc)
+        return None
 
 
 def _unwrap_progressive_tool_call_name(payload: Mapping[str, Any]) -> str:
@@ -39,12 +53,7 @@ def _unwrap_progressive_tool_call_name(payload: Mapping[str, Any]) -> str:
             candidates.append(fn.get("arguments"))
 
     for raw in candidates:
-        parsed = raw
-        if isinstance(raw, str):
-            try:
-                parsed = json.loads(raw)
-            except Exception:
-                continue
+        parsed = _parse_json_argument(raw)
         if isinstance(parsed, Mapping):
             inner = parsed.get("name") or parsed.get("tool_name")
             if isinstance(inner, str) and inner.strip():

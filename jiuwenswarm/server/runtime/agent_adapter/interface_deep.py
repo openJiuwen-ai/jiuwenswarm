@@ -11774,7 +11774,7 @@ class JiuWenSwarmDeepAdapter:
         if getattr(self, "_TTSE_BANK_PROFILE", "work") == "code":
             return None
         try:
-            from openjiuwen.agent_evolving.ttse import TTSEConfig
+            from openjiuwen.agent_evolving.ttse import TTSEConfig as ttse_config_type
 
             payload = self._build_ttse_module_update_payload(config)
             ttse_kwargs: dict[str, Any] = {
@@ -11797,7 +11797,7 @@ class JiuWenSwarmDeepAdapter:
             try:
                 import inspect
 
-                params = inspect.signature(TTSEConfig).parameters
+                params = inspect.signature(ttse_config_type).parameters
                 allowed_kinds = (
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
                     inspect.Parameter.KEYWORD_ONLY,
@@ -11816,7 +11816,7 @@ class JiuWenSwarmDeepAdapter:
             module = TTSEEvolutionModule(
                 llm=self._model,
                 model=self._resolve_model_name(),
-                ttse_config=TTSEConfig(**ttse_kwargs),
+                ttse_config=ttse_config_type(**ttse_kwargs),
                 review_interval=payload["review_interval"],
                 consult_direct_exposure=payload.get("consult_direct_exposure", True),
                 language=self._resolve_runtime_language(),
@@ -11974,7 +11974,11 @@ class JiuWenSwarmDeepAdapter:
         except Exception:
             scanned_dirs = []
         skills_dirs = scanned_dirs or [str(get_agent_skills_dir())]
-        primary_skills_dir = str(skills_dirs[0]) if isinstance(skills_dirs, list) and skills_dirs else str(get_agent_skills_dir())
+        primary_skills_dir = (
+            str(skills_dirs[0])
+            if isinstance(skills_dirs, list) and skills_dirs
+            else str(get_agent_skills_dir())
+        )
 
         if self._evolution_manager is not None:
             existing_unified = self._instance.find_rails_by_type((UnifiedEvolutionRail,))
@@ -12146,15 +12150,12 @@ class JiuWenSwarmDeepAdapter:
         if self._instance is None:
             return
 
-        rails = [
-            rail
-            for rail in (
-                self._unified_evolution_rail,
-                self._skill_evolution_rail,
-                self._evolution_interrupt_rail,
-            )
-            if rail is not None
-        ]
+        candidate_rails = (
+            self._unified_evolution_rail,
+            self._skill_evolution_rail,
+            self._evolution_interrupt_rail,
+        )
+        rails = [rail for rail in candidate_rails if rail is not None]
         try:
             unconfigure_unified_evolution(self._instance)
         except AttributeError:
