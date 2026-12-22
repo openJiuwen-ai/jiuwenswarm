@@ -112,7 +112,8 @@ Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentSer
 | `package_type` | 是 | Core | 固定为 `extension` |
 | `package.id`、`package.version` | 是 | Core | 包标识与版本 |
 | `extensions[]` | 后端域 | Core | `id`、`runtime=backend`、`module`；模块文件须位于包内。WebUI 独立包省略此字段 |
-| `package.domain` | 是 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer，`webui` 由 WebUI 发布器处理 |
+| `package.domain` | 独立包、组合包成员 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer。`webui` 由 WebUI 发布器处理，仅支持独立包 |
+| `is_bundle`、`members[].path` | 组合包根 | Core / 宿主 | 根声明 `is_bundle: true` 和成员相对路径，不声明 `package.domain` 或 `extensions`。各成员独立声明后端运行域 |
 | `frontend` | WebUI 域 | WebUI 发布器 | `entry` 指向包内 `assets/` 下的 `.js` 或 `.mjs` |
 | `enable` | 否 | 宿主兼容旧清单 | 仅在首次迁移旧工作区时作为开关来源。新包不需要此字段，安装和切换不补写。用户开关保存在安装记录的 `enabled` |
 | `expose` | 否 | 宿主 | 本地预设扫描用；为 `true` 才出现在本地插件广场 |
