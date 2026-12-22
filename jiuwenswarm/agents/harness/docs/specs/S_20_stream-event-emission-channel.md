@@ -8,7 +8,7 @@
 | 编号 / slug | S_20 / stream-event-emission-channel |
 | 关联模块（agent-core 仓） | `openjiuwen/core/session/stream/`（`base.py` 三 schema 与模式枚举 / `emitter.py` StreamEmitter + AsyncStreamQueue / `writer.py` StreamWriter 三型 / `manager.py` StreamWriterManager / `chunk_logging.py` 分块日志开关） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（发射面：六个 `_emit_*` + sid 解析 + cwd rebind + symphony 桥接）；`agents/harness/common/rails/symphony/tool_stream_events.py`（SymphonyToolStreamHandler）；装配层：`server/runtime/agent_adapter/interface_deep.py`（`_build_stream_event_rail` @9620 / `_RailBuildInfo` 注册 @10618）、`server/runtime/agent_adapter/interface_code.py`（@730）、`server/runtime/agent_adapter/interface_flash.py`（`_FLASH_RAIL_KEEP` @238 继承）、`server/runtime/skill_turbo/executor.py`（@471）、`agents/harness/team/team_runtime_inheritance.py`（@202）、`agents/harness/common/auto_harness/service.py`（@276）、`agents/swarm/providers/builtin_rails.py`（`swarm.stream_event` 命名空间）；消费侧：`jiuwenswarm/cli/events.py`（终态/交互判定）、`jiuwenswarm/perf/todo_tracker.py`（todo 快照旁路） |
-| 最近一次修订日期 | 2026-12-21 |
+| 最近一次修订日期 | 2026-12-22 |
 | 关联 feature | 暂无 |
 | 关联 bugfix | server/docs/bugfix/B_09_remote-cwd-rebind-and-enabled-gate.md（N5：remote 随路径存取） |
 
@@ -59,6 +59,15 @@
 - **N10（公共工厂装配失败降级，Flash 启用任务时须完整绑定）**：`_build_stream_event_rail`（deep @9620）try/except——构建失败记 warning 返回 None，adapter 以 `_stream_event_rail is None` 分支继续运行（无流式事件但功能不瘫）。
 
 ## 阶段加速交付接缝
+
+SkillTurbo的新模式在现有工具/文本事件中使用可选turbo_context、turbo_delivery，adapter解析保留任务、外层/子调用和文件归属；不新增事件类型。目录加载和交付总结实际SDK顺序、Flash收尾约束由 `jiuwenswarm/server/runtime/skill_turbo/docs/specs/S_12_model-disclosure-and-delivery.md` 维护；实现/测试记录见同模块F_09。
+
+主会话调用 `skill_acceleration_exec` 时，已有的 `outer_todo_active` 布尔值优先，包括显式的 `False`。
+缺少该值时，StreamEventRail 只在本轮收到已提交的权威 Todo 写入回执，或确认步骤恢复、交互恢复、用户明确续跑后，才通过主会话 Todo 工具读取计划。普通查询不建立计划归属。新请求、任务重置和会话清理均清除旧归属。
+
+本轮已记录计划版本后，较早的写入回执即使晚到也不能降低版本。续跑首次读取时确定计划身份，此后仅接受同一计划且版本未回退的权威快照。异步读取期间若新请求已清除计划归属，丢弃该次读取结果。
+
+按当前代际过滤并排除持久提醒后，有 `pending` 或 `in_progress` 项则优先展示外层计划。归属不明、读取失败或快照不可靠时保留 `None`，由 Turbo 沿用原任务上下文判断。此过程不额外向前端发送进度事件。
 
 SkillTurbo的新模式在现有工具/文本事件中使用可选turbo_context、turbo_delivery，adapter解析保留任务、外层/子调用和文件归属；不新增事件类型。目录加载和交付总结实际SDK顺序、Flash收尾约束由 `jiuwenswarm/server/runtime/skill_turbo/docs/specs/S_12_model-disclosure-and-delivery.md` 维护；实现/测试记录见同模块F_09。
 
