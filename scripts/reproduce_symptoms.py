@@ -122,7 +122,8 @@ async def r092_switch(client):
                     and e["payload"].get("session_id") == sid):
                 frames.append(e)
         note(f"[R-092-WS] 切回后 10s 新连接收到 processing_status 帧: {len(frames)}")
-        for t, ev, p in frames[:4]:
+        for e in frames[:4]:
+            p = e.get("payload") or {}
             try:
                 note(f"  rev={p.get('runtime_state_revision')} is_processing={p.get('is_processing')}")
             except Exception:
