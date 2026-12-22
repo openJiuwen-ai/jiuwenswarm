@@ -79,7 +79,7 @@ def test_switch_to_cloud_model_disables_kv_cache_affinity() -> None:
 
 def test_switch_to_affinity_model_stays_disabled_when_global_switch_is_off() -> None:
     adapter, react_config, deep_config, compressor = _adapter(
-        enabled=False, global_switch=False,
+        enabled=True, global_switch=False,
     )
     affinity_model = _model("ascend-model", affinity=True)
 
