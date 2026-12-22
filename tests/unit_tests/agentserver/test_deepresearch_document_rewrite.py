@@ -3255,3 +3255,67 @@ def test_conversion_preserves_complete_citation_destination(destination, tmp_pat
     links.feed(rendered)
     assert links.hrefs == [url, "https://example.com/other"]
     assert ".pdf)</sup>" not in rendered
+
+
+# --- Regression: no-citation reports must not fail rewrite (OA.05000090) ---
+
+_MISSING_CITATIONS = object()
+
+
+def _override_citation_messages(
+    report: Path, provenance: dict, citation_messages: object
+) -> None:
+    """Replace the snapshot's citation_messages and refresh the provenance hash."""
+    snapshot_path = report.with_name(provenance["final_result_path"])
+    snapshot = json.loads(snapshot_path.read_bytes())
+    if citation_messages is _MISSING_CITATIONS:
+        snapshot.pop("citation_messages", None)
+    else:
+        snapshot["citation_messages"] = citation_messages
+    snapshot_bytes = json.dumps(
+        snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    snapshot_path.write_bytes(snapshot_bytes)
+    provenance["final_result_sha256"] = hashlib.sha256(snapshot_bytes).hexdigest()
+    report.with_suffix(".provenance.json").write_text(
+        json.dumps(provenance, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "citation_messages",
+    [
+        pytest.param({}, id="empty_object"),
+        pytest.param({"data": None}, id="data_none"),
+        pytest.param(_MISSING_CITATIONS, id="missing_key"),
+    ],
+)
+def test_prepare_rewrite_tolerates_no_citation_report(tmp_path, citation_messages):
+    """A no-citation report (search 500 / no results / brief) must not fail rewrite.
+
+    Regression for 2026-12-18 OA.05000090: citation_messages {} / missing data
+    was rejected as DOCUMENT_NOT_FOUND. It must normalize to zero citations.
+    """
+    body = "# 都市年轻职场人群用户需求洞察报告\n\n## 核心摘要\n\n一段可编辑的正文内容。\n"
+    report, provenance = _write_document(tmp_path, body)
+    _override_citation_messages(report, provenance, citation_messages)
+    prepared = _prepare(tmp_path, report, raw="一段可编辑的正文内容")
+    # Reaching here means prepare_rewrite did not raise; 0 citations resolved.
+    assert prepared is not None
+
+
+@pytest.mark.parametrize(
+    "citation_messages",
+    [
+        pytest.param({"data": "bad"}, id="data_not_list"),
+        pytest.param("bad", id="citation_messages_not_dict"),
+    ],
+)
+def test_prepare_rewrite_still_rejects_malformed_citations(tmp_path, citation_messages):
+    """Malformed citation_messages (non-list data / non-dict) must still be rejected."""
+    body = "# 报告\n\n一段可编辑的正文内容。\n"
+    report, provenance = _write_document(tmp_path, body)
+    _override_citation_messages(report, provenance, citation_messages)
+    with pytest.raises(RewriteError) as caught:
+        _prepare(tmp_path, report, raw="一段可编辑的正文内容")
+    assert caught.value.code == "DOCUMENT_NOT_FOUND"
