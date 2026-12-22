@@ -724,6 +724,12 @@ class ManagementRequests:
                 )
             elif method == ReqMethod.AGENT_GROUPS_CREATE:
                 payload = package_manager.create_agent_group(params)
+            elif method == ReqMethod.AGENT_GROUPS_UPDATE:
+                # Two-phase member sync: a drift hit without forceMemberSync
+                # returns {"needsMemberSync": [...]} without writing; it must
+                # reach the frontend verbatim (confirm dialog), so this skips
+                # the generic payload={} branch.
+                payload = package_manager.update_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_IMPORT_LOCAL:
                 payload = package_manager.import_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_INSTALL:
