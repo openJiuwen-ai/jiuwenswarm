@@ -72,6 +72,8 @@ dependencies = [
     "lxml>=6.1.0,<7",  # CVE-2026-41066 XXE
     "pillow>=12.2.0,<13",  # CVE-2026-40192 FITS gzip bomb DoS
     "pydantic>=2.0,<3.0",
+    # Long Horizon S0 / candidate snapshots apply the project's .gitignore rules.
+    "pathspec>=1.0.0,<2",
     "pyyaml>=6.0,<7",
     "httpx[http2,socks]>=0.27,<1.0",
     "certifi>=2024.8.30,<2027",

@@ -49,6 +49,7 @@
 | 能力 | 适用任务与检索词 |
 | --- | --- |
 | [project-maintainer](capabilities/project-maintainer/SKILL.md) | 项目知识、结构与维护资料 |
+| [long-horizon-coding](capabilities/long-horizon-coding/SKILL.md) | 仅 Team Code，以 SwarmFlow 长程自主完成较大编码任务：初稿、澄清、计划、公开检查与多轮独立复审 |
 | [doc-update](capabilities/doc-update/SKILL.md) | 项目文档更新与同步 |
 | [gitcode-api](capabilities/gitcode-api/SKILL.md) | GitCode 仓库、Issue、PR 接口操作 |
 | [advanced-daily-report](capabilities/advanced-daily-report/SKILL.md) | 工作日报与工作记录整理 |

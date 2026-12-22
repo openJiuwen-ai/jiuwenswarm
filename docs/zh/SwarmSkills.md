@@ -475,6 +475,25 @@ Swarm Skills 采用标准化的结构定义（5 文件规范），具备跨框�
 - 便于在不同框架间迁移和共享团队协作经验
 - Swarm Skills Hub 作为社区共享平台，促进跨框架的技能生态共建
 
+### 3.5 在 Team Code 中使用 Long Horizon Coding
+
+在团队设置中启用 **SwarmFlow**，然后新建一个绑定到目标项目目录的 **Team Code** 会话。默认团队的配置项是 `modes.team.jiuwen_team.enable_swarmflow`，默认关闭。内置技能 `long-horizon-coding` 还需要 `long_horizon.enabled` 保持开启。
+
+直接向 Leader 说明要使用的技能、修改范围和验收条件。例如，在包含标签处理模块的 Python 项目中发送以下消息。
+
+> 请用内置的 Long Horizon Coding 处理标签去重，预算 30 分钟。只改 `labels.py`。去掉首尾空格，跳过空标签，忽略大小写去重，保留首次出现的拼写和顺序。运行 `python3 -m unittest -v`，报告改动文件、检查结果和独立验收结论。
+
+Leader 通过团队已有的 `swarmflow` 工具启动工作流。可以在 SwarmFlow Monitor 中查看进度、暂停和继续。工作流会直接修改项目文件，请避免同时编辑。默认时间上限为 120 分钟，由 `long_horizon.default_time_budget_minutes` 控制。可以在消息中指定更短的预算。
+
+工作流将项目要求、必须执行的操作和会话内的交付要求分别记录。项目检查在候选副本上执行。要求先调查再修改时，事后补做调查不能证明顺序。缺少必要证据会阻止验收。启动和计时由宿主记录，聊天汇报由 Leader 在工作流返回后完成。结果中的 `delivery_obligations` 列出仍需在外层核实的事项。
+
+工作流为实施、首次检查、独立验收和收尾预留时间。若检查复核还在进行，只有满足进展条件才会延长等待。阶段可能在总时限前结束。请结合 `stop_reason` 区分时间不足、证据不足和实际检查失败。
+
+SwarmFlow 显示 `completed` 表示工作流已返回。请查看 Leader 汇报的 Long Horizon 结果。
+
+- `accepted` 表示候选版本通过公开检查和独立验收。若 `project_state` 为 `changed_outside_run`，当前项目已发生额外修改，需要重新验证。
+- `partial` 表示改动尚未通过验收。`blocked`、`stopped` 或 `resume_unsupported` 分别表示运行受阻、提前停止或无法从记录恢复。请检查已保留的改动、未决问题和 `artifacts_dir` 中的记录，再决定是否继续。
+
 ---
 
 ## 4. 案例实践

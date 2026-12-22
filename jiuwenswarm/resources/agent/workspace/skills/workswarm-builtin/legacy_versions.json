@@ -24,6 +24,10 @@
       {
         "digest": "4b0276a37db211c6e7f75cc0307effefb4f49840eb9bd67b3839be4ab1958e76",
         "revision": "0693c1bd93b64a86f58dcbcf1889eecfad3929f3"
+      },
+      {
+        "digest": "7c9f0569be10b8104c0d8310a8d0b09f5cbfec46f2dc8595db50b58aa46df815",
+        "revision": "32bb937221e7f9d05ad58686c15a5e0c4c8a36a2"
       }
     ],
     "skill_display.md": [
@@ -44,6 +48,10 @@
       {
         "digest": "d34e3f20fc5bdcb8e7f758fb1634cfb4223135f8b1dc96a5d9a6976f90bc3385",
         "revision": "4b1b4fcff703578308871a5828d338b90797c05d"
+      },
+      {
+        "digest": "631f57b79a8a5e3e879c0887cd7274a50eb145cdd0d284b1483f49b33c237368",
+        "revision": "32bb937221e7f9d05ad58686c15a5e0c4c8a36a2"
       }
     ],
     "references/capabilities/workswarm-app-builder/SKILL.md": [

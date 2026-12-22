@@ -675,6 +675,26 @@ session_cleanup:
   retention_days: 30                # Set 0 to keep sessions and file-operation logs indefinitely.
 
 # ============================================================
+# Long Horizon Coding（内置能力 long-horizon-coding）
+# ============================================================
+# Team Code 中由 Leader 通过 swarmflow 启动内置 workflow.py；需团队开启 enable_swarmflow。
+# 只有与发布版摘要一致的脚本会被宿主绑定到项目；普通 SwarmFlow 运行不受影响。
+long_horizon:
+  enabled: true                       # false：不挂载阶段约束 rail，也不绑定 LH 运行
+  default_time_budget_minutes: 120    # 任务可缩短此墙钟上限；null 表示不设配置上限
+  human_question_timeout_seconds: 600 # 阻塞型澄清问题等待用户回答的秒数，超时后仍需用户决定的问题保持未决
+  retry_unchanged_draft: false       # 已完成且无改动的 P0 可在原截止时间内再尝试一次
+  recover_failed_p1: false           # 实验开关：P1 失败后允许基于可信现场继续诊断和返工
+  coding_round_timeout_seconds: null # 默认跟随编码阶段剩余时间，正数可另设更短的单轮上限
+  coding_max_tokens: null            # 单轮编码 token 上限，与 coding_reasoning_level 互斥，null 沿用已有模型配置
+  coding_reasoning_level: null       # 编码推理强度，与 coding_max_tokens 互斥，null 沿用已有模型配置
+  process_evidence_enabled: false    # 将过程约束单独交由宿主取证和 Reviewer 判断
+  partial_review_feedback: true     # 严格复审不完整时允许按已复审检查补写草稿，仍不进入 P1 或验收
+  protect_acceptance_reserve: false  # 在软截止前为新一轮验收预留时间
+  require_complete_public_review: true # 公开检查未覆盖全部验收标准时不进入 P1、交付 P0（LH 规则）；false 用已复审的部分继续
+  memgraph: {}                        # 可选记忆召回：command（字符串或参数列表）与 receipt（语料收据文件路径）；留空即关闭
+
+# ============================================================
 # AgentServer 运行时轨迹（Front / Worker 进程生命周期）
 # ============================================================
 # 默认关闭；使用 YAML 布尔值 true 显式开启。开关在进程启动时读取一次，
