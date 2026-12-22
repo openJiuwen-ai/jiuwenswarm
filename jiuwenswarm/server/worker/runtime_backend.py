@@ -59,7 +59,10 @@ def _configure_openjiuwen_logging() -> None:
         get_env_file,
         get_root_dir,
     )
-    from jiuwenswarm.common.utils import apply_free_search_runtime_defaults
+    from jiuwenswarm.common.utils import (
+        apply_free_search_runtime_defaults,
+        load_default_core_logging_config,
+    )
 
     migrate_media_capability_switches(get_env_file())
     apply_free_search_runtime_defaults()
@@ -70,10 +73,16 @@ def _configure_openjiuwen_logging() -> None:
     _core_level = _harness_root_level()
     _explicit_harness = _core_level is not None
     if _core_level is None and _logging_yaml.exists():
-        from openjiuwen.core.common.logging.log_config import configure_log
+        try:
+            from openjiuwen.core.common.logging.log_config import configure_log
 
-        configure_log(str(_logging_yaml))
-        return
+            configure_log(str(_logging_yaml))
+            return
+        except Exception:  # noqa: BLE001 - a bad user config must not block the worker
+            logger.warning(
+                "[Worker] openjiuwen logging.yaml config failed; using built-in config",
+                exc_info=True,
+            )
     if _core_level is None:
         _core_level = "INFO"
     try:
@@ -81,17 +90,10 @@ def _configure_openjiuwen_logging() -> None:
 
         _oj_home = _get_openjiuwen_home()
         _oj_log_dir = f"{_oj_home}/.jiuwenswarm/logs/"
-        configure_log_config({
-            "backend": "default",
+        configure_log_config(load_default_core_logging_config({
             "level": _core_level,
             "log_path": _oj_log_dir,
-            "log_file": "run/jiuwen.log",
-            "output": ["console", "file"],
-            "structured_output_format": "json",
-            "interface_log_file": "interface/jiuwen_interface.log",
-            "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
-            "performance_log_file": "performance/jiuwen_performance.log",
-        })
+        }))
     except Exception as _log_cfg_exc:  # noqa: BLE001
         logger.warning(
             "openjiuwen log config failed; using degraded logging: %s",

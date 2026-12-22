@@ -1,0 +1,21 @@
+# OpenJiuwen（agent-core）框架日志的内置默认配置。
+#
+# 用户没有提供 <数据根>/config/logging.yaml 时，各进程读取本文件，再由代码补上
+# 随进程变化的字段：log_path（所有进程）、log_file / output（部分进程）、
+# level（Worker 就绪阶段固定为 INFO；企业版下发 harness 级别时取下发值）。
+#
+# 不要把本文件拷到用户配置目录：用户目录下的 logging.yaml 会被原样加载，
+# 不再补上述字段，行为与默认不同。自定义请从 logging.example.yaml 开始，
+# 说明见 references/logging-configuration.md。
+#
+# 应用层日志（gateway / channel / agent_server / full）不在这里配置，
+# 见 config.yaml 的 logging 段。
+logging:
+  backend: default
+  level: INFO
+  output: [console, file]
+  structured_output_format: json
+  log_file: run/jiuwen.log
+  interface_log_file: interface/jiuwen_interface.log
+  prompt_builder_interface_log_file: interface/jiuwen_prompt_builder_interface.log
+  performance_log_file: performance/jiuwen_performance.log
