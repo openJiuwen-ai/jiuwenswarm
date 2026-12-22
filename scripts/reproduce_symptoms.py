@@ -4,7 +4,9 @@
   symptom ∈ {s2_pause, w6_rapid, r092_switch, r185_load}
 """
 import asyncio
+import importlib
 import json
+import logging
 import sys
 import os
 import uuid
@@ -12,6 +14,8 @@ import uuid
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
 from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 
 async def make_session(client, title, mode="agent", swarm=False):

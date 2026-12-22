@@ -144,7 +144,7 @@ async def send_with_warming_retry(client, sid, content, attempts=6):
             }, timeout=90, is_stream=True)
         except RuntimeError as exc:
             if "RUNTIME_WARMING" in str(exc) or "warming" in str(exc).lower():
-                logger.info(f"[verify] warming, retry {i + 1}/{attempts}", flush=True)
+                logger.info(f"[verify] warming, retry {i + 1}/{attempts}")
                 await asyncio.sleep(5.0)
                 continue
             raise
@@ -152,16 +152,16 @@ async def send_with_warming_retry(client, sid, content, attempts=6):
 
 
 async def run_variant(label, *, wait_for_second_busy):
-    logger.info(f"\n=== variant {label} ===", flush=True)
+    logger.info(f"\n=== variant {label} ===")
     ws = await websockets.connect(WS_URL, max_size=50 * 1024 * 1024)
     client = Client(ws)
     try:
         sid = await make_session(client)
-        logger.info(f"[verify] session={sid}", flush=True)
+        logger.info(f"[verify] session={sid}")
         send_future = asyncio.create_task(send_with_warming_retry(
             client, sid, "写一首关于秋天的四行诗。", ))
         busy = await wait_versioned_busy(client, sid)
-        logger.info(f"[verify] first versioned busy rev={busy}", flush=True)
+        logger.info(f"[verify] first versioned busy rev={busy}")
         if busy is None:
             return {"variant": label, "verdict": "SKIP", "detail": "no versioned busy frame in 40s"}
         if wait_for_second_busy:
@@ -173,30 +173,29 @@ async def run_variant(label, *, wait_for_second_busy):
                     second = b
                     break
                 await asyncio.sleep(0.2)
-            logger.info(f"[verify] runtime-registered busy rev={second}", flush=True)
+            logger.info(f"[verify] runtime-registered busy rev={second}")
             if second is None:
-                logger.info("[verify] runtime registration not observed; killing anyway", flush=True)
+                logger.info("[verify] runtime registration not observed; killing anyway")
         try:
             meta = await metadata(client, sid)
             runtime = meta.get("runtime") or {}
             logger.info(f"[verify] pre-kill metadata: is_processing={meta.get('is_processing')} "
                   f"runtime_rev={runtime.get('revision')} state={runtime.get('execution_state')} "
-                  f"worker={runtime.get('worker_instance')}", flush=True)
+                  f"worker={runtime.get('worker_instance')}")
         except Exception as exc:
-            logger.info(f"[verify] pre-kill metadata failed: {exc}", flush=True)
+            logger.info(f"[verify] pre-kill metadata failed: {exc}")
         pid = await kill_worker()
         t_kill = time.monotonic()
-        logger.info(f"[verify] killed worker pid={pid}", flush=True)
+        logger.info(f"[verify] killed worker pid={pid}")
         idle, t_idle = await wait_versioned_idle(client, sid, len(client.events))
         delta = (t_idle - t_kill) if idle is not None else None
-        logger.info(f"[verify] post-kill versioned idle rev={idle} latency={delta and round(delta, 1)}s", flush=True)
+        logger.info(f"[verify] post-kill versioned idle rev={idle} latency={delta and round(delta, 1)}s")
         try:
             meta = await metadata(client, sid)
             runtime = meta.get("runtime") or {}
             logger.info(f"[verify] post-kill metadata: is_processing={meta.get('is_processing')} "
                   f"runtime_rev={runtime.get('revision')} state={runtime.get('execution_state')} "
-                  f"reason={runtime.get('execution_reason')} recovery_pending={runtime.get('recovery_pending')}",
-                  flush=True)
+                  f"reason={runtime.get('execution_reason')} recovery_pending={runtime.get('recovery_pending')}")
             meta_summary = {
                 "is_processing": meta.get("is_processing"),
                 "runtime_revision": runtime.get("revision"),
@@ -205,7 +204,7 @@ async def run_variant(label, *, wait_for_second_busy):
                 "recovery_pending": runtime.get("recovery_pending"),
             }
         except Exception as exc:
-            logger.info(f"[verify] post-kill metadata failed: {exc}", flush=True)
+            logger.info(f"[verify] post-kill metadata failed: {exc}")
             meta_summary = {"error": str(exc)}
         res = None
         if not send_future.done():
@@ -244,10 +243,10 @@ async def main():
     results.append(await run_variant("B_kill_after_runtime_registration", wait_for_second_busy=True))
     with open(RESULTS_PATH, "w", encoding="utf-8") as fh:
         json.dump(results, fh, ensure_ascii=False, indent=2)
-    logger.info("\n=== summary ===", flush=True)
+    logger.info("\n=== summary ===")
     for r in results:
         logger.info(f"{r.get('verdict')} {r.get('variant')}: idle_rev={r.get('idle_revision')} "
-              f"latency={r.get('idle_latency_s')}s meta={r.get('post_kill_metadata')}", flush=True)
+              f"latency={r.get('idle_latency_s')}s meta={r.get('post_kill_metadata')}")
 
 
 if __name__ == "__main__":

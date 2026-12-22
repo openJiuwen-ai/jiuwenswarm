@@ -3,7 +3,9 @@
 只采集与判定，不做修复。每项独立会话，失败隔离。
 """
 import asyncio
+import importlib
 import json
+import logging
 import os
 import sys
 import uuid
@@ -11,6 +13,8 @@ import uuid
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
 from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 RESULTS = {}
 

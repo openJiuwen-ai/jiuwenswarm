@@ -26,7 +26,7 @@ VERDICTS = {}
 
 
 def note(msg):
-    logger.info(msg, flush=True)
+    logger.info("%s", msg)
 
 
 class Client:
