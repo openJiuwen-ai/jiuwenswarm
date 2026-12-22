@@ -1484,6 +1484,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_1544_symphony-subagent-todo](jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
 | [B_20261216_1145_skill-retrieval-loop](jiuwenswarm/B_20261216_1145_skill-retrieval-loop.md) | B | 团队恢复期间 Skill 扫描占用业务事件循环 | lin-xiaoyu | 无独立 D：按用户已确认的跨仓修复方案实施，未独立创建 D 文档。 |
+| [B_20261222_1038_symphony-missing-graph-snapshot](jiuwenswarm/runtime/B_20261222_1038_symphony-missing-graph-snapshot.md) | B | 无图快照时跳过无效的 Symphony 演化提交 | lin-xiaoyu | D-20261221-1454-compose-experience（非本仓或待定位） |
 <a id="module-session-management"></a>
 
 ## session-management

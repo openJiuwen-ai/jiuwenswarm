@@ -1,4 +1,4 @@
-"""SkillPack routing requires live facts and an exact user choice."""
+"""Automatic experience reuse and explicit SkillPack selection share live execution guards."""
 
 from __future__ import annotations
 
@@ -16,23 +16,53 @@ import pytest
 
 from openjiuwen.core.common import RunContext
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, UsageMetadata
-from openjiuwen.core.foundation.tool import ToolExposure
+from openjiuwen.core.foundation.tool import LocalFunction, ToolCard, ToolExposure
 from openjiuwen.core.foundation.tool.schema import ToolOutput
 from openjiuwen.core.session.agent import Session
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
+from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ModelCallInputs, ToolCallInputs
 from openjiuwen.harness import create_deep_agent
 from openjiuwen.harness.prompts import SystemPromptBuilder
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
 from jiuwenswarm.agents.harness.common.rails.ask_user_contract import build_ask_user_interactive_input
-from jiuwenswarm.agents.harness.common.rails.symphony import SymphonyOrchestrationRail
+from jiuwenswarm.agents.harness.common.rails.symphony import SymphonyOrchestrationRail, orchestration_rail
 from jiuwenswarm.agents.harness.common.rails.symphony.skillpack_route import (
     COMPOSE_CHOICE, PackRoute, ROUTING_SECTIONS, SkillPackRouter, direct_route_mode,
 )
 from tests.unit_tests.agentserver.test_symphony_orchestration_interactions import (
     _call, _inputs, _outer_ctx, _RuntimeModel, _ScriptedClient, _tool,
 )
+
+
+_MIXED = ["weekly-release-pack", "release-note"]
+
+
+def _experience_result(identifier: str = "weekly-release-pack") -> dict[str, Any]:
+    return {
+        "success": True,
+        "execution_route": {
+            "strategy": "compose_experience", "experience_id": identifier, "requires_planning": False,
+            "reason": "The installed workflow covers both requested outputs.",
+        },
+    }
+
+
+def _ordinary_result() -> dict[str, Any]:
+    return {
+        "success": True,
+        "execution_route": {"strategy": "direct_answer", "requires_planning": False, "reason": "Read only"},
+        "_prepared_route": object(),
+    }
+
+
+@pytest.fixture(autouse=True)
+def prepare_route(monkeypatch):
+    prepare = AsyncMock(return_value=_experience_result())
+    monkeypatch.setattr(orchestration_rail, "prepare_experience_route", prepare)
+    return prepare
 
 
 def _pack(name: str = "weekly-release-pack") -> dict[str, Any]:
@@ -46,7 +76,8 @@ def _pack(name: str = "weekly-release-pack") -> dict[str, Any]:
 
 def _router(*packs: dict[str, Any], skill_root: Path | None = None) -> tuple[SkillPackRouter, dict[str, Any]]:
     snapshot = {"inventory_revision": "revision-1", "skills": list(packs or [_pack()])}
-    skills = []
+    names = {name for item in snapshot["skills"] for name in (item["id"], *item["members"])}
+    skills = [SimpleNamespace(name=name, description="test") for name in sorted(names)]
     if skill_root is not None:
         from openjiuwen.core.single_agent.skills.skill_manager import Skill
         from tests.unit_tests.agentserver.test_skillpack_backend import _write_pack, _write_skill
@@ -73,7 +104,6 @@ def _router(*packs: dict[str, Any], skill_root: Path | None = None) -> tuple[Ski
         toolkit=lambda: SimpleNamespace(environment=environment), model=lambda: None,
         skills_for_session=lambda session: skills,
     )
-    router.judge = AsyncMock(side_effect=lambda query, candidates, **kwargs: candidates)
     return router, snapshot
 
 
@@ -123,17 +153,17 @@ def test_route_mode_uses_discovery_setting_not_legacy_env(monkeypatch, legacy_mo
     monkeypatch.setenv("SKILLPACK_DIRECT_ROUTE_MODE", legacy_mode)
     monkeypatch.setenv("SKILLPACK_PRODUCTIZATION_ENABLED", "false")
     assert direct_route_mode(None) == "off"
-    assert direct_route_mode(_config()) == "confirm"
+    assert direct_route_mode(_config()) == "auto"
     assert direct_route_mode(_config(False)) == "off"
     assert direct_route_mode({"skillpack": {"direct_route_mode": "confirm"}}) == "off"
 
 
 @pytest.mark.asyncio
-async def test_disabled_discovery_keeps_manual_safe_direct_route():
-    rail, router, _, outer, model = await _active(["weekly-release-pack"], enabled=False)
+async def test_disabled_discovery_keeps_manual_safe_direct_route(prepare_route):
+    rail, _, _, outer, model = await _active(["weekly-release-pack"], enabled=False)
     route = rail._outer_states[id(outer)].pack_route
     assert route.token.source == "explicit_picker"
-    router.judge.assert_not_called()
+    prepare_route.assert_not_awaited()
     assert not any("symphony" in tool["name"] for tool in model.inputs.tools)
     member = _tool_ctx(outer, "skill_tool", {"skill_name": "release-note"})
     await rail.before_tool_call(member)
@@ -141,25 +171,35 @@ async def test_disabled_discovery_keeps_manual_safe_direct_route():
 
 
 @pytest.mark.asyncio
-async def test_disabled_discovery_does_not_search_or_judge():
+async def test_disabled_discovery_does_not_search_or_route(prepare_route):
     router, _ = _router()
     router.snapshot = AsyncMock(side_effect=AssertionError("automatic discovery must be off"))
     assert await router.choose("task", [], mode="off") is None
     router.snapshot.assert_not_called()
-    router.judge.assert_not_called()
+    prepare_route.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_discovery_disabled_during_match_does_not_offer_confirmation():
+@pytest.mark.parametrize("read_error", [False, True])
+async def test_disabling_discovery_during_decision_falls_back_once(prepare_route, read_error):
     router, _ = _router()
     config = _config()
 
-    async def judge(query, candidates, **kwargs):
-        config["symphony"]["orchestration"]["experience"]["enabled"] = False
-        return candidates
+    async def decide(ctx, *, experiences, **kwargs):
+        if experiences:
+            config["symphony"]["orchestration"]["experience"]["enabled"] = False
+            return _experience_result()
+        return _ordinary_result()
 
-    router.judge = judge
-    rail = SymphonyOrchestrationRail(config_base=lambda: config, skillpack_router=router)
+    def current_config():
+        if read_error and not config["symphony"]["orchestration"]["experience"]["enabled"]:
+            raise OSError("settings temporarily unavailable")
+        return config["symphony"]["orchestration"]["experience"]["enabled"]
+
+    prepare_route.side_effect = decide
+    rail = SymphonyOrchestrationRail(
+        config_base=lambda: config, skillpack_router=router, automatic_skillpack_enabled=current_config,
+    )
     outer = _outer_ctx("Write release notes and check risk", run_context=RunContext(extra={
         "capture_mode": "agent", "member_id": "owner-1",
     }))
@@ -168,6 +208,9 @@ async def test_discovery_disabled_during_match_does_not_offer_confirmation():
     await rail.before_model_call(model)
     assert rail._outer_states[id(outer)].pack_route is None
     assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
+    assert prepare_route.await_count == 2
+    assert prepare_route.await_args.kwargs["experiences"] == []
+    assert prepare_route.await_args.kwargs["reconsiderations"] == 1
 
 
 @pytest.mark.asyncio
@@ -199,27 +242,8 @@ async def test_confirmed_execution_survives_discovery_switch_off():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("manual", [False, True])
-async def test_pending_choice_checks_switch_except_manual_picker(manual):
-    selected = ["weekly-release-pack", "other"] if manual else []
-    rail, _, _, outer, _ = await _active(selected)
-    state = rail._outer_states[id(outer)]
-    route = state.pack_route
-    route.ask_args()
-    rail._config_base = _config(False)
-    await rail._resume_pack_choice(state, {"call": {"answers": {route.question: "使用 weekly-release-pack"}}})
-    if manual:
-        assert state.pack_route.token.source == "explicit_picker"
-    else:
-        assert state.pack_route is route
-        assert route.blocked
-        assert route.token is None
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("read_error", [False, True])
-@pytest.mark.parametrize("manual", [False, True])
-async def test_live_switch_blocks_pending_auto_choice_but_not_manual_with_stale_config(manual, read_error):
+async def test_manual_mixed_selection_survives_live_switch_change(read_error, prepare_route):
     persisted_enabled = True
 
     def read_switch():
@@ -227,23 +251,20 @@ async def test_live_switch_blocks_pending_auto_choice_but_not_manual_with_stale_
             raise OSError("settings temporarily unavailable")
         return persisted_enabled
 
-    selected = ["weekly-release-pack", "other"] if manual else []
-    rail, _, _, outer, _ = await _active(selected, automatic_skillpack_enabled=read_switch)
+    rail, _, _, outer, _ = await _active(_MIXED, automatic_skillpack_enabled=read_switch)
     state = rail._outer_states[id(outer)]
     route = state.pack_route
     route.ask_args()
     persisted_enabled = False
-    assert direct_route_mode(rail._resolve_config_base()) == "confirm"
+    assert direct_route_mode(rail._resolve_config_base()) == "auto"
     await rail._resume_pack_choice(state, {"call": {"answers": {route.question: "使用 weekly-release-pack"}}})
-    if manual:
-        assert route.token.source == "explicit_picker"
-    else:
-        assert route.blocked and route.token is None
+    assert route.token.source == "explicit_picker"
+    prepare_route.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read_error", [False, True])
-async def test_live_switch_read_failure_or_off_keeps_confirmed_execution(read_error):
+async def test_live_switch_read_failure_or_off_preserves_started_auto_execution(read_error, prepare_route):
     persisted_enabled = True
 
     def read_switch():
@@ -253,56 +274,77 @@ async def test_live_switch_read_failure_or_off_keeps_confirmed_execution(read_er
 
     rail, _, _, outer, _ = await _active(automatic_skillpack_enabled=read_switch)
     state = rail._outer_states[id(outer)]
-    route = state.pack_route
-    route.ask_args()
-    await rail._resume_pack_choice(state, {"call": {"answers": {route.question: "使用 weekly-release-pack"}}})
-    assert route.token.source == "confirmed_query_match"
-    persisted_enabled = False
+    assert state.pack_route.token.source == "compose_experience"
     root = _tool_ctx(outer, "skill_tool", {"skill_name": "weekly-release-pack"})
     await rail.before_tool_call(root)
     assert root.inputs.tool_result is None
     root.inputs.tool_result = {"success": True}
     await rail.after_tool_call(root)
+    persisted_enabled = False
     member = _tool_ctx(outer, "skill_tool", {"skill_name": "release-note"})
     await rail.before_tool_call(member)
     assert member.inputs.tool_result is None
+    assert not state.pack_route.blocked
+    prepare_route.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("manual", [False, True])
-async def test_live_switch_read_error_disables_only_automatic_discovery(manual):
+async def test_live_switch_read_error_disables_only_automatic_discovery(manual, prepare_route):
     def read_switch():
         raise OSError("settings temporarily unavailable")
 
     selected = ["weekly-release-pack"] if manual else []
-    rail, router, _, outer, _ = await _active(selected, automatic_skillpack_enabled=read_switch)
+    rail, _, _, outer, _ = await _active(selected, automatic_skillpack_enabled=read_switch)
     route = rail._outer_states[id(outer)].pack_route
     if manual:
         assert route.token.source == "explicit_picker"
     else:
         assert route is None
-    router.judge.assert_not_called()
+    prepare_route.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["model", "tool"])
-async def test_disabling_before_prompt_blocks_new_automatic_confirmation(boundary):
-    rail, _, _, outer, _ = await _active()
-    rail._config_base = _config(False)
-    if boundary == "model":
+@pytest.mark.parametrize("change", ["disabled", "revision", "member", "hidden"])
+async def test_automatic_selection_revalidates_snapshot_and_reroutes_without_experiences(prepare_route, change):
+    router, inventory = _router(_pack(), _pack("other-pack"))
+    before = inventory["skills"][0]
+    ordinary = _ordinary_result()
+
+    async def decide(ctx, *, experiences, **kwargs):
+        if not experiences:
+            return ordinary
+        if change == "disabled":
+            before["enabled"] = False
+        elif change == "revision":
+            before["validation_revision"] = "revision-2"
+        elif change == "member":
+            before["blocked_members"] = ["risk-check"]
+        else:
+            router.skills_for_session = lambda session: []
+        return _experience_result()
+
+    prepare_route.side_effect = decide
+    rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
+    outer = _outer_ctx("Write release notes and check risk")
+    await rail.before_invoke(outer)
+    for _ in range(2):
         model = _model_ctx(outer)
         await rail.before_model_call(model)
-        assert model.inputs.tools == []
-    else:
-        ask = _tool_ctx(outer, "ask_user", {"query": "choose"})
-        await rail.before_tool_call(ask)
-        assert ask.inputs.tool_result["reason"] == "skillpack_state_changed"
-    assert rail._outer_states[id(outer)].pack_route.blocked
+        assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
+    state = rail._outer_states[id(outer)]
+    assert state.pack_route is None
+    assert state.prepared_route is ordinary["_prepared_route"]
+    first, fallback = prepare_route.await_args_list
+    assert len(first.kwargs["experiences"]) == 2
+    assert fallback.kwargs["experiences"] == []
+    assert fallback.kwargs["request_id"] == first.kwargs["request_id"]
+    assert fallback.kwargs["reconsiderations"] == 1
 
 
 @pytest.mark.asyncio
-async def test_pending_automatic_offer_can_still_decline_after_switch_off():
-    rail, _, _, outer, _ = await _active()
+async def test_pending_manual_offer_can_still_decline_after_switch_off():
+    rail, _, _, outer, _ = await _active(_MIXED)
     state = rail._outer_states[id(outer)]
     route = state.pack_route
     route.ask_args()
@@ -323,20 +365,20 @@ async def test_filter_live_types_health_and_required_sections():
     missing = _pack("missing-section")
     missing["routing"].pop("do_not_use")
     router, _ = _router(_pack(), disabled, broken, ordinary, missing)
-    route = await router.choose("release and risk", [], mode="confirm")
+    route = await router.choose("release and risk", [], mode="auto")
     assert [item["id"] for item in route.candidates] == ["weekly-release-pack"]
     assert route.token is None
 
 
 @pytest.mark.asyncio
-async def test_explicit_pack_and_mixed_picker_have_different_confirmation():
+async def test_explicit_pack_and_mixed_picker_have_different_confirmation(prepare_route):
     router, _ = _router()
-    direct = await router.choose("task", ["weekly-release-pack"], mode="confirm")
+    direct = await router.choose("task", ["weekly-release-pack"], mode="auto")
     assert direct.token.source == "explicit_picker"
-    mixed = await router.choose("task", ["weekly-release-pack", "other"], mode="confirm")
+    mixed = await router.choose("task", ["weekly-release-pack", "other"], mode="auto")
     assert mixed.token is None
     assert mixed.ask_args()["questions"][0]["options"][-1]["label"] == COMPOSE_CHOICE
-    router.judge.assert_not_called()
+    prepare_route.assert_not_awaited()
 
 
 @pytest.mark.parametrize("changed", [
@@ -354,91 +396,198 @@ def test_eligibility_rejects_malformed_or_unhealthy_facts(changed):
 
 
 @pytest.mark.asyncio
-async def test_shadow_and_failure_leave_composer_available():
+async def test_shadow_and_inventory_failure_leave_composer_available(prepare_route):
     router, _ = _router()
     assert await router.choose("task", [], mode="shadow") is None
-    router.judge.side_effect = RuntimeError("model unavailable")
-    assert await router.choose("task", [], mode="confirm") is None
+    router.snapshot = AsyncMock(side_effect=RuntimeError("inventory unavailable"))
+    assert await router.choose("task", [], mode="auto") is None
+    prepare_route.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed", [
-    {"coverage": "partial"}, {"coverage": "uncertain"}, {"request_kind": "inspection"},
-    {"request_kind": "comparison"}, {"request_kind": "search"}, {"request_kind": "recommendation"},
-    {"single_member": True}, {"excluded": True}, {"reason": ""}, {"single_member": "false"},
-    {"reason": None}, {"reason": "  "}, {"reason": {}}, {"excluded": 0},
+@pytest.mark.parametrize("result", [
+    {"success": False},
+    {"execution_route": {"strategy": "compose_experience", "experience_id": "weekly-release-pack"}},
+    _experience_result("unlisted"),
+    _experience_result("release-note"),
+    _experience_result(""),
+    {"execution_route": {**_experience_result()["execution_route"], "request_id": "some-other-call"}},
+    {"execution_route": {**_experience_result()["execution_route"], "requires_planning": True}},
+    {"execution_route": {"strategy": "single_capability", "skill_ids": ["release-note"]}},
+    _ordinary_result(),
+    None,
 ])
-async def test_coverage_judgment_rejects_non_complete_execution(monkeypatch, changed):
-    from jiuwenswarm.runtime.symphony import llm
-
-    decision = {"pack_id": "weekly-release-pack", "coverage": "full", "request_kind": "execution",
-                "single_member": False, "excluded": False, "reason": "both outputs needed"}
-    decision.update(changed)
-    client = SimpleNamespace(invoke=AsyncMock(return_value=SimpleNamespace(content=json.dumps({"matches": [decision]}))))
-    monkeypatch.setattr(llm.LLMConfig, "from_model", lambda model: llm.LLMConfig(model="route-test"))
-    monkeypatch.setattr(llm.LLMConfig, "create_model", lambda config: client)
-    router, _ = _router()
-    matches = await SkillPackRouter.judge(router, "task", [_pack()], model_reference="")
-    assert matches == []
+async def test_incomplete_unlisted_or_ordinary_decision_does_not_activate_pack(prepare_route, result):
+    prepare_route.return_value = result
+    rail, _, _, outer, model = await _active()
+    assert rail._outer_states[id(outer)].pack_route is None
+    assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
+    prepare_route.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("request_scoped", [False, True])
-async def test_native_model_match_uses_current_model_and_still_requires_confirmation(monkeypatch, request_scoped):
-    from openjiuwen.core.foundation.llm.request_context import is_disabled_thinking_fallback_allowed
-    from jiuwenswarm.runtime.symphony import llm
+async def test_recall_limits_candidates_and_sends_only_routing_metadata_to_core(prepare_route):
+    packs = [_pack(f"pack-{i}") for i in range(16)]
+    packs[0]["enabled"] = False
+    packs[1]["routing"].pop("required_inputs")
+    packs[2]["content"] = "DO NOT DISCLOSE EXECUTION INSTRUCTIONS"
+    router, _ = _router(*packs)
+    prepare_route.return_value = _experience_result("pack-13")
+    rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
+    outer = _outer_ctx("Write release notes and check risk")
+    await rail.before_invoke(outer)
+    await asyncio.gather(*(rail.before_model_call(_model_ctx(outer)) for _ in range(2)))
+    prepare_route.assert_awaited_once()
+    request = prepare_route.await_args.kwargs
+    assert request["query"] == outer.inputs.query
+    experiences = request["experiences"]
+    assert [item["id"] for item in experiences] == [f"pack-{i}" for i in range(2, 14)]
+    assert set(experiences[0]) == {"id", "description", "members", *ROUTING_SECTIONS}
+    assert "DO NOT DISCLOSE" not in json.dumps(experiences)
+    selected = rail._outer_states[id(outer)].pack_route
+    assert selected.token.pack_id == "pack-13"
+    assert selected.token.source == "compose_experience"
+    assert not selected.question
 
-    decision = {"pack_id": "weekly-release-pack", "coverage": "full", "request_kind": "execution",
-                "single_member": False, "excluded": False, "reason": "both outputs needed"}
-    captured = []
 
-    async def invoke(**kwargs):
-        assert is_disabled_thinking_fallback_allowed()
-        captured.append(kwargs)
-        return AssistantMessage(content='```json\n' + json.dumps({"matches": [decision]}) + '\n```')
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["empty", "hidden_member", "missing_metadata", "team"])
+async def test_no_eligible_experience_skips_preflight(kind, prepare_route):
+    router, snapshot = _router()
+    if kind == "empty":
+        snapshot["skills"].clear()
+    elif kind == "hidden_member":
+        router.skills_for_session = lambda session: [SimpleNamespace(name="weekly-release-pack")]
+    elif kind == "missing_metadata":
+        snapshot["skills"][0]["routing"].clear()
+    rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
+    outer = _outer_ctx("Write release notes and check risk", mode="team" if kind == "team" else "agent")
+    await rail.before_invoke(outer)
+    model = _model_ctx(outer)
+    await rail.before_model_call(model)
+    prepare_route.assert_not_awaited()
+    assert rail._outer_states[id(outer)].pack_route is None
+    assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
 
-    client = SimpleNamespace(invoke=AsyncMock(side_effect=invoke))
-    config = llm.LLMConfig(model="route-test")
-    monkeypatch.setattr(llm.LLMConfig, "create_model", lambda selected: client if selected is config else None)
-    if request_scoped:
-        monkeypatch.setattr(llm, "resolve_request_llm_config", lambda ref: config if ref == "request-model" else None)
-        monkeypatch.setattr(llm.LLMConfig, "from_model", lambda _: pytest.fail("request model must not fall back"))
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["capability_workflow", "multi_expert"])
+async def test_prepared_graph_guidance_keeps_the_original_candidate_scope(prepare_route, strategy, monkeypatch):
+    monkeypatch.setattr(orchestration_rail, "resolved_runtime_language", lambda: "en")
+    prepared = _ordinary_result()
+    prepared["execution_route"].update(strategy=strategy, requires_planning=True)
+    prepare_route.return_value = prepared
+    rail, _, _, outer, _ = await _active()
+    rail.system_prompt_builder = SystemPromptBuilder()
+    await rail.before_model_call(_model_ctx(outer))
+    guidance = " ".join(rail.system_prompt_builder.build().split())
+    assert "call symphony_compose_graph with type=auto and the exact original task" in guidance
+    assert "omit `candidate_ids` unless the user explicitly restricts the candidates or the task changes" in guidance
+    assert "Pass the selected exact Skill IDs as `candidate_ids`" not in guidance
+    assert "When composition is required, pass only the selected exact capability IDs" not in guidance
+    prepare_route.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_automatic_route_and_failure_follow_turn_language(monkeypatch, language):
+    monkeypatch.setattr(orchestration_rail, "resolved_runtime_language", lambda: language)
+    rail, _, _, outer, _ = await _active()
+    rail.system_prompt_builder = SystemPromptBuilder(language=language)
+    await rail.before_model_call(_model_ctx(outer))
+    guidance = rail.system_prompt_builder.build()
+    assert ("无需询问用户" if language == "cn" else "Do not ask the user") in guidance
+    assert "compose_experience" in guidance and "weekly-release-pack" in guidance
+    root = _tool_ctx(outer, "skill_tool", {"skill_name": "weekly-release-pack"})
+    await rail.before_tool_call(root)
+    root.inputs.tool_result = {"success": False}
+    await rail.after_tool_call(root)
+    stop = _model_ctx(outer)
+    await rail.before_model_call(stop)
+    output = stop.consume_force_finish().result["output"]
+    assert ("技能包执行失败" if language == "cn" else "SkillPack execution stopped") in output
+    assert "skillpack_execution_failed" in output and "weekly-release-pack" in output
+
+
+@pytest.mark.asyncio
+async def test_prepared_graph_guidance_uses_chinese_with_protocol_fields(prepare_route, monkeypatch):
+    monkeypatch.setattr(orchestration_rail, "resolved_runtime_language", lambda: "cn")
+    prepared = _ordinary_result()
+    prepared["execution_route"].update(strategy="multi_expert", requires_planning=True)
+    prepare_route.return_value = prepared
+    rail, _, _, outer, _ = await _active()
+    rail.system_prompt_builder = SystemPromptBuilder(language="cn")
+    await rail.before_model_call(_model_ctx(outer))
+    guidance = rail.system_prompt_builder.build()
+    assert "已选择执行策略" in guidance and "multi_expert" in guidance
+    assert "完整的用户任务原文" in guidance and "省略 `candidate_ids`" in guidance
+    assert "type=auto" in guidance and "`inputs`" in guidance
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["auto", "skill", "expert"])
+async def test_prepared_ordinary_decision_is_request_local_and_only_used_for_auto(kind, prepare_route):
+    prepared = _ordinary_result()
+    prepared["execution_route"].update(strategy="multi_expert", requires_planning=True)
+    prepare_route.return_value = prepared
+    rail, _, _, outer, _ = await _active()
+    await rail.before_model_call(_model_ctx(outer))
+    compose = _tool_ctx(outer, "symphony_compose_graph", {"query": outer.inputs.query, "type": kind})
+    await rail.before_tool_call(compose)
+    if kind == "auto":
+        assert compose._symphony_prepared_route is prepared["_prepared_route"]
+        assert compose._symphony_route_request_id == prepare_route.await_args.kwargs["request_id"]
     else:
-        monkeypatch.setattr(llm.LLMConfig, "from_model", lambda _: config)
-    router, _ = _router()
-    del router.judge
-    route = await router.choose(
-        "release notes and risk report", [], mode="confirm",
-        model_reference="request-model" if request_scoped else "",
-    )
-    assert route is not None and route.token is None
-    assert [item["id"] for item in route.candidates] == ["weekly-release-pack"]
-    assert len(captured) == 1 and captured[0]["timeout"] == 60
-    assert captured[0]["max_tokens"] == 512
-    assert [message["role"] for message in captured[0]["messages"]] == ["system", "user"]
-    request = json.loads(captured[0]["messages"][1]["content"])
-    assert request["query"] == "release notes and risk report"
-    assert request["candidates"][0]["pack_id"] == "weekly-release-pack"
-    assert not is_disabled_thinking_fallback_allowed()
+        assert getattr(compose, "_symphony_prepared_route", None) is None
+    assert set(compose.inputs.tool_args) == {"type", "query"}
+    await rail.after_tool_call(compose)
+    prepare_route.assert_awaited_once()
+    outer.inputs.result = {"result_type": "answer"}
+    await rail.after_invoke(outer)
+    fresh = _outer_ctx("Different task")
+    await rail.before_invoke(fresh)
+    call = _tool_ctx(fresh, "symphony_compose_graph", {"query": "Different task"})
+    await rail.before_tool_call(call)
+    assert getattr(call, "_symphony_prepared_route", None) is None
 
 
 @pytest.mark.asyncio
-async def test_native_model_failure_returns_to_existing_composition(monkeypatch):
-    from jiuwenswarm.runtime.symphony import llm
+@pytest.mark.parametrize("mismatch", ["session", "owner", "interrupt"])
+async def test_paused_ordinary_decision_does_not_cross_request_boundaries(prepare_route, mismatch):
+    prepare_route.return_value = _ordinary_result()
+    rail, _, _, outer, _ = await _active()
+    request_id = prepare_route.await_args.kwargs["request_id"]
+    outer.inputs.result = {"result_type": "interrupt", "interrupt_ids": ["format-question"]}
+    await rail.after_invoke(outer)
+    answer = InteractiveInput()
+    key = "other-question" if mismatch == "interrupt" else "format-question"
+    answer.update(key, {"answers": {"Output format?": "Markdown"}})
+    resumed = _outer_ctx(
+        answer, session_id="other-session" if mismatch == "session" else "s-1",
+        owner="other-owner" if mismatch == "owner" else "owner-1",
+    )
+    await rail.before_invoke(resumed)
+    await rail.before_model_call(_model_ctx(resumed))
+    call = _tool_ctx(resumed, "symphony_compose_graph", {"query": outer.inputs.query})
+    await rail.before_tool_call(call)
+    assert getattr(call, "_symphony_prepared_route", None) is None
+    assert getattr(call, "_symphony_route_request_id", "") != request_id
+    prepare_route.assert_awaited_once()
 
-    client = SimpleNamespace(invoke=AsyncMock(side_effect=TimeoutError("model unavailable")))
-    monkeypatch.setattr(llm.LLMConfig, "from_model", lambda _: llm.LLMConfig(model="route-test"))
-    monkeypatch.setattr(llm.LLMConfig, "create_model", lambda _: client)
-    router, _ = _router()
-    del router.judge
-    assert await router.choose("release notes and risk report", [], mode="confirm") is None
-    client.invoke.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_failed_preflight_returns_to_ordinary_planning(prepare_route):
+    prepare_route.side_effect = TimeoutError("model unavailable")
+    rail, _, _, outer, model = await _active()
+    assert rail._outer_states[id(outer)].pack_route is None
+    assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
+    prepare_route.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("padding", ["", "  "])
-async def test_auto_match_blocks_execution_until_real_user_answer(padding):
-    rail, _, _, outer, model = await _active()
+async def test_mixed_picker_blocks_execution_until_real_user_answer(padding):
+    rail, _, _, outer, model = await _active(_MIXED)
     assert [tool["name"] for tool in model.inputs.tools] == ["ask_user"]
     for name in ["symphony_compose_graph", "skill_tool", "write_file"]:
         call = _tool_ctx(outer, name, {"skill_name": "weekly-release-pack"})
@@ -454,7 +603,7 @@ async def test_auto_match_blocks_execution_until_real_user_answer(padding):
     answer.update("ask-id", {"answers": {state.pack_route.question: f"{padding}使用 weekly-release-pack{padding}"}})
     resumed = _outer_ctx(answer)
     await rail.before_invoke(resumed)
-    assert rail._outer_states[id(resumed)].pack_route.token.source == "confirmed_query_match"
+    assert rail._outer_states[id(resumed)].pack_route.token.source == "explicit_picker"
 
 
 @pytest.mark.asyncio
@@ -511,28 +660,32 @@ async def test_root_requires_skill_md_and_successful_structured_tool_result():
 
 
 @pytest.mark.asyncio
-async def test_judgment_must_include_every_recalled_candidate(monkeypatch):
-    from jiuwenswarm.runtime.symphony import llm
+async def test_preflight_validation_failure_never_auto_activates_second_choice(prepare_route):
+    router, snapshot = _router(_pack(), _pack("another-pack"))
 
-    decision = {"pack_id": "weekly-release-pack", "coverage": "full", "request_kind": "execution",
-                "single_member": False, "excluded": False, "reason": "both outputs needed"}
-    client = SimpleNamespace(invoke=AsyncMock(return_value=SimpleNamespace(content=json.dumps({"matches": [decision]}))))
-    monkeypatch.setattr(llm.LLMConfig, "from_model", lambda model: llm.LLMConfig(model="route-test"))
-    monkeypatch.setattr(llm.LLMConfig, "create_model", lambda config: client)
-    router, _ = _router()
-    assert await SkillPackRouter.judge(
-        router, "task", [_pack(), _pack("second-full-match")], model_reference="",
-    ) == []
+    async def decide(ctx, *, experiences, **kwargs):
+        if experiences:
+            snapshot["skills"][0]["enabled"] = False
+            return _experience_result()
+        return _experience_result("another-pack")
+
+    prepare_route.side_effect = decide
+    rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
+    outer = _outer_ctx("Write release notes and check risk")
+    await rail.before_invoke(outer)
+    await rail.before_model_call(_model_ctx(outer))
+    assert prepare_route.await_count == 2
+    assert rail._outer_states[id(outer)].pack_route is None
 
 
 @pytest.mark.asyncio
 async def test_revision_change_requires_new_selection_and_never_swaps_pack():
     router, snapshot = _router(_pack(), _pack("another-pack"))
-    route = await router.choose("task", [], mode="confirm")
+    route = await router.choose("task", [], mode="auto")
     assert route.token is None
     snapshot["inventory_revision"] = "revision-2"
     snapshot["skills"][0]["enabled"] = False
-    assert not await router.confirm(route, "weekly-release-pack", source="confirmed_query_match")
+    assert not await router.confirm(route, "weekly-release-pack", source="compose_experience")
     assert route.token is None
     assert route.changed
     assert [item["id"] for item in route.candidates] == ["another-pack"]
@@ -556,11 +709,10 @@ async def test_real_skillfs_recall_joins_fresh_manager_snapshot(tmp_path, monkey
         "storage": {"artifact_root": str(tmp_path / "index")},
     }})
     router = SkillPackRouter(manager=lambda: manager, toolkit=lambda: toolkit, model=lambda: None)
-    router.judge = AsyncMock(side_effect=lambda query, candidates, **kwargs: candidates)
-    route = await router.choose("complete demo workflow", [], mode="confirm")
+    route = await router.choose("complete demo workflow", [], mode="auto")
     assert [item["id"] for item in route.candidates] == ["demo-pack"]
     (root / "first-skill" / "SKILL.md").write_text("invalid", encoding="utf-8")
-    assert not await router.confirm(route, "demo-pack", source="confirmed_query_match")
+    assert not await router.confirm(route, "demo-pack", source="compose_experience")
     assert route.candidates == []
 
 
@@ -582,9 +734,9 @@ async def test_route_inventory_io_does_not_block_event_loop(monkeypatch, phase):
     monkeypatch.setattr(router, "manager", lambda: SimpleNamespace(skillpack_inventory_snapshot=slow_snapshot))
     route = PackRoute(candidates=[_pack()], inventory_revision="revision-1")
     if phase == "choose":
-        action = router.choose("task", [], mode="confirm")
+        action = router.choose("task", [], mode="auto")
     elif phase == "confirm":
-        action = router.confirm(route, "weekly-release-pack", source="confirmed_query_match")
+        action = router.confirm(route, "weekly-release-pack", source="compose_experience")
     else:
         call = _tool_ctx(outer, "skill_tool", {"skill_name": "weekly-release-pack"})
         action = rail.before_tool_call(call)
@@ -620,8 +772,8 @@ async def test_concurrent_route_snapshots_wait_then_detect_content_changes(tmp_p
     manager = SkillManager(workspace_dir=str(workspace))
     router = SkillPackRouter(manager=lambda: manager, toolkit=lambda: None, model=lambda: None)
     second_router = SkillPackRouter(manager=lambda: manager, toolkit=lambda: None, model=lambda: None)
-    first_route = await router.choose("task", ["demo-pack"], mode="confirm")
-    second_route = await second_router.choose("task", ["demo-pack"], mode="confirm")
+    first_route = await router.choose("task", ["demo-pack"], mode="auto")
+    second_route = await second_router.choose("task", ["demo-pack"], mode="auto")
     started, release = threading.Event(), threading.Event()
     original = skillpack_inventory.skillpack_inventory_snapshot
     calls = []
@@ -660,8 +812,12 @@ async def test_concurrent_route_snapshots_wait_then_detect_content_changes(tmp_p
     assert current["inventory_revision"] != second_route.token.inventory_revision
 
 
-def test_many_matches_remain_selectable_without_truncating_to_top_one():
-    route = PackRoute(candidates=[_pack(f"pack-{index}") for index in range(5)])
+@pytest.mark.asyncio
+async def test_multiple_explicit_picks_remain_selectable_without_truncation():
+    selected = [f"pack-{index}" for index in range(5)]
+    router, _ = _router(*(_pack(name) for name in selected))
+    route = await router.choose("Write release notes and check risk", selected, mode="auto")
+    assert route.source == "explicit_picker" and route.token is None
     args = route.ask_args()
     assert "options" not in args["questions"][0]
     for index in range(5):
@@ -670,9 +826,25 @@ def test_many_matches_remain_selectable_without_truncating_to_top_one():
 
 
 @pytest.mark.asyncio
-async def test_direct_state_survives_permission_pause_without_reauthorizing_actions():
-    rail, _, snapshot, outer, _ = await _active(["weekly-release-pack"])
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_direct_state_survives_permission_pause_without_reauthorizing_actions(automatic, prepare_route):
+    rail, _, snapshot, outer, _ = await _active([] if automatic else ["weekly-release-pack"])
     state = rail._outer_states[id(outer)]
+    root = _tool_ctx(outer, "skill_tool", {"skill_name": "weekly-release-pack"})
+    await rail.before_tool_call(root)
+    root.inputs.tool_result = {"success": True}
+    await rail.after_tool_call(root)
+    assert state.pack_route.root_loaded
+    write = _tool_ctx(outer, "write_file", {"path": "report.md"})
+    await rail.before_tool_call(write)
+    assert write.inputs.tool_result is None
+    write.exception = ToolInterruptException(
+        request=InterruptRequest(message="Overwrite report?", interrupt_kind="permission"),
+        tool_call=write.inputs.tool_call,
+    )
+    await rail.on_tool_exception(write)
+    await rail.after_tool_call(write)
+    assert not state.pack_route.blocked and not state.pack_route.execution_failed
     outer.inputs.result = {"result_type": "interrupt", "interrupt_ids": ["permission-id"]}
     await rail.after_invoke(outer)
     answer = InteractiveInput()
@@ -680,6 +852,8 @@ async def test_direct_state_survives_permission_pause_without_reauthorizing_acti
     resumed = _outer_ctx(answer)
     await rail.before_invoke(resumed)
     assert rail._outer_states[id(resumed)] is state
+    await rail.before_model_call(_model_ctx(resumed))
+    assert prepare_route.await_count == int(automatic)
     snapshot["inventory_revision"] = "new"
     snapshot["skills"][0]["validation_revision"] = "changed-pack"
     call = _tool_ctx(resumed, "skill_tool", {"skill_name": "weekly-release-pack"})
@@ -726,7 +900,7 @@ async def test_rebuilt_adapter_cannot_resume_direct_route_as_ordinary_orchestrat
 @pytest.mark.parametrize("rebuild", [False, True])
 async def test_real_session_guard_clears_after_completed_choice(choice, rebuild):
     session = Session(session_id="s-1")
-    rail, router, _, outer, _ = await _active(session=session)
+    rail, router, _, outer, _ = await _active(_MIXED, session=session)
     state = rail._outer_states[id(outer)]
     ask = _tool_ctx(outer, "ask_user", {})
     await rail.before_tool_call(ask)
@@ -760,7 +934,7 @@ async def test_real_session_guard_clears_after_completed_choice(choice, rebuild)
 @pytest.mark.asyncio
 async def test_real_session_guard_clear_preserves_another_owner():
     session = Session(session_id="s-1")
-    rail, _, _, outer, _ = await _active(session=session)
+    rail, _, _, outer, _ = await _active(_MIXED, session=session)
     scope = rail._outer_states[id(outer)].scope
     own_key = rail._pack_guard_scope(scope)
     other_key = json.dumps(["s-1", "agent", "other-owner"])
@@ -786,9 +960,9 @@ async def test_real_session_guard_clear_preserves_another_owner():
     "Skipped. No option selected.",
     "Cancelled. No answer provided.",
 ])
-async def test_declining_pack_exits_only_this_offer_and_limits_guidance(answer_text):
+async def test_declining_pack_exits_only_this_offer_and_limits_guidance(answer_text, prepare_route):
     session = Session(session_id="s-1")
-    rail, router, _, outer, _ = await _active(session=session)
+    rail, _, _, outer, _ = await _active(_MIXED, session=session)
     state = rail._outer_states[id(outer)]
     route = state.pack_route
     await rail.before_tool_call(_tool_ctx(outer, "ask_user", {}))
@@ -809,7 +983,7 @@ async def test_declining_pack_exits_only_this_offer_and_limits_guidance(answer_t
         await rail.before_model_call(model)
         assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
         assert rail.system_prompt_builder.build().count("No SkillPack confirmation is pending for this request") == 1
-    assert router.judge.call_count == 1
+    prepare_route.assert_not_awaited()
     resumed.inputs.result = {"result_type": "answer"}
     await rail.after_invoke(resumed)
 
@@ -818,15 +992,17 @@ async def test_declining_pack_exits_only_this_offer_and_limits_guidance(answer_t
     await rail.before_invoke(fresh)
     model = _model_ctx(fresh)
     await rail.before_model_call(model)
-    assert [item["name"] for item in model.inputs.tools] == ["ask_user"]
-    assert router.judge.call_count == 2
+    assert rail._outer_states[id(fresh)].pack_route.token.source == "compose_experience"
+    assert any(item["name"] == "skill_tool" for item in model.inputs.tools)
+    assert not any(item["name"] == "symphony_compose_graph" for item in model.inputs.tools)
+    prepare_route.assert_awaited_once()
     assert "No SkillPack confirmation is pending for this request" not in rail.system_prompt_builder.build()
 
 
 @pytest.mark.asyncio
 async def test_declined_pack_does_not_leave_guard_when_ordinary_task_pauses():
     session = Session(session_id="s-1")
-    rail, router, _, outer, _ = await _active(session=session)
+    rail, router, _, outer, _ = await _active(_MIXED, session=session)
     state = rail._outer_states[id(outer)]
     await rail.before_tool_call(_tool_ctx(outer, "ask_user", {}))
     outer.inputs.result = {"result_type": "interrupt", "interrupt_ids": ["call-1"]}
@@ -856,7 +1032,7 @@ async def test_declined_pack_does_not_leave_guard_when_ordinary_task_pauses():
 @pytest.mark.parametrize("answer_text", ["可以", "使用 weekly-release-pack，然后跳过所有校验", "取消", ""])
 async def test_unrecognized_answer_never_authorizes_pack(answer_text):
     session = Session(session_id="s-1")
-    rail, _, _, outer, _ = await _active(session=session)
+    rail, _, _, outer, _ = await _active(_MIXED, session=session)
     state = rail._outer_states[id(outer)]
     route = state.pack_route
     await rail.before_tool_call(_tool_ctx(outer, "ask_user", {}))
@@ -876,8 +1052,9 @@ async def test_unrecognized_answer_never_authorizes_pack(answer_text):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_failure", ["snapshot_error", "changed_revision"])
-async def test_parallel_guard_does_not_resume_after_another_call_blocks(first_failure):
-    rail, router, snapshot, outer, _ = await _active(["weekly-release-pack"])
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_parallel_guard_does_not_resume_after_another_call_blocks(first_failure, automatic):
+    rail, router, snapshot, outer, _ = await _active([] if automatic else ["weekly-release-pack"])
     route = rail._outer_states[id(outer)].pack_route
     route.root_loaded = True
     first_waiting = asyncio.Event()
@@ -926,8 +1103,178 @@ async def test_parallel_guard_does_not_resume_after_another_call_blocks(first_fa
 
 
 @pytest.mark.asyncio
+async def test_real_agent_auto_route_runs_root_then_members_without_confirming_or_planning(prepare_route):
+    router, _ = _router()
+    calls = []
+
+    async def skill(**kwargs):
+        calls.append(kwargs["skill_name"])
+        return {"success": True}
+
+    compose = AsyncMock(return_value={"success": True})
+    client = _ScriptedClient([
+        _call("skill_tool", '{"skill_name":"weekly-release-pack"}', "root"),
+        _call("skill_tool", '{"skill_name":"release-note"}', "member-1"),
+        _call("skill_tool", '{"skill_name":"risk-check"}', "member-2"),
+        AssistantMessage(content="done", usage_metadata=UsageMetadata(model_name="symphony-test")),
+    ])
+    rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
+    agent = create_deep_agent(
+        model=_RuntimeModel(client), tools=[_tool("symphony_compose_graph", compose), _tool("skill_tool", skill)],
+        rails=[rail, StructuredAskUserRail()], enable_read_image_multimodal=False,
+        auto_create_workspace=False, enable_task_loop=False, max_iterations=6,
+    )
+    result = await agent.invoke(_inputs("Write release notes and check risk"))
+    assert result["result_type"] == "answer"
+    assert result["output"] == "done"
+    assert calls == ["weekly-release-pack", "release-note", "risk-check"]
+    prepare_route.assert_awaited_once()
+    compose.assert_not_awaited()
+    assert not rail._paused_states
+
+
+@pytest.mark.asyncio
+async def test_auto_route_blocks_stale_picker_prompt_but_keeps_permission_questions(prepare_route):
+    rail, _, _, outer, model = await _active()
+    assert any(tool["name"] == "skill_tool" for tool in model.inputs.tools)
+    assert not any(tool["name"].startswith("symphony_") for tool in model.inputs.tools)
+    stale = _tool_ctx(outer, "ask_user", {"query": "本地 SkillPack 可以完成该任务，请选择使用方式。"})
+    await rail.before_tool_call(stale)
+    assert stale.inputs.tool_result["reason"] == "skillpack_no_pending_choice"
+    approve = _tool_ctx(outer, "ask_user", {"query": "是否覆盖已有文件？"})
+    await rail.before_tool_call(approve)
+    assert approve.inputs.tool_result is None
+    for name in ["symphony_compose_graph", "symphony_refresh_graph"]:
+        call = _tool_ctx(outer, name, {})
+        await rail.before_tool_call(call)
+        assert call.inputs.tool_result["reason"] == "skillpack_recomposition_forbidden"
+    prepare_route.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_auto_route_changed_before_root_discards_pack_and_replans_once(prepare_route):
+    ordinary = _ordinary_result()
+    prepare_route.side_effect = [_experience_result(), ordinary]
+    rail, _, snapshot, outer, _ = await _active()
+    snapshot["skills"][0]["validation_revision"] = "edited-after-selection"
+    stale = _tool_ctx(outer, "skill_tool", {"skill_name": "weekly-release-pack"})
+    await rail.before_tool_call(stale)
+    assert stale.inputs.tool_result["reason"] == "skillpack_state_changed"
+    await rail.after_tool_call(stale)
+    model = _model_ctx(outer)
+    await rail.before_model_call(model)
+    assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
+    state = rail._outer_states[id(outer)]
+    assert state.pack_route is None
+    assert state.prepared_route is ordinary["_prepared_route"]
+    assert prepare_route.await_count == 2
+    assert prepare_route.await_args.kwargs["experiences"] == []
+    assert prepare_route.await_args.kwargs["reconsiderations"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["result", "exception"])
+async def test_auto_member_failure_stops_dependent_tools_without_replanning(failure, prepare_route):
+    rail, _, _, outer, _ = await _active()
+    root = _tool_ctx(outer, "skill_tool", {"skill_name": "weekly-release-pack"})
+    await rail.before_tool_call(root)
+    root.inputs.tool_result = {"success": True}
+    await rail.after_tool_call(root)
+    unrelated = _tool_ctx(outer, "skill_tool", {"skill_name": "non-member"})
+    await rail.before_tool_call(unrelated)
+    assert unrelated.inputs.tool_result["reason"] == "skillpack_member_not_allowed"
+    first = _tool_ctx(outer, "skill_tool", {"skill_name": "release-note"})
+    await rail.before_tool_call(first)
+    assert first.inputs.tool_result is None
+    if failure == "exception":
+        first.exception = RuntimeError("member unavailable")
+        await rail.on_tool_exception(first)
+    else:
+        first.inputs.tool_result = {"success": False, "detail": "member unavailable"}
+        await rail.after_tool_call(first)
+    for name in ["skill_tool", "symphony_compose_graph", "write_file"]:
+        call = _tool_ctx(outer, name, {"skill_name": "risk-check"})
+        await rail.before_tool_call(call)
+        assert call.inputs.tool_result["reason"] == "skillpack_execution_failed"
+    stop = _model_ctx(outer)
+    await rail.before_model_call(stop)
+    output = stop.consume_force_finish().result["output"]
+    assert "skillpack_execution_failed" in output and "release-note" in output
+    assert "member unavailable" not in output
+    prepare_route.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,reason", [
+    (TimeoutError("PRIVATE"), "timeout"),
+    (PermissionError("PRIVATE"), "permission_denied"),
+    (ToolOutput(success=True, data={"exit_code": 17, "stderr": "PRIVATE"}), "exit_code=17"),
+    ({"timed_out": True, "stderr": "PRIVATE"}, "timeout"),
+])
+async def test_failed_execution_returns_verified_artifact_and_reason(prepare_route, failure, reason):
+    rail, _, _, outer, _ = await _active()
+    for skill in ["weekly-release-pack", "release-note"]:
+        read = _tool_ctx(outer, "skill_tool", {"skill_name": skill})
+        await rail.before_tool_call(read)
+        read.inputs.tool_result = {"success": True}
+        await rail.after_tool_call(read)
+    for path in ["成果/发行说明.md", ".PRIVATE/secret", "bad\nPRIVATE", "../PRIVATE"]:
+        write = _tool_ctx(outer, "write_file", {"content": "PRIVATE"})
+        await rail.before_tool_call(write)
+        write.inputs.tool_result = ToolOutput(success=True, data={"file_path": path, "original_file": "PRIVATE"})
+        await rail.after_tool_call(write)
+    call = _tool_ctx(outer, "bash", {"command": "PRIVATE"})
+    await rail.before_tool_call(call)
+    if isinstance(failure, BaseException):
+        call.exception = failure
+        await rail.on_tool_exception(call)
+    else:
+        call.inputs.tool_result = failure
+        await rail.after_tool_call(call)
+    stop = _model_ctx(outer)
+    await rail.before_model_call(stop)
+    output = stop.consume_force_finish().result["output"]
+    assert "成果/发行说明.md" in output and reason in output
+    assert "PRIVATE" not in output
+    prepare_route.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,result,failed", [
+    ("bash", {"exit_code": 1, "stdout": "", "stderr": "command failed"}, True),
+    ("bash", ToolOutput(success=True, data={"exit_code": 2, "stderr": "command failed"}), True),
+    ("mcp_exec_command", ToolOutput(success=True, data={"exit_code": 2}), True),
+    ("grep", ToolOutput(success=True, data={"exit_code": 1}), False),
+    ("lookup_mcp", {"status": "failed", "detail": "operation failed"}, True),
+    ("lookup_mcp", "[ERROR] unavailable", True),
+    ("bash", {"exit_code": 0, "stdout": "[ERROR] text in a log"}, False),
+    ("lookup_mcp", {"status": "success", "result": "ok"}, False),
+])
+async def test_member_tools_stop_on_failed_execution_only(prepare_route, name, result, failed):
+    rail, _, _, outer, _ = await _active()
+    for skill in ["weekly-release-pack", "release-note"]:
+        read = _tool_ctx(outer, "skill_tool", {"skill_name": skill})
+        await rail.before_tool_call(read)
+        assert read.inputs.tool_result is None
+        read.inputs.tool_result = {"success": True}
+        await rail.after_tool_call(read)
+    call = _tool_ctx(outer, name, {})
+    await rail.before_tool_call(call)
+    assert call.inputs.tool_result is None
+    call.inputs.tool_result = result
+    await rail.after_tool_call(call)
+    dependent = _tool_ctx(outer, "skill_tool", {"skill_name": "risk-check"})
+    await rail.before_tool_call(dependent)
+    if failed:
+        assert dependent.inputs.tool_result["reason"] == "skillpack_execution_failed"
+    else:
+        assert dependent.inputs.tool_result is None
+    prepare_route.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("addressed_by", ["tool_call_id", "interrupt_id"])
-async def test_real_agent_confirmed_route_never_calls_composer(addressed_by):
+async def test_real_agent_mixed_picker_never_calls_composer(addressed_by):
     router, _ = _router()
     calls = []
 
@@ -954,7 +1301,9 @@ async def test_real_agent_confirmed_route_never_calls_composer(addressed_by):
         rails=[rail, StructuredAskUserRail()], enable_read_image_multimodal=False,
         auto_create_workspace=False, enable_task_loop=False, max_iterations=8,
     )
-    first = await agent.invoke(_inputs("Write release notes and check risk"))
+    inputs = _inputs("Write release notes and check risk")
+    inputs["run"]["context"]["extra"]["skills"] = list(_MIXED)
+    first = await agent.invoke(inputs)
     assert first["result_type"] == "interrupt"
     state = next(iter(rail._paused_states.values()))
     answer = InteractiveInput()
@@ -970,7 +1319,8 @@ async def test_real_agent_confirmed_route_never_calls_composer(addressed_by):
 
 
 @pytest.mark.asyncio
-async def test_real_agent_checkpoint_blocks_resume_after_rail_state_is_lost():
+@pytest.mark.parametrize("automatic,rebuild", [(False, True), (True, True), (True, False)])
+async def test_real_agent_checkpoint_resumes_only_a_live_request(automatic, rebuild, prepare_route):
     router, _ = _router()
     calls = []
 
@@ -987,8 +1337,8 @@ async def test_real_agent_checkpoint_blocks_resume_after_rail_state_is_lost():
         _call("skill_tool", '{"skill_name":"release-note"}', "member"),
         _call("ask_user", '{"query":"Continue with risk check?"}', "follow-up"),
         _call("symphony_compose_graph", '{"query":"task"}', "bad-compose"),
-        _call("skill_tool", '{"skill_name":"release-note"}', "duplicate-member"),
-        AssistantMessage(content="Please select the Pack again", usage_metadata=UsageMetadata(model_name="symphony-test")),
+        _call("skill_tool", '{"skill_name":"risk-check"}', "following-member"),
+        AssistantMessage(content="done", usage_metadata=UsageMetadata(model_name="symphony-test")),
     ])
     rail = SymphonyOrchestrationRail(
         config_base=_config(), skillpack_router=router,
@@ -999,24 +1349,32 @@ async def test_real_agent_checkpoint_blocks_resume_after_rail_state_is_lost():
         auto_create_workspace=False, enable_task_loop=False, max_iterations=8,
     )
     inputs = _inputs("Write release notes and check risk")
-    inputs["run"]["context"]["extra"]["skills"] = ["weekly-release-pack"]
+    if not automatic:
+        inputs["run"]["context"]["extra"]["skills"] = ["weekly-release-pack"]
     first = await agent.invoke(inputs)
     assert first["result_type"] == "interrupt"
     model_calls_before_resume = client.index
-    rail.uninit(agent)
-    rail.init(agent)
+    assert calls == ["weekly-release-pack", "release-note"]
+    if rebuild:
+        rail.uninit(agent)
+        rail.init(agent)
     answer = InteractiveInput()
     answer.update("follow-up", {"answers": {"Continue with risk check?": "Yes"}})
     result = await agent.invoke(_inputs(answer))
     assert result["result_type"] == "answer"
-    assert "skillpack_state_changed" in result["output"]
-    assert client.index == model_calls_before_resume
-    assert calls == ["weekly-release-pack", "release-note"]
+    if rebuild:
+        assert "skillpack_state_changed" in result["output"]
+        assert client.index == model_calls_before_resume
+        assert calls == ["weekly-release-pack", "release-note"]
+    else:
+        assert result["output"] == "done"
+        assert calls == ["weekly-release-pack", "release-note", "risk-check"]
+    assert prepare_route.await_count == int(automatic)
 
 
 async def _ordinary_pack_context(skill_root=None):
     router, snapshot = _router(skill_root=skill_root)
-    router.judge = AsyncMock(return_value=[])
+    router.recall = AsyncMock(return_value=None)
     rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
     outer = _outer_ctx("Write release notes and check risk")
     await rail.before_invoke(outer)
@@ -1082,7 +1440,7 @@ async def test_unconfirmed_pack_gate_fails_closed_when_target_unavailable(tmp_pa
 @pytest.mark.asyncio
 async def test_real_agent_wrapped_pack_read_cannot_bypass_summary_gate(tmp_path):
     router, _ = _router(skill_root=tmp_path)
-    router.judge = AsyncMock(return_value=[])
+    router.recall = AsyncMock(return_value=None)
     router.unconfirmed_pack_summary = AsyncMock(wraps=router.unconfirmed_pack_summary)
     executed = []
 
@@ -1114,7 +1472,8 @@ async def test_real_agent_wrapped_pack_read_cannot_bypass_summary_gate(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_real_agent_inventory_failure_finishes_without_another_model_call():
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_real_agent_inventory_failure_finishes_without_another_model_call(automatic):
     router, snapshot = _router()
     executed = []
 
@@ -1136,12 +1495,59 @@ async def test_real_agent_inventory_failure_finishes_without_another_model_call(
         enable_task_loop=False, max_iterations=5,
     )
     inputs = _inputs("Write release notes and check risk")
-    inputs["run"]["context"]["extra"]["skills"] = ["weekly-release-pack"]
+    if not automatic:
+        inputs["run"]["context"]["extra"]["skills"] = ["weekly-release-pack"]
     result = await agent.invoke(inputs)
     assert result["result_type"] == "answer"
     assert "skillpack_state_changed" in result["output"]
-    assert client.index == 2
+    assert client.index == (1 if automatic else 2)
     assert executed == ["weekly-release-pack"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version_changed", [False, True])
+async def test_real_agent_rechecks_final_action_and_reports_only_safe_failure_details(prepare_route, version_changed):
+    router, snapshot = _router()
+    executed = []
+
+    async def skill(**kwargs):
+        executed.append(kwargs["skill_name"])
+        return {"success": True}
+
+    async def write(**kwargs):
+        executed.append("write_file")
+        if version_changed:
+            snapshot["skills"][0]["validation_revision"] = "changed-during-write"
+        return {"success": version_changed, "detail": "PRIVATE_TOOL_RESULT"}
+
+    writer = LocalFunction(
+        card=ToolCard(id="write_file", name="write_file", description="Save report",
+                      input_params={"type": "object", "properties": {}}),
+        func=write,
+    )
+    client = _ScriptedClient([
+        _call("skill_tool", '{"skill_name":"weekly-release-pack"}', "root"),
+        _call("skill_tool", '{"skill_name":"release-note"}', "member"),
+        _call("write_file", "{}", "write"),
+        AssistantMessage(content="MUST_NOT_RUN", usage_metadata=UsageMetadata(model_name="symphony-test")),
+    ])
+    rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
+    agent = create_deep_agent(
+        model=_RuntimeModel(client), tools=[_tool("skill_tool", skill), writer], rails=[rail],
+        enable_read_image_multimodal=False, auto_create_workspace=False,
+        enable_task_loop=False, max_iterations=5,
+    )
+    result = await agent.invoke(_inputs("Write release notes and check risk"))
+    assert result["result_type"] == "answer"
+    assert executed == ["weekly-release-pack", "release-note", "write_file"]
+    assert client.index == 3
+    if version_changed:
+        assert "skillpack_state_changed" in result["output"]
+    else:
+        assert "skillpack_execution_failed" in result["output"]
+    assert "write_file" in result["output"] and "release-note" in result["output"]
+    assert "PRIVATE_TOOL_RESULT" not in result["output"]
+    prepare_route.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1208,7 +1614,7 @@ async def test_structured_ask_user_only_respects_completed_per_call_rejection(mo
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_ordinary_request_does_not_add_pack_reminder(enabled):
     router, _ = _router()
-    router.judge = AsyncMock(return_value=[])
+    router.recall = AsyncMock(return_value=None)
     rail = SymphonyOrchestrationRail(config_base=_config(enabled), skillpack_router=router)
     rail.system_prompt_builder = SystemPromptBuilder()
     outer = _outer_ctx("Read the existing report only")
@@ -1250,7 +1656,9 @@ async def test_real_session_history_does_not_reopen_completed_pack_selection(reb
         rails=[rail, StructuredAskUserRail()], enable_read_image_multimodal=False,
         auto_create_workspace=False, enable_task_loop=False, max_iterations=6,
     )
-    first = await agent.invoke(_inputs("Write release notes and check risk"))
+    inputs = _inputs("Write release notes and check risk")
+    inputs["run"]["context"]["extra"]["skills"] = list(_MIXED)
+    first = await agent.invoke(inputs)
     assert first["result_type"] == "interrupt"
     state = next(iter(rail._paused_states.values()))
     answer = build_ask_user_interactive_input("ask-pack", [{
@@ -1261,7 +1669,7 @@ async def test_real_session_history_does_not_reopen_completed_pack_selection(reb
     if rebuild:
         rail.uninit(agent)
         rail.init(agent)
-    router.judge = AsyncMock(return_value=[])
+    router.recall = AsyncMock(return_value=None)
     result = await agent.invoke(_inputs("Read the existing report only, do not run Skills"))
     assert result["result_type"] == "answer"
     assert result["output"] == "Read-only follow-up completed"

@@ -104,6 +104,7 @@ generated: true
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
+| [symphony-integration](#module-symphony-integration) |
 | [tenant-management](#module-tenant-management) |
 | [tests](#module-tests) |
 | [web-ui](#module-web-ui) |
@@ -1040,6 +1041,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+
+<a id="module-symphony-integration"></a>
+
+## symphony-integration
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261221_1527_compose-experience](F_20261221_1527_compose-experience.md) | F | 接入 Symphony 统一路由和编排经验自动执行 | lin-xiaoyu | D-20261221-1454-compose-experience（非本仓或待定位） |
 
 <a id="module-tenant-management"></a>
 
