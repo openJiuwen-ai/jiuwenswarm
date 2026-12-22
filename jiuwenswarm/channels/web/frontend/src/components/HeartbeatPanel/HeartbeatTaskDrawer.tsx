@@ -62,6 +62,8 @@ interface HeartbeatTaskDrawerProps {
 export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, error, onSubmit, onCancel }: HeartbeatTaskDrawerProps) {
   const { t } = useTranslation();
   const [form, setForm] = useState<HeartbeatTaskFormValue>(initial);
+  // A blank input while editing a finite limit must not enable unlimited runs.
+  const [maxRunsUnlimited, setMaxRunsUnlimited] = useState(initial.maxRuns === null);
 
   // 「只触发一次」时用户可能停在抽屉里直到所选时间自然过期。每 10s 触发一次重渲染，
   // 让下方日期/时间选择器的禁选范围、以及提交前的「已过期」拦截随真实时间推进即时刷新。
@@ -76,13 +78,13 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
 
   // once 模式只触发一次，「最大触发次数」没有意义，整块不显示，提交时也强制 null
   const isOnce = form.schedule.kind === 'once';
-  const maxRunsUnlimited = form.maxRuns === null;
 
   const missingFieldLabels: string[] = [];
   if (!form.name.trim()) missingFieldLabels.push(t('heartbeat.drawer.fieldName'));
   if (form.name.length > NAME_MAX_LENGTH) missingFieldLabels.push(t('heartbeat.drawer.fieldNameTooLong'));
   if (!form.prompt.trim()) missingFieldLabels.push(t('heartbeat.drawer.fieldPrompt'));
   if (form.prompt.length > PROMPT_MAX_LENGTH) missingFieldLabels.push(t('heartbeat.drawer.fieldPromptTooLong'));
+  if (!isOnce && !maxRunsUnlimited && form.maxRuns === null) missingFieldLabels.push(t('heartbeat.drawer.fieldMaxRuns'));
   if (form.schedule.kind === 'cron') {
     const cronCheck = validateHeartbeatCronExpr(form.schedule.cronExpr);
     if (!form.schedule.cronExpr.trim() || !cronCheck.valid) missingFieldLabels.push(t('heartbeat.drawer.fieldSchedule'));
@@ -168,7 +170,7 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
             <input
               type="number"
               min={1}
-              value={maxRunsUnlimited ? '' : (form.maxRuns ?? '')}
+              value={form.maxRuns ?? ''}
               disabled={maxRunsUnlimited}
               onChange={(e) => setForm({ ...form, maxRuns: e.target.value === '' ? null : Math.max(1, Number(e.target.value)) })}
               className="w-24 rounded-md border border-border bg-card px-2 py-1.5 text-sm disabled:cursor-not-allowed disabled:bg-bg-muted disabled:opacity-60"
@@ -176,9 +178,10 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
             />
             <Switch
               checked={maxRunsUnlimited}
-              onChange={(unlimited) =>
-                setForm({ ...form, maxRuns: unlimited ? null : (form.maxRuns ?? meta.limits.default_max_runs) })
-              }
+              onChange={(unlimited) => {
+                setMaxRunsUnlimited(unlimited);
+                setForm({ ...form, maxRuns: unlimited ? null : meta.limits.default_max_runs });
+              }}
               title={t('heartbeat.drawer.fieldMaxRunsUnlimitedOption') ?? undefined}
             />
             <span className="text-sm text-text-muted" data-testid="heartbeat-panel-max-runs-unlimited-label">

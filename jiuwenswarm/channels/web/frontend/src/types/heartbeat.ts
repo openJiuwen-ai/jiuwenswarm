@@ -95,7 +95,7 @@ export interface HeartbeatMeta {
     min_interval_seconds: number;
     max_active_jobs_per_session: number;
     max_active_jobs_global: number;
-    default_max_runs: number;
+    default_max_runs: number | null;
     default_concurrency_policy: HeartbeatConcurrencyPolicy;
     default_session_deleted_policy: HeartbeatSessionDeletedPolicy;
   };
