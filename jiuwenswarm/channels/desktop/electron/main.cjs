@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
+const { applyPackagedPtcEnvironment } = require('./ptc_runtime.cjs');
 const { reserveLoopbackPortSync, waitForOwnedCdpTarget } = require('./cdp_port.cjs');
 const { createShareImageExporter } = require('./share_image_export.cjs');
 const { registerDisplayMediaHandler } = require('./display_media_picker.cjs');
@@ -278,11 +279,14 @@ function spawnService(name, ports, extraArgs = []) {
   // Keep the guard, spawn and registration synchronous with the shutdown snapshot.
   assertServiceStartAllowed();
   const { command, args } = serviceCommand(name, extraArgs);
-  const env = {
-    ...process.env,
-    JIUWENSWARM_DESKTOP: '1',
-    JIUWENSWARM_ELECTRON: '1',
-  };
+  const env = applyPackagedPtcEnvironment(
+    {
+      ...process.env,
+      JIUWENSWARM_DESKTOP: '1',
+      JIUWENSWARM_ELECTRON: '1',
+    },
+    { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath },
+  );
   if (hasCdp && browserTargetResolver && !forceManagedBrowser) {
     const targetMcpDiagnosticLog = path.join(
       app.getPath('home'),

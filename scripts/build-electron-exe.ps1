@@ -42,6 +42,7 @@ $PreviousProcessorArchitecture = $env:PROCESSOR_ARCHITECTURE
 $env:PROCESSOR_ARCHITECTURE = "AMD64"
 Import-Module (Join-Path $PSScriptRoot "build-ptc-v8.psm1") -Force
 $PtcBuildEnabled = Get-PtcBuildEnabled
+$PtcRuntimeEnabled = $false
 
 try {
 
@@ -647,6 +648,7 @@ if ($FrontendOnly) {
     Write-Host "`n[4/6] Skipping PyInstaller (FrontendOnly)" -ForegroundColor Gray
 } elseif ($ReuseBackend -and (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
     Write-Host "`n[4/6] Reusing existing PyInstaller backend: $BackendDist" -ForegroundColor Yellow
+    $PtcRuntimeEnabled = Test-Path -LiteralPath (Join-Path $BackendDist ".ptc-enabled") -PathType Leaf
 } else {
     Write-Host "`n[4/6] Running PyInstaller (backend)..." -ForegroundColor Yellow
     # Use an extended local path when collecting deeply nested runtime data.
@@ -655,8 +657,17 @@ if ($FrontendOnly) {
     # the root lockfile; do not let uv run resync it away before PyInstaller.
     uv run --no-sync pyinstaller scripts\jiuwenswarm.spec --noconfirm --distpath $CollectDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $PtcRuntimeEnabled = $PtcBuildEnabled
     if (-not (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
         throw "PyInstaller output not found: $BackendDist\$BuildExecutableNameWindows"
+    }
+
+    # Persist the capability on the PyInstaller output for subsequent -ReuseBackend builds.
+    $PtcMarkerPath = Join-Path $BackendDist ".ptc-enabled"
+    if ($PtcRuntimeEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } elseif (Test-Path -LiteralPath $PtcMarkerPath -PathType Leaf) {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force
     }
 
     # Verify the actual frozen runtime, not only the source configuration
@@ -810,6 +821,7 @@ New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, launch.cjs, target_mcp_wrapper.cjs)
 Write-Host "  Copying Electron desktop shell..." -ForegroundColor Gray
 Copy-Item -Path (Join-Path $DesktopDir "main.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "ptc_runtime.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "update_shutdown.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "startup_store.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "startup_surface.cjs") -Destination $AppDir -Force
@@ -851,6 +863,14 @@ if (-not $FrontendOnly) {
     $BackendDir = Join-Path $ElectronAppDir "resources\backend"
     New-Item -ItemType Directory -Path $BackendDir -Force | Out-Null
     Copy-Item -Path (Join-Path $BackendDist "*") -Destination $BackendDir -Recurse -Force
+
+    # Mirror the capability recorded by the backend build or recovered from its marker.
+    $PtcMarkerPath = Join-Path $BackendDir ".ptc-enabled"
+    if ($PtcRuntimeEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } else {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force -ErrorAction SilentlyContinue
+    }
 
     # Node/uv 运行时绑进后端 exe 目录（resources\backend），与 Python 独立包
     # （dist\<包名>\runtime\...）同一契约：冻结入口统一在 <后端 exe 目录>\runtime\
@@ -929,6 +949,7 @@ if ($FrontendOnly) {
 $RequiredFiles = @(
     (Join-Path $ElectronAppDir $ShellExeName),
     (Join-Path $AppDir "main.cjs"),
+    (Join-Path $AppDir "ptc_runtime.cjs"),
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
     (Join-Path $AppDir "browser_downloads.cjs"),
@@ -947,6 +968,9 @@ $RequiredFiles = @(
 )
 if (-not $FrontendOnly) {
     $RequiredFiles += Join-Path $BackendDir $BuildExecutableNameWindows
+    if ($PtcRuntimeEnabled) {
+        $RequiredFiles += Join-Path $BackendDir ".ptc-enabled"
+    }
     if (Test-Truthy $BundleNode) {
         $RequiredFiles += Join-Path $BackendDir "runtime\node-runtime\node.exe"
     }
