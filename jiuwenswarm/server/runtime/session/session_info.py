@@ -59,6 +59,7 @@ def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
         "model_selection": deepcopy(meta.get("model_selection")),
         **({"model_mode": meta["model_mode"]} if meta.get("model_mode") in ("auto", "manual") else {}),
         "moa_enabled": meta.get("moa_enabled") is True,
+        "moa_model_enabled": meta.get("moa_model_enabled") is not False,
         "work_mode": str(meta.get("work_mode") or DEFAULT_WEB_WORK_MODE),
         "history_path": str(meta.get("history_path", "")),
         "lifecycle_operation": meta.get("lifecycle_operation"),

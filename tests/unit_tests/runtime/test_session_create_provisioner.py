@@ -1283,3 +1283,60 @@ async def test_web_project_roots_survive_promotion_and_cold_restore(monkeypatch,
         assert env.findtext("cwd") == primary
         assert [root.text for root in env.findall("filesystem/workspace_roots/root")] == [primary, other]
         assert f"# Project instructions (AGENTS.md)\n\n{Path(primary).name}" in rendered
+
+
+@pytest.mark.asyncio
+async def test_failover_create_persists_intent_and_bypasses_warm_pool(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    config = {"models": {
+        "defaults": [{
+            "model_id": f"member-{index}", "is_default": index == 0,
+            "model_client_config": {
+                "model_name": f"member-model-{index}", "client_provider": "OpenAI",
+                "api_base": "https://example.test/v1", "api_key": "fixture-credential",
+            },
+        } for index in range(2)],
+        "groups": [{
+            "model_group_id": "failover-group", "enabled": True,
+            "routes": [{"route_id": f"route-{index}", "model_id": f"member-{index}"}
+                       for index in range(2)],
+        }],
+    }}
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    provisioner = _provisioner(state)
+    original_claim = provisioner._agent_manager.claim_prewarmed_session
+    claim_kwargs = {}
+
+    async def claim(**kwargs):
+        claim_kwargs.update(kwargs)
+        return await original_claim(**kwargs)
+
+    monkeypatch.setattr(provisioner._agent_manager, "claim_prewarmed_session", claim)
+    prepared = await provisioner.prepare_session_create(_input(
+        model_selection={"type": "model_group", "id": "failover-group"},
+        moa_model_enabled=False,
+    ))
+    try:
+        assert claim_kwargs["prewarm_eligible"] is False
+        assert prepared.result.moa_enabled is False
+        assert prepared.result.moa_model_enabled is False
+        metadata = get_session_metadata(prepared.result.session_id)
+        assert metadata["moa_enabled"] is False
+        assert metadata["moa_model_enabled"] is False
+        assert metadata["model_selection"]["id"] == "failover-group"
+    finally:
+        await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.parametrize("value", ["false", 0, None])
+def test_session_create_input_validates_moa_model_enabled(value):
+    if value is None:
+        assert SessionCreateInput(channel_id="web").moa_model_enabled is None
+    else:
+        with pytest.raises(TypeError, match="moa_model_enabled"):
+            SessionCreateInput(channel_id="web", moa_model_enabled=value)

@@ -57,6 +57,8 @@ export interface Session {
   model_selection?: ModelSelection | null;
   /** Legacy server metadata; collaboration is derived from feature settings and model_selection. */
   moa_enabled?: boolean;
+  /** Persisted user intent for a single-agent model group: true = MoA, false = failover. */
+  moa_model_enabled?: boolean;
   mode: AgentMode;
   /** WebSocket metadata can omit activity when execution recovery has no current snapshot. */
   status?: SessionStatus;
