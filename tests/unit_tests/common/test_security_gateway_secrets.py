@@ -28,11 +28,34 @@ def _sg_env(tmp_path, monkeypatch):
         "JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(tmp_path / "vault")
     )
     monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
     sg.reset_security_gateway_for_tests()
     config_module._YAML_PARSE_CACHE.clear()
     yield
     sg.reset_security_gateway_for_tests()
     config_module._YAML_PARSE_CACHE.clear()
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [("agentos", True), ("desktop", False), ("", False)],
+)
+def test_gateway_enabled_defaults_to_runtime_profile(monkeypatch, profile, expected) -> None:
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", raising=False)
+    if profile:
+        monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", profile)
+    else:
+        monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
+
+    assert sg.security_gateway_enabled() is expected
+
+
+def test_agentos_runtime_default_can_be_disabled_explicitly(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", "0")
+
+    assert sg.security_gateway_enabled() is False
 
 
 def _store(model_id: str = "mdl-test", value: str = "sk-test", api_base: str = "") -> str:
