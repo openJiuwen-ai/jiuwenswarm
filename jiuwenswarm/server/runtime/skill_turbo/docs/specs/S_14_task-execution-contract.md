@@ -3,7 +3,7 @@
 | 元信息 | 内容 |
 |---|---|
 | Spec ID | S_14 |
-| 修订日期 | 2026-12-04 |
+| 修订日期 | 2026-12-21 |
 | 关联 | [[S_09]]、[[S_11]]、[[S_12]]、[[S_13]] |
 
 ## 范围
@@ -33,7 +33,7 @@ bind_skill_turbo_context 的 execution_turn 通道绑定；成功、异常和 in
 
 ## 不变量
 
-缺少已保存请求/契约时沿用现有无契约行为，本轮不增加阻断；单段、批次和 full 范围函数规则保持原样。
+缺少已保存请求/契约时沿用现有无契约行为，本轮不增加阻断；单段和批次范围函数规则保持原样。
 finish_call 在当前工具视图为空或缺少对应 source_id 时记录 warning 并原样返回业务结果；
 不依赖恢复输入中的旧契约补造上下文、完成记录或任务完成状态。
 TaskExecutionRail 与 FlashTodoRail 原有展示、提醒、待办管理保持；业务完成判定不在两个 Rail 中复制。
@@ -53,7 +53,7 @@ TaskExecutionRail 与 FlashTodoRail 原有展示、提醒、待办管理保持�
 ## 执行约束
 
 - 每个必需阶段标记 standard/turbo；仅交付中间产物与仅限制加速阶段分别表达。
-- 单段、显式批次、auto_next 展开后的实际列表、full 和恢复均在业务副作用前验证。
+- 单段、显式批次、auto_next 展开后的实际列表和恢复均在业务副作用前验证。
 - 默认 auto_batch 在有限范围内只组成连续获准的阶段；显式越界请求拒绝。
 - 引擎覆盖 query 为原始任务，受保护 execution_contract 不能由 params、上游 facts 或文件覆盖。
 - 标准准备通过真实业务交接文件验证，不伪造 Turbo producer。
@@ -82,7 +82,7 @@ allowed_accelerators、task_progress 和保留模式的接续说明放入实际�
 outer_work_remaining 将契约未完成状态计入，不能因 Flash 没有普通 Rail 的 todo ContextVar 就返回 false。
 
 Agent 按 next_action.mode 执行：standard 用原技能工具完成前置并按后段声明提供真实文件，随后回到
-获准 turbo 阶段；不重复提交越界组合、不切换 full、不用标准工作替代明确要求加速的阶段。
+获准 turbo 阶段；不重复提交越界组合、不用标准工作替代明确要求加速的阶段。
 无法履行既定方式时报告受阻并保留未完成；复用既有 Agent 循环，不新增重试或调度机制。
 
 ## 修改检查单
@@ -92,5 +92,5 @@ Agent 按 next_action.mode 执行：standard 用原技能工具完成前置并�
 
 ## 验证
 
-覆盖无范围限制、单阶段、两阶段、不连续阶段、full 越界、query 改写、声明变化、恢复、阶段成功未发送、
+覆盖无范围限制、单阶段、两阶段、不连续阶段、非法入口、query 改写、声明变化、恢复、阶段成功未发送、
 发送失败/成功、文件变化、标准准备交接、导出不改正文，以及原有批次与 HITL 回归。

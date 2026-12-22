@@ -64,7 +64,7 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 2. **plan.started 必须最先**：execute_plan_stream 在 root 准备前即 yield；前端依赖它创建规划流根节点。
 3. **`_make_chunk` 是 AgentResponseChunk 唯一构造出口**：所有 `_make_*` 系列集中经它构造（request_id / channel_id / payload / is_complete），防止字段漂移。
 4. **内部 task.start / task.complete 与 chat.\* 保持 FIFO 同序**；内部三类 task 事件均不得从公开工具向父会话或 OOB 外发。
-5. **所有 Turbo 技能的内部阶段行统一隐藏**：公开工具在 legacy、`__full__`、显式单段、自动组批、显式批次及恢复路径中，一律拦截 task.start / task.complete / task.update，并在其余事件的副本上剥离 `task_` 前缀 task_id；不依赖技能名或外层 todo 状态。正文、思考、工具、usage、产物及交互继续按原协议处理。内部 task_states、节点回调及断点不变；禁止 OOB 或终止性出口补发内部任务快照。[[B_03]] 的工具侧补发策略由 [[F_12]] 替代。
+5. **所有 Turbo 技能的内部阶段行统一隐藏**：公开工具在 旧版 PPT query、显式单段、自动组批、显式批次及恢复路径中，一律拦截 task.start / task.complete / task.update，并在其余事件的副本上剥离 `task_` 前缀 task_id；不依赖技能名或外层 todo 状态。正文、思考、工具、usage、产物及交互继续按原协议处理。内部 task_states、节点回调及断点不变；禁止 OOB 或终止性出口补发内部任务快照。[[B_03]] 的工具侧补发策略由 [[F_12]] 替代。
 6. **暂停态禁止终态帧**：executor 的 AbortError 分支零终态帧（无 plan.finished / 无 complete / 无 chat.error / 无 chat.final），直接 raise；由 adapter 以 `chat.invocation_paused`（is_complete=True）终结。executor 从不构造 chat.final——"谁发终帧"是两层契约。
 7. **异常退出统一 flush 生命周期事件**：FallbackContractError / FallbackLimitExceededError / AbortError / 普通异常四分支均先排空 deferred + drain task 事件再 raise / 事件化；唯一例外 CancelledError / KeyboardInterrupt 直接 raise（现状）。
 8. **缓冲集合封闭**：仅 `chat.delta` / `chat.reasoning` 可缓冲（`_BUFFERABLE_EVENT_TYPES`）；首个 chunk 立即发（低首字延迟）；非缓冲事件透传前必须先 flush 全部缓冲。
@@ -290,7 +290,7 @@ execute_plan_stream 消费循环对 chat.delta / chat.reasoning 按 (source_id, 
 1. **内部预置任务列表**：`_initialize_pending_tasks` 为每个 depth=1 subplan 分配 `task_{uuid8}`（pending）并立即发全量快照（仅内部执行流保留全量待办）；resume 时 `_restore_task_states_from_snapshot` 按 task_content / task_index 双键对齐**复用原 task_id**（防前端叠第二套 Stage）。
 2. **FIFO + deferred**：task 事件入 `_task_events_queue_var`，`_drain_task_event_chunks` 排空；`_deferred_task_lifecycle_events` 把 task.start / task.update 先暂存，等阶段开始横幅入队后再 `_flush_deferred_task_lifecycle_events`（横幅先行约束）。
 3. **resume 重放抑制**：completed stage 跳过 start / complete；in_progress stage 跳过重复 start（判定内联于 `_before_subplan_execute`，技能侧"开始执行"横幅 resume 重入时正常重发，[[F_02]] D7）；`_park_later_in_progress_tasks` 保证同时只有一个 running。
-4. **统一展示边界**：工具转发前过滤三类内部 task 事件，其他输出剥内部 task_id。旧 query、__full__、显式单段、自动/显式批次及恢复均执行此策略。
+4. **统一展示边界**：工具转发前过滤三类内部 task 事件，其他输出剥内部 task_id。旧版 PPT query、显式单段、自动/显式批次及恢复均执行此策略。
 5. **禁止补发**：移除工具侧 OOB 推送、槽位 claim 和终态快照清算；内部状态不再占用外层槽位。历史记录不清理，外层 rail 的任务管理保持原行为。
 
 ### P4 终态收口
@@ -380,7 +380,7 @@ task_states 快照恢复（复用 task_id）→ 恢复首段发 task.update 快�
 | 18 | 中断态 tool_result 抑制 | StreamEventRail 中断态跳过 `_emit_tool_result`（卡片由 harness `__interaction__` 转换统一发出）——否则工具结果凭空出现 | 部分：test_skill_turbo_hitl_tie_rewrite_repro（TIE 改写侧击） |
 | 19 | task.update 快照一致性 | 全量快照必须深拷贝 + 按 task_index 排序；否则后到快照与前端列表顺序抖动、并发修改穿透 | 无直接断言 |
 | 20 | 横幅与 task.start 的时序耦合 | 横幅依赖 deferred 机制保持在 task.start 之前；技能侧横幅不带 `_bubble_progress` 标记则时序保证失效（魔法键协商是纯约定，[[S_04]]） | test_resume_skip_completed（deferred 用例组） |
-| 21 | 无外层 todo | 所有技能仍隐藏内部阶段行，避免默认条件导致阶段泄露 | test_all_turbo_runs_hide_inner_tasks_without_hiding_stage_messages / test_all_skill_full_entries_hide_only_stage_routing |
+| 21 | 无外层 todo | 所有技能仍隐藏内部阶段行，避免默认条件导致阶段泄露 | test_all_turbo_runs_hide_inner_tasks_without_hiding_stage_messages / test_legacy_query_hides_only_stage_routing |
 | 22 | 旧槽位登记遗留 | 不因旧登记补发终态快照，避免隐藏阶段行重新出现 | test_terminal_snapshot_does_not_reintroduce_stages_from_old_slot |
 
 ## 修改检查单
