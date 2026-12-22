@@ -525,6 +525,7 @@
       "retryFailed": "Retry failed nodes",
       "running": "Running…",
       "moreActions": "More run actions",
+      "referenceConflict": "Uploads changed in another session. Copy your unsaved edits, then reload the canvas to resume saving.",
       "restart": "Rerun workflow",
       "cancel": "Cancel"
     },
