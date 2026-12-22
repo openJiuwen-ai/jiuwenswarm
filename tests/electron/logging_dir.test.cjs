@@ -55,12 +55,29 @@ test('a logging section written on one line is read too', () => {
   assert.deepEqual(parseLoggingSection(config), { unifiedDir: 'D:/all', dirs: { channel: 'D:/c' } });
 });
 
+test('inline logging mappings accept whitespace before the first key', () => {
+  const flow = 'logging: { unified_dir: D:/all, channel: { dir: D:/c, channel: INFO } }\n';
+  assert.deepEqual(parseLoggingSection(flow), { unifiedDir: 'D:/all', dirs: { channel: 'D:/c' } });
+
+  const block = 'logging:\n  channel: { dir: D:/c }\n';
+  assert.deepEqual(parseLoggingSection(block), { unifiedDir: undefined, dirs: { channel: 'D:/c' } });
+});
+
+test('a level-only inline section leaves unified_dir in effect', () => {
+  const expected = { unifiedDir: 'service-logs', dirs: {} };
+  const block = 'logging:\n  unified_dir: service-logs\n  worker: {llm: WARNING}\n';
+  assert.deepEqual(parseLoggingSection(block), expected);
+
+  const flow = 'logging: {level: INFO, unified_dir: service-logs, worker: {llm: WARNING}}\n';
+  assert.deepEqual(parseLoggingSection(flow), expected);
+});
+
 test('any other form of the logging section leaves the settings empty', () => {
   assert.deepEqual(parseLoggingSection('{models: {}, logging: {unified_dir: D:/all}}'), { unifiedDir: undefined, dirs: {} });
   assert.deepEqual(parseLoggingSection('[logging, DEBUG]'), { unifiedDir: undefined, dirs: {} });
 });
 
-test('the logs of the desktop shell follow channel.dir, then unified_dir, then the default', () => {
+test('the logs of the desktop shell follow channel.dir, then unified_dir, then the default', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jw-logging-dir-'));
   try {
     const config = path.join(home, 'config.yaml');
@@ -79,6 +96,14 @@ test('the logs of the desktop shell follow channel.dir, then unified_dir, then t
       `logging:\n  level: INFO\n  unified_dir: logs-elsewhere\n  channel:\n    dir: "${path.join(home, 'desktop-logs')}"\n`,
     );
     assert.equal(desktopLogsDir(config, dataDir), path.join(home, 'desktop-logs', 'desktop'));
+
+    const userHome = path.join(home, 'user-home');
+    t.mock.method(os, 'homedir', () => userHome);
+    fs.writeFileSync(config, 'logging:\n  unified_dir: ~/service-logs\n');
+    assert.equal(desktopLogsDir(config, dataDir), path.join(userHome, 'service-logs', 'channel', 'desktop'));
+
+    fs.writeFileSync(config, 'logging:\n  unified_dir: service-logs\n  channel:\n    dir: ~/desktop-logs\n');
+    assert.equal(desktopLogsDir(config, dataDir), path.join(userHome, 'desktop-logs', 'desktop'));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

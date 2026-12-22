@@ -314,7 +314,7 @@ logging:
     gateway: WARNING        # File level for gateway.log
 ```
 
-In this example, the gateway uses `gateway-logs/` within the data directory. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux or `'D:\jiuwenswarm\logs'` on Windows. Relative paths resolve from the data directory.
+In this example, the gateway uses `gateway-logs/` within the data directory. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux or `'D:\jiuwenswarm\logs'` on Windows. Paths beginning with `~/` resolve from the user's home directory. Other relative paths resolve from the data directory.
 
 A usable service `dir` takes precedence over the default subdirectory within the log root. If a service directory is unavailable, the service reports it on the console and uses its default subdirectory. If `unified_dir` is unavailable, the log root is `logs/` in the data directory. The Electron desktop app uses `logs/channel/desktop/` in the data directory if its configured path is unavailable. Existing logs stay at their original paths.
 

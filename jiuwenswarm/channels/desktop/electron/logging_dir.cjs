@@ -8,6 +8,7 @@
 // logging section written on one line. With any other form the logs stay in their default location.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const DIRECTORY_NAMES = ['launcher', 'gateway', 'server', 'worker', 'channel', 'runtime', 'video'];
@@ -43,12 +44,12 @@ function scalarText(text) {
 
 // A directory written in the configuration, or undefined when nothing is written.
 function directoryValue(text) {
-  const value = scalarText(text);
+  const value = scalarText(text ?? '');
   return value === '' || value === '~' || value === 'null' ? undefined : value;
 }
 
 function flowValue(body, key) {
-  const match = new RegExp('(?:^|[{,]\\s*)' + key + '\\s*:\\s*(\\{[^}]*\\}|[^,}]*)').exec(body);
+  const match = new RegExp('(?:^|[{,]\\s*)' + key + '\\s*:\\s*(\\{[^}]*\\}|[^,}]*)').exec(body.trimStart());
   return match ? match[1] : undefined;
 }
 
@@ -59,9 +60,7 @@ function setDir(settings, name, text) {
 }
 
 function parseFlowLogging(body) {
-  const settings = { unifiedDir: undefined, dirs: {} };
-  const unifiedDir = flowValue(body, 'unified_dir');
-  if (unifiedDir !== undefined) settings.unifiedDir = directoryValue(unifiedDir);
+  const settings = { unifiedDir: directoryValue(flowValue(body, 'unified_dir')), dirs: {} };
   for (const name of DIRECTORY_NAMES) {
     const section = flowValue(body, name);
     if (section !== undefined && section.trimStart().startsWith('{')) {
@@ -113,6 +112,9 @@ function parseLoggingSection(text) {
 }
 
 function resolveDir(dir, dataDir) {
+  if (dir.startsWith('~/') || dir.startsWith('~' + path.sep)) {
+    return path.join(os.homedir(), dir.slice(2));
+  }
   return path.isAbsolute(dir) ? dir : path.join(dataDir, dir);
 }
 
