@@ -16,6 +16,7 @@ import { Switch } from '../Switch';
 import { SettingRow } from '../../features/settings/components/SettingRow';
 import { SettingItemRenderer } from '../../features/settings/components/SettingItemRenderer';
 import { personalContextCapacitySetting } from '../../features/settings/modules/personalContext/capacitySetting';
+import { personalContextAgentUseSetting } from '../../features/settings/modules/personalContext/agentUseSetting';
 import ModelPicker from '../ModelPicker';
 import { usePersonalContextStore } from '../../stores';
 import { useSessionStore } from '../../stores';
@@ -355,6 +356,10 @@ export function PersonalContextSettingsPanel({
 
         {masterEnabled && (
           <>
+            <SettingItemRenderer
+              item={personalContextAgentUseSetting}
+              disabled={!isConnected}
+            />
             {/* 采集个人上下文内容 */}
             <SettingRow
               title={t('personalContext.settings.enable')}

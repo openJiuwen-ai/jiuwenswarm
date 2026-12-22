@@ -43,6 +43,7 @@ import {
 import { seedAgentCatalog, useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import { getSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import { ExpertTeamBatchPicker } from './ExpertTeamBatchPicker';
+import { PersonalContextAgentUseSwitch } from '../PersonalContext/AgentUseSwitch';
 import { LeaderHarnessOption } from './LeaderHarnessOption';
 import {
   resolveTeamLeaderHarness,
@@ -1436,17 +1437,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   };
   const personalContextMasterEnabled = usePersonalContextStore(
     (s) => s.config.master_enabled ?? (s.config.collection_enabled || s.config.agent_use_enabled),
-  );
-  const agentUseEnabled = usePersonalContextStore((s) => s.config.agent_use_enabled);
-  const agentUsePending = usePersonalContextStore((s) => !!s.pendingWrites.agent_use_enabled);
-  const setAgentUseEnabled = usePersonalContextStore((s) => s.setAgentUseEnabled);
-  const toggleAgentUse = useCallback(
-    (next: boolean) => {
-      void setAgentUseEnabled(next).catch(() => {
-        // 静默：store 已做乐观回滚，失败不额外提示
-      });
-    },
-    [setAgentUseEnabled],
   );
   // Reactive selectors for swarmflow state. Using getState() inside render IIFEs
   // does not subscribe the component to store changes, leaving the Switch/UI stale
@@ -5623,12 +5613,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               <span className="chat-mode-select__icon chat-mode-select__icon--asset" aria-hidden="true">
                                 <PersonalContextIcon aria-hidden="true" />
                               </span>
-                              <span className="chat-mode-select__label">{t('personalContext.chat.toggleLabel')}</span>
+                              <span className="chat-mode-select__label">{t('settingsPanel.fields.agent_use_enabled.title')}</span>
                             </span>
-                            <Switch
-                              checked={agentUseEnabled}
-                              disabled={!isConnected || agentUsePending}
-                              onChange={toggleAgentUse}
+                            <PersonalContextAgentUseSwitch
+                              isConnected={isConnected}
+                              testId="chat-panel-personal-context-use-switch"
                             />
                           </div>
                         )}

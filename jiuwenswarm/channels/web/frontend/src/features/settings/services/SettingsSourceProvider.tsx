@@ -332,16 +332,25 @@ function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
   const config = usePersonalContextStore((state) => state.config);
   const pending = usePersonalContextStore((state) => state.pendingWrites);
   const setMaxContextSize = usePersonalContextStore((state) => state.setMaxContextSize);
+  const setAgentUseEnabled = usePersonalContextStore((state) => state.setAgentUseEnabled);
   const save = useCallback(async (updates: Record<string, SettingValue>) => {
+    if (Object.hasOwn(updates, 'agent_use_enabled')) {
+      await setAgentUseEnabled(updates.agent_use_enabled === true);
+      return;
+    }
     if (!Object.hasOwn(updates, 'max_context_size_mb')) return store.save(updates);
     const size = parseContextCapacity(updates.max_context_size_mb);
     if (Object.keys(updates).length !== 1 || size === null) {
       throw new Error(t('settingsPanel.fields.max_context_size_mb.invalid'));
     }
     await setMaxContextSize(size);
-  }, [setMaxContextSize, store, t]);
+  }, [setAgentUseEnabled, setMaxContextSize, store, t]);
   const controller = useMemo<SettingsSourceController>(() => ({
-    values: { ...state.values, ...state.pending, max_context_size_mb: config.max_context_size_mb ?? 50 },
+    values: {
+      ...state.values, ...state.pending,
+      max_context_size_mb: config.max_context_size_mb ?? 50,
+      agent_use_enabled: config.agent_use_enabled,
+    },
     savingKeys: new Set([
       ...Object.keys(pending).filter((key) => pending[key]),
       ...(state.loading ? ['vision_model_ref'] : Object.keys(state.pending)),
@@ -364,7 +373,7 @@ function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
         + (state.feedback.unconfirmed ? ` ${t('personalContext.vision.unconfirmed')}` : ''),
       error: state.feedback.state === 'error',
     } : undefined,
-  }), [config.max_context_size_mb, models, pending, save, state, t]);
+  }), [config.agent_use_enabled, config.max_context_size_mb, models, pending, save, state, t]);
   return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
 }
 

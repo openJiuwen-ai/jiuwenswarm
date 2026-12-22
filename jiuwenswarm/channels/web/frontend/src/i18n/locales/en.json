@@ -1777,6 +1777,10 @@
         "description": "When a single send does not name a language, the model follows this preference. Auto follows this turn's content.",
         "auto": "Auto"
       },
+      "agent_use_enabled": {
+        "title": "Use personal context in conversations",
+        "description": "Allow conversation agents to use your collected personal knowledge without changing collection."
+      },
       "max_context_size_mb": {
         "title": "Knowledge capacity (MB)",
         "description": "After collection, trim over-limit content to 60%.",
@@ -4344,9 +4348,6 @@
       "feature2Desc": "Smart detection of cross-references between nodes builds link chains automatically — click to travel freely between related nodes and original text.",
       "feature3Title": "Task integration · awaken graph context",
       "feature3Desc": "When running complex AI tasks or conversations, directly mount and retrieve graph knowledge for more accurate output and richer context."
-    },
-    "chat": {
-      "toggleLabel": "Personal Context"
     },
     "settings": {
       "title": "Context",
