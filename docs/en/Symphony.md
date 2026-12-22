@@ -520,6 +520,8 @@ If a Skill or SkillPack with the same name already exists when creating a Pack, 
 
 Installed Packs appear in My Skills and the task Skill picker. With a compatible Core, Symphony considers up to 12 eligible Packs alongside the other strategies. It selects one Pack only when the entire task needs that combination and all required inputs are available. After validation the agent loads the root instructions and runs the declared members without a reuse prompt.
 
+You can reuse an installed Pack before publishing the first skill graph. If neither the plan nor the execution record carries a graph snapshot, Symphony skips the observation for that run. It does not build a graph just to record the observation.
+
 Explicitly selecting one Pack still works. Multiple or mixed selections require a choice. Skipping or cancelling that choice continues ordinary task handling. Each request is assessed independently. Existing tool permissions still apply to writes and other side effects.
 
 Automatic routing has a 60-second deadline. With no eligible candidates, a timeout or an older Core, ordinary task handling continues. The `skill_tool` entry returns a read-only summary for an unselected Pack.

@@ -801,18 +801,24 @@ class SwarmSymphonyService:
         if not config.orchestration.experience_enabled or len(configured_skill_roots(config)) != 1:
             return
         runtime = self._runtime_for(config)
-        if isinstance(execution_graph.get("graph"), dict):
-            execution_graph = await asyncio.to_thread(
-                annotate_member_types, execution_graph, require_graph_skill_root(config),
+        # A first run can finish without a published graph. Never bind that
+        # execution to a later revision or claim an earlier trace's evidence.
+        trace_id = ""
+        if execution_graph.get("graph_snapshot") is None and (planned_graph or {}).get("graph_snapshot") is None:
+            logger.info("Skipping Symphony observation without an invoke-start graph snapshot")
+        else:
+            if isinstance(execution_graph.get("graph"), dict):
+                execution_graph = await asyncio.to_thread(
+                    annotate_member_types, execution_graph, require_graph_skill_root(config),
+                )
+            await runtime.submit_evolution(
+                planned_graph,
+                execution_graph,
+                session_id=session_id,
+                capture_mode=capture_mode,
             )
-        await runtime.submit_evolution(
-            planned_graph,
-            execution_graph,
-            session_id=session_id,
-            capture_mode=capture_mode,
-        )
+            trace_id = str(execution_graph.get("trace_id") or "")
         flow = runtime.flow
-        trace_id = str(execution_graph.get("trace_id") or "")
         evidence = flow.store.find_evidence(trace_id) if flow is not None and trace_id else None
         trace_recorded = False
         trace_user = ""
