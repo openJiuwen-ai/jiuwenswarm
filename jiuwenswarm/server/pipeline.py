@@ -54,6 +54,7 @@ from jiuwenswarm.server.request_summary_log import (
     STATUS_OK,
     build_summary_payload,
     classify_error_class,
+    consume_control_outcome,
     emit_request_summary,
 )
 from jiuwenswarm.server.runtime.swarm_skill_session import SwarmSkillSessionError
@@ -121,6 +122,7 @@ def _emit_monitoring_summary(
             perf=perf,
             hitl_wait_total_ms=hitl_wait_total_ms,
             hitl_wait_count=hitl_wait_count,
+            control_outcome=consume_control_outcome(),
         )
         emit_request_summary(payload)
     except Exception:

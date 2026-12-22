@@ -574,6 +574,7 @@ from jiuwenswarm.agents.harness.common.tools.todo_compat import (
     install_todo_modify_compat_patch,
 )
 from jiuwenswarm.common.openjiuwen_rail_compat import (
+    attach_output_accepts_steal,
     call_attach_output,
     filter_unsupported_kwargs,
     install_evolution_rail_kwargs_compat,
@@ -1221,6 +1222,12 @@ class JiuWenSwarmDeepAdapter:
     _deepresearch_requires_todo_owner: ClassVar[bool] = False
     # 只有实际 Flash Adapter 延迟图片 SDK 初始化，其他 Adapter 在构造时完成。
     _defer_image_sdk_imports: ClassVar[bool] = False
+    # chat.send 接管 output lease 的代际计数，接管方在抢占生效前自增；持有 lease 的流在流末
+    # 比对"自己拿到 lease 时的代际"即可得知已被接管。作用域与 lease 一致——都是本 adapter 的
+    # DeepAgent 实例：共享同一实例的多个会话之间也会互相接管，被打断的流同样需要得到提示，
+    # 所以不能按 session 分键。声明为类级默认值：单测与重建路径会绕过 __init__ 构造实例，
+    # 而每个请求的流末都会读取它。
+    _output_steal_generation: int = 0
     SESSION_ADAPTER_IDLE_TTL_SEC = _session_adapter_idle_ttl_default()
     SESSION_ADAPTER_EVICT_BATCH_SIZE = 3
     SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC = 30.0
@@ -14635,6 +14642,14 @@ class JiuWenSwarmDeepAdapter:
 
         return reasoning_only_empty_reply_fallback_text(self._resolve_runtime_language())
 
+    def _output_stolen_fallback(self) -> str:
+        if self._resolve_runtime_language() == "en":
+            return (
+                "This turn was interrupted by a newer message. "
+                "Please refer to the reply to that message."
+            )
+        return "本轮已被新消息打断，请以新任务的回复为准。"
+
 
     def _fill_reasoning_only_empty_final_if_needed(
         self,
@@ -18059,6 +18074,11 @@ class JiuWenSwarmDeepAdapter:
                 steal_output = self._should_steal_output_lease(
                     request.params, req_method=request.req_method
                 )
+                # 与流式路径同一规则：运行时不支持 steal 时不会发生接管，不自增；这里的
+                # 非流式请求同样可能接管一条正在输出的流，所以真实接管前必须自增。
+                steal_output = steal_output and attach_output_accepts_steal(self._instance)
+                if steal_output:
+                    self._output_steal_generation += 1
                 interaction_stream = await call_attach_output(
                     self._instance, steal=steal_output
                 )
@@ -18070,6 +18090,9 @@ class JiuWenSwarmDeepAdapter:
                             mode=dispatch_mode,
                         )
                     )
+                elif steal_output:
+                    # 没有拿到租约，这次没有发生接管：撤销自增。
+                    self._output_steal_generation -= 1
             if interaction_stream is None:
                 return AgentResponse(
                     request_id=request.request_id,
@@ -19687,7 +19710,10 @@ class JiuWenSwarmDeepAdapter:
                     is_complete=True,
                 )
 
+            # 本条流拿到 lease 时的代际；流末与当前值不一致，说明持有期间被新 chat.send 接管。
+            stream_steal_generation: int | None = None
             if pending_goal_op is not None:
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await self._instance.attach_output()
                 control = await self._dispatch_goal_control(
                     action=str(pending_goal_op.get("action") or "get"),
@@ -19790,6 +19816,7 @@ class JiuWenSwarmDeepAdapter:
                             yield chunk
                         interaction_stream_abort = False
                         return
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await self._instance.attach_output()
                 if interaction_stream is None:
                     async for chunk in _yield_runtime_accepted():
@@ -19800,6 +19827,7 @@ class JiuWenSwarmDeepAdapter:
                 # Idle → become the reader; busy → inject and accept.
                 # Interrupt resumes (permission/confirm/ask-user) must send_input
                 # even when Goal already holds the output lease.
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await self._instance.attach_output()
                 # Last stop before the message is injected into the running
                 # single-agent interaction (interrupt / HITL resume).
@@ -19828,6 +19856,7 @@ class JiuWenSwarmDeepAdapter:
                     # Give that predecessor a bounded chance to unwind before
                     # falling back to the ACK-only path for genuinely busy
                     # sessions owned by another consumer.
+                    stream_steal_generation = self._output_steal_generation
                     interaction_stream = await self._reattach_interrupt_output(
                         request.session_id or "default"
                     )
@@ -19840,10 +19869,25 @@ class JiuWenSwarmDeepAdapter:
                 steal_output = self._should_steal_output_lease(
                     request.params, req_method=request.req_method
                 )
+                # 只有运行时支持 steal 时才会发生接管。dest-stable 的 SDK 没有 steal 形参，
+                # call_attach_output 会把它丢掉，attach 退化为"租约被占即返回 None"，没有打断
+                # 任何流；此时若仍自增，现持有者会在流末被误判为被接管。
+                steal_output = steal_output and attach_output_accepts_steal(self._instance)
+                if steal_output:
+                    # 必须在抢占生效前自增：被接管的流可能先于本协程被调度，其流末必须
+                    # 已经能看到这次接管。
+                    self._output_steal_generation += 1
+                # 抢占方取自己这次自增后的值，而不是 attach 之后重读：并发的另一次接管
+                # 才不会被误当成自己的基线。
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await call_attach_output(
                     self._instance, steal=steal_output
                 )
                 if interaction_stream is None:
+                    if steal_output:
+                        # 没有拿到租约（输出通道已关闭），这次没有发生接管：撤销自增，避免
+                        # 现持有者在流末被误判。撤销只抵消本次尝试，不会抵消并发的真实接管。
+                        self._output_steal_generation -= 1
                     async for chunk in _yield_runtime_accepted():
                         yield chunk
                     interaction_stream_abort = False
@@ -20599,13 +20643,45 @@ class JiuWenSwarmDeepAdapter:
                 # Use had_visible_text_ever (not visible_text_since_last_final): the
                 # latter is cleared on tool_call, which would wrongly inject the
                 # "no visible reply" text after pre-tool deltas + post-tool reasoning.
-                fallback_content = _apply_reasoning_only_empty_reply_fallback(
-                    has_streamed_content=had_visible_text_ever,
-                    had_reasoning_output=had_reasoning_output,
-                    fallback_content=fallback_content,
-                    reasoning_only_fallback=self._reasoning_only_empty_reply_fallback(),
-                    emitted_chat_error=emitted_chat_error,
+                # 持有 lease 期间被新 chat.send 接管：本轮已被取消，不会再有模型 final。
+                output_stolen = (
+                    stream_steal_generation is not None
+                    and self._output_steal_generation != stream_steal_generation
                 )
+                final_fields: dict[str, Any] = {}
+                if output_stolen and not had_visible_text_ever:
+                    # 空白会被用户当成连接中断；也不能套用 reasoning-only 补白，把"被打断"
+                    # 说成"模型未回复"。
+                    fallback_content = self._output_stolen_fallback()
+                else:
+                    fallback_content = _apply_reasoning_only_empty_reply_fallback(
+                        has_streamed_content=had_visible_text_ever,
+                        had_reasoning_output=had_reasoning_output,
+                        fallback_content=fallback_content,
+                        reasoning_only_fallback=self._reasoning_only_empty_reply_fallback(),
+                        emitted_chat_error=emitted_chat_error,
+                    )
+                if output_stolen:
+                    # 沿用既有的取消语义字段对（同被取消的工具结果帧），让前端区分
+                    # "被打断"与"正常结束"；不识别该字段的消费者行为不变。
+                    final_fields = {"cancelled": True, "cancel_reason": "output_stolen"}
+                    logger.warning(
+                        "[output-stolen] 轮次被新消息打断: request_id=%s session_id=%s "
+                        "had_visible_text=%s",
+                        rid,
+                        session_id,
+                        had_visible_text_ever,
+                    )
+                elif not str(fallback_content or "").strip():
+                    # 未被接管的空收尾（如 goal pause→clear）：留痕，供排查"用户看到空白"。
+                    logger.info(
+                        "[empty-final-observability] 合成空 chat.final: request_id=%s "
+                        "session_id=%s had_reasoning=%s had_visible_text=%s",
+                        rid,
+                        session_id,
+                        had_reasoning_output,
+                        had_visible_text_ever,
+                    )
                 if str(fallback_content or "").strip():
                     for _delta in _iter_delta_for_unstreamed_final(
                         content=fallback_content,
@@ -20625,6 +20701,7 @@ class JiuWenSwarmDeepAdapter:
                 for _payload in _terminal_payloads(note_chat_payload({
                     "event_type": "chat.final",
                     "content": fallback_content,
+                    **final_fields,
                 })):
                     yield AgentResponseChunk(
                         request_id=rid,
