@@ -2127,15 +2127,21 @@ def ensure_config_runtime_state_compat_link(workspace_dir: Path, *, require_targ
     链目标固定 zone 级、与迁移 §1 落位配对；运行期读写走
     get_runtime_state_dir()（个人版与本链目标一致，企业版随租户绑定落
     profile_{tk}，不经本链）。
+    企业版不建兼容链接（容器弹性伸缩、无就地升级，数据卷由部署工具/运维
+    管理），与 migrate_profile_data_root_layout 的企业版语义对齐；企业版
+    worker 无 READY=1 时也会经 prepare_runtime_workspace 调到本函数，须避免
+    在共享卷上无锁并发建链。
     """
+
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if is_enterprise():
+        return
 
     profile_state = workspace_dir / _PROFILE_DIR_NAME / "runtime_state"
     profile_state.mkdir(parents=True, exist_ok=True)
     config_dir = workspace_dir / "config"
-    if not is_migration_link(config_dir):
-        # config 目录本体保持真实目录不迁移（业务配置不共享），仅 runtime_state
-        # 子目录出链。首次安装时 config 目录由其后的模板同步创建，此处先建，
-        # 保证兼容链接不因目录缺席被跳过（缺失则降级后老版本会话运行态分叉）。
+    if config_dir.is_dir() and not is_migration_link(config_dir):
         config_dir.mkdir(parents=True, exist_ok=True)
         _ensure_compat_dir_link(
             config_dir / "runtime_state",

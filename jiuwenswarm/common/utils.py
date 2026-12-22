@@ -1981,6 +1981,13 @@ def prepare_runtime_workspace(
         if config_missing and config_file.is_file():
             _paths.reset_path_caches()
 
+    # config/runtime_state 兼容链补建：迁移建链时刻 config/ 尚未由 prepare_workspace
+    # 播种（全新安装的唯一一次迁移先于本函数的播种步骤），而迁移进程内缓存与
+    # READY=1 子进程跳过使"播种后的下一次迁移"不存在——打包桌面流中该兼容链
+    # 会永久缺失。config 落地后在此显式补建（幂等：已指向正确时为 no-op），
+    # 降级 0.2.10 后老版本按 config/runtime_state 读写会话运行态才不分叉。
+    _paths.ensure_config_runtime_state_compat_link(workspace_dir)
+
     if migrate_config:
         ensure_config_migrated_from_template(workspace_dir)
     ensure_default_builtin_skills()
