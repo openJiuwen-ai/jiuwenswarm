@@ -27,6 +27,7 @@ from openjiuwen.harness.personal_context import PersonalContext
 
 from jiuwenswarm.common.config import get_config, get_default_models
 from jiuwenswarm.common.model_retry import build_model_anomaly_detection_rail
+from jiuwenswarm.server.personal_context.local_audio import make_local_audio_transcriber
 from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.server.personal_context.model_config import compile_model_entry
 from jiuwenswarm.server.personal_context.vision_config import (
@@ -766,6 +767,13 @@ async def _validate_repository_pat_for_write(
         ) from None
 
 
+def _install_local_audio_transcriber(instance: object, home: Path) -> None:
+    """Attach the host-owned local audio transcriber when Core supports it."""
+    setter = getattr(instance, "set_audio_transcriber", None)
+    if callable(setter):
+        setter(make_local_audio_transcriber(home))
+
+
 class PersonalContextHostAPI:
     """The only JiuwenSwarm API for configuring and controlling embedded PersonalContext."""
 
@@ -781,6 +789,7 @@ class PersonalContextHostAPI:
             "poll_task": None, "verified": None,
         }
         self._attach_bilibili_audio()
+        _install_local_audio_transcriber(self._personal_context, self._home)
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
@@ -2243,6 +2252,7 @@ class PersonalContextHostAPI:
                 model_retry_factory=build_model_anomaly_detection_rail,
             )
             self._attach_bilibili_audio()
+            _install_local_audio_transcriber(self._personal_context, self._home)
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()
