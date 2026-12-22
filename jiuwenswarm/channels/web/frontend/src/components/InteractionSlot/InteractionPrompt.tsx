@@ -59,13 +59,23 @@ function emptyPage(): PageState {
 
 // Some ask_user calls put choices in the query instead of supplying options.
 // Keep the original question as the answer key; split only its presentation.
+// Models also often wrap choices in Markdown emphasis/list markers.
+const CHOICE_LINE_RE = /^[A-Z][.．、:：)）]\s*\S/;
+function normalizeChoiceLine(raw: string): string | undefined {
+  let line = raw.trim().replace(/^[-*+]\s+/, '').trim();
+  line = line.replace(/^(\*\*|__|\*|_|`)(.+?)\1$/, '$2').trim();
+  line = line.replace(/^(\*\*|__|\*|_|`)([A-Z][.．、:：)）])(\*\*|__|\*|_|`)\s*/, '$2 ');
+  line = line.replace(/\*\*|__|`/g, '').trim();
+  line = line.replace(/(^|\s)[*_]([^*_\s][^*_]*)[*_](?=\s|$)/g, '$1$2').trim();
+  return CHOICE_LINE_RE.test(line) ? line : undefined;
+}
 function inlineChoices(text: string) {
   const lines = text.trimEnd().split(/\r?\n/);
   const choices: Question['options'] = [];
   for (let i = lines.length - 1; i >= 0; i--) {
-    const label = lines[i].trim().replace(/^[-*+]\s+/, '');
-    if (!label) continue;
-    if (!/^[A-Z][.．、:：)）]\s*\S/.test(label)) break;
+    if (!lines[i].trim()) continue;
+    const label = normalizeChoiceLine(lines[i]);
+    if (!label) break;
     choices.unshift({ label });
     if (choices.length > 4) return;
     if (label.startsWith('A')) {
@@ -109,7 +119,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
   const isLast = page >= total - 1;
 
   const inline = useMemo(() => (
-    pending.source === 'ask_user_interrupt' && current && !current.options?.length && !isSkillPackage
+    (!pending.source || pending.source === 'ask_user_interrupt') && current && !current.options?.length && !isSkillPackage
       ? inlineChoices(current.question)
       : undefined
   ), [pending.source, current, isSkillPackage]);
@@ -170,8 +180,17 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
   }, [submitting, patch]);
 
   const setCustomText = useCallback(
-    (text: string) => patch((prev) => ({ ...prev, custom: text, skippedNoSelection: false })),
-    [patch],
+    (text: string) => patch((prev) => {
+      if (isMulti || !hasCustomOption) return { ...prev, custom: text, skippedNoSelection: false };
+      return {
+        ...prev,
+        custom: text,
+        customActive: prev.customActive || !!text.trim(),
+        selected: [],
+        skippedNoSelection: false,
+      };
+    }),
+    [isMulti, hasCustomOption, patch],
   );
 
   /**
@@ -483,7 +502,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
           )}
 
           {/* 自定义输入框：纯输入题 / 多选题常驻；单选题选中自定义后出现 */}
-          {(isFreeInput || (hasCustomOption && (isMulti || st.customActive))) && (
+          {(isFreeInput || !!inline || (hasCustomOption && (isMulti || st.customActive))) && (
             <textarea
               className="ix-prompt__custom"
               value={st.custom}
