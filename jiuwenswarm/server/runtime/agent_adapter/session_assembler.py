@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 import inspect
 import time
@@ -17,6 +16,8 @@ from typing import Any, Callable
 
 from agent_gateway.common.mode_matrix import is_team_mode
 
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from jiuwenswarm.server.runtime.session.recovery_budget import LegacyGroupLimit, serialize_adapter_assembly
@@ -109,6 +110,7 @@ class SessionAssembler:
 
             # Shared read stays keyword-free to match the persisted call sites
             # and session-scoped test doubles that expose the positional form.
+            routing_config = None
             role_metadata = get_session_metadata(sid)
             if required_app_role_member is not None:
                 from jiuwenswarm.server.runtime.session.lifecycle import guard
@@ -228,7 +230,8 @@ class SessionAssembler:
                     get_session_metadata, update_session_metadata,
                 )
 
-                metadata = get_session_metadata(sid)
+                metadata = (role_metadata if existing is not None and required_app_role_member is None
+                            else get_session_metadata(sid))
                 from agent_gateway.common.model_selection import ModelSelection
                 from jiuwenswarm.server.runtime.moa_runtime import (
                     effective_moa_enabled, resolve_authorized_moa_group, resolve_moa_settings,
@@ -345,7 +348,7 @@ class SessionAssembler:
                             can_access=moa_can_access,
                         )
                 else:
-                    moa_snapshot = copy.deepcopy(self._configuration())
+                    routing_config = moa_snapshot = self._configuration()
                     restoring_saved_selection = model_selection is None and not model_name
                     if selection is not None and (
                         restoring_saved_selection or owner._is_cron_execution_session(sid)
@@ -516,6 +519,10 @@ class SessionAssembler:
                 return existing
 
             adapter = owner._new_session_scoped_adapter(sid)
+            single_use = eval_sessions.contains(sid) or (
+                speculative_prewarm and is_single_use_evaluation(owner._session_instance_mode)
+            )
+            adapter._single_use_evaluation = single_use
             # Cron tools may run on a task/thread that never inherits the
             # per-turn contextvars (their route then carries no user_id, so the
             # Gateway persists an ownerless job and cannot route the command
@@ -554,14 +561,14 @@ class SessionAssembler:
                 )
                 return adapter
             if execution_request is not None:
-                model_name = owner._requested_model_name(execution_request)
+                model_name = owner._requested_model_name(execution_request, catalog_config=routing_config)
             # Execution selection is request-local, rather than a persisted
             # Skill retrieval budget's older model construction choice.
             adapter.configure_initial_execution(
                 model_name=model_name, request=execution_request,
                 can_access=getattr(owner, "_model_selection_can_access", None),
             )
-            restored_profile = owner._load_skill_retrieval_session_profile(sid)
+            restored_profile = None if single_use else owner._load_skill_retrieval_session_profile(sid)
             restored_mcp_names = (
                 {
                     str(name).strip()
@@ -600,7 +607,8 @@ class SessionAssembler:
             if is_enterprise():
                 config = {**(config or {}), "request": execution_request}
             history_preparation = None
-            if history_before_request_id and (
+            needs_history_prefetch = not single_use and history_before_request_id
+            if needs_history_prefetch and (
                 prior_limit is None or prior_limit.before_request_id != history_before_request_id
             ):
                 from jiuwenswarm.agents.harness.common.session_ops_service import prefetch_session_history
@@ -619,7 +627,8 @@ class SessionAssembler:
                     # The same-class child retains the selection used to build its runtime.
                     adapter._collaboration_model_selection = selection  # pylint: disable=protected-access
                     adapter._collaboration_model_name = str(model_name or "")  # pylint: disable=protected-access
-                    await self._history_io(adapter.persist_skill_retrieval_session_profile)
+                    if not single_use:
+                        await self._history_io(adapter.persist_skill_retrieval_session_profile)
                     instance_ready_at = time.monotonic()
                     await adapter.start_interaction(session_id=sid)
                 except BaseException:
@@ -664,7 +673,7 @@ class SessionAssembler:
                         warmup_session_context,
                     )
 
-                    restored = await warmup_session_context(
+                    restored = not single_use and await warmup_session_context(
                         deep_agent=getattr(adapter, "_instance", None),
                         session_id=sid,
                         history_before_request_id=history_before_request_id,

@@ -118,6 +118,11 @@ class ReqMethod(Enum):
     SESSION_RESTORE_FILES = "session.restore_files"
     HISTORY_LIST_TURNS = "history.list_turns"
     HISTORY_APPEND_RECORD = "history.append_record"
+    # Tool revert of a web session (agent-core harness.revert, JIUWENSWARM_TOOL_REVERT=1).
+    REVERT_ROUNDS = "revert.rounds"
+    REVERT_PLAN = "revert.plan"
+    REVERT_APPLY = "revert.apply"
+    REVERT_DECLINE = "revert.decline"
     TEAM_TEMPLATES_LIST = "team.templates.list"
     TEAM_BINDINGS_LIST = "team.bindings.list"
     TEAM_BINDING_CREATE = "team.binding.create"
@@ -447,12 +452,10 @@ class ReqMethod(Enum):
     WEBUI_RESOURCE_READ = "webui.resource.read"
     WEBUI_CONNECTION_CLOSED = "webui.connection.closed"
 
-    # Management-only Hub candidates for allowlist configuration: agent_template
-    # and agent_group packages, without local packages or user allowlist filtering.
-    # Excludes plugin/MCP packages and requires no user session.
-    # The existing package catalog/lifecycle family below also covers templates
-    # and plugins. The boundary is management authorization vs user-facing package
-    # discovery/lifecycle, not mutually exclusive package types.
+    # Retired: no sender or handler remains. Kept only because the pinned
+    # openjiuwen-e2a still declares it and local ReqMethod must stay a superset
+    # (tests/unit_tests/common/test_local_req_method.py). Remove together with
+    # the openjiuwen-e2a pin bump that drops it from the protocol.
     HUB_EXPERT_PACKAGES_CATALOG = "hub.expert_packages.catalog"
 
     # AgentGroup selection + agent_template / plugin package catalog RPCs.

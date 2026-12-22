@@ -5,7 +5,7 @@ import './WebUIPageHost.css';
 /** Entry and page slots share package and instance identity, independently of plugin business actions. */
 export function WebUINavigationHost({ slotId, ...props }: {
   slotId: 'application.menu' | 'task.function';
-} & Pick<WebUIHostProps, 'className' | 'style' | 'instanceClassName' | 'styles'>) {
+} & Pick<WebUIHostProps, 'className' | 'style' | 'instanceClassName' | 'styles' | 'maxVisible' | 'overflow'>) {
   const { onOpenPage, activePage } = useWebUISlotContext();
   return (
     <WebUIHost
@@ -25,7 +25,7 @@ export function WebUIPageHost({ target }: { target: WebUIPageTarget }) {
       scope={target.scope}
       packageId={target.packageId}
       instanceKey={target.instanceKey}
-      className="webui-page-host"
+      className={`webui-page-host${target.slotId === 'task.mode.main' ? ' webui-page-host--task-mode' : ''}`}
       instanceClassName="flex min-w-0 flex-1 flex-col"
     />
   );

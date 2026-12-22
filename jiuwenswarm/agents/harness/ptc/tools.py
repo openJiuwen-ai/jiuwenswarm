@@ -77,14 +77,18 @@ def build_run_code_input_params(
                     "纯 JavaScript 语句体/函数体；运行时会自动提供异步外壳，直接使用顶层 await 与 return。"
                     "不要再包裹 async IIFE（如 (async () => { ... })()），不要添加 Markdown 代码围栏；"
                     "禁止 TypeScript 类型注解、import/require 与 Node 全局对象。"
-                    "每轮仅调用 1 次 run_code，在脚本内用 Promise.all 或 helpers.mapConcurrent 分批并发（上限 8），"
+                    "每轮仅调用 1 次 run_code；独立 I/O 默认使用 helpers.mapConcurrent 或 "
+                    "helpers.mapConcurrentStream，仅少量 all-or-nothing 调用才使用 Promise.all，"
+                    "需要保留部分成功结果时使用 Promise.allSettled 或 helpers.mapConcurrent（上限 8），"
                     f"{store_guidance}禁止 console.log 原始大包，并返回紧凑摘要。"
                     if zh
                     else "Pure JavaScript statement/function body (ES2024+, top-level await/return allowed). "
                     "The runtime supplies the async wrapper; do not wrap the code in an async IIFE such as "
                     "(async () => { ... })() or add Markdown fences. NO TypeScript annotations, import/require, "
-                    "or Node globals. Emit only one run_code per turn; batch independent I/O with Promise.all or "
-                    f"helpers.mapConcurrent (cap 8), {store_guidance_en}never print raw "
+                    "or Node globals. Emit only one run_code per turn; prefer helpers.mapConcurrent or "
+                    "helpers.mapConcurrentStream for independent I/O, use Promise.all only for small "
+                    f"all-or-nothing batches, and use Promise.allSettled or helpers.mapConcurrent for partial "
+                    f"successes (cap 8), {store_guidance_en}never print raw "
                     "payloads, and return a compact summary."
                 ),
             },

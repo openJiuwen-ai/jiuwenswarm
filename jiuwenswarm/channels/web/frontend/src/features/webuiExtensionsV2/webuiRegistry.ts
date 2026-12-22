@@ -4,8 +4,15 @@ import { WEBUI_COMPONENT_EVENTS } from '../webui/contracts/wire';
 import type { WebUINormalizedTarget } from '../webui/contracts/normalized';
 import { emitBrowserEvent, type BrowserEvent } from '../webui/host/browserEvents';
 import type {
-  EventHandler, ExtensionHandlerLevel, ExtensionView,
-  Locale, WebUIEvents, WebUIRegistrar, WebUIRenderRequest, WebUIWsFrame,
+  ConversationListItemContext,
+  EventHandler,
+  ExtensionHandlerLevel,
+  ExtensionView,
+  Locale,
+  WebUIEvents,
+  WebUIRegistrar,
+  WebUIRenderRequest,
+  WebUIWsFrame,
 } from './extensionSdkTypes';
 import { ExtensionEventBus } from './extensionEventBus';
 import type { HandlerOwner } from './extensionEventBus';
@@ -341,8 +348,8 @@ export class WebUIRegistry {
     this.notify();
   }
 
-  async ready(view: RegisteredView, invocation: Invocation): Promise<void> {
-    await this.emitViewEvent(view, { kind: 'ui.ready', payload: {} }, invocation);
+  async ready(view: RegisteredView, invocation: Invocation, session?: ConversationListItemContext): Promise<void> {
+    await this.emitViewEvent(view, { kind: 'ui.ready', payload: session ? { session } : {} }, invocation);
   }
 
   async closed(view: RegisteredView, reason: string, locale: Invocation['locale'],
@@ -441,14 +448,15 @@ export class WebUIRegistry {
 
   private publish(startup: WebUIStartup, errors: Map<string, string>, opening?: ViewDeclaration): void {
     const packages = [...this.active.values()];
+    const views = packages.flatMap((pkg) => pkg.views)
+      .filter((view) => !opening || view.declaration === opening)
+      .sort((a, b) => compareViews(a.declaration!, a.activation.packageId, b.declaration!, b.activation.packageId));
     this.snapshot = Object.freeze({
       ready: !opening,
       startup,
       errors,
       settings: Object.freeze(opening ? [] : packages.flatMap((pkg) => pkg.activation.extension.settings ?? [])),
-      views: Object.freeze(packages.flatMap((pkg) => pkg.views)
-        .filter((view) => !opening || view.declaration === opening)
-        .sort((a, b) => compareViews(a.declaration!, a.activation.packageId, b.declaration!, b.activation.packageId))),
+      views: Object.freeze(views),
     });
     this.notify();
   }
@@ -493,7 +501,7 @@ export class WebUIRegistry {
       },
       registerWsEventHandler: (type, handler, pattern) => {
         assertCollecting();
-        // The event name is the plugin's to choose; it only has to name a session view of this package.
+        // A decoration can be mounted for every listed session, including inactive conversations.
         if (
           typeof type !== 'string' ||
           !type.trim() ||
@@ -501,7 +509,12 @@ export class WebUIRegistry {
           !isRecord(pattern) ||
           Object.keys(pattern).length !== 1 ||
           !Object.hasOwn(pattern, 'viewId') ||
-          !pkg.views.some((view) => view.id === pattern.viewId && view.scope === 'session')
+          !pkg.views.some(
+            (view) =>
+              view.id === pattern.viewId &&
+              view.scope === 'session' &&
+              !componentCatalog.getSlot(view.slot)?.pageContext,
+          )
         ) {
           throw new Error(`Invalid WebUI WS subscription: ${type}`);
         }

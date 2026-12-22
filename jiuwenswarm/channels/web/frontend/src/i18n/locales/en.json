@@ -9,7 +9,6 @@
   "webuiExtensions": {
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
-    "actionFailed": "The extension could not complete this action.",
     "retry": "Retry"
   },
   "pluginReplacement": {
@@ -7133,6 +7132,7 @@
       "builtinConflictTitle": "Built-in system plugin conflict",
       "builtinConflictHelp": "Ask the publisher to check the included plugins and exclusions. After the fix, quit the entire application and restart it.",
       "builtinId": "Plugin ID “{{id}}” is used by a built-in system plugin. Change package.id in manifest.json before reinstalling.",
+      "installIdentityMismatch": "The package ID or version does not match the selection for “{{id}}”. Nothing was installed.",
       "conflictTitle": "System plugin conflict",
       "conflictInvolved": "Plugins involved",
       "conflictChoose": "Choose a plugin to resolve",
@@ -7189,6 +7189,8 @@
       "switchVersion": "Switch version",
       "switchVersionConfirm": "Switch \"{{name}}\" from v{{installed}} to v{{target}}? The current version will stop running, but its files stay in the workspace and are not deleted, so you can switch back later.",
       "versionLoadFailed": "Version v{{version}} failed to load and was rolled back to v{{previous}}. Reason: {{error}}",
+      "versionNotSwitched": "The switch to v{{version}} was cancelled. v{{previous}} was kept.",
+      "versionNotConfirmed": "Could not confirm whether v{{version}} is active. v{{previous}} was kept. Refresh to check.",
       "versionUnavailable": "This version failed to load and cannot be selected",
       "busyMessage": "A running task is using this plugin. Wait for the task to finish or terminate it before trying again.",
       "hostVersionTooLow": "This WorkSwarm version is too low for the plugin. Upgrade WorkSwarm or install a compatible plugin version.",

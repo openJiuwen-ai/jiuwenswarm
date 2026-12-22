@@ -4,12 +4,22 @@ from copy import deepcopy
 from inspect import signature
 from typing import Any
 
+import httpx
 import pytest
 from openai.resources.chat.completions import AsyncCompletions
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 
 from agent_gateway.common.model_selection import ResolvedModel, ResolvedModelGroup, ResolvedRoute
+from openjiuwen.core.foundation.llm.reasoning_profiles import find_reasoning_profile
+
 from jiuwenswarm.server.runtime.model_compiler_adapter import compile_model_selection
+
+
+def _zhipu_glm53_can_disable_thinking() -> bool:
+    """GLM-5.3 on Zhipu always thinks once its profile drops the off option."""
+    profile = find_reasoning_profile("zhipu", "GLM-5.3")
+    options = () if profile is None else profile.capability.options
+    return "off" in options
 
 
 def _model(request_defaults: dict[str, Any]) -> ResolvedModel:
@@ -23,6 +33,36 @@ def _model(request_defaults: dict[str, Any]) -> ResolvedModel:
         endpoint_profile="zhipu",
         request_defaults=request_defaults,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_evaluation_primes_shared_client_without_http(monkeypatch, enabled):
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+    from jiuwenswarm.server.runtime.model_compiler_adapter import (
+        build_model_from_selection,
+        prime_evaluation_model_client,
+    )
+
+    resolved = _model({})
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if enabled else "0")
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(ModelSelectionResolver, "resolve", lambda *_args: resolved)
+    monkeypatch.setattr(OpenAIModelClient, "_client_cache", {})
+
+    async def reject_http(*_args, **_kwargs):
+        pytest.fail("Transport warmup must not send an HTTP request")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", reject_http)
+    try:
+        prime_evaluation_model_client()
+        cache = OpenAIModelClient._client_cache
+        assert len(cache) == int(enabled)
+        if enabled:
+            model = build_model_from_selection(resolved)
+            assert model._client._create_async_openai_client() is next(iter(cache.values()))
+    finally:
+        await OpenAIModelClient.aclose()
 
 
 @pytest.mark.parametrize(
@@ -67,9 +107,14 @@ def test_compiled_reasoning_reaches_sdk_as_provider_controls(
     # Validate against the real SDK signature without sending a model request.
     signature(AsyncCompletions.create).bind(None, **params)
     assert "reasoning_level" not in params
-    if expected is not None:
+    if expected is None:
+        return
+    extra_body = params.get("extra_body") or {}
+    if expected["mode"] == "disabled" and not _zhipu_glm53_can_disable_thinking():
+        assert "thinking" not in extra_body
+    else:
         expected_type = "disabled" if expected["mode"] == "disabled" else "enabled"
-        assert params["extra_body"]["thinking"]["type"] == expected_type
+        assert extra_body["thinking"]["type"] == expected_type
 
 
 @pytest.mark.parametrize("routed", [False, True])
@@ -95,8 +140,11 @@ def test_group_reasoning_overrides_are_normalized_before_core_merges(
     if routed:
         deployments = compiled.model_client_config.intelli_router.deployments
         request = deployments[0].request_defaults
-        expected_type = "disabled" if override else "enabled"
-        assert request["thinking"]["type"] == expected_type
+        if override and not _zhipu_glm53_can_disable_thinking():
+            assert "thinking" not in request
+        else:
+            expected_type = "disabled" if override else "enabled"
+            assert request["thinking"]["type"] == expected_type
         assert "reasoning" not in request
     else:
         request = compiled.model_request_config.model_dump(exclude_none=True)

@@ -76,6 +76,7 @@ def register_handlers(
     webui: WebUIRuntime,
     *,
     file_service: SessionFileService | None = None,
+    surface_reader: Callable[[str], list[str]] | None = None,
     compact_service=None,
     authorization_service=None,
     request_invocation_guard: Callable[[EventHandlerOps], bool],
@@ -88,7 +89,7 @@ def register_handlers(
     register_session_query_handlers(bus)
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
                          authorization_service=authorization_service, tag_service=tag_service,
-                         measurement_service=measurement_service)
+                         measurement_service=measurement_service, surface_reader=surface_reader)
     register_authorization_lifecycle_handlers(bus, authorization_service)
     register_request_ops(bus, invocation_guard=request_invocation_guard)
     _register_team_ops(bus)

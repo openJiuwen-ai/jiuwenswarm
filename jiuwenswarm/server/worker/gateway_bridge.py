@@ -18,6 +18,8 @@ from dataclasses import replace
 from typing import Any
 from weakref import WeakValueDictionary
 
+from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+from jiuwenswarm.server.gateway_push.wire import is_cron_command
 from jiuwenswarm.server.ipc.protocol import IpcSendBusy, KIND_WIRE
 from jiuwenswarm.server.ipc.stream import IpcConnection
 from jiuwenswarm.server.worker.event_store import WorkerEventStore
@@ -125,17 +127,19 @@ class WorkerGatewayBridge:
         # Streams belong to the execution, not to the connection on which it
         # began. Unary replies retain delivery semantics for session transactions.
         metadata = payload.get("metadata") or {}
-        from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
-
         stream = bool(payload.get("is_stream") or payload.get("is_complete") is not None)
-        replayable = stream or bool(metadata.get(E2A_WIRE_SERVER_PUSH_KEY))
-        critical = bool(dispatch_id) and not replayable
+        # Cron pushes instruct Gateway to act. Deliver them live and await the
+        # forwarding acknowledgement. Only their chat tool results belong in history.
+        cron_command = is_cron_command(payload)
+        replayable = not cron_command and (stream or bool(metadata.get(E2A_WIRE_SERVER_PUSH_KEY)))
+        critical = cron_command or (bool(dispatch_id) and not replayable)
         wire_id = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future() if critical else None
         try:
             async with self.publication_lock(self.events.publication_scope(payload, dispatch_id)):
                 generation = self._holder.generation
-                if critical and _REQUEST_GENERATION.get() not in {None, generation}:
+                # A reply belongs to the connection its request came on; a cron command goes on the current one.
+                if critical and not cron_command and _REQUEST_GENERATION.get() not in {None, generation}:
                     raise ConnectionError("response delivery connection was replaced")
                 if replayable:
                     frame = self.events.append(payload, dispatch_id)

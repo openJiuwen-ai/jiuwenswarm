@@ -51,6 +51,7 @@ test('catalog contains the supported components', () => {
       'Input.Password',
       'MediaSurface',
       'Modal',
+      'ModeItem',
       'Panel',
       'Popover',
       'Select',
@@ -85,15 +86,21 @@ test('catalog contains the supported components', () => {
   });
   assert.deepEqual(componentCatalog.getSlot('conversation.panel.right').rootComponents, ['Panel', 'Iframe']);
   assert.equal(componentCatalog.getSlot('conversation.panel.right').strictRoot, true);
-  for (const slotId of ['conversation.panel.right', 'application.menu.main', 'task.function.main']) {
+  for (const slotId of ['conversation.panel.right', 'application.menu.main', 'task.function.main', 'task.mode.main']) {
     assert.equal(componentCatalog.getSlot(slotId).rerender, 'keep-mounted', slotId);
   }
   assert.equal(componentCatalog.getSlot('conversation.input.above').rerender, undefined);
   assert.deepEqual(componentCatalog.getSlot('conversation.input.below'), {
     id: 'conversation.input.below',
     display: 'list',
-    scopes: ['session'],
+    scopes: ['session', 'draft'],
     maxVisible: 2,
+  });
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.footer.actions'), {
+    id: 'conversation.input.footer.actions',
+    display: 'list',
+    scopes: ['draft'],
+    maxVisible: 3,
   });
   assert.equal(componentCatalog.getSlot('conversation.header.title.after').maxVisible, 2);
   assert.equal(componentCatalog.getSlot('conversation.header.actions').maxVisible, 3);
@@ -113,6 +120,26 @@ test('catalog contains the supported components', () => {
   });
   assert.deepEqual(componentCatalog.getSlot('application.menu.main'), {
     id: 'application.menu.main',
+    display: 'single',
+    scopes: ['application'],
+    rootComponents: ['Iframe'],
+    rerender: 'keep-mounted',
+  });
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.model.before'), {
+    id: 'conversation.input.model.before',
+    display: 'list',
+    scopes: ['session'],
+    maxVisible: 3,
+  });
+  assert.deepEqual(componentCatalog.getSlot('task.mode.menu'), {
+    id: 'task.mode.menu',
+    display: 'list',
+    scopes: ['application'],
+    rootComponents: ['ModeItem'],
+    strictRoot: true,
+  });
+  assert.deepEqual(componentCatalog.getSlot('task.mode.main'), {
+    id: 'task.mode.main',
     display: 'single',
     scopes: ['application'],
     rootComponents: ['Iframe'],
@@ -139,6 +166,7 @@ test('Icon and icon-bearing components accept every whitelist icon and alias, an
     Dropdown: { items: [{ key: 'action', label: 'Action' }], ariaLabel: 'Actions' },
     Panel: { title: 'Panel' },
     Iframe: { title: 'Preview', src: '/preview' },
+    ModeItem: { title: 'Data Analysis' },
   };
   for (const [component, props] of Object.entries(iconComponentProps)) {
     assert.deepEqual(componentCatalog.getComponent(component).props.icon.values, names);

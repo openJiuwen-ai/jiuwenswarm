@@ -11,20 +11,23 @@ files:
   - jiuwenswarm/common/schema/chat_params.py
   - jiuwenswarm/common/schema/chat_send.py
   - jiuwenswarm/extensions_v2/event_types/chat_params.py
+  - jiuwenswarm/extensions_v2/handler_ops/request.py
+  - jiuwenswarm/extensions_v2/session_measure/service.py
+  - jiuwenswarm/runtime/context.py
   - jiuwenswarm/server/runtime/chat_params/dispatch.py
   - jiuwenswarm/runtime/hooks.py
   - jiuwenswarm/runtime/service.py
   - jiuwenswarm/server/runtime/agent_adapter/prompt_context.py
 ---
 
-# chat.params
+# chat.params / ops.request.params()
 
 ## 1. 范围与入口
 
 `chat.send.params.extension_params` 是本次请求的插件自定义参数，默认 `{}`。
 受支持的原生外部文本输入在交给 Agent 前由平台触发 `chat.params`，USER 可以补默认值、
 校验、改写或拒绝。平台在整条链结束后确认最终结果，再继续原聊天。
-它不是新的聊天发送方法，不新增 Ops，也不改写固定的平台参数。
+后续插件通过 `await ops.request.params()` 读取确认结果。原有聊天发送方法和固定参数保持不变。
 
 Gateway 的 `ChatSendBody(extra="allow")` 和原请求转发保留该字段。
 原始数据经过宿主适配、Event 和最终校验，才成为可由后续业务消费的请求快照。
@@ -119,8 +122,29 @@ params.metadata、params.trusted_chat_params、客户端 processed 标记都不�
 
 Adapter 每次覆盖 `run.context.extra.__jiuwenswarm_chat_params__`，包括空值，
 不能从客户端嵌套 run extra 或上一轮继承旧值。已有 `prompt.context` 的 SessionContext.metadata
-新增 `chat_params`（本次最终值）和 `language`（本次提示语言）；其他 Event 不自动继承。
+包含 `chat_params`（本次最终值）和 `language`（本次提示语言）。其他事件无需复制这两个字段。
 消费插件须把参数变成提示规则或受支持的业务输入；参数不是模型服务的任意关键字参数。
+
+### 4.1 请求级读取 Ops
+
+`await ops.request.params()` 是 `request` 命名空间的无参异步读取方法。它直接使用本次
+请求的有效快照，无配套查询事件，不会重跑 `chat.params`。方法对当前请求范围内的插件
+Handler 统一可用，包括嵌套事件和仍在有效期内的异步通知。它不依赖事件名、`prompt.context`
+或某个特定的 `SessionContext.metadata` 字段。
+
+| 场景 | 返回值或异常 |
+| --- | --- |
+| 已确认的请求 | 返回 `dict`，顶层为全部插件命名空间，值为对应 JSON 对象。省略 `value` 和 `extension_params` 包装 |
+| 已确认且无扩展值 | 返回 `{}` |
+| 修改已返回的嵌套对象或数组 | 仅改变该副本，之后的读取与模型输入均保留确认值 |
+| 当前 Handler 在准备期、无有效请求或请求已结束 | `RuntimeError("REQUEST_CONTEXT_REQUIRED")`。准备期可在 `chat.params` 使用 `event.event_input.params` |
+| Handler 绑定了其他会话，或提供了与请求冲突的 request_id / channel_id | `RuntimeError("REQUEST_CONTEXT_REQUIRED")`。只凭会话 ID 不能找到快照 |
+| 调用对象不属于当前活跃插件 Handler | `RuntimeError("UNBOUND_INVOCATION")` |
+
+每次读取只返回扩展参数。不同插件能看到同一份内容，请勿在参数中携带密钥。
+宿主仅在推进请求和关闭流时绑定对应执行上下文，向调用者让出流式结果时恢复原上下文。
+异步任务沿用同一快照的撤销状态。排队通知若合并成新请求的数据，需同时更新请求绑定。
+请求结束后，即使任务仍在运行也无法再取值。
 
 ## 5. 接入、兼容及错误
 

@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-12-17。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-19。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
 
 ## 范围与适用条件
 
@@ -11,8 +11,8 @@
 [组件目录](../../catalog/componentCatalog.ts) 列出前端可识别的组件。[渲染注册表](../../renderer/adapters/componentRegistry.ts) 为每个组件指定适配器。
 各端支持范围、属性、默认值及事件数据以 [S_17 组件属性规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md) 为准。
 
-槽位目录包含应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function` 与 `task.function.main`；
-其余 9 个槽位默认使用会话范围，设置槽位也允许显式应用范围。
+槽位目录包含应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main`；
+各槽位的作用域和容量见[槽位目录](../../../../../../../../resources/extensions_v2/webui/slots.json)。会话列表前后图标的上下文见[页面组合](S_03_page-composition.md#会话列表标题)。
 
 ## 表单、菜单与应用插槽
 
@@ -49,6 +49,9 @@
   - 入口内的下拉菜单、气泡和弹窗挂载在当前原生对话框内，可以接收点击和焦点。
   - 入口打开时，原生对话框与 `inert` 阻止用户操作工作台。入口拦截键盘事件，内层 Modal 无法通过 Esc 请求取消。
 - application.sidebar.footer 是应用级 list 槽位，不依赖聊天 session；最多显示 3 个实例，优先显示有效帧，在左侧图标栏底部排列，每个实例最大宽度与侧栏一致、最大高度为 48px，超出内容由实例自身裁剪，宿主为底部保留 12px 间距。侧栏导航区高度不足时独立滚动，footer 位于该滚动区之外，始终完整显示。
+- conversation.input.model.before 是会话级 list 槽位，位于输入框下方工具栏的模型选择器左侧；横向排列、最多显示 3 个实例，优先显示有效帧，超出宽度由槽位容器裁剪以避免挤压模型名与发送按钮。录音态通过 CSS 隐藏容器，不卸载槽位实例。
+- task.mode.menu 是应用级 list 槽位，只接受 ModeItem 根（槽位规则 strictRoot），位于任务侧边栏顶部模式切换下拉菜单的内置模式项（工作 / Code / 设计 / ACP）下方并与之平级，不设分割线。宿主直接复用内置模式项的 DOM 与样式渲染图标、标题、副标题与右侧勾选态，顶部触发器同步显示当前选中的模式标题；点击启用项后收起菜单、按标准 `webui.dispatch` 派发 `ui.click`（若节点声明），并以同包同 `instanceKey` 打开应用级 `task.mode.main` 主页面（保留左侧会话栏）。
+- task.mode.main 是应用级 single 槽位（`keep-mounted`），与 `task.function.main` 一致，允许 Iframe 专用根与普通组件树。主页面沿用左侧会话栏；在自定义模式主页面点击“新建任务”或“定时任务”时重载当前插件页面而不离开该模式。主侧栏与 peek 侧栏共享同一份 `task.mode.menu` 挂载和模式项；已匹配到当前目标后若对应 ModeItem 消失，主页面关闭并回到会话列表。Iframe 根在主页面中隐藏宿主工具栏以铺满工作区。
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
 - `application.splash` 只接受 MediaSurface 根，由 WebUISplashGate 播放。每个启动标识最多自动尝试一次，门控开放前 `application.entry` 对话框不弹出。优先使用本轮 WebUI 发布清单，按 `order`、包 ID、视图 ID 升序选取第一项。只有未选中 WebUI 开场时才使用 Gateway 的有效提供者列表，保留停用、自定义顺序和无自定义时的配色优先规则，只取第一项。原有手动预览与主题规则不变。
 - 页面已有本轮索引地址时直接读取其声明。否则 `/extension-splash/hint` 的 `webuiCandidates` 只决定是否等待发布，明确无候选不等待，未知最多等待 3 秒，有候选的发现与准备阶段总计最多 30 秒。候选不授权加载未发布资源。选定前发布通知使旧查询失效，选定后失败、跳过、超时均结束本轮开场。选中包和依赖按发布顺序提前注册，同一激活的普通视图与设置项等配置就绪再开放，不重复注册。
@@ -75,7 +78,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 
 ## 接口与不变量
 
-槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input、Input.Password 和 TextArea 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
+槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main`、`task.mode.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input、Input.Password 和 TextArea 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
 
 - C-01：`createCatalog` 拒绝重复组件、重复槽位、未声明的默认属性和白名单之外的组件事件。
 - C-02：组件事件白名单为 ui.click、ui.change、ui.values_change、ui.press_enter、ui.search、ui.clear、ui.select、ui.ok、ui.cancel。
@@ -97,7 +100,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   适配器校验目标包的槽位贡献；包、实例、会话身份不做字符串强制转换。
   同一宿主切换目标时，先释放旧挂载，再登记新挂载，随后才向匹配的插件发送 `ui.ready`。页内视图可以立即提交首帧。
   Runtime 按槽位挂载记录校验页内绘制目标。视图地址只用于区分自身画面和插件新增实例，不授予绘制权限。
-  已挂载的页内会话视图在 `ui.ready` 成功后可通过 [registerWsEventHandler](../../../../../../../../extensions_v2/webui/README.md#订阅当前会话的-websocket-事件) 接收当前会话的 WebSocket 事件。订阅随挂载生效，不依赖实例首帧，清屏和替换内容不撤销订阅。
+  除只接收会话行摘要的列表图标槽位外，已挂载的页内会话视图在 `ui.ready` 成功后可通过 [registerWsEventHandler](../../../../../../../../extensions_v2/webui/README.md#订阅当前会话的-websocket-事件) 接收当前会话的 WebSocket 事件。订阅随挂载生效，不依赖实例首帧，清屏和替换内容不撤销订阅。
   订阅按事件名和会话 ID 匹配。连接断开时，旧连接的待投递事件失效，正在执行的回调失去写权限。仍挂载的视图在重连后沿用原订阅。
 - C-10：插件 registry 保留已下发树的只读快照，后续原始字典修改不改变已声明事件。
   门禁只保证进入事件链时有效，不锁住 Handler 的整个执行期。
@@ -106,7 +109,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 - C-12：Tabs 的内容节点使用与普通子节点相同的遍历器和预算，路径形如 `0.items.1.children.0`。
   Panel/Iframe 只能作为目录允许槽位的根节点，右侧面板根组件必须匹配其 `rootComponents`。
   其余槽位的 rootComponents 只声明可用的专用根组件，普通 Box/Card 等仍可作为根；
-  application.menu.main 和 task.function.main 均接受普通组件树。
+  application.menu.main、task.function.main 和 task.mode.main 均接受普通组件树。
 - C-13：交互绑定同时关联挂载句柄、实例、localFrameId 与节点。只有当前代次已确认显示、
   渲染成功且连接有效时才能发送。禁用或加载中的控件不能发送交互。禁用表单中显式启用的字段仍可触发表单变化。
   内容停用期间普通按钮保留原有外观，统一渲染器释放其事件绑定。关联表单的提交和重置按钮同时停用，避免触发表单操作。
@@ -220,8 +223,8 @@ Select 与 TreeSelect 的 ui.change 用于承载整体选择值，ui.select 仍�
 事件 data 中的文本按单字段 UTF-8 字节数校验，默认上限为 16 KiB；
 包含 action_id、args、data、node_key 和 revision 的完整 payload 序列化后按 maxFrameBytes 校验，默认上限为 256 KiB。
 前后端校验完整组件树，包括 Tabs 页签、Modal 自定义底栏和 Popover 正文。隐藏的节点也计入整树的深度与节点数量限制。
-Panel、Iframe、MediaSurface 和 ApplicationSurface 只能作为允许它们的槽位根节点。
-`application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function` 与 `task.function.main` 使用 application 范围，以当前 Web 连接为身份，不要求会话。
+Panel、Iframe、MediaSurface、ApplicationSurface 和 ModeItem 只能作为允许它们的槽位根节点。
+`application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用 application 范围，以当前 Web 连接为身份，不要求会话。
 `application.settings` 默认 session，允许按声明显式使用 application；两种范围的实例和挂载所有权隔离，
 清理会话不清理应用范围设置。其他槽位使用 session 范围。设置菜单、分类、位置及实例准入见
 [设置 location 规约](../../../../../../../../extensions_v2/docs/specs/S_18_settings-location.md)。

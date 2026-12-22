@@ -293,7 +293,7 @@ RenderNode(
 Handler 从 `payload["data"]` 读取事件数据；单个节点不再支持 action 声明。
 下行帧的 schema_version 为 1。
 
-`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域编写的 `application.menu` 插件如强依赖 `ops.session_context` 或显式 `scope="session"` 需同步迁移并重载。其余槽位默认使用真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
+`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域编写的 `application.menu` 插件如强依赖 `ops.session_context` 或显式 `scope="session"` 需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
 [F_07](../docs/features/F_07_ui-contributions.md)。
 
 ## 在弹窗里保存草稿和提交表单
@@ -568,6 +568,60 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 
 仅声明外观的插件使用槽位目录中的 `application.appearance`。本例聚焦页面交互，其他已交付接口可在[页内宿主类型](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts)中查询。
 
+### 工作台外观与会话列表图标
+
+在清单中将 `theme` 声明为 `application.appearance` 视图，将 `badge` 声明为 `conversation.list.item.suffix` 会话视图。前置图标使用 `conversation.list.item.prefix`。下例在团队会话标题后显示一个图标。
+
+```js
+registrar.view('theme', {});
+registrar.registerEventHandler('ui.ready', (_, ops) => ops.appearance.apply({
+  colors: { surfaces: { sidebar: { backgroundImage: 'linear-gradient(90deg, #eef2ff, #fff)' } } },
+  identity: { name: '' },
+  welcome: { default: { zh: '欢迎回来', en: 'Welcome back' } },
+  teamMemberAvatars: [{ role: 'leader', default: ops.assets.url('assets/leader.svg') }],
+}), { viewId: 'theme' });
+
+registrar.view('badge', {});
+registrar.registerEventHandler('ui.ready', ({ input }, ops) => {
+  if (input.session?.mode !== 'team') return;
+  return ops.ui.render({ root: { component: 'Icon', props: { name: 'check' } } });
+}, { viewId: 'badge' });
+```
+
+使用 `ops.assets.url` 获取本包图片。示例中的 `assets/leader.svg` 需要随包发布。相同成员的精确配置优先于负责人角色。列表视图接收当前行摘要，不订阅会话 WebSocket 事件。摘要变化时重新收到 `ui.ready`，不绘制即可留空。字段与生命周期见[页面组合](../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md#会话列表标题)。
+
+### 在新会话中填写草稿
+
+在 `ui.items` 中声明草稿视图。输入框下方使用 `conversation.input.below`，新会话工作栏右端使用 `conversation.input.footer.actions`。工作栏没有显示时，底部操作槽位也不挂载。
+
+```json
+{
+  "type": "web.slot.contribution",
+  "id": "outline",
+  "slot": "conversation.input.below",
+  "scope": "draft",
+  "renderer": { "kind": "webui-tree" }
+}
+```
+
+下面的插件在用户点击按钮后填写输入框，用户可以继续编辑并自行发送。将这两个处理器放入 `register(registrar)`。
+
+```js
+registrar.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({
+  root: {
+    component: 'Button',
+    props: { value: { zh: '列提纲', en: 'Outline' } },
+    events: { 'ui.click': { id: 'fill-outline' } },
+  },
+}), { viewId: 'outline' });
+registrar.registerEventHandler('ui.click', (_, ops) =>
+  ops.conversationInput.setDraft(ops.page.locale === 'zh' ? '请列出提纲：' : 'Outline this topic: '),
+  { actionId: 'fill-outline' });
+```
+
+草稿视图的 `ops.page.scope` 为 `draft`，没有会话 ID，也不能订阅会话事件。工作模式切换后，视图可在新的 `ui.ready` 中读取 `ops.page.workMode`。
+仅 `conversation.input.below` 的草稿视图可调用 `setDraft`。它用纯文本替换全部输入内容，清空已选技能并保留附件。输入框不存在时调用不产生效果，旧视图的调用失效后会被拒绝。发送期间写入的文字仍会在该次发送成功后被清空。
+
 ### 订阅当前会话的 WebSocket 事件
 
 在上例的 `register` 中加入以下代码。清单中的 `conversation` 是会话视图。保留它的 `ui.ready` 注册。如果要等消息到达后再显示内容，可将该回调改为空函数。成功初始化后即可接收事件，清屏和替换画面都会保留订阅。
@@ -637,12 +691,12 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 实例随位置离开，这一点和后端实例相同：位置的宿主离开时（例如切换会话、关闭设置页），前端移除这个位置上的全部实例；位置再次出现时，前端再通知插件就绪，由插件重新提交它想显示的实例。所以页内插件要自己记住添加了哪些实例，并在收到 `ui.ready` 时重新提交。视图不再显示时（例如回复离开页面、切换会话），它在 `ui.ready` 里拿到的 `ops.page.signal` 会中止，插件可以用它移掉只属于这次显示的记录。
 
 - `viewId` 必须是本包声明的视图，宿主据此确定槽位和作用域；`instanceKey` 由插件选定。同一包的两个视图可以使用相同的 `instanceKey`，它们是彼此独立的实例。在右侧面板位置，这样的两个实例是两个独立的页签，从右侧的加号列表按各自的标题打开。
-- 调用者的范围决定可以添加到哪里：应用作用域的视图只能给应用槽位添加，会话作用域的视图可以给本会话的会话槽位和应用槽位添加。插件不能操作其他包或其他会话的实例。
+- 调用者的范围决定可以添加到哪里：所有视图都可向同包的应用槽位添加实例。草稿视图还可向当前草稿添加，会话视图还可向本会话添加。插件不能操作其他包或其他会话的实例。
 - 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话正在显示的助手回复的 `requestId`。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在回复的编号。
 - 不带 `target` 的请求作用于收到这次调用的实例。`target` 只表示画到哪个实例，不决定实例保留多久。`ops.page.viewId` 和 `ops.page.instanceKey` 给出这个实例的声明视图和键。
 - `visibleWhen: { key, default }` 让实例跟随客户端偏好，与 `Switch` 的 `preference` 使用同一份偏好。偏好关闭时实例收起并让出显示名额，实例和最新帧保留；重新打开后直接显示最新帧。
 - `clear` 只接受 `mode` 和可选的 `target`。带 `root`、`visibleWhen`、额外字段的 `target`，或使用字符串 `target` 的请求都会被拒绝，已有画面保持不变。
-- 新实例要占用槽位的显示名额；每个应用范围或会话最多同时保留 32 份页内插件自行添加的实例，视图在宿主给它的位置上画出的画面不计入（回复位置上按回复标识的画面属于这一类），被偏好隐藏的也计入。名额已满时 `await ops.ui.render(...)` 以错误结束，`error.code` 为 `SLOT_FULL` 或 `INSTANCE_LIMIT`；更新或清除已有实例不受名额限制。只有报错提示的记录不占名额，会给正常画面让位。
+- 新实例要占用槽位的显示名额；应用、当前草稿和各会话分别最多同时保留 32 份页内插件自行添加的实例，视图在宿主给它的位置上画出的画面不计入（回复位置上按回复标识的画面属于这一类），被偏好隐藏的也计入。名额已满时 `await ops.ui.render(...)` 以错误结束，`error.code` 为 `SLOT_FULL` 或 `INSTANCE_LIMIT`；更新或清除已有实例不受名额限制。只有报错提示的记录不占名额，会给正常画面让位。
 - 视图自己的画面（不传 `target`，或 `target` 就是宿主给这个视图的位置）不受名额限制：位置被后端画面占着时，它排在后面等待，位置空出来就显示。后端画面优先显示。
 - 位置空出名额不会带来新的 `ui.ready`，下一次通知在位置再次出现时发出。
 - 目标位置没有显示时（例如设置页还没打开，或者设置页显示的是另一项），`render` 被拒绝，`error.code` 为 `TARGET_UNMOUNTED`。插件记住这个实例，等位置出现、收到 `ui.ready` 后再提交。后端插件下发的画面不受这条限制，这是保留下来的差异。
@@ -651,13 +705,25 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 
 插件自己的记录只保存在当前页面内存中，刷新页面后需要重新添加。删除会话或停用所属包时，宿主释放对应的实例。
 
+页内插件应自行展示业务错误。除取消操作外，未捕获的处理器异常由事件总线记录到浏览器控制台。组件操作失败时保留当前画面，宿主不追加通用错误提示。`ui.ready` 失败时，宿主移除该视图在当前挂载位置绘制的内容，不保留错误占位。
+
 ### 页内插件的生效时机
 
 工作台首次取得服务配置后加载普通页内插件。若读取失败，用户可以只重试加载插件，当前页面和草稿会保留。插件应在收到 `ui.ready` 后绘制视图。
 
 每次启动最多自动尝试一个 `application.splash`。宿主按本轮 WebUI 声明的 `order`、包 ID、视图 ID 升序选择第一项，提前注册该包和依赖。普通阶段复用同一批已注册实例，同包的其他视图和设置项也要等配置就绪才开放。没有 WebUI 开场时，才按 Gateway 的停用和排序设置选择第一项。选定后即使加载失败、跳过或超时，也不再尝试其他开场。手动预览和主题叠加规则不变。
 
-在当前工作台的“我的扩展”中安装、启停、重载或卸载插件后，当前窗口会重新检查已发布的清单，并在当前页面应用变化。发布版本相同时，已挂载的视图继续使用。补装依赖后，等待中的 WebUI 插件可能在后台才完成发布。发布成功时，已经上报就绪的 WebSocket 窗口会自动重读清单，无需离开当前页面。其余窗口在下次进入工作台栏目或重新打开时检查。
+在“我的扩展”中安装、启停、重载或卸载插件后，当前窗口会重新检查已发布的清单，并在当前页面应用变化。发布版本相同时，已挂载的视图继续使用。
+
+选择“卸载并启用其他版本”时，只有确认新选的版本生效后才会删除原版。关闭或卸载仍被其他插件使用的版本时，系统会提示先关闭哪个插件。还原系统插件存档时，后台重新检查依赖并发布还原后的选择，已打开的页面重连后自动更新。
+
+普通 WebUI 插件首次安装默认开启，`manifest.json` 不需要填写 `enable`。用户的开关保存在安装记录中。插件只能依赖同属 `webui` 域的插件。启动、安装或重新开启时，宿主版本不满足要求、依赖缺失、依赖未开启、依赖版本不符或循环依赖都会触发[冲突提示](../docs/designs/system-plugin-conflict-detection.md)。选择关闭后，即使补齐依赖也要手动开启。升级时放弃有冲突的新版本，原来运行的旧版仍可使用。
+
+从插件市场安装或选择已安装的版本时，宿主会核对清单里的插件 ID 和版本。只要有一个包与所选插件或版本不符，整批都不会安装。检查通过后，宿主先发布被依赖的插件，按请求顺序返回每项结果。
+
+只有已选中且版本兼容的依赖正在加载时，宿主才在后台等它发布。发布成功时，已经上报就绪的 WebSocket 窗口会自动重读清单，无需离开当前页面。其余窗口在下次进入工作台栏目或重新打开时检查。
+
+企业版不加载 WebUI 插件。切换版本时，个人版的 WebUI 安装记录和未完成的操作会保留，切回个人版后再检查。企业版仍正常检查后端插件。
 
 浏览器从完整清单确认插件已停用或卸载后，立即停止向它分发事件。多个包一起移除时，先注销使用方，再注销它依赖的包。已经开始的回调可以执行清理，但旧的 `ops` 不能再更新页面或写入存储。请使用 `ops.page.signal` 取消未完成的异步工作。重新启用插件不会恢复旧回调的权限。
 

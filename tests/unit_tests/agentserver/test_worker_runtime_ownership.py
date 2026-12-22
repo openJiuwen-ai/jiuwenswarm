@@ -147,14 +147,13 @@ async def test_optional_preparation_only_prewarms_default_web_work(defaults_to_w
         manager.sync_prewarm_channels.assert_not_awaited()
         return
 
-    task, = runtime.background_tasks
+    task_names = {task.get_name() for task in runtime.background_tasks}
+    assert task_names == {"shell-capabilities-prewarm", "session-pool-prewarm"}
     try:
-        assert task.get_name() == "default-web-session-prewarm"
         await asyncio.wait_for(waiting_for_ready.wait(), timeout=1)
-        manager.sync_prewarm_channels.assert_not_awaited()
     finally:
         minimum_ready.set()
-        await task
+    await asyncio.gather(*runtime.background_tasks)
     manager.sync_prewarm_channels.assert_awaited_once_with(["web"])
 
 

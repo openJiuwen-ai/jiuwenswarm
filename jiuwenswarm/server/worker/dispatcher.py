@@ -5,17 +5,20 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import inspect
 import json
 import logging
 import os
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict
 from enum import Enum
 from typing import Any
 
-from opentelemetry import context as otel_context, trace
+from opentelemetry import context as otel_context
+from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from jiuwenswarm.common.external_cli_runtime import activate_external_cli_runtime_paths
@@ -28,10 +31,12 @@ from jiuwenswarm.runtime.session.model import (
 )
 from jiuwenswarm.server.execution_state import (
     SessionExecutionStateStore,
+)
+from jiuwenswarm.server.execution_state import (
     is_session_work_request as _is_session_work_request,
 )
+from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.ipc.protocol import (
-    IpcError,
     KIND_CANCEL,
     KIND_DELIVERY_ACK,
     KIND_GATEWAY_ATTACH,
@@ -40,18 +45,17 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_REQUEST,
     KIND_REQUEST_DONE,
     KIND_REQUEST_DONE_ACK,
-    KIND_STREAM_RETENTION,
     KIND_SHUTDOWN,
-    KIND_SUBSCRIBE,
     KIND_SNAPSHOT,
+    KIND_STREAM_RETENTION,
+    KIND_SUBSCRIBE,
+    IpcError,
     cancel_request,
     load_agent_request,
     request_scope,
 )
 from jiuwenswarm.server.ipc.stream import IpcConnection
-from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
-from jiuwenswarm.server.worker.stall_context import request_metadata
 from jiuwenswarm.server.worker.event_store import DispatchRecord
 from jiuwenswarm.server.worker.gateway_bridge import (
     WorkerGatewayBridge,
@@ -62,6 +66,7 @@ from jiuwenswarm.server.worker.gateway_bridge import (
     end_request_dispatch,
     end_request_generation,
 )
+from jiuwenswarm.server.worker.stall_context import request_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +178,8 @@ class WorkerDispatcher:
         self._queued: list[tuple[int, AgentRequest, str]] = []
         self._tasks: dict[asyncio.Task[None], int] = {}
         self._request_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.idle_maintenance: Callable[[], None] | None = None
+        self._idle_timer: asyncio.TimerHandle | None = None
         self._state_lock = asyncio.Lock()
         self.shutdown_requested = False
         self._draining = False
@@ -589,6 +596,7 @@ class WorkerDispatcher:
         deadline = asyncio.get_running_loop().time() + timeout
         async with self._state_lock:
             self._draining = True
+            self._cancel_idle_timer()
             self.shutdown_requested = True
             for dispatch_id in list(self._startup_priorities):
                 self._release_startup_priority(dispatch_id)
@@ -613,13 +621,33 @@ class WorkerDispatcher:
                 logger.warning("[Worker] dispatch ended during shutdown: %s", exc)
         return not pending
 
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _maintain_if_idle(self) -> None:
+        self._idle_timer = None
+        if not self._draining and not self._tasks and not self._queued:
+            if self.idle_maintenance is not None:
+                self.idle_maintenance()
+
     def _spawn(self, coro: Any, generation: int) -> None:
+        self._cancel_idle_timer()
         task = asyncio.create_task(coro)
         self._tasks[task] = generation
         task.add_done_callback(self._forget_task)
 
     def _forget_task(self, task: asyncio.Task) -> None:
         self._tasks.pop(task, None)
+        if self.idle_maintenance is not None and not self._draining and not self._tasks:
+            self._cancel_idle_timer()
+            # Short gaps between sequential sessions rarely last two seconds.
+            # Near the worker's full-scan threshold, use the next quiet gap
+            # while still letting a new dispatch cancel maintenance.
+            pressure = gc.isenabled() and gc.get_threshold() == (700, 10, 100) and gc.get_count()[2] >= 90
+            delay = 0.01 if pressure else 2.0
+            self._idle_timer = asyncio.get_running_loop().call_later(delay, self._maintain_if_idle)
         if not task.cancelled() and task.exception() is not None:
             logger.error("[Worker] background dispatch failed", exc_info=task.exception())
 
@@ -674,11 +702,19 @@ class WorkerDispatcher:
                 trace_token = otel_context.attach(parent)
         try:
             beat = getattr(self, "_beat", None)
-            if beat is None:
+            activity = beat.activity(request_metadata(request, dispatch_id)) if beat is not None else nullcontext()
+            scope = nullcontext()
+            projects = nullcontext()
+            if request.req_method in {ReqMethod.CHAT_SEND, ReqMethod.SESSION_CREATE} and self._ready:
+                from jiuwenswarm.common.config import turn_config_scope
+                from jiuwenswarm.server.runtime.session.project_store import (
+                    project_binding_scope,
+                )
+
+                scope = turn_config_scope()
+                projects = project_binding_scope()
+            with activity, scope, projects:
                 await self._dispatch_request(request, generation, dispatch_id)
-            else:
-                with beat.activity(request_metadata(request, dispatch_id)):
-                    await self._dispatch_request(request, generation, dispatch_id)
         except asyncio.CancelledError:
             logger.info("[Worker] request_task_cancelled request_id=%s dispatch_id=%s generation=%s",
                         request.request_id, dispatch_id, generation)
@@ -761,7 +797,10 @@ class WorkerDispatcher:
             )
         gen_token = begin_request_generation(generation)
         dispatch_token = begin_request_dispatch(dispatch_id)
-        from jiuwenswarm.runtime.execution_telemetry import execution_entry_sink, sdk_entry_sink
+        from jiuwenswarm.runtime.execution_telemetry import (
+            execution_entry_sink,
+            sdk_entry_sink,
+        )
         entry_token = execution_entry_sink.set(self._bridge.observe_execution_entry)
         minimum_token = sdk_entry_sink.set(getattr(runtime, "observe_execution_minimum_ready", None))
         token, box = begin_delivery_tracking()

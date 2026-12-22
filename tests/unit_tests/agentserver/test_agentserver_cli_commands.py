@@ -297,7 +297,9 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
 
     # Verify the production provider-selection branch without registering tools
     # or opening a connection to the reserved test endpoint.
-    monkeypatch.setattr(interface_deep, "get_sandbox_endpoint", lambda: sandbox)
+    read_config = MagicMock(return_value={"sandbox": sandbox})
+    monkeypatch.setattr(interface_deep, "get_config", read_config)
+    monkeypatch.setattr(interface_deep, "get_sandbox_endpoint", config_module.get_sandbox_endpoint)
     monkeypatch.setattr(interface_deep, "get_sandbox_runtime", config_module.get_sandbox_runtime)
     local = MagicMock(return_value=None)
     monkeypatch.setattr(interface_deep, "create_local_sysop_card", local)
@@ -308,7 +310,9 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
         monkeypatch.setattr(adapter, "_create_sandbox_sys_operation", remote)
         monkeypatch.setattr(adapter, "_resolve_project_dir_for_sandbox", lambda: None)
         local.reset_mock()
+        read_config.reset_mock()
         adapter._resolve_sys_operation()
+        read_config.assert_called_once_with()
         expected_remote = enabled is True or (started and outcome != "write_failed")
         assert remote.called is expected_remote
         assert local.called is not expected_remote

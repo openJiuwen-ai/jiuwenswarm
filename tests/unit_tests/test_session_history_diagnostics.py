@@ -12,7 +12,8 @@ from jiuwenswarm.server.runtime.session import session_history_ops as ops
 
 
 @pytest.mark.parametrize("operation", ["read", "append"])
-def test_history_io_failure_logs_cause_without_exposing_it_to_caller(monkeypatch, caplog, operation):
+@pytest.mark.asyncio
+async def test_history_io_failure_logs_cause_without_exposing_it_to_caller(monkeypatch, caplog, operation):
     cause = PermissionError("controlled private storage path")
 
     def fail(*_args, **_kwargs):
@@ -21,14 +22,15 @@ def test_history_io_failure_logs_cause_without_exposing_it_to_caller(monkeypatch
     if operation == "read":
         monkeypatch.setattr(ops, "use_legacy_history_json", lambda: False)
         monkeypatch.setattr(ops, "read_history_cursor_page", fail)
-        invoke = lambda: ops.read_session_messages("diagnostic-test", 10, None)
     else:
-        monkeypatch.setattr(ops, "commit_history_record", fail)
+        monkeypatch.setattr(ops, "enqueue_platform_history_commit", fail)
         prepared = SimpleNamespace(session_id="diagnostic-test")
-        invoke = lambda: ops.commit_session_message(prepared, "key", "fingerprint", False)
     with caplog.at_level(logging.WARNING, logger=ops.__name__):
         with pytest.raises(ops.SessionHistoryError) as caught:
-            invoke()
+            if operation == "read":
+                ops.read_session_messages("diagnostic-test", 10, None)
+            else:
+                await ops.commit_session_message(prepared, "key", "fingerprint", False)
     assert caught.value.code == "HISTORY_IO_FAILED"
     assert "private storage" not in str(caught.value)
     assert caught.value.__suppress_context__
