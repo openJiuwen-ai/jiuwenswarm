@@ -105,10 +105,16 @@ class TestBuildWarmupConfigBase:
 
     def test_defaults_entry_without_model_client_config_is_backfilled(self) -> None:
         """model_client_config 缺失时应回写 warmup，避免 mock 不生效。"""
+        from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import _mcc_looks_usable
+
         cfg = {"models": {"defaults": [_entry(with_mcc=False)]}}
         with patch("jiuwenswarm.server.runtime.prewarm.get_config", return_value=cfg):
             out = _build_warmup_config_base()
-        assert out["models"]["defaults"][0]["model_client_config"]["client_provider"] == "warmup"
+            other = _build_warmup_config_base()
+        client = out["models"]["defaults"][0]["model_client_config"]
+        assert client["client_provider"] == "warmup"
+        assert _mcc_looks_usable(client)
+        assert client["api_key"] != other["models"]["defaults"][0]["model_client_config"]["api_key"]
 
     def test_legacy_default_without_model_client_config_skipped_safely(self) -> None:
         cfg = {"models": {"default": {}}}
@@ -358,6 +364,108 @@ def _patch_phase3(monkeypatch: pytest.MonkeyPatch, *, jiuwen_exc=None, create_ex
     import jiuwenswarm.server.runtime.prewarm as prewarm_mod
     monkeypatch.setattr(prewarm_mod, "get_config", lambda: {}, raising=False)
     return fake_agent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "mode", "mock_model", "expected"), [
+    (True, "agent", True, "flash"),
+    (False, "agent", True, "agent"),
+    (True, "code", True, "code"),
+    (True, "agent", False, "agent"),
+])
+async def test_direct_warmup_uses_flash_only_for_default_mock(
+    monkeypatch, enabled, mode, mock_model, expected,
+):
+    from jiuwenswarm.server.runtime import prewarm
+
+    agent = _patch_phase3(monkeypatch)
+    source = {"flash": {"enabled": enabled}, "models": {"defaults": [_entry()]}}
+    monkeypatch.setattr(prewarm, "get_config", lambda: source)
+    await warmup_deep_agent_query(mode=mode, mock_model=mock_model)
+    assert agent.create_instance.await_args.kwargs["mode"] == expected
+    request = agent.process_message.await_args.args[0]
+    assert request.params["mode"] == expected
+    assert request.params["log_as_user"] is False
+    if mock_model:
+        assert request.enable_memory is False
+    model = agent.create_instance.await_args.kwargs["config_base"]["models"]["defaults"][0]
+    if mock_model:
+        assert model["model_client_config"]["model_name"]
+        assert model["model_client_config"]["client_provider"] == "warmup"
+        assert model["model_client_config"]["api_key"] != "stub"
+    assert source["models"]["defaults"][0] == _entry()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["create_instance", "process_message"])
+async def test_mock_cancel_releases_adapter_and_private_store(monkeypatch, phase):
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from jiuwenswarm.server.runtime import chat_startup
+
+    original = CheckpointerFactory.get_checkpointer()
+    started = asyncio.Event()
+    fake = _patch_phase3(monkeypatch)
+    fake._adapter.cleanup = AsyncMock()
+
+    async def block(*args, **kwargs):
+        private = chat_startup.mock_checkpoint.get()
+        assert private is not None and private is not original
+        assert CheckpointerFactory.get_checkpointer() is private
+        started.set()
+        await asyncio.Event().wait()
+
+    getattr(fake, phase).side_effect = block
+    task = asyncio.create_task(warmup_deep_agent_query())
+    await asyncio.wait_for(started.wait(), 5)
+    assert CheckpointerFactory.get_checkpointer() is original
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    fake._adapter.cleanup.assert_awaited_once()
+    assert chat_startup.mock_checkpoint.get() is None
+    assert CheckpointerFactory.get_checkpointer() is original
+
+
+@pytest.mark.asyncio
+async def test_failed_query_response_is_not_success(monkeypatch):
+    fake = _patch_phase3(monkeypatch)
+    fake.process_message.return_value = MagicMock(ok=False)
+    with patch("jiuwenswarm.server.runtime.prewarm.logger") as log:
+        await warmup_deep_agent_query()
+    assert "error response" in log.warning.call_args.args[0]
+    assert all("query ok" not in call.args[0] for call in log.info.call_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["__prewarm__", "officeclaw"])
+@pytest.mark.parametrize("mock_model", [True, False])
+async def test_internal_warmup_never_reads_or_queues_user_history(monkeypatch, tmp_path, channel, mock_model):
+    from jiuwenswarm.server.runtime.session import session_history, session_metadata
+
+    agent = _patch_phase3(monkeypatch)
+    await warmup_deep_agent_query(channel_id=channel, mock_model=mock_model)
+    request = agent.process_message.await_args.args[0]
+    assert request.channel_id == channel
+    sid = request.session_id
+    assert sid == "__prewarm___session"
+    user_history = tmp_path / "history.jsonl"
+    lookup = MagicMock(return_value=user_history)
+    monkeypatch.setattr(session_history, "get_read_history_path", lookup)
+    assert not session_history.history_exists(sid)
+    lookup.assert_not_called()
+    monkeypatch.setattr(session_history, "_WRITE_QUEUE", MagicMock())
+    monkeypatch.setattr(session_metadata, "_METADATA_QUEUE", MagicMock())
+    session_history.append_history_record(
+        session_id=sid, channel_id=channel, request_id=request.request_id, role="assistant",
+        content="warmup ok", timestamp=1, sessions_root=tmp_path,
+    )
+    session_metadata._enqueue_write(sid, {}, sessions_root=tmp_path)
+    session_metadata.init_session_metadata(session_id=sid, channel_id=channel, sessions_root=tmp_path)
+    assert not session_history._WRITE_QUEUE.mock_calls
+    assert not session_metadata._METADATA_QUEUE.mock_calls
+    assert not list(tmp_path.iterdir())
+    user_history.touch()
+    assert session_history.history_exists("officeclaw_session")
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ import importlib
 import logging
 import os
 import time
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,8 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.utils import get_root_dir
 from jiuwenswarm.edition import is_enterprise
+from jiuwenswarm.server.runtime.chat_startup import mock_warmup
+from jiuwenswarm.server.runtime.session import PREWARM_SESSION_ID
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +83,18 @@ def _build_warmup_config_base() -> dict[str, Any]:
     cfg = deepcopy(get_config())
     models = cfg.setdefault("models", {})
     # defaults 列表（新格式）。setdefault 确保缺失时回写，避免 mock 不生效。
-    for entry in models.get("defaults", []) or []:
-        entry.setdefault("model_client_config", {})["client_provider"] = "warmup"
+    if not models.get("defaults"):
+        models["defaults"] = [deepcopy(models.get("default") or {})]
+    for entry in models["defaults"]:
+        client = entry.setdefault("model_client_config", {})
+        # Empty deployment placeholders would skip this entry and select a real provider.
+        client.update(
+            client_provider="warmup",
+            model_name=client.get("model_name") or "warmup",
+            api_base="https://warmup.invalid",
+            api_key=uuid4().hex,  # Nonempty placeholder for model selection, never used for authentication.
+            custom_headers={},
+        )
     # legacy 单条目
     default_mc = models.get("default", {})
     if isinstance(default_mc.get("model_client_config"), dict):
@@ -109,6 +122,8 @@ async def _cleanup_prewarm_agent(agent: Any) -> None:
         close = getattr(adapter, "close", None)
         if callable(close):
             await close()
+        elif asyncio.iscoroutinefunction(getattr(adapter, "cleanup", None)):
+            await adapter.cleanup()
     except Exception:  # noqa: BLE001
         logger.warning("[Prewarm] cleanup prewarm agent failed", exc_info=True)
 
@@ -271,17 +286,30 @@ async def warmup_deep_agent_query(
         )
         return
 
+    with mock_warmup() if mock_model else nullcontext():
+        await _run_query(query, channel_id, mode, timeout_s, mock_model)
+
+
+async def _run_query(query: str, channel_id: str, mode: str, timeout_s: float, mock_model: bool) -> None:
     from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
 
     t_listen = time.perf_counter()
 
     # 阶段3a：创建临时 DeepAgent（独立临时实例，不经 AgentManager）。
     config_base = _build_warmup_config_base() if mock_model else get_config()
+    # Cloud launchers also call this entry point directly, bypassing AgentWebSocketServer.
+    flash = config_base.get("flash")
+    if mock_model and mode == "agent":
+        if isinstance(flash, dict) and flash.get("enabled") is True:
+            mode = "flash"
     agent: Any = None
     t0 = time.perf_counter()
     try:
         agent = JiuWenSwarm()
         await agent.create_instance({}, mode=mode, config_base=config_base)
+    except asyncio.CancelledError:
+        await _cleanup_prewarm_agent(agent)
+        raise
     except Exception:  # noqa: BLE001
         logger.warning("[Prewarm] stage=3a create_instance failed", exc_info=True)
         await _cleanup_prewarm_agent(agent)
@@ -295,18 +323,25 @@ async def warmup_deep_agent_query(
     request = AgentRequest(
         request_id=f"prewarm-{uuid4().hex[:12]}",
         channel_id=channel_id,
-        session_id=f"{channel_id}_session",
+        session_id=PREWARM_SESSION_ID,
         req_method=ReqMethod.CHAT_SEND,
-        params={"query": query, "mode": mode},
+        enable_memory=False if mock_model else None,
+        params={"query": query, "mode": mode, "log_as_user": False},
         timestamp=time.time(),
     )
     t0 = time.perf_counter()
     try:
-        await asyncio.wait_for(agent.process_message(request), timeout=timeout_s)
+        response = await asyncio.wait_for(agent.process_message(request), timeout=timeout_s)
+        if getattr(response, "ok", None) is False:
+            logger.warning("[Prewarm] stage=3b query returned an error response, mode=%s", mode)
+            return
         logger.info(
             "[Prewarm] stage=3b name=query ok elapsed_ms=%.1f",
             (time.perf_counter() - t0) * 1000,
         )
+    except asyncio.CancelledError:
+        logger.info("[Prewarm] stage=3b cancelled mode=%s elapsed_ms=%.1f", mode, (time.perf_counter() - t0) * 1000)
+        raise
     except asyncio.TimeoutError:
         logger.warning(
             "[Prewarm] stage=3b name=query timeout elapsed_ms=%.1f timeout_s=%.1f",

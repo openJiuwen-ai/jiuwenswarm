@@ -98,8 +98,9 @@ stale_todo_cleanup_helpers / todo_close_text_hold 两件与铁律 5（todo 代�
 
 ## 本地铁律（改代码前必读）
 
-1. **`__init__` 的 5 个 patch 必须保持幂等**（interface_deep.py:1186-1211）：
-   4 个无条件进程级（`apply_mcp_call_timeout_patch` /
+1. **`__init__` 的 patch 必须保持幂等**。MCP 超时和 HTTP 鉴权由
+   `ensure_mcp_transport_patches` 统一装配，首次远程预取也会调用该函数。
+   其余无条件进程级补丁（`apply_mcp_apps_patch` /
    `apply_mcp_tool_list_refresh_patch` / `apply_deepagent_task_plan_binding_patch` /
    `apply_memory_init_patch`）+ 1 个仅企业版（`apply_context_read_patch`，`is_enterprise()`
    分支内）。adapter 每会话重建，patch 只允许打一次——新增 patch 必须带

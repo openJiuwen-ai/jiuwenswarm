@@ -9,6 +9,8 @@ import dataclasses
 import logging
 import sys
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import copy_context
 from typing import Any
 
 from openjiuwen.core.common.logging import server_logger
@@ -32,8 +34,18 @@ from jiuwenswarm.perf.collector import get_perf_collector
 from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.dispatch import dispatch_with_context
-from jiuwenswarm.server.handlers._default import _handle_stream, _handle_unary
-from jiuwenswarm.server.handlers._shared import _request_query_text
+from jiuwenswarm.server.handlers._default import (
+    _handle_stream,
+    _handle_unary,
+    _register_stream_task,
+    _unregister_stream_task,
+)
+from jiuwenswarm.server.handlers._shared import (
+    _is_team_metadata_mode,
+    _request_query_text,
+    _sessions_dir_for_request,
+    _uses_explicit_officeclaw_mode,
+)
 from jiuwenswarm.server.handlers.chat import _ensure_auto_team_binding_for_chat
 from jiuwenswarm.server.request_summary_log import (
     STATUS_CANCELLED,
@@ -143,6 +155,137 @@ async def _trigger_before_chat_request_hook(request: AgentRequest) -> None:
     )
     await ExtensionRegistry.get_instance().trigger(AgentServerHookEvents.BEFORE_CHAT_REQUEST, ctx)
     emit_timing("before_chat_done", request_id=request.request_id, session_id=request.session_id)
+
+
+def _default_office_chat(request: AgentRequest) -> bool:
+    if request.req_method != ReqMethod.CHAT_SEND or not request.is_stream or request.channel_id != "officeclaw":
+        return False
+    from jiuwenswarm.edition import is_enterprise
+    from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
+
+    if is_enterprise() or not str(request.session_id or "").strip() or not _uses_explicit_officeclaw_mode(request):
+        return False
+    # Team admission (including team_stopping) happens later. Do not touch
+    # storage or contact remote servers for control or non-chat requests.
+    params = request.params
+    if not isinstance(params, dict) or params.get("mode") not in (None, "", "agent", "agent.plan", "flash"):
+        return False
+    query = _request_query_text(request)
+    if not query or query.startswith("/"):
+        return False
+    if _is_team_metadata_mode(request.metadata or {}) or params.get("team") or params.get("team_name"):
+        return False
+    if params.get("source") or "answers" in params or params.get("work_mode") not in (None, "", "work"):
+        return False
+    try:
+        ids = TenantAgentPool.extract_ids(request)
+    except ValueError:
+        return False
+    return (
+        ids == ("default", "default", "default")
+        and not TenantAgentPool.is_cron_or_interrupt_resume(request)
+        and TenantAgentPool.require_officeclaw_agent(request) is None
+    )
+
+
+def _stored_chat_mode_allows_startup(request: AgentRequest) -> bool:
+    """OfficeClaw restores a missing mode from the tenant session before routing."""
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    try:
+        metadata = get_session_metadata(
+            request.session_id.strip(), cache_bust=True, enable_writeback=False,
+            sessions_root=_sessions_dir_for_request(request),
+        )
+    except Exception:
+        logger.warning("Skipping speculative startup after session metadata lookup failed", exc_info=True)
+        return False  # Leave metadata errors to normal routing.
+    return str(metadata.get("mode") or "").strip().lower() in ("", "unknown", "agent", "agent.plan", "flash")
+
+
+async def _preload_jsonl_session(preload, session_id: str) -> None:
+    try:
+        await preload(session_id)
+    except Exception:
+        # A failed preload retires its handle. The normal pre_run still has to restore the session.
+        logger.warning("Skipping speculative JSONL preload", exc_info=True)
+
+
+@asynccontextmanager
+async def _chat_scope(request: AgentRequest, ctx: RequestContext | None = None):
+    """Overlap mounted storage setup with hooks. Keep the hook in the caller's context."""
+    if not _default_office_chat(request):
+        await _trigger_before_chat_request_hook(request)
+        yield
+        return
+
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from jiuwenswarm.common.mcp_config import prefetch_request_mcp_tools
+    from jiuwenswarm.server.runtime.agent_adapter.deep import checkpoint_db
+    from jiuwenswarm.server.runtime.chat_startup import cold_chat
+
+    async with AsyncExitStack() as stack:
+        tasks = []
+
+        async def drain():
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        stack.push_async_callback(drain)
+        setup = None
+        try:
+            if checkpoint_db.get_configured_checkpoint_type() == "jsonl":
+                base = checkpoint_db.get_checkpoint_dir()
+                # Submit before the hook, even if the hook never yields.
+                emit_timing("jsonl_inspect_start", request_id=request.request_id, session_id=request.session_id)
+                setup = asyncio.get_running_loop().run_in_executor(
+                    None, copy_context().run, checkpoint_db.inspect_default_jsonl, base,
+                )
+                tasks.append(setup)
+        except Exception:
+            logger.warning("Skipping speculative JSONL inspection", exc_info=True)
+        await _trigger_before_chat_request_hook(request)
+        if not _default_office_chat(request):
+            yield
+            return
+        if ctx is not None:
+            _register_stream_task(ctx, request)
+            stack.callback(_unregister_stream_task, ctx, request.session_id)
+        if not request.params.get("mode") and not await asyncio.to_thread(_stored_chat_mode_allows_startup, request):
+            yield
+            return
+        owner = await stack.enter_async_context(cold_chat(request))
+        await stack.enter_async_context(prefetch_request_mcp_tools(request))
+        cp = None
+        try:
+            if setup is not None and checkpoint_db.get_configured_checkpoint_type() == "jsonl":
+                inspected = await setup
+                emit_timing("jsonl_inspect_joined", request_id=request.request_id, session_id=request.session_id)
+                conf = checkpoint_db.build_checkpointer_conf(
+                    "jsonl", base, tenant_scope=("default", "default"), create_root=False,
+                )
+                # Custom roots may resolve differently for the tenant and process.
+                if checkpoint_db.get_checkpoint_dir() == base and inspected[0] == conf:
+                    cp = await checkpoint_db.prepare_default_jsonl(inspected)
+        except checkpoint_db.CheckpointMigrationError as exc:
+            # A confirmed migration failure must not fall through to a cached adapter.
+            raise checkpoint_db.CheckpointMigrationError(
+                "JSONL checkpoint migration required; check server logs and restart to migrate"
+            ) from exc
+        except Exception:
+            logger.warning("Skipping speculative JSONL setup", exc_info=True)
+        if cp is not None:
+            owner.update(base=base, conf=inspected[0], checkpointer=cp, tasks=tasks)
+            stack.enter_context(CheckpointerFactory.use_checkpointer(cp))
+            preload = getattr(cp, "preload_session", None)
+            if preload is not None:
+                # pre_run joins through the handle lock, never a second file lock.
+                emit_timing("jsonl_preload_scheduled", request_id=request.request_id, session_id=request.session_id)
+                tasks.append(asyncio.create_task(_preload_jsonl_session(preload, request.session_id.strip())))
+                # Dispatch the file worker before synchronous routing or extension code runs.
+                await asyncio.sleep(0)
+        yield
 
 
 async def _consume_runtime_approval_reply(ctx: RequestContext, request: AgentRequest) -> bool:
@@ -264,16 +407,14 @@ async def dispatch_parsed_request(
                 )
                 request.metadata = metadata
 
-            await _trigger_before_chat_request_hook(request)
-
-            # 表驱动分发dispatch.py：命中即返回；未命中落到下方默认路径agent去调用。
-            if await dispatch_with_context(ctx, request):
-                return
-            await _ensure_auto_team_binding_for_chat(ctx, request)
-            if request.is_stream:
-                await _handle_stream(ctx, request)
-            else:
-                await _handle_unary(ctx, request)
+            async with _chat_scope(request, ctx):
+                if await dispatch_with_context(ctx, request):
+                    return
+                await _ensure_auto_team_binding_for_chat(ctx, request)
+                if request.is_stream:
+                    await _handle_stream(ctx, request)
+                else:
+                    await _handle_unary(ctx, request)
         except asyncio.CancelledError:
             # 流式任务被 interrupt 取消，属正常路径，记一条 info 即可 —— 但**必须重抛**。
             #
