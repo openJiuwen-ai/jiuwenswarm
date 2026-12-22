@@ -1389,6 +1389,62 @@ async def test_front_http_closes_stream_without_worker_eof(monkeypatch, enterpri
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
+@pytest.mark.parametrize(
+    ("edition", "path", "query", "body", "expected"),
+    [
+        ("enterprise", "projects", "include_hidden=false", None, {"include_hidden": False}),
+        ("enterprise", "projects/proj_a", "include_hidden=0", None, {"include_hidden": False}),
+        ("enterprise", "projects/proj_a/actions/pin", "pinned=1", {}, {"pinned": True}),
+        ("enterprise", "sessions/web_a/actions/pin", "", {"pinned": "false"}, {"pinned": False}),
+        ("enterprise", "sessions/web_a/actions/pin", "pinned=true", {"pinned": False}, {"pinned": False}),
+        (
+            "enterprise", "skills", "with_installed=false&refresh_marketplaces=0", None,
+            {"with_installed": False, "refresh_marketplaces": False},
+        ),
+        (
+            "enterprise", "agent-templates", "include_team_compatibility=+TrUe+&query=false", None,
+            {"include_team_compatibility": True, "query": "false"},
+        ),
+        (
+            "enterprise", "projects", "include_hidden=unknown&pinned=0", None,
+            {"include_hidden": "unknown", "pinned": "0"},
+        ),
+        ("personal", "projects", "include_hidden=false", None, {"include_hidden": False}),
+        ("personal", "sessions/web_a/actions/pin", "pinned=false", {}, {"pinned": False}),
+        (
+            "personal", "skills", "with_installed=false&refresh_marketplaces=0", None,
+            {"with_installed": False, "refresh_marketplaces": False},
+        ),
+    ],
+)
+async def test_front_http_boolean_params(monkeypatch, edition, path, query, body, expected) -> None:
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    async def echo_params(reply, request: AgentRequest, send_lock: asyncio.Lock) -> None:
+        await reply.sink.send_response(AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id, ok=True, payload=request.params,
+        ))
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    front = AgentServerFront()
+    monkeypatch.setattr(front.router, "dispatch", echo_params)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.request(
+            "GET" if body is None else "POST", f"/api/v1/{path}", params=query, json=body,
+        )
+    assert response.status_code == 200
+    params = response.json()["data"]
+    for key, value in expected.items():
+        if isinstance(value, bool):
+            assert params[key] is value
+        else:
+            assert params[key] == value
+
+
+@pytest.mark.asyncio
 async def test_front_http_history_read_while_worker_is_cold(monkeypatch) -> None:
     from jiuwenswarm.server.front import router
     from jiuwenswarm.server.front.http import FrontHTTPServices
