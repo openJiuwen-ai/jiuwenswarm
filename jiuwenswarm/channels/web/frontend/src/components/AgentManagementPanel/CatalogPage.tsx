@@ -9,6 +9,7 @@ import { CategoryTabs, EmptyState, PageCard } from '../ui';
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import ReminderIcon from '../../assets/agent-management/remind.svg?react';
+import MoreIcon from '../../assets/work-mode/more-rimless.svg?react';
 
 /** 首批渲染数量；触底后每批追加同数量（目录由 listCatalog 一次性载入内存，这里做增量展示）。 */
 const CATALOG_BATCH_SIZE = 30;
@@ -36,6 +37,10 @@ type CatalogPageProps = {
   onReconnect: (id: string) => void;
   onInstall: (id: string) => void;
   onCreate: () => void;
+  /** 「⋯」管理菜单（编辑/删除/卸载）仅在我的页出现，与专家团卡片同交互；不传则不渲染 */
+  onEdit?: (id: string) => void;
+  onDelete?: (id: string, displayName: string) => void;
+  onUninstall?: (id: string) => void;
 };
 
 export function CatalogPage({
@@ -57,6 +62,9 @@ export function CatalogPage({
   onReconnect,
   onInstall,
   onCreate,
+  onEdit,
+  onDelete,
+  onUninstall,
 }: CatalogPageProps) {
   const { t } = useTranslation();
   const isMine = scope === 'mine';
@@ -217,6 +225,98 @@ export function CatalogPage({
                       onClick: () => onInstall(item.id),
                     };
 
+                // 菜单门控沿用详情页口径：编辑=本地（decision-4，无论安装态）；本地=删除
+                // （无论安装态）；市场来源已安装=卸载。交互与「我的技能」卡片一致
+                // （悬停/聚焦 ⋯ 展开手写菜单，键盘 Tab 可达、Esc 收起）。
+                const canEdit = isMine && item.source === 'local' && Boolean(onEdit);
+                const canDelete = isMine && item.source === 'local' && Boolean(onDelete);
+                const canUninstall = isMine && item.installed && item.source !== 'local' && Boolean(onUninstall);
+                const cardMenu = canEdit || canDelete || canUninstall ? (
+                  <div className="page-card-actions-hover" onClick={(e) => e.stopPropagation()}>
+                    <div
+                      className="relative group"
+                      onKeyDown={(e) => {
+                        // Esc 收起菜单：blur 焦点项，focus-within 随之失效
+                        if (e.key === 'Escape') {
+                          (document.activeElement as HTMLElement | null)?.blur();
+                        }
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-secondary text-text-muted hover:text-text"
+                        data-testid="agent-card-more"
+                        title={t('agentManagement.card.actions', { name: item.displayName })}
+                        aria-label={t('agentManagement.card.actions', { name: item.displayName })}
+                        aria-haspopup="menu"
+                      >
+                        <MoreIcon aria-hidden />
+                      </button>
+                      <div className="hidden group-hover:block group-focus-within:block">
+                        <div className="dropdown-menu" role="menu" data-testid="agent-card-menu">
+                          {canEdit ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={isBusy}
+                              onClick={
+                                isBusy
+                                  ? undefined
+                                  : (e) => {
+                                      e.stopPropagation();
+                                      onEdit?.(item.id);
+                                    }
+                              }
+                              className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                              data-testid="agent-card-edit"
+                            >
+                              {t('agentManagement.actions.edit')}
+                            </button>
+                          ) : null}
+                          {canDelete ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={isBusy}
+                              onClick={
+                                isBusy
+                                  ? undefined
+                                  : (e) => {
+                                      e.stopPropagation();
+                                      onDelete?.(item.id, item.displayName);
+                                    }
+                              }
+                              className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                              data-testid="agent-card-delete"
+                            >
+                              {t('agentManagement.actions.delete')}
+                            </button>
+                          ) : null}
+                          {canUninstall ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={isBusy}
+                              onClick={
+                                isBusy
+                                  ? undefined
+                                  : (e) => {
+                                      e.stopPropagation();
+                                      onUninstall?.(item.id);
+                                    }
+                              }
+                              className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                              data-testid="agent-card-uninstall"
+                            >
+                              {t('agentManagement.actions.uninstall')}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : null;
+
                 return (
                   <PageCard
                     key={item.id}
@@ -233,6 +333,7 @@ export function CatalogPage({
                     }
                     label={labelTags}
                     description={description}
+                    actionSlot={cardMenu}
                     defaultButton={defaultButton}
                   />
                 );

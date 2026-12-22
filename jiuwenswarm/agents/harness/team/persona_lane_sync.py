@@ -42,6 +42,17 @@ logger = logging.getLogger(__name__)
 # divergence is a hand evolution and always wins (framework rule).
 _PROPAGATED_KEY = "propagated_sha256"
 
+# Owner segment the expert-team batch activation appends to the leader prompt
+# (server/runtime/expert_team_batch.py imports it from here). Defined here
+# because restore sync must recognize and preserve it: a chat-path restore
+# spec carries the bare package persona and cannot re-derive the segment.
+OWNER_PROMPT_SEGMENT = (
+    "You also own this team organization. Keep your expert role, receive the user's requests, "
+    "coordinate the other invited expert teams, and deliver the final result to the user. "
+    "Do not create a separate coordinator team to take over this responsibility."
+)
+_OWNER_SUFFIX = f"\n\n{OWNER_PROMPT_SEGMENT}"
+
 
 def sync_leader_prompt_lane(spec: Any) -> bool:
     """Refresh the leader ``member_prompt`` lane from a freshly enriched spec.
@@ -78,20 +89,31 @@ def _sync(spec: Any) -> bool:
     meta, body = read_frontmatter(path.read_text(encoding="utf-8"))
     if body == prompt:
         return False
-    if body.startswith(prompt) and meta.get(_PROPAGATED_KEY) != body_sha256(body):
-        # The lane carries the prompt plus a runtime-appended segment (owner
-        # instruction, group-chat suffix) that the spec cannot re-derive:
-        # leave it alone. Our own previous write (marker match) stays
-        # overwritable so a revert to a shorter persona is still delivered.
-        return False
-    if is_evolved(meta, body) and meta.get(_PROPAGATED_KEY) != body_sha256(body):
+    ours = meta.get(_PROPAGATED_KEY) == body_sha256(body)
+    preserved = ""
+    if ours and body.endswith(_OWNER_SUFFIX) and not prompt.endswith(_OWNER_SUFFIX):
+        # Our own batch write carried the owner segment; this spec (chat-path
+        # restore) cannot re-derive it, so keep it across the overwrite
+        # instead of stripping the owner role from a still-owning leader.
+        preserved = _OWNER_SUFFIX
+    if not ours:
+        if body.startswith(prompt):
+            # The lane carries the prompt plus a runtime-appended segment (owner
+            # instruction, group-chat suffix) that the spec cannot re-derive:
+            # leave it alone. Our own previous write (marker match) stays
+            # overwritable so a revert to a shorter persona is still delivered.
+            return False
+        if is_evolved(meta, body):
+            return False
+    new_body = prompt + preserved
+    if new_body == body:
         return False
     new_meta = {
         **meta,
         "updated_at": int(round(time.time() * 1000)),
-        _PROPAGATED_KEY: body_sha256(prompt),
+        _PROPAGATED_KEY: body_sha256(new_body),
     }
-    atomic_write(path, write_frontmatter(new_meta, prompt))
+    atomic_write(path, write_frontmatter(new_meta, new_body))
     logger.info(
         "[persona-lane-sync] leader lane refreshed team=%s member=%s group=%s",
         team_name,

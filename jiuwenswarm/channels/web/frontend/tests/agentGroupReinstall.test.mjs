@@ -114,13 +114,18 @@ async function createGroup(installError) {
     client.indexOf('function extractPendingConnectors('),
     client.indexOf('function mergeTeamMarketplaceSkillOptions('),
   );
+  // 创建/编辑共用 handleGroupSave（编辑复用创建表单后不再有 handleGroupCreate）；
+  // groupEditingId 为 null 时走创建分支
   const create = source.slice(
-    source.indexOf('  const handleGroupCreate ='),
-    source.indexOf('  const requestDeleteAgent ='),
+    source.indexOf('  const handleGroupSave ='),
+    source.indexOf('  const confirmMemberSync ='),
   );
   const context = {
     Error,
     AgentManagementError: Error,
+    groupEditingId: null,
+    groupEditDetailRef: { current: null },
+    catalogRef: { current: [] },
     groupDraft: { id: 'demo', name: 'Review' },
     groupClient: {
       listGroups: async () => [],
@@ -139,7 +144,8 @@ async function createGroup(installError) {
   ]) {
     context[name] = value => calls.push([name, value]);
   }
-  const code = transformSync(`${extract}\n${create}\nhandleGroupCreate();`, { loader: 'ts' }).code;
+  context.showActionError = (message, options) => calls.push(['showActionError', message, options?.inline]);
+  const code = transformSync(`${extract}\n${create}\nhandleGroupSave();`, { loader: 'ts' }).code;
   await vm.runInNewContext(code, context);
   return calls;
 }
@@ -172,8 +178,9 @@ test('only a successful automatic installation announces the created group', asy
     ['announceAgentGroupAvailability', 'demo'],
   ]);
   assert.deepEqual(calls.at(-2), ['showActionNotice', 'agentManagement.group.states.createSuccess:Review']);
+  // 保存失败走右上角错误 toast（inline:false），不再写编辑器左下角内联
   const failed = await createGroup(new Error('install failed'));
-  assert.deepEqual(failed.at(-2), ['setGroupCreateError', 'install failed']);
+  assert.deepEqual(failed.at(-2), ['showActionError', 'install failed', false]);
   assert.equal(failed.some(([name]) => ['announceAgentGroupAvailability', 'showActionNotice'].includes(name)), false);
 });
 

@@ -114,6 +114,11 @@ async def _prepare_owner(
         raise ValueError("owner team identity changed during recovery")
     spec.enable_organization = True
     owner_identity = None
+    from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+        OWNER_PROMPT_SEGMENT,
+        sync_leader_prompt_lane,
+    )
+
     if owner_group:
         from jiuwenswarm.server.runtime.extension_package_manager import resolve_agent_group_display_identity
 
@@ -123,11 +128,7 @@ async def _prepare_owner(
                          "display_name": (owner_identity or {}).get("display_name") or owner_group}
         if owner_identity:
             spec.metadata["team_group_identity"] = owner_identity
-        owner_instruction = (
-            "You also own this team organization. Keep your expert role, receive the user's requests, "
-            "coordinate the other invited expert teams, and deliver the final result to the user. "
-            "Do not create a separate coordinator team to take over this responsibility."
-        )
+        owner_instruction = OWNER_PROMPT_SEGMENT
         if owner_instruction not in spec.leader.prompt:
             spec.leader = spec.leader.model_copy(update={"prompt": "\n\n".join(filter(None, [
                 spec.leader.prompt, owner_instruction,
@@ -135,10 +136,6 @@ async def _prepare_owner(
     # Cold activation only (pool hit returned above): re-deliver edited
     # package personas via the leader lane. Runs AFTER the owner segment is
     # appended so restore compares against the full prompt build_team wrote.
-    from jiuwenswarm.agents.harness.team.persona_lane_sync import (
-        sync_leader_prompt_lane,
-    )
-
     await asyncio.to_thread(sync_leader_prompt_lane, spec)
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         persist_session_team_bootstrap_mode, persist_session_team_dispatch_mode,

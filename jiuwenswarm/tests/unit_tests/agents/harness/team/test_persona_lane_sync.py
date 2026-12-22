@@ -14,7 +14,10 @@ from openjiuwen.agent_teams.team_workspace.frontmatter import (
 )
 
 from jiuwenswarm.agents.harness.team import persona_lane_sync
-from jiuwenswarm.agents.harness.team.persona_lane_sync import sync_leader_prompt_lane
+from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+    OWNER_PROMPT_SEGMENT,
+    sync_leader_prompt_lane,
+)
 
 TEAM = "jiuwen_team_web_demo"
 LEADER = "team-leader"
@@ -171,6 +174,34 @@ def test_edited_restore_delivers_edit_with_owner_segment(lane):
 
     _, body = _meta_of(lane)
     assert body == "新人设\n\n属主指令"
+
+
+def test_chat_restore_after_batch_sync_keeps_owner_segment(lane):
+    """The batch activation synced the full owner prompt (marker = sha(body));
+    a later chat-path restore spec carries the bare persona and cannot
+    re-derive the owner segment. Our own write must keep the segment instead
+    of stripping the leader's owner role.
+    """
+    body = f"旧人设\n\n{OWNER_PROMPT_SEGMENT}"
+    _write_lane(lane, body, baseline=body_sha256("V0"), propagated=body_sha256(body))
+
+    assert sync_leader_prompt_lane(_spec("旧人设")) is False
+
+    _, after = _meta_of(lane)
+    assert after == body
+
+
+def test_chat_restore_edit_after_batch_sync_preserves_owner_segment(lane):
+    """Same lane with an edited persona: the edit lands and the owner segment
+    survives the overwrite."""
+    body = f"旧人设\n\n{OWNER_PROMPT_SEGMENT}"
+    _write_lane(lane, body, baseline=body_sha256("V0"), propagated=body_sha256(body))
+
+    assert sync_leader_prompt_lane(_spec("新人设")) is True
+
+    meta, after = _meta_of(lane)
+    assert after == f"新人设\n\n{OWNER_PROMPT_SEGMENT}"
+    assert meta["propagated_sha256"] == body_sha256(after)
 
 
 def test_revert_to_prefix_of_own_previous_write_is_delivered(lane):

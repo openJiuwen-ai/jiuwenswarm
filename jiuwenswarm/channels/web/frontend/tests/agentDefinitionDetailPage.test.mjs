@@ -139,3 +139,23 @@ test('edit action is disabled while an action is busy', async () => {
     await page.unmount();
   }
 });
+
+test('uninstalled local expert detail keeps the edit action (decision-4)', async () => {
+  const { props, calls } = makeProps({
+    ...localDetail,
+    installed: false,
+    connectionState: 'disconnected',
+  });
+  const page = renderDetailPage(props);
+  try {
+    await page.render();
+    const editBtn = document.querySelector('[data-testid="agent-management-detail-edit-btn"]');
+    assert.ok(editBtn, '本地专家未安装也应可编辑（decision-4：编辑不以安装为前提）');
+    await act(async () => {
+      editBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    });
+    assert.deepEqual(calls.edit, ['writer-expert']);
+  } finally {
+    await page.unmount();
+  }
+});

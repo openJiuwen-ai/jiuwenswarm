@@ -24,7 +24,7 @@ export type RawAgentTemplateListItem = {
     leader?: boolean;
     member?: boolean;
   };
-  runtime?: { provider_name?: string };
+  runtime?: { provider_name?: string; config?: Record<string, unknown> };
 };
 
 export type RawAgentCapability = {
@@ -49,7 +49,7 @@ export type RawAgentTemplateDetail = RawAgentTemplateListItem & {
   mcps?: RawAgentCapability[];
   quickInputs?: RawLocalizedText[];
   pending_connectors?: string[];
-  runtime?: { provider_name?: string };
+  runtime?: { provider_name?: string; config?: Record<string, unknown> };
 };
 
 export type RawAgentGroupMember = {

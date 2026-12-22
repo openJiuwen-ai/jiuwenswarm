@@ -1,14 +1,7 @@
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Ellipsis, Pencil, Trash2 } from 'lucide-react';
 import type { AgentGroupCatalogItem } from '../../features/agentManagement';
 import { PageCard, type PageCardDefaultButton } from '../ui';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../ui/DropdownMenu/DropdownMenu';
+import MoreIcon from '../../assets/work-mode/more-rimless.svg?react';
 
 type GroupCardProps = {
   item: AgentGroupCatalogItem;
@@ -24,7 +17,6 @@ type GroupCardProps = {
 
 export function GroupCard({ item, busy, scope = 'catalog', onOpen, onUse, onInstall, onEdit, onUninstall }: GroupCardProps) {
   const { t } = useTranslation();
-  const [menuOpen, setMenuOpen] = useState(false);
   const canUse = item.installed && item.capabilities.canUse;
   const canInstall = !item.installed && item.capabilities.canInstall;
   // 编辑只开放给本地创建的团（与后端 NOT_EDITABLE 门控一致）；卸载沿用安装态 + 能力位
@@ -52,43 +44,73 @@ export function GroupCard({ item, busy, scope = 'catalog', onOpen, onUse, onInst
           onClick: () => onInstall(item.id, item.displayName),
         }
       : undefined;
+  // 与「我的技能」卡片同交互：卡片悬停浮现 ⋯，触发器悬停/聚焦展开手写菜单（无点击态、无 portal）；
+  // 键盘 Tab 可达、Esc 收起
   const menu = canEdit || canUninstall ? (
-    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <DropdownMenuTrigger asChild>
+    <div className="page-card-actions-hover" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="relative group"
+        onKeyDown={(e) => {
+          // Esc 收起菜单：blur 焦点项，focus-within 随之失效
+          if (e.key === 'Escape') {
+            (document.activeElement as HTMLElement | null)?.blur();
+          }
+        }}
+      >
         <button
           type="button"
-          className="page-card-action"
+          className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-secondary text-text-muted hover:text-text"
           data-testid="agent-group-card-more"
           title={t('agentManagement.group.card.actions', { name: item.displayName })}
           aria-label={t('agentManagement.group.card.actions', { name: item.displayName })}
+          aria-haspopup="menu"
         >
-          <Ellipsis size={16} aria-hidden="true" />
+          <MoreIcon aria-hidden />
         </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="bottom" align="end" data-testid="agent-group-card-menu">
-        {canEdit ? (
-          <DropdownMenuItem
-            icon={<Pencil size={16} aria-hidden="true" />}
-            testId="agent-group-card-edit"
-            disabled={busy}
-            onSelect={() => onEdit?.(item.id)}
-          >
-            {t('agentManagement.actions.edit')}
-          </DropdownMenuItem>
-        ) : null}
-        {canUninstall ? (
-          <DropdownMenuItem
-            icon={<Trash2 size={16} aria-hidden="true" />}
-            testId="agent-group-card-uninstall"
-            danger
-            disabled={busy}
-            onSelect={() => onUninstall?.(item.id)}
-          >
-            {t('agentManagement.group.actions.uninstall')}
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <div className="hidden group-hover:block group-focus-within:block">
+          <div className="dropdown-menu" role="menu" data-testid="agent-group-card-menu">
+            {canEdit ? (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={
+                  busy
+                    ? undefined
+                    : (e) => {
+                        e.stopPropagation();
+                        onEdit?.(item.id);
+                      }
+                }
+                className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                data-testid="agent-group-card-edit"
+              >
+                {t('agentManagement.actions.edit')}
+              </button>
+            ) : null}
+            {canUninstall ? (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={
+                  busy
+                    ? undefined
+                    : (e) => {
+                        e.stopPropagation();
+                        onUninstall?.(item.id);
+                      }
+                }
+                className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                data-testid="agent-group-card-uninstall"
+              >
+                {t('agentManagement.group.actions.uninstall')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
   ) : null;
 
   return (
