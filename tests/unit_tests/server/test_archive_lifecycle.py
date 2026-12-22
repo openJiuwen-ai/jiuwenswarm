@@ -2716,3 +2716,64 @@ async def test_stuck_mailbox_consumers_release_finalizer_slots(
         await asyncio.gather(*consumers, return_exceptions=True)
         await service.close()
         await mailbox.stop()
+
+
+@pytest.fixture
+def eval_archive(archive, monkeypatch, tmp_path):
+    from jiuwenswarm.common import eval_sessions
+
+    registry = tmp_path / "registry"
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(registry))
+    monkeypatch.setattr(eval_sessions, "get_agent_sessions_dir", lambda: tmp_path / "agent" / "sessions")
+    monkeypatch.setattr(eval_sessions, "_recent", type(eval_sessions._recent)())
+    return registry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persisted, sid", [
+    (False, "web_eval"), (True, "web_eval"), (False, "web+eval"), (True, "a" * 60),
+])
+async def test_delete_evaluation_removes_only_its_workspace(archive, eval_archive, persisted, sid):
+    from jiuwenswarm.common import eval_sessions, projectless_workspace
+    from jiuwenswarm.runtime.service import AgentRuntime
+
+    service, create, _, runtime = archive
+    registry = eval_archive
+    binding = registry / (projectless_workspace.slugify(sid, fallback="default") + ".json")
+    if persisted:
+        create(sid)
+    eval_sessions.register(sid, {"channel_id": "web"})
+    folder = projectless_workspace.get_projectless_task_workspace(sid).root_dir
+    other = projectless_workspace.get_projectless_task_workspace("web_other").root_dir
+    await AgentRuntime._release_evaluation_turn(None, sid)
+    assert binding.is_file()
+
+    assert (await service.session(sid, "delete", "web"))["ok"]
+    assert not folder.exists() and not binding.exists()
+    assert other.exists() and (registry / "web_other.json").exists()
+    if not persisted:
+        assert (await service.session(sid, "delete", "web"))["ok"]
+        runtime.stop_session_for_archive.assert_awaited_once()
+    with pytest.raises(lc.LifecycleError, match="not found"):
+        await service.session("web_other", "delete", "web")
+
+
+@pytest.mark.asyncio
+async def test_eval_delete_retries_cleanup_after_stop(archive, eval_archive):
+    from jiuwenswarm.common import eval_sessions, projectless_workspace
+
+    service, _, _, runtime = archive
+    sid = "web_retry"
+    eval_sessions.register(sid, {"channel_id": "owner"})
+    folder = projectless_workspace.get_projectless_task_workspace(sid).root_dir
+    marker = folder / ".session_id"
+    marker.write_text("other")
+    with pytest.raises(lc.LifecycleError) as exc:
+        await service.session(sid, "delete", "web")
+    assert exc.value.code == "DELETE_FAILED" and folder.is_dir()
+    marker.write_text(sid)
+    assert (await service.session(sid, "delete", "web"))["ok"]
+    assert not folder.exists()
+    runtime.stop_session_for_archive.assert_awaited_once_with(session_id=sid, channel_id="owner")

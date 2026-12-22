@@ -3573,7 +3573,7 @@ class AgentRuntime:
         except Exception:
             logger.warning("Failed to release evaluation session %s", session_id, exc_info=True)
         finally:
-            eval_sessions.release(session_id)
+            eval_sessions.release(session_id, remember=True)
 
     async def cleanup_session(
         self,
@@ -3642,7 +3642,7 @@ class AgentRuntime:
             session_id=session_id,
         )
         if reset_plan_state:
-            eval_sessions.release(session_id)
+            eval_sessions.release(session_id, remember=True)
             self._plan_controller.reset_session(session_id)
         return cleaned
 
