@@ -22,6 +22,7 @@ generated: true
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
 | [desktop](#module-desktop) |
+| [extension-runtime](#module-extension-runtime) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
 | [jiuwenbox/src/jiuwenbox/server](#module-jiuwenbox-src-jiuwenbox-server) |
@@ -211,6 +212,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261211_1511_app-market-pending-open](jiuwenswarm/channels/desktop/B_20261211_1511_app-market-pending-open.md) | B | 应用市场重复打开等待原生窗口实际加载结果 | taozhenyu | 无独立 D：局部修复桌面窗口打开结果，沿用应用市场窗口和导航所有权规约。 |
 | [B_20261215_1230_electron-locked-dependencies](scripts/B_20261215_1230_electron-locked-dependencies.md) | B | 修复 Windows Electron 打包重复刷新 JiuwenMemory 导致的依赖校验失败 | XinchenZzz | 无独立 D：恢复既有锁文件约束，沿用外层依赖准备和冻结产物校验流程。 |
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261221_1938_extension-cli-install](extension-runtime/B_20261221_1938_extension-cli-install.md) | B | 终端无法安装独立 WebUI 插件和组合包 | lizhiyuan | 无独立 D：修复现有终端入口与宿主安装协议的差异，沿用包管理器和本机连接，无独立设计。 |
 
 <a id="module-gateway-channel_manager-web"></a>
 
