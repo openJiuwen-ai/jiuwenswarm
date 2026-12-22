@@ -465,6 +465,15 @@
         "tests/unit_tests/server/test_gateway_adapter.py"
       ]
     },
+    "session-state-example": {
+      "sources": [
+        "examples/extensions_v2/session_state/extension.py",
+        "examples/extensions_v2/session_state/manifest.json",
+        "examples/extensions_v2/session_state/README.md",
+        "examples/extensions_v2/session_state/README_EN.md"
+      ],
+      "tests": ["tests/unit_tests/extensions_v2/test_session_state.py"]
+    },
     "session-metadata": {
       "sources": [
         "jiuwenswarm/server/runtime/session/session_metadata.py",
