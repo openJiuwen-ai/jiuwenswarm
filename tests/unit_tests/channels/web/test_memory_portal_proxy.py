@@ -387,6 +387,57 @@ def test_discovery_is_private_scoped_and_rejects_pid_reuse(tmp_path, monkeypatch
     assert endpoints.read_portal_port() is None
 
 
+@pytest.mark.parametrize("broken_member", ["create_time", "status"])
+def test_liveness_check_failure_is_logged_and_still_rejected(tmp_path, monkeypatch, caplog, broken_member):
+    """A record whose owner cannot be probed stays rejected but explains itself.
+
+    Regression context: a long-lived web process whose psutil probes kept
+    failing made every proxy request report "Memory Portal is not running"
+    while the listener was healthy, and the silent ``except`` left no trace.
+    """
+    import logging
+
+    import psutil
+
+    def broken_process_factory(raising_member):
+        class BrokenProcess:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def create_time(self):
+                if raising_member == "create_time":
+                    raise psutil.NoSuchProcess(pid=self.pid)
+                return 1000.0
+
+            def status(self):
+                if raising_member == "status":
+                    raise psutil.AccessDenied(pid=self.pid)
+                return psutil.STATUS_RUNNING
+
+        return BrokenProcess
+
+    endpoints.publish_portal_endpoint(8137)
+    path = endpoints._endpoint_path()
+    original_record = path.read_text()
+    if broken_member == "status":
+        # 让时间戳比对通过，异常才发生在 status() 一侧
+        record = json.loads(original_record)
+        record["started"] = "1000.0"
+        path.write_text(json.dumps(record))
+    original_process = endpoints.psutil.Process
+    monkeypatch.setattr(endpoints.psutil, "Process", broken_process_factory(broken_member))
+    try:
+        with caplog.at_level(logging.WARNING, logger="jiuwenswarm.common.memory_portal_endpoint"):
+            assert endpoints.read_portal_port() is None
+        assert "owner check failed" in caplog.text
+        assert "8137" in caplog.text
+        assert broken_member == "status" or "NoSuchProcess" in caplog.text
+    finally:
+        monkeypatch.setattr(endpoints.psutil, "Process", original_process)
+        path.write_text(original_record)
+    assert endpoints.read_portal_port() == 8137
+
+
 def test_enterprise_routes_are_not_claimed(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
