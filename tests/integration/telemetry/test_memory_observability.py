@@ -11,7 +11,6 @@ from openjiuwen.core.runner import Runner
 from openjiuwen.core.runner.callback.events import LLMCallEvents
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.extensions.observability.config import ObservabilityConfig
-from openjiuwen.extensions.observability.request_context import current_request
 from openjiuwen.extensions.observability.semconv import (
     OJ_AGENT_MODE,
     OJ_REQUEST_ID,
@@ -24,6 +23,7 @@ from openjiuwen.extensions.observability.setup import (
 )
 from openjiuwen.extensions.observability.span_context import (
     MEMORY_TRACER_NAME,
+    get_bound_root_span,
     reset_state,
 )
 from openjiuwen.harness.deep_agent import DeepAgent
@@ -52,7 +52,6 @@ from jiuwenswarm.observability.runtime import (
     sync_trajectory_runtime,
 )
 from jiuwenswarm.observability.store import AsyncTrajectoryReader
-from jiuwenswarm.telemetry.request_context import bind_run_request
 from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
 
 
@@ -197,7 +196,6 @@ async def test_real_agent_search_and_late_sync_are_queryable_by_request(
                 assert root is not None
                 roots.append(root)
                 scope.callback(close_agent_run_span, root, session_id=sid)
-                bind_run_request(scope, root)
                 if rid == "B":
                     plugin.release.set()
                     await asyncio.wait_for(rail._sync_task, timeout=3)
@@ -207,7 +205,7 @@ async def test_real_agent_search_and_late_sync_are_queryable_by_request(
                 else:
                     await agent.invoke(inputs)
                 assert rail._sync_task is not None
-            assert current_request() is None
+            assert get_bound_root_span() is None
         await asyncio.wait_for(rail._sync_task, timeout=3)
         assert plugin.calls == [
             "initialize",
@@ -362,7 +360,6 @@ async def test_real_assembly_fills_plugin_child_span_request_fields(
             root = open_agent_run_span(session_id=sid, request_id="A", mode=mode)
             assert root is not None
             scope.callback(close_agent_run_span, root, session_id=sid)
-            bind_run_request(scope, root)
             await agent.invoke({"query": "check language", "conversation_id": sid})
         assert rail._sync_task is not None
         await asyncio.wait_for(rail._sync_task, timeout=3)
