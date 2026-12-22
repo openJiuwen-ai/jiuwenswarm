@@ -102,6 +102,28 @@ async def test_eval_process_history_filter(monkeypatch, enabled):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["persisted", "duplicate", "rejected"])
+async def test_platform_append_returns_its_receipt_and_rejects(monkeypatch, status):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.extensions_v2.event_types.session_history import SessionAppendResult
+    from jiuwenswarm.server.runtime.session import history_events, history_io, session_history
+    from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError
+
+    receipt = SessionAppendResult(status, "receipt-session", "receipt-message")
+    append = AsyncMock(return_value=(True, receipt))
+    monkeypatch.setattr(history_events, "try_append_platform_history", append)
+    monkeypatch.setattr(history_io, "_SKIP_EVAL_PROCESS_HISTORY", False)
+    kwargs = {"session_id": "receipt-session", "event_type": "chat.error"}
+    if status == "rejected":
+        with pytest.raises(SessionHistoryError):
+            await _run_history_io(session_history.append_history_record, **kwargs)
+    else:
+        result = await _run_history_io(session_history.append_history_record, **kwargs)
+        assert result is receipt
+
+
+@pytest.mark.asyncio
 async def test_eval_cancelled_usage_skips_history_record_preparation(monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter import interface
     from jiuwenswarm.server.runtime.session import history_io

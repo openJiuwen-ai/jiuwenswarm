@@ -191,6 +191,78 @@ async def test_history_append_record_backfills_empty_title(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("append_status", ["persisted", "duplicate", "rejected"])
+async def test_history_append_record_closes_request_only_for_a_new_row(
+    monkeypatch, append_status
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.extensions_v2.event_types.session_history import SessionAppendResult
+
+    completions: list[tuple] = []
+    sent: list[dict] = []
+    receipt: Future[None] = Future()
+    receipt.set_result(None)
+    monkeypatch.setattr(
+        session_handlers,
+        "run_history_io",
+        AsyncMock(
+            return_value=SessionAppendResult(
+                append_status, "cron-session", "cron-request-1:assistant"
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        session_handlers,
+        "enqueue_history_request_completion",
+        lambda *args, **kwargs: completions.append((args, kwargs)) or receipt,
+    )
+    monkeypatch.setattr(
+        ws_sink,
+        "encode_agent_response_for_wire",
+        lambda response, *, response_id: {
+            "response_id": response_id,
+            "ok": response.ok,
+            "payload": response.payload,
+        },
+    )
+
+    async def _capture_send(_ws, wire):
+        sent.append(wire)
+
+    monkeypatch.setattr(ws_sink, "send_wire_payload", _capture_send)
+    request = AgentRequest(
+        request_id="rpc-dedup",
+        channel_id="__cron__",
+        session_id="cron-session",
+        req_method=ReqMethod.HISTORY_APPEND_RECORD,
+        timestamp=123.5,
+        params={
+            "request_id": "cron-request-1",
+            "channel_id": "web",
+            "role": "assistant",
+            "event_type": "chat.error",
+            "cron_failure_record": True,
+            "content": "[cron] task failed",
+        },
+    )
+
+    await _append(request)
+
+    if append_status == "persisted":
+        assert completions == [
+            (("cron-session", "cron-request-1"), {"terminal_status": "failed"})
+        ]
+        assert sent[-1]["ok"] is True
+    elif append_status == "duplicate":
+        assert completions == []
+        assert sent[-1]["ok"] is True
+    else:
+        assert completions == []
+        assert sent[-1]["ok"] is False
+
+
+@pytest.mark.asyncio
 async def test_history_append_record_rejects_missing_session_or_content(monkeypatch) -> None:
     sent: list[dict] = []
     monkeypatch.setattr(

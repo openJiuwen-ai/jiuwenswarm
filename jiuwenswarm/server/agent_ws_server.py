@@ -7732,13 +7732,16 @@ class AgentWebSocketServer:
                 record_kwargs, source="history.append_record",
                 idempotency_key=f"history.append_record:{request_id}:{role}",
             )
+            duplicate = False
             if handled:
                 if append_result is None:
                     raise SessionHistoryError("INVALID_MESSAGE")
                 if append_result.status == "rejected":
                     raise SessionHistoryError("APPEND_REJECTED")
+                duplicate = append_result.status == "duplicate"
             else:
-                await run_history_io(append_history_record, **record_kwargs)
+                append_result = await run_history_io(append_history_record, **record_kwargs)
+                duplicate = getattr(append_result, "status", None) == "duplicate"
             # Cron 失败补写可能落到尚未有标题的会话（会话分配失败的 run 写
             # 占位会话）。assistant 记录不触发 auto_title，这里按调用方传入
             # 的 title 回填空标题；已有标题（正常 run 的 auto_title）不覆盖。
@@ -7768,10 +7771,13 @@ class AgentWebSocketServer:
                     )
             # The history writer is asynchronous.  Wait for a FIFO completion
             # marker so a frontend history reload immediately after this RPC
-            # observes the newly appended terminal record.
-            receipt = enqueue_history_request_completion(
-                session_id, request_id, terminal_status="failed"
-            )
+            # observes the newly appended terminal record.  A duplicate append
+            # already has its terminal row, so do not close the request twice.
+            receipt = None
+            if not duplicate:
+                receipt = enqueue_history_request_completion(
+                    session_id, request_id, terminal_status="failed"
+                )
             if receipt is not None:
                 await wait_for_history_receipt(receipt, timeout=5.0)
             resp = AgentResponse(

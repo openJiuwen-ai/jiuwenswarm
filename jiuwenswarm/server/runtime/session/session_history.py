@@ -21,7 +21,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.protocol_ids import is_valid_session_id
@@ -1672,6 +1672,25 @@ def _has_request_error(records: Iterator[dict[str, Any]] | list[dict[str, Any]],
     )
 
 
+def _find_committed_request_error(
+    path: Path,
+    item: dict[str, Any],
+    *,
+    legacy_records: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Return a persisted duplicate error for the same request, if any."""
+    if not _is_error_record(item):
+        return None
+    if path.suffix == ".jsonl":
+        records: Iterable[dict[str, Any]] = _iter_error_records(path)
+    else:
+        records = legacy_records if legacy_records is not None else _read_history(path)
+    for record in records:
+        if isinstance(record, dict) and _has_request_error([record], item):
+            return record
+    return None
+
+
 def _ensure_worker_started() -> None:
     global _WORKER_STARTED
     if _WORKER_STARTED:
@@ -2174,6 +2193,14 @@ def commit_history_record(
                 if conflict:
                     raise HistoryAppendConflict("append identity already has different content")
                 return copy.deepcopy(previous), True
+            legacy_records = _read_history(path) if path.suffix != ".jsonl" and _is_error_record(prepared.record) else None
+            duplicate = _find_committed_request_error(
+                path, prepared.record, legacy_records=legacy_records,
+            )
+            if duplicate is not None:
+                duplicate = copy.deepcopy(duplicate)
+                duplicate.setdefault("id", prepared.record.get("id"))
+                return duplicate, True
             record = copy.deepcopy(prepared.record)
             record["_session_append"] = {"key": append_key, "fingerprint": fingerprint}
             if path.suffix == ".jsonl":
@@ -2189,7 +2216,7 @@ def commit_history_record(
                         raise HistoryAppendOutcomeUnknown("history append rollback failed") from rollback_error
                     raise
             else:
-                records = _read_history(path)
+                records = legacy_records if legacy_records is not None else _read_history(path)
                 records.append(record)
                 _write_records_unfenced(path, records)
     if update_metadata:
