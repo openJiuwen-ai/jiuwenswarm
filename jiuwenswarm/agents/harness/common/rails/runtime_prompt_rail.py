@@ -1204,7 +1204,7 @@ class RuntimePromptRail(DeepAgentRail):
             if not cron_a4p_active:
                 await self._clear_prompt_attachment(ctx, section=section)
                 return
-            summary = get_a4p_runtime().cron_intent_authorization_summary(job_id)
+            summary = await get_a4p_runtime().cron_intent_authorization_summary(job_id)
         except Exception as exc:
             logger.warning("Failed to resolve A4P cron authorization scope: %s", exc)
             summary = None
