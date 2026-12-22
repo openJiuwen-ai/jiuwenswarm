@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   buildAgentGroupCreatePayload,
   buildAgentGroupSelectionPayloadForMode,
+  buildAgentGroupUpdatePayload,
   dedupeAgentGroupOptions,
   isAgentGroupAgentSelectable,
   resolveAgentGroupSelectionId,
@@ -12,6 +13,9 @@ import {
 import {
   buildGroupCatalogViewModel,
   collectCategories,
+  describeMemberSyncTargets,
+  findUnresolvedGroupSelections,
+  groupDetailToDraft,
   mergeAgentGroupDetailWithCatalog,
 } from '../node_modules/.cache/agent-group-management/viewModel.js';
 import {
@@ -53,11 +57,18 @@ test('normalizes AgentGroup list/detail fields and safe avatar fallbacks', () =>
       persona: '先分析再汇总',
       leaderId: 'leader',
       quickInputs: [{ zh: '评审方案' }],
+      groupSkills: [{ id: 'shared', displayName: { zh: '共享技能' } }],
     },
     'zh',
   );
   assert.equal(detail.quickInputs[0], '评审方案');
   assert.equal(detail.version, '1.0.0');
+  assert.deepEqual(
+    detail.groupSkills.map((skill) => skill.id),
+    ['shared'],
+  );
+  // 后端没给 groupSkills 时兜底为空数组，不能落回 skills 展示合集
+  assert.deepEqual(normalizeAgentGroupDetail(rawGroup, 'zh').groupSkills, []);
 });
 
 test('builds a group create payload without unsupported Agent fields', () => {
@@ -83,6 +94,97 @@ test('builds a group create payload without unsupported Agent fields', () => {
   for (const forbidden of ['model', 'mcps', 'pluginNames', 'apiKey', 'apiBase', 'path']) {
     assert.equal(Object.hasOwn(payload, forbidden), false, forbidden);
   }
+});
+
+test('group detail backfills the editor draft and the update payload round-trips', () => {
+  const detail = {
+    id: 'review-team',
+    name: 'review-team',
+    displayName: '评审团队',
+    description: '方案评审',
+    category: 'engineering',
+    persona: '先分析再汇总',
+    tags: [
+      { id: 'product-development', label: '产品研发' },
+      { id: '交付', label: '交付' },
+    ],
+    members: [
+      { id: 'leader', agentTemplateId: 'architect', displayName: '架构师', role: 'leader' },
+      { id: 'qa', agentTemplateId: 'qa', displayName: '质量专家', role: 'member' },
+    ],
+    // skills 是展示合集：混入了成员私有技能 member-only，回填必须忽略它
+    skills: [
+      { id: 'member-only', name: '成员私有', description: '' },
+      { id: 'review', name: '评审技能', description: '' },
+    ],
+    groupSkills: [{ id: 'review', name: '评审技能', description: '' }],
+    quickInputs: ['评审方案'],
+  };
+  const draft = groupDetailToDraft(detail);
+  assert.equal(draft.id, 'review-team');
+  assert.equal(draft.name, '评审团队');
+  assert.equal(draft.persona, '先分析再汇总');
+  // detail.leaderId 是写死的 "leader" 占位，负责人必须从 members.role 取源专家 id
+  assert.equal(draft.leaderId, 'architect');
+  assert.deepEqual(draft.memberIds, ['qa']);
+  assert.deepEqual(draft.tagIds, ['product-development']);
+  assert.deepEqual(draft.customTags, ['交付']);
+  assert.deepEqual(draft.skillRefs, ['review']);
+  assert.deepEqual(draft.suggestedPrompts, ['评审方案']);
+
+  const payload = buildAgentGroupUpdatePayload(draft, { language: 'en', forceMemberSync: true });
+  assert.equal(payload.id, 'review-team');
+  assert.equal(payload.language, 'en');
+  assert.equal(payload.forceMemberSync, true);
+  assert.deepEqual(payload.memberIds, ['qa']);
+  for (const forbidden of ['model', 'mcps', 'pluginNames', 'apiKey', 'apiBase', 'path']) {
+    assert.equal(Object.hasOwn(payload, forbidden), false, forbidden);
+  }
+  // 缺省不带 forceMemberSync 键，language 落到后端默认 zh
+  const plain = buildAgentGroupUpdatePayload(draft);
+  assert.equal(Object.hasOwn(plain, 'forceMemberSync'), false);
+  assert.equal(plain.language, 'zh');
+});
+
+test('member sync targets resolve leader and source expert display names', () => {
+  const detail = {
+    members: [
+      { id: 'leader', agentTemplateId: 'architect', displayName: '架构师', role: 'leader' },
+      { id: 'qa', agentTemplateId: 'qa-expert', displayName: '质量专家', role: 'member' },
+    ],
+  };
+  const agents = [{ id: 'qa-expert', runtimePackageName: 'qa-expert', displayName: '质量专家V2' }];
+  assert.deepEqual(describeMemberSyncTargets(['leader', 'qa-expert', 'unknown-id'], detail, agents), [
+    { key: 'leader', displayName: '架构师', isLeader: true },
+    { key: 'qa-expert', displayName: '质量专家V2', isLeader: false },
+    { key: 'unknown-id', displayName: 'unknown-id', isLeader: false },
+  ]);
+  assert.deepEqual(describeMemberSyncTargets([], detail, agents), []);
+});
+
+test('unresolved group selections surface deleted experts with snapshot names', () => {
+  const agents = [
+    { id: 'qa-expert', runtimePackageName: 'qa-runtime' },
+    { id: 'dev', runtimePackageName: '' },
+  ];
+  const snapshots = [
+    { id: 'leader', agentTemplateId: 'architect', displayName: '架构师' },
+    { id: 'qa-runtime', agentTemplateId: 'qa-runtime', displayName: '质量专家' },
+  ];
+  // 可用 id（含 runtimePackageName 命中）不算未解析
+  assert.deepEqual(findUnresolvedGroupSelections(['qa-runtime', 'dev'], agents, snapshots), []);
+  // 被删源专家：按团内快照取名
+  assert.deepEqual(findUnresolvedGroupSelections(['architect'], agents, snapshots), [
+    { id: 'architect', displayName: '架构师' },
+  ]);
+  // 无快照时退回原始 id；空串忽略
+  assert.deepEqual(findUnresolvedGroupSelections(['ghost-id', ''], agents, snapshots), [
+    { id: 'ghost-id', displayName: 'ghost-id' },
+  ]);
+  // 无快照参数也可用（默认空数组）
+  assert.deepEqual(findUnresolvedGroupSelections(['architect'], agents), [
+    { id: 'architect', displayName: 'architect' },
+  ]);
 });
 
 test('uses the installed Hub runtime identity for group selection', () => {
@@ -313,11 +415,15 @@ test('chat group picker submits runtime names only after runtime availability ch
 test('agent group uninstall and agent delete use ConfirmDialog instead of window.confirm', () => {
   const source = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
   assert.match(source, /ConfirmDialog/);
-  assert.equal(source.includes('window.confirm('), false);
+  // window.confirm 只允许出现在编辑器页签切换守卫（confirmEditorSwitch，同步阻断
+  // 导航无法用 Dialog）；卸载/删除等破坏性确认必须走 ConfirmDialog。
+  assert.equal(source.match(/window\.confirm\(/g)?.length, 1);
+  assert.match(source, /window\.confirm\(t\('agentManagement\.form\.unsavedTabConfirm'\)\)/);
   assert.ok(source.indexOf('const requestUninstallGroup') < source.indexOf('const confirmUninstallGroup'));
   assert.ok(source.indexOf('groupClient.uninstallGroup(') > source.indexOf('const confirmUninstallGroup'));
   assert.ok(source.indexOf('const requestDeleteAgent') < source.indexOf('const confirmDeleteAgent'));
-  assert.ok(source.indexOf('client.deleteDefinition(') > source.indexOf('const confirmDeleteAgent'));
+  // 从 confirmDeleteAgent 声明处向后找调用点：develop 新增了重试流程里的提前调用，全局 indexOf 会误判
+  assert.ok(source.indexOf('client.deleteDefinition(', source.indexOf('const confirmDeleteAgent')) > source.indexOf('const confirmDeleteAgent'));
   for (const locale of ['zh', 'en']) {
     const messages = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'));
     assert.match(messages.agentManagement.confirm.uninstallGroupTitle, /\{\{name\}\}/);

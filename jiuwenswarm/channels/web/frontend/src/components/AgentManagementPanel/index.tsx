@@ -35,6 +35,7 @@ import {
   type AgentGroupCatalogItem,
   type AgentGroupDetail,
   type AgentGroupDraft,
+  type AgentGroupMember,
   type AgentGroupManagementClient,
   type AgentManagementClient,
   type DefinitionFileEntry,
@@ -51,6 +52,8 @@ import {
   buildCatalogViewModel,
   buildGroupCatalogViewModel,
   collectCategories,
+  describeMemberSyncTargets,
+  groupDetailToDraft,
   initialAgentManagementState,
   isPreviewableFile,
   mergeAgentDetailWithCatalog,
@@ -113,6 +116,8 @@ const EMPTY_GROUP_DRAFT: AgentGroupDraft = {
   suggestedPrompts: [],
 };
 
+const EMPTY_GROUP_MEMBERS: readonly AgentGroupMember[] = [];
+
 function detailToDraft(detail: AgentDetail): AgentDraft {
   const presetIds = new Set<string>(AGENT_TAG_OPTIONS.map((option) => option.id));
   const harnessTagLabels = new Set(['三方Harness', 'External Harness']);
@@ -159,10 +164,19 @@ function getFriendlyErrorMessage(
   error: unknown,
   fallback: string,
   translate: (key: string, options?: Record<string, unknown>) => string,
+  resolveAgentDisplayName?: (id: string) => string | undefined,
 ): string {
   const message = typeof error === 'string' ? error : getErrorMessage(error, fallback);
   const code =
     error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code || '') : '';
+  // 后端 not-found 消息只带包 id，用户认不出 uuid：能解析出展示名就点名道姓
+  const describeMissingAgent = (rawId: string | undefined): string => {
+    const id = rawId?.trim();
+    const name = id ? resolveAgentDisplayName?.(id) : undefined;
+    return name
+      ? translate('agentManagement.group.states.memberDeleted', { name })
+      : translate('agentManagement.group.states.memberUnavailable');
+  };
   if (code === 'agent_detail_empty') return translate('agentManagement.states.detailError');
   if (code === 'pod_start_timeout') return translate('experts.podStartTimeout');
   const normalizedMessage = message.trim();
@@ -182,7 +196,12 @@ function getFriendlyErrorMessage(
       if (Array.isArray(pending) && pending.length) return translate(key, { connectors: pending.join(', ') });
     }
   }
-  if (code === 'AGENT_GROUP_MEMBER_NOT_FOUND' || code === 'AGENT_GROUP_TEMPLATE_INVALID' || code === 'AGENT_GROUP_MEMBER_INCOMPATIBLE' || code === 'AGENT_GROUP_MEMBER_AGENT_MD') {
+  if (code === 'AGENT_GROUP_MEMBER_NOT_FOUND') {
+    return describeMissingAgent(
+      /^(?:leader|member) agent_template not found:\s*(.+)$/i.exec(normalizedMessage)?.[1],
+    );
+  }
+  if (code === 'AGENT_GROUP_TEMPLATE_INVALID' || code === 'AGENT_GROUP_MEMBER_INCOMPATIBLE' || code === 'AGENT_GROUP_MEMBER_AGENT_MD') {
     return translate('agentManagement.group.states.memberUnavailable');
   }
   if (code === 'AGENT_GROUP_LEADER_REQUIRED' || code === 'AGENT_GROUP_MEMBERS_REQUIRED' || code === 'AGENT_GROUP_MEMBER_INVALID' || code === 'AGENT_GROUP_LEADER_MEMBER_CONFLICT' || code === 'AGENT_GROUP_MEMBER_RESERVED' || code === 'AGENT_GROUP_MEMBER_DUPLICATE') {
@@ -207,7 +226,9 @@ function getFriendlyErrorMessage(
   if (/^(?:missing or invalid leaderId|missing or invalid memberIds|invalid memberId|leaderId must not appear|duplicate memberId|memberId 'leader')/i.test(normalizedMessage)) {
     return translate('agentManagement.group.states.membersInvalid');
   }
-  if (/^(?:leader|member) agent_template (?:not found|is invalid|is Team-compatible)/i.test(normalizedMessage)) {
+  const legacyMissingAgent = /^(?:leader|member) agent_template not found:\s*(.+)$/i.exec(normalizedMessage)?.[1];
+  if (legacyMissingAgent) return describeMissingAgent(legacyMissingAgent);
+  if (/^(?:leader|member) agent_template (?:is invalid|is Team-compatible)/i.test(normalizedMessage)) {
     return translate('agentManagement.group.states.memberUnavailable');
   }
   if (/(?:agent_template|agent_group|plugin) skill dir must be package-relative/i.test(normalizedMessage)) {
@@ -320,6 +341,9 @@ export function AgentManagementPanel({
   const [groupFileStatus, setGroupFileStatus] = useState<RequestStatus>('idle');
   const [groupFileError, setGroupFileError] = useState<string | null>(null);
   const [groupDraft, setGroupDraft] = useState<AgentGroupDraft>(EMPTY_GROUP_DRAFT);
+  const [groupEditingId, setGroupEditingId] = useState<string | null>(null);
+  const [pendingMemberSync, setPendingMemberSync] = useState<string[] | null>(null);
+  const groupEditDetailRef = useRef<AgentGroupDetail | null>(null);
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupCreateError, setGroupCreateError] = useState<string | null>(null);
   const [groupUploadDialogOpen, setGroupUploadDialogOpen] = useState(false);
@@ -365,7 +389,11 @@ export function AgentManagementPanel({
     }
   }, [navigationRequest]);
   const formatActionError = useCallback(
-    (error: unknown, fallback: string) => getFriendlyErrorMessage(error, fallback, t),
+    (
+      error: unknown,
+      fallback: string,
+      resolveAgentDisplayName?: (id: string) => string | undefined,
+    ) => getFriendlyErrorMessage(error, fallback, t, resolveAgentDisplayName),
     [t],
   );
   const showActionNotice = useCallback((notice: string, isError = false) => {
@@ -643,6 +671,10 @@ export function AgentManagementPanel({
     if (!isActive && prevIsActive && (view === 'create' || view === 'group-create')) {
       setView('mine');
       setMineKind(view === 'group-create' ? 'group' : 'agent');
+      if (view === 'group-create') {
+        setGroupEditingId(null);
+        groupEditDetailRef.current = null;
+      }
     }
     if (isActive && (!prevIsActive || isInitialMount)) {
       void loadCatalog(view === 'group-create' ? { includeTeamCompatibility: true } : {});
@@ -781,9 +813,10 @@ export function AgentManagementPanel({
   };
 
   const openGroupDetail = useCallback(
-    async (id: string) => {
+    async (id: string, originOverride?: 'teams' | 'mine') => {
       const revision = ++groupDetailRevisionRef.current;
-      setGroupDetailOrigin(view === 'mine' ? 'mine' : 'teams');
+      // 编辑保存后从 group-create 视图回来，view 推断不出真实来源，由调用方指定
+      setGroupDetailOrigin(originOverride ?? (view === 'mine' ? 'mine' : 'teams'));
       setGroupSelectedId(id);
       setGroupDetailTab('content');
       setView('group-detail');
@@ -1296,11 +1329,31 @@ export function AgentManagementPanel({
     setCreateMenuOpen(false);
     setMineKind('group');
     setGroupDraft(EMPTY_GROUP_DRAFT);
+    setGroupEditingId(null);
+    groupEditDetailRef.current = null;
     setGroupCreateError(null);
     setActionNotice(null);
     setView('group-create');
     void loadCatalog({ includeTeamCompatibility: true });
     void loadSkills({ includeTeamMarketplace: true });
+  };
+
+  // 编辑入口：总是拉最新详情回填（列表项没有 persona/quickInputs/members 完整数据）
+  const handleGroupEdit = async (id: string) => {
+    setActionNotice(null);
+    setGroupCreateError(null);
+    try {
+      const detail = await groupClient.getGroup(id);
+      setGroupDraft(groupDetailToDraft(detail));
+      groupEditDetailRef.current = detail;
+      setGroupEditingId(id);
+      setMineKind('group');
+      setView('group-create');
+      void loadCatalog({ includeTeamCompatibility: true });
+      void loadSkills({ includeTeamMarketplace: true });
+    } catch (error) {
+      showActionError(formatActionError(error, t('agentManagement.group.states.detailError')));
+    }
   };
 
   // Compare against the values actually loaded into the editor. A rejected
@@ -1374,11 +1427,30 @@ export function AgentManagementPanel({
     }
   };
 
-  const handleGroupCreate = async () => {
+  const handleGroupSave = async (options: { forceMemberSync?: boolean } = {}) => {
     setGroupSaving(true);
     setGroupCreateError(null);
     setActionNotice(null);
     try {
+      if (groupEditingId) {
+        const editedId = groupEditingId;
+        const outcome = await groupClient.updateGroup(
+          { ...groupDraft, id: editedId },
+          { forceMemberSync: options.forceMemberSync },
+        );
+        if ('needsMemberSync' in outcome) {
+          // 成员漂移未确认：后端不落盘，弹确认框后带 forceMemberSync 重试
+          setPendingMemberSync(outcome.needsMemberSync);
+          return;
+        }
+        announceAgentGroupAvailability(editedId);
+        setGroupEditingId(null);
+        groupEditDetailRef.current = null;
+        await loadGroups('mine');
+        showActionSuccess(t('agentManagement.group.states.updateSuccess'));
+        await openGroupDetail(editedId, 'mine');
+        return;
+      }
       const existingGroups = await groupClient.listGroups({ filter: 'local' });
       const normalizedName = groupDraft.name.trim().toLocaleLowerCase();
       if (existingGroups.some(group => group.displayName.trim().toLocaleLowerCase() === normalizedName)) {
@@ -1417,11 +1489,38 @@ export function AgentManagementPanel({
         }),
       );
     } catch (error) {
-      setGroupCreateError(formatActionError(error, t('agentManagement.group.form.saveError')));
+      // 被删专家报错要点名道姓：团内快照优先（源已删也有名字），其次当前目录
+      const resolveAgentName = (id: string): string | undefined => {
+        const snapshot = groupEditDetailRef.current?.members.find(
+          (member) => member.agentTemplateId === id || member.id === id,
+        );
+        if (snapshot?.displayName) return snapshot.displayName;
+        const agent = catalogRef.current.find(
+          (entry) => entry.id === id || entry.runtimePackageName === id,
+        );
+        return agent?.displayName || undefined;
+      };
+      setGroupCreateError(
+        formatActionError(error, t('agentManagement.group.form.saveError'), resolveAgentName),
+      );
     } finally {
       setGroupSaving(false);
     }
   };
+
+  // 成员同步确认后带 forceMemberSync 重试保存
+  const confirmMemberSync = () => {
+    setPendingMemberSync(null);
+    void handleGroupSave({ forceMemberSync: true });
+  };
+
+  const memberSyncTargets = pendingMemberSync
+    ? describeMemberSyncTargets(
+        pendingMemberSync,
+        groupEditDetailRef.current ?? { members: [] },
+        catalogRef.current,
+      )
+    : [];
 
   const requestDeleteAgent = (id: string, name: string) => {
     setPendingDeleteAgent({ id, name });
@@ -1806,6 +1905,8 @@ export function AgentManagementPanel({
               onOpen={openGroupDetail}
               onUse={handleUseGroup}
               onInstall={handleInstallGroup}
+              onEdit={handleGroupEdit}
+              onUninstall={requestUninstallGroup}
               onCreate={openGroupCreate}
             />
           ) : (
@@ -1931,12 +2032,15 @@ export function AgentManagementPanel({
           onUsePrompt={handleUseGroupPrompt}
           onInstall={handleInstallGroup}
           onUninstall={requestUninstallGroup}
+          onEdit={handleGroupEdit}
         />
       )}
       {view === 'group-create' && (
         <AgentGroupEditor
+          mode={groupEditingId ? 'edit' : 'create'}
           draft={groupDraft}
           agentOptions={catalogRef.current}
+          memberSnapshots={groupEditDetailRef.current?.members ?? EMPTY_GROUP_MEMBERS}
           agentsStatus={state.catalogCompatibilityStatus}
           agentsError={state.catalogCompatibilityError}
           skillOptions={state.skillOptions}
@@ -1950,12 +2054,18 @@ export function AgentManagementPanel({
           installingSkillId={busySkillId}
           onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}
           installingAgentIds={busyIds}
-          onCreateAgent={() => confirmEditorSwitch(
+          onCreateAgent={groupEditingId ? undefined : () => confirmEditorSwitch(
             JSON.stringify(groupDraft) !== JSON.stringify(EMPTY_GROUP_DRAFT),
             openCreate,
           )}
-          onCancel={() => { setActionNotice(null); setView('mine'); setMineKind('group'); }}
-          onSave={handleGroupCreate}
+          onCancel={() => {
+            setActionNotice(null);
+            setGroupEditingId(null);
+            groupEditDetailRef.current = null;
+            setView('mine');
+            setMineKind('group');
+          }}
+          onSave={() => { void handleGroupSave(); }}
         />
       )}
       <Dialog
@@ -1981,6 +2091,57 @@ export function AgentManagementPanel({
           <Button variant="primary" data-testid="agent-management-group-runtime-notice-confirm"
             onClick={() => setGroupRuntimeNotice(null)}>
             {t('chat.agentGroupRuntimeDisabledConfirm')}
+          </Button>
+        </footer>
+      </Dialog>
+      <Dialog
+        open={pendingMemberSync !== null}
+        titleId="agent-management-member-sync-title"
+        className="agent-management-group-runtime-dialog"
+        onCancel={() => { if (!groupSaving) setPendingMemberSync(null); }}
+        onBackdropClick={() => { if (!groupSaving) setPendingMemberSync(null); }}
+      >
+        <header data-testid="agent-management-member-sync-header">
+          <h2 id="agent-management-member-sync-title" data-testid="agent-management-member-sync-title">
+            {t('agentManagement.group.memberSync.title')}
+          </h2>
+          <CloseButton
+            testId="agent-management-member-sync-close"
+            ariaLabel={t('common.close')}
+            onClick={() => { if (!groupSaving) setPendingMemberSync(null); }}
+          />
+        </header>
+        <p data-testid="agent-management-member-sync-message">
+          {t('agentManagement.group.memberSync.message')}
+        </p>
+        <ul data-testid="agent-management-member-sync-list">
+          {memberSyncTargets.map((target) => (
+            <li key={target.key}>
+              {target.isLeader
+                ? t('agentManagement.group.memberSync.leaderItem', { name: target.displayName })
+                : target.displayName}
+            </li>
+          ))}
+        </ul>
+        <p data-testid="agent-management-member-sync-hint">
+          {t('agentManagement.group.memberSync.hint')}
+        </p>
+        <footer data-testid="agent-management-member-sync-actions">
+          <Button
+            variant="secondary"
+            data-testid="agent-management-member-sync-cancel"
+            disabled={groupSaving}
+            onClick={() => setPendingMemberSync(null)}
+          >
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="primary"
+            data-testid="agent-management-member-sync-confirm"
+            disabled={groupSaving}
+            onClick={confirmMemberSync}
+          >
+            {t('agentManagement.group.memberSync.confirm')}
           </Button>
         </footer>
       </Dialog>

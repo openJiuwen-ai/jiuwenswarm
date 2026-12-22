@@ -112,6 +112,13 @@ async def _prepare_owner(
     )
     if owner_id and spec.team_name != owner_id:
         raise ValueError("owner team identity changed during recovery")
+    # Cold activation only (pool hit returned above): re-deliver edited
+    # package personas via the leader lane before the owner resumes.
+    from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+        sync_leader_prompt_lane,
+    )
+
+    await asyncio.to_thread(sync_leader_prompt_lane, spec)
     spec.enable_organization = True
     owner_identity = None
     if owner_group:

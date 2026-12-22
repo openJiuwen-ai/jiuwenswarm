@@ -1277,6 +1277,14 @@ class JiuwenExpertTeamLauncher:
                 agent_group_package=package, display_name=getattr(team, "display_name", None),
                 channel_id=channel, shared_db=db,
             )
+            # Cold restore only (the pool-hit early return above keeps live
+            # teams untouched): re-deliver edited package personas via the
+            # leader lane, since restore never re-runs build_team.
+            from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+                sync_leader_prompt_lane,
+            )
+
+            await asyncio.to_thread(sync_leader_prompt_lane, spec)
             self.ensure_turn_runner_installed()
             if not organization_enabled():
                 raise ValueError("Team Organization is disabled")

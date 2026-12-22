@@ -11,7 +11,9 @@ import {
   AgentManagementError,
   type AgentGroupListOptions,
   type AgentGroupManagementClient,
+  type AgentGroupUpdateOptions,
   buildAgentGroupCreatePayload,
+  buildAgentGroupUpdatePayload,
 } from './port';
 import type {
   RawAgentGroupDetailPayload,
@@ -100,6 +102,24 @@ export function createLiveAgentGroupManagementClient(): AgentGroupManagementClie
         const payload = await webRequest<{ id?: string }>('agent_groups.create', buildAgentGroupCreatePayload(draft));
         if (!payload?.id)
           throw new AgentManagementError('Imported AgentGroup id is empty', 'agent_group_create_empty', false);
+        return { id: payload.id };
+      } catch (error) {
+        return rethrowGroupError(error);
+      }
+    },
+    async updateGroup(draft: AgentGroupDraft, options: AgentGroupUpdateOptions = {}) {
+      try {
+        const payload = await webRequest<{ id?: string; needsMemberSync?: string[] }>(
+          'agent_groups.update',
+          buildAgentGroupUpdatePayload(draft, {
+            ...options,
+            language: options.language ?? getAgentManagementLocale(),
+          }),
+        );
+        // 漂移未确认时后端不落盘，返回待同步成员名（"leader" 或成员源专家 id）
+        if (Array.isArray(payload?.needsMemberSync)) return { needsMemberSync: payload.needsMemberSync };
+        if (!payload?.id)
+          throw new AgentManagementError('Updated AgentGroup id is empty', 'agent_group_update_empty', false);
         return { id: payload.id };
       } catch (error) {
         return rethrowGroupError(error);

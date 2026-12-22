@@ -5793,9 +5793,11 @@
         "definitionUnavailable": "This Expert Team definition is incomplete and cannot be used.",
         "membersInvalid": "The Expert Team members are invalid. Choose a leader and distinct members.",
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
+        "memberDeleted": "Expert \"{{name}}\" has been deleted. Remove it and try again.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
         "createdPending": "Created \"{{name}}\". Connect {{connectors}} in Extensions, then install from team details.",
+        "updateSuccess": "Saved. Changes take effect the next time the team starts.",
         "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
         "connectorsPending": "Installation failed. Connect {{connectors}} in Extensions, then retry from team details.",
@@ -5821,6 +5823,7 @@
       },
       "form": {
         "title": "Create manually",
+        "editTitle": "Edit Expert Team",
         "createAgentTab": "Create Expert",
         "createGroupTab": "Create Expert Team",
         "basic": "Basic information",
@@ -5839,6 +5842,8 @@
         "changeLeader": "Change leader",
         "membersFieldLabel": "Members",
         "addMember": "Add member",
+        "leaderUnavailableHint": "The leader Expert has been deleted or is unavailable. Choose a new leader.",
+        "memberUnavailableHint": "This Expert has been deleted or is unavailable. Remove it before saving.",
         "removeMember": "Remove member {{name}}",
         "skillsLabel": "Expert Team skill configuration (optional)",
         "chooseSkills": "Choose skills",
@@ -5874,6 +5879,13 @@
         "install": "Install",
         "installing": "Installing…",
         "loading": "Loading Expert information…"
+      },
+      "memberSync": {
+        "title": "Members will be synced to the latest source experts",
+        "message": "These source experts have been updated since this team was created:",
+        "leaderItem": "{{name}} (Leader)",
+        "hint": "After you continue, the personas and settings of these members will be synced to the current versions of their source experts. Unchanged members are not affected.",
+        "confirm": "Confirm and save"
       }
     }
   },

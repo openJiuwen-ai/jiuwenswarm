@@ -464,6 +464,7 @@ class ReqMethod(Enum):
     AGENT_GROUPS_FILE_LIST = "agent_groups.file.list"
     AGENT_GROUPS_FILE_READ = "agent_groups.file.read"
     AGENT_GROUPS_CREATE = "agent_groups.create"
+    AGENT_GROUPS_UPDATE = "agent_groups.update"
     AGENT_GROUPS_IMPORT_LOCAL = "agent_groups.import_local"
     AGENT_GROUPS_INSTALL = "agent_groups.install"
     AGENT_GROUPS_UNINSTALL = "agent_groups.uninstall"

@@ -28,6 +28,8 @@ type GroupCatalogPageProps = {
   onOpen: (id: string) => void;
   onUse: (id: string) => void;
   onInstall: (id: string, displayName: string) => void;
+  onEdit?: (id: string) => void;
+  onUninstall?: (id: string) => void;
   onCreate: () => void;
 };
 
@@ -46,6 +48,8 @@ export function GroupCatalogPage({
   onOpen,
   onUse,
   onInstall,
+  onEdit,
+  onUninstall,
   onCreate,
 }: GroupCatalogPageProps) {
   const { t } = useTranslation();
@@ -189,9 +193,12 @@ export function GroupCatalogPage({
                   key={item.id}
                   item={item}
                   busy={busyIds.has(item.id)}
+                  scope={scope}
                   onOpen={onOpen}
                   onUse={onUse}
                   onInstall={onInstall}
+                  onEdit={onEdit}
+                  onUninstall={onUninstall}
                 />
               ))}
             </div>

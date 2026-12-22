@@ -724,6 +724,11 @@ class ManagementRequests:
                 )
             elif method == ReqMethod.AGENT_GROUPS_CREATE:
                 payload = package_manager.create_agent_group(params)
+            elif method == ReqMethod.AGENT_GROUPS_UPDATE:
+                # 两阶段成员同步：未带 forceMemberSync 且检测到源专家更新时，
+                # update_agent_group 返回 {"needsMemberSync": [...]} 且不落盘，
+                # 出参必须原样透传给前端弹确认框，故不走 payload={} 的通用分支。
+                payload = package_manager.update_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_IMPORT_LOCAL:
                 payload = package_manager.import_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_INSTALL:

@@ -99,6 +99,8 @@ export type AgentGroupDetail = AgentGroupCatalogItem & {
   persona: string;
   leaderId: string;
   quickInputs: string[];
+  /** 团级技能（编辑回填用）；skills 是含成员私有技能的展示合集 */
+  groupSkills: AgentCapability[];
 };
 
 export type AgentGroupDraft = {

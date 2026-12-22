@@ -164,6 +164,7 @@ export function normalizeAgentGroupDetail(raw: RawAgentGroupDetail, locale: Supp
     quickInputs: (raw.quickInputs || [])
       .map(item => resolveLocalizedText(item, locale))
       .filter(item => item.length > 0),
+    groupSkills: (raw.groupSkills || []).map(item => normalizeCapability(item, locale)),
   };
 }
 

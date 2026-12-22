@@ -99,6 +99,8 @@ export type RawAgentGroupDetail = RawAgentGroupListItem & {
   persona?: string;
   leaderId?: string;
   quickInputs?: RawLocalizedText[];
+  /** 团级技能（manifest 原样）；skills 是含成员私有技能的展示合集，不能用于编辑回填 */
+  groupSkills?: RawAgentCapability[];
 };
 
 export type RawAgentGroupListPayload = {

@@ -5880,6 +5880,17 @@ class AgentRuntime:
             from jiuwenswarm.server.runtime.session.end_notifications import ExtensionSessionEndParticipant
 
             self._participant_registry.register_host_run_end(ExtensionSessionEndParticipant())
+        # 中断对账先于任何枚举/安装：处置上次崩溃或断电遗留的交换备份
+        # （目标整包校验不过→回滚，校验通过→清备份），并清扫 staging 临时目录。
+        try:
+            from jiuwenswarm.server.runtime.extension_package_manager import (
+                reconcile_interrupted_package_swaps,
+            )
+
+            for kind in ("agent_groups", "agent_templates"):
+                reconcile_interrupted_package_swaps(kind)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("interrupted package swap reconcile skipped: %s", exc)
         # Shipped AgentGroups must be usable on first start; a bad package only warns.
         try:
             from jiuwenswarm.server.runtime.extension_package_manager import (

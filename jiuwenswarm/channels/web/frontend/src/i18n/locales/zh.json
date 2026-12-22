@@ -5790,9 +5790,11 @@
         "definitionUnavailable": "该专家团定义不完整，暂时无法使用。",
         "membersInvalid": "专家团成员信息无效，请选择唯一的负责人和成员。",
         "memberUnavailable": "所选专家不可用或不兼容团队。",
+        "memberDeleted": "专家「{{name}}」已被删除，请将其移除后重试。",
         "packageValidationError": "专家团包校验失败：{{reason}}",
         "createSuccess": "专家团「{{name}}」已创建。",
         "createdPending": "专家团「{{name}}」已创建，尚未安装。请在「扩展」中连接 {{connectors}}，再到专家团详情页安装。",
+        "updateSuccess": "保存成功，变更将在团队下次启动时生效。",
         "installSuccess": "专家团「{{name}}」已安装。",
         "uploadSuccess": "专家团包 {{id}} 已导入，请在我的专家团中查看。",
         "connectorsPending": "安装失败。请在「扩展」中连接 {{connectors}}，再到专家团详情页重试。",
@@ -5818,6 +5820,7 @@
       },
       "form": {
         "title": "手动创建",
+        "editTitle": "编辑专家团",
         "createAgentTab": "创建专家",
         "createGroupTab": "创建专家团",
         "basic": "基本信息",
@@ -5836,6 +5839,8 @@
         "changeLeader": "更换负责人",
         "membersFieldLabel": "成员",
         "addMember": "添加成员",
+        "leaderUnavailableHint": "负责人专家已被删除或不可用，请重新选择负责人",
+        "memberUnavailableHint": "该专家已被删除或不可用，请移除后再保存",
         "removeMember": "移除成员 {{name}}",
         "skillsLabel": "专家团技能配置（可选）",
         "chooseSkills": "选择技能",
@@ -5871,6 +5876,13 @@
         "install": "安装",
         "installing": "安装中…",
         "loading": "专家信息加载中…"
+      },
+      "memberSync": {
+        "title": "成员内容将同步为源专家最新版本",
+        "message": "检测到以下源专家在本团创建后有更新：",
+        "leaderItem": "{{name}}（负责人）",
+        "hint": "继续保存后，这些成员的人设与配置将同步为源专家的当前版本；未变更的成员不受影响。",
+        "confirm": "确认并保存"
       }
     }
   },
