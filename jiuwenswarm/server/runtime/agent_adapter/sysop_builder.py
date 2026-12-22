@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 from copy import deepcopy
@@ -502,6 +503,27 @@ def _build_adx_extra_params() -> dict[str, Any]:
             gid = _resolve_posix_id(group, kind="group")
             if uid is not None and gid is not None:
                 extra.update(user=uid, group=gid)
+        # Match the ADX provider's legacy rootfs runtime without changing the create request.
+        runtime = extra.get("runtime")
+        if not runtime:
+            rootfs = extra.get("rootfs")
+            if isinstance(rootfs, str) and rootfs.lstrip().startswith("{"):
+                rootfs = json.loads(rootfs)
+            runtime = rootfs.get("runtime") if isinstance(rootfs, dict) else None
+        # Managed runsc uses the service UID, but its image may lack a passwd entry.
+        can_resolve_user = not user or "user" in extra
+        if runtime == "runsc" and can_resolve_user and hasattr(os, "geteuid"):
+            tool_uid = int(extra["user"]) if "user" in extra else os.geteuid()
+            env = extra.get("env") or {}
+            if tool_uid and not (env.get("USER") or env.get("LOGNAME")):
+                try:
+                    import pwd
+
+                    name = pwd.getpwuid(tool_uid).pw_name
+                except (ImportError, KeyError, OverflowError):
+                    logger.warning("Cannot resolve runsc tool UID %s", tool_uid)
+                else:
+                    extra["env"] = {**env, "USER": name, "LOGNAME": name}
         workspace_mounts, default_workdir = _build_agentos_workspace_mounts()
     else:
         agent_root = _resolve_agent_root_dir()
