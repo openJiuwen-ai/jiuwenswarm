@@ -192,7 +192,10 @@ class MemoryRailFactory(DeepAgentRail):
             "connection", "install_id", "project",
         }:
             raise ValueError("Unknown Agent Memory plugin options")
-        options = resolve_memory_plugin_options(runtime.host_config, runtime.package_config, runtime.options)
+        options = resolve_memory_plugin_options(
+            runtime.host_config, runtime.package_config, runtime.options,
+            session_id="" if runtime.profile == "team" else runtime.session_id,
+        )
         import_module("jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider")
         if runtime.profile == "code":
             from openjiuwen.harness.rails import JiuwenMemoryCodingRail

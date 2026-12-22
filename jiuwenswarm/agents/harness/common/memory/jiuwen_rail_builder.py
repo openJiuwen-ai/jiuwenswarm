@@ -217,7 +217,25 @@ def resolve_jiuwen_http_api_key(settings: Mapping[str, Any]) -> str:
         return value
 
 
-def _http_memory_options(settings: Mapping[str, Any]) -> dict[str, str]:
+def _http_memory_options(config: dict[str, Any] | None) -> dict[str, Any]:
+    if memory_config.external_memory_enabled():
+        from .plugin import ExternalMemoryUnavailable, external_memory_options
+
+        # Rebind from the current host, never from options supplied by a plugin.
+        connection = external_memory_options(config or {})
+        if connection is None:
+            raise ExternalMemoryUnavailable("No valid external HTTP memory configuration")
+        options = {key: connection[key] for key in ("base_url", "identity_org", "identity_user")}
+        options["api_key"] = os.environ["JIUWEN_MEMORY_API_KEY"].strip()
+        if connection.get("space"):
+            options["trusted_headers"] = {
+                "X-Org-Id": connection["identity_org"],
+                "X-Principal-Type": "user",
+                "X-Principal-Id": connection["identity_user"],
+                "X-Space-Id": connection["space"],
+            }
+        return options
+    settings = get_jiuwen_builtin_config(config)
     return {
         "base_url": str(settings.get("base_url") or os.environ.get("JIUWEN_MEMORY_BASE_URL", "")).strip()
         or _DEFAULT_BASE_URL,
@@ -275,7 +293,7 @@ def get_collective_memory_owner(config: dict[str, Any]) -> tuple[str, str, str]:
     scope = get_jiuwen_memory_scope(config)
     if get_jiuwen_builtin_mode(config) == "sdk":
         return scope["org"], scope["space"], scope["user"]
-    options = _http_memory_options(get_jiuwen_builtin_config(config))
+    options = _http_memory_options(config)
     return options["identity_org"], scope["space"], options["identity_user"]
 
 
@@ -711,7 +729,7 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
     if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
-        options = _http_memory_options(settings)
+        options = _http_memory_options(config)
         if managed_memory_http.owns_url(options["base_url"]):
             return {**options, "managed_http": True}, None
         return options, None
@@ -784,6 +802,29 @@ def _normalize_legacy_tool_error(result: str) -> str:
     return result
 
 
+def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
+    """Bind the authenticated host identity to data and roster calls alike."""
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
+
+    headers = options["trusted_headers"]
+
+    class TrustedHttpClient(_HttpClient):
+        async def _post(self, path: str, **kwargs: Any) -> Any:
+            # The adapter normally sends a manager ID for roster calls. Only the
+            # server may assume that role after checking the user's membership scope.
+            kwargs["headers"] = {**(kwargs.get("headers") or {}), **headers}
+            return await super()._post(path, **kwargs)
+
+    client = TrustedHttpClient(
+        options["base_url"], api_key=options["api_key"],
+        identity_org=options["identity_org"], identity_user=options["identity_user"],
+        managed_http=True,  # Preserve the host session instead of substituting the user ID.
+    )
+    if coordinates.get("team"):
+        client.bind_collective_coordinates(coordinates)
+    return client
+
+
 def _managed_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
 
@@ -833,6 +874,10 @@ def _instantiate_memory_provider(
     configuration = memory_portal_configuration(config)
     scope = get_jiuwen_memory_scope(config)
     default_project = provider_options.get("project", _DEFAULT_PROJECT) if scene == "code" else _DEFAULT_PROJECT
+
+    if options.get("trusted_headers") and scene != "team":
+        # Only the Team rail has an enrolled collective on this connection.
+        provider_options = {k: v for k, v in provider_options.items() if k != "collective_coordinates"}
 
     local_turn: ContextVar[tuple[str, str] | None] = ContextVar("swarm_memory_turn", default=None)
 
@@ -884,9 +929,12 @@ def _instantiate_memory_provider(
             local_turn.set(None)
 
         def _ensure_client(self) -> Any:
-            if self._client is None and options.get("managed_http"):
+            if self._client is None:
                 coordinates = provider_options.get("collective_coordinates") or {}
-                self._client = _managed_http_client(options, coordinates)
+                if options.get("trusted_headers"):
+                    self._client = trusted_http_client(options, coordinates)
+                elif options.get("managed_http"):
+                    self._client = _managed_http_client(options, coordinates)
             return super()._ensure_client()
 
         async def initialize(self, **kwargs: Any) -> None:
@@ -1110,8 +1158,9 @@ def _instantiate_memory_provider(
                 self._invalidate_prefetch()
 
 
+    provider_connection = {k: v for k, v in options.items() if k != "trusted_headers"}
     return SwarmMemoryProvider(
-        **options, user_id=scope["user"], agent_id=agent_id, space=scope["space"] if space is None else space,
+        **provider_connection, user_id=scope["user"], agent_id=agent_id, space=scope["space"] if space is None else space,
         portal=portal, **provider_options,
     )
 
