@@ -37,7 +37,7 @@ async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
         if handled:
             if receipt is not None and receipt.status == "rejected":
                 raise SessionHistoryError("APPEND_REJECTED")
-            return receipt
+            return None
     return await drain_history_io(asyncio.to_thread(fn, *args, **kwargs))
 
 

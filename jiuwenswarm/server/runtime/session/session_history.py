@@ -1611,7 +1611,12 @@ def _write_item(
             from jiuwenswarm.server.runtime.session.history_stream import rewrite_legacy_json
 
             item = externalize_history_record(session_id, item)
-            skip_append = (lambda record: _has_request_error([record], item)) if _is_error_record(item) else None
+            if _is_error_record(item):
+                skip_append = lambda record: _has_request_error([record], item)
+            elif _is_failure_completion(item):
+                skip_append = lambda record: _is_request_failure_completion(record, item)
+            else:
+                skip_append = None
             rewrite_legacy_json(session_id, target_path, target_path, append_record=item,
                                 skip_append=skip_append)
             return
@@ -1619,7 +1624,39 @@ def _write_item(
         target_path = _ensure_jsonl_bootstrap(session_id)
         if _is_error_record(item) and _has_request_error(_iter_error_records(target_path), item):
             return
+        if _is_failure_completion(item) and _has_request_failure_completion(
+            _iter_error_records(target_path, include_completions=True), item,
+        ):
+            return
         _append_record_jsonl(target_path, item)
+
+
+_FAILURE_COMPLETION_STATUSES = frozenset({"error", "failed"})
+
+
+def _is_failure_completion(item: dict[str, Any]) -> bool:
+    """A failure terminal row for a request that may already have closed."""
+    return (
+        item.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT
+        and bool(item.get("request_id"))
+        and str(item.get("status") or "").strip().lower() in _FAILURE_COMPLETION_STATUSES
+    )
+
+
+def _is_request_failure_completion(record: Any, item: dict[str, Any]) -> bool:
+    return (
+        isinstance(record, dict)
+        and record.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT
+        and record.get("request_id") == item.get("request_id")
+        and str(record.get("status") or "").strip().lower() in _FAILURE_COMPLETION_STATUSES
+    )
+
+
+def _has_request_failure_completion(
+    records: Iterator[dict[str, Any]] | list[dict[str, Any]],
+    item: dict[str, Any],
+) -> bool:
+    return any(_is_request_failure_completion(record, item) for record in records)
 
 
 def _is_error_record(item: dict[str, Any]) -> bool:

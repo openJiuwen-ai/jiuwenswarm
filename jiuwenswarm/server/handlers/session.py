@@ -40,7 +40,6 @@ from jiuwenswarm.server.runtime.session.session_history import (
 from jiuwenswarm.server.runtime.session.session_message_service import (
     SessionMessagingError,
 )
-from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError
 from jiuwenswarm.server.runtime.session.session_metadata import (
     get_all_sessions_metadata,
     get_session_metadata,
@@ -1467,7 +1466,7 @@ async def handle_history_append_record(ctx: RequestContext) -> None:
         timestamp = _dt.datetime.now().timestamp()
 
     try:
-        append_result = await run_history_io(append_history_record,
+        await run_history_io(append_history_record,
             session_id=session_id,
             request_id=request_id,
             channel_id=channel_id,
@@ -1508,16 +1507,10 @@ async def handle_history_append_record(ctx: RequestContext) -> None:
                 )
         # The history writer is asynchronous.  Wait for a FIFO completion
         # marker so a frontend history reload immediately after this RPC
-        # observes the newly appended terminal record.  A duplicate append
-        # already has its terminal row, so do not close the request twice.
-        append_status = getattr(append_result, "status", None)
-        if append_status == "rejected":
-            raise SessionHistoryError("APPEND_REJECTED")
-        receipt = None
-        if append_status != "duplicate":
-            receipt = enqueue_history_request_completion(
-                session_id, request_id, terminal_status="failed"
-            )
+        # observes the newly appended terminal record.
+        receipt = enqueue_history_request_completion(
+            session_id, request_id, terminal_status="failed"
+        )
         if receipt is not None:
             await wait_for_history_receipt(receipt, timeout=5.0)
         resp = AgentResponse(
