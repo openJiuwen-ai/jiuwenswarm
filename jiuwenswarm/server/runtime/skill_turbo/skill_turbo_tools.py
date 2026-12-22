@@ -1594,6 +1594,7 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
 
         # 分段入口只发布加速器快照，内部节点不再生成额外的正文任务行。
         tasks = {}
+        display_names = {}
         active = None
         batch_id = ''
         task_key = ''
@@ -1611,6 +1612,11 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
         async def start_step(names, index, skipped, key, batch='', *, already_done=False):
             nonlocal active, batch_id, task_key
             active, batch_id, task_key = names[index], batch, key
+            if not tasks:
+                display_names.update({
+                    spec.id: spec.display_name.strip() or spec.id
+                    for spec in AcceleratorRegistry(instance.environment).list_for(skill)
+                })
             skipped_ids = {item['accelerator'] for item in skipped}
             for pos, name in enumerate(names):
                 status = 'pending'
@@ -1620,7 +1626,8 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                     status = 'skipped' if already_done else 'in_progress'
                 tasks[name] = {
                     'task_id': f'task_{batch or key}_{pos if batch else name}',
-                    'task_content': name, 'task_index': pos, 'status': status, 'source': 'skill_turbo',
+                    'task_content': display_names.get(name, name),
+                    'task_index': pos, 'status': status, 'source': 'skill_turbo',
                 }
             await publish_progress()
 
