@@ -481,7 +481,7 @@ _SKILL_TURBO_TASK_EVENT_TYPES: frozenset[str] = frozenset({
     "task.complete",
     "task.update",
 })
-# 仅 task.update 可带外推送：它是全量 taskProgress 快照，后到 FIFO 覆盖先到，幂等。
+# 仅 task.update 可带外推送：成功后不再向 FIFO 写副本。
 # task.start/task.complete 驱动前端 taskStack，必须与 chat.* 保持 FIFO 顺序；
 # 带外抢先 complete 会导致迟到的思考/工具调用丢 segment（见外层 todo 注释）。
 _SKILL_TURBO_OOB_TASK_EVENT_TYPES: frozenset[str] = frozenset({"task.update"})
@@ -571,18 +571,12 @@ async def _push_task_event_out_of_band(
     request_id: str,
     channel_id: str,
     session_id: str,
-) -> None:
-    """Bypass the parent stream FIFO for task.update snapshots only.
+) -> bool:
+    """仅推送 Turbo 任务快照，返回是否有订阅者成功接收。"""
+    from .plan_node import AbortError
 
-    ``chat.file`` already uses PushRegistry, so PPT can appear while
-    ``write_stream`` is still draining thousands of page-gen deltas. The
-    right-hand task list is driven by ``task.update`` snapshots that used
-    only that FIFO, leaving Stage 11 in_progress after delivery. Later FIFO
-    ``task.update`` snapshots remain idempotent. ``task.start`` /
-    ``task.complete`` stay on the FIFO so they keep pace with ``chat.*``.
-    """
     if event_type not in _SKILL_TURBO_OOB_TASK_EVENT_TYPES:
-        return
+        return False
     if not request_id or not channel_id or not session_id:
         logger.debug(
             "[SkillTurboTool] skip send_push %s: missing ids request_id=%s "
@@ -592,18 +586,20 @@ async def _push_task_event_out_of_band(
             bool(channel_id),
             bool(session_id),
         )
-        return
+        return False
     try:
         from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
         server = AgentWebSocketServer.get_instance()
+    except AbortError:
+        raise
     except Exception:
         logger.debug(
             "[SkillTurboTool] skip send_push %s: AgentWebSocketServer unavailable",
             event_type,
             exc_info=True,
         )
-        return
+        return False
 
     push_payload = dict(payload)
     push_payload.setdefault("event_type", event_type)
@@ -616,6 +612,12 @@ async def _push_task_event_out_of_band(
     }
     try:
         delivered = await server.send_push(msg)
+        if delivered == 0:
+            logger.warning(
+                "[SkillTurboTool] send_push %s delivered=0, switching to FIFO request_id=%s session_id=%s",
+                event_type, request_id, session_id,
+            )
+            return False
         logger.info(
             "[SkillTurboTool] send_push %s delivered=%s request_id=%s session_id=%s",
             event_type,
@@ -623,6 +625,9 @@ async def _push_task_event_out_of_band(
             request_id,
             session_id,
         )
+        return True
+    except AbortError:
+        raise
     except Exception:
         logger.warning(
             "[SkillTurboTool] send_push %s failed request_id=%s",
@@ -630,87 +635,54 @@ async def _push_task_event_out_of_band(
             request_id,
             exc_info=True,
         )
+        return False
 
 
-async def _settle_leaked_task_slot(
-    parent_session: Any,
-    request_id: Any,
-    channel_id: Any,
-    external_session_id: Any,
-    last_task_update: Any,
-) -> None:
-    """B_03：skip 入口终止性出口的槽位清算。
+@dataclass
+class _TaskUpdateDelivery:
+    """单次 Turbo 调用内，一旦快照进入 FIFO，后续快照不能再走旁路超车。"""
 
-    入口 gate 误判 forwarded 的竞态会让 turbo 任务集顶掉前端唯一的
-    taskProgress 槽位；若该轮终态前被打断（HITL），续跑入口判 skip，
-    终态快照被抑制——槽位永驻 in_progress。本函数在**终止性出口**
-    （成功 / 未处理 / 普通异常；AbortError 暂停除外，暂停后任务集还要续跑）
-    检查登记簿（task_slot_guard）：有未闭合占用且本入口缓存到终态快照时
-    补发关账。
+    parent_session: Any
+    request_id: str
+    channel_id: str
+    external_session_id: str
+    fifo_only: bool = False
 
-    只放行 task.update 全量快照（幂等、后到覆盖先到、可 OOB）；task.start /
-    task.complete 仍禁——skip 语义下放行它们会破坏 chat.* 归段（taskStack
-    嵌套 / segment 分裂，正是 skip 机制要防的）。FIFO 写失败保留登记，
-    下次终止性出口重试；写成功后 OOB 尽力直推（右侧任务列表由 OOB 驱动）。
-    """
-    if parent_session is None or not isinstance(last_task_update, dict):
-        return
-    if not _is_terminal_task_snapshot(last_task_update):
-        # 非终态快照关不了账（流中途异常等）；登记保留，待后续运行治愈。
-        return
-    slot_key = _parent_session_slot_key(parent_session)
-    if not slot_key:
-        return
-    leaked_ids = peek_leaked_task_slot(slot_key)
-    if leaked_ids is None:
-        return
-    from openjiuwen.core.session.stream.base import OutputSchema
+    async def send(self, payload):
+        from openjiuwen.core.session.stream.base import OutputSchema
+        from .plan_node import AbortError
 
-    payload = dict(last_task_update)
-    output_type, mapped = _prepare_parent_stream_output("task.update", payload)
-    try:
-        await parent_session.write_stream(
-            OutputSchema(type=output_type, index=0, payload=mapped)
-        )
-    except Exception:
-        logger.warning(
-            "[SkillTurboTool] leaked slot settle write_stream failed "
-            "session=%s leaked_ids=%s",
-            slot_key,
-            sorted(leaked_ids),
-            exc_info=True,
-        )
-        return
-    release_task_slot(slot_key)
-    logger.info(
-        "[SkillTurboTool] settled leaked task slot: session=%s "
-        "leaked_ids=%s settled_tasks=%d",
-        slot_key,
-        sorted(leaked_ids),
-        len(payload.get("tasks") or []),
-    )
-    await _push_task_event_out_of_band(
-        "task.update",
-        mapped,
-        request_id=str(request_id or ""),
-        channel_id=str(channel_id or ""),
-        session_id=_resolve_skill_turbo_resume_session_id(
-            external_session_id, parent_session
-        ),
-    )
+        if not self.fifo_only:
+            self.fifo_only = not await _push_task_event_out_of_band(
+                "task.update", payload,
+                request_id=str(self.request_id or ""),
+                channel_id=str(self.channel_id or ""),
+                session_id=_resolve_skill_turbo_resume_session_id(self.external_session_id, self.parent_session),
+            )
+        if self.fifo_only:
+            try:
+                await self.parent_session.write_stream(OutputSchema(type="task.update", index=0, payload=payload))
+            except AbortError:
+                raise
+            except Exception:
+                logger.warning("[SkillTurboTool] task.update FIFO write failed request_id=%s",
+                               self.request_id, exc_info=True)
+                return
 
+        slot_key = _parent_session_slot_key(self.parent_session)
+        if slot_key:
+            if _is_terminal_task_snapshot(payload):
+                release_task_slot(slot_key)
+            else:
+                claim_task_slot(slot_key, _task_ids_from_snapshot(payload))
 
-async def _on_task_update_forwarded(payload, parent_session, request_id, channel_id, external_session_id):
-    slot_key = _parent_session_slot_key(parent_session)
-    if slot_key:
-        if _is_terminal_task_snapshot(payload):
-            release_task_slot(slot_key)
-        else:
-            claim_task_slot(slot_key, _task_ids_from_snapshot(payload))
-    await _push_task_event_out_of_band(
-        "task.update", payload, request_id=str(request_id or ""), channel_id=str(channel_id or ""),
-        session_id=_resolve_skill_turbo_resume_session_id(external_session_id, parent_session),
-    )
+    async def settle(self, last_task_update):
+        """B_03：续跑抑制阶段事件时，仅为尚未释放的槽位补发终态。"""
+        if not isinstance(last_task_update, dict) or not _is_terminal_task_snapshot(last_task_update):
+            return
+        slot_key = _parent_session_slot_key(self.parent_session)
+        if slot_key and peek_leaked_task_slot(slot_key) is not None:
+            await self.send(last_task_update)
 
 
 # ── ContextVar：在 before_tool_call 中注入，供工具函数读取 ──
@@ -1564,6 +1536,8 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                     use_auto_batch = isinstance(resume_ctx.get('segment', {}).get('batch'), dict)
         from .executor import SkillTurboExecutor
 
+        delivery = _TaskUpdateDelivery(parent_session, request_id, channel_id, external_session_id)
+
         async def forward(event_type, payload):
             if parent_session is None:
                 return
@@ -1573,6 +1547,9 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                 'task_key': payload.get('task_key') or instance.segment_task_key,
                 'outer_tool_call_id': (get_current_request_metadata() or {}).get('turbo_tool_call_id', ''),
             }}
+            if event_type == "task.update":
+                await delivery.send(payload)
+                return
             output_type, forwarded = _prepare_parent_stream_output(event_type, payload)
             try:
                 await parent_session.write_stream(
@@ -1587,10 +1564,6 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                     exc_info=True,
                 )
                 return
-            if event_type == "task.update":
-                await _on_task_update_forwarded(
-                    forwarded, parent_session, request_id, channel_id, external_session_id,
-                )
 
         # 分段入口只发布加速器快照，内部节点不再生成额外的正文任务行。
         tasks = {}
@@ -1605,9 +1578,7 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             if not has_outer_todo:
                 await forward('task.update', payload)
             elif _is_terminal_task_snapshot(payload):
-                await _settle_leaked_task_slot(
-                    parent_session, request_id, channel_id, external_session_id, payload,
-                )
+                await delivery.settle(payload)
 
         async def start_step(names, index, skipped, key, batch='', *, already_done=False):
             nonlocal active, batch_id, task_key
@@ -1913,6 +1884,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
             accelerators=accelerators, auto_batch=auto_batch,
         )
 
+    delivery = _TaskUpdateDelivery(parent_session, request_id, channel_id, external_session_id)
     turbo_session = None
     resume_ctx = None
     resume_answers = get_skill_turbo_resume_answers()
@@ -2106,6 +2078,9 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
 
             # 转发 chunk 到父会话 stream（前端实时可见）
             if parent_session is not None:
+                if event_type == "task.update":
+                    await delivery.send(payload)
+                    continue
                 # SkillTurbo executor 产出的 event_type 带 "chat." 前缀（如 "chat.tool_call"），
                 # 但 DeepAgent 的 _parse_stream_chunk 期望原始 OutputSchema.type（如 "tool_call"）。
                 # 若直接用 event_type 作 type，会因类型不匹配被静默丢弃，需反向映射回原始 type。
@@ -2126,18 +2101,8 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                         exc_info=True,
                     )
                     continue
-                if event_type == "task.update":
-                    await _on_task_update_forwarded(
-                        payload, parent_session, request_id, channel_id, external_session_id,
-                    )
 
-        await _settle_leaked_task_slot(
-            parent_session,
-            request_id,
-            channel_id,
-            external_session_id,
-            last_suppressed_task_update,
-        )
+        await delivery.settle(last_suppressed_task_update)
 
         # 过程输出已通过 write_stream 实时推给前端。交付失败时不得返回 success，
         # 否则外层 LLM / 前端会把「任务已完成」当成 PPT 已生成。
@@ -2228,13 +2193,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
         logger.info("[SkillTurboTool] SkillTurbo 未处理: %s", exc)
         release_checkpoint = True
         # 终止性出口（B_03）：清算逻辑自守——无登记 / 无终态快照均静默
-        await _settle_leaked_task_slot(
-            parent_session,
-            request_id,
-            channel_id,
-            external_session_id,
-            last_suppressed_task_update,
-        )
+        await delivery.settle(last_suppressed_task_update)
         return _wrap_skill_turbo_result(
             {"success": False, "error": f"SkillAccelerationExec 未处理: {exc}"},
             artifact_holder=skill_turbo_inst.artifact_holder,
@@ -2243,13 +2202,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
         logger.warning("[SkillTurboTool] 执行失败: %s", exc, exc_info=True)
         # 终止性出口（B_03）：executor 异常分支已 flush task 事件（S_08 约束 6），
         # 缓存快照可能已带 failed 终态——仍尝试关账；非终态则登记保留
-        await _settle_leaked_task_slot(
-            parent_session,
-            request_id,
-            channel_id,
-            external_session_id,
-            last_suppressed_task_update,
-        )
+        await delivery.settle(last_suppressed_task_update)
         return _wrap_skill_turbo_result(
             {"success": False, "error": f"执行失败: {exc}"},
             artifact_holder=skill_turbo_inst.artifact_holder,

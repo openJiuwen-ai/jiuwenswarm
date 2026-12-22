@@ -152,7 +152,7 @@ async def test_batch_progress_keeps_the_plan(batch_fixture, invoke_segment, monk
     (batch_fixture.segment.code.parent / 'accel_export.py').write_text(
         SOURCE.replace('STAGE', 'export'), encoding='utf-8',
     )
-    push = AsyncMock()
+    push = AsyncMock(return_value=True)
     monkeypatch.setattr(tools, '_push_task_event_out_of_band', push)
     titles = ['Stage 1：解析需求与确定风格', 'Stage 2：规划内容与生成大纲',
               'Stage 3：逐页设计与排版', 'Stage 4：导出与交付 PPT']
@@ -170,9 +170,8 @@ async def test_batch_progress_keeps_the_plan(batch_fixture, invoke_segment, monk
     result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft', **selection},
                                          outer_todo=mode == 'outer')
     assert result['status'] == ('failed' if mode == 'failed' else 'ok')
-    rows = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
-            if call.args[0].type == 'task.update']
-    assert [call.args[1]['tasks'] for call in push.await_args_list] == rows
+    assert all(call.args[0].type != 'task.update' for call in invoke_segment.writes.await_args_list)
+    rows = [call.args[1]['tasks'] for call in push.await_args_list]
     if mode == 'outer':
         assert not rows
         return
@@ -387,14 +386,14 @@ async def test_segment_ignores_fresh_start_for_existing_task(segment, invoke_seg
 
 @pytest.mark.parametrize('outer_todo', [False, True])
 async def test_segment_pushes_only_visible_task_snapshots(segment, invoke_segment, outer_todo, monkeypatch):
-    push = AsyncMock()
+    push = AsyncMock(return_value=True)
     monkeypatch.setattr(tools, '_push_task_event_out_of_band', push)
     result = await invoke_segment.invoke(outer_todo=outer_todo)
     assert result['success'] is True
     outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
-    snapshots = [output.payload for output in outputs if output.type == 'task.update']
+    assert all(output.type != 'task.update' for output in outputs)
+    snapshots = [call.args[1] for call in push.await_args_list]
     assert bool(snapshots) is not outer_todo
-    assert [call.args for call in push.await_args_list] == [('task.update', snapshot) for snapshot in snapshots]
     if snapshots:
         assert all([task['task_content'] for task in snap['tasks']] == ['prep'] for snap in snapshots)
         assert any(task['status'] == 'in_progress' for snap in snapshots for task in snap['tasks'])

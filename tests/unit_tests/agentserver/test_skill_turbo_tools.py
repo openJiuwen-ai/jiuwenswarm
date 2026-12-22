@@ -1115,7 +1115,7 @@ async def test_skill_turbo_returns_failure_when_p10_delivery_failed(
 
 
 @pytest.mark.asyncio
-async def test_task_update_is_also_pushed_out_of_band(_skill_turbo_runtime) -> None:
+async def test_task_update_uses_only_out_of_band_on_success(_skill_turbo_runtime) -> None:
     adapter, _turbo_session = _skill_turbo_runtime
     parent_session = SimpleNamespace(
         write_stream=AsyncMock(),
@@ -1210,7 +1210,52 @@ async def test_task_update_is_also_pushed_out_of_band(_skill_turbo_runtime) -> N
     assert pushed["session_id"] == "officeclaw_e0495cc952026dae2fb252ef"
     assert pushed["payload"]["event_type"] == "task.update"
     assert pushed["payload"]["tasks"][0]["task_content"] == "Stage 11: 幻灯片生成"
-    assert parent_session.write_stream.await_count == 4
+    outputs = [call.args[0].type for call in parent_session.write_stream.await_args_list]
+    assert outputs == ["task.start", "task.complete", "llm_output"]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_delivery_stays_on_fifo_after_zero_delivery(_skill_turbo_runtime):
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.transports.push_registry import PushRegistry
+
+    adapter, _ = _skill_turbo_runtime
+    parent = SimpleNamespace(write_stream=AsyncMock(), get_session_id=lambda: "session")
+    registry = PushRegistry()
+    sink = SimpleNamespace(send_wire=AsyncMock(side_effect=[True, False, True, True, True]))
+    registry.register("gateway", sink, drop_on_stall=False)
+    server = object.__new__(AgentWebSocketServer)
+
+    async def stream(*_args, **_kwargs):
+        for status in ("pending", "in_progress", "completed"):
+            yield SimpleNamespace(payload={
+                "event_type": "task.update",
+                "tasks": [{"task_id": "task_a", "task_content": "A", "status": status}],
+            })
+
+    turbo = _fake_turbo()
+    turbo.run_stream = MagicMock(side_effect=stream)
+    with (
+        _forwarding_env(adapter, turbo, parent, push_server=server,
+                        metadata={"request_id": "req", "session_id": "session", "channel_id": "test"}),
+        patch("jiuwenswarm.server.agent_ws_server.get_push_registry", return_value=registry),
+        patch("jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools.logger.warning") as warning,
+    ):
+        result = await skill_turbo.invoke({"query": _QUERY})
+
+        assert result["success"] is True
+        # FIFO 只入队，直到本轮结束才消费。恢复可用的 OOB 不能越过已排队的进行中快照。
+        assert sink.send_wire.await_count == 2
+        assert any("delivered=0" in call.args[0] for call in warning.call_args_list)
+        queued = [call.args[0].payload for call in parent.write_stream.await_args_list]
+        assert [item["tasks"][0]["status"] for item in queued] == ["in_progress", "completed"]
+        assert task_slot_guard.peek_leaked_task_slot("session") is None
+
+        parent.write_stream.reset_mock()
+        result = await skill_turbo.invoke({"query": _QUERY})
+        assert result["success"] is True
+        assert sink.send_wire.await_count == 5
+        parent.write_stream.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1263,17 +1308,17 @@ async def test_push_task_event_skips_start_and_complete() -> None:
 
 
 @pytest.mark.asyncio
-async def test_skip_mode_terminal_settles_leaked_task_slot(
-    _skill_turbo_runtime,
-) -> None:
-    """B_03 复现：登记遗留（首入口误判 forwarded）+ skip 续跑入口终止性出口
-    → 终态快照必须补发关账（FIFO+OOB）；task.start/complete 仍禁。"""
+@pytest.mark.parametrize("route", ["oob", "fifo", "both_failed"])
+async def test_skip_mode_terminal_settles_leaked_task_slot(_skill_turbo_runtime, route) -> None:
+    """B_03：终态快照补发成功才注销登记，仍抑制 task.start/complete。"""
     adapter, _turbo_session = _skill_turbo_runtime
     parent_session = SimpleNamespace(
-        write_stream=AsyncMock(),
+        write_stream=AsyncMock(side_effect=OSError("closed") if route == "both_failed" else None),
         get_session_id=lambda: "sess-leak",
     )
-    send_push = AsyncMock(return_value=1)
+    send_push = AsyncMock(return_value=1 if route == "oob" else 0)
+    if route == "fifo":
+        send_push.side_effect = OSError("disconnected")
     push_server = SimpleNamespace(send_push=send_push)
 
     # 前史：首入口误判 forwarded，非终态快照已顶掉槽位（登记未闭合）
@@ -1325,13 +1370,10 @@ async def test_skip_mode_terminal_settles_leaked_task_slot(
     task_updates = [
         p for p in forwarded if p.get("event_type") == "task.update"
     ]
-    # 全部流内快照被 skip 抑制，仅清算补发一帧终态快照
-    assert len(task_updates) == 1
-    assert all(t["status"] == "completed" for t in task_updates[0]["tasks"])
+    assert len(task_updates) == (0 if route == "oob" else 1)
     # task.start 不得放行（taskStack 归段保护——skip 语义不因清算破例）
     assert all(p.get("event_type") != "task.start" for p in forwarded)
-    # 登记簿已注销；OOB 直推同步发出（右侧任务列表由 OOB 驱动）
-    assert task_slot_guard.peek_leaked_task_slot("sess-leak") is None
+    assert (task_slot_guard.peek_leaked_task_slot("sess-leak") is None) == (route != "both_failed")
     assert send_push.await_count == 1
     pushed = send_push.await_args.args[0]
     assert pushed["payload"]["event_type"] == "task.update"
@@ -1661,7 +1703,7 @@ async def test_full_entries_route_stages_by_outer_todo(
 
     assert result['success'] is True
     outputs = [call.args[0].payload for call in parent.write_stream.await_args_list]
-    assert outputs == (work_events if outer_todo else source)
+    assert outputs == (work_events if outer_todo else [e for e in source if e["event_type"] != "task.update"])
     assert all(event.get('task_id') == 'task_inner' for event in source[3:-1])
     assert source[-1]['task_id'] == 'todo:outer'
     assert server.send_push.await_count == (0 if outer_todo else 1)
