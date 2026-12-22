@@ -975,11 +975,14 @@ def _prune_clip_sources(
     from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import reference_path_key
 
     def image_keys(refs: list[dict[str, Any]]) -> set[str]:
-        return {
-            reference_path_key(str(ref[field]))
-            for ref in refs if ref.get("kind") == KIND_IMAGE
-            for field in ("path", "uri") if ref.get(field)
-        }
+        keys: set[str] = set()
+        for ref in refs:
+            if ref.get("kind") != KIND_IMAGE:
+                continue
+            for field in ("path", "uri"):
+                if ref.get(field):
+                    keys.add(reference_path_key(str(ref[field])))
+        return keys
 
     # An upload can still be referenced under a second ID.
     removed = image_keys(before) - image_keys(kept)
@@ -1087,11 +1090,10 @@ def reconcile_user_reference_removals(
         # Client timestamps can advance on an unrelated edit to a stale snapshot.
         # A full canvas save cannot introduce uploads, even with a matching revision.
         added = set(new_ids) - set(old_ids)
-        if (
-            meta.get("user_reference_revision", 0) != revision
-            or (before and "user_references" not in meta)
-            or (added and not reference_upload)
-        ):
+        stale_revision = meta.get("user_reference_revision", 0) != revision
+        missing_references = bool(before) and "user_references" not in meta
+        unauthorized_addition = bool(added) and not reference_upload
+        if stale_revision or missing_references or unauthorized_addition:
             raise DesignerGraphValidationError("Reference list changed. Reload the canvas before saving.")
         revision += 1
         removed = set(old_ids) - set(new_ids)
