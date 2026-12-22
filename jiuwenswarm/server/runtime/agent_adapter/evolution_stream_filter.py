@@ -32,7 +32,7 @@ def _parse_json_argument(raw: Any) -> Any:
         return raw
     try:
         return json.loads(raw)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+    except (TypeError, ValueError) as exc:
         logger.debug("[evolution_stream_filter] skip non-JSON tool args: %s", exc)
         return None
 
