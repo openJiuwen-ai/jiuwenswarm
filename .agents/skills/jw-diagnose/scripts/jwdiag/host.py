@@ -60,37 +60,45 @@ def core_directory() -> Path:
                 return candidate
         except (OSError, RuntimeError):
             pass
-    return paths.get_core_logs_dir()
+    return paths.get_worker_logs_dir()
 
 
 def log_sources() -> dict[str, Path]:
-    logs = paths.get_logs_dir()
-    agent = paths.get_agent_logs_dir()
+    legacy_logs = paths.get_default_logs_dir()
+    legacy_agent = legacy_logs / "agent"
+    worker_logs = paths.get_worker_logs_dir()
+    core = core_directory()
     return {
-        "agent": agent,
+        "core": core,
+        **({"core_worker": worker_logs} if core != worker_logs else {}),
+        "legacy_core": legacy_logs / "core",
+        "core_run": legacy_logs / "run",
+        "server": paths.get_server_logs_dir(),
         "gateway": paths.get_gateway_log_dir(),
-        "core": core_directory(),
-        "core_run": logs / "run",
+        "channel": paths.get_channel_logs_dir(),
+        "launcher": paths.get_launcher_logs_dir(),
         "runtime": paths.get_runtime_logs_dir(),
         "worker": Path(os.environ.get("JIUWEN_WORKER_LOG_DIR") or paths.get_run_dir() / "worker-logs"),
-        "legacy_worker": paths.get_worker_logs_dir(),
-        "fault": agent / "runtime_diagnostics",
-        "supervisor": logs / "runtime_diagnostics",
-        "async": logs / "async_dump",
-        "agent_async": agent / "async_dump",
+        "async": paths.get_async_dump_dir(),
+        "agent": legacy_agent,
+        "legacy_worker": legacy_logs / "worker-logs",
+        "fault": legacy_agent / "runtime_diagnostics",
+        "supervisor": legacy_logs / "runtime_diagnostics",
+        "agent_async": legacy_agent / "async_dump",
     }
 
 
 def log_files() -> list[tuple[str, Path, os.stat_result]]:
     """Collect bounded, per-source inventories including rotated files."""
     records = []
+    seen: set[Path] = set()
     for bucket, root in log_sources().items():
         candidates = []
-        patterns = ["*"] + (["*/*"] if bucket == "core" else [])
+        patterns = ["*", "*/*"] if bucket in {"core", "legacy_core"} else ["*"]
         for pattern in patterns:
             for path in root.glob(pattern):
                 try:
-                    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+                    if path in seen or path.is_symlink() or path.parent.is_symlink() or not path.is_file():
                         continue
                     if ".log" not in path.name and path.suffix not in {".txt", ".jsonl"}:
                         continue
@@ -99,7 +107,9 @@ def log_files() -> list[tuple[str, Path, os.stat_result]]:
                     candidates.append((bucket, path, path.stat()))
                 except OSError:
                     continue
-        records.extend(sorted(candidates, key=lambda item: item[2].st_mtime, reverse=True)[:24])
+        newest = sorted(candidates, key=lambda item: item[2].st_mtime, reverse=True)[:24]
+        records.extend(newest)
+        seen.update(path for _, path, _ in newest)
     return records
 
 
@@ -140,7 +150,7 @@ def capabilities() -> dict:
         "core_level": str(level).upper() if str(level).upper() in levels else None,
         "core_output": [v for v in ("file", "console") if isinstance(output, list) and v in output],
         "core_custom_path": bool(mapping(core.get("logging")).get("log_path")),
-        "core_path_resolved": roots["core"] != paths.get_core_logs_dir() and roots["core"].is_dir(),
+        "core_path_resolved": roots["core"] != paths.get_worker_logs_dir() and roots["core"].is_dir(),
         "core_dir_override": bool(os.environ.get("JW_DIAGNOSE_CORE_DIR")),
         "runtime_trace_configured": mapping(cfg.get("runtime_observability")).get("enabled") is True,
         "session_trace_configured": any(str(session.get(key)).lower() in {"true", "yes", "1", "on"}
