@@ -746,6 +746,10 @@ def test_previous_develop_plugin_skill_digests_are_registered_for_catalog_upgrad
         "digest": "884d7b4aa39b4c48790518e826c554f1e55577dbfe1b4d347a1eedc3924c6ebb",
         "revision": "b5c94974fd906c041718b136cf41e109cd531e66",
     } in versions["jiuwen-system-plugin-dev"]
+    assert {
+        "digest": "69d19ed0bb6b08d1714f8f52b753196e75e48bdf0ca3f8a27906c24de3abd0b9",
+        "revision": "6b155347e659056715c214c597e13242fc9a2b5b",
+    } in versions["jiuwen-system-plugin-dev"]
 
 
 def _plugin_merge_workspace(tmp_path: Path, customized: str | None) -> tuple[Path, Path]:
@@ -953,14 +957,16 @@ async def test_first_turn_catalog_arguments_load_budget_skills(language):
     plugin_path = template.replace("<name>", "jiuwen-system-plugin-dev")
     plugin = await tool.invoke({**args, "relative_file_path": plugin_path})
     assert plugin.success, plugin.error
-    assert "guides/installation.md" in plugin.data["skill_content"]
-    # Installation and visual feedback must both be visible before opening an optional guide.
-    prompts = [line for line in plugin.data["skill_content"].splitlines() if "ask_user" in line]
-    assert any("安装" in line for line in prompts)
-    assert any("满意" in line for line in prompts)
+    entry = plugin.data["skill_content"]
+    assert "guides/installation.md" in entry
+    # Keep installation consent and feedback separate, regardless of the host's question tool.
+    assert "ask_user" not in entry
+    prompts = [line for line in entry.splitlines() if "提问工具" in line]
+    assert any("立即安装" in line and "满意" not in line for line in prompts)
+    assert any("使用效果" in line and "满意" in line for line in prompts)
     capability = Path(plugin_path).parent
     # Exercise the arguments the model sees instead of constructing a working path in the test.
-    example = re.search(r"```json\s+(.*?)\s*```", plugin.data["skill_content"], re.DOTALL)
+    example = re.search(r"```json\s+(.*?)\s*```", entry, re.DOTALL)
     assert example, "The system plugin skill must show how to read its template"
     manifest_args = json.loads(example[1])
     assert manifest_args["relative_file_path"] == (capability / "templates/system-plugin/manifest.json").as_posix()
@@ -969,7 +975,7 @@ async def test_first_turn_catalog_arguments_load_budget_skills(language):
     assert json.loads(manifest.data["skill_content"])["package"]["domain"] == "agentserver"
     for task in ("create", "edit", "dsh-convert"):
         leaf = f"tasks/{task}.md"
-        assert leaf in plugin.data["skill_content"]
+        assert leaf in entry
         task_path = (capability / leaf).as_posix()
         result = await tool.invoke({**args, "relative_file_path": task_path})
         assert result.success, result.error
