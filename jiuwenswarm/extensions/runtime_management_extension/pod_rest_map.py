@@ -633,6 +633,11 @@ def _query_values(remaining: Mapping[str, Any]) -> dict[str, str]:
     for key, value in remaining.items():
         if isinstance(value, (dict, list)):
             query[key] = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        elif isinstance(value, bool):
+            # The query string is text on the Agent side. ``str(False)`` yields
+            # "False", which no boolean literal table recognises; send the
+            # lowercase literals the REST entry and the skills handlers parse.
+            query[key] = "true" if value else "false"
         else:
             query[key] = str(value)
     return query

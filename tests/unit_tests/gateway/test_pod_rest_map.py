@@ -295,6 +295,24 @@ def test_skills_list_uses_the_dedicated_url() -> None:
     assert sent.query["session_id"] == "sess-1"
 
 
+def test_skills_list_query_serialises_flags_as_lowercase_literals() -> None:
+    """The Gateway hands bool params over as query text; ``str(False)`` is not a literal."""
+    for flag, expected in ((False, "false"), (True, "true")):
+        sent = assemble_rest_request(
+            E2AEnvelope(
+                request_id="req-1",
+                channel="web",
+                method="skills.list",
+                session_id="sess-1",
+                params={"session_id": "sess-1", "with_installed": flag},
+            ),
+            base_url="http://10.0.0.8:8766",
+        )
+        assert sent.query is not None
+        assert sent.query["with_installed"] == expected
+        assert sent.query["session_id"] == "sess-1"
+
+
 def test_skills_list_page_uses_the_query_url() -> None:
     sent = assemble_rest_request(
         E2AEnvelope(
