@@ -616,10 +616,14 @@
 }
 
 .conversation-list-item:hover,
-.conversation-list-item.is-active:hover,
 /* 菜单门户化后指针移入浮层不算行 hover，用 is-menu-open 维持行的悬停观感 */
 .conversation-list-item.is-menu-open {
   background: var(--color-sidebar-action-hover);
+}
+
+/* 选中行悬停单独取色：默认与普通悬停相同，外观可保留选中色调 */
+.conversation-list-item.is-active:hover {
+  background: var(--color-conversation-active-hover-surface);
 }
 
 /* 行内按钮 outline 已关闭，键盘聚焦用整行底色提示。

@@ -16,7 +16,10 @@ export type WebUIAppearancePart = (typeof APPEARANCE_PARTS)[number];
 export const WELCOME_MODES = ['work', 'code', 'design'] as const;
 export type WebUIWelcomeMode = (typeof WELCOME_MODES)[number];
 
-/** Decorative variables a package may set directly; text and surfaces stay host-owned. */
+/**
+ * Variables a package may set directly (Gateway S_08 §2.2): decorative highlights, the sidebar surfaces, hover
+ * surfaces of the navigation, and the conversation's bubbles and text. Other text and surfaces stay host-owned.
+ */
 export const APPEARANCE_TOKEN_NAMES: readonly string[] = [
   '--color-scrollbar-thumb',
   '--color-sidebar-nav-active',
@@ -26,6 +29,16 @@ export const APPEARANCE_TOKEN_NAMES: readonly string[] = [
   '--color-action-primary-subtle',
   '--color-action-primary-glow',
   '--color-border-accent',
+  '--color-sidebar-surface',
+  '--color-settings-nav-surface',
+  '--color-surface-floating',
+  '--color-sidebar-action-hover',
+  '--color-conversation-active-hover-surface',
+  '--color-icon-btn-hover-surface',
+  '--color-chat-bubble-user',
+  '--color-chat-bubble-assistant',
+  '--color-chat-message-text',
+  '--color-chat-message-meta',
 ];
 
 export const DEFAULT_SURFACE_OPACITY = 0.86;
