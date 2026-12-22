@@ -1,4 +1,6 @@
 """Cron mounts the permission rail from permissions config; A4P is optional."""
+import inspect
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -311,3 +313,48 @@ def test_team_turn_binds_enterprise_a4p_when_process_config_is_off(monkeypatch):
         assert is_a4p_preauthorization_active(process, session_id=session_id) is True
     finally:
         unbind_session_a4p_config(session_id)
+
+
+def test_team_turn_unbind_clears_default_session_gate(monkeypatch):
+    """Missing request.session_id binds as default; unbind must use the same key."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.effective.apply_advanced_config.is_enterprise",
+        lambda: True,
+        raising=False,
+    )
+    process = {
+        "a4p": {"enabled": False},
+        "permissions": {"enabled": True, "mode": "manual"},
+    }
+    enterprise = {
+        "a4p": {"enabled": True},
+        "permissions": {"enabled": True, "mode": "manual"},
+    }
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: process)
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = enterprise
+    session_id = "default"
+    request_id = "cron-request"
+    unbind_session_a4p_config(session_id)
+    try:
+        adapter._bind_team_turn_a4p_config(session_id, request_id)
+        assert is_a4p_preauthorization_active(process, session_id=session_id) is True
+        # authorization_context.session_id is empty when request.session_id is missing;
+        # unbind must still clear the default key used at bind time.
+        unbind_session_a4p_config("", request_id)
+        assert is_a4p_preauthorization_active(process, session_id=session_id) is True
+        unbind_session_a4p_config(session_id, request_id)
+        assert is_a4p_preauthorization_active(process, session_id=session_id) is False
+    finally:
+        unbind_session_a4p_config(session_id)
+
+    team_src = inspect.getsource(JiuWenSwarmDeepAdapter)
+    match = re.search(
+        r"a4p_config_base = self\._bind_team_turn_a4p_config\("
+        r".*?unbind_session_a4p_config\(\s*(\w+(?:\.\w+)?),",
+        team_src,
+        re.S,
+    )
+    assert match is not None
+    assert match.group(1) == "session_id"
