@@ -7,6 +7,33 @@ from __future__ import annotations
 from typing import Any
 
 
+_USAGE_FIELDS = (
+    "rate", "context_max", "tokens_used", "sampled_at_ms", "model", "role", "member_name",
+    "system_prompt_tokens", "tools_tokens", "messages_tokens", "skills_tokens",
+)
+
+
+def context_usage_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"event_type": "context.usage", **{k: payload[k] for k in _USAGE_FIELDS if k in payload}}
+
+
+def context_usage_snapshot(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep only the main agent's measured input and scalar statistics in the transcript."""
+    used, limit = payload.get("tokens_used"), payload.get("context_max")
+    if (payload.get("member_name") or payload.get("role") == "teammate"
+            or type(used) is not int or type(limit) is not int or used <= 0 or limit <= 0):
+        return None
+    snapshot = {
+        "context_tokens_used": used, "context_window_tokens": limit, "usage_percent": used / limit * 100,
+    }
+    for key in ("sampled_at_ms", "system_prompt_tokens", "tools_tokens", "messages_tokens", "skills_tokens"):
+        if type(payload.get(key)) is int and payload[key] >= 0:
+            snapshot[key] = payload[key]
+    if isinstance(payload.get("model"), str):
+        snapshot["model"] = payload["model"]
+    return snapshot
+
+
 def parse_stream_chunk(chunk: Any, *, _has_streamed_content: bool = False) -> dict[str, Any] | None:
     """Parse agent output chunk to frontend-consumable payload dict.
 
@@ -352,19 +379,8 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
         )
         return {"event_type": "todo.updated", "todos": todos}
 
-    if chunk_type == "context.usage":
-        if isinstance(payload, dict):
-            usage_payload = {
-                "event_type": "context.usage",
-                "rate": payload.get("rate", 0),
-                "context_max": payload.get("context_max") or 0,
-                "tokens_used": payload.get("tokens_used") or 0,
-            }
-            for key in ("role", "member_name"):
-                value = payload.get(key)
-                if value is not None:
-                    usage_payload[key] = value
-            return usage_payload
+    if chunk_type == "context.usage" and isinstance(payload, dict):
+        return context_usage_payload(payload)
 
     if chunk_type == "chat.retract":
         if isinstance(payload, dict):
