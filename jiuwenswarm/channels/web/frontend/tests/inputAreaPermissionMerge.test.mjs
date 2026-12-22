@@ -1813,6 +1813,23 @@ test('work landing plus menu still offers more than file attachment', async () =
   });
 });
 
+test('PTC hides personal context and only exposes Full Access permission', async () => {
+  await mount({ mode: 'ptc' }, async ({ props, render }) => {
+    props.ptcEnabled = true;
+    await render();
+
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-personal-context"]'),
+      null,
+    );
+
+    await click(byId('chat-panel-permission-selector-trigger'));
+    const options = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+    assert.deepEqual(options.map((option) => option.dataset.variant), ['full_access']);
+  });
+});
+
 test('enterprise swarmflow gate hides the attach menu entry when denied', async () => {
   await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
     await click(byId('chat-panel-input-attach-trigger'));
@@ -2369,6 +2386,7 @@ test('a mode switch reports whether this Session switched in place', async () =>
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: async () => true,
     enterNewConversation: () => {},
     ...overrides,
@@ -2403,6 +2421,7 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: (...args) => switches.push(args),
     enterNewConversation: () => assert.fail('a saved Session switches in place'),
   });
@@ -2442,11 +2461,38 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     handleSwitchMode('team');
     assert.deepEqual(switches, [], 'refused while the prompt runs');
     chat.setProcessing(sessionId, false);
-    handleSwitchMode('team');
+    await handleSwitchMode('team');
     assert.deepEqual(switches, [[sessionId, 'agent', 'team']]);
   } finally {
     chat.removeRuntime(sessionId);
   }
+});
+
+test('PTC mode transitions require Full Access in both directions', async () => {
+  let profile = 'default';
+  const saved = [];
+  const ensure = loadCallback('App.tsx', 'ensurePtcPermissionForModeSwitch', {
+    NEW_CONVERSATION_ID: 'new',
+    permissionRequestsRef: { current: new Map() },
+    permissionDraftsRef: { current: {} },
+    commitPermissionDraft: async () => true,
+    savePermissionSilent: async (update) => {
+      saved.push(update);
+      profile = update.permissions_profile;
+    },
+    useSessionStore: { getState: () => ({
+      getRuntime: () => ({ permissionSelection: { profile } }),
+    }) },
+    sessionIdRef: { current: 'ptc-transition' },
+    composerPermissionProfile: null,
+    serverConfig: null,
+    toast: { open: () => assert.fail('Full Access should be applied automatically') },
+    t: (key) => key,
+  });
+
+  assert.equal(await ensure('ptc-transition', 'agent', 'ptc'), true);
+  assert.equal(await ensure('ptc-transition', 'ptc', 'agent'), true);
+  assert.deepEqual(saved, [{ permissions_profile: 'full_access' }]);
 });
 
 test('new-conversation runtime converges to the global swarmflow gate on rebuild', async () => {
