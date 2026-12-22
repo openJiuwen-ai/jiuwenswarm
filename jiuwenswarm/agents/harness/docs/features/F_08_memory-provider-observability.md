@@ -4,7 +4,7 @@
 
 | 项 | 值 |
 |---|---|
-| 日期 | 2026-12-20 |
+| 日期 | 2026-12-22 |
 | 范围 | 单 Agent 和团队外接记忆装配、请求上下文、插件采集、服务关闭 |
 | 关联 spec | [团队外接记忆](../specs/S_27_team-external-memory-rail.md) · [服务生命周期](../../../server/docs/specs/S_01_overview-and-boundaries.md) |
 | 需求 | [Issue 7899](https://gitcode.com/openJiuwen/jiuwenswarm/issues/7899) |
@@ -24,25 +24,28 @@
 
 ## 装配和请求归属
 
-单 Agent 的 `build_external_memory_rail` 和团队的 `_build_team_external_memory_rail` 使用同一个装配函数。每个 Rail 持有一个 `TraceRecorder`，插件声明 `supports_memory_observability = True` 后，才在首次初始化收到它。旧 SDK 的 Rail 不接受该参数时沿用原构造方式。团队包装类可独立记录跳过原因，原样转发插件的能力声明。
+单 Agent 的 `build_external_memory_rail` 和团队的 `_build_team_external_memory_rail` 使用同一个装配函数，只传身份参数，不向 Rail 或插件注入任何上报对象，也不传 TracerProvider。插件在 `prefetch`、`handle_tool_call`、`sync_turn` 内用 `trace.get_current_span()` 写业务结果；需要给内部步骤单独计时时，用 `get_tracer(MEMORY_TRACER_NAME)` 自建子 Span 并自行结束。团队包装类核对当前 Span 的追踪器名称和操作名后写 `jiuwen.memory.skipped`，无法识别时跳过采集，角色策略不变。
 
 普通和流式入口在创建运行根之后调用 `bind_run_request`。快照保存不可变的父级标识、请求编号、会话编号和模式，活动根的弱引用仅用于补充等待和调度事件。交互队列传递快照，任务队列按当前轮次取回快照。异步同步任务在提交时确定归属，在真正开始工作时创建 span。即使下一轮复用会话，上一轮的同步依然使用原根上下文。
 
-工具通过 SDK 调用编号、工具名和请求归属核对已有 span。工具框架保留结束权。匹配失败时插件仍运行，跳过这次采集。插件收到的 Recorder 只在调用时读取当前上下文，不含长期绑定的请求或工具对象。
+工具通过 SDK 调用编号、工具名和请求归属核对已有 span。工具框架保留结束权。匹配失败时插件仍运行，同时清除请求快照并临时激活无效 Span；插件在自建子 Span 前检查 `is_recording()`，不在无父级时另起轨迹。
 
 ## 如何复用现有观测链路
 
-agent-core Rail 使用共享追踪器为预取和同步计时。JiuwenSwarm 的 `TraceRecorder` 从同一套 SDK 运行时获取追踪器。沿用现有的 `SpanRegistryProcessor`、工具回调、本地轨迹存储和 OTLP 导出。没有新增指标或第二条导出链路。
+agent-core Rail 使用共享追踪器为预取和同步计时。JiuwenSwarm 沿用现有的 `SpanRegistryProcessor`、工具回调、本地轨迹存储和 OTLP 导出，没有新增指标或第二条导出链路。
+
+`SpanRegistryProcessor.on_start` 只对记忆追踪器创建的 Span 按 `(trace_id, parent_span_id)` 查直接父项，补齐缺失的 `openjiuwen.request.id`、`openjiuwen.session.id` 和 `openjiuwen.agent.mode`，不覆盖子 Span 已有值。父项过期或因容量限制被移出索引时，只接受仍在记录且标识与 `span.parent` 完全相符的 OTel 直接父；无法确认就留空，不按会话推断。其他追踪器的继承规则保持原样。
 
 记忆 span 的追踪器名称为 `openjiuwen.harness.observability.rail.memory`。该范围的 span 由任务自行结束。原生 SDK 在单次请求清理时保留它们，仍能在整个观测组件关闭时清理。服务停止接收请求后等待任务，超时取消，关闭插件后再由原有流程刷新并关闭观测。
 
 ## 插件上报约束
 
-- 优先使用 `with recorder.start_span("vector_search")`。块内的 `recorder.add_event` 写子 span，退出后恢复上层操作。手动创建只开始计时，`handle.add_event` 始终指定这个子 span，调用方在 `finally` 中执行 `handle.end()`。
-- 名称用固定标识符，最多 96 个字符。每次最多检查 16 个字段，字段值接受布尔值、有符号 64 位整数、有限浮点数和预定义状态。当前 span 已有 64 条事件时停止接受新的插件事件。不要把原文、记录、凭据或异常信息拼进名称或字段。
+- 事件写当前操作：`trace.get_current_span().add_event(...)`。自建子 Span 用 `get_tracer(MEMORY_TRACER_NAME)`；`with start_as_current_span(...)` 退出时自动结束并恢复上层操作，手动 `start_span` 时由调用方在 `finally` 中 `end()`。
+- 只保护采集语句，不把检索或写入放进 `suppress`；采集失败不重试业务。
+- 只写必要的计数、布尔量、耗时和有限状态，不写查询原文、记忆正文、个人标识、凭据、原始异常或堆栈；不改写框架的请求编号、会话编号、模式、工具调用编号和状态。
 - 线程池默认不携带调用上下文。回到原任务上报，或在业务明确管理上下文时使用 Python 提供的上下文传播机制。没有绑定时不根据会话猜测目标。
-- 上报失败不会重试业务。手动创建的子 span 需要调用方负责结束。对返回空字符串的插件，不推断命中数。
+- 对返回空字符串的插件不推断命中数；`returned` 只表示方法正常返回，写入结果以实际回执为准。
 
 ## 回归入口
 
-在加载配套 agent-core 的环境运行 `tests/integration/telemetry/test_memory_observability.py`。它用真实 DeepAgent 和 SQLite、测试模型和测试插件执行普通及流式请求，验证搜索、直接回答和跨轮晚到同步。再运行 `tests/unit_tests/telemetry/test_memory_recorder.py`、`tests/unit_tests/server/test_external_memory_shutdown.py`、两处装配用例及 agent-core 的队列、Rail 和观测测试。生产插件须另行核对实际加载的实现和写入回执。
+在加载配套 agent-core 的环境运行 `tests/integration/telemetry/test_memory_observability.py`。它用真实 DeepAgent 和 SQLite、测试模型和测试插件执行普通及流式请求，验证搜索、直接回答、跨轮晚到同步、工具子 span 的请求字段，以及采集关闭时不另起轨迹。再运行 `tests/unit_tests/telemetry/test_span_registry.py`、`tests/unit_tests/server/test_external_memory_shutdown.py`、两处装配用例（`tests/unit_tests/agentserver/memory/test_external_memory_builder.py`、`tests/agents/swarm/test_team_external_memory_rail.py`）及 agent-core 的队列、Rail 和观测测试。生产插件须另行核对实际加载的实现和写入回执。
