@@ -1620,6 +1620,7 @@ async def test_config_save_all_persists_rsi_switch(monkeypatch):
         "updated": ["rsi_enabled"],
         "applied_without_restart": True,
         "models_count": None,
+        "config_revision": config_set_handlers._config_revision(),
     }
 
 
@@ -1676,6 +1677,7 @@ async def test_config_save_all_persists_rea_switch(monkeypatch):
         "updated": ["rea_enabled"],
         "applied_without_restart": True,
         "models_count": None,
+        "config_revision": config_set_handlers._config_revision(),
     }
 
 
