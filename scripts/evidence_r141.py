@@ -27,6 +27,8 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
 from runtime_logs import latest_worker_pid  # noqa: E402
 
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 
 def session_files(sid):
     base = os.path.expanduser(f"~/.jiuwenswarm/profile/agent/sessions/{sid}")
@@ -53,7 +55,7 @@ async def main():
         while time.monotonic() < deadline and not collect_state(client.events, sid)[0]:
             await asyncio.sleep(0.3)
         note(f"busy observed: {collect_state(client.events, sid)[0]}")
-        pid = latest_worker_pid()
+        pid = latest_worker_pid(_ROOT)
         note(f"killing worker pid={pid}")
         subprocess.run(["C:/Windows/System32/taskkill.exe", "/F", "/PID", str(pid)], capture_output=True)
         await asyncio.sleep(15)
