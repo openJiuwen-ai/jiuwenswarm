@@ -20,6 +20,8 @@ export interface WebUIModeMenuItem {
   description?: string;
   icon?: string;
   disabled: boolean;
+  /** Whether selecting the mode opens its task.mode.main page; false keeps the native chat. */
+  openPage: boolean;
   /** Whether the ModeItem root declared an upstream ui.click action. */
   hasClickEvent: boolean;
   revision: number;
@@ -159,6 +161,7 @@ export function useWebUIModeItems({
         ...(description ? { description } : {}),
         ...(icon ? { icon } : {}),
         disabled,
+        openPage: root.props.openPage !== false,
         hasClickEvent: Object.prototype.hasOwnProperty.call(root.events, 'ui.click'),
         revision: frame.revision,
         localFrameId: instance.localFrameId,

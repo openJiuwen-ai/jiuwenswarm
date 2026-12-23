@@ -159,6 +159,7 @@ import {
   WebUISlotProvider,
   WebUIPageHost,
   useWebUIPanels,
+  type WebUIModeSelection,
   type WebUIPageTarget,
   type WebUIStyleOverrides,
 } from './features/webui';
@@ -762,6 +763,7 @@ function AppContent({
   const newConversationStyle = useAppearancePart('colors')?.surfaces?.newConversation;
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
   const [webUIPageRefreshKey, setWebUIPageRefreshKey] = useState(0);
+  const [webUIModeSelection, setWebUIModeSelection] = useState<WebUIModeSelection | null>(null);
   const closeWebUIPage = useCallback(() => {
     setWebUIPage(null);
     setActiveNav((nav) => (nav === 'webui' ? 'chat' : nav));
@@ -6275,6 +6277,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     <WebUISlotProvider
       sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
       activePage={activeNav === 'webui' ? webUIPage : null}
+      selectedMode={webUIModeSelection}
+      onSelectMode={setWebUIModeSelection}
       onOpenPage={(target) => {
         if (handleNavigate('webui')) setWebUIPage(target);
       }}

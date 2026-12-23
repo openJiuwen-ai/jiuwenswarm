@@ -40,7 +40,7 @@ export { WebUINavigationHost, WebUIPageHost } from './react/WebUINavigation.tsx'
 export { useWebUISlotContext } from './react/WebUISlotContext.ts';
 export { AnchoredMenu } from './react/AnchoredMenu.tsx';
 export type { AnchoredMenuProps } from './react/AnchoredMenu.tsx';
-export type { WebUIPageTarget } from './react/WebUISlotContext.ts';
+export type { WebUIModeSelection, WebUIPageTarget } from './react/WebUISlotContext.ts';
 export { useWebUISlot } from './react/useWebUISlot.tsx';
 export type { UseWebUISlotOptions, UseWebUISlotResult, WebUISlotEntry } from './react/useWebUISlot.tsx';
 export {

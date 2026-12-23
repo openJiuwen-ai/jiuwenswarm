@@ -262,6 +262,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
             "description": LOCALIZED_TEXT,
             "icon": token(*WEBUI_ICON_NAMES),
             "disabled": BOOL,
+            "openPage": BOOL,
         },
         "required": ("title",),
         "events": {"ui.click": NO_DATA},

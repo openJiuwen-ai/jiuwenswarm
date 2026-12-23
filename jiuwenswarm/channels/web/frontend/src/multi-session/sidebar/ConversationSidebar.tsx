@@ -812,14 +812,20 @@ export function ConversationSidebar({
   const setAcpViewActive = useAcpSessionStore((s) => s.setActive);
   const loadAcpSessions = useAcpSessionStore((s) => s.load);
   const loadMoreAcpSessions = useAcpSessionStore((s) => s.loadMore);
-  const { activePage, onOpenPage, onClosePage } = useWebUISlotContext();
+  const {
+    activePage,
+    onOpenPage,
+    onClosePage,
+    selectedMode: selectedPluginMode,
+    onSelectMode,
+  } = useWebUISlotContext();
   const {
     items: pluginModeItems,
     activateItem: activatePluginModeItem,
     localViews: pluginModeLocalViews,
   } = useWebUIModeItems({ enabled: !enterprise, workMode });
 
-  const activePluginModeItem = useMemo(
+  const activePagePluginModeItem = useMemo(
     () => (
       !enterprise && activePage?.slotId === TASK_MODE_MAIN_SLOT
         ? pluginModeItems.find(
@@ -832,12 +838,30 @@ export function ConversationSidebar({
     ),
     [enterprise, activePage, pluginModeItems],
   );
+  const selectedPluginModeItem = useMemo(
+    () => (
+      !enterprise && selectedPluginMode
+        ? pluginModeItems.find(
+          (item) =>
+            item.target.sessionId === selectedPluginMode.sessionId &&
+            item.target.packageId === selectedPluginMode.packageId &&
+            item.target.instanceKey === selectedPluginMode.instanceKey,
+        ) ?? null
+        : null
+    ),
+    [enterprise, selectedPluginMode, pluginModeItems],
+  );
+  const activePluginModeItem = selectedPluginModeItem ?? activePagePluginModeItem;
   const pluginModeActive = activePluginModeItem !== null;
   const pluginPageActive = activePage?.slotId === TASK_MODE_MAIN_SLOT;
   const pluginPageTargetKey = pluginPageActive
     ? `${activePage.sessionId}|${activePage.packageId}|${activePage.instanceKey}`
     : null;
   const matchedPluginPageTargetRef = useRef<string | null>(null);
+  const selectedPluginModeKey = !enterprise && selectedPluginMode
+    ? `${selectedPluginMode.sessionId}|${selectedPluginMode.packageId}|${selectedPluginMode.instanceKey}`
+    : null;
+  const matchedSelectedPluginModeRef = useRef<string | null>(null);
 
   const handleNewTask = () => {
     setSelectedProject(null);
@@ -861,14 +885,28 @@ export function ConversationSidebar({
       matchedPluginPageTargetRef.current = null;
       return;
     }
-    if (activePluginModeItem) {
+    if (activePagePluginModeItem) {
       matchedPluginPageTargetRef.current = pluginPageTargetKey;
       return;
     }
     if (matchedPluginPageTargetRef.current !== pluginPageTargetKey) return;
     matchedPluginPageTargetRef.current = null;
     onClosePage?.();
-  }, [enterprise, peek, pluginPageTargetKey, activePluginModeItem, onClosePage]);
+  }, [enterprise, peek, pluginPageTargetKey, activePagePluginModeItem, onClosePage]);
+
+  useEffect(() => {
+    if (enterprise || peek || !selectedPluginModeKey) {
+      matchedSelectedPluginModeRef.current = null;
+      return;
+    }
+    if (selectedPluginModeItem) {
+      matchedSelectedPluginModeRef.current = selectedPluginModeKey;
+      return;
+    }
+    if (matchedSelectedPluginModeRef.current !== selectedPluginModeKey) return;
+    matchedSelectedPluginModeRef.current = null;
+    onSelectMode?.(null);
+  }, [enterprise, peek, selectedPluginModeKey, selectedPluginModeItem, onSelectMode]);
 
   // ACP 视图只在个人版提供：企业版没有模式切换菜单
   const showAcpEntry = !enterprise && acpEnabled;
@@ -880,9 +918,10 @@ export function ConversationSidebar({
     setWorkModeMenuOpen(false);
     if (enterprise && nextMode !== 'work') return;
     if (acpViewActive) setAcpViewActive(false);
+    onSelectMode?.(null);
     if (nextMode === workMode) {
-      if (pluginPageActive) {
-        onClosePage?.();
+      if (pluginPageActive || selectedPluginModeItem) {
+        if (pluginPageActive) onClosePage?.();
         onNew();
       }
       return;
@@ -899,6 +938,7 @@ export function ConversationSidebar({
   const openAcpView = () => {
     setWorkModeMenuOpen(false);
     if (!showAcpEntry) return;
+    onSelectMode?.(null);
     if (!acpView) setAcpViewActive(true);
     if (pluginPageActive) {
       onClosePage?.();
@@ -911,7 +951,17 @@ export function ConversationSidebar({
     setWorkModeMenuOpen(false);
     if (acpViewActive) setAcpViewActive(false);
     activatePluginModeItem(item);
-    onOpenPage?.({ ...item.target, slotId: TASK_MODE_MAIN_SLOT });
+    if (item.openPage) {
+      onSelectMode?.(null);
+      onOpenPage?.({ ...item.target, slotId: TASK_MODE_MAIN_SLOT });
+      return;
+    }
+    onSelectMode?.({
+      sessionId: item.target.sessionId,
+      packageId: item.target.packageId,
+      instanceKey: item.target.instanceKey,
+    });
+    if (activePage) onClosePage?.();
   };
 
   useEffect(() => {

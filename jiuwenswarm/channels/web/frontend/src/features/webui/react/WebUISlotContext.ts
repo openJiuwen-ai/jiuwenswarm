@@ -5,11 +5,20 @@ export interface WebUIPageTarget extends WebUINormalizedTarget {
   slotId: 'application.menu.main' | 'task.function.main' | 'task.mode.main';
 }
 
+/** A custom mode that is selected without opening a plugin page. */
+export interface WebUIModeSelection {
+  sessionId: string;
+  packageId: string;
+  instanceKey: string;
+}
+
 export interface WebUISlotContextValue {
   sessionId: string | null;
   onOpenPage?: (target: WebUIPageTarget) => void;
   onClosePage?: () => void;
   activePage?: WebUIPageTarget | null;
+  selectedMode?: WebUIModeSelection | null;
+  onSelectMode?: (selection: WebUIModeSelection | null) => void;
 }
 
 export const WebUISlotContext = createContext<WebUISlotContextValue>({ sessionId: null });
