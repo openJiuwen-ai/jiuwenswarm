@@ -3,7 +3,7 @@
 """Manual approval handoff across Worker boundaries."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from unittest.mock import Mock
 
 import pytest
@@ -13,6 +13,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import NoControlTargetError
 from jiuwenswarm.server import web_approval
 from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+from jiuwenswarm.server.ipc.protocol import dump_agent_request, load_agent_request
 from jiuwenswarm.server.runtime.session import lifecycle
 
 
@@ -32,11 +33,29 @@ def paused(tmp_path, monkeypatch):
                                                        answers=[{"selected_options": ["本次允许"]}])), store, fact
 
 
+@pytest.mark.parametrize("live", [True, False])
+def test_handoff_is_local_to_the_claiming_request(paused, live):
+    request, store, _ = paused
+    assert request.approval_handoff is None
+    assert web_approval.claim(request, live=live) is (not live)
+    assert request.approval_handoff == (None if live else ())
+    projection = store.get(request.session_id)
+    assert projection.state == ("waiting_for_control" if live else "interrupted")
+    if not live:
+        assert projection.reason == "worker_exited"
+    assert replace(request).approval_handoff is None
+    assert "approval_handoff" not in asdict(request)
+    payload = dump_agent_request(request)
+    assert "approval_handoff" not in payload
+    payload["approval_handoff"] = [1, 2]
+    assert load_agent_request(payload).approval_handoff is None
+
+
 @pytest.mark.parametrize("retired", [False, True])
 def test_restart_restores_exact_pause_and_only_one_tab_can_claim(paused, retired):
     req, store, _ = paused
     if retired:
-        store._retire_owner("web_1", "old")
+        assert store.reconcile_exited_owner("old")
     snapshot = {"revision": store.get("web_1").revision}
     assert web_approval.restore_snapshot("web_1", snapshot, req)
     assert snapshot["execution_state"] == "waiting_for_control"

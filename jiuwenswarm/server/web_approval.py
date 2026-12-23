@@ -9,8 +9,13 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.runtime.request import resolve_request_runtime_mode
 from jiuwenswarm.runtime.session.model import NoControlTargetError
+from jiuwenswarm.server.execution_state import SessionExecutionStateStore
 from jiuwenswarm.server.ipc.protocol import request_scope
 from jiuwenswarm.server.runtime.session import lifecycle
+
+_CARD_FIELDS = (
+    "request_id", "interrupt_id", "execution_id", "source", "questions", "kind", "skill_approval_card",
+)
 
 
 def _eligible(request: AgentRequest) -> bool:
@@ -30,8 +35,11 @@ def remember(request: AgentRequest, payload: dict) -> None:
     if payload.get("source") != "permission_interrupt" or not _eligible(request):
         return
     questions = payload.get("questions")
-    if (not payload.get("interrupt_id") or not payload.get("request_id") or not isinstance(questions, list) or not questions
-            or not all(isinstance(q, dict) and "card_id" not in q for q in questions)):
+    if not payload.get("interrupt_id") or not payload.get("request_id"):
+        return
+    if not isinstance(questions, list) or not questions:
+        return
+    if not all(isinstance(q, dict) and "card_id" not in q for q in questions):
         return
     sid = request.session_id
     with lifecycle.resource_lock("session", sid):
@@ -40,9 +48,7 @@ def remember(request: AgentRequest, payload: dict) -> None:
         fact = stored.get("executions", {}).get(payload.get("execution_id"), {})
         if fact.get("state") not in ("running", "waiting_for_control"):
             return
-        card = {k: payload[k] for k in (
-            "request_id", "interrupt_id", "execution_id", "source", "questions", "kind", "skill_approval_card",
-        ) if k in payload}
+        card = {key: payload[key] for key in _CARD_FIELDS if key in payload}
         card["event_type"] = "chat.ask_user_question"
         stored["web_approval"] = {
             "card": card, "mode": resolve_request_runtime_mode(request).canonical_mode,
@@ -82,8 +88,11 @@ def claim(request: AgentRequest, *, live: bool) -> bool:
         if entry is None:
             return False  # Old live Worker or an embedded runtime without an execution sink.
         card = entry.get("card") if live else _recoverable(stored)
-        if (not card or not _matches(card, params) or params.get("query") or len(answers) != 1
-                or entry["caller"] != list(request_scope(request)[:3])
+        if not card or not _matches(card, params):
+            raise NoControlTargetError("permission_card_expired")
+        if params.get("query") or len(answers) != 1:
+            raise NoControlTargetError("permission_card_expired")
+        if (entry["caller"] != list(request_scope(request)[:3])
                 or entry["mode"] != resolve_request_runtime_mode(request).canonical_mode):
             raise NoControlTargetError("permission_card_expired")
         transition = ()
@@ -92,17 +101,9 @@ def claim(request: AgentRequest, *, live: bool) -> bool:
                 FileSkillGrantStore,
             )
             transition = FileSkillGrantStore().take_over_pending(sid)
-        # Fence a second answer on either Worker before allowing any SDK execution.
-        stored["web_approval"] = {"claimed": True}
-        fact = stored["executions"][card["execution_id"]]
-        if not live and fact["state"] == "waiting_for_control":
-            from jiuwenswarm.server.execution_state import SessionExecutionStateStore
-
-            SessionExecutionStateStore()._commit_interruption_locked(
-                sid, resource, stored, [fact], "worker_exited",
-            )
-        else:
-            lifecycle.save_locked("session", sid, resource)
+        SessionExecutionStateStore().commit_web_approval_claim_locked(
+            sid, resource, card["execution_id"], live=live,
+        )
         if not live:
             request.approval_handoff = transition
     return not live

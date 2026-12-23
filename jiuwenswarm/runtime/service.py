@@ -681,9 +681,9 @@ class AgentRuntime:
         if event.event_type == "chat.ask_user_question_expired":
             source = payload.get("source")
             control_id = payload.get("request_id")
-            if (source in ("subagent_skill_load", "subagent_tool_permission")
-                    and isinstance(control_id, str) and control_id.startswith(f"{source}_")
-                    and event.session_id):
+            if not event.session_id or source not in ("subagent_skill_load", "subagent_tool_permission"):
+                return
+            if isinstance(control_id, str) and control_id.startswith(f"{source}_"):
                 self._session_coordinator.answered_interaction(event.session_id, control_id)
                 await self._clear_pending_interaction(event.session_id, control_id)
             return
