@@ -60,6 +60,8 @@ export type RenderItem =
       message: Message;
       hideMeta: boolean;
       turnId: number;
+      /** A failed turn without a shown reply hosts its action slot under the error message. */
+      turnFeedback?: boolean;
     }
   | {
       type: 'toolGroup';
@@ -403,7 +405,7 @@ export function buildRenderItems(items: TimelineItem[], isTeamMode: boolean, isP
   );
 
   assignTurnTopAvatars(renderItemsWithNotices, isTeamMode);
-  return insertTurnSummaries(renderItemsWithNotices, isProcessing);
+  return insertTurnSummaries(renderItemsWithNotices, isProcessing, isTeamMode);
 }
 
 /**
@@ -459,7 +461,9 @@ function assignTurnTopAvatars(items: RenderItem[], isTeamMode: boolean): void {
  * 要从上一提问算起；普通新提问与上一条空窗提问无关（如隔天再来提问），不继承起点，
  * 避免把跨会话闲置时间算进新一轮「已完成」耗时。
  */
-function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): RenderItem[] {
+function insertTurnSummaries(
+  items: RenderItem[], isProcessing: boolean, isTeamMode: boolean,
+): RenderItem[] {
   const out: RenderItem[] = [];
   let startMs = Number.POSITIVE_INFINITY;
   let endMs = Number.NEGATIVE_INFINITY;
@@ -477,6 +481,9 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
   let runningTurnAnchorKey: string | null = null;
   // 时间行插入点：本轮首条 assistant 内容之前（视觉上位于头像下第一行）。
   let turnContentStart = 0;
+  // Request ids of the replies shown in the current turn; the error message is
+  // its last item, so this set is complete once the error is reached.
+  let turnReplyRequestIds = new Set<string>();
   // 空窗轮（只有 user 消息、无任何活动）透传给下一轮的起点。
   // 先挂起，仅并入下一轮「设目标」消息开启的轮次（见 user 消息分支），其余轮次丢弃。
   let carriedStartMs = Number.POSITIVE_INFINITY;
@@ -569,6 +576,7 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
       summaryAnchorKey = item.key;
       runningTurnAnchorKey = item.key;
       turnContentStart = out.length;
+      turnReplyRequestIds = new Set<string>();
       continue;
     }
     // slash 命令结果不属于上一轮 assistant 工作，也不应产生自己的「任务用时」。
@@ -595,6 +603,18 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
       }
     } else if (item.type === 'message') {
       hasActivity = true;
+      if (item.message.role === 'assistant' && item.message.outputOrder?.requestId) {
+        turnReplyRequestIds.add(item.message.outputOrder.requestId);
+      } else if (
+        item.message.turnError &&
+        item.message.turnErrorRequestId &&
+        // Team replies are not assistant rows and carry no action slot of their
+        // own, so in team mode the feedback entry always sits under the error line.
+        (isTeamMode || !turnReplyRequestIds.has(item.message.turnErrorRequestId))
+      ) {
+        // The reply row of this request is not shown, so its slot is mounted here instead.
+        item.turnFeedback = true;
+      }
       if (replyOutcome !== 'cancelled') {
         if (item.message.turnError) replyOutcome = 'error';
         else if (item.message.unansweredQuestion && !replyOutcome) replyOutcome = 'question';
