@@ -618,7 +618,7 @@ const ServiceCard = memo(function ServiceCard({
   const blockedCount = validationFailed && resultRun
     ? Math.max(0, resultRun.total_items - resultRun.completed_items - resultRun.failed_items)
     : 0;
-  const showFileUnknown = service.provider === 'local_files' && lastRunFailed && requestMessages.length === 0
+  const showUnattributedStop = service.provider === 'local_files' && lastRunFailed && requestMessages.length === 0
     && (failureStage === 'pipeline' || validationFailed)
     && !currentFileErrors.some((item) => item.kind === 'source_reference');
   const showFailureDetail = !isStopping && !isCollecting
@@ -848,9 +848,11 @@ const ServiceCard = memo(function ServiceCard({
               failed: resultRun?.failed_items ?? 0,
             })}
           </div>
-          {showFileUnknown && (
-            <div className="pc-services__failure-message">
-              {t('personalContext.services.failureFileUnknown')}
+          {showUnattributedStop && (
+            <div className="pc-services__failure-message" data-testid="personal-context-service-unattributed-stop">
+              {currentFileErrors.length > 0
+                ? t('personalContext.services.failureCauseSeparateFromFile')
+                : t('personalContext.services.failureFileUnknown')}
             </div>
           )}
           {requestMessages.map((message) => (
@@ -867,18 +869,18 @@ const ServiceCard = memo(function ServiceCard({
               {t('personalContext.services.failureUnpublished', { count: blockedCount })}
             </div>
           )}
-          {service.provider === 'local_files' && (retryItems.length > 0 || omittedItemErrors > 0) && (
+          {service.provider === 'local_files' && retryItems.length > 0 && (
             <div>{t('personalContext.services.quarantinedFiles')}</div>
           )}
-          {(retryItems.length > 0 || omittedItemErrors > 0) && (
+          {retryItems.length > 0 && (
             <ul className="pc-services__failure-items">
               {renderFailureItems(retryItems)}
-              {omittedItemErrors > 0 ? (
-                <li className="pc-services__failure-omitted" data-testid="personal-context-service-failure-omitted">
-                  {t('personalContext.services.failureOmitted', { count: omittedItemErrors })}
-                </li>
-              ) : null}
             </ul>
+          )}
+          {omittedItemErrors > 0 && (
+            <div className="pc-services__failure-omitted" data-testid="personal-context-service-failure-omitted">
+              {t('personalContext.services.failureOmitted', { count: omittedItemErrors })}
+            </div>
           )}
         </div>
       )}

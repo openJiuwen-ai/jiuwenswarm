@@ -225,6 +225,9 @@ _STATUS_REASONS = dict(
         ),
     )
 )
+_FILE_ITEM_REASONS = frozenset({
+    "PCS_LOCAL_FILE_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_READ_FAILED",
+})
 # Collection run failures collapse into one of the Core stages below.  The Web
 # channel renders the stage with its own translations, so only the stable
 # identifier travels on the wire.
@@ -238,6 +241,7 @@ _STAGE_BY_REASON = {
     "publish_error": "publish",
     "timeout": "timeout",
     "unknown": "unknown",
+    **dict.fromkeys(_FILE_ITEM_REASONS, "scan"),
     **dict.fromkeys(_ORGANIZATION_MESSAGES, "pipeline"),
     "PCS_ORGANIZATION_INVALID_REFERENCE": "validation",
     "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": "validation",
@@ -246,11 +250,10 @@ _STAGE_BY_REASON = {
     "PCS_ORGANIZATION_PUBLICATION_FAILED": "publish",
 }
 _EMPTY_DIAGNOSTICS = {"code": "", "stage": ""}
-_FILE_ITEM_REASONS = frozenset({
-    "PCS_LOCAL_FILE_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_READ_FAILED",
-})
 _ITEM_KINDS = {
     "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": "source_reference",
+    # Only RUN reasons identify observations from this aborted run; the unqualified
+    # conversion reason can be a persisted retry entry from a previous run.
     "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID": "current_file",
     "PCS_LOCAL_FILE_RUN_READ_FAILED": "current_file",
     "PCS_ORGANIZATION_CONFIG_INVALID": "request",
