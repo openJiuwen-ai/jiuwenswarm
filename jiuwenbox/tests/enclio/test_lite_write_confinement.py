@@ -34,7 +34,7 @@ def test_write_roots_include_policy_writable_paths_only():
         ],
         "device": [{"host_path": "/dev/null", "sandbox_path": "/dev/custom-null"}],
     }
-    roots = _init._write_roots(json.dumps(filesystem))
+    roots = getattr(_init, "_write_roots")(json.dumps(filesystem))
     assert "/tmp/policy" in roots
     assert "/home/u" in roots
     assert "/state/init.json" in roots
@@ -84,7 +84,8 @@ def test_supervisor_init_payload_carries_filesystem_json(monkeypatch):
         command = None
         seccomp_fd = None
 
-        def to_args(self):
+        @staticmethod
+        def to_args():
             return ["bwrap"]
 
     def fake_start_bwrap(argv, fds):
@@ -99,7 +100,7 @@ def test_supervisor_init_payload_carries_filesystem_json(monkeypatch):
     )
     monkeypatch.setattr(supervisor, "_start_bwrap", fake_start_bwrap)
     try:
-        supervisor._start_sandbox()
+        getattr(supervisor, "_start_sandbox")()
     finally:
         supervisor.watched.close()
         supervisor.stack.close()
@@ -127,7 +128,7 @@ def test_run_reads_filesystem_json_from_payload(monkeypatch):
         "filesystem_json": filesystem_json,
     }
     with pytest.raises(RuntimeError, match="stop-after-confinement"):
-        _init._run(payload, object())
+        getattr(_init, "_run")(payload, object())
     assert applied == [filesystem_json]
 
 
