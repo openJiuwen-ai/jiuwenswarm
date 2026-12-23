@@ -3091,6 +3091,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     [interrupt, t]
   );
 
+  const reconcileExpiredPermission = useCallback(async (sessionId: string, turn: number) => {
+    const stillWaiting = () => {
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      return runtime?.turnRevision === turn && runtime.foregroundIsProcessing && !runtime.pendingQuestions.length;
+    };
+    // Only query state. A timeout must never resubmit the answer or cancel a newer turn.
+    for (let attempt = 0; attempt < 2 && stillWaiting(); attempt += 1) {
+      try {
+        const { runtime } = await request<{ runtime?: Record<string, unknown> }>(
+          'session.get_metadata', { session_id: sessionId }, { timeoutMs: 10_000, skipExecutionRecovery: true },
+        );
+        if (stillWaiting() && runtime?.is_processing === false && runtime.recovery_pending !== true) {
+          useChatStore.getState().setProcessing(sessionId, false);
+        }
+        return;
+      } catch (error) {
+        if ((error as WebError)?.code !== 'REQUEST_TIMEOUT') return;
+      }
+    }
+  }, [request]);
+
   // 发送用户回答
   const sendUserAnswer = useCallback(
     async (
@@ -3105,6 +3126,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       let effectiveSource = source;
       let submittedPermission: AskUserQuestionPayload | undefined;
       let submittedInTeam = false;
+      const submittedTurn = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       const skillPackageRequest = requestId.startsWith('symphony_experience_');
       try {
         const pendingQuestion = useChatStore.getState().getRuntime(sessionId)?.pendingQuestions[0];
@@ -3221,7 +3243,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 当成普通模式请求，进而把会话踢出 Plan。
           const resumeMode = resolveInterruptResumeMode(sessionId);
           const resolvedResumeMode = resolveOutgoingMode(sessionId, resumeMode);
-          if (effectiveSource === 'permission_interrupt' && permissionAnswers[0]?.card_id === requestId) {
+          const manualWebPermission = isEnterprise() && pendingMatches && !!pendingQuestion?.interruptId
+            && !isTeamAgentMode(resolvedResumeMode) && permissionQuestionKind(pendingQuestion.questions) === 'legacy';
+          if (effectiveSource === 'permission_interrupt' && (
+            permissionAnswers[0]?.card_id === requestId || manualWebPermission
+          )) {
             submittedPermission = pendingQuestion;
             submittedInTeam = isTeamAgentMode(resolvedResumeMode);
           }
@@ -3376,6 +3402,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           );
           if (current && current.interruptId === submittedPermission.interruptId) {
             store.consumePendingQuestion(sessionId, current);
+            if (!submittedInTeam && submittedTurn !== undefined) {
+              void reconcileExpiredPermission(sessionId, submittedTurn);
+            }
           }
           return false;
         }
@@ -3395,7 +3424,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         return false;
       }
     },
-    [clearFailedAgentGroupBinding, markPendingAgentGroupBinding, reconcileAgentGroupBinding, request, t]
+    [
+      clearFailedAgentGroupBinding, markPendingAgentGroupBinding, reconcileAgentGroupBinding,
+      reconcileExpiredPermission, request, t,
+    ]
   );
 
   useEffect(() => registerApplicationQuestionController(sendUserAnswer), [sendUserAnswer]);

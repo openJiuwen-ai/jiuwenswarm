@@ -169,6 +169,7 @@ from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_p
 from jiuwenswarm.common.mcp_dynamic_token_patch import mark_dynamic_token_server
 from jiuwenswarm.common.mcp_dynamic_token_patch import unmark_dynamic_token_server
 from jiuwenswarm.runtime.client_tools import client_tool_request_event
+from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
 from jiuwenswarm.server.client_attachments.registry import Capability
 from jiuwenswarm.server.client_attachments.registry import conversation_app
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import discard_restored_permission_batch
@@ -18362,7 +18363,7 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.web_approval import validate_checkpoint
 
             if self._enable_auto_permission or not isinstance(inputs.get("query"), InteractiveInput):
-                raise ValueError("permission_card_expired")
+                raise PermissionCardExpiredError()
             validate_checkpoint(request, self.paused_interaction_events(), self._loop_session_of_instance())
         if (self._enable_auto_permission
                 and str(request.params.get("source") or "").strip() == "permission_interrupt"):
@@ -22914,9 +22915,11 @@ class JiuWenSwarmDeepAdapter:
             raise
         except Exception as exc:
             _run_exception = exc
-            logger.exception("[JiuWenSwarmDeepAdapter] 流式任务异常: %s", exc)
             if _debug_logger is not None:
                 _debug_logger.end_run(status="error", error=exc)
+            if isinstance(exc, PermissionCardExpiredError):
+                raise
+            logger.exception("[JiuWenSwarmDeepAdapter] 流式任务异常: %s", exc)
             if permission_prepare_rejected:
                 raise
             pending_usage = usage_projection.drain()

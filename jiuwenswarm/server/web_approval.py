@@ -4,14 +4,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.runtime.request import resolve_request_runtime_mode
-from jiuwenswarm.runtime.session.model import NoControlTargetError
+from jiuwenswarm.runtime.session.model import NoControlTargetError, PermissionCardExpiredError
 from jiuwenswarm.server.execution_state import SessionExecutionStateStore
 from jiuwenswarm.server.ipc.protocol import request_scope
 from jiuwenswarm.server.runtime.session import lifecycle
+
+logger = logging.getLogger(__name__)
 
 _CARD_FIELDS = (
     "request_id", "interrupt_id", "execution_id", "source", "questions", "kind", "skill_approval_card",
@@ -30,31 +35,49 @@ def _matches(card: dict, params: dict) -> bool:
     return all(card.get(k) and card[k] == params.get(k) for k in ("source", "request_id", "interrupt_id"))
 
 
-def remember(request: AgentRequest, payload: dict) -> None:
-    """Keep the question with its execution, never a user answer or an executable query."""
+def approval_entry(request: AgentRequest, payload: dict) -> dict | None:
+    """Keep only manual permission questions, never an answer or an executable query."""
     if payload.get("source") != "permission_interrupt" or not _eligible(request):
-        return
+        return None
+    for key in ("interrupt_id", "request_id", "execution_id"):
+        if not isinstance(payload.get(key), str) or not payload[key]:
+            return None
     questions = payload.get("questions")
-    if not payload.get("interrupt_id") or not payload.get("request_id"):
-        return
     if not isinstance(questions, list) or not questions:
-        return
+        return None
     if not all(isinstance(q, dict) and "card_id" not in q for q in questions):
-        return
-    sid = request.session_id
+        return None
+    card = {key: payload[key] for key in _CARD_FIELDS if key in payload}
+    card["event_type"] = "chat.ask_user_question"
+    return {
+        "card": card, "mode": resolve_request_runtime_mode(request).canonical_mode,
+        "caller": list(request_scope(request)[:3]),
+    }
+
+
+def remember(sid: str, entry: dict) -> None:
+    """Publish a recovery snapshot only while the execution still owns its pause."""
     with lifecycle.resource_lock("session", sid):
         resource = lifecycle.state("session", sid)
         stored = resource.get("execution_state") or {}
-        fact = stored.get("executions", {}).get(payload.get("execution_id"), {})
+        fact = stored.get("executions", {}).get(entry["card"]["execution_id"], {})
         if fact.get("state") not in ("running", "waiting_for_control"):
             return
-        card = {key: payload[key] for key in _CARD_FIELDS if key in payload}
-        card["event_type"] = "chat.ask_user_question"
-        stored["web_approval"] = {
-            "card": card, "mode": resolve_request_runtime_mode(request).canonical_mode,
-            "caller": list(request_scope(request)[:3]),
-        }
+        stored["web_approval"] = entry
         lifecycle.save_locked("session", sid, resource)
+
+
+async def remember_for_stream(request: AgentRequest, payload: dict, coordinator) -> None:
+    """Snapshot failures cannot prevent the live Worker from emitting its question."""
+    entry = None
+    try:
+        entry = approval_entry(request, payload)
+        if entry is not None:
+            await asyncio.to_thread(remember, request.session_id, entry)
+    except Exception as exc:
+        logger.warning("Web approval snapshot unavailable: %s", type(exc).__name__)
+        if entry is not None:
+            coordinator.retain_web_approval(request.session_id, entry)
 
 
 def _recoverable(stored: dict) -> dict | None:
@@ -72,7 +95,21 @@ def _recoverable(stored: dict) -> dict | None:
     return card
 
 
-def claim(request: AgentRequest, *, live: bool) -> bool:
+def _live_entry(stored: dict, entry: dict | None, local: dict) -> dict:
+    """Retry a missing snapshot under the claim lock, never supersede another durable pause."""
+    if entry is not None and not entry.get("claimed"):
+        return entry
+    card = local["card"]
+    key = [card["execution_id"], card["request_id"], card["interrupt_id"]]
+    if entry and entry.get("claimed_for") == key:
+        raise NoControlTargetError("permission_card_expired")
+    fact = stored.get("executions", {}).get(card["execution_id"], {})
+    if fact.get("state") not in ("running", "waiting_for_control"):
+        raise NoControlTargetError("permission_card_expired")
+    return local
+
+
+def claim(request: AgentRequest, *, live: bool, local: dict | None = None) -> bool:
     """Serialize live and cold deliveries against the same tenant-scoped record."""
     params = request.params
     if params.get("source") != "permission_interrupt" or not _eligible(request):
@@ -85,6 +122,8 @@ def claim(request: AgentRequest, *, live: bool) -> bool:
         resource = lifecycle.state("session", sid)
         stored = resource.get("execution_state") or {}
         entry = stored.get("web_approval")
+        if live and local is not None:
+            entry = _live_entry(stored, entry, local)
         if entry is None:
             return False  # Old live Worker or an embedded runtime without an execution sink.
         card = entry.get("card") if live else _recoverable(stored)
@@ -102,7 +141,7 @@ def claim(request: AgentRequest, *, live: bool) -> bool:
             )
             transition = FileSkillGrantStore().take_over_pending(sid)
         SessionExecutionStateStore().commit_web_approval_claim_locked(
-            sid, resource, card["execution_id"], live=live,
+            sid, resource, card, live=live,
         )
         if not live:
             request.approval_handoff = transition
@@ -127,7 +166,7 @@ def restore_snapshot(session_id: str, snapshot: dict, request: AgentRequest) -> 
 def validate_checkpoint(request: AgentRequest, events: list[dict], session) -> None:
     """Only the exact SDK pause can consume this answer, including after a cold start."""
     if not any(_matches(event, request.params) for event in events):
-        raise NoControlTargetError("permission_card_expired")
+        raise PermissionCardExpiredError()
     if not request.approval_handoff:
         return
     from openjiuwen.harness.rails.skills.skill_authorization_rail import PENDING_SKILL_APPROVAL_CONTEXT_KEY
@@ -137,7 +176,7 @@ def validate_checkpoint(request: AgentRequest, events: list[dict], session) -> N
     pending = pool.get(key)
     old, new = request.approval_handoff
     if not pending or pending.get("authorization_generation") != old:
-        raise NoControlTargetError("permission_card_expired")
+        raise PermissionCardExpiredError()
     # Rotate only this pending intent. Core still checks the manifest, policy and generation.
     session.update_state({PENDING_SKILL_APPROVAL_CONTEXT_KEY: {
         **pool, key: {**pending, "authorization_generation": new},
