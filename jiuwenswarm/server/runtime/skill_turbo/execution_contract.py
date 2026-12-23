@@ -318,13 +318,20 @@ async def task_progress(session=None, *, skill=None):
                 return matches
             evidence = await asyncio.to_thread(valid_deliveries, policy)
         required = policy['steps']
+        turbo_steps = [step for step in required if step['mode'] == 'turbo']
         # 最终文件的真实投递证明标准链已到达交付；Turbo 阶段仍须有引擎成功记录。
-        turbo_done = all(step['id'] in policy['completed'] for step in required if step['mode'] == 'turbo')
+        turbo_done = all(step['id'] in policy['completed'] for step in turbo_steps)
         repair = policy.get('repair_request')
         delivered_extensions = {Path(record['path']).suffix.lower() for record in evidence}
         delivered = bool(evidence) and delivered_extensions.issuperset(policy['extensions'])
-        done = not repair and turbo_done and (delivered if policy['delivery_required'] else all(
-            step['id'] in policy['completed'] for step in required))
+        # 参数校验失败等静态拒绝会留下没有任何执行记录的契约。标准流程已完成覆盖全部扩展名的
+        # 真实交付时业务目标已经达成，这类空契约不再阻断收口；有过 Turbo 成功记录的契约仍严格判定。
+        never_started = bool(turbo_steps) and not any(step['id'] in policy['completed'] for step in turbo_steps)
+        done = not repair and (
+            (never_started and policy['delivery_required'] and delivered)
+            or (turbo_done and (delivered if policy['delivery_required'] else all(
+                step['id'] in policy['completed'] for step in required)))
+        )
         remaining = [] if done else [step for step in required if step['id'] not in policy['completed']]
         if repair:
             remaining = [copy.deepcopy(repair)] + [step for step in remaining if step['id'] != repair['id']]
