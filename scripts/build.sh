@@ -49,6 +49,12 @@ if [[ ! -d "$DIST_DIR" ]]; then
 fi
 echo "[build] 前端编译完成: $DIST_DIR"
 
+source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
+if ptc_build_enabled; then
+    PTC_PYTHON_PATH="$(python -c 'import sys; print(sys.executable)')"
+    build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"
+fi
+
 # 临时移走 node_modules，避免被打包进 wheel
 NODE_MODULES="$WEB_DIR/node_modules"
 NODE_MODULES_BAK="$WEB_DIR/node_modules.bak"

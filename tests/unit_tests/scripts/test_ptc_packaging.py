@@ -155,6 +155,14 @@ def test_macos_builds_use_shared_ptc_native_helper_and_enable_darwin_spec() -> N
         assert source.index("build_ptc_native") < source.index("pyinstaller")
 
 
+def test_shell_wheel_build_uses_optional_ptc_helper() -> None:
+    source = (PROJECT_ROOT / "scripts" / "build.sh").read_text(encoding="utf-8")
+    assert 'source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"' in source
+    start = source.index("if ptc_build_enabled; then")
+    assert 'build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"' in source[start:source.index("\nfi", start)]
+    assert source.index("uv sync") < start < source.index("python -m build --wheel")
+
+
 def test_macos_builds_verify_ptc_inside_the_frozen_backend() -> None:
     verifier = PROJECT_ROOT / "scripts" / "verify_ptc_bundle.py"
     assert verifier.is_file()

@@ -311,6 +311,12 @@ The script will execute the following steps in order:
 Artifacts are output to the following directory:
 - `./dist/workswarm-<version>-py3-none-any.whl` (main package)
 
+For PTC, install Rust and Cargo, then run
+`JIUWENSWARM_PTC_ENABLED=true bash scripts/build.sh` in a Python virtual environment.
+This also builds and verifies a platform-specific wheel in `dist/ptc-v8-native/`.
+Install it alongside the main wheel and set `JIUWENSWARM_PTC_ENABLED=true` at launch.
+The default build skips Rust/V8.
+
 #### 6.1.2 Build the jiuwenbox Package Alone
 
 `jiuwenbox` is a standalone sandbox system package (config file: `jiuwenbox/pyproject.toml`). You can skip the main package and TUI sidecar via `scripts/build_python_packages.py` to build only the jiuwenbox wheel:

@@ -296,6 +296,11 @@ bash scripts/build.sh
 产物输出到以下目录：
 - `./dist/workswarm-<version>-py3-none-any.whl`（主包）
 
+如需 PTC，请先安装 Rust 和 Cargo，在 Python 虚拟环境中运行
+`JIUWENSWARM_PTC_ENABLED=true bash scripts/build.sh`。脚本会额外构建并验证
+`dist/ptc-v8-native/` 下的平台专用 wheel。部署时将它与主包一起安装到目标环境，
+并在启动时设置 `JIUWENSWARM_PTC_ENABLED=true`。默认构建跳过 Rust/V8。
+
 #### 6.1.2 单独构建 jiuwenbox 包
 
 `jiuwenbox` 是独立的沙箱系统包（配置文件 `jiuwenbox/pyproject.toml`），可通过 `scripts/build_python_packages.py` 跳过主包和 TUI sidecar，仅构建 jiuwenbox wheel：
