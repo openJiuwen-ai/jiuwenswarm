@@ -209,7 +209,7 @@ network:
     # default:
     #   deny: block traffic unless it matches allowed_domains/allowed_ips and allowed_ports
     #   allow: allow traffic unless it matches blocked_domains/blocked_ips/blocked_ports
-    default: allow
+    default: deny
 
     # Domain names allowed as outbound destinations. Wildcards like "*.example.com" are accepted
     # by resolving the base domain; rules are applied to resolved IPs.
@@ -223,7 +223,8 @@ network:
     allowed_ips: []
 
     # IP/CIDR ranges blocked as outbound destinations. Block rules take precedence.
-    blocked_ips: []
+    blocked_ips:
+      - "169.254.169.254/32"
 
     # TCP destination ports allowed for outbound traffic when default is deny.
     # Omitting the field or leaving it empty ([]) means "all ports" — no

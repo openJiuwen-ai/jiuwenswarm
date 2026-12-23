@@ -242,7 +242,7 @@ network:
     # default:
     #   deny: block traffic unless it matches allowed_domains/allowed_ips and allowed_ports
     #   allow: allow traffic unless it matches blocked_domains/blocked_ips/blocked_ports
-    default: allow
+    default: deny
 
     # Domain names allowed as outbound destinations. Wildcards like "*.example.com" are accepted
     # by resolving the base domain; rules are applied to resolved IPs.
@@ -277,7 +277,7 @@ network:
     # default:
     #   deny: block traffic unless it matches allowed_domains/allowed_ips and allowed_ports
     #   allow: allow traffic unless it matches blocked_domains/blocked_ips/blocked_ports
-    default: allow
+    default: deny
 
     # Domain names allowed as inbound sources. These are resolved to source IP rules.
     allowed_domains:
