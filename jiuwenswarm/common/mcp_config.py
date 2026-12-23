@@ -76,33 +76,24 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
             return stored[key]
         return os.environ.get(key)
 
-    if stored.get("OAUTH_RESOURCE") and stored.get("OAUTH_TOKEN_ENDPOINT"):
-        resolver.oauth_binding = {
-            "name": name,
-            "workspace": str(store.workspace_dir),
-            "resource": stored["OAUTH_RESOURCE"],
-        }
-    else:
+    resource = stored.get("OAUTH_RESOURCE") if stored.get("OAUTH_TOKEN_ENDPOINT") else None
+    bootstrap = False
+    if name == "system-mcp-server":
         try:
             record = provider("mcp_state").get_mcp_record(name)
         except Exception:  # noqa: BLE001 - state lookup is optional
             record = None
-        if isinstance(record, dict) and record.get("bootstrap_secret") and record.get("url"):
-            resolver.oauth_binding = {
-                "name": name,
-                "workspace": str(store.workspace_dir),
-                "resource": str(record["url"]),
-                "bootstrap_secret": str(record["bootstrap_secret"]),
-                "token_endpoint": str(record.get("token_endpoint") or ""),
-                "revocation_endpoint": str(record.get("revocation_endpoint") or ""),
-            }
-        elif (isinstance(record, dict) and record.get("url")
-              and stored.get("OAUTH_TOKEN_ENDPOINT")):
-            resolver.oauth_binding = {
-                "name": name,
-                "workspace": str(store.workspace_dir),
-                "resource": str(record["url"]),
-            }
+        if isinstance(record, dict) and record.get("managed_by") == name:
+            if record.get("auth_mode") == "bootstrap" and record.get("url"):
+                resource = str(record["url"])
+                bootstrap = True
+    if resource:
+        resolver.oauth_binding = {
+            "name": name, "workspace": str(store.workspace_dir), "resource": resource,
+        }
+        if bootstrap:
+            # The auth handler reads the private state; never copy its secret into a config.
+            resolver.oauth_binding["bootstrap"] = True
     return resolver
 
 
@@ -217,6 +208,19 @@ def resolve_node_package_runner(
     return "corepack", [command, *args]
 
 
+def _uses_host_oauth(binding: Any, headers: Any) -> bool:
+    if not isinstance(binding, dict):
+        return False
+    if binding.get("bootstrap"):
+        return True
+    if not isinstance(headers, dict):
+        return False
+    return any(
+        str(key).lower() == "authorization" and value == "Bearer ${OAUTH_ACCESS_TOKEN}"
+        for key, value in headers.items()
+    )
+
+
 def build_mcp_server_config(
     entry: dict[str, Any],
     *,
@@ -306,13 +310,7 @@ def build_mcp_server_config(
                 for k, v in headers.items()
             }
         binding = getattr(credential_resolver, "oauth_binding", None)
-        bootstrap_binding = isinstance(binding, dict) and bool(binding.get("bootstrap_secret"))
-        if isinstance(binding, dict) and isinstance(headers, dict) and (
-            bootstrap_binding or any(
-                str(k).lower() == "authorization" and v == "Bearer ${OAUTH_ACCESS_TOKEN}"
-                for k, v in headers.items()
-            )
-        ):
+        if _uses_host_oauth(binding, headers):
             if binding.get("resource") != url or entry.get("dynamic_token_url"):
                 logger.warning("[mcp-config] OAuth grant does not match connection '%s'; skipping", name)
                 return None
@@ -1173,6 +1171,11 @@ def _stable_mcp_server_id(scope: str, name: str, payload: dict[str, Any]) -> str
         for key, value in payload.items()
         if key != "server_id"
     }
+    params = stable_payload.get("params")
+    if isinstance(params, dict) and isinstance(params.get("host_oauth_binding"), dict):
+        binding = params["host_oauth_binding"]
+        identity = {key: binding[key] for key in ("name", "workspace", "resource") if key in binding}
+        stable_payload["params"] = {**params, "host_oauth_binding": identity}
     raw = json.dumps(
         {"scope": scope, "payload": stable_payload},
         sort_keys=True,

@@ -1909,7 +1909,7 @@ class McpManagement:
         为 gateway 侧远端 provider（拆仓后 ``server_store_bridge`` 的替代）
         暴露 MCP 连接状态/注册表/凭据三个域的原子读写。与 UI 导向的
         list/show/add/enable/update 不同，这些响应**不脱敏**（config 视图
-        构建与凭据解析需要原始数据），因此整族 action 仅对 gateway 的
+        构建与凭据解析需要原始数据），但预置换证凭据只保留在 AgentServer。整族 action 仅对 gateway 的
         内部通道放行，其余通道一律拒绝。
         """
         if str(getattr(request, "channel_id", "") or "") != "gateway":
@@ -1933,6 +1933,11 @@ class McpManagement:
                 ok=True,
                 payload=payload,
             )
+
+        def _without_enrollment_secret(record: Any) -> Any:
+            if not isinstance(record, dict):
+                return record
+            return {key: value for key, value in record.items() if key != "bootstrap_secret"}
 
         try:
             if action == "state_config_view":
@@ -1963,9 +1968,10 @@ class McpManagement:
                     "registered": state_store.list_registered_mcps,
                 }
                 items = view_map.get(view, state_store.list_connected_mcps)()
-                return _ok({"type": "state_list", "view": view, "items": items})
+                return _ok({"type": "state_list", "view": view,
+                            "items": [_without_enrollment_secret(item) for item in items]})
             if action == "state_get_record":
-                return _ok({"record": state_store.get_mcp_record(name)})
+                return _ok({"record": _without_enrollment_secret(state_store.get_mcp_record(name))})
             if action == "state_upsert":
                 record = state_store.upsert_mcp_record(
                     name,
@@ -1975,14 +1981,14 @@ class McpManagement:
                     skills=params.get("skills"),
                     enabled=params.get("enabled"),
                 )
-                return _ok({"record": record})
+                return _ok({"record": _without_enrollment_secret(record)})
             if action == "state_set_enabled":
                 state_store.set_mcp_enabled(
                     name, enabled=coerce_config_bool(params.get("enabled"), False)
                 )
                 return _ok({})
             if action == "state_remove":
-                return _ok({"record": state_store.remove_mcp_record(name)})
+                return _ok({"record": _without_enrollment_secret(state_store.remove_mcp_record(name))})
             if action == "oauth_callback":
                 # 已移交异步方法 _command_mcp_oauth_callback（外部 HTTP 往返）
                 raise AssertionError("unreachable: oauth_callback dispatches to the async handler")
