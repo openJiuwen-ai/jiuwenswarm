@@ -6223,11 +6223,6 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <div className="card mb-4" data-testid="app-config-error">
               <div className="text-sm text-text-muted">
                 {configError}. {t('app.configErrorHint')}
-                <span className="mono"> python -m tests.web_gateway_jiuwenclaw_integration </span>
-                {t('app.configErrorDefault')}
-                <span className="mono"> jiuwenswarm/channels/web/frontend/.env.local </span>
-                {t('app.configErrorEnv')} <span className="mono">VITE_API_BASE</span> {t('common.and')}{' '}
-                <span className="mono">VITE_WS_BASE</span>.
               </div>
               <Button
                 type="button"

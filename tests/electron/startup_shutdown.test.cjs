@@ -49,11 +49,12 @@ function fixture(platform, frontendOnly = false) {
     shuttingDown: false, quitRequested: false, shutdownPromise: null,
     finalShutdownPromise: null, shutdownComplete: false, requestedExitCode: 0,
     SERVICE_SHUTDOWN_TIMEOUT_MS: 500, SERVICE_KILL_TIMEOUT_MS: 500, RUNTIME_SHUTDOWN_TIMEOUT_MS: 3000,
+    STARTUP_TIMEOUT_MS: 300000,
     backendExecutable: () => 'backend', serviceWorkingDirectory: () => '.', logStreamFor: () => 'ignore',
     updateShutdownReceipt: null, recordShutdownOutcome, saveSessionLastUrls() {}, saveStoredDownloads() {},
     abortAllBlobSaves: async () => {}, destroyTray() {}, setTimeout, clearTimeout,
     console: { log() {}, warn() {}, error: (...args) => errors.push(args) },
-    waitForTcp: async () => {}, watchBackendPair: () => { watched += 1; },
+    waitForTcp: async () => {}, waitForAgentReady: async () => {}, applyPackagedPtcEnvironment: env => env, watchBackendPair: () => { watched += 1; },
     spawn(command, args, options) {
       const child = new EventEmitter();
       Object.assign(child, { pid: ++pid, exitCode: null, signalCode: null, unref() {}, kill() {} });
