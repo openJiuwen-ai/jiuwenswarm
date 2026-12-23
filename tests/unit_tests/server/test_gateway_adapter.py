@@ -1784,6 +1784,11 @@ class TestParseIntParam:
         assert parse_int_param({"limit": "abc"}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({"limit": True}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({}, "limit", 20, minimum=1, maximum=200) == 20
+        # "²".isdigit() is True but int("²") raises ValueError.
+        assert parse_int_param({"limit": "²"}, "limit", 20, minimum=1, maximum=200) == 20
+        # Overlong digit strings exceed int()'s max str digits limit.
+        overlong = "9" * 5000
+        assert parse_int_param({"limit": overlong}, "limit", 20, minimum=1, maximum=200) == 20
 
 
 @pytest.mark.asyncio
