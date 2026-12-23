@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_02 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-16 |
+| 修订日期 | 2026-12-23 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（3,113 行，主体）<br>`jiuwenswarm/agents/harness/common/rails/artifact_state_sync.py`（产物后处理读登记再观测，N15）<br>`jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（304 行）<br>`jiuwenswarm/common/todo_snapshot.py`（快照格式化与代际过滤，纯函数）<br>`jiuwenswarm/common/todo_generation.py`（代际过滤纯函数；token 语义见 S_01 N5）<br>上游依赖（agent-core，无本仓 AGENTS.md 覆盖）：`openjiuwen/harness/rails/base.py`（DeepAgentRail）、`openjiuwen/harness/rails/task_planning_rail.py`（CodeTaskPlanningRail 的父类） |
 | 装配点 | deep 侧：`server/runtime/agent_adapter/interface_deep.py` `_build_task_execution_rail` + `_RailBuildInfo("_task_execution_rail", ...)`，config 门控 `enable_task_execution_rail`（默认 **False**），切换需重启实例（by design）；每轮 `bind_request` 经 `set_skill_turbo_request_metadata(meta)` 注入请求 metadata 副本。code 侧：`interface_code.py` 与 `swarm/providers/code_rails.py` 各返回一个 `CodeTaskPlanningRail()` |
 
@@ -57,7 +57,9 @@
 `init()` 把传入 agent 绑到 `self._deep_agent`；子代理的 `_ensure_initialized` 会用 **child** 重跑 `init_rail`，把共享实例永久重绑到子代理——此后 `_get_todo_workspace_path` 解析到 child 的空 workspace，`_load_todo_from_json` 恒为空，父侧所有 task.start 永久失联（历史上 PPT stage4+ 从 history.json 消失的根因）。有测试锚定：`test_inherit_to_subagents_is_false`。
 
 **N9 产物检测永不阻塞 event loop**
-同步 stat/正则全部移入线程（`asyncio.to_thread`）+ `ARTIFACT_DETECT_TIMEOUT_S = 2.0` 超时 + `cancel_event` 协作取消；超时/异常返回 None 跳过本次检测（fail-open，不阻断 rail 回调链）。超大正文（>64K）直接跳过正则扫描；只读内部工具（`READONLY_INNER_TOOLS`，12 个：evaluate_script/list_pages/snapshot/screenshot 等）短路返回空（防 633s stat 风暴）。`CodingArtifactPostProcessRail`（code / flash 侧）同样走 `detect_artifact_paths_safe`，署名头写入也放线程。
+同步 stat/正则全部移入线程（`asyncio.to_thread`）+ `ARTIFACT_DETECT_TIMEOUT_S = 2.0` 超时 + `cancel_event` 协作取消；超时/异常返回 None 跳过本次检测（fail-open，不阻断 rail 回调链）。超大正文（>64K）直接跳过正则扫描；只读内部工具（`READONLY_INNER_TOOLS`，12 个：evaluate_script/list_pages/snapshot/screenshot 等）短路返回空（防 633s stat 风暴）。Code 的 `CodingArtifactPostProcessRail` 与 Flash 的 `FlashTurnGuardRail` 均复用 `ArtifactPostProcessRail` 的检测入口。署名头只在启用时写入。
+
+Flash 主会话直接调用本地 `write_file` 且 `file_path` 为相对路径时，只把成功结果中的绝对路径传入检测副本。该路径由 Core 按写入时的 Agent 当前目录解析。失败、跳过、远端工作区或无有效绝对路径时跳过这次检测，不能按进程当前目录猜测。原始工具参数、绝对路径和公共检测函数保持不变。见 [B_36](../bugfix/B_36_file-delivery-reminder.md)。
 
 **N9a 静默期与 hook 失败重试**
 `_finalize_candidates` 对所有候选从当前观测起至少等一个完整 `STABLE_INTERVAL_S` 再比较大小，不按文件 mtime 或当前命令文本跳过——写入者可能是之前命令留下、仍持有写句柄的后台进程（Windows 句柄未关闭时最后写入时间不保证及时更新），最后一条工具调用是 ls 时也要检测到它写完的文件。

@@ -1,79 +1,69 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""One Flash decision before a root answer is released."""
+"""Flash 主会话收尾前核对文件回执并提醒主模型。"""
 
 from __future__ import annotations
 
-import json
 import logging
-import uuid
-from dataclasses import dataclass, field
+import re
+from copy import copy
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from openjiuwen.core.foundation.llm import ToolCall, ToolMessage
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+from openjiuwen.core.sys_operation import cwd
 
 from jiuwenswarm.agents.harness.common.rails.artifact_delivery import (
-    DELIVERY_NUDGE_TOOL_NAME, DELIVERY_SUMMARY_EXTRA_KEY, file_version, path_key, send_request_args, send_request_paths,
+    DELIVERY_NUDGE_TOOL_NAME, DELIVERY_SUMMARY_EXTRA_KEY, file_version, path_key, send_request_args,
 )
+from jiuwenswarm.agents.harness.common.rails.task_execution_rail import pop_tool_start_time
 from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
-    TurnFinalizerRail, _begin_turn, _end_turn, _EXTRA_ARTIFACTS, _EXTRA_TOOL_TRACE,
-    _is_contract_governed, _is_work_scratch_artifact,
-    _turn_cancelled, get_turn_request, turn_extra,
+    _begin_turn, _end_turn, _EXTRA_ARTIFACTS, _is_contract_governed, _turn_cancelled, get_turn_request,
 )
-from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
+from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
-    _send_file_route_from_session, confirmed_delivery_versions, get_send_file_request_context,
-    remember_postprocessed_versions,
+    confirmed_delivery_versions, remember_postprocessed_versions,
 )
-from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import get_effective_request_workspace_dir
 from jiuwenswarm.agents.harness.flash.rails.flash_artifact_delivery_rail import (
     DeliveryState, FlashArtifactDeliveryRail,
 )
+from jiuwenswarm.agents.harness.flash.rails.flash_close_gate import FlashCloseGate
 
 logger = logging.getLogger(__name__)
-_RECOVERY_PREFIX = "flash-file-recovery-"
+_FILE_PROMPT = """[FILE_DELIVERY_CHECK]
+
+检测到本轮存在尚未发送的候选文件，请结合用户原始需求、
+完整执行过程及已发送文件，判断是否需要调用 send_file_to_user。
+
+本轮已成功发送的文件：
+{delivered_files}
+
+本轮尚未发送的候选文件：
+{candidate_files}"""
 
 
 @dataclass
 class _Delivery(DeliveryState):
     request_id: str = ""
-    recovery_id: str = ""
-    versions: dict[str, tuple[int, int]] = field(default_factory=dict)
-    channel: str = ""
-    workspace: str = ""
+    reminder_id: str | None = None
     # 只用于本轮提示核对。保留真实发送回执，不把后处理结果登记为另一次发送。
     postprocess_versions: dict[str, tuple[tuple[int, int], tuple[int, int]]] = field(default_factory=dict)
 
     def matches_delivery(self, path: str) -> bool:
         key = path_key(path)
         sent = self.receipts.get(key)
+        if sent is None:
+            return False
         current = file_version(path)
-        if sent is None or current is None:
+        if current is None:
             return False
         return sent == current or self.postprocess_versions.get(key) == (sent, current)
 
 
-def _safe_artifact(path: str, workspace: str) -> bool:
-    """Automatic delivery can only use a regular file inside this request's workspace."""
-    file = Path(path)
-    if not workspace or not file.is_absolute() or _is_work_scratch_artifact(path):
-        return False
-    try:
-        resolved = file.resolve(strict=True)
-        return (
-            resolved == file and resolved.is_relative_to(Path(workspace).resolve(strict=True))
-            and resolved.is_file() and resolved.stat().st_nlink == 1
-        )
-    except (OSError, RuntimeError, ValueError):
-        return False
-
-
 class FlashTurnGuardRail(FlashArtifactDeliveryRail):
-    """Reuse detection and receipts. Only normal, permission-checked tools can deliver files."""
+    """只提醒主模型判断交付，不代替它调用发送工具。"""
 
     log_prefix = "[FlashTurnGuardRail]"
     todo = None
-    strict_delivery_check = True
 
     def bind_todo(self, todo):
         self.todo = todo
@@ -82,22 +72,16 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
     async def before_invoke(self, ctx):
         extra = _begin_turn(ctx)
         extra.pop(_EXTRA_ARTIFACTS, None)
-        extra.pop(_EXTRA_TOOL_TRACE, None)
         try:
             await super().before_invoke(ctx)
             request_id = (get_turn_request(ctx) or {}).get("request_id") or ""
-            workspace = get_effective_request_workspace_dir() or getattr(
-                getattr(self.todo, "workspace", None), "root_path", "",
-            )
-            turn_extra(ctx)[DELIVERY_SUMMARY_EXTRA_KEY] = _Delivery(
-                request_id=request_id, workspace=str(workspace or ""),
-            )
+            extra[DELIVERY_SUMMARY_EXTRA_KEY] = _Delivery(request_id=request_id)
         except BaseException:
             _end_turn(ctx)
             raise
 
     async def after_invoke(self, ctx):
-        # No model call, no push and no terminal frame after the answer.
+        # 只清理本轮状态，不在最终回答后追加事件。
         _end_turn(ctx)
 
     def _active(self, ctx, *, bind=False):
@@ -106,58 +90,50 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
     async def before_model_call(self, ctx):
         if not self._active(ctx, bind=True) or self._waiting_or_stopped(ctx):
             return
-        hold_reply = self.todo.has_open_segments() or bool(self._registered(ctx))
+        state = self._state(ctx)
+        if getattr(ctx.inputs, "react_iteration", None) == 1:
+            self._remove_file_nudge(ctx, previous=True)
+        can_remind = isinstance(state, _Delivery) and state.reminder_id is None
+        hold_reply = self.todo.has_open_segments() or (can_remind and bool(self._registered(ctx)))
         await self.todo.arm_close(ctx, hold_reply=hold_reply)
 
     async def after_model_call(self, ctx):
         if self._active(ctx):
+            self._remove_file_nudge(ctx)
             await self.todo.finish_close(ctx, self)
 
     def final_answer(self, ctx):
         return self._attachable(ctx) and not _turn_cancelled()
 
-    @staticmethod
-    def is_recovery(call):
-        return str(getattr(call, "id", "") or "").startswith(_RECOVERY_PREFIX)
-
-    @staticmethod
-    def _channel(ctx, state):
-        route = get_send_file_request_context() or _send_file_route_from_session(ctx.session) or {}
-        if not state.request_id or route.get("request_id") != state.request_id:
-            return ""
-        if route.get("session_id") != ctx.session.get_session_id():
-            return ""
-        return route.get("channel_id") or ""
+    def _remove_file_nudge(self, ctx, *, previous=False):
+        """正常路径消费后立即清理。异常中断遗留的完整消息对在下一请求首次调用前清理。"""
+        state = self._state(ctx)
+        context = getattr(ctx.inputs, "model_context", None)
+        if context is None or not isinstance(state, _Delivery) or not (previous or state.reminder_id):
+            return
+        messages = context.get_messages()
+        remove = []
+        for i, result in enumerate(messages):
+            call_id = getattr(result, "tool_call_id", None)
+            if not i or not call_id or (not previous and call_id != state.reminder_id):
+                continue
+            calls = getattr(messages[i - 1], "tool_calls", None) or []
+            if (len(calls) == 1 and FlashCloseGate.is_file_nudge(calls[0])
+                    and calls[0].id == call_id and str(result.content).startswith("[FILE_DELIVERY_CHECK]")):
+                remove.append(i)
+        if not remove:
+            return
+        if remove == [len(messages) - 1]:
+            context.pop_messages(2)
+            return
+        # 用户补充输入可能已排在提醒后面，不能直接弹出末两条。
+        for index in reversed(remove):
+            del messages[index - 1:index + 1]
+        context.set_messages(messages)
 
     async def before_tool_call(self, ctx):
-        inputs = ctx.inputs
-        call = getattr(inputs, "tool_call", None)
-        if isinstance(inputs, ToolCallInputs) and self.is_recovery(call):
-            state = self._state(ctx)
-            paths = send_request_paths(inputs.tool_args)
-            valid = (
-                isinstance(state, _Delivery) and state.recovery_id == call.id
-                and self._active(ctx, bind=True) and not self._waiting_or_stopped(ctx)
-                and state.channel and state.channel == self._channel(ctx, state)
-                and inputs.tool_name == DELIVERY_NUDGE_TOOL_NAME
-                and send_request_args(inputs.tool_args) == {"abs_file_path_list": list(state.versions)}
-                and paths and all(
-                    _safe_artifact(p, state.workspace) and file_version(p) == state.versions.get(p) for p in paths
-                )
-            )
-            if not valid:
-                mark_skipped(ctx)
-                message = "文件版本或请求已变化，未确认交付，请勿声称发送成功。"
-                inputs.tool_result = message
-                inputs.tool_msg = ToolMessage(content=message, tool_call_id=call.id)
-                return
-            state.recovery_id = ""
         if self.todo is not None and not self._active(ctx, bind=True):
             return
-        if isinstance(inputs, ToolCallInputs) and inputs.tool_name == DELIVERY_NUDGE_TOOL_NAME:
-            state = self._state(ctx)
-            if state is not None:
-                state.attempted.update(path_key(p) for p in send_request_paths(inputs.tool_args))
         await super().before_tool_call(ctx)
 
     async def _post_process_artifacts(self, ctx, session_id, tool_name, paths):
@@ -187,81 +163,69 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
     async def after_tool_call(self, ctx):
         if self.todo is not None and not self._active(ctx):
             return
+        if isinstance(ctx.inputs, ToolCallInputs) and ctx.inputs.tool_name == "write_file":
+            ctx = self._write_detection_context(ctx)
+            if ctx is None:
+                return
         await super().after_tool_call(ctx)
-        if isinstance(ctx.inputs, ToolCallInputs):
-            TurnFinalizerRail.record_tool_trace(ctx)
+
+    def _write_detection_context(self, ctx):
+        """仅检测副本使用 write_file 按调用时 Agent cwd 解析的实际落盘路径。"""
+        args = send_request_args(ctx.inputs.tool_args)
+        path = args.get("file_path")
+        if not isinstance(path, str) or not path or Path(path).is_absolute():
+            return ctx
+
+        result = ctx.inputs.tool_result
+        data = getattr(result, "data", None)
+        actual = data.get("file_path") if isinstance(data, dict) else None
+        if (was_skipped(ctx) or cwd.get_cwd_remote() or getattr(ctx, "exception", None) is not None
+                or getattr(result, "success", None) is not True
+                or not isinstance(actual, str) or not Path(actual).is_absolute()):
+            pop_tool_start_time(self._tool_start_times, ctx)
+            return None
+        detection = copy(ctx)
+        detection.inputs = replace(ctx.inputs, tool_args={"file_path": actual})
+        return detection
 
     @staticmethod
-    def _recovery_paths(wanted, missing, state, versions):
-        eligible = []
-        for path in wanted:
-            if path not in missing or path_key(path) in state.attempted:
-                continue
-            if not _safe_artifact(path, state.workspace):
-                continue
-            version = versions[path]
-            if version is not None and file_version(path) == version:
-                eligible.append(path)
-        return eligible
+    def _file_list(paths: list[str]) -> str:
+        # 仅转义控制字符，保留 Windows 路径中的反斜线。
+        def ascii_control(match):
+            return ascii(match[0])[1:-1]
 
-    def _can_recover(self, ctx, gate, state):
-        if state.versions or not gate.held:
-            return False
-        return self._send_tool_available(ctx) and self.todo.has_rounds_to_close_and_reply(ctx)
+        unique = {}
+        for path in paths:
+            unique.setdefault(path_key(path), path)
+        return "\n".join(
+            re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", ascii_control, p) for p in unique.values()
+        ) or "无"
 
-    async def check_delivery(self, ctx, gate):
+    async def check_delivery(self, ctx, gate: FlashCloseGate) -> bool:
         state = self._state(ctx)
-        if not isinstance(state, _Delivery) or not self.final_answer(ctx) or _is_contract_governed():
+        if (not isinstance(state, _Delivery) or gate.file_nudge_used
+                or not self.final_answer(ctx) or _is_contract_governed()):
             return False
-        if not self._registered(ctx):
+        registered = self._registered(ctx)
+        if not registered:
             return False
-        candidates, outdated = await self._candidates(ctx, state)
-        response = ctx.inputs.response
-        # A second answer may include new artifacts. Keep the first decision for the
-        # files already attempted and require a matching receipt, even if the model
-        # subsequently changes its mind about delivery.
-        candidates = [p for p in candidates if p not in state.versions]
-        versions = {p: file_version(p) for p in candidates}
-        wanted = []
-        missing = set()
-        if candidates:
-            check = await self._judge(ctx, candidates)
-            if not self._active(ctx) or not self.final_answer(ctx):
-                return False
-            if check is None:
-                logger.warning("Flash delivery decision unavailable request=%s", state.request_id)
-                # Registration alone cannot establish delivery intent or authorize a retry.
-                known = state.attempted.union(path_key(p) for p in state.wanted)
-                wanted = [p for p in candidates if path_key(p) in known]
-            elif not check.exempt:
-                wanted = check.wanted(candidates)
-                missing = set(check.deliver).intersection(check.missing)
-
-        # A missing receipt is not a negative acknowledgement. Never resend a timed-out,
-        # denied, in-flight or previously attempted delivery on a guessed route.
-        channel = self._channel(ctx, state)
-        eligible = self._recovery_paths(wanted, missing, state, versions)
-        if eligible and channel and self._can_recover(ctx, gate, state):
-            call = ToolCall(
-                id=_RECOVERY_PREFIX + uuid.uuid4().hex[:12], type="function", name=DELIVERY_NUDGE_TOOL_NAME,
-                arguments=json.dumps({"abs_file_path_list": eligible}, ensure_ascii=False),
-            )
-            if await gate.replace_with_delivery(ctx.session, response, call):
-                state.wanted = wanted
-                state.versions = {p: versions[p] for p in eligible}
-                state.channel = channel
-                state.recovery_id = call.id
-                logger.info("Flash file recovery request=%s count=%d", state.request_id, len(eligible))
-                return True
-
-        unresolved = [
-            p for p in dict.fromkeys([*state.versions, *wanted, *outdated])
-            if not state.matches_delivery(p)
-        ]
-        if unresolved:
-            names = "、".join(Path(p).name for p in unresolved)
-            suffix = f"\n\n以下文件尚未确认送达：{names}。"
-            if suffix.strip() not in response.content:
-                await self.todo.append_answer_suffix(ctx, suffix)
-            logger.warning("Flash file delivery unconfirmed request=%s count=%d", state.request_id, len(unresolved))
-        return False
+        if not gate.held or not self.todo.has_rounds_to_close_and_reply(ctx):
+            reason = "no_hold" if not gate.held else "round_limit"
+            logger.info("Flash file reminder skipped request=%s reason=%s", state.request_id, reason)
+            return False
+        candidates, _ = await self._candidates(ctx, state)
+        if not self._active(ctx) or not self.final_answer(ctx):
+            return False
+        if not candidates:
+            logger.debug("Flash file reminder skipped request=%s reason=no_candidates", state.request_id)
+            return False
+        delivered = [path for path in registered if state.matches_delivery(path)]
+        prompt = _FILE_PROMPT.format(
+            delivered_files=self._file_list(delivered), candidate_files=self._file_list(candidates),
+        )
+        committed = await gate.commit_file_nudge(ctx.session, ctx.inputs.response, prompt)
+        if committed:
+            state.reminder_id = ctx.inputs.response.tool_calls[0].id
+        logger.info("Flash file reminder request=%s delivered=%d candidates=%d committed=%s",
+                    state.request_id, len(delivered), len(candidates), committed)
+        return committed

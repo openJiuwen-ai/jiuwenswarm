@@ -163,6 +163,7 @@ class StubModel:
         self.closing = None
         self.closing_prompts: list[dict] = []
         self.main_calls = 0
+        self.file_prompts = []
 
     def _reply(self):
         self.main_calls += 1
@@ -183,6 +184,10 @@ class StubModel:
             if self.closing is None:
                 return AssistantMessage(content="{}")
             return AssistantMessage(content=self.closing(prompt))
+        for message in messages:
+            content = getattr(message, "content", None)
+            if isinstance(content, str) and "[FILE_DELIVERY_CHECK]" in content:
+                self.file_prompts.append((self.main_calls + 1, message.role, content))
         return self._reply()
 
     async def stream(self, messages, **kwargs):
@@ -541,126 +546,162 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior, m
         await rig.stop()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("confirmed", [True, False])
-@pytest.mark.parametrize("reason", ["none", " None "])
-async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypatch, tmp_path, confirmed, reason):
-    """同一请求先补任务状态，再实际调用发送工具。未取得回执时保留正文说明。"""
-    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
-
-    send = Mock(return_value="OK" if confirmed else "[ERROR]: offline")
-    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
-    report = str(rig.workspace / "report.pdf")
-    monkeypatch.setattr(
-        delivery, "confirmed_delivery_versions",
-        lambda paths, **kw: {report: delivery.file_version(report)} if confirmed else {},
-    )
-    check = AsyncMock(return_value=json.dumps({"deliver": [report], "missing": [report], "skip_reason": reason}))
-    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
-    monkeypatch.setattr(delivery, "_is_contract_governed", lambda: False)
-    await rig.start()
-    try:
-        text = "生成报告并发送给我"
-        query = "你收到一条消息：\n" + json.dumps({
-            "type": "user input", "source": "officeclaw", "preferred_response_language": "cn", "content": text,
-        }, ensure_ascii=False)
-        turn = await rig.turn([
-            _create(rig, ["report"]),
-            ("tools", [("bash", {"path": report, "marker": True})]),
-            _text("已生成。"),
-            _done(rig, ["report"]),
-            _text("报告已准备好。"),
-            _text("报告已生成。"),
-        ], query=query)
-        _assert_single_terminal(turn, ["report"])
-        assert turn.disk == {"report": "completed"}
-        assert turn.types.count("todo_close_drop") == 2
-        assert turn.types[-1] == "chat.final"
-        assert json.loads(check.await_args.args[2])["user_request"] == text
-        send.assert_called_once_with({"abs_file_path_list": [report]})
-        assert turn.answer.count("尚未确认送达") == (0 if confirmed else 1)
-        assert check.await_count == 1
-        assert not turn.pushed
-    finally:
-        await rig.stop()
-
-
 def _assert_flash_delivery_end(turn: _Turn):
     assert "chat.system_notice" not in turn.types and "turn.complete" not in turn.types
     assert turn.stream_ended and turn.types.count("chat.final") == 1
     assert not turn.pushed
+    assert "[FILE_DELIVERY_CHECK]" not in str(turn.frames)
+    assert "尚未确认送达" not in turn.answer
+
+
+def _file_prompt(delivered, candidates):
+    return (
+        "[FILE_DELIVERY_CHECK]\n\n"
+        "检测到本轮存在尚未发送的候选文件，请结合用户原始需求、\n"
+        "完整执行过程及已发送文件，判断是否需要调用 send_file_to_user。\n\n"
+        f"本轮已成功发送的文件：\n{delivered}\n\n"
+        f"本轮尚未发送的候选文件：\n{candidates}"
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", [
-    "local_only", "draft", "asking_confirmation", "invalid", "only_missing", "changed", "attempted", "no_route",
-])
-async def test_flash_delivery_never_guesses_or_retries(monkeypatch, tmp_path, scenario):
+@pytest.mark.parametrize("choice", ["send", "finish", "failed"])
+async def test_file_reminder_is_private_and_only_model_can_send(monkeypatch, tmp_path, choice):
     from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
-    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
 
-    send = Mock(return_value="[ERROR]: offline")
+    send = Mock(return_value="[ERROR]: offline" if choice == "failed" else "OK")
     rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
-    report = rig.workspace / "report.pdf"
-    paths = [str(report)]
-
-    async def judge(*args):
-        if scenario == "changed":
-            report.write_bytes(b"new version")
-        skip = scenario if scenario in ("local_only", "draft", "asking_confirmation", "invalid") else "none"
-        return json.dumps({"deliver": [] if scenario == "only_missing" else paths,
-                           "missing": paths, "skip_reason": skip})
-
-    monkeypatch.setattr(delivery, "call_delivery_check_model", judge)
-    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
-    if scenario == "no_route":
-        monkeypatch.setattr(guard, "get_send_file_request_context", lambda: {"request_id": "other"})
+    path = str(rig.workspace / "report.md")
+    check = AsyncMock(return_value=json.dumps({"deliver": [path], "missing": [path], "skip_reason": "none"}))
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
     await rig.start()
     try:
-        steps = [("tools", [("bash", {"path": str(report), "marker": True})])]
-        if scenario == "attempted":
-            steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
-        turn = await rig.turn([*steps, _text("报告已生成。")])
-        assert send.call_count == int(scenario == "attempted")
+        write = ("tools", [("write_file", {"path": path, "content": "report"})])
+        steps = [write, _text("文件已保存。")]
+        if choice != "finish":
+            steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": [path]})]))
+        answer = "发送失败。" if choice == "failed" else "这是最终答复。"
+        turn = await rig.turn([*steps, _text(answer)], query="生成 Markdown 并发给我")
+        check.assert_not_awaited()
+        assert send.call_count == int(choice != "finish")
+        assert rig.model.file_prompts == [(3, "tool", _file_prompt("无", path))]
+        assert turn.answer == answer
+        assert not turn.disk
+        assert turn.types.count("todo_close_drop") == 1
         _assert_flash_delivery_end(turn)
-        if scenario in ("only_missing", "changed", "attempted", "no_route"):
-            assert "尚未确认送达" in turn.answer
-        else:
-            assert turn.answer == "报告已生成。"
+
+        # 同会话下一次请求不能继承上次的内部提示，也有独立的一次提醒机会。
+        rig.model.file_prompts.clear()
+        following = await rig.turn([_text("下一次回答。")], query="你好")
+        assert following.answer == "下一次回答。"
+        assert not rig.model.file_prompts
+        next_turn = await rig.turn([write, _text("草稿。"), _text("已保存。")], query="只保存到本地")
+        assert next_turn.answer == "已保存。"
+        assert len(rig.model.file_prompts) == 1
+        assert send.call_count == int(choice != "finish")
     finally:
         await rig.stop()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("confirmed", [False, True])
-async def test_flash_unavailable_check_only_reports_unconfirmed_attempts(monkeypatch, tmp_path, confirmed):
-    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
-    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+async def test_file_reminder_uses_real_agent_write_path(monkeypatch, tmp_path):
+    """真实写入工具按 Agent 子目录落盘，进程同名文件不得进入后处理和提醒。"""
+    from openjiuwen.core.sys_operation import LocalWorkConfig, OperationMode, SysOperationCard
+    from openjiuwen.core.sys_operation.cwd import set_cwd
+    from openjiuwen.harness.tools import WriteFileTool
 
-    send = Mock(return_value="OK" if confirmed else "[ERROR]: offline")
+    monkeypatch.chdir(tmp_path)
+    decoy = tmp_path / "summary.md"
+    decoy.write_text("unrelated", encoding="utf-8")
+    key = f"file-reminder-{uuid4().hex}"
+    original = _Tool.invoke
+
+    async def invoke(self, inputs, **kwargs):
+        if self.card.name != "write_file":
+            return await original(self, inputs, **kwargs)
+        operation = Runner.resource_mgr.get_sys_operation(key)
+        set_cwd(str(folder))
+        result = await WriteFileTool(operation).invoke(inputs)
+        set_cwd(str(rig.workspace))
+        return result
+
+    monkeypatch.setattr(_Tool, "invoke", invoke)
+    rig = _Rig(monkeypatch, tmp_path)
+    folder = rig.workspace / "reports"
+    folder.mkdir()
+    await rig.start()
+    Runner.resource_mgr.add_sys_operation(SysOperationCard(id=key, mode=OperationMode.LOCAL,
+                                                          work_config=LocalWorkConfig()))
+    try:
+        turn = await rig.turn([
+            ("tools", [("write_file", {"file_path": "summary.md", "content": "# Summary"})]),
+            _text("已写入。"), _text("已保存。"),
+        ])
+        report = folder / "summary.md"
+        assert report.read_text(encoding="utf-8") == "# Summary"
+        assert decoy.read_text(encoding="utf-8") == "unrelated"
+        assert rig.model.file_prompts == [(3, "tool", _file_prompt("无", str(report)))]
+        assert turn.answer == "已保存。"
+        _assert_flash_delivery_end(turn)
+    finally:
+        Runner.resource_mgr.remove_sys_operation(sys_operation_id=key)
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_file_reminder_budget_survives_approval_resume(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch, tmp_path)
+    await rig.start()
+    try:
+        path = str(rig.workspace / "report.md")
+        await rig.turn([_work(path), _text("已生成。"), ("tools", [("request_review", {})])],
+                       stop_at=INTERACTION)
+        assert len(rig.model.file_prompts) == 1
+        approval = InteractiveInput()
+        approval.update(await rig.interrupted_tool_id(), {"approved": True, "feedback": "同意"})
+        resumed = await rig.turn(
+            [_work(str(rig.workspace / "next.md")), _text("确认完成。")],
+            inputs={"query": approval, "conversation_id": rig.session_id},
+        )
+        assert len(rig.model.file_prompts) == 1
+        assert resumed.answer == "确认完成。"
+        _assert_flash_delivery_end(resumed)
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_file_reminder_after_todo_with_template_and_delivered_ppt(monkeypatch, tmp_path):
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+
+    send = Mock(return_value="OK")
     rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
-    report = str(rig.workspace / "report.pdf")
-    draft = str(rig.workspace / "draft.pdf")
-    check = AsyncMock(return_value=None)
-    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
-    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
-    monkeypatch.setattr(
-        delivery, "confirmed_delivery_versions",
-        lambda paths, **kw: {report: delivery.file_version(report)} if confirmed else {},
-    )
+    template, manifest, final = [
+        str(rig.workspace / name) for name in ("HR.pptx", "template.json", "HR_092251.pptx")
+    ]
+    monkeypatch.setattr(delivery, "confirmed_delivery_versions",
+                        lambda paths, **kw: {final: delivery.file_version(final)})
     await rig.start()
     try:
         turn = await rig.turn([
-            ("tools", [("bash", {"path": report, "marker": True, "content": "report"})]),
-            ("tools", [("bash", {"path": draft, "marker": True, "content": "draft"})]),
-            ("tools", [("send_file_to_user", {"abs_file_path_list": [report]})]),
-            _text("文件已生成。"),
-        ], query="发送报告，草稿仅保存在本地。")
-        check.assert_awaited_once()
-        candidates = json.loads(check.await_args.args[2])["candidates"]
-        assert {item["path"] for item in candidates} == ({draft} if confirmed else {report, draft})
-        send.assert_called_once_with({"abs_file_path_list": [report]})
-        assert turn.answer == "文件已生成。" + ("" if confirmed else "\n\n以下文件尚未确认送达：report.pdf。")
+            _create(rig, ["report"]),
+            ("tools", [("write_file", {"path": p, "content": p}) for p in (template, manifest, final)]),
+            ("tools", [("send_file_to_user", {"abs_file_path_list": [final]})]),
+            _text("初稿。"), _done(rig, ["report"]), _text("报告已准备好。"), _text("成品已发送。"),
+        ])
+        _assert_single_terminal(turn, ["report"])
+        assert turn.disk == {"report": "completed"}
+        assert turn.types.count("todo_close_drop") == 2
+        assert turn.answer == "成品已发送。"
+        # 并行写入的登记顺序取决于完成顺序，两份候选只能合成一条提醒。
+        (iteration, role, prompt), = rig.model.file_prompts
+        assert (iteration, role) == (7, "tool")
+        assert prompt in {
+            _file_prompt(final, f"{template}\n{manifest}"),
+            _file_prompt(final, f"{manifest}\n{template}"),
+        }
+        send.assert_called_once_with({"abs_file_path_list": [final]})
+        assert turn.closing_calls == 0
         _assert_flash_delivery_end(turn)
     finally:
         await rig.stop()
@@ -699,7 +740,7 @@ async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(mon
         return scenario != "failed_hook"
 
     send.side_effect = send_once
-    check = AsyncMock(return_value=json.dumps({"deliver": paths, "missing": paths, "skip_reason": "none"}))
+    check = AsyncMock(return_value=None)
     monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
     monkeypatch.setattr(post, "fire_artifact_hook", mark)
     monkeypatch.setattr(delivery, "confirmed_delivery_versions", lambda *a, **kw: receipts.copy())
@@ -710,57 +751,24 @@ async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(mon
     ]
     if scenario == "recovery":
         steps.append(_text("文件已生成。"))
-    else:
-        steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
+    steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
     if scenario in ("edit_after", "edit_with_draft"):
         steps.append(("tools", [("bash", {"path": str(report), "marker": True, "content": "real edit"})]))
     if scenario == "edit_with_draft":
-        check.return_value = json.dumps({"skip_reason": "not_final", "deliver": [], "missing": []})
         steps.append(("tools", [("bash", {"path": str(rig.workspace / "draft.pdf"), "marker": True})]))
     await rig.start()
     try:
         turn = await rig.turn([*steps, _text("文件已生成。")])
         _assert_flash_delivery_end(turn)
         send.assert_called_once_with({"abs_file_path_list": paths})
-        assert check.await_count == int(scenario in ("recovery", "partial", "edit_with_draft"))
+        check.assert_not_awaited()
         assert receipts[str(report)] != delivery.file_version(str(report))
-        if scenario in ("manual", "recovery"):
-            assert turn.answer == "文件已生成。"
-        else:
-            missing = "appendix.pdf" if scenario == "partial" else "report.pptx"
-            assert turn.answer == f"文件已生成。\n\n以下文件尚未确认送达：{missing}。"
-    finally:
-        await rig.stop()
-
-
-@pytest.mark.asyncio
-async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypatch, tmp_path):
-    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
-    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
-
-    send = Mock(return_value="OK")
-    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
-    report = str(rig.workspace / "report.pdf")
-    appendix = str(rig.workspace / "appendix.pdf")
-    decision = json.dumps({"deliver": [report, appendix], "missing": [report], "skip_reason": "none"})
-    check = AsyncMock(side_effect=[decision, None])
-    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
-    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
-    monkeypatch.setattr(
-        delivery, "confirmed_delivery_versions", lambda paths, **kw: {report: delivery.file_version(report)},
-    )
-    await rig.start()
-    try:
-        turn = await rig.turn([
-            ("tools", [("bash", {"path": report, "marker": True, "content": "report"})]),
-            ("tools", [("bash", {"path": appendix, "marker": True, "content": "appendix"})]),
-            _text("文件已生成。"),
-            _text("报告已发送。"),
-        ], query="发送报告和附录。")
-        assert check.await_count == 2
-        send.assert_called_once_with({"abs_file_path_list": [report]})
-        assert turn.answer == "报告已发送。\n\n以下文件尚未确认送达：appendix.pdf。"
-        _assert_flash_delivery_end(turn)
+        assert len(rig.model.file_prompts) == int(scenario in ("recovery", "partial", "edit_with_draft"))
+        if scenario == "partial":
+            assert rig.model.file_prompts[0][2] == _file_prompt(str(report), paths[1])
+        if scenario == "edit_with_draft":
+            assert rig.model.file_prompts[0][2] == _file_prompt("无", str(rig.workspace / "draft.pdf"))
+        assert turn.answer == ("已完成。" if scenario in ("partial", "edit_with_draft") else "文件已生成。")
     finally:
         await rig.stop()
 
@@ -768,14 +776,14 @@ async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypat
 @pytest.mark.parametrize("reason", [
     None, "", "   ", False, 0, [], {}, "unknown", "draft", "local_only", "not_final", "asking_confirmation",
 ])
-def test_flash_auto_delivery_requires_an_explicit_decision(reason):
+def test_strict_delivery_parser_requires_an_explicit_decision(reason):
     from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
 
     raw = json.dumps({"deliver": ["a"], "missing": ["a"], "skip_reason": reason})
     assert parse_delivery_check(raw, ["a"], strict=True).exempt
 
 
-def test_flash_auto_delivery_rejects_missing_reason():
+def test_strict_delivery_parser_rejects_missing_reason():
     from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
 
     raw = json.dumps({"deliver": ["a"], "missing": ["a"]})
@@ -784,7 +792,7 @@ def test_flash_auto_delivery_rejects_missing_reason():
 
 
 @pytest.mark.parametrize("reason", ["None", "none ", " none", " NoNe ", " DRAFT "])
-def test_flash_auto_delivery_normalizes_explicit_reason(reason):
+def test_strict_delivery_parser_normalizes_explicit_reason(reason):
     from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
 
     raw = json.dumps({"deliver": ["a"], "missing": ["a"], "skip_reason": reason})
@@ -792,17 +800,6 @@ def test_flash_auto_delivery_normalizes_explicit_reason(reason):
     assert decision.skip_reason == reason.strip().lower()
     assert decision.exempt == (decision.skip_reason == "draft")
     assert decision.deliver == decision.missing == ["a"]
-
-
-def test_flash_guard_rejects_scratch_and_outside_paths(tmp_path):
-    from jiuwenswarm.agents.harness.flash.rails.flash_turn_guard_rail import _safe_artifact
-
-    root = tmp_path / "workspace"
-    scratch = root / "_work"
-    scratch.mkdir(parents=True)
-    for path in (tmp_path / "outside.pdf", scratch / "internal.pdf", root / "report.pdf"):
-        path.write_text("test", encoding="utf-8")
-        assert _safe_artifact(str(path), str(root)) == (path.parent == root)
 
 
 # -- §7.2 第三组：终态边界（stub I / J / K / L / M）-------------------------------

@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_03 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-19 |
+| 修订日期 | 2026-12-23 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（与 [[S_02]] 同文件的另一机制面：`_todo_close_nudge_message` / `_attach_todo_close_nudge` / `_arm/_finish/_retry/_mark/_write_todo_close_control` / `_reject_todo_close_nudge` / `_is_last_react_iteration` / `_started_in_progress_tasks`）<br>`jiuwenswarm/server/runtime/agent_adapter/todo_close_text_hold.py`（117 行，adapter 侧缓冲状态机）<br>消费点：`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py` stream() 主循环（实例创建 ~21056、first_chunk 判定 ~21121、decide 分派 ~21206、buffer push ~21298、`_parse_stream_chunk` 剔除 ~22402）<br>配合面（不展开）：`skill_turbo/rails/skill_prompt_rail.py` 的 guide 文本与 `_PPT_DELIVERY_SUMMARY_POST_TOOL_HINT`、`JiuSwarmStreamEventRail` 对 nudge 的静默处理 |
 | 装配点 | rail 侧随 [[S_02]]（config `enable_task_execution_rail`，默认 False）一并装配，无独立开关；adapter 侧在每条用户请求的 stream() 循环内新建 `TodoCloseTextHold()` 实例（per-request 生命周期） |
 
@@ -204,7 +204,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 
 `FlashTodoRail` 使用 `FlashCloseGate` 管理待办催办。只有本轮接纳的未完成普通任务参与催办，显式续跑可恢复同一计划。查询、持久提醒和旧代任务不单独触发催办。停止、等待审批、拒答、异常、截断和轮次不足时不追加内部调用。催办不修改任务，用户停止保留任务状态。
 
-当前 `FlashTurnGuardRail` 通过 `FlashTodoRail` 复用同一个 `FlashCloseGate`，每次模型调用最多暂存一次正文，不创建回合协调器。先判断是否需要催办待办，没有触发催办时再检查交付。流式路径用 `todo_close_drop` 携带本次票据，适配器确认正文仍在缓冲区后才丢弃。确认或写入失败时保留原答复。待办催办与文件补发各有一次机会。
+当前 `FlashTurnGuardRail` 通过 `FlashTodoRail` 复用同一个 `FlashCloseGate`，每次模型调用最多暂存一次正文，不创建回合协调器。先判断是否需要催办待办，没有触发催办时再检查交付。流式路径用 `todo_close_drop` 携带本次票据，适配器确认正文仍在缓冲区后才丢弃。确认或写入失败时保留原答复。待办催办和文件提醒各有一次机会，同请求续跑或审批恢复不重复提醒文件。
 
 仅在旧版独立挂载 `FlashArtifactDeliveryRail` 和 `FlashTodoRail`、两者均暂存正文时，`flash_todo_hold_check` 才用于探测缓冲状态，适配器消费后不出站。回合协调器只提交一次 DROP 或 RELEASE。固定拒答触发强制收尾时，先丢弃暂存的拒答原文，再关闭任务段和输出替换提示，避免原拒答被提前放出或替换提示被缓冲。见 [[B_31]]。
 
@@ -224,4 +224,6 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 
 FlashTurnGuardRail 在模型返回后先检查 Todo，再检查交付。FlashTodoRail 继续管理计划和催办预算。只暂存一份正文，每次替换前需确认已丢弃草稿。待办需要续接时先处理待办，文件核对留到下一次纯文本收尾。还存在打开的任务段时，在释放最终正文前关段，保留未完成项的原始状态。
 
-文件补发使用真实工具，沿用权限、去重和工具回执。等待用户、强制结束、截断或取消时不发起补发。after_invoke 只清理回合，不补发协议事件。其他模式继续使用原有收尾流程。
+有未发送候选时，`FlashCloseGate` 在确认丢弃草稿后生成一次内部 `todo` 控制调用，标识为 `todo-close-nudge-file-` 加随机后缀。`FlashTodoRail` 按本请求登记的调用 ID 回填提醒并跳过工具执行，不变更任务、创建工具卡或发起文件发送。主模型收到提醒后自行决定是否发送。控制调用和回包成对清理，保留真实工具消息及用户补充输入。
+
+等待用户、强制结束、截断、取消、轮次不足、缓冲确认失败或已有 Skill Turbo 交付契约时，不发起文件提醒。`after_invoke` 只清理回合，不补发协议事件。其他模式继续使用原有收尾流程。详见 [S_30](S_30_send-file-dedup-and-direct-delivery.md)。

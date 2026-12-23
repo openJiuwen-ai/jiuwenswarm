@@ -6,8 +6,8 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
-| 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION` / `_partition_sent_files` / `_collapse_same_content_paths` / `resolve_delivery_candidates`）、`jiuwenswarm/agents/harness/common/rails/artifact_delivery.py`（交付判定的纯函数与模型调用）、`jiuwenswarm/agents/harness/common/rails/deep_artifact_delivery_rail.py`（交付守卫，Flash / Deep 共用）、`jiuwenswarm/agents/harness/flash/rails/flash_artifact_delivery_rail.py`（Flash 组合类）、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（文件发送提示） |
-| 最近一次修订日期 | 2026-12-22 |
+| 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION` / `_partition_sent_files` / `_collapse_same_content_paths` / `resolve_delivery_candidates`）、`jiuwenswarm/agents/harness/common/rails/artifact_delivery.py`（交付判定的纯函数与模型调用）、`jiuwenswarm/agents/harness/common/rails/deep_artifact_delivery_rail.py`（Flash 与 Deep 共用候选和回执处理）、`jiuwenswarm/agents/harness/flash/rails/flash_artifact_delivery_rail.py`（Flash 组合类）、`flash/rails/flash_turn_guard_rail.py`（主会话一次性提醒）、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（文件发送提示） |
+| 最近一次修订日期 | 2026-12-23 |
 | 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放） |
 
 ## 范围 / 边界
@@ -96,25 +96,24 @@ request_id 为空                 → 不做跨调用内容表比对/预占，�
 - **投递通道一致性**：OBS / 分布式 / push 三通道均在分支前完成内容收敛；OBS 只上传保留文件、分布式只发送保留文件、push 的 `chat.file.files` 只含保留文件。
 - **子代理**：子 Agent 工具列表已剔除 `send_file_to_user`（`EXCLUDED_TOOLS_SPAWN` / `filter_excluded_spawn_tools`），不存在主/子代理各自发送同内容文件的并发路径；异常注入该工具仍被授权 rail 拒绝。
 
-## 收尾核对只判待办，交付判定归交付守卫
+## 待办收尾与文件交付的分工
 
 - `TurnFinalizerRail` 只做待办判定：有未完成待办时发起一次独立模型调用
   （`todo_verdicts`），没有未完成待办时不调用模型。该 rail 不取交付候选、不做交付判定、
   不发送任何文件，`turn.complete` 帧不再带 `delivery_source` / `auto_delivered_artifacts`。
-- 交付判定（`artifact_delivery.py` 的 `deliver` / `skip_reason` / `missing`）由交付守卫在
-  回合内按需发起，与待办判定是各自独立的调用和提示词。
-- 交付判定 `skip_reason` 非空（正文征询是否发送 / 草稿待确认 / 用户只要本地保存 /
+- Deep 的交付守卫按需发起独立交付判定（`deliver` / `skip_reason` / `missing`）。Flash 主会话由主模型直接判断。
+- Deep 交付判定的 `skip_reason` 不等于 `none` 时（正文征询是否发送 / 草稿待确认 / 用户只要本地保存 /
   中间版本）视为豁免：不催办、不追加未交付清单。
 
-## Flash 主会话的静默补发
+## Flash 主会话的文件提醒
 
-FlashTurnGuardRail 复用产物登记、发送台账和交付判定，在最终正文放出前检查。核对器必须明确返回字符串 skip_reason，去除首尾空白并转为小写后值为 none，且同一文件同时出现在 deliver 和 missing。字段缺失、非字符串、空白或未知值均不允许自动补发。文件必须来自本轮登记，位于当前工作区且版本未变化。排除临时文件、工作区外路径、已尝试发送的路径及无有效请求路由的调用。草稿、仅本地保存、等待确认、合同接管和停止路径不自动发送。
+`FlashTurnGuardRail` 在待办催办之后、最终正文放出之前复用本轮产物登记和 `resolve_delivery_candidates`。未发送候选为空时直接结束。有候选且可以续接时，每个用户请求最多向主模型注入一条 `[FILE_DELIVERY_CHECK]`，不另调交付核对模型。模板副本等中间文件可能进入候选，是否需要发送由主模型结合用户需求决定。
 
-同一次执行最多合成一批真实 send_file_to_user 调用，经工具权限、去重、正常上下文和回执处理。只有确认丢弃被暂存的草稿且剩余轮次足够才替换为工具调用。成功时无需另发通知，已判断应交付但回执不匹配的文件在回答中列出。Flash 不追加 turn.complete 或文件类 chat.system_notice。
+- 已发送清单仅列本次请求逐文件确认且版本匹配的产物。若 `send_file_to_user` 的同步后处理成功，处理前版本匹配发送回执、处理后版本匹配当前文件，则原回执仍有效。会话台账保留原回执及后处理后的大小、修改时间与 SHA256，用于去重。跳过重复投递时不重复加标。
+- 未发送清单按登记顺序列出候选，逐路径去重。已发后真实改稿的路径不沿用旧版本回执，也不因此触发提醒。候选清单的差集不能证明送达。
+- 守卫不执行发送、不追加未确认清单，不新增文件通知或终态事件。只有主模型主动调用 `send_file_to_user` 才进入原权限、去重、路由和回执链路。模型不发、工具失败或部分成功时均不追加第二次提醒。
 
-Flash 逐文件保留本次请求的成功回执。若 `send_file_to_user` 的同步产物后处理成功，且处理前版本与回执一致、处理后版本与收尾时一致，则该次后处理改写（如加水印）无需提示或重发。会话台账在原回执旁保存该文件处理后的大小、修改时间与 SHA256，只供工具去重和收尾筛选共同使用，不作为新的发送证明。跳过重复投递的路径不重复执行加标。新的成功投递替换该文件登记，清理会话同时释放两种版本。后处理前已改稿、处理后再编辑或缺少成功回执时，不适用此规则。核对器的豁免只作用于本次候选，不跳过对其他已发文件版本及先前补发的核对。
-
-交付核对不可用时，Flash 不发起补发。对本轮已尝试发送或前一次核对已判定应交付的文件，若缺少当前版本的有效回执，在最终回答中列出文件名。仅登记过的产物（如本地草稿）不据此提示。
+正文缓冲与异常分支见 [S_03](S_03_todo-close-flow-control.md)，变更边界见 [B_36](../bugfix/B_36_file-delivery-reminder.md)。
 
 ## Deep 交付守卫及公共回执约定
 
@@ -131,7 +130,7 @@ Deep 的 agent 模式沿用 DeepArtifactDeliveryRail 提醒主模型。Code 不�
 - **判定调用**：独立模型调用 `max_tokens=2048`；思考档位按 `common.thinking` 厂商白名单
   下发——仅「始终思考」族（GLM-5.3 / Kimi K3）带 `reasoning_effort="low"`（reasoning
   计入输出预算），非推理模型（gpt-4o 等）不带该参数，避免端点 400 导致判定恒降级；
-  用户原文由 FlashTodoRail 解包保存，Deep 则由 DeepArtifactDeliveryRail 保存。公共守卫读取会话态用于判定，不再覆盖 Todo 已提取的正文。
+  DeepArtifactDeliveryRail 保存用户原文，公共守卫读取会话态用于判定。
 - **提醒**：模型给出纯文本结尾且存在未送达候选时，做一次交付判定；`deliver` ∪ `missing`
   内的未送达路径非空则挂 HOLD 并丢弃该正文，补一条合成的 `send_file_to_user` 调用
   （id 前缀 `artifact-delivery-nudge-`）。该调用在 `before_tool_call` 被拦下并标记
