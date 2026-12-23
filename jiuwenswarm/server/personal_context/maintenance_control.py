@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 FIELDS = frozenset({"maintenance_enabled", "maintenance_max_directories", "maintenance_max_documents"})
 DEFAULT_DIRECTORIES = 5
@@ -13,6 +15,21 @@ DEFAULT_DOCUMENTS = 50
 _BOUNDS = {"maintenance_max_directories": 50, "maintenance_max_documents": 500}
 _IDLE_CHECK_SECONDS = 60
 _LOG = logging.getLogger(__name__)
+
+
+def bind_host(core: object) -> Any | None:
+    """Return the complete optional Host capability from the installed Core, if available."""
+    factory = getattr(core, "knowledge_maintenance_for_host", None)
+    if not callable(factory):
+        return None
+    try:
+        binding = factory()
+    except Exception as exc:
+        # A broken optional capability must not break ordinary config or collection requests.
+        _LOG.warning("PersonalContext maintenance binding unavailable (%s)", type(exc).__name__)
+        return None
+    operations = ("set_access", "automatic_due", "status", "start", "stop")
+    return binding if all(callable(getattr(binding, name, None)) for name in operations) else None
 
 
 def public_status(status: dict) -> dict:
@@ -50,25 +67,27 @@ def options(config: dict[str, object], *, profile: object) -> dict[str, bool | i
     if not isinstance(values["maintenance_enabled"], bool):
         raise ValueError("maintenance_enabled must be a boolean")
     for field, bound in _BOUNDS.items():
-        value = values[field]
+        value = values.get(field)
         if type(value) is not int or not 1 <= value <= bound:
             raise ValueError(f"{field} is out of range")
     return values
 
 
-async def supervise(host) -> None:
-    try:
-        while host._automatic_maintenance_enabled():
-            try:
-                wake = host._maintenance_wake
-                wake.clear()
-                await host._try_automatic_maintenance()
-            except Exception as exc:
-                # Optional work must never hold up the host or the next tick.
-                _LOG.warning("PersonalContext auto maintenance could not check for work (%s)", type(exc).__name__)
-            try:
-                await asyncio.wait_for(wake.wait(), timeout=_IDLE_CHECK_SECONDS)
-            except asyncio.TimeoutError:
-                continue
-    except asyncio.CancelledError:
-        raise
+async def supervise(
+    *,
+    is_enabled: Callable[[], bool],
+    wake: asyncio.Event,
+    check_for_work: Callable[[], Awaitable[None]],
+) -> None:
+    """Check for optional work at startup and after a wake-up or idle interval."""
+    while is_enabled():
+        wake.clear()
+        try:
+            await check_for_work()
+        except Exception as exc:
+            # Optional work must never hold up the host or the next tick.
+            _LOG.warning("PersonalContext auto maintenance could not check for work (%s)", type(exc).__name__)
+        try:
+            await asyncio.wait_for(wake.wait(), timeout=_IDLE_CHECK_SECONDS)
+        except asyncio.TimeoutError:
+            continue

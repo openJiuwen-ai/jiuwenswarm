@@ -495,30 +495,6 @@ def _project_service(service: dict[str, object]) -> dict[str, object]:
     return projected
 
 
-def _project_stored_config(stored: dict[str, object]) -> dict[str, object]:
-    projected = deepcopy(stored)
-    projected["host_platform"] = sys.platform
-    if "master_enabled" not in projected:
-        projected["master_enabled"] = bool(
-            projected.get("collection_enabled") or projected.get("agent_use_enabled")
-        )
-    projected.pop("provider_credentials", None)
-    projected.pop("vision_model_config", None)
-    projected.pop("vision_model_client", None)
-    projected.pop("vision_model_request", None)
-    projected.pop("native_image_support", None)
-    projected.setdefault("vision_mode", "auto")
-    projected.setdefault("vision_model_ref", None)
-    projected["maintenance_supported"] = callable(getattr(PersonalContext, "_start_knowledge_maintenance", None))
-    services = projected.get("fetch_services", [])
-    if not isinstance(services, list) or any(
-        not isinstance(service, dict) for service in services
-    ):
-        _raise_host_error("PersonalContext fetch_services are invalid")
-    projected["fetch_services"] = [_project_service(service) for service in services]
-    return projected
-
-
 def _build_core_config(
     stored: dict[str, object], model_entry: dict | None, swarm_config: dict[str, Any],
     models: list, *, selected_vision: dict[str, object] | None = None,
@@ -832,22 +808,55 @@ class PersonalContextHostAPI:
     def _automatic_maintenance_enabled(self) -> bool:
         return self._maintenance_master_enabled() and bool((self._stored_config or {}).get("maintenance_enabled"))
 
-    def _set_maintenance_access(self, enabled: bool) -> bool:
-        setter = getattr(self._personal_context, "_set_knowledge_maintenance_access", None)
-        if not callable(setter):
-            return False  # Older locked Core keeps its previous behavior.
-        setter(enabled, automatic=self._automatic_maintenance_enabled,
-               foreground_busy=self._maintenance_foreground_busy)
-        return True
+    def _project_stored_config(self, stored: dict[str, object]) -> dict[str, object]:
+        projected = deepcopy(stored)
+        projected["host_platform"] = sys.platform
+        if "master_enabled" not in projected:
+            projected["master_enabled"] = bool(
+                projected.get("collection_enabled") or projected.get("agent_use_enabled")
+            )
+        projected.pop("provider_credentials", None)
+        projected.pop("vision_model_config", None)
+        projected.pop("vision_model_client", None)
+        projected.pop("vision_model_request", None)
+        projected.pop("native_image_support", None)
+        projected.setdefault("vision_mode", "auto")
+        projected.setdefault("vision_model_ref", None)
+        projected["maintenance_supported"] = self._maintenance_host() is not None
+        services = projected.get("fetch_services", [])
+        if not isinstance(services, list) or any(
+            not isinstance(service, dict) for service in services
+        ):
+            _raise_host_error("PersonalContext fetch_services are invalid")
+        projected["fetch_services"] = [_project_service(service) for service in services]
+        return projected
+
+    def _maintenance_host(self) -> Any | None:
+        return maintenance_control.bind_host(self._personal_context)
+
+    def _set_maintenance_access(self, enabled: bool) -> Any | None:
+        maintenance = self._maintenance_host()
+        if maintenance is not None:
+            maintenance.set_access(
+                enabled,
+                automatic=self._automatic_maintenance_enabled,
+                foreground_busy=self._maintenance_foreground_busy,
+            )
+        return maintenance
 
     def _sync_knowledge_maintenance(self) -> None:
-        if not self._set_maintenance_access(self._maintenance_master_enabled()):
+        if self._set_maintenance_access(self._maintenance_master_enabled()) is None:
             return
         task = self._maintenance_driver
         if self._automatic_maintenance_enabled():
             if task is None or task.done():
                 self._maintenance_driver = asyncio.create_task(
-                    maintenance_control.supervise(self), name="personal-context-maintenance-scheduler",
+                    maintenance_control.supervise(
+                        is_enabled=self._automatic_maintenance_enabled,
+                        wake=self._maintenance_wake,
+                        check_for_work=self._try_automatic_maintenance,
+                    ),
+                    name="personal-context-maintenance-scheduler",
                 )
             else:
                 self._maintenance_wake.set()
@@ -858,13 +867,16 @@ class PersonalContextHostAPI:
         if not self._automatic_maintenance_enabled() or self._maintenance_foreground_busy():
             return
         core = self._personal_context
-        if await core._automatic_knowledge_maintenance_due() and self._automatic_maintenance_enabled():
-            await self._begin_knowledge_maintenance(automatic=True)
+        maintenance = self._maintenance_host()
+        if maintenance is None or not await maintenance.automatic_due():
+            return
+        if core is self._personal_context and self._automatic_maintenance_enabled():
+            await self._begin_knowledge_maintenance(maintenance, automatic=True)
 
-    async def _begin_knowledge_maintenance(self, *, automatic: bool) -> dict[str, object]:
+    async def _begin_knowledge_maintenance(self, maintenance: Any, *, automatic: bool) -> dict[str, object]:
         stored = self._stored_config or {}
         options = maintenance_control.options(stored, profile=stored.get("strategy_profile"))
-        status = await self._personal_context._start_knowledge_maintenance(
+        status = await maintenance.start(
             max_directories=options["maintenance_max_directories"],
             max_documents=options["maintenance_max_documents"],
             automatic=automatic, foreground_busy=self._maintenance_foreground_busy,
@@ -876,23 +888,24 @@ class PersonalContextHostAPI:
         """Manually start maintenance even when automatic collection is off."""
         if not self._maintenance_master_enabled():
             _raise_host_error("PersonalContext maintenance is disabled", reason="maintenance_disabled")
-        if not self._set_maintenance_access(True):
+        maintenance = self._set_maintenance_access(True)
+        if maintenance is None:
             _raise_host_error("Core has no knowledge maintenance capability", reason="maintenance_unavailable")
         # Optional admission performs disk I/O and must not own the Host lock
         # used to start or finish ordinary collection.
-        return await self._begin_knowledge_maintenance(automatic=False)
+        return await self._begin_knowledge_maintenance(maintenance, automatic=False)
 
     async def stop_knowledge_maintenance(self) -> dict[str, object]:
-        stop = getattr(self._personal_context, "_stop_knowledge_maintenance", None)
-        if not callable(stop):
+        maintenance = self._maintenance_host()
+        if maintenance is None:
             return {"supported": False}
-        return maintenance_control.public_status(await stop())
+        return maintenance_control.public_status(await maintenance.stop())
 
     async def get_knowledge_maintenance_status(self) -> dict[str, object]:
-        status = getattr(self._personal_context, "_knowledge_maintenance_status", None)
-        if not callable(status):
+        maintenance = self._maintenance_host()
+        if maintenance is None:
             return {"supported": False}
-        return maintenance_control.public_status(await status())
+        return maintenance_control.public_status(await maintenance.status())
 
     def _refresh_embedding_configuration(self) -> None:
         model_name, base_url, api_key = _global_embedding_values()
@@ -1224,7 +1237,7 @@ class PersonalContextHostAPI:
         stored = self._stored_config
         return {
             "configured": stored is not None,
-            "config": _project_stored_config(stored) if stored is not None else None,
+            "config": self._project_stored_config(stored) if stored is not None else None,
             "status": localize_payload(
                 status.model_dump(mode="json"), self._error_language
             ),
@@ -1236,7 +1249,7 @@ class PersonalContextHostAPI:
         stored = self._stored_config
         if stored is None:
             return _unconfigured_projection()
-        projected = _project_stored_config(stored)
+        projected = self._project_stored_config(stored)
         config = self._config
         projected["vision_resolution"] = (
             "disabled" if config is None or config.vision_mode == "off" or config.strategy_profile == "rules"
@@ -1361,7 +1374,7 @@ class PersonalContextHostAPI:
                 stored,
                 _serialize_config(stored),
             )
-            return _project_stored_config(stored)
+            return self._project_stored_config(stored)
 
     async def set_collection_enabled(self, enabled: bool) -> dict[str, object]:
         """Persist and apply the PersonalContext collection switch."""
@@ -1406,7 +1419,7 @@ class PersonalContextHostAPI:
                     publish_before_apply=not enabled,
                     preserve_disabled_intent=not enabled,
                 )
-            result = _project_stored_config(stored)
+            result = self._project_stored_config(stored)
             return result
 
     async def set_agent_use_enabled(self, enabled: bool) -> dict[str, object]:
@@ -1437,7 +1450,7 @@ class PersonalContextHostAPI:
                     else self._personal_context.start_agent_use
                 ),
             )
-            return _project_stored_config(stored)
+            return self._project_stored_config(stored)
 
     async def set_master_enabled(self, enabled: bool) -> dict[str, object]:
         """Cascade the master switch, keeping Agent use off on first setup.
@@ -1495,7 +1508,7 @@ class PersonalContextHostAPI:
                     publish_before_apply=not enabled,
                     preserve_disabled_intent=not enabled,
                 )
-            return _project_stored_config(stored)
+            return self._project_stored_config(stored)
 
     async def list_fetch_services(self) -> list[dict[str, object]]:
         """Return every fixed fetch service configuration."""

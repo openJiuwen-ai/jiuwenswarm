@@ -1,5 +1,6 @@
 """Maintenance reuses the PCS Gateway without altering normal collection commands."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -42,6 +43,25 @@ async def test_maintenance_commands_do_not_patch_or_restart_collection() -> None
     assert not maintenance_control.options({}, profile="balanced")["maintenance_enabled"]
     with pytest.raises(ValueError, match="maintenance_max_documents"):
         maintenance_control.options({"maintenance_max_documents": True}, profile="agent")
+
+
+@pytest.mark.asyncio
+async def test_optional_scheduler_rechecks_after_failure_and_propagates_cancel():
+    wake = asyncio.Event()
+    calls = []
+
+    async def check_for_work():
+        calls.append(wake.is_set())
+        wake.set()
+        if len(calls) == 1:
+            raise ValueError("optional check failed")
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await maintenance_control.supervise(
+            is_enabled=lambda: len(calls) < 2, wake=wake, check_for_work=check_for_work,
+        )
+    assert calls == [False, False]
 
 
 def test_public_maintenance_details_keep_safe_diagnostic_codes_only():

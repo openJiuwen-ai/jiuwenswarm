@@ -898,7 +898,9 @@
 .pc-services__maintenance {
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   gap: 8px;
   padding: 14px 18px;
   border: 1px solid var(--color-settings-border);
