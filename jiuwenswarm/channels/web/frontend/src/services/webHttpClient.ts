@@ -1052,7 +1052,7 @@ export class WebHttpClient {
       // 该 id 永久留在 sseSuperseded。
       this.sseInflight.delete(requestId);
       const canPublishSnapshot = !controller.signal.aborted && this.state === 'ready';
-      if (snapshotSessionId && canPublishSnapshot && isRecord(payload)) {
+      if (snapshotSessionId && !options.skipExecutionRecovery && canPublishSnapshot && isRecord(payload)) {
         if (isRecord(payload.runtime)) {
           this.dispatchEvent({
             type: 'event', event: 'runtime.snapshot',

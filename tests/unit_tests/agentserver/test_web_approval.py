@@ -27,7 +27,8 @@ def paused(tmp_path, monkeypatch):
     store = SessionExecutionStateStore()
     fact = dict(session_id="web_1", execution_id="e", request_id="root", owner_instance="old", channel_id="web")
     store.apply(**fact, state="running")
-    web_approval.remember(req, dict(identity, questions=[{"question": "allow once?"}], execution_id="e"))
+    payload = dict(identity, questions=[{"question": "allow once?"}], execution_id="e")
+    web_approval.remember(req.session_id, web_approval.approval_entry(req, payload))
     store.apply(**fact, state="waiting_for_control")
     return replace(req, request_id="answer", params=dict(req.params, **identity, query="",
                                                        answers=[{"selected_options": ["本次允许"]}])), store, fact
@@ -111,3 +112,22 @@ def test_cross_user_and_stale_snapshots_are_refused(paused):
     with pytest.raises(NoControlTargetError):
         web_approval.claim(other, live=False)
     assert web_approval.claim(req, live=False)
+
+
+def test_unpublished_card_cannot_override_a_pause_or_bypass_a_failed_claim(paused, monkeypatch):
+    request, _, _ = paused
+    payload = dict(request.params, execution_id="e", interrupt_id="next", questions=[{"question": "allow?"}])
+    local = web_approval.approval_entry(request, payload)
+    answer = replace(request, params=dict(request.params, interrupt_id="next"))
+    with pytest.raises(NoControlTargetError):
+        web_approval.claim(answer, live=True, local=local)
+    assert not web_approval.claim(request, live=True)
+    with monkeypatch.context() as fault:
+        fault.setattr(lifecycle, "save_locked", Mock(side_effect=OSError("unavailable")))
+        with pytest.raises(OSError):
+            web_approval.claim(answer, live=True, local=local)
+    assert not web_approval.claim(answer, live=True, local=local)
+    with pytest.raises(NoControlTargetError):
+        web_approval.claim(answer, live=True, local=local)
+    with pytest.raises(NoControlTargetError):
+        web_approval.claim(answer, live=False, local=local)

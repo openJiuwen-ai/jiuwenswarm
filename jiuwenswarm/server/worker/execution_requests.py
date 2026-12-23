@@ -44,7 +44,11 @@ from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
 from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
-from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
+from jiuwenswarm.runtime.session.model import (
+    AnswerInFlightError,
+    NoControlTargetError,
+    PermissionCardExpiredError,
+)
 from jiuwenswarm.server.client_attachments import CLIENT_ATTACH_REQ_METHODS
 from jiuwenswarm.server.client_attachments import handle_client_attach_request
 from jiuwenswarm.server.middleware.chat import should_trigger_before_chat_request
@@ -3286,6 +3290,8 @@ class ExecutionRequests:
             return False
         if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
             return False
+        if isinstance(error, PermissionCardExpiredError):
+            return True
         card_id = answers[0].get("card_id")
         return (
             isinstance(card_id, str) and 0 < len(card_id.strip()) <= 512

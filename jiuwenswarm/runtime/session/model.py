@@ -35,6 +35,13 @@ class NoControlTargetError(RuntimeError):
     """
 
 
+class PermissionCardExpiredError(NoControlTargetError):
+    """A claimed manual Web answer no longer has its original SDK pause."""
+
+    def __init__(self) -> None:
+        super().__init__("permission_card_expired")
+
+
 class AnswerInFlightError(NoControlTargetError):
     """The same answer is already being delivered; that delivery settles what it answers."""
 
@@ -208,6 +215,7 @@ class SessionExecutionHandle:
     task: asyncio.Task[Any] | None = field(default=None, repr=False)
     agent: Any = field(default=None, repr=False)
     permission_delivery: AgentRequest | None = field(default=None, repr=False)
+    local_web_approvals: dict[str, dict] = field(default_factory=dict, repr=False)
     terminal_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     retain_owner_task: bool = field(default=False, repr=False)
     user_input_ids: frozenset[str] = frozenset()

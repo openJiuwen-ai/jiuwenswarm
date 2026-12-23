@@ -62,6 +62,7 @@ from jiuwenswarm.runtime.session.model import (
     ExecutionCancelCause,
     ExecutionLifecycleContext,
     NoControlTargetError,
+    PermissionCardExpiredError,
     SessionExecutionSnapshot,
     SessionExecutionState,
     SessionLifecycleContext,
@@ -2848,9 +2849,9 @@ class AgentRuntime:
             )) as events:
                 async for event in events:
                     if event.event_type == "chat.ask_user_question" and request.channel_id == "web":
-                        from jiuwenswarm.server.web_approval import remember
+                        from jiuwenswarm.server.web_approval import remember_for_stream
 
-                        await asyncio.to_thread(remember, request, event.payload)
+                        await remember_for_stream(request, event.payload, self._session_coordinator)
                     yield event
 
     async def _stream_under_tenant(
@@ -2908,8 +2909,12 @@ class AgentRuntime:
                 and request.params.get("source") == "permission_interrupt"):
             from jiuwenswarm.server.web_approval import claim
 
-            live = self._has_control_target(request.session_id, self._control_ids(request))
-            cold_approval = await asyncio.to_thread(claim, request, live=live)
+            control_ids = self._control_ids(request)
+            live = self._has_control_target(request.session_id, control_ids)
+            local = None
+            if live:
+                local = self._session_coordinator.local_web_approval(request.session_id, control_ids[0])
+            cold_approval = await asyncio.to_thread(claim, request, live=live, local=local)
         if work_kind is SessionWorkKind.CONTROL_INPUT and (
             cold_approval or self._defer_stale_ask_user_to_chat(request)
         ):
@@ -3527,6 +3532,8 @@ class AgentRuntime:
                 raise end_error
         if cancellation is not None:
             raise cancellation
+        if isinstance(error, PermissionCardExpiredError):
+            raise error
         if error is not None:
             yield RuntimeEvent.error(
                 request_id=request.request_id,
