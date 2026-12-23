@@ -68,10 +68,6 @@ ASR_OUTPUT_TOKEN_LIMIT = 2048
 _READ_CHUNK_SIZE = 64 * 1024
 _PCM_SAMPLE_RATE = 16000
 _PROTOCOL_WHITELIST = "file,pipe"
-_EOF_TOLERANCE_SECONDS = 0.05
-# Output seek can land on an earlier codec block boundary, returning a tiny
-# duplicate of already-decoded audio; treat residuals this small as EOF.
-_SEEK_RESIDUAL_SECONDS = 0.1
 
 
 def make_local_audio_transcriber(
@@ -119,59 +115,35 @@ async def _transcribe_local_audio(
     segments: list[dict[str, object]] = []
     transcript_chars = 0
     total_duration = 0.0
-    processed = 0
-    start = 0.0
-    while start < MAX_DURATION_SECONDS:
-        if processed >= MAX_SEGMENTS:
-            if await _has_audio_after(ffmpeg, path, start):
-                raise AsrError(
-                    "ASR_AUDIO_TOO_LONG",
-                    f"音频时长超过上限 {int(MAX_DURATION_SECONDS)} 秒",
-                )
+    window = round(SEGMENT_SECONDS * _PCM_SAMPLE_RATE)
+    limit = min(round(MAX_DURATION_SECONDS * _PCM_SAMPLE_RATE), MAX_SEGMENTS * window)
+    for cursor in range(0, limit, window):
+        wanted = min(window, limit - cursor)
+        start = cursor / _PCM_SAMPLE_RATE
+        wav_bytes, raw_pcm, frames = await _decode_window(ffmpeg, path, cursor, wanted)
+        if not frames:
+            if not cursor:
+                raise AsrError("ASR_AUDIO_DECODE_FAILED", "未解码出音频数据")
             break
-        duration = min(SEGMENT_SECONDS, MAX_DURATION_SECONDS - start)
-        if duration <= 0:
-            break
-        text, actual = await _transcribe_span(
-            ffmpeg,
-            path,
-            start,
-            duration,
-            endpoint=endpoint,
-            api_key=api_key,
-            model=model,
-            mode=mode,
-            use_pcm=use_pcm,
+        end = cursor + frames
+        if end == limit and await _has_audio_after(ffmpeg, path, end):
+            raise AsrError("ASR_AUDIO_TOO_LONG", f"音频时长超过限制 {int(limit / _PCM_SAMPLE_RATE)} 秒")
+        text = await _transcribe_decoded(
+            wav_bytes, raw_pcm,
+            endpoint=endpoint, api_key=api_key, model=model, mode=mode, use_pcm=use_pcm,
         )
-        if actual <= 0:
-            if processed == 0:
-                raise AsrError("ASR_AUDIO_DECODE_FAILED", "未解码出音频内容")
-            break
-        processed += 1
-        total_duration = start + actual
+        total_duration = end / _PCM_SAMPLE_RATE
         if text:
             if transcript_chars + len(text) > MAX_TRANSCRIPT_CHARS:
-                raise AsrError("ASR_INCOMPLETE", "转写文本超过输出上限")
+                raise AsrError("ASR_INCOMPLETE", "转写文本超过长度限制")
             segments.append({
                 "start": round(start, 3),
-                "end": round(start + actual, 3),
+                "end": round(total_duration, 3),
                 "text": text,
             })
             transcript_chars += len(text)
-        next_start = start + actual
-        if next_start >= MAX_DURATION_SECONDS - 1e-9:
-            if await _has_audio_after(ffmpeg, path, MAX_DURATION_SECONDS):
-                raise AsrError(
-                    "ASR_AUDIO_TOO_LONG",
-                    f"音频时长超过上限 {int(MAX_DURATION_SECONDS)} 秒",
-                )
+        if frames < wanted:
             break
-        if actual < duration - _EOF_TOLERANCE_SECONDS:
-            # Fast input seek is unreliable past EOF in some containers (e.g. Ogg),
-            # so confirm with an accurate output seek before stopping or continuing.
-            if not await _has_audio_after(ffmpeg, path, next_start):
-                break
-        start = next_start
 
     post_revision = await _changed_revision(path)
     if post_revision != expected_revision_id:
@@ -251,11 +223,38 @@ async def _changed_revision(path: Path) -> str:
         ) from exc
 
 
-async def _has_audio_after(ffmpeg: str, path: Path, offset: float) -> bool:
+async def _has_audio_after(ffmpeg: str, path: Path, offset_frames: int) -> bool:
+    # Seeking directly to EOF may replay codec padding. Start before the
+    # boundary and count samples across it, even for a one-sample overrun.
+    lookback = min(_PCM_SAMPLE_RATE, offset_frames)
     _, _, actual = await _decode_segment(
-        ffmpeg, path, offset, 0.25, accurate_seek=True
+        ffmpeg, path, (offset_frames - lookback) / _PCM_SAMPLE_RATE,
+        lookback / _PCM_SAMPLE_RATE + 0.25, accurate_seek=True,
     )
-    return actual > _SEEK_RESIDUAL_SECONDS
+    frames = round(actual * _PCM_SAMPLE_RATE)
+    if frames < lookback:
+        raise AsrError("ASR_AUDIO_DECODE_FAILED", "无法核实音频结尾")
+    return frames > lookback
+
+
+async def _decode_window(
+    ffmpeg: str, path: Path, start_frame: int, wanted: int,
+) -> tuple[bytes, bytes, int]:
+    start = start_frame / _PCM_SAMPLE_RATE
+    duration = wanted / _PCM_SAMPLE_RATE
+    wav, pcm, actual = await _decode_segment(ffmpeg, path, start, duration)
+    frames = round(actual * _PCM_SAMPLE_RATE)
+    if frames < wanted:
+        # A short input seek is not EOF. Read the same logical window exactly
+        # so the missing samples do not consume another primary ASR segment.
+        wav, pcm, actual = await _decode_segment(ffmpeg, path, start, duration, accurate_seek=True)
+        frames = round(actual * _PCM_SAMPLE_RATE)
+        if frames < wanted and await _has_audio_after(ffmpeg, path, start_frame + frames):
+            raise AsrError("ASR_AUDIO_DECODE_FAILED", "无法连续解码剩余的音频片段")
+    if frames > wanted:
+        pcm = pcm[:wanted * 2]
+        return _as_wav(pcm), pcm, wanted
+    return wav, pcm, frames
 
 
 async def _decode_segment(
@@ -266,10 +265,6 @@ async def _decode_segment(
     *,
     accurate_seek: bool = False,
 ) -> tuple[bytes, bytes, float]:
-    seek_args = ["-t", f"{duration:.3f}"]
-    if start > 0:
-        # Input seek at exactly zero makes ffmpeg drop AAC priming samples.
-        seek_args = ["-ss", f"{start:.3f}", *seek_args]
     args = [
         ffmpeg,
         "-hide_banner",
@@ -279,11 +274,15 @@ async def _decode_segment(
         "-protocol_whitelist",
         _PROTOCOL_WHITELIST,
     ]
+    # Do not input-seek to zero: that discards AAC priming samples. Apply the
+    # duration on the output so decoded padding cannot exceed a requested window.
+    if not accurate_seek and start > 0:
+        args += ["-ss", f"{start:.7f}"]
+    args += ["-i", str(path)]
     if accurate_seek:
-        args += ["-i", str(path), "-ss", f"{start:.3f}", "-t", f"{duration:.3f}"]
-    else:
-        args += [*seek_args, "-i", str(path)]
+        args += ["-ss", f"{start:.7f}"]
     args += [
+        "-t", f"{duration:.7f}",
         "-vn",
         "-map",
         "0:a:0",
@@ -358,8 +357,6 @@ def _parse_wav_segment(wav_bytes: bytes) -> tuple[bytes, bytes, float]:
                     "ASR_AUDIO_DECODE_FAILED", "音频解码结果格式无效"
                 )
             raw = reader.readframes(reader.getnframes())
-    except AsrError:
-        raise
     except (wave.Error, EOFError, ValueError) as exc:
         raise AsrError(
             "ASR_AUDIO_DECODE_FAILED", "音频解码结果无法解析"
@@ -371,44 +368,17 @@ def _parse_wav_segment(wav_bytes: bytes) -> tuple[bytes, bytes, float]:
     return wav_bytes, raw, frame_count / float(_PCM_SAMPLE_RATE)
 
 
-async def _transcribe_span(
-    ffmpeg: str,
-    path: Path,
-    start: float,
-    duration: float,
-    *,
-    endpoint: str,
-    api_key: str,
-    model: str,
-    mode: str,
-    use_pcm: bool,
-) -> tuple[str, float]:
-    wav_bytes, raw_pcm, actual = await _decode_segment(
-        ffmpeg, path, start, duration
-    )
-    if actual <= 0:
-        return "", 0.0
-    text = await _transcribe_decoded(
-        ffmpeg,
-        path,
-        start,
-        actual,
-        wav_bytes,
-        raw_pcm,
-        endpoint=endpoint,
-        api_key=api_key,
-        model=model,
-        mode=mode,
-        use_pcm=use_pcm,
-    )
-    return text, actual
+def _as_wav(pcm: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(_PCM_SAMPLE_RATE)
+        writer.writeframes(pcm)
+    return buffer.getvalue()
 
 
 async def _transcribe_decoded(
-    ffmpeg: str,
-    path: Path,
-    start: float,
-    actual: float,
     wav_bytes: bytes,
     raw_pcm: bytes,
     *,
@@ -436,34 +406,22 @@ async def _transcribe_decoded(
     except AsrError as exc:
         if exc.code != "ASR_TRUNCATED":
             raise
-        if actual <= MIN_SPLIT_SECONDS:
+        frames = len(raw_pcm) // 2
+        if frames <= round(MIN_SPLIT_SECONDS * _PCM_SAMPLE_RATE):
             raise AsrError("ASR_INCOMPLETE", "语音片段转写不完整") from exc
-        half = actual / 2.0
-        first_text, _ = await _transcribe_span(
-            ffmpeg,
-            path,
-            start,
-            half,
-            endpoint=endpoint,
-            api_key=api_key,
-            model=model,
-            mode=mode,
-            use_pcm=use_pcm,
-        )
-        second_text, _ = await _transcribe_span(
-            ffmpeg,
-            path,
-            start + half,
-            actual - half,
-            endpoint=endpoint,
-            api_key=api_key,
-            model=model,
-            mode=mode,
-            use_pcm=use_pcm,
-        )
-        if not first_text.strip() or not second_text.strip():
-            raise AsrError("ASR_INCOMPLETE", "语音片段转写不完整") from exc
-        return f"{first_text}\n{second_text}"
+        # Split the samples already decoded for the failed request. Seeking
+        # again can return short windows and silently lose speech at the join.
+        mid = (frames // 2) * 2
+        texts = []
+        for pcm in (raw_pcm[:mid], raw_pcm[mid:]):
+            part = await _transcribe_decoded(
+                b"" if use_pcm else _as_wav(pcm), pcm,
+                endpoint=endpoint, api_key=api_key, model=model, mode=mode, use_pcm=use_pcm,
+            )
+            if not part.strip():
+                raise AsrError("ASR_INCOMPLETE", "语音片段转写不完整") from exc
+            texts.append(part)
+        return "\n".join(texts)
     return clean_model_text(str(raw or ""))
 
 
