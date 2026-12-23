@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -62,10 +63,16 @@ def _now() -> float:
 
 
 def _number(value: Any) -> float | None:
-    """A stored number, or None for anything else (bool, text, null)."""
+    """A stored finite number, or None for anything else (bool, text, null, NaN, inf)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    return float(value) if math.isfinite(value) else None
+
+
+def stored_count(value: Any) -> int | None:
+    """A stored count clamped at zero, or None when the value is not a finite number."""
+    number = _number(value)
+    return None if number is None else max(int(number), 0)
 
 
 _DEFAULT_BACKOFF = {"failures": 0, "backoff_steps": 0, "until": None, "failed": False}
@@ -393,7 +400,7 @@ class CloudDocStore:
             entry["session"] = {
                 "session_id": session_id,
                 "turn_count": 0,
-                "generation": int(_number(previous.get("generation")) or 0) + 1,
+                "generation": (stored_count(previous.get("generation")) or 0) + 1,
                 "created_at": self._now_fn(),
             }
 
@@ -405,7 +412,7 @@ class CloudDocStore:
             sess = entry.get("session")
             if not sess:
                 return 0
-            sess["turn_count"] = int(_number(sess.get("turn_count")) or 0) + 1
+            sess["turn_count"] = (stored_count(sess.get("turn_count")) or 0) + 1
             return sess["turn_count"]
 
         return await self._mutate(run)
@@ -553,14 +560,14 @@ class CloudDocStore:
             # climbs to 10, and the **first** genuine 403 after that marks the document
             # failed immediately. That is precisely the false freeze to avoid.
             if kind not in ("rate_limited",):
-                b["failures"] = int(_number(b.get("failures")) or 0) + 1
+                b["failures"] = (stored_count(b.get("failures")) or 0) + 1
                 if kind in ("not_found", "forbidden") and b["failures"] >= 3:
                     b["failed"] = True
 
             # The backoff window applies to **every** error, and rate limiting needs it
             # most: slowing down is the right response, freezing is not. The exponent
             # counts the window's own advances, decoupled from failures.
-            steps = int(_number(b.get("backoff_steps")) or 0) + 1
+            steps = (stored_count(b.get("backoff_steps")) or 0) + 1
             b["backoff_steps"] = steps
             b["until"] = t + min(BACKOFF_BASE_SEC * (2 ** min(steps - 1, 10)), BACKOFF_MAX_SEC)
             entry["backoff"] = b
