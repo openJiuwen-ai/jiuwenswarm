@@ -1070,6 +1070,7 @@ async def test_a_malformed_allowlist_survives_binding_and_blocks_a_client_id_cha
 @pytest.mark.asyncio
 async def test_overlapping_restarts_leave_every_saved_app_registered(monkeypatch):
     from agent_gateway.application.optional_channels import OptionalChannels
+    from agent_gateway.startup.deployment_profile import DeploymentProfile
 
     apps = [
         {"enabled": True, "client_id": client_id, "client_secret": "fake", "persistent_agent_id": agent_id}
@@ -1103,6 +1104,12 @@ async def test_overlapping_restarts_leave_every_saved_app_registered(monkeypatch
         homepage_request_dispatched=asyncio.Event(),
         schedule_agent_prewarm_sync=MagicMock(),
         log_stage=MagicMock(),
+        deployment_profile=DeploymentProfile(
+            edition="personal",
+            runtime_profile="",
+            client_mode="websocket",
+            agent_client_type="websocket",
+        ),
     )
     channels.install()
     try:

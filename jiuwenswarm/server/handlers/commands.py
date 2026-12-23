@@ -103,9 +103,42 @@ def _compact_operation_key(request: Any) -> tuple[str, str]:
     return (extract_tenant_key(request), request.session_id or "default")
 
 
-# 每会话只保留最近一个任务；终态条目保留到进程重启，供查询读取；
+# 每会话只保留最近一个任务；终态条目写入任务历史后按有界容量淘汰，
 # 重启后登记丢失，查询按 lost 处理。
+_COMPACT_OPERATIONS_MAX_ENTRIES = 1024
 _COMPACT_OPERATIONS: dict[tuple[str, str], _CompactOperation] = {}
+# 持有后台任务强引用，避免事件循环只弱引用导致任务被丢弃；完成后移除。
+_COMPACT_TASKS: set[asyncio.Task[None]] = set()
+
+
+def _store_compact_operation(
+    operation_key: tuple[str, str],
+    operation: _CompactOperation,
+) -> None:
+    """登记压缩任务；新会话条目超限时淘汰最早终态条目，进行中任务不淘汰。"""
+    if operation_key not in _COMPACT_OPERATIONS:
+        while len(_COMPACT_OPERATIONS) >= _COMPACT_OPERATIONS_MAX_ENTRIES:
+            stale_key = next(
+                (
+                    key
+                    for key, existing in _COMPACT_OPERATIONS.items()
+                    if existing.status not in {"accepted", "running"}
+                ),
+                None,
+            )
+            if stale_key is None:
+                break
+            _COMPACT_OPERATIONS.pop(stale_key, None)
+    _COMPACT_OPERATIONS[operation_key] = operation
+
+
+def _on_compact_task_done(task: asyncio.Task[None]) -> None:
+    _COMPACT_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("[AgentWebSocketServer] command.compact task ended unexpectedly: %s", exc)
 
 # /simplify prompt template — adapted /simplify skill for jiuwenswarm.
 # Guides the agent through three phases: identify changes → three-dimension review
@@ -554,11 +587,13 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
                 extra={"operation_id": operation.operation_id, "status": "running"},
                 mode=params.get("mode", "agent"),
             )
-            _COMPACT_OPERATIONS[operation_key] = operation
+            _store_compact_operation(operation_key, operation)
             # 在请求作用域内捕获租户 Manager：回包后 bind_request_tenant 会清掉
             # services 上的 scoped 槽位，后台任务不能再从 ctx.services 读。
             agent_manager = ctx.services.agent_manager
-            asyncio.create_task(_run_compact_operation(ctx, operation, agent_manager))
+            task = asyncio.create_task(_run_compact_operation(ctx, operation, agent_manager))
+            _COMPACT_TASKS.add(task)
+            task.add_done_callback(_on_compact_task_done)
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
@@ -587,6 +622,7 @@ async def _run_compact_operation(
     params = request.params or {}
     operation.status = "running"
     terminal_extra: dict[str, Any]
+    cancelled = False
     try:
         payload = await _run_compact_core(ctx, agent_manager)
         operation.status = "succeeded"
@@ -597,6 +633,19 @@ async def _run_compact_operation(
             "status": "succeeded",
             "result": operation.result,
             "stats": operation.stats,
+        }
+    except asyncio.CancelledError:
+        cancelled = True
+        logger.warning(
+            "[AgentWebSocketServer] command.compact task cancelled: %s",
+            operation.operation_id,
+        )
+        operation.status = "failed"
+        operation.error = "compaction cancelled"
+        terminal_extra = {
+            "operation_id": operation.operation_id,
+            "status": "failed",
+            "error": {"code": "INTERNAL_ERROR", "message": operation.error},
         }
     except Exception as e:  # noqa: BLE001
         logger.exception("[AgentWebSocketServer] command.compact task failed: %s", e)
@@ -624,6 +673,8 @@ async def _run_compact_operation(
             "[AgentWebSocketServer] compact task terminal record append failed",
             exc_info=True,
         )
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 async def handle_command_compact_status(ctx: RequestContext) -> None:
