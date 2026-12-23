@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CardDetailsToggle, CategoryHeader, MaintenanceIcon, ServiceCardFrame, StatusIcon } from './ServiceCardLayout';
 import { Switch } from '../Switch';
@@ -6,6 +6,25 @@ import { formatRunTimestamp } from './formatRunTimestamp';
 import { pcApi, type KnowledgeMaintenanceRun, type KnowledgeMaintenanceStatus } from '../../services/personalContextApi';
 
 const POLL_MS = 5000;
+type MatchesAction = (view: KnowledgeMaintenanceStatus) => boolean;
+
+function manualRunIds(view: KnowledgeMaintenanceStatus | null) {
+  return [view?.manual, view?.running, ...(view?.history ?? [])]
+    .filter((run): run is KnowledgeMaintenanceRun => run?.kind === 'manual')
+    .map((run) => run.id);
+}
+
+function newManualRun(before: KnowledgeMaintenanceStatus | null): MatchesAction {
+  const known = new Set(manualRunIds(before));
+  return (view) => view.supported && manualRunIds(view).some((id) => !known.has(id));
+}
+
+function stoppedRun(id: string): MatchesAction {
+  return (view) => view.supported && (
+    (view.running !== undefined && (view.running?.id !== id || view.running.status === 'stopping')) ||
+    !!view.history?.some((run) => run.id === id && !!run.ended_at)
+  );
+}
 
 interface KnowledgeMaintenancePanelProps {
   isConnected: boolean;
@@ -21,11 +40,25 @@ export function KnowledgeMaintenancePanel({
   const { t } = useTranslation();
   const [result, setResult] = useState<KnowledgeMaintenanceStatus | null>(null);
   const [writing, setWriting] = useState(false);
-  const [error, setError] = useState(false);
+  const [notice, setNotice] = useState<'requestError' | 'unconfirmedAction' | null>(null);
+  const pendingAction = useRef<MatchesAction | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const revision = useRef(0);
   const writeInFlight = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const lastCompletion = useRef('');
+  const showView = useCallback((view: KnowledgeMaintenanceStatus) => {
+    setResult(view);
+    setReadFailed(false);
+    if (pendingAction.current?.(view)) {
+      pendingAction.current = null;
+      setNotice(null);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isConnected) {
@@ -41,8 +74,7 @@ export function KnowledgeMaintenancePanel({
       try {
         const view = await pcApi.getKnowledgeMaintenance();
         if (disposed || revision.current !== current) return;
-        setResult(view);
-        setReadFailed(false);
+        showView(view);
         const saved = view.history?.slice().reverse().find((run) => run.ended_at && run.batches?.some((item) => item.saved));
         if (saved && lastCompletion.current !== saved.id) {
           if (await refreshKnowledge().catch(() => false)) lastCompletion.current = saved.id;
@@ -56,32 +88,39 @@ export function KnowledgeMaintenancePanel({
     void read();
     const poll = window.setInterval(() => void read(), POLL_MS);
     return () => { disposed = true; revision.current += 1; window.clearInterval(poll); };
-  }, [isConnected, refreshKnowledge]);
+  }, [isConnected, refreshKnowledge, showView]);
 
-  const writeThenRead = async (write: () => Promise<KnowledgeMaintenanceStatus | void>) => {
+  const writeThenRead = async (write: () => Promise<KnowledgeMaintenanceStatus | void>, matches: MatchesAction) => {
     if (writeInFlight.current) return;
     writeInFlight.current = true;
     const current = ++revision.current;
     setWriting(true);
-    setError(false);
+    pendingAction.current = null;
+    setNotice(null);
     try {
       // A lost reply is not a rejected mutation. Reconcile without issuing the command a second time.
       let receipt: KnowledgeMaintenanceStatus | void = undefined;
-      try { receipt = await write(); } catch { if (revision.current === current) setError(true); }
+      try {
+        receipt = await write();
+      } catch (error) {
+        // A disconnect invalidates old reads, not the pending action on this mounted panel.
+        if (!mounted.current) return;
+        // PCS returns an error payload for a definite rejection; transport failures have no such receipt.
+        if (typeof (error as { payload?: { error?: unknown } } | null)?.payload?.error === 'string') {
+          setNotice('requestError');
+        } else {
+          pendingAction.current = matches;
+          setNotice('unconfirmedAction');
+        }
+      }
       if (revision.current !== current) return;
       const view = receipt ?? await pcApi.getKnowledgeMaintenance();
-      if (revision.current === current) {
-        setResult(view);
-        setReadFailed(false);
-      }
+      if (revision.current === current) showView(view);
     } catch {
-      if (revision.current === current) {
-        setError(true);
-        setReadFailed(true);
-      }
+      if (revision.current === current) setReadFailed(true);
     } finally {
       writeInFlight.current = false;
-      setWriting(false);
+      if (mounted.current) setWriting(false);
     }
   };
 
@@ -106,11 +145,11 @@ export function KnowledgeMaintenancePanel({
   const startAction = (
     <button type="button" className="pc-services__action-link" data-testid="personal-context-maintenance-action"
       disabled={!controlsReady || result?.enabled === false || !!queuedManual}
-      onClick={() => void writeThenRead(pcApi.startKnowledgeMaintenance)}>{t('personalContext.maintenance.start')}</button>
+      onClick={() => void writeThenRead(pcApi.startKnowledgeMaintenance, newManualRun(result))}>{t('personalContext.maintenance.start')}</button>
   );
-  const stopAction = (canStop || stopping) && (
+  const stopAction = current && (canStop || stopping) && (
     <button type="button" className="pc-services__action-link" disabled={!controlsReady || stopping}
-      data-testid="personal-context-maintenance-stop" onClick={() => void writeThenRead(pcApi.stopKnowledgeMaintenance)}>
+      data-testid="personal-context-maintenance-stop" onClick={() => void writeThenRead(pcApi.stopKnowledgeMaintenance, stoppedRun(current.id))}>
       {t('personalContext.maintenance.stop')}
     </button>
   );
@@ -120,7 +159,7 @@ export function KnowledgeMaintenancePanel({
       <span className="pc-services__card-freq" aria-hidden="true">{t('personalContext.maintenance.automaticLabel')}</span>
       <Switch checked={result.automatic} disabled={!controlsReady || automaticWriteBlocked}
         title={t(result.automatic ? 'personalContext.maintenance.disableAutomatic' : 'personalContext.maintenance.enableAutomatic')}
-        onChange={(enabled) => void writeThenRead(() => onSetAutomatic(enabled))} />
+        onChange={(enabled) => void writeThenRead(() => onSetAutomatic(enabled), (view) => view.supported && view.automatic === enabled)} />
     </span>
   </>;
   const task = (run: KnowledgeMaintenanceRun) => (
@@ -131,7 +170,7 @@ export function KnowledgeMaintenancePanel({
     <section className="pc-services__maintenance-panel" data-testid="personal-context-maintenance">
       <CategoryHeader icon={<MaintenanceIcon />} title={t('personalContext.maintenance.title')} />
       <div className="pc-services__cards pc-services__maintenance">
-        {error && <div className="pc-services__failure" role="alert">{t('personalContext.maintenance.requestError')}</div>}
+        {notice && <div className="pc-services__failure" role="alert">{t(`personalContext.maintenance.${notice}`)}</div>}
         {statusMessage && <p className="pc-services__result" role="status">{t(statusMessage)}</p>}
         {unavailable ? <div className="pc-services__empty">
           <p className="pc-services__empty-text">{t('personalContext.maintenance.unavailable')}</p>

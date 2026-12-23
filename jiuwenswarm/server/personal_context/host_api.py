@@ -800,7 +800,8 @@ class PersonalContextHostAPI:
         self._vision_selection_revision = 0
         self._maintenance_foreground_busy = foreground_busy or (lambda: False)
         self._maintenance_open = True
-        self._manual_maintenance_admissions: set[asyncio.Task[dict[str, object]]] = set()
+        # A revoked admission stays tracked until its protected disk I/O has settled.
+        self._manual_maintenance_admissions: dict[asyncio.Task[dict[str, object]], bool] = {}
         self._maintenance_driver: asyncio.Task[None] | None = None
         self._maintenance_wake = asyncio.Event()
         self._refresh_error_language()
@@ -866,9 +867,10 @@ class PersonalContextHostAPI:
     def _set_maintenance_access(self, enabled: bool) -> Any | None:
         if not enabled:
             # A request waiting on disk before shutdown must not enter a later, reopened runtime.
-            for admission in self._manual_maintenance_admissions:
-                admission.cancel()
-            self._manual_maintenance_admissions.clear()
+            for admission, revoked in self._manual_maintenance_admissions.items():
+                if not revoked and not admission.done():
+                    self._manual_maintenance_admissions[admission] = True
+                    admission.cancel()
         maintenance = self._maintenance_host()
         if maintenance is not None:
             maintenance.set_access(
@@ -877,6 +879,22 @@ class PersonalContextHostAPI:
                 foreground_busy=self._maintenance_foreground_busy,
             )
         return maintenance
+
+    async def _drain_revoked_maintenance(self, timeout_seconds: float) -> float:
+        pending = {task for task, revoked in self._manual_maintenance_admissions.items() if revoked and not task.done()}
+        if not pending:
+            return timeout_seconds
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+        # wait observes children without cancelling their cleanup on timeout or outer cancellation.
+        _, unfinished = await asyncio.wait(pending, timeout=timeout_seconds)
+        remaining = deadline - loop.time()
+        if unfinished or remaining <= 0:
+            _raise_host_error(
+                "PersonalContext maintenance admission did not settle before shutdown",
+                status_name="CONTEXT_PROACTIVE_RUNTIME_TIMEOUT",
+            )
+        return remaining
 
     def _sync_knowledge_maintenance(self) -> None:
         if self._set_maintenance_access(self._maintenance_master_enabled()) is None:
@@ -931,18 +949,22 @@ class PersonalContextHostAPI:
             self._begin_knowledge_maintenance(maintenance, automatic=False),
             name="personal-context-manual-maintenance-admission",
         )
-        self._manual_maintenance_admissions.add(admission)
+        self._manual_maintenance_admissions[admission] = False
         try:
-            return await admission
-        except asyncio.CancelledError:
-            caller = asyncio.current_task()
-            if admission not in self._manual_maintenance_admissions and caller is not None and not caller.cancelling():
-                _raise_host_error(
-                    "PersonalContext maintenance was disabled during admission", reason="maintenance_disabled"
-                )
-            raise
+            try:
+                result = await admission
+            except asyncio.CancelledError:
+                caller = asyncio.current_task()
+                if not self._manual_maintenance_admissions[admission] or (caller and caller.cancelling()):
+                    raise
+            else:
+                if not self._manual_maintenance_admissions[admission]:
+                    return result
+            _raise_host_error(
+                "PersonalContext maintenance was disabled during admission", reason="maintenance_disabled"
+            )
         finally:
-            self._manual_maintenance_admissions.discard(admission)
+            self._manual_maintenance_admissions.pop(admission)
 
     async def stop_knowledge_maintenance(self) -> dict[str, object]:
         maintenance = self._maintenance_host()
@@ -1511,8 +1533,11 @@ class PersonalContextHostAPI:
         if not isinstance(enabled, bool):
             _raise_host_error("enabled must be a boolean", reason="parameter_invalid")
         async with self._operation_lock:
-            if enabled and not (self._stored_config or {}).get("master_enabled"):
-                self._refresh_error_language()
+            if enabled:
+                # A previously cancelled/timed-out disable may still have outstanding cleanup.
+                await self._drain_revoked_maintenance(_STOP_TIMEOUT_SECONDS)
+                if not (self._stored_config or {}).get("master_enabled"):
+                    self._refresh_error_language()
             first_start = self._stored_config is None
             if self._stored_config is None:
                 stored = _initial_stored_config(collection_enabled=enabled)
@@ -1533,10 +1558,9 @@ class PersonalContextHostAPI:
                         await self._personal_context.start_agent_use()
                     else:
                         self._set_maintenance_access(False)
+                        remaining = await self._drain_revoked_maintenance(_STOP_TIMEOUT_SECONDS)
                         await self._personal_context.stop_agent_use()
-                        await self._personal_context.stop_collection(
-                            timeout_seconds=_STOP_TIMEOUT_SECONDS
-                        )
+                        await self._personal_context.stop_collection(timeout_seconds=remaining)
 
                 async def rollback_master() -> None:
                     if enabled:
@@ -2296,6 +2320,7 @@ class PersonalContextHostAPI:
         """Load the file once when needed and start the configured Core."""
 
         async with self._operation_lock:
+            await self._drain_revoked_maintenance(_STOP_TIMEOUT_SECONDS)
             self._maintenance_open = True
             if self._config is None:
                 raw = await asyncio.to_thread(_read_yaml, self._config_path)
@@ -2370,14 +2395,13 @@ class PersonalContextHostAPI:
         async with self._operation_lock:
             self._maintenance_open = False
             self._sync_knowledge_maintenance()
+            remaining = await self._drain_revoked_maintenance(timeout_seconds)
             if self._maintenance_driver is not None:
                 self._maintenance_driver.cancel()
                 await asyncio.gather(self._maintenance_driver, return_exceptions=True)
                 self._maintenance_driver = None
             try:
-                await self._personal_context.deactivate_runtime(
-                    timeout_seconds=timeout_seconds
-                )
+                await self._personal_context.deactivate_runtime(timeout_seconds=remaining)
             except asyncio.CancelledError:
                 raise
             except BaseException as exc:

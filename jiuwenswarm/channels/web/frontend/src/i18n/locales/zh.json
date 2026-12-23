@@ -4707,6 +4707,7 @@
       "tokensEstimated": "用量约 {{count}} Token",
       "tokensIncomplete": "（部分请求未返回用量）",
       "tokens": "使用 {{count}} Token",
+      "unconfirmedAction": "未收到操作回执，请以当前维护状态为准。",
       "requestError": "操作未完成，请稍后重试。",
       "invalidSettings": "请检查维护工作量设置。",
       "validationDetails": "具体校验意见",

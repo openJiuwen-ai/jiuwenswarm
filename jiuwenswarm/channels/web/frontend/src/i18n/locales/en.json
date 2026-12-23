@@ -4710,6 +4710,7 @@
       "tokensEstimated": "Estimated tokens used: {{count}}",
       "tokensIncomplete": "(Usage missing for some requests)",
       "tokens": "Tokens used: {{count}}",
+      "unconfirmedAction": "No confirmation was received for this action. Check the current status.",
       "requestError": "The action could not finish. Try again later.",
       "invalidSettings": "Check the maintenance workload limits.",
       "validationDetails": "Validation details",
