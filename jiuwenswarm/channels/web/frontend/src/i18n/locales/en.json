@@ -4496,6 +4496,7 @@
       "failureCode": "Error code {{code}}",
       "validationFailureCounts": "Scanned {{total}} · Completed {{completed}} · Confirmed errors {{failed}}",
       "failureFileUnknown": "No specific file was identified as the cause of this run stopping. Retry or check the run log if it fails again.",
+      "failureCauseSeparateFromFile": "The files below had read or conversion errors. No file was confirmed as the cause of this run stopping.",
       "currentFileFailures": "Files with confirmed errors in this run",
       "failureUnpublished": "{{count}} other item(s) were not published because this run stopped",
       "quarantinedFiles": "Files awaiting a retry (including earlier runs)",

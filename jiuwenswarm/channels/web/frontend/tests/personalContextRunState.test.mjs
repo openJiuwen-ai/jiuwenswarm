@@ -465,6 +465,16 @@ test('validation distinguishes proven files, unpublished items and model request
   } });
   assert.ok(unknown.markup.includes('personalContext.services.failureFileUnknown'));
   assert.deepEqual(unknown.failureItems, []);
+  const independentFile = { ...diagnostic, item_ref: 'unreadable.pdf', message: 'File could not be read', kind: 'current_file' };
+  const withFile = await renderStatus({ runState: 'failed', failed: 2, result: {
+    total_items: 3, last_error_stage: 'validation', quarantined_items: 0,
+    item_errors: [independentFile], omitted_item_errors: 1,
+  } });
+  assert.deepEqual(withFile.failureItems, [{ ref: independentFile.item_ref, message: independentFile.message }]);
+  assert.ok(withFile.markup.includes('personalContext.services.failureCauseSeparateFromFile'));
+  assert.ok(!withFile.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.equal(withFile.failureOmitted, 'personalContext.services.failureOmitted:1');
+  assert.ok(!withFile.markup.includes('personalContext.services.quarantinedFiles'));
   const request = await renderStatus({ runState: 'failed', result: {
     last_error_stage: 'pipeline', item_errors: [{ ...diagnostic, kind: 'request', message: 'Model unavailable' }],
   } });

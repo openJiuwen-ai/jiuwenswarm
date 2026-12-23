@@ -4494,6 +4494,7 @@
       "failureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 失败 {{failed}} 项",
       "validationFailureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 已确认错误 {{failed}} 项",
       "failureFileUnknown": "导致本轮中止的问题未定位到具体文件。请重试；若仍失败，请查看运行日志。",
+      "failureCauseSeparateFromFile": "下列文件有读取或转换问题，但没有证据表明是这些问题导致了本轮中止。",
       "currentFileFailures": "本轮确认的文件问题",
       "failureUnpublished": "另有 {{count}} 项因本轮中止未发布",
       "quarantinedFiles": "待重试文件（含此前采集记录）",
