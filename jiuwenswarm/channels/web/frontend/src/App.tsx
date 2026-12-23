@@ -251,6 +251,7 @@ import {
 } from './utils/frontendPlatform';
 import {
   createConversationSession,
+  isRuntimeCapacityError,
   isWorkspaceQuotaError,
   parsePersistSessionCommand,
 } from './multi-session/state/createConversationSession';
@@ -822,11 +823,11 @@ function AppContent({
   const [authToastVisible, setAuthToastVisible] = useState(false);
   const [securityAlertVisible, setSecurityAlertVisible] = useState(false);
   const [securityAlertContent, setSecurityAlertContent] = useState('');
-  /** 新建会话失败提示（配额满等）：配额场景带「空间/申请扩容」超链接与申请扩容按钮。 */
+  /** 新建会话失败提示（配额满、并发已满等）：配额场景带「空间/申请扩容」超链接与申请扩容按钮。 */
   const [createErrorNotice, setCreateErrorNotice] = useState<{
     title: string;
     message?: string;
-    kind?: 'quota' | 'generic';
+    kind?: 'quota' | 'capacity' | 'generic';
   } | null>(null);
   const [externalCliInstallStatuses, setExternalCliInstallStatuses] = useState<ExternalCliInstallStatuses>({});
   const [hasVisitedAgents, setHasVisitedAgents] = useState(false);
@@ -4557,13 +4558,20 @@ function AppContent({
       useChatStore.getState().setThinking(NEW_CONVERSATION_ID, false);
       console.error('Failed to create application plugin conversation:', error);
       const quotaHit = isWorkspaceQuotaError(error);
+      const capacityHit = isRuntimeCapacityError(error);
       setCreateErrorNotice(
         quotaHit
           ? {
               title: t('multiSession.errors.quotaExceededTitle'),
               kind: 'quota',
             }
-          : { title: t('multiSession.errors.create'), kind: 'generic' },
+          : capacityHit
+            ? {
+                title: t('multiSession.errors.capacityTitle'),
+                message: t('multiSession.errors.capacity'),
+                kind: 'capacity',
+              }
+            : { title: t('multiSession.errors.create'), kind: 'generic' },
       );
       return null;
     } finally {
@@ -4868,16 +4876,25 @@ function AppContent({
         console.error('Failed to create conversation:', error);
         const quotaHit = isWorkspaceQuotaError(error);
         const jevConfigRequired = (error as WebError | undefined)?.code === 'JEV_CONFIGURATION_REQUIRED';
+        const capacityHit = isRuntimeCapacityError(error);
         setCreateErrorNotice(
           quotaHit
             ? {
                 title: t('multiSession.errors.quotaExceededTitle'),
                 kind: 'quota',
               }
-            : {
-                title: t(jevConfigRequired ? 'chat.modelSelector.jevConfigurationRequired' : 'multiSession.errors.create'),
-                kind: 'generic',
-              },
+            : capacityHit
+              ? {
+                  title: t('multiSession.errors.capacityTitle'),
+                  message: t('multiSession.errors.capacity'),
+                  kind: 'capacity',
+                }
+              : {
+                  title: t(
+                    jevConfigRequired ? 'chat.modelSelector.jevConfigurationRequired' : 'multiSession.errors.create',
+                  ),
+                  kind: 'generic',
+                },
         );
       } finally {
         creatingSessionRef.current = false;

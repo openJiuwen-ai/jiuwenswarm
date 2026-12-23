@@ -6656,7 +6656,9 @@
       "create": "创建对话失败",
       "send": "发送消息失败",
       "quotaExceededTitle": "工作空间已满",
-      "quotaExceeded": "无法创建新对话。请先到「<space>空间</space>」清理可删除文件，或<expand>申请扩容</expand>后再试。"
+      "quotaExceeded": "无法创建新对话。请先到「<space>空间</space>」清理可删除文件，或<expand>申请扩容</expand>后再试。",
+      "capacityTitle": "并发已满",
+      "capacity": "无法创建新对话。当前 Agent 的并发已满，或暂时没有可用的运行实例，请稍后再试；如持续出现，请联系管理员调整并发配置。"
     }
   },
   "subagent": {

@@ -131,6 +131,28 @@ export function isNoPodAvailableError(error: unknown): boolean {
   return NO_POD_AVAILABLE_HINTS.some((hint) => text.includes(hint));
 }
 
+/**
+ * Runtime Manager 的容量类错误：Scope 并发已满（`SCOPE_FULL`），或没有可用 Pod
+ * （`NO_POD_AVAILABLE`：冷启动、达到 max_pods、外部供给池耗尽）。
+ * 文案线索取自 agent-runtime 的对外错误消息；Gateway 同样会把错误码折叠成
+ * `SERVICE_UNAVAILABLE`，所以同时用文案兜底识别。
+ */
+const RUNTIME_CAPACITY_CODES = ['SCOPE_FULL', 'NO_POD_AVAILABLE'];
+const RUNTIME_CAPACITY_HINTS = [
+  'SCOPE_FULL',
+  'at concurrency limit',
+  'reached max_pods',
+  '外部供给池已耗尽',
+  ...NO_POD_AVAILABLE_HINTS,
+];
+
+export function isRuntimeCapacityError(error: unknown): boolean {
+  const code = errorCode(error);
+  if (code !== undefined && RUNTIME_CAPACITY_CODES.includes(code)) return true;
+  const text = errorText(error);
+  return RUNTIME_CAPACITY_HINTS.some((hint) => text.includes(hint));
+}
+
 export function isAlreadyExistsError(error: unknown): boolean {
   return errorCode(error) === 'ALREADY_EXISTS';
 }
