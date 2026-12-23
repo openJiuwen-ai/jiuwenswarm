@@ -34,7 +34,7 @@ repair_request 的 mode 从宿主契约读取，不能由技能自行授权；�
 7. N7 恢复使用原身份、inputs、tcid 和 task_states；同会话租约只允许身份匹配的本次断点接管。
    恢复不重新装配、不调用 prepare_rerun、不清原节点桶。
 8. N8 首次执行采集声明及技能源文件原始字节指纹，恢复重新读取比较；新增/删除/重命名及文案、
-   注释变化均拒绝。工作文件不计入执行定义；不可验证定义或控制状态时拒绝恢复，禁止 fresh。
+   注释变化均拒绝。独立清单 turbo/accelerators.json 中的阶段 display_name 只用于展示，能按原格式逐字节还原的清单在校验前去除此字段；其他格式保留原文件校验。工作文件不计入执行定义；不可验证定义或控制状态时拒绝恢复，禁止 fresh。
 9. N9 can_pause 默认 true，AbortError 透传；false 在暂停信号外发前终止并返回
    `failed/success=false/error=该段不支持人工中断`，不触发 fallback，不保留本次卡片/断点。
    CancelledError 始终立即透传。外层统一授权和业务提问保持既有权限边界。

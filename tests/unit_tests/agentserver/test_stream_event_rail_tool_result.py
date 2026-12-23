@@ -13,7 +13,11 @@ import pytest
 from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
-from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+from openjiuwen.core.single_agent.rail.base import InvokeInputs, ToolCallInputs
+from openjiuwen.core.sys_operation import LocalWorkConfig, OperationMode
+from openjiuwen.core.sys_operation.local.fs_operation import FsOperation
+from openjiuwen.harness.tools.todo import TodoCreateTool, TodoListTool, TodoModifyTool
+from openjiuwen.harness.tools.todo_store import TodoItems, TodoResult, TodoSnapshot
 
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     JiuSwarmStreamEventRail,
@@ -21,11 +25,21 @@ from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     _structured_tool_result_payload,
     extract_tool_interrupt,
 )
+from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
+    SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY,
+)
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
     MAX_TOOL_TEXT_CHARS,
 )
 from jiuwenswarm.agents.harness.common.tools.deepresearch.execution import (
     EXECUTION_SCHEMA,
+)
+from jiuwenswarm.agents.harness.flash.tools.flash_todo import UnifiedTodoTool
+from jiuwenswarm.server.runtime.skill_turbo.context_binding import (
+    reset_skill_turbo_context,
+)
+from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import (
+    get_skill_turbo_outer_todo_active,
 )
 
 
@@ -64,6 +78,211 @@ def _ctx(session: _FakeSession, *, exception: object = None):
             tool_result=SimpleNamespace(success=False, data=None, error=""),
         ),
     )
+
+
+async def _invoke_turn(rail, session, query, sid="sess-1"):
+    ctx = SimpleNamespace(session=session, agent=None, extra={}, inputs=InvokeInputs(query=query, conversation_id=sid))
+    await rail.before_invoke(ctx)
+    await rail.after_invoke(ctx)
+
+
+async def _turbo_state(rail, session, *, active=None, name="skill_acceleration_exec"):
+    ctx = _ctx(session)
+    ctx.inputs.tool_name = ctx.inputs.tool_call.name = name
+    if active is not None:
+        ctx.extra[SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY] = active
+    try:
+        await rail.before_tool_call(ctx)
+        return get_skill_turbo_outer_todo_active()
+    finally:
+        reset_skill_turbo_context(ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row, expected", [
+    ({"status": "pending"}, True),
+    ({"status": "in_progress"}, True),
+    ({"status": "completed"}, False),
+    ({"status": "pending", "meta_data": {"persistent": True}}, False),
+    ({"status": "pending", "generation_token": "old"}, False),
+])
+async def test_turbo_uses_current_committed_todo_plan(monkeypatch, row, expected):
+    rail = JiuSwarmStreamEventRail()
+    session = _FakeSession()
+    session.get_state = lambda key: "current"
+    snapshot = TodoSnapshot([{"id": "ppt", **row}], "plan", 2)
+    load = AsyncMock(return_value=TodoItems(snapshot))
+    monkeypatch.setattr(rail, "_main_todo_tool", SimpleNamespace(load_todos=load))
+    monkeypatch.setattr(rail, "_rebind_runtime_cwd", lambda **kwargs: None)
+    await _invoke_turn(rail, session, "制作PPT")
+    ctx = _ctx(session)
+    ctx.inputs.tool_name = ctx.inputs.tool_call.name = "todo"
+    ctx.inputs.tool_result = TodoResult({}, snapshot, commit_state="not_needed")
+    await rail.after_tool_call(ctx)
+    assert await _turbo_state(rail, session) is None
+    ctx.inputs.tool_result = TodoResult({}, snapshot, commit_state="committed")
+    await rail.after_tool_call(ctx)
+    for active in (True, False):
+        assert await _turbo_state(rail, session, active=active) is active
+    assert await _turbo_state(rail, session, name="bash") is None
+    load.assert_not_awaited()
+    assert await _turbo_state(rail, session) is expected
+    load.assert_awaited_once_with("sess-1")
+    load.return_value = TodoItems(TodoSnapshot(snapshot.todos, "replacement", 3))
+    assert await _turbo_state(rail, session) is None
+    load.return_value = TodoItems(TodoSnapshot(snapshot.todos, "plan", 1))
+    assert await _turbo_state(rail, session) is None
+
+
+@pytest.mark.asyncio
+async def test_turbo_ignores_late_todo_commit(monkeypatch):
+    rail = JiuSwarmStreamEventRail()
+    session = _FakeSession()
+    session.get_state = lambda key: None
+    monkeypatch.setattr(rail, "_rebind_runtime_cwd", lambda **kwargs: None)
+    await _invoke_turn(rail, session, "制作PPT")
+    latest = TodoSnapshot([{"id": "ppt", "status": "completed"}], "plan", 2)
+    stale = TodoSnapshot([{"id": "ppt", "status": "pending"}], "plan", 1)
+    load = AsyncMock(return_value=TodoItems(stale))
+    monkeypatch.setattr(rail, "_main_todo_tool", SimpleNamespace(load_todos=load))
+    for snapshot in (latest, stale):
+        ctx = _ctx(session)
+        ctx.inputs.tool_name = ctx.inputs.tool_call.name = "todo"
+        ctx.inputs.tool_result = TodoResult({}, snapshot, commit_state="committed")
+        await rail.after_tool_call(ctx)
+    assert await _turbo_state(rail, session) is None
+    load.return_value = TodoItems(latest)
+    assert await _turbo_state(rail, session) is False
+
+
+@pytest.mark.asyncio
+async def test_turbo_discards_resume_read_after_new_request(monkeypatch):
+    rail = JiuSwarmStreamEventRail()
+    session = _FakeSession()
+    session.get_state = lambda key: None
+    monkeypatch.setattr(rail, "_rebind_runtime_cwd", lambda **kwargs: None)
+    snapshot = TodoSnapshot([{"id": "ppt", "status": "pending"}], "plan", 1)
+    load = AsyncMock(return_value=TodoItems(snapshot))
+    monkeypatch.setattr(rail, "_main_todo_tool", SimpleNamespace(load_todos=load))
+    await _invoke_turn(rail, session, "继续")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_read(sid):
+        started.set()
+        await release.wait()
+        return TodoItems(snapshot)
+
+    load.side_effect = delayed_read
+    pending = asyncio.create_task(_turbo_state(rail, session))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await _invoke_turn(rail, session, "新的需求")
+    finally:
+        release.set()
+    assert await pending is None
+    load.reset_mock()
+    assert await _turbo_state(rail, session) is None
+    load.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_turbo_loads_real_main_todo_only_for_owned_turn(monkeypatch, tmp_path):
+    rail = JiuSwarmStreamEventRail()
+    session = _FakeSession()
+    session.get_state = lambda key: None
+    fs = FsOperation("fs", OperationMode.LOCAL, "test", LocalWorkConfig())
+    operation = SimpleNamespace(fs=lambda: fs)
+    todo = UnifiedTodoTool({
+        "create": TodoCreateTool(operation, str(tmp_path)),
+        "modify": TodoModifyTool(operation, str(tmp_path)),
+    }, language="zh")
+    rail._main_todo_tool = TodoListTool(operation, str(tmp_path))
+    monkeypatch.setattr(rail, "_rebind_runtime_cwd", lambda **kwargs: None)
+    await _invoke_turn(rail, session, "制作PPT，再写邮件")
+    ctx = _ctx(session)
+    ctx.inputs.tool_name = ctx.inputs.tool_call.name = "todo"
+    ctx.inputs.tool_result = await todo.invoke(
+        {"action": "create", "todos": [{"id": "ppt", "content": "制作PPT"}, {"id": "mail", "content": "写邮件"}]},
+        session=session,
+    )
+    await rail.after_tool_call(ctx)
+    assert await _turbo_state(rail, session) is True
+    assert await _turbo_state(rail, _FakeSession()) is None
+    await _invoke_turn(rail, session, "另做一份旅游PPT")
+    assert await _turbo_state(rail, session) is None
+    await _invoke_turn(rail, session, "继续")
+    assert await _turbo_state(rail, session) is True
+    ctx = _ctx(session)
+    ctx.inputs.tool_name = ctx.inputs.tool_call.name = "todo"
+    ctx.inputs.tool_result = await todo.invoke(
+        {"action": "modify", "modify_action": "update",
+         "todos": [{"id": "ppt", "status": "completed"}, {"id": "mail", "status": "completed"}]},
+        session=session,
+    )
+    await rail.after_tool_call(ctx)
+    assert await _turbo_state(rail, session) is False
+
+
+@pytest.mark.asyncio
+async def test_flash_supplement_restores_turbo_outer_plan_until_new_request(monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import bind_turn_request, reset_turn_request
+    from jiuwenswarm.agents.harness.flash.rails.flash_stream_event_rail import FlashStreamEventRail
+    from jiuwenswarm.agents.harness.flash.rails.flash_todo_rail import FlashTodoRail
+
+    rail = FlashStreamEventRail()
+    flash = FlashTodoRail()
+    flash.bind_task_outputs(rail.publish_tasks)
+    session = _FakeSession()
+    session.get_state = lambda key: None
+    items = TodoItems(TodoSnapshot([
+        {"id": "ppt", "content": "制作PPT", "status": "in_progress"},
+        {"id": "mail", "content": "发送邮件", "status": "pending"},
+    ], "plan", 2))
+    monkeypatch.setattr(flash, "_load_todo_items", AsyncMock(return_value=items))
+    monkeypatch.setattr(rail, "_main_todo_tool", SimpleNamespace(load_todos=AsyncMock(return_value=items)))
+    monkeypatch.setattr(rail, "_rebind_runtime_cwd", lambda **kwargs: None)
+    ctx = SimpleNamespace(session=session, agent=None, extra={}, inputs=InvokeInputs(
+        query="把大纲改成五页", conversation_id=session.get_session_id(),
+    ))
+    token = bind_turn_request(request_id="supplement", is_supplement=True)
+    try:
+        await rail.before_invoke(ctx)
+        await flash.before_invoke(ctx)
+        assert any(frame.type == "task.update" for frame in session.outputs)
+        assert await _turbo_state(rail, session) is True
+    finally:
+        reset_turn_request(token)
+        await flash.after_invoke(ctx)
+        await rail.after_invoke(ctx)
+
+    await _invoke_turn(rail, session, "另做一份旅游PPT")
+    assert await _turbo_state(rail, session) is None
+
+
+@pytest.mark.asyncio
+async def test_turbo_resume_isolated_from_new_turn_and_other_sessions(monkeypatch):
+    rail = JiuSwarmStreamEventRail()
+    session, other = _FakeSession(), _FakeSession()
+    session.get_state = other.get_state = lambda key: None
+    snapshot = TodoSnapshot([{"id": "ppt", "status": "pending"}], "plan", 1)
+    load = AsyncMock(return_value=TodoItems(snapshot))
+    monkeypatch.setattr(rail, "_main_todo_tool", SimpleNamespace(load_todos=load))
+    monkeypatch.setattr(rail, "_rebind_runtime_cwd", lambda **kwargs: None)
+    await _invoke_turn(rail, session, "继续")
+    await _invoke_turn(rail, other, "新的需求", "sess-2")
+    load.reset_mock()
+    assert await _turbo_state(rail, other) is None
+    load.assert_not_awaited()
+    assert await _turbo_state(rail, session) is True
+    snapshot.read_authoritative = False
+    assert await _turbo_state(rail, session) is None
+    load.side_effect = OSError("unavailable")
+    assert await _turbo_state(rail, session) is None
+    await _invoke_turn(rail, session, "新的需求")
+    load.reset_mock()
+    assert await _turbo_state(rail, session) is None
+    load.assert_not_awaited()
 
 
 @pytest.mark.asyncio
