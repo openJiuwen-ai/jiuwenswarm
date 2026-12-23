@@ -82,6 +82,27 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
             "workspace": str(store.workspace_dir),
             "resource": stored["OAUTH_RESOURCE"],
         }
+    else:
+        try:
+            record = provider("mcp_state").get_mcp_record(name)
+        except Exception:  # noqa: BLE001 - state lookup is optional
+            record = None
+        if isinstance(record, dict) and record.get("bootstrap_secret") and record.get("url"):
+            resolver.oauth_binding = {
+                "name": name,
+                "workspace": str(store.workspace_dir),
+                "resource": str(record["url"]),
+                "bootstrap_secret": str(record["bootstrap_secret"]),
+                "token_endpoint": str(record.get("token_endpoint") or ""),
+                "revocation_endpoint": str(record.get("revocation_endpoint") or ""),
+            }
+        elif (isinstance(record, dict) and record.get("url")
+              and stored.get("OAUTH_TOKEN_ENDPOINT")):
+            resolver.oauth_binding = {
+                "name": name,
+                "workspace": str(store.workspace_dir),
+                "resource": str(record["url"]),
+            }
     return resolver
 
 
@@ -285,9 +306,12 @@ def build_mcp_server_config(
                 for k, v in headers.items()
             }
         binding = getattr(credential_resolver, "oauth_binding", None)
-        if isinstance(binding, dict) and isinstance(headers, dict) and any(
-            str(k).lower() == "authorization" and v == "Bearer ${OAUTH_ACCESS_TOKEN}"
-            for k, v in headers.items()
+        bootstrap_binding = isinstance(binding, dict) and bool(binding.get("bootstrap_secret"))
+        if isinstance(binding, dict) and isinstance(headers, dict) and (
+            bootstrap_binding or any(
+                str(k).lower() == "authorization" and v == "Bearer ${OAUTH_ACCESS_TOKEN}"
+                for k, v in headers.items()
+            )
         ):
             if binding.get("resource") != url or entry.get("dynamic_token_url"):
                 logger.warning("[mcp-config] OAuth grant does not match connection '%s'; skipping", name)

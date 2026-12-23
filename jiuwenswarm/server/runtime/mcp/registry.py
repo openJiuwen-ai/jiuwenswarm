@@ -1018,7 +1018,7 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         for key in (
             "url", "headers", "command", "args", "env",
             "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
-            "cwd",
+            "cwd", "auth_mode", "token_endpoint", "revocation_endpoint", "bootstrap_secret",
         ):
             if key in rec:
                 mcp_entry[key] = rec[key]

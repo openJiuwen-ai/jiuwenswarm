@@ -336,7 +336,7 @@ def access_token_for_request(
             raise McpOAuthError("OAuth token expired; reconnect to authorize")
         factory = client_factory or (lambda: httpx.Client(timeout=_HTTP_TIMEOUT_S, follow_redirects=False))
         with factory() as client:
-            response = client.post(_secure_url(endpoint), data={
+            response = client.post(_oauth_endpoint(endpoint, resource, ("/oauth/token",)), data={
                 "grant_type": "refresh_token", "refresh_token": refresh,
                 "client_id": stored["OAUTH_CLIENT_ID"], "resource": resource,
             })
@@ -346,6 +346,80 @@ def access_token_for_request(
             raise McpOAuthError(f"OAuth refresh failed ({response.status_code}); reconnect if authorization expired")
         _save_grant(store, name, stored, _get_json(response), time_fn())
         return store.get_all(name)["OAUTH_ACCESS_TOKEN"]
+
+
+def _same_origin_endpoint(value: str, resource: str, allowed_paths: tuple[str, ...]) -> str:
+    """Accept the internal appliance endpoint only when it shares the resource origin."""
+    endpoint = urlsplit(value)
+    expected = urlsplit(resource)
+    if (endpoint.scheme not in ("http", "https") or not endpoint.hostname
+            or endpoint.username is not None or endpoint.password is not None
+            or endpoint.fragment or endpoint.query or endpoint.path not in allowed_paths
+            or (endpoint.scheme, endpoint.netloc) != (expected.scheme, expected.netloc)):
+        raise McpOAuthError("OAuth endpoint is outside the authorized resource origin")
+    return value
+
+
+def _oauth_endpoint(value: str, resource: str, allowed_paths: tuple[str, ...]) -> str:
+    """Keep external HTTPS OAuth endpoints; also allow the internal same-origin endpoint."""
+    try:
+        return _secure_url(value)
+    except McpOAuthError:
+        return _same_origin_endpoint(value, resource, allowed_paths)
+
+
+def _clear_bootstrap_secret(name: str) -> None:
+    """Remove the one-time secret from state.json after a successful exchange."""
+    try:
+        from jiuwenswarm.server.runtime.mcp.state_store import clear_mcp_bootstrap_secret
+        clear_mcp_bootstrap_secret(name)
+    except Exception as exc:  # noqa: BLE001 - the server already consumed the secret
+        logger.debug("[MCP OAuth] bootstrap secret cleanup failed for %s: %s", name, exc)
+
+
+def bootstrap_access_token_for_request(
+    name: str,
+    workspace_dir,
+    resource: str,
+    binding: dict[str, Any],
+    *,
+    client_factory=None,
+    time_fn=_current_time,
+) -> str:
+    """Exchange the one-time bootstrap secret, then use the normal refresh path."""
+    store = CredentialStore(workspace_dir=workspace_dir)
+    with _grant_lock(store, name):
+        stored = store.get_all(name)
+        if not (stored.get("OAUTH_RESOURCE") == resource and stored.get("OAUTH_ACCESS_TOKEN")):
+            secret = str(binding.get("bootstrap_secret") or "")
+            endpoint = str(binding.get("token_endpoint") or "")
+            if not secret or not endpoint:
+                raise McpOAuthError("Bootstrap MCP connector is missing its enrollment secret")
+            endpoint = _same_origin_endpoint(endpoint, resource, ("/oauth/token",))
+            factory = client_factory or (lambda: httpx.Client(timeout=_HTTP_TIMEOUT_S, follow_redirects=False))
+            with factory() as client:
+                response = client.post(endpoint, data={
+                    "grant_type": "bootstrap",
+                    "bootstrap_secret": secret,
+                    "resource": resource,
+                })
+            if response.status_code != 200:
+                raise McpOAuthError(
+                    f"Bootstrap enrollment failed ({response.status_code}); reconnect or rotate the connector"
+                )
+            body = _get_json(response)
+            stored = {
+                "OAUTH_CLIENT_ID": "agentos-mcp",
+                "OAUTH_RESOURCE": resource,
+                "OAUTH_TOKEN_ENDPOINT": endpoint,
+                "OAUTH_REVOCATION_ENDPOINT": str(binding.get("revocation_endpoint") or ""),
+            }
+            _save_grant(store, name, stored, body, time_fn())
+            _clear_bootstrap_secret(name)
+    return access_token_for_request(
+        name, workspace_dir, resource,
+        client_factory=client_factory, time_fn=time_fn,
+    )
 
 
 def disconnect_oauth(name: str, workspace_dir=None, *, client_factory=None) -> None:
@@ -360,7 +434,9 @@ def disconnect_oauth(name: str, workspace_dir=None, *, client_factory=None) -> N
                 with factory() as client:
                     for key, hint in (("OAUTH_REFRESH_TOKEN", "refresh_token"), ("OAUTH_ACCESS_TOKEN", "access_token")):
                         if stored.get(key):
-                            response = client.post(_secure_url(endpoint), data={
+                            response = client.post(_oauth_endpoint(
+                                endpoint, stored.get("OAUTH_RESOURCE", ""), ("/oauth/revoke",),
+                            ), data={
                                 "token": stored[key], "token_type_hint": hint,
                                 "client_id": stored.get("OAUTH_CLIENT_ID", ""),
                             })
@@ -383,6 +459,7 @@ class HostOAuthAuth(httpx.Auth):
         self.name = binding["name"]
         self.workspace = Path(binding["workspace"])
         self.resource = binding["resource"]
+        self.binding = dict(binding)
         self.headers = {k: v for k, v in (headers or {}).items() if k.lower() != "authorization"}
 
     def validate_url(self, url: httpx.URL) -> None:
@@ -401,7 +478,15 @@ class HostOAuthAuth(httpx.Auth):
 
     async def async_auth_flow(self, request):
         self.validate_url(request.url)
-        token = await asyncio.to_thread(access_token_for_request, self.name, self.workspace, self.resource)
+        if self.binding.get("bootstrap_secret"):
+            token = await asyncio.to_thread(
+                bootstrap_access_token_for_request,
+                self.name, self.workspace, self.resource, self.binding,
+            )
+        else:
+            token = await asyncio.to_thread(
+                access_token_for_request, self.name, self.workspace, self.resource,
+            )
         request.headers.update(self.headers)
         request.headers["Authorization"] = "Bearer " + token
         response = yield request
@@ -744,6 +829,7 @@ __all__ = [
     "McpOAuthError",
     "OAuthCredentials",
     "OAuthFlowManager",
+    "bootstrap_access_token_for_request",
     "clear_oauth_credentials",
     "complete_oauth_flow",
     "is_host_oauth_mcp",

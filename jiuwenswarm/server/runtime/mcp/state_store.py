@@ -314,7 +314,7 @@ def upsert_mcp_record(
         for k in (
             "transport", "url", "headers", "command", "args", "env",
             "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
-            "cwd",
+            "cwd", "auth_mode", "token_endpoint", "revocation_endpoint", "bootstrap_secret",
         ):
             if k not in entry:
                 continue
@@ -390,6 +390,23 @@ def set_mcp_state_if(name: str, *, expected: str, state: str) -> bool:
         return True
 
 
+def clear_mcp_bootstrap_secret(name: str) -> bool:
+    """Remove the one-time enrollment secret after the connector is activated."""
+    n = str(name or "").strip()
+    if not n:
+        return False
+    with _lock:
+        st = _load()
+        record = st.get("mcp", {}).get(n)
+        if not isinstance(record, dict) or "bootstrap_secret" not in record:
+            return False
+        record.pop("bootstrap_secret", None)
+        if record.get("auth_mode") == "bootstrap":
+            record["auth_mode"] = "oauth"
+        _save(st)
+        return True
+
+
 def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | None:
     """Convert a state.json MCP record into an mcp.servers-shaped dict.
 
@@ -417,7 +434,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     for k in (
         "url", "headers", "command", "args", "env",
         "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
-        "cwd",
+        "cwd", "auth_mode", "token_endpoint", "revocation_endpoint", "bootstrap_secret",
     ):
         if k in record and record[k] is not None:
             entry[k] = record[k]
@@ -524,6 +541,7 @@ __all__ = [
     "remove_mcp_record",
     "set_mcp_state",
     "set_mcp_state_if",
+    "clear_mcp_bootstrap_secret",
     "set_mcp_enabled",
     "replace_default_mcps",
     "record_to_mcp_entry",
