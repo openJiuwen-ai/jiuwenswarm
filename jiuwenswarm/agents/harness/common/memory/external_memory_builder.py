@@ -22,7 +22,7 @@ from .external_memory_config import (
     build_openjiuwen_provider_config,
     get_external_memory_config,
 )
-from .config import _load_config, get_embed_config
+from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -342,6 +342,8 @@ def _build_jiuwen_sdk_config_dict(
     # ---- LLM (reuse jiuwenswarm models.defaults) ---- #
     llm_creds = _jiuwenswarm_llm_creds(full_config)
     embed_creds = get_embed_config() or {}
+    if not is_embed_enabled(embed_creds):
+        embed_creds = {}
 
     globals_: Dict[str, Any] = {
         "vector_enabled": True,

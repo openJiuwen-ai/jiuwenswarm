@@ -1221,6 +1221,31 @@
         "unknown": "操作失败，请重试。"
       }
     },
+    "vector": {
+      "tab": "向量模型",
+      "tabHelp": "配置用于记忆检索、知识库等场景的向量模型，最多添加一个。",
+      "configTitle": "向量模型配置",
+      "add": "添加向量模型",
+      "edit": "编辑向量模型",
+      "empty": "尚未配置向量模型",
+      "emptyDescription": "添加一个向量模型，填写服务地址、模型名称或部署 ID 以及 API Key。",
+      "maxReached": "最多只能添加一个向量模型",
+      "limitHint": "最多可添加 {{count}} 个向量模型。",
+      "deleteTitle": "删除向量模型？",
+      "deleteMessage": "删除后将清除当前向量模型配置，依赖向量模型的功能将不可用。",
+      "enabled": "启用向量模型",
+      "enabledDescription": "关闭后，依赖向量模型的功能将不可用。",
+      "enabledStatus": "已启用",
+      "disabledStatus": "已停用",
+      "baseUrl": "Base URL",
+      "baseUrlPlaceholder": "例如：https://api.example.com/v1",
+      "baseUrlInvalid": "请输入有效的 HTTP 或 HTTPS 地址，且不含账号信息",
+      "model": "模型",
+      "modelPlaceholder": "模型名或部署 ID",
+      "apiKey": "API Key",
+      "apiKeyPlaceholder": "请输入 API Key",
+      "apiKeyKeepPlaceholder": "已配置，留空保持不变"
+    },
     "affinity": {
       "noSupportingModel": "目前没有支持算力亲和的模型，请先在“模型”中配置。"
     },

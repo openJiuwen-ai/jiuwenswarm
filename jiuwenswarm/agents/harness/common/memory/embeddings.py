@@ -39,15 +39,21 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             model: Optional[str] = None,
             base_url: Optional[str] = None
     ):
-        from .config import get_embed_config
+        from .config import get_embed_config, is_embed_enabled
 
         embed_config = get_embed_config()
+        enabled = is_embed_enabled(embed_config)
 
-        self.api_key = api_key or os.getenv("EMBED_KEY") or os.getenv("EMBED_API_KEY") or embed_config.get("api_key",
-                                                                                                           "")
-        self.model = model or os.getenv("EMBED_MODEL") or os.getenv("EMBEDDING_MODEL") or embed_config.get("model", "")
-        self.base_url = base_url or os.getenv("EMBED_BASE") or os.getenv("EMBED_BASE_URL") or embed_config.get(
-            "base_url", "")
+        if not enabled:
+            self.api_key = api_key or ""
+            self.model = model or ""
+            self.base_url = base_url or ""
+        else:
+            self.api_key = api_key or os.getenv("EMBED_KEY") or os.getenv("EMBED_API_KEY") or embed_config.get("api_key",
+                                                                                                               "")
+            self.model = model or os.getenv("EMBED_MODEL") or os.getenv("EMBEDDING_MODEL") or embed_config.get("model", "")
+            self.base_url = base_url or os.getenv("EMBED_BASE") or os.getenv("EMBED_BASE_URL") or embed_config.get(
+                "base_url", "")
 
         if self.base_url and self.base_url.endswith("/embeddings"):
             self.base_url = self.base_url.rsplit("/embeddings", 1)[0]
@@ -151,13 +157,18 @@ async def create_embedding_provider(
     Returns:
         Embedding provider instance
     """
-    from .config import get_embed_config
+    from .config import get_embed_config, is_embed_enabled
 
     if provider == "mock":
         return MockEmbeddingProvider()
 
     embed_config = get_embed_config()
-    embed_key = os.getenv("EMBED_KEY") or os.getenv("EMBED_API_KEY") or embed_config.get("api_key", "")
+    embed_enabled = is_embed_enabled(embed_config)
+    embed_key = (
+        os.getenv("EMBED_KEY") or os.getenv("EMBED_API_KEY") or embed_config.get("api_key", "")
+        if embed_enabled
+        else ""
+    )
 
     if embed_key:
         return OpenAICompatibleEmbeddingProvider(
@@ -165,6 +176,9 @@ async def create_embedding_provider(
             model=model or os.getenv("EMBED_MODEL") or os.getenv("EMBEDDING_MODEL") or embed_config.get("model"),
             base_url=os.getenv("EMBED_BASE") or os.getenv("EMBED_BASE_URL") or embed_config.get("base_url")
         )
+
+    if not embed_enabled:
+        logger.info("Embedding model is disabled, using mock provider")
 
     if fallback == "mock":
         logger.warning("Embedding API key not found, using mock provider")

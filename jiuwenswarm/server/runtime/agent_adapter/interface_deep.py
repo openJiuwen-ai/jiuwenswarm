@@ -331,6 +331,7 @@ from jiuwenswarm.agents.harness.common.cua_factory import build_cua_agent_config
 from jiuwenswarm.agents.harness.common.memory.config import (
     clear_config_cache,
     get_memory_mode,
+    is_embed_enabled,
     is_memory_enabled,
     is_proactive_memory,
 )
@@ -12778,8 +12779,8 @@ class JiuWenSwarmDeepAdapter:
         api_key 取 sha256 截断，不明文比较。
         """
         embed = config.get("embed") if isinstance(config, dict) else None
-        if not isinstance(embed, dict):
-            return ""
+        if not isinstance(embed, dict) or not is_embed_enabled(embed):
+            return "disabled"
         api_key = str(embed.get("embed_api_key") or "")
         base_url = str(embed.get("embed_base_url") or "").strip()
         # 与 provider 侧归一化一致：去尾 /embeddings 再去尾斜杠
@@ -12943,6 +12944,8 @@ class JiuWenSwarmDeepAdapter:
                     )
                 return rail
             embed_config = config.get("embed") if isinstance(config, dict) else None
+            if not isinstance(embed_config, dict) or not is_embed_enabled(embed_config):
+                embed_config = {}
             has_api_key = (
                 embed_config.get("embed_api_key") if isinstance(embed_config, dict) else None
             )

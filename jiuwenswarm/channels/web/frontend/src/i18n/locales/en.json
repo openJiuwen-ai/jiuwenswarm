@@ -1221,6 +1221,31 @@
         "unknown": "The operation failed. Please retry."
       }
     },
+    "vector": {
+      "tab": "Vector model",
+      "tabHelp": "Configure the vector model used for memory retrieval, knowledge bases, and similar features. One model can be added.",
+      "configTitle": "Vector model configuration",
+      "add": "Add vector model",
+      "edit": "Edit vector model",
+      "empty": "No vector model configured",
+      "emptyDescription": "Add a vector model with its service URL, model name or deployment ID, and API key.",
+      "maxReached": "Only one vector model can be added",
+      "limitHint": "You can add up to {{count}} vector model.",
+      "deleteTitle": "Delete vector model?",
+      "deleteMessage": "Deleting removes the current vector model configuration and disables features that depend on it.",
+      "enabled": "Enable vector model",
+      "enabledDescription": "When off, features that depend on the vector model are unavailable.",
+      "enabledStatus": "Enabled",
+      "disabledStatus": "Disabled",
+      "baseUrl": "Base URL",
+      "baseUrlPlaceholder": "e.g. https://api.example.com/v1",
+      "baseUrlInvalid": "Enter a valid HTTP or HTTPS URL without credentials",
+      "model": "Model",
+      "modelPlaceholder": "Model name or deployment ID",
+      "apiKey": "API Key",
+      "apiKeyPlaceholder": "Enter API key",
+      "apiKeyKeepPlaceholder": "Configured; leave blank to keep unchanged"
+    },
     "affinity": {
       "noSupportingModel": "No configured model supports affinity. Configure one in Models first."
     },

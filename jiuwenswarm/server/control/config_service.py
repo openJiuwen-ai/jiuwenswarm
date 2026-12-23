@@ -170,6 +170,7 @@ _CONFIG_SET_ENV_MAP = {
     "vision_enabled": "VISION_ENABLED",
     "email_address": "EMAIL_ADDRESS",
     "email_token": "EMAIL_TOKEN",
+    "embed_enabled": "EMBED_ENABLED",
     "embed_api_key": "EMBED_API_KEY",
     "embed_api_base": "EMBED_API_BASE",
     "embed_model": "EMBED_MODEL",
@@ -535,6 +536,7 @@ def get_panel() -> dict[str, Any]:
         param_key: (environment.get(env_key) or "")
         for param_key, env_key in _CONFIG_SET_ENV_MAP.items()
     }
+    payload["embed_enabled"] = payload.get("embed_enabled") or "true"
     # Decrypt at the configuration owner; Gateway may use a different provider.
     asr_key = payload.get("asr_api_key")
     if asr_key:

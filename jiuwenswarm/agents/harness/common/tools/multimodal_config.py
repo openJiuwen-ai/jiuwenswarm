@@ -35,7 +35,12 @@ def _parse_bool(val: Any, default: bool = False) -> bool:
 
 def _get_embed_config(config_base: dict[str, Any]) -> dict[str, Any]:
     embed = config_base.get("embed", {})
-    return embed if isinstance(embed, dict) else {}
+    if not isinstance(embed, dict):
+        return {}
+    enabled = embed.get("embed_enabled")
+    if enabled is None or enabled == "":
+        enabled = os.getenv("EMBED_ENABLED", True)
+    return embed if _parse_bool(enabled, default=True) else {}
 
 
 def _get_model_config(config_base: dict[str, Any], model_type: str) -> dict[str, Any]:

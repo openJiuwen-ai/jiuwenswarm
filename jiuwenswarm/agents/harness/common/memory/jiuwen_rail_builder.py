@@ -78,7 +78,7 @@ from .channel_access import (
     memory_access_allowed,
     memory_tool_allowed,
 )
-from .config import _load_config, get_embed_config
+from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -383,6 +383,8 @@ def _inject_sdk_creds_and_root(
 
     llm = _jiuwenswarm_llm_creds(full_config) or {}
     embed = get_embed_config() or {}
+    if not is_embed_enabled(embed):
+        embed = {}
     cred_defaults = {
         "llm_base_url": llm.get("base_url", ""),
         "llm_api_key": llm.get("api_key", ""),

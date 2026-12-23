@@ -73,6 +73,10 @@ def _global_embedding_values() -> tuple[str | None, str | None, str | None]:
     embed = config.get("embed") if isinstance(config, dict) else None
     if not isinstance(embed, dict):
         return None, None, None
+    from jiuwenswarm.agents.harness.common.memory.config import is_embed_enabled
+
+    if not is_embed_enabled(embed):
+        return None, None, None
     model = str(embed.get("embed_model") or "").strip()
     base_url = str(
         embed.get("embed_base_url") or embed.get("embed_api_base") or ""
