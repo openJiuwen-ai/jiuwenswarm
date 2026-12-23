@@ -16347,7 +16347,6 @@ class JiuWenSwarmDeepAdapter:
         if preserve_active_model:
             omitted_fields["model"] = model
             deep_cfg.model = None
-        from jiuwenswarm.common.eval_mode import is_eval_mode
         from jiuwenswarm.server.runtime.agent_adapter.rail_registration import (
             build_rail_registration_meta,
             resolve_rail_registration_bus,
