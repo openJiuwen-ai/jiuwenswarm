@@ -1510,12 +1510,17 @@
       "fetchModelsFailedUsingPreset": "模型列表拉取失败：{{error}}。当前展示提供商预设模型",
       "fetchModelsInvalidResponse": "提供商模型列表响应格式不正确",
       "fetchModelsUnrecognizedResult": "提供商返回了未识别的模型列表来源或原因",
+      "customModelsUnavailable": "未能获取模型列表，请手动填写模型 ID",
+      "customModelsUnavailableWithReason": "未能获取模型列表（{{reason}}），请手动填写模型 ID",
       "fetchReasons": {
         "noEndpoint": "该提供商未提供模型列表接口",
         "apiKeyRequired": "填写 API Key 后可拉取最新模型",
         "remoteFailed": "远端拉取失败或返回为空",
         "remoteAuthFailed": "API Key 无效或鉴权方式不符（HTTP 401/403）",
-        "remoteRateLimited": "远端限流（HTTP 429），请稍后重试"
+        "remoteRateLimited": "远端限流（HTTP 429），请稍后重试",
+        "remoteHttpError": "远端返回 HTTP {{status}}",
+        "unexpectedBody": "提供商返回的内容不是模型列表",
+        "empty": "提供商未返回任何模型"
       },
       "vendorGroups": {
         "token_plan": "Token Plan",
