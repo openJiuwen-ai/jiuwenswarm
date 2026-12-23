@@ -104,6 +104,13 @@ function Test-SafeDataRootLink([string]$LinkPath) {
         if (-not [IO.Path]::IsPathRooted($target)) { $target=Join-Path (Split-Path $LinkPath -Parent) $target }
         $resolved=Full-Path $target
     } catch { return $false }
+    # Windows PowerShell 5.1 has no recursive link resolution, so a chained
+    # junction (data root -> junction -> install/OS directory) would pass the
+    # checks below only because they inspect the first hop. Reject any resolved
+    # target that is itself a reparse point: fail closed on chained links.
+    try {
+        if ([IO.File]::GetAttributes((Long-Path $resolved)) -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    } catch { return $false }
     if ($resolved.Equals($LinkPath,[StringComparison]::OrdinalIgnoreCase)) { return $false }
     if (Inside $resolved $InstallDir) { return $false }
     foreach ($blocked in @($env:SystemRoot,$env:ProgramFiles,${env:ProgramFiles(x86)})) {
