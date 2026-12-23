@@ -6,14 +6,16 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 from datetime import date
 from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "packages" / "ptc-v8-native"
@@ -55,6 +57,13 @@ def check_wheel(path: Path, name: str, tag: str) -> str:
         return version
 
 
+def tool_path(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise FileNotFoundError(f"{name} not found on PATH")
+    return os.path.abspath(path)
+
+
 def build_native(target: str, stage: Path, python_lib: Path | None) -> Path:
     env = dict(os.environ, PYO3_PYTHON=sys.executable)
     flags = []
@@ -69,7 +78,7 @@ def build_native(target: str, stage: Path, python_lib: Path | None) -> Path:
         # Rust's lld-link shim already selects the COFF driver. Invoke rust-lld
         # directly so rustc's explicit "-flavor link" is applied only once.
         sysroot = subprocess.check_output(
-            ["rustc", "--print", "sysroot"], text=True
+            [tool_path("rustc"), "--print", "sysroot"], text=True
         ).strip()
         linker = Path(sysroot) / "lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
         wrapper = stage / "lld-link"
@@ -85,7 +94,7 @@ def build_native(target: str, stage: Path, python_lib: Path | None) -> Path:
     dest = stage / target
     subprocess.run(
         [
-            "maturin",
+            tool_path("maturin"),
             "build",
             "--release",
             "--locked",
@@ -105,17 +114,17 @@ def build_native(target: str, stage: Path, python_lib: Path | None) -> Path:
 
 
 def bundle(
-    main: Path,
+    main_wheel: Path,
     python_lib: Path | None,
     output: Path,
     stage: Path,
     macos_wheel: Path | None = None,
 ) -> None:
-    version = check_wheel(main, "workswarm", "py3-none-any")
+    version = check_wheel(main_wheel, "workswarm", "py3-none-any")
     native_version = tomllib.loads(
         (NATIVE / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]["version"]
-    files = [main]
+    files = [main_wheel]
     platforms = []
     for target, platform_tag in TARGETS.items():
         if target == MAC_TARGET and python_lib is None:
@@ -136,17 +145,17 @@ def bundle(
         "version": version,
         "ptc_version": native_version,
         "ptc_platforms": platforms,
-        "wheel_sha256": hashes[main.name],
+        "wheel_sha256": hashes[main_wheel.name],
         "sha256": hashes,
     }
-    with ZipFile(main) as wheel:
+    with ZipFile(main_wheel) as wheel:
         identity = "jiuwenswarm/_worker_build_identity.json"
         if identity in wheel.namelist():
             info["swarm_commit"] = json.loads(wheel.read(identity))["source_commit"]
     readme = (
         f"Included PTC platforms: {', '.join(platforms)}\n"
         "Use a fresh CPython 3.11 environment with network access and Git.\n"
-        f"python -m pip install ./{main.name}\n"
+        f"python -m pip install ./{main_wheel.name}\n"
         f"python -m pip install --no-index --find-links=. jiuwenswarm-ptc-v8=={native_version}\n"
         "python -m pip check\n"
         "Run jiuwenswarm-init for first use, then jiuwenswarm-start after setting the environment.\n"
@@ -203,7 +212,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         python_lib = args.python_lib.resolve() if args.python_lib else None
         bundle(args.wheel, python_lib, args.output, Path(tmp).resolve(), args.macos_wheel)
-    print(args.output)
+    sys.stdout.write(f"{args.output}\n")
 
 
 if __name__ == "__main__":

@@ -58,7 +58,7 @@ def test_wrong_architecture_preserves_previous_bundle(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("include_mac", [False, True])
-def test_windows_builds_three_targets_and_can_reuse_mac(tmp_path, monkeypatch, include_mac):
+def test_windows_builds_three_targets_and_can_reuse_mac(tmp_path, monkeypatch, include_mac, capsys):
     main = make_wheel(tmp_path, "workswarm", "1.2.3", "py3-none-any")
     output = tmp_path / "windows.zip"
     version = builder.tomllib.loads((builder.NATIVE / "pyproject.toml").read_text())[
@@ -78,6 +78,7 @@ def test_windows_builds_three_targets_and_can_reuse_mac(tmp_path, monkeypatch, i
     calls = []
 
     def run(command, *, env, check):
+        assert command[0] == str(tmp_path / "maturin")
         target = command[command.index("--target") + 1]
         calls.append(target)
         assert check and "--locked" in command
@@ -94,8 +95,10 @@ def test_windows_builds_three_targets_and_can_reuse_mac(tmp_path, monkeypatch, i
     monkeypatch.setattr(builder.platform, "machine", lambda: "AMD64")
     monkeypatch.delenv("PYO3_CROSS_LIB_DIR", raising=False)
     monkeypatch.delenv("PTC_RUST_LLD", raising=False)
+    monkeypatch.setattr(builder.shutil, "which", lambda name: str(tmp_path / name))
     monkeypatch.setattr(builder.subprocess, "run", run)
     builder.main()
+    assert capsys.readouterr().out == f"{output}\n"
     assert sorted(calls) == sorted(expected)
     with ZipFile(output) as package:
         prefix = package.namelist()[0].split("/")[0] + "/"

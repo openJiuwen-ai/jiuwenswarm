@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import logging
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -38,13 +39,17 @@ def rebuild_wheel(wheel: Path, identity: str | None, staging: Path | None) -> No
                 if staging is not None and suffix in WINDOWS_BINARIES:
                     content = (staging / f"{index}{suffix}").read_bytes()
                 elif identity and suffix in {".so", ".dylib"}:
+                    tool = shutil.which("codesign")
+                    if tool is None:
+                        raise FileNotFoundError("codesign not found on PATH")
+                    codesign = Path(tool).absolute()
                     binary = Path(directory) / Path(entry.filename).name
                     binary.write_bytes(content)
                     subprocess.run(
-                        ["codesign", "--force", "--timestamp", "--sign", identity, str(binary)],
+                        [codesign, "--force", "--timestamp", "--sign", identity, str(binary)],
                         check=True,
                     )
-                    subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True)
+                    subprocess.run([codesign, "--verify", "--strict", str(binary)], check=True)
                     content = binary.read_bytes()
                 target.writestr(entry, content)
         output.replace(wheel)
