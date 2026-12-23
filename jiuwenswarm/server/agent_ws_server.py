@@ -484,6 +484,23 @@ class AgentWebSocketServer(WorkerExecutionHost):
                 ),
             )
 
+    async def _send_reject_frame(
+        self, ws: Any, send_lock: asyncio.Lock, wire: Any, method: Any
+    ) -> None:
+        """Send a rejected-method error frame, tolerating an already-closed peer."""
+        try:
+            async with send_lock:
+                await send_wire_payload(ws, wire)
+        except WebSocketConnectionClosed as send_exc:
+            logger.info(
+                "[AgentWebSocketServer] WebSocket 已关闭，method 拒绝帧未发送: %s",
+                format_ws_diagnostics(
+                    {"method": method},
+                    describe_ws_peer(ws),
+                    describe_ws_exception(send_exc),
+                ),
+            )
+
     async def _handle_message(
         self, ws: Any, raw: str | bytes, send_lock: asyncio.Lock
     ) -> None:
@@ -511,8 +528,7 @@ class AgentWebSocketServer(WorkerExecutionHost):
             channel_id=data.get("channel") or data.get("channel_id"),
         )
         if error_wire is not None:
-            async with send_lock:
-                await send_wire_payload(ws, error_wire)
+            await self._send_reject_frame(ws, send_lock, error_wire, method)
             return
         try:
             env = E2AEnvelope.from_dict(data)
@@ -537,8 +553,9 @@ class AgentWebSocketServer(WorkerExecutionHost):
                     channel_id=legacy.get("channel_id"),
                 )
                 if error_wire is not None:
-                    async with send_lock:
-                        await send_wire_payload(ws, error_wire)
+                    await self._send_reject_frame(
+                        ws, send_lock, error_wire, legacy.get("req_method")
+                    )
                     return
                 request = _payload_to_request(legacy)
             else:
