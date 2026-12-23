@@ -308,7 +308,9 @@ class WorkerEventStore:
                     record.round_settled = True
                 interaction = str(body.get("interaction_id") or body.get("control_id")
                                   or (body.get("request_id") if "ask_user" in event else "") or "")
-                if interaction and any(kind in event for kind in ("ask_user", "permission", "approval", "interrupted")):
+                if event == "chat.ask_user_question_expired":
+                    record.interactions.pop(interaction, None)
+                elif interaction and any(kind in event for kind in ("ask_user", "permission", "approval", "interrupted")):
                     record.interactions[interaction] = copy.deepcopy(body)
                     record.is_processing = True
                 execution_terminal = "runtime.completed" in event or "chat.error" in event

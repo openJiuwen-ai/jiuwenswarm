@@ -23,6 +23,8 @@ class AgentRequest(ProtocolAgentRequest):
     """Shared request fields with the local method type used by dispatch."""
 
     req_method: ReqMethod | str | None = None
+    # Server-local only. None for live dispatch, () for cold resume, (old, new) for a rotated Skill intent.
+    approval_handoff: tuple[int, ...] | None = field(default=None, init=False, repr=False, compare=False)
     # Server-local only. Inbound transports populate params, never this lease.
     trusted_chat_params: ChatParamsSnapshot | None = field(default=None, repr=False, compare=False)
 

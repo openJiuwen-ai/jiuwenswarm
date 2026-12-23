@@ -19417,6 +19417,12 @@ class JiuWenSwarmDeepAdapter:
             }})
         if is_client_tool_resume(request.params):
             validate_client_tool_answers(self._loop_session_of_instance(), inputs.get("query"))
+        if getattr(request, "approval_handoff", None) is not None:
+            from jiuwenswarm.server.web_approval import validate_checkpoint
+
+            if self._enable_auto_permission or not isinstance(inputs.get("query"), InteractiveInput):
+                raise ValueError("permission_card_expired")
+            validate_checkpoint(request, self.paused_interaction_events(), self._loop_session_of_instance())
         if (self._enable_auto_permission
                 and str(request.params.get("source") or "").strip() == "permission_interrupt"):
             validate_permission_answer_items(request.params.get("answers"))

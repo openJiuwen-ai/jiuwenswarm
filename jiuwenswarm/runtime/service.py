@@ -677,9 +677,18 @@ class AgentRuntime:
         return False
 
     async def _mark_pending_interaction(self, event: RuntimeEvent) -> None:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if event.event_type == "chat.ask_user_question_expired":
+            source = payload.get("source")
+            control_id = payload.get("request_id")
+            if (source in ("subagent_skill_load", "subagent_tool_permission")
+                    and isinstance(control_id, str) and control_id.startswith(f"{source}_")
+                    and event.session_id):
+                self._session_coordinator.answered_interaction(event.session_id, control_id)
+                await self._clear_pending_interaction(event.session_id, control_id)
+            return
         if event.event_type not in USER_INTERACTION_EVENTS:
             return
-        payload = event.payload if isinstance(event.payload, dict) else {}
         await self._mark_pending_interaction_id(
             event.session_id or "default",
             str(payload.get("request_id") or ""),
@@ -2838,6 +2847,10 @@ class AgentRuntime:
                 _agent_execution=_agent_execution,
             )) as events:
                 async for event in events:
+                    if event.event_type == "chat.ask_user_question" and request.channel_id == "web":
+                        from jiuwenswarm.server.web_approval import remember
+
+                        await asyncio.to_thread(remember, request, event.payload)
                     yield event
 
     async def _stream_under_tenant(
@@ -2890,9 +2903,15 @@ class AgentRuntime:
                 raise RuntimeStateError("session is closing or closed")
         await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
-        if (
-            work_kind is SessionWorkKind.CONTROL_INPUT
-            and self._defer_stale_ask_user_to_chat(request)
+        cold_approval = False
+        if (work_kind is SessionWorkKind.CONTROL_INPUT and request.channel_id == "web"
+                and request.params.get("source") == "permission_interrupt"):
+            from jiuwenswarm.server.web_approval import claim
+
+            live = self._has_control_target(request.session_id, self._control_ids(request))
+            cold_approval = await asyncio.to_thread(claim, request, live=live)
+        if work_kind is SessionWorkKind.CONTROL_INPUT and (
+            cold_approval or self._defer_stale_ask_user_to_chat(request)
         ):
             work_kind = (
                 SessionWorkKind.CHAT_STREAM

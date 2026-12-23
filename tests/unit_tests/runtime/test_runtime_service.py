@@ -6594,3 +6594,42 @@ async def test_chat_runtime_works_without_duplex_plugin(monkeypatch, streaming):
     assert events[-1].event_type == "chat.final"
     assert events[-1].is_complete
     assert manager.foreground_calls == ["begin", "end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["subagent_skill_load", "subagent_tool_permission"])
+async def test_expired_child_question_releases_only_its_own_wait(source: str) -> None:
+    control_id = f"{source}_probe"
+    admission = SessionRunAdmission()
+    session_id = "expiry-session"
+
+    class ExpiringAgent(FakeAgent):
+        async def process_message_stream(self, request: AgentRequest):
+            for event in ("chat.ask_user_question", "chat.ask_user_question_expired"):
+                yield AgentResponseChunk(
+                    request_id=request.request_id, channel_id=request.channel_id,
+                    payload={"event_type": event, "request_id": control_id, "source": source},
+                )
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id=request.channel_id,
+                payload={"event_type": "chat.final", "content": "timeout"}, is_complete=True,
+            )
+
+    manager = FakeAgentManager()
+    manager.agent = ExpiringAgent()
+    runtime = AgentRuntime(
+        agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController(),
+        admission_controller=admission,
+    )
+    request = AgentRequest(
+        request_id="expiring", channel_id="web", session_id=session_id, req_method=ReqMethod.CHAT_SEND,
+        params={"query": "ask", "mode": "agent", "work_mode": "work"}, is_stream=True,
+    )
+    try:
+        events = [event.event_type async for event in runtime.stream(request, trigger_hook=False)]
+        assert events[-2:] == ["chat.ask_user_question_expired", "chat.final"]
+        assert not admission.has_pending_interaction(session_id)
+        assert not runtime._session_coordinator.unanswered_interactions(session_id)
+        assert await admission.try_begin_heartbeat(session_id, "after-timeout")
+    finally:
+        await runtime.close()
