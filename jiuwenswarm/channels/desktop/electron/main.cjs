@@ -38,16 +38,8 @@ const FRONTEND_HOST = '127.0.0.1';
 // one instance index occupies all five ports (+ index * 1000).
 const BASE_PORTS = { agentServer: 18092, gatewayApi: 19000, gatewayInternal: 19001, frontend: 5173, officeTls: 5443 };
 // Aligned with desktop_app.STARTUP_TIMEOUT_SECONDS: gateway binds the API port only
-// after its ~60s agent-connect budget, so this must stay above that. Cold starts
-// on machines with real-time antivirus scanning have been measured at 47-277s
-// end to end; allow an override for slow hosts and diagnostics.
-function envPositiveIntMs(name, fallback) {
-  const raw = process.env[name];
-  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
-}
-const STARTUP_TIMEOUT_MS = envPositiveIntMs('WORKSWARM_STARTUP_TIMEOUT_MS', 300_000);
+// after its ~60s agent-connect budget, so this must stay above that.
+const STARTUP_TIMEOUT_MS = 120_000;
 const isFrontendOnly = process.env.JIUWENSWARM_ELECTRON_FRONTEND_ONLY === '1' || (() => {
   try { return fsSync.existsSync(path.join(__dirname, '.frontend-only')); } catch { return false; }
 })();
@@ -482,7 +474,8 @@ async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_
       const response = await net.fetch(url);
       if (response.ok) {
         const payload = await response.json();
-        if (payload?.ok === true && payload?.data?.agent_ready === true) return;
+        const ready = payload?.data?.agent_ready ?? payload?.agent_ready;
+        if (payload?.ok !== false && ready === true) return;
       }
     } catch {
       // Gateway may still be binding or closing connections; retry until deadline.
@@ -494,7 +487,7 @@ async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_
   }
 }
 
-function runToExit(command, args, { cwd, timeoutMs = STARTUP_TIMEOUT_MS } = {}) {
+function runToExit(command, args, { cwd } = {}) {
   const name = 'workspace-prepare';
   return new Promise((resolve, reject) => {
     assertServiceStartAllowed();
@@ -515,17 +508,8 @@ function runToExit(command, args, { cwd, timeoutMs = STARTUP_TIMEOUT_MS } = {}) 
       shell: false,
     });
     serviceProcesses.set(name, child);
-    // The preparation step used to sit outside every startup budget: a hung
-    // migration blocked the launcher forever with no diagnostic.
-    const timer = setTimeout(() => {
-      console.error(`[electron] workspace preparation timed out after ${STARTUP_TIMEOUT_MS}ms`);
-      try { child.kill('SIGKILL'); } catch { /* already gone */ }
-      reject(new Error(`${command} workspace preparation timed out after ${STARTUP_TIMEOUT_MS}ms`));
-    }, timeoutMs);
-    timer.unref?.();
-    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('error', reject);
     child.once('exit', code => {
-      clearTimeout(timer);
       if (code === 0) resolve();
       else reject(new Error(`${command} workspace preparation exited with code ${code ?? 'signal'}`));
     });
@@ -988,30 +972,17 @@ function signalServiceTree(child, signal) {
           ...(signal === 'SIGKILL' ? ['--force'] : []),
         ]);
         const helper = spawn(command, args, { windowsHide: true, stdio: 'ignore', cwd: serviceWorkingDirectory(), env: child.spawnEnvironment || process.env });
-        const forceTreeKill = () => {
-          try {
-            spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).unref();
-          } catch { /* tree already gone */ }
-        };
         child.frontDetachPromise = new Promise((resolve, reject) => {
           // The helper starts its own budget after Python has initialized.
           const timer = setTimeout(() => {
             helper.kill();
-            forceTreeKill();
             reject(new Error('Front detach helper exceeded deadline'));
           }, timeout + 2_000);
-          helper.once('error', error => {
-            clearTimeout(timer);
-            forceTreeKill();
-            reject(error);
-          });
+          helper.once('error', error => { clearTimeout(timer); reject(error); });
           helper.once('exit', code => {
             clearTimeout(timer);
             if (code === 0) resolve();
-            else {
-              forceTreeKill();
-              reject(new Error(`Front detach incomplete (exit=${code})`));
-            }
+            else reject(new Error(`Front detach incomplete (exit=${code})`));
           });
         });
         void child.frontDetachPromise.catch(error => console.error('[electron] Front detach helper failed', error));
@@ -1067,7 +1038,7 @@ function waitForServiceTreeExit(child, timeoutMs) {
 async function terminateService(child) {
   if (!child?.pid) return;
   if (!serviceTreeRunning(child)) {
-    await child.frontDetachPromise?.catch(() => {});
+    await child.frontDetachPromise;
     return;
   }
   const signaled = signalServiceTree(child, 'SIGTERM');
@@ -1078,22 +1049,14 @@ async function terminateService(child) {
     if (stopped || !serviceTreeRunning(child)) return;
   } catch (error) {
     console.warn('[electron] graceful Front detach incomplete', error);
-    if (!serviceTreeRunning(child)) return;
+    if (!serviceTreeRunning(child)) throw error;
   }
 
   console.warn(`[electron] service tree ${child.pid} did not stop after SIGTERM; forcing shutdown`);
   if (!signalServiceTree(child, 'SIGKILL')) throw new Error('Failed to start forced service shutdown');
-  let stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  const stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  await child.frontDetachPromise;
   if (!stopped) {
-    // Last-resort direct kill: the lifecycle helper itself may be the reason
-    // shutdown timed out, so never let its failure leave a live tree behind.
-    try {
-      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).unref();
-    } catch { /* tree already gone */ }
-    stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
-  }
-  await child.frontDetachPromise?.catch(() => {});
-  if (!stopped && serviceTreeRunning(child)) {
     throw new Error(`Service tree ${child.pid} is still running after SIGKILL`);
   }
 }
