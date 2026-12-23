@@ -48,3 +48,11 @@ python -m pytest tests/unit_tests/server/marketplace/test_hub_install_state.py
 - `test_concurrent_processes_keep_both_records`：两个子进程各自 `upsert` 不同 `asset_id`，结束后两条记录都在。
 
 覆盖范围：仅验证文件锁与损坏保护，不覆盖真实 Hub 下载与安装流程；跨主机并发写入依赖底层共享文件系统对 `portalocker` 的支持，未在此次单元验证范围内。
+
+## 2026-12-23 补充回归：安装或卸载时保留无法解析的条目
+
+当 `hub_state.json` 本身可读，但 `packages` 中一条记录缺少版本号时，查询仍能找到其他包。此前，安装或卸载其他包会把查询结果写回文件，遗漏这条记录中的来源、包名和校验值。单进程也能复现。
+
+现在，事务在持锁期间单独保留无法解析的条目。查询和包名检查继续只使用有效记录。写入时先保存预留条目，再写入当前有效记录。这样即使后续版本能读懂旧条目，同一来源、同一资产的当前记录仍优先。整个文件无法解析时仍拒绝写入。
+
+在 `tests/unit_tests/server/marketplace/test_hub_install_state.py` 中，分别验证新增包、移除包和 `kind` 类型异常的情况。另用本地测试包执行 MCP 安装和卸载，核对包目录与账本。两条路径都保留了缺少版本号的记录和列表中的空值，旧格式记录仍可查询。
