@@ -56,12 +56,12 @@ def write_worker_failure(exc: BaseException, *, stage: str = "worker", path: Pat
 
 def enable_worker_diagnostics() -> None:
     global _enabled, _fault_output, _fault_resources
-    from jiuwenswarm.common.paths import get_agent_logs_dir
+    from jiuwenswarm.common.paths import get_worker_logs_dir
 
     if _enabled:
         return
     try:
-        directory = get_agent_logs_dir() / "runtime_diagnostics"
+        directory = get_worker_logs_dir()
         directory.mkdir(parents=True, exist_ok=True)
         existing = sorted(directory.glob("worker-*.fault.log"), key=lambda path: path.stat().st_mtime)
         for old in existing[:-7]:

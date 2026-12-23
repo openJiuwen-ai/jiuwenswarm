@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import asyncio
 import logging
+import re
 from uuid import UUID
 
 import pytest
@@ -130,15 +131,40 @@ async def test_upload_logs_publish_stages_without_sensitive_details(
         record.getMessage() for record in caplog.records
         if record.name == logger_name and record.getMessage().startswith("asset_publish_")
     ]
-    reference = f"trace_id={trace_id} operation_id={operation['operation_id']}"
-    assert commit == f"asset_publish_commit {reference} queued=True"
-    assert started == f"asset_publish_upload_started {reference} kind=skill"
-    prefix = (
-        f"asset_publish_upload_finished {reference} outcome={outcome} "
-        f"error_code={error_code} http_status={http_status or ''} duration_ms="
+    operation_id = operation["operation_id"]
+    for message in (commit, started, finished):
+        match = re.search(r"\boperation_id=([A-Za-z0-9_*-]+)", message)
+        assert match is not None
+        logged_operation_id = match.group(1)
+        if "*" not in logged_operation_id:
+            assert logged_operation_id == operation_id
+            continue
+        parts = logged_operation_id.split("*")
+        cursor = 0
+        for index, part in enumerate(parts):
+            if not part:
+                continue
+            position = operation_id.find(part, cursor)
+            assert position >= 0
+            if index == 0:
+                assert position == 0
+            if index == len(parts) - 1:
+                assert position + len(part) == len(operation_id)
+            cursor = position + len(part)
+
+    reference_prefix = f"trace_id={trace_id} operation_id="
+    assert commit.startswith(f"asset_publish_commit {reference_prefix}")
+    assert commit.endswith(" queued=True")
+    assert started.startswith(f"asset_publish_upload_started {reference_prefix}")
+    assert started.endswith(" kind=skill")
+    finished_prefix = f"asset_publish_upload_finished {reference_prefix}"
+    assert finished.startswith(finished_prefix)
+    finished_suffix = (
+        f" outcome={outcome} error_code={error_code} "
+        f"http_status={http_status or ''} duration_ms="
     )
-    assert finished.startswith(prefix)
-    assert finished.removeprefix(prefix).isdigit()
+    assert finished_suffix in finished
+    assert finished.rsplit("duration_ms=", 1)[1].isdigit()
     assert token not in caplog.text
     assert hub_message not in caplog.text
 

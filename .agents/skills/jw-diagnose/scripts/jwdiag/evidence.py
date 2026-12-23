@@ -175,7 +175,7 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
     severity = re.search(r"\b(ERROR|CRITICAL|WARNING|WORKER_CLOSED|TimeoutError|MemoryError)\b", text[:300])
     if severity:
         item["severity"] = severity.group()
-    if source in {"fault", "async", "agent_async", "worker", "legacy_worker", "supervisor"}:
+    if source in {"core", "fault", "async", "agent_async", "worker", "legacy_worker", "supervisor"}:
         frame = FRAME.search(text)
         if frame:
             item.update(type="dump.frame", frame=frame_name(*frame.groups()))
@@ -212,6 +212,7 @@ class LogReader:
         )):
             if worker_since is not None and (bucket != "worker" or stat.st_mtime < worker_since):
                 continue
+            source = "core" if bucket in {"core_worker", "legacy_core"} else bucket
             file_id = (bucket, stat.st_dev, stat.st_ino or path.name)
             pos = self.offsets.get(file_id, 0)
             if pos > stat.st_size:
@@ -239,7 +240,7 @@ class LogReader:
                         current[file_id] = stream.tell()
                         relative = path.relative_to(roots[bucket]) if path.is_relative_to(roots[bucket]) else path.name
                         ref = f"{bucket}/{relative}@{start}"
-                        event = parse_log(raw.decode("utf-8", "replace").strip(), bucket, ref)
+                        event = parse_log(raw.decode("utf-8", "replace").strip(), source, ref)
                         if event:
                             if event["timestamp"] is None:
                                 event["file_modified"] = stat.st_mtime

@@ -308,6 +308,8 @@ type SlashCommandMeta = {
   mode?: string;
   plan_entry_source?: string;
   requires_session?: boolean;
+  /** 企业版命令目录返回的已勾选参数；compact 为 []（无参数），缺省按不管控处理。 */
+  allowed_args?: string[];
 };
 
 /** 已安装插件信息（用于判定技能是否已安装） */
@@ -1017,6 +1019,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [slashSkills, setSlashSkills] = useState<InputAreaSkillItem[]>([]);
   const [slashCatalogLoading, setSlashCatalogLoading] = useState(false);
   const [slashCatalogLoaded, setSlashCatalogLoaded] = useState(false);
+  const slashCatalogRequestIdRef = useRef(0);
+  const slashCatalogAbortRef = useRef<AbortController | null>(null);
+  const slashCatalogInFlightRef = useRef(false);
   const [modeMenuAnchor, setModeMenuAnchor] = useState<DOMRect | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [attachMenuAnchor, setAttachMenuAnchor] = useState<DOMRect | null>(null);
@@ -1731,7 +1736,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const items = getComposerSuggestionItems(
       composerSuggestion,
       mentionCandidates,
-      getWebSlashCommandsForMode(slashCommands, mode)
+      getWebSlashCommandsForMode(slashCommands, mode, enterprise)
         .filter((command) =>
           canUseSlashCommand(
             findSlashCommand(command.name),
@@ -1756,6 +1761,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     activeSessionId,
     commandDescriptionLanguage,
     composerSuggestion,
+    enterprise,
     hasUnfinishedGoal,
     isTeamMode,
     mentionCandidates,
@@ -1775,26 +1781,64 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [composerSuggestionItems],
   );
 
+  // 切换 Agent 时重置已加载标记并中止在飞请求，避免旧目录迟到响应覆盖新 Agent。
+  useEffect(() => {
+    slashCatalogRequestIdRef.current += 1;
+    slashCatalogInFlightRef.current = false;
+    slashCatalogAbortRef.current?.abort();
+    slashCatalogAbortRef.current = null;
+    setSlashCatalogLoaded(false);
+    setSlashCatalogLoading(false);
+    setSlashCommands([]);
+    return () => {
+      slashCatalogRequestIdRef.current += 1;
+      slashCatalogInFlightRef.current = false;
+      slashCatalogAbortRef.current?.abort();
+      slashCatalogAbortRef.current = null;
+    };
+  }, [selectedAgentId]);
+
   useEffect(() => {
     if (
       !composerSuggestion ||
       (composerSuggestion.kind !== 'slash' && composerSuggestion.kind !== 'skill') ||
-      slashCatalogLoaded || slashCatalogLoading
+      slashCatalogLoaded || slashCatalogInFlightRef.current
     ) {
       return;
     }
+    const requestId = ++slashCatalogRequestIdRef.current;
+    const controller = new AbortController();
+    slashCatalogAbortRef.current = controller;
+    slashCatalogInFlightRef.current = true;
     setSlashCatalogLoading(true);
-    void Promise.all([
-      webRequest<{ commands?: SlashCommandMeta[] }>('commands.list', {
-        work_mode: activeSession?.work_mode ?? workMode,
-      }),
-      webRequest<{ skills?: InputAreaSkillItem[]; plugins?: InputAreaInstalledPlugin[] }>(
-        'skills.list',
-        { with_installed: true },
-        { timeoutMs: 30_000 },
-      ),
-    ])
-      .then(([commandData, skillData]) => {
+    const isCurrent = () => slashCatalogRequestIdRef.current === requestId && !controller.signal.aborted;
+    let commandsOk = false;
+    let skillsOk = false;
+    // 命令目录与技能目录独立加载、独立兜底：一侧失败不影响另一侧；
+    // 任一失败都保持 loaded=false，下次打开建议面板时重试。
+    const commandCatalog = webRequest<{ commands?: SlashCommandMeta[] }>(
+      'commands.list',
+      { work_mode: activeSession?.work_mode ?? workMode },
+      { signal: controller.signal },
+    )
+      .then((commandData) => {
+        if (!isCurrent()) return;
+        commandsOk = true;
+        setSlashCommands(commandData.commands ?? []);
+      })
+      .catch((error) => {
+        if (!isCurrent()) return;
+        console.error('Failed to load slash command catalog:', error);
+        setSlashCommands([]);
+      });
+    const skillCatalog = webRequest<{ skills?: InputAreaSkillItem[]; plugins?: InputAreaInstalledPlugin[] }>(
+      'skills.list',
+      { with_installed: true },
+      { timeoutMs: 30_000, signal: controller.signal },
+    )
+      .then((skillData) => {
+        if (!isCurrent()) return;
+        skillsOk = true;
         const installedNames = buildInstalledSkillNames(skillData.plugins ?? []);
         // skills.list 的 frontmatter 标量字段可能被 YAML 写成 mapping/list（如坏数据技能），
         // 渲染与搜索过滤双重兜底：先规整类型再过滤，避免非字符串字段触发 React #31。
@@ -1808,17 +1852,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           })),
           installedNames,
         );
-        setSlashCommands(commandData.commands ?? []);
         setSlashSkills(availableSkills);
-        setSlashCatalogLoaded(true);
       })
       .catch((error) => {
-        console.error('Failed to load slash command catalog:', error);
-      })
-      .finally(() => {
-        setSlashCatalogLoading(false);
+        if (!isCurrent()) return;
+        console.error('Failed to load slash skill catalog:', error);
       });
-  }, [activeSession?.work_mode, composerSuggestion?.kind, slashCatalogLoaded, workMode]);
+    void Promise.allSettled([commandCatalog, skillCatalog]).then(() => {
+      if (!isCurrent()) return;
+      slashCatalogInFlightRef.current = false;
+      if (slashCatalogAbortRef.current === controller) slashCatalogAbortRef.current = null;
+      setSlashCatalogLoading(false);
+      if (commandsOk && skillsOk) setSlashCatalogLoaded(true);
+    });
+  }, [activeSession?.work_mode, composerSuggestion?.kind, selectedAgentId, slashCatalogLoaded, workMode]);
 
   useEffect(() => {
     setComposerSuggestionIndex(selectableComposerSuggestionIndices[0] ?? -1);
@@ -2267,11 +2314,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
       updateAttachment(attachment.id, { status: 'uploading', error: undefined });
 
-      // Documents: desktop 走本机路径；浏览器（Docker/远程）走 base64 内容上传。
+      // Documents: desktop native picks carry base64 content (the server no
+      // longer trusts arbitrary host paths); browsers read File objects as base64.
       if (attachment.kind === 'document') {
         const localPath = getLocalFilePath(attachment.file, attachment.localPath);
-        const browserFile = attachment.file && !localPath ? attachment.file : undefined;
-        if (!localPath && !browserFile) {
+        const readableFile = attachment.file;
+        if (!localPath && !readableFile && !attachment.base64Data) {
           const error = t('chat.inputAttachment.localPathUnavailable', {
             name: attachment.filename || t('chat.inputAttachment.unnamedFile'),
           });
@@ -2280,34 +2328,44 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           return;
         }
         void (async () => {
+          const base64Payload = attachment.base64Data
+            ? { base64Data: attachment.base64Data }
+            : readableFile
+              ? await readBinaryFileAsBase64(readableFile)
+              : null;
+          const base64Data = base64Payload?.base64Data;
+          if (readableFile && !base64Data) {
+            updateAttachment(attachment.id, {
+              status: 'error',
+              error: t('chat.inputAttachment.uploadFailed'),
+            });
+            return;
+          }
+          if (!base64Data && !localPath) {
+            updateAttachment(attachment.id, {
+              status: 'error',
+              error: t('chat.inputAttachment.localPathUnavailable', {
+                name: attachment.filename || t('chat.inputAttachment.unnamedFile'),
+              }),
+            });
+            return;
+          }
           if (!canPersistAttachments) {
-            // 新会话尚无服务器侧会话路径：浏览器端无法获得 persistedMediaItem.path，
-            // 需携带 base64 作为发送载体，否则附件进不了 ready 列表、发送按钮保持灰色。
-            const base64Payload = browserFile ? await readBinaryFileAsBase64(browserFile) : null;
-            if (browserFile && !base64Payload?.base64Data) {
-              updateAttachment(attachment.id, {
-                status: 'error',
-                error: t('chat.inputAttachment.uploadFailed'),
-              });
-              return;
-            }
             updateAttachment(attachment.id, {
               persistedMediaItem: {
                 type: 'document',
                 filename: attachment.filename,
                 mime_type: attachment.mimeType,
-                ...(localPath ? { path: localPath, original_path: localPath } : {}),
+                ...(!base64Data && localPath ? { path: localPath, original_path: localPath } : {}),
                 size_bytes: attachment.size,
               },
-              ...(base64Payload?.base64Data ? { base64Data: base64Payload.base64Data } : {}),
+              ...(base64Data ? { base64Data } : {}),
               status: 'ready',
               error: undefined,
             });
             return;
           }
           try {
-            // 浏览器端没有服务器侧路径：读取为 base64，交给 document.persist 落盘到注入目录。
-            const base64Payload = browserFile ? await readBinaryFileAsBase64(browserFile) : null;
             const persisted = await onPersistDocuments('', [
               {
                 type: 'document',
@@ -2315,8 +2373,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 filename: attachment.filename,
                 sizeBytes: attachment.size,
                 size_bytes: attachment.size,
-                ...(localPath ? { path: localPath } : {}),
-                ...(base64Payload?.base64Data ? { base64Data: base64Payload.base64Data } : {}),
+                ...(base64Data ? { base64Data } : { path: localPath }),
               },
             ]);
             const persistedMediaItem = persisted.media_items?.[0];
@@ -2598,6 +2655,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           pushAttachmentAlert(t('chat.inputAttachment.readFileFailed', { name: pick.filename }));
           return items;
         }
+        if (pick.error === 'too_large') {
+          pushAttachmentAlert(
+            t('chat.inputAttachment.fileSizeExceeded', {
+              name: pick.filename,
+              limit: formatAttachmentSize(MAX_FILE_BYTES),
+            }),
+          );
+          return items;
+        }
         if (pick.kind === 'image' && !pick.base64) {
           pushAttachmentAlert(t('chat.inputAttachment.readImageFailed', { name: pick.filename }));
           return items;
@@ -2630,6 +2696,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 previewUrl: `data:${mimeType};base64,${pick.base64}`,
               }
             : {}),
+          ...(pick.kind === 'document' && pick.base64 ? { base64Data: pick.base64 } : {}),
         };
         items.push(draft);
         return items;
@@ -3033,6 +3100,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [onClearGoal, onPauseGoal, onRefreshGoal, onResumeGoal, onSetGoal, onSubmit],
   );
 
+  // 企业版执行判断按命令目录的勾选结果：未勾选的命令或参数不执行，按普通文本发送。
+  const slashExecutionOptions = useCallback(
+    (name: string) => {
+      if (!enterprise) return {};
+      const meta = slashCommands.find((command) => command.name.toLowerCase() === name.toLowerCase());
+      return { enterprise: true, allowedArgs: meta ? meta.allowed_args : null };
+    },
+    [enterprise, slashCommands],
+  );
+
   const executeSlashCommand = useCallback(
     async (command: SlashCommand, context: SlashCommandContext, args: string) => {
       // /plan 是计划开关的命令入口。两条调用路径都汇聚到这里：
@@ -3110,7 +3187,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const cmd = findSlashCommand(name);
       const slashSid = useChatStore.getState().activeSessionId;
       const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
-      if (cmd && shouldExecuteRegisteredSlashCommand(name, args, slashMode)) {
+      if (cmd && shouldExecuteRegisteredSlashCommand(name, args, slashMode, slashExecutionOptions(name))) {
         if (!canUseSlashCommand(cmd, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID))) {
           pushAttachmentAlert(t('chat.commandRequiresSession'));
           return;
@@ -3309,6 +3386,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     attachments,
     clearSelectedSkills,
     executeSlashCommand,
+    slashExecutionOptions,
     extractRichContent,
     readyMediaItems,
     hasUploadingAttachments,
@@ -3515,7 +3593,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         const slashSid = useChatStore.getState().activeSessionId;
         const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
         const slashCmd = findSlashCommand(value);
-        if (!slashCmd || !shouldExecuteRegisteredSlashCommand(value, '', slashMode)) {
+        if (!slashCmd || !shouldExecuteRegisteredSlashCommand(value, '', slashMode, slashExecutionOptions(value))) {
           setComposerSuggestion(null);
           return;
         }
@@ -3689,6 +3767,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     },
     [
       executeSlashCommand,
+      slashExecutionOptions,
       extractPlainText,
       getCurrentComposerTrigger,
       releaseUnsentUploads,
@@ -3758,7 +3837,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
             if (
               command &&
-              shouldExecuteRegisteredSlashCommand(name, args, slashMode) &&
+              shouldExecuteRegisteredSlashCommand(name, args, slashMode, slashExecutionOptions(name)) &&
               (!item || !canUseSlashCommand(command, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID)))
             ) {
               handleSubmit();
@@ -3798,6 +3877,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       moveComposerSuggestionHighlight,
       notifyKVCInputIntent,
       onEmptyComposerTab,
+      slashExecutionOptions,
     ],
   );
 
@@ -4752,7 +4832,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 }}
                 onPick={insertComposerToken}
                 loading={slashCatalogLoading}
-                slashSkillsOnly={isTeamMode || composerSuggestion.kind === 'skill'}
+                slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
               />
             )}
             <div
@@ -6190,7 +6270,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   }}
                   onPick={insertComposerToken}
                   loading={slashCatalogLoading}
-                  slashSkillsOnly={isTeamMode || composerSuggestion.kind === 'skill'}
+                  slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
                   placement="below"
                 />
               )}
