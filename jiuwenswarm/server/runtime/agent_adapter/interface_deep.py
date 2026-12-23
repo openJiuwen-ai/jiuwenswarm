@@ -3243,6 +3243,7 @@ class JiuWenSwarmDeepAdapter:
         # instead of awaiting it, so one session's teardown never blocks
         # another session's request.
         self._idle_eviction_task: asyncio.Task[None] | None = None
+        self._idle_eviction_run_lock: asyncio.Lock | None = None
         self._session_adapter_config_version: int = 0
         self._session_package_reload_version: int = 0
         self._session_adapter_versions: dict[str, int] = {}
@@ -4831,14 +4832,41 @@ class JiuWenSwarmDeepAdapter:
                 )
                 self._session_adapter_reload_failures.pop(session_id, None)
 
-    async def _evict_idle_session_adapters(self) -> None:
-        if self._is_session_scoped_adapter:
-            return
+    def _idle_eviction_guard(self) -> asyncio.Lock:
+        """Serialize request-path and periodic sweeps on the same root adapter."""
+        lock = getattr(self, "_idle_eviction_run_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._idle_eviction_run_lock = lock
+        return lock
 
+    async def evict_idle_session_adapters(self, *, batch_size: int | None = None) -> int:
+        """Evict idle session adapters, optionally overriding the batch size.
+
+        Request-path sweeps keep ``SESSION_ADAPTER_EVICT_BATCH_SIZE``. The
+        process-wide periodic sweeper passes a larger batch so silent roots
+        can drain without waiting for another request.
+        """
+        if getattr(self, "_is_session_scoped_adapter", False):
+            return 0
+        async with self._idle_eviction_guard():
+            if batch_size is None:
+                return await self._evict_idle_session_adapters()
+            return await self._evict_idle_session_adapters(batch_size=batch_size)
+
+    async def _evict_idle_session_adapters(self, batch_size: int | None = None) -> int:
+        if getattr(self, "_is_session_scoped_adapter", False):
+            return 0
+
+        limit = (
+            self.SESSION_ADAPTER_EVICT_BATCH_SIZE
+            if batch_size is None
+            else max(0, int(batch_size))
+        )
         now = time.time()
         evicted = 0
         for sid in list(self._session_adapters):
-            if evicted >= self.SESSION_ADAPTER_EVICT_BATCH_SIZE:
+            if evicted >= limit:
                 break
             last_used = self._session_adapter_last_used.get(sid, 0.0)
             if now - last_used < self.SESSION_ADAPTER_IDLE_TTL_SEC:
@@ -4860,6 +4888,10 @@ class JiuWenSwarmDeepAdapter:
                 continue
             if await self.cleanup_session_adapter(sid):
                 evicted += 1
+                # Yield so a long periodic sweep cannot pin the event loop
+                # across many session teardowns.
+                await asyncio.sleep(0)
+        return evicted
 
     def _schedule_idle_session_eviction(self) -> None:
         """Queue one idle-session sweep on a shared background task.
@@ -4883,7 +4915,7 @@ class JiuWenSwarmDeepAdapter:
 
     async def _run_idle_session_eviction(self) -> None:
         try:
-            await self._evict_idle_session_adapters()
+            await self.evict_idle_session_adapters()
         except Exception:
             logger.exception(
                 "[JiuWenSwarmDeepAdapter] idle session eviction task failed",
