@@ -317,6 +317,24 @@ python3.11 scripts/build_ptc_bundle.py dist/workswarm-*-py3-none-any.whl --pytho
 （glibc 2.28+）的 V8 扩展。成功后替换 `dist/whl-bundle.zip`，可用 `--output`
 另指定路径。解压后按 README 安装匹配的一个副包。各平台运行验证须在目标环境完成。
 
+**在 Windows x64 上生成三平台 PTC 包**
+
+使用与主包匹配的源码，在 Visual Studio 的 x64 开发者 PowerShell 中运行。
+准备 MSVC C++ 生成工具、Windows SDK、64 位 CPython 3.11、Rust stable
+（x86_64-pc-windows-msvc）、maturin 1.17.0 和 Zig 0.14.1，确保命令在 PATH 中可用。
+首次运行需要联网下载构建依赖。
+
+```powershell
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu
+python scripts/build_ptc_bundle.py dist/workswarm-0.2.12-py3-none-any.whl
+```
+
+将示例中的主包路径替换为实际路径。生成的 `dist/whl-bundle.zip` 包含主包、
+Windows x64 和 Linux x64、ARM64（glibc 2.28+）三份 V8 副包。
+若已有同一份原生源码构建的 macOS ARM64 副包，追加 `--macos-wheel 文件路径`
+即可一起归集。脚本校验版本、文件名和平台标签，源码一致性需自行确认。
+Windows 主机无需传 `--python-lib`。请在各目标系统分别验证运行结果。
+
 #### 6.1.2 单独构建 jiuwenbox 包
 
 `jiuwenbox` 是独立的沙箱系统包（配置文件 `jiuwenbox/pyproject.toml`），可通过 `scripts/build_python_packages.py` 跳过主包和 TUI sidecar，仅构建 jiuwenbox wheel：
