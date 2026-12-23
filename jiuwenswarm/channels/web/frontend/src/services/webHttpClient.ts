@@ -9,6 +9,7 @@ import {
   WebRequestOptions,
   WsEvent,
 } from '../types';
+import { permissionQuestionKind } from '../stores/pendingQuestionQueue';
 import { getGatewayHttpBase } from '../utils/env';
 import { isEnterprise } from '../edition';
 import i18n from '../i18n';
@@ -729,6 +730,7 @@ function isHistorySseDone(payload: Record<string, unknown>): boolean {
 }
 
 export class WebHttpClient {
+  static readonly slotChannel = 'jiuwenswarm:chat-http-slot';
   private state: WebConnectionState = 'idle';
   private handlers = new Map<string, Set<EventHandler>>();
   private stateHandlers = new Set<StateHandler>();
@@ -897,6 +899,12 @@ export class WebHttpClient {
       assembled.query = { ...assembled.query, wait_for_result: 'true' };
     }
 
+    const resumeSameReply = isEnterprise()
+      && method === 'chat.send'
+      && typeof params?.query === 'string'
+      && params.query.trim() === '';
+    const permissionResume = resumeSameReply && params?.source === 'permission_interrupt'
+      && !isSteerSessionInputParams(params);
     const controller = new AbortController();
     this.inflight.set(requestId, controller);
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -937,10 +945,6 @@ export class WebHttpClient {
 
     try {
       const chatSessionId = pickHeaderString(params?.session_id);
-      const resumeSameReply = isEnterprise()
-        && method === 'chat.send'
-        && typeof params?.query === 'string'
-        && params.query.trim() === '';
       if (assembled.kind === 'sse') {
         // STEER 是注入父 execution 的短回执：Gateway 不会取消父流，正文仍从父
         // SSE 下发。若此处 abort 同 session 旧 SSE，父连接被掐掉 → 实时无输出、
@@ -973,12 +977,20 @@ export class WebHttpClient {
           intent: params?.intent,
         }));
       }
+      // A queued POST cannot reach the gateway while other tabs hold all HTTP/1.1 slots.
+      // Send no session data. Only idle listeners in other tabs can yield their connection.
+      const notify = method === 'chat.send' && isEnterprise() && typeof window.BroadcastChannel === 'function'
+        ? window.setTimeout(() => {
+          const channel = new window.BroadcastChannel(WebHttpClient.slotChannel);
+          channel.postMessage('yield');
+          channel.close();
+        }, 500) : undefined;
       const response = await this.authenticatedFetch(appendQuery(assembled.url, assembled.query), {
         method: assembled.verb,
         headers,
         body: assembled.jsonBody ? JSON.stringify(assembled.jsonBody) : undefined,
         signal: controller.signal,
-      });
+      }).finally(() => window.clearTimeout(notify));
 
       if (assembled.kind === 'sse' || assembled.kind === 'history-stream') {
         if (isSseContentType(response.headers.get('content-type'))) {
@@ -1009,9 +1021,7 @@ export class WebHttpClient {
             assembled.kind,
             controller,
             chatSessionId,
-            resumeSameReply && params?.source === 'permission_interrupt' && !isSteerSessionInputParams(params)
-              ? pickHeaderString(params.interrupt_id)
-              : undefined
+            permissionResume ? pickHeaderString(params?.interrupt_id) : undefined
           );
           if (runtimeAck) {
             return runtimeAck;
@@ -1100,7 +1110,9 @@ export class WebHttpClient {
         );
       }
       if (error instanceof DOMException && error.name === 'AbortError') {
+        // An approval may have timed out in the browser queue. Never cancel the waiting task on its behalf.
         if (
+          !permissionResume &&
           assembled.kind === 'sse' &&
           typeof params?.session_id === 'string' &&
           !shouldSkipEnterpriseAutoInterrupt()
@@ -1220,17 +1232,23 @@ export class WebHttpClient {
         const streamId = pickHeaderString(frame.id);
         if (owner && streamId && owner !== streamId) return false;
       }
-      // 企业版审批会在新的 SSE 上继续同一轮。只在续接已实际执行后释放出卡的旧流，
-      // 否则每次批准都会多占一条 HTTP/1.1 连接。提交失败、子 Agent 和旁路流不受影响。
+      // Keep overlapping streams until their matching continuation actually executes.
       if (resumedPermissionId && (event.event === 'chat.tool_call' || event.event === 'chat.tool_result'
         || event.event === 'chat.ask_user_question' || event.event === 'chat.final')) {
         this.abortSseInflight({ exceptRequestId: requestId, sessionId, permissionId: resumedPermissionId });
         resumedPermissionId = undefined;
       }
+      let waitingForPermission = false;
       if (kind === 'sse' && event.event === 'chat.ask_user_question'
         && event.payload.source === 'permission_interrupt' && isEnterprise()) {
         const stream = this.sseInflight.get(requestId);
-        if (stream) stream.permissionId = pickHeaderString(event.payload.interrupt_id);
+        const permissionId = pickHeaderString(event.payload.interrupt_id);
+        if (stream) stream.permissionId = permissionId;
+        // A suspended root interaction resumes on a new POST. Release only its reader after dispatch.
+        // Smart approvals can share a running stream with other cards and must keep listening.
+        waitingForPermission = !!permissionId && !!sessionId && event.payload.session_id === sessionId
+          && !!pickHeaderString(event.payload.request_id) && Array.isArray(event.payload.questions)
+          && permissionQuestionKind(event.payload.questions) === 'legacy';
       }
       sawChatError ||= event.event === 'chat.error';
       // Dispatch before resolving awaitRuntimeAccepted so receipt handlers settle
@@ -1239,10 +1257,10 @@ export class WebHttpClient {
       this.resolveRuntimeAckPending(event, requestId);
       // processing_status(false) 或 STEER 短回执终态都算「正常结束」：
       // 后者必须抬 sawTaskEnd，否则 finally 会误判异常 EOF 并 interrupt(cancel) 父任务。
-      sawTaskEnd ||=
+      sawTaskEnd ||= waitingForPermission ||
         (event.event === 'chat.processing_status' && event.payload.is_processing === false) ||
         isSteerReceiptSseTerminal(event);
-      return kind === 'sse' ? isChatSseTerminal(event) : isHistorySseDone(event.payload);
+      return kind === 'sse' ? waitingForPermission || isChatSseTerminal(event) : isHistorySseDone(event.payload);
     };
     try {
       while (!controller.signal.aborted) {
@@ -1584,6 +1602,21 @@ export class WebHttpClient {
     if (runtime.history_required !== true && runtime.is_processing !== true) return;
     for (const stream of this.sseInflight.values()) {
       if (stream.sessionId === sessionId && !stream.controller.signal.aborted) return;
+    }
+    // On reload, only the current worker's outstanding controls can restore an approval.
+    // History can also contain questions that have already been answered.
+    if (isEnterprise() && runtime.execution_state === 'waiting_for_control' && runtime.execution_id
+      && Array.isArray(runtime.dispatches)) {
+      for (const dispatch of runtime.dispatches) {
+        if (!Array.isArray(dispatch?.pending_interactions)) continue;
+        for (const item of dispatch.pending_interactions) {
+          if (item?.event_type === 'chat.ask_user_question' && item.source === 'permission_interrupt'
+            && item.execution_id === runtime.execution_id && item.request_id && item.interrupt_id
+            && permissionQuestionKind(item.questions) === 'legacy') {
+            this.dispatchEvent({ type: 'event', event: item.event_type, payload: { ...item, session_id: sessionId } });
+          }
+        }
+      }
     }
     this.dispatchEvent({
       type: 'event',
