@@ -18,6 +18,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
@@ -135,8 +136,11 @@ def _read_cursor(session_id: str, value: dict[str, Any]) -> HistoryReplayCursor 
         raise HistoryReplayError("Invalid context snapshot boundary")
     if value.get("file") != path.name or value.get("generation") != generation:
         return None
-    if old_identity[2] and tuple(old_identity[:2]) != identity[:2]:
-        return None
+    if old_identity[2]:
+        # A shared enterprise volume can have a different st_dev on each node.
+        # Still require the same inode, generation and anchored history prefix.
+        if old_identity[1] != identity[1] or (old_identity[0] != identity[0] and not is_enterprise()):
+            return None
     if identity[2] < offset or _anchor(path, offset) != value.get("anchor"):
         return None
     return HistoryReplayCursor(path, generation, identity, offset)

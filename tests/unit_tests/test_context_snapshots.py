@@ -513,6 +513,25 @@ async def test_invalid_committed_snapshot_fails_closed(stored, damage):
         snapshots.load_checkpoint_snapshot(stored.sid, ref)
 
 
+def test_shared_history_across_node_mounts(stored, monkeypatch):
+    stored.write([user("pending")])
+    identity = snapshots._identity(stored.path)
+    generation = int(lc.state("session", stored.sid).get("generation", 0))
+    cursor = snapshots.HistoryReplayCursor(stored.path, generation, identity, identity[2])
+    source = snapshots._cursor_payload(cursor)
+    source["identity"][0] += 1  # Same PVC and inode, different node-local device ID.
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    assert snapshots._read_cursor(stored.sid, source) is None
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    assert snapshots._read_cursor(stored.sid, source) == cursor
+
+    assert snapshots._read_cursor(stored.sid, {**source, "anchor": "invalid"}) is None
+    assert snapshots._read_cursor(stored.sid, {**source, "generation": generation + 1}) is None
+    source["identity"][1] += 1
+    assert snapshots._read_cursor(stored.sid, source) is None
+
+
 @pytest.mark.asyncio
 async def test_history_replacement_invalidates_old_context(stored):
     stored.write([user("old")])
