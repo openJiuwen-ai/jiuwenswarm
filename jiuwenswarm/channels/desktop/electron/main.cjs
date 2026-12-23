@@ -999,17 +999,30 @@ function signalServiceTree(child, signal) {
           ...(signal === 'SIGKILL' ? ['--force'] : []),
         ]);
         const helper = spawn(command, args, { windowsHide: true, stdio: 'ignore', cwd: serviceWorkingDirectory(), env: child.spawnEnvironment || process.env });
+        const forceTreeKill = () => {
+          try {
+            spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).unref();
+          } catch { /* tree already gone */ }
+        };
         child.frontDetachPromise = new Promise((resolve, reject) => {
           // The helper starts its own budget after Python has initialized.
           const timer = setTimeout(() => {
             helper.kill();
+            forceTreeKill();
             reject(new Error('Front detach helper exceeded deadline'));
           }, timeout + 2_000);
-          helper.once('error', error => { clearTimeout(timer); reject(error); });
+          helper.once('error', error => {
+            clearTimeout(timer);
+            forceTreeKill();
+            reject(error);
+          });
           helper.once('exit', code => {
             clearTimeout(timer);
             if (code === 0) resolve();
-            else reject(new Error(`Front detach incomplete (exit=${code})`));
+            else {
+              forceTreeKill();
+              reject(new Error(`Front detach incomplete (exit=${code})`));
+            }
           });
         });
         void child.frontDetachPromise.catch(error => console.error('[electron] Front detach helper failed', error));
@@ -1065,7 +1078,7 @@ function waitForServiceTreeExit(child, timeoutMs) {
 async function terminateService(child) {
   if (!child?.pid) return;
   if (!serviceTreeRunning(child)) {
-    await child.frontDetachPromise;
+    await child.frontDetachPromise?.catch(() => {});
     return;
   }
   const signaled = signalServiceTree(child, 'SIGTERM');
@@ -1076,14 +1089,20 @@ async function terminateService(child) {
     if (stopped || !serviceTreeRunning(child)) return;
   } catch (error) {
     console.warn('[electron] graceful Front detach incomplete', error);
-    if (!serviceTreeRunning(child)) throw error;
+    if (!serviceTreeRunning(child)) return;
   }
 
   console.warn(`[electron] service tree ${child.pid} did not stop after SIGTERM; forcing shutdown`);
   if (!signalServiceTree(child, 'SIGKILL')) throw new Error('Failed to start forced service shutdown');
-  const stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
-  await child.frontDetachPromise;
+  let stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
   if (!stopped) {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).unref();
+    } catch { /* tree already gone */ }
+    stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  }
+  await child.frontDetachPromise?.catch(() => {});
+  if (!stopped && serviceTreeRunning(child)) {
     throw new Error(`Service tree ${child.pid} is still running after SIGKILL`);
   }
 }
