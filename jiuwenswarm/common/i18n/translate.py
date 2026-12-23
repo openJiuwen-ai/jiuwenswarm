@@ -129,19 +129,28 @@ def _resolve_language(language: object | None) -> str:
     return "en"
 
 
+_PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
+
+
 def _interpolate(template: str, params: Mapping[str, Any]) -> str:
-    result = template
+    values: dict[str, str] = {}
     for key, value in params.items():
-        placeholder = "{" + str(key) + "}"
         try:
-            result = result.replace(placeholder, str(value))
+            values[str(key)] = str(value)
         except Exception:  # noqa: BLE001 - never raise into chat
             logger.warning(
                 "i18n interpolate failed for placeholder %s",
                 key,
                 exc_info=True,
             )
-    return result
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key in values:
+            return values[key]
+        return match.group(0)
+
+    return _PLACEHOLDER_RE.sub(_replace, template)
 
 
 def t(message_id: str, /, *, language: object | None = None, **params: Any) -> str:

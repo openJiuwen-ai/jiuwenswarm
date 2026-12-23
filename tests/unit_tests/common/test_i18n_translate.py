@@ -123,6 +123,22 @@ def test_t_param_braces_are_literal():
     assert "{error}" not in text
 
 
+def test_t_param_value_does_not_expand_other_placeholders(monkeypatch):
+    catalogs = {
+        "en": {"demo.two": "{first} / {second}"},
+        "zh": {},
+    }
+    monkeypatch.setattr(translate_mod, "_CATALOGS", catalogs)
+    assert (
+        t("demo.two", language="en", first="{second}", second="B")
+        == "{second} / B"
+    )
+    assert (
+        t("demo.two", language="en", first="A", second="{first}")
+        == "A / {first}"
+    )
+
+
 def test_t_missing_zh_falls_back_to_en(monkeypatch):
     catalogs = {
         "en": {"tools.send_file.none": "No files to send"},
