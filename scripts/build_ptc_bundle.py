@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import logging
 import os
 import platform
 import shutil
@@ -212,7 +213,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         python_lib = args.python_lib.resolve() if args.python_lib else None
         bundle(args.wheel, python_lib, args.output, Path(tmp).resolve(), args.macos_wheel)
-    sys.stdout.write(f"{args.output}\n")
+    cli_logger = logging.Logger("workswarm.build_ptc_bundle.cli", level=logging.INFO)
+    cli_logger.addHandler(logging.StreamHandler(sys.stdout))
+    cli_logger.info("%s", args.output)
 
 
 if __name__ == "__main__":
