@@ -192,6 +192,7 @@ class SandboxExecRequest:
     env: dict[str, str] | None = None
     stdin_data: bytes | None = None
     timeout: float | None = None
+    execution_mode: str = "serial"
 
 
 @dataclass(frozen=True)
@@ -268,6 +269,10 @@ class SandboxManager:
         self._sandboxes: dict[str, SandboxRef] = {}
         self._policies: dict[str, SecurityPolicy] = {}
         self._inflight_ops: dict[str, int] = {}
+        # Per-sandbox serialization for exec/background-launch operations.
+        # Sandboxes remain independent of each other; only operations targeting
+        # the same sandbox_id share a lock.
+        self._exec_locks: dict[str, asyncio.Lock] = {}
         # 空闲沙箱淘汰: 后台 reaper task 句柄 + stop event。``None`` 表示当前没有
         # reaper 在跑 (idle_timeout 未配置 / 已被禁用 / 服务尚未 startup)。
         self._idle_reaper_task: asyncio.Task | None = None
@@ -682,6 +687,9 @@ class SandboxManager:
         async with self._lock:
             self._sandboxes.pop(sandbox_id, None)
             self._policies.pop(sandbox_id, None)
+            # Retain the per-ID exec lock entry: a concurrent exec may still
+            # hold or wait on it, and recreating the same sandbox_id must
+            # reuse that lock so old and new executions stay serialized.
             self._delete_state(sandbox_id)
 
     def _collect_idle_candidates_unlocked(
@@ -946,6 +954,29 @@ class SandboxManager:
             if current is ref and current.phase == SandboxPhase.READY:
                 self._mark_active(current)
 
+    def _exec_lock_for(self, sandbox_id: str) -> asyncio.Lock:
+        """Return the per-sandbox execution lock, creating it lazily on the loop."""
+        lock = self._exec_locks.get(sandbox_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._exec_locks[sandbox_id] = lock
+        return lock
+
+    @asynccontextmanager
+    async def _execution_guard(
+        self,
+        sandbox_id: str,
+        execution_mode: str = "serial",
+    ) -> AsyncIterator[None]:
+        """Serialize mutating exec work per sandbox unless parallel is requested."""
+        if execution_mode not in ("serial", "parallel"):
+            raise ValueError(f"Invalid execution_mode: {execution_mode!r}")
+        if execution_mode == "parallel":
+            yield
+            return
+        async with self._exec_lock_for(sandbox_id):
+            yield
+
     def _is_sandbox_ready_for_restart(self, sandbox_id: str) -> bool:
         """Return whether a sandbox is still active and eligible for IPC-failure restart."""
         ref = self._sandboxes.get(sandbox_id)
@@ -1101,6 +1132,7 @@ class SandboxManager:
             return
         self._sandboxes.pop(ref.id, None)
         self._policies.pop(ref.id, None)
+        self._exec_locks.pop(ref.id, None)
         self._delete_state(ref.id)
         try:
             self.policy_engine.delete_sandbox_policy(ref.id)
@@ -1379,12 +1411,13 @@ class SandboxManager:
             require_ready=True,
             action_desc="exec in",
         ) as (_, runtime, runtime_name):
-            return await self._exec_in_sandbox_tracked(
-                sandbox_id,
-                request,
-                runtime,
-                runtime_name,
-            )
+            async with self._execution_guard(sandbox_id, request.execution_mode):
+                return await self._exec_in_sandbox_tracked(
+                    sandbox_id,
+                    request,
+                    runtime,
+                    runtime_name,
+                )
 
     async def _exec_in_sandbox_tracked(
         self,
@@ -1455,11 +1488,12 @@ class SandboxManager:
             require_ready=True,
             action_desc="exec in",
         ) as (_, runtime, _):
-            return await self._exec_background_in_sandbox_tracked(
-                sandbox_id,
-                request,
-                runtime,
-            )
+            async with self._execution_guard(sandbox_id):
+                return await self._exec_background_in_sandbox_tracked(
+                    sandbox_id,
+                    request,
+                    runtime,
+                )
 
     async def _exec_background_in_sandbox_tracked(
         self,
