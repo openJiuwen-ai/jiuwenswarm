@@ -21,14 +21,14 @@ None不选择批模式；空列表非法，不能回legacy。必须准确skill�
 每批1～8段，元素只含id、params、严格bool force；不支持__full__、重复、乱序、跨技能。
 standalone=false可以独占单元素批量（含force），原列表长度大于1时整批拒绝，不扣除预计跳过项。
 共享params在每段均须合法，step.params的非None值覆盖共享；未知/保留键即使值为None也拒绝。
-单段不新增顶层force；query-only和__full__保留legacy。
+单段不新增顶层force；无分段声明且具备合法根入口的已启用技能支持 query-only。
 
 ## 声明驱动的自动组批
 
 公开工具的 `auto_batch: bool | None = None` 为三态；省略或 null 时，准确 skill 加普通 accelerator
 默认沿声明组批；false 明确只执行该段，true 明确要求组批。没有后继声明只执行起始段。
 这是有意改变省略模式的语义，已有只执行单段的调用者须补 auto_batch=false。
-显式 accelerators 列表、__full__、仅 skill 和旧 query 入口在省略/null 时保持原分流；
+显式 accelerators 列表、仅 skill 和旧 query 入口在省略/null 时保持原分流；
 true 必须同时指定准确 skill 和普通 accelerator，与 accelerators、__full__ 冲突即 invalid_args。
 起始段的 params 只作为该段 step.params，后段经前段输出、原台账和合法文件严格装配，不虚构参数或转成共享参数。
 batch_enabled=false 时省略/null 的普通起始段保留单段能力；显式 true 仍按既有批次开关阻断。

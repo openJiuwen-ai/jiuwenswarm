@@ -289,16 +289,20 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     CheckpointMigrationError,
+    CheckpointUnavailableError,
     _build_mysql_async_engine,
     _build_postgresql_async_engine,
     _gateway_db_pool_kwargs,
     attach_enterprise_db_client_if_needed,
     build_checkpointer_conf,
+    build_recovery_checkpointer,
     check_jsonl_migration,
     create_or_reuse_checkpointer,
+    diagnose_sqlite_checkpoint_failure,
     ensure_persistent_checkpointer,
     format_checkpointer_log_target,
     get_configured_checkpoint_type,
+    is_sqlite_checkpoint_error,
     reset_shared_checkpoint_for_tests,
     tenant_checkpoint_location,
 )
@@ -683,7 +687,11 @@ from jiuwenswarm.agents.harness.common.rails.permissions.config_loader import (
     setup_permissions_session_scope,
 )
 from jiuwenswarm.server.runtime.session.session_metadata import build_server_push_message
-from jiuwenswarm.server.runtime.session.session_history import append_history_record, load_history_records
+from jiuwenswarm.server.runtime.session.session_history import (
+    append_history_record,
+    history_exists,
+    load_history_records,
+)
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 from jiuwenswarm.server.runtime.agent_adapter.evolution_helpers import (
     EVOLUTION_ACCEPT_LABELS,
@@ -13116,6 +13124,104 @@ class JiuWenSwarmDeepAdapter:
         stage_timer.mark("memory_tools")
 
 
+    async def _pre_run_session(self, session_id: str) -> Any:
+        """Create a fresh agent session and restore its checkpoint state."""
+        from openjiuwen.core.session.agent import create_agent_session
+
+        session = create_agent_session(
+            session_id=session_id,
+            card=getattr(self._instance, "card", None),
+        )
+        await session.pre_run(inputs={})
+        emit_timing("session_pre_run_done", session_id=session_id)
+        return session
+
+    @staticmethod
+    async def _diagnose_checkpoint_failure_safely(
+        session_id: str,
+        exc: BaseException,
+    ) -> dict[str, Any]:
+        """Run diagnostics without masking the original pre_run failure.
+
+        checkpoint_db already guards path resolution and quick_check; this outer
+        guard covers remaining diagnostics/log formatting errors so callers still
+        make their retry decision and surface CheckpointUnavailableError.
+        """
+        try:
+            return await diagnose_sqlite_checkpoint_failure(session_id, exc)
+        except Exception as diag_exc:  # noqa: BLE001 - diagnostics must not mask the read failure
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] checkpoint diagnostics failed: session_id=%s error=%s",
+                session_id,
+                diag_exc,
+            )
+            return {
+                "integrity": "inconclusive",
+                "integrity_detail": f"diagnostics failed: {diag_exc}",
+            }
+
+    async def _pre_run_session_with_checkpoint_diagnostics(self, session_id: str) -> Any:
+        try:
+            return await self._pre_run_session(session_id)
+        except Exception as exc:
+            if not is_sqlite_checkpoint_error(exc):
+                raise
+            diagnostic = await self._diagnose_checkpoint_failure_safely(session_id, exc)
+            if diagnostic.get("integrity") == "corrupt":
+                return await self._recover_session_or_raise(session_id, exc)
+            try:
+                return await self._pre_run_session(session_id)
+            except Exception as retry_exc:
+                if not is_sqlite_checkpoint_error(retry_exc):
+                    raise
+                await self._diagnose_checkpoint_failure_safely(session_id, retry_exc)
+                return await self._recover_session_or_raise(session_id, retry_exc)
+
+    async def _recover_session_from_history(self, session_id: str) -> Any | None:
+        """Rebuild a session whose shared checkpoint archive is unreadable.
+
+        Recovery applies only when the session has on-disk history to rebuild
+        from; the unreadable shared archive is never modified or deleted. The
+        isolated checkpointer is deterministic per session, so later turns keep
+        accumulating recovered state instead of re-reading the unreadable
+        archive. Returns ``None`` when recovery is unavailable so the caller
+        surfaces the explicit unreadable-checkpoint error.
+        """
+        if not history_exists(session_id):
+            return None
+        isolated = await build_recovery_checkpointer(session_id)
+        if isolated is None:
+            return None
+        from openjiuwen.core.session.agent import create_agent_session
+
+        with CheckpointerFactory.use_checkpointer(isolated):
+            session = create_agent_session(
+                session_id=session_id,
+                card=getattr(self._instance, "card", None),
+            )
+            await session.pre_run(inputs={})
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] session recovered via isolated checkpointer: "
+            "session_id=%s",
+            session_id,
+        )
+        return session
+
+    async def _recover_session_or_raise(self, session_id: str, cause: BaseException) -> Any:
+        """Recover through history backfill, surfacing the clear error only when that fails."""
+        try:
+            recovered = await self._recover_session_from_history(session_id)
+        except Exception as recover_exc:  # noqa: BLE001 - recovery must not mask the read failure
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] checkpoint recovery failed: session_id=%s error=%s",
+                session_id,
+                recover_exc,
+            )
+            recovered = None
+        if recovered is not None:
+            return recovered
+        raise CheckpointUnavailableError() from cause
+
     async def start_interaction(self, session_id: str) -> None:
         """Bind a product Session and start this adapter's DeepAgent interaction loop.
 
@@ -13125,15 +13231,8 @@ class JiuWenSwarmDeepAdapter:
         """
         if self._instance is None:
             raise RuntimeError("DeepAgent instance is not initialized")
-        from openjiuwen.core.session.agent import create_agent_session
-
         with self._jsonl_scope():
-            session = create_agent_session(
-                session_id=session_id,
-                card=getattr(self._instance, "card", None),
-            )
-            await session.pre_run(inputs={})
-        emit_timing("session_pre_run_done", session_id=session_id)
+            session = await self._pre_run_session_with_checkpoint_diagnostics(session_id)
         # Bind env overlay and session id so the DeepAgent supervisor task
         # (created by start() via asyncio.create_task) copies them. One
         # supervisor serves one session, so this value is not updated later.
