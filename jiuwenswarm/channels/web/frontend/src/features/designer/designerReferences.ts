@@ -3,6 +3,13 @@ import { designerAssetPreviewUrl } from './designerAssetUrl';
 
 export type DesignerReferenceKind = 'image' | 'video' | 'audio';
 
+export type DesignerDraftAttachment = {
+  id: string;
+  file: File;
+  kind: DesignerReferenceKind;
+  filename: string;
+};
+
 export type DesignerBootstrapReference = {
   kind: DesignerReferenceKind;
   filename: string;
