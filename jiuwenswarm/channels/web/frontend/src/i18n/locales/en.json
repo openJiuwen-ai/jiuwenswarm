@@ -4753,6 +4753,7 @@
         "not_saved": "Run not saved",
         "conflict": "Batch not saved",
         "interrupted": "Maintenance interrupted",
+        "automatic_unknown": "Automatic maintenance status unknown",
         "disabled": "Automatic maintenance is off"
       },
       "unavailable": "Knowledge maintenance is unavailable in this version",

@@ -93,6 +93,18 @@ test('maintenance shows only the summary until expanded and uses independent act
       }),
     )));
     assert.ok(document.querySelector('[data-variant="periodic"] [data-variant="disabled"]'));
+    const startOnPeriodicCard = (expectedId) => {
+      const start = element('action');
+      assert.equal(document.querySelectorAll('[data-testid="personal-context-maintenance-action"]').length, 1);
+      assert.ok(start.parentElement.matches('.pc-services__card-body > .pc-services__card-actions'));
+      const card = start.closest('article');
+      assert.equal(card.dataset.kind, 'periodic');
+      assert.equal(card.dataset.variant, expectedId);
+      assert.equal(start.closest('.pc-services__maintenance-history, .pc-services__list-head'), null);
+      assert.ok(start.parentElement.parentElement.querySelector('.pc-services__card-status'));
+      return start;
+    };
+    assert.equal(startOnPeriodicCard('periodic').disabled, false);
     assert.equal(refreshed, 1);
     await act(async () => { poll(); });
     assert.equal(refreshed, 2);
@@ -108,6 +120,8 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.equal(element('details-toggle').getAttribute('aria-expanded'), 'false');
     await click('details-toggle');
     assert.equal(element('details-toggle').getAttribute('aria-expanded'), 'true');
+    assert.equal(startOnPeriodicCard('periodic').disabled, false);
+    assert.deepEqual(actions, []);
     assert.equal(element('details-toggle').getAttribute('aria-controls'), element('details').id);
     assert.ok(!element('details').classList.contains('pc-services__failure'));
     assert.match(element('details').textContent, /91 Token/);
@@ -117,7 +131,8 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.match(element('details').textContent, /正式知识已更新.*另一个主题\/新版.md/s);
     assert.doesNotMatch(element('details').textContent, /published_dependencies_changed/);
     await click('action');
-    assert.equal(element('action').disabled, true); // One manual request is already queued.
+    assert.equal(startOnPeriodicCard('periodic').disabled, true); // One manual request is already queued.
+    assert.equal(element('stop').closest('[data-kind]').dataset.variant, 'local');
     assert.match(document.body.textContent, /局部维护.*正在维护.*手动维护.*排队中/s);
     await click('stop');
     assert.deepEqual(actions, ['start', 'stop']);
@@ -129,7 +144,21 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.equal(element('action').disabled, true);
     assert.equal(document.querySelectorAll('[data-kind="manual"]').length, 2);
     assert.match(document.body.textContent, /手动维护.*正在维护.*手动维护.*排队中/s);
+    assert.equal(startOnPeriodicCard('periodic').disabled, true);
     assert.equal(element('stop').closest('[data-kind]').dataset.variant, 'manual-active');
+
+    override = { supported: true, enabled: true, automatic: true,
+      running: { id: 'periodic-active', kind: 'periodic', status: 'running' },
+      history: [{ id: 'past-periodic', kind: 'periodic', status: 'completed' }] };
+    await act(async () => { poll(); });
+    const periodicStart = startOnPeriodicCard('periodic-active');
+    assert.equal(periodicStart.disabled, false);
+    assert.equal(element('stop').parentElement, periodicStart.parentElement);
+    assert.equal(document.querySelector('[data-variant="past-periodic"] button'), null);
+
+    override = { supported: true, enabled: false, automatic: false };
+    await act(async () => { poll(); });
+    assert.equal(startOnPeriodicCard('periodic').disabled, true); // Master off, unlike just automatic off.
 
     override = { supported: true, enabled: true, automatic: false, history: [
       { id: 'error', kind: 'manual', status: 'failed', reason: 'maintenance_runtime_error' },
@@ -148,9 +177,15 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.equal(failedToggle.getAttribute('aria-expanded'), 'false');
     assert.equal(failed.querySelector('.pc-services__failure'), null);
 
+    override = { supported: true, enabled: true }; // Some supported status views omit the automatic flag.
+    await act(async () => { poll(); });
+    assert.equal(startOnPeriodicCard('periodic').disabled, false);
+    assert.match(document.body.textContent, /自动维护状态未知/);
+    assert.equal(document.querySelector('[data-variant="disabled"], [data-variant="idle"]'), null);
+
     override = { supported: false };
     await act(async () => { poll(); });
-    assert.ok(element('action').disabled);
+    assert.equal(element('action'), null); // Unsupported Core has no actionable card or header fallback.
     assert.match(document.body.textContent, /当前版本暂不支持知识维护/);
     assert.equal(document.querySelector('[data-testid="personal-context-maintenance-task"]'), null);
     let rejectRead;
@@ -159,11 +194,11 @@ test('maintenance shows only the summary until expanded and uses independent act
       KnowledgeMaintenancePanel, { key: 'fresh', isConnected: true, refreshKnowledge: async () => true },
     ))));
     assert.match(document.querySelector('[role="status"]').textContent, /正在读取维护状态/);
-    assert.equal(element('action').disabled, true);
+    assert.equal(element('action'), null);
     assert.equal(document.querySelector('[data-variant="disabled"]'), null);
     await act(async () => { rejectRead(new Error('offline')); });
     assert.match(document.querySelector('[role="status"]').textContent, /暂时无法读取维护状态/);
-    assert.ok(element('action').disabled);
+    assert.equal(element('action'), null);
     assert.equal(document.querySelector('[data-testid="personal-context-maintenance-task"]'), null);
 
     pendingRead = undefined;

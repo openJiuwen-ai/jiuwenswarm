@@ -4750,6 +4750,7 @@
         "not_saved": "本轮未保存",
         "conflict": "本批未保存",
         "interrupted": "维护已中断",
+        "automatic_unknown": "自动维护状态未知",
         "disabled": "自动维护已关闭"
       },
       "unavailable": "当前版本暂不支持知识维护",

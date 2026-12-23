@@ -69,8 +69,9 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
   const current = result?.running && visible(result.running) ? result.running : null;
   const history = (result?.history ?? []).filter(visible);
   const periodic: KnowledgeMaintenanceRun | null = current?.kind === 'periodic' ? current
-    : typeof result?.automatic === 'boolean' ? {
-      id: 'periodic', kind: 'periodic', status: result.automatic ? 'idle' : 'disabled',
+    : result?.supported ? {
+      id: 'periodic', kind: 'periodic',
+      status: typeof result.automatic !== 'boolean' ? 'automatic_unknown' : result.automatic ? 'idle' : 'disabled',
     } : null;
   const local = current?.kind === 'local' ? current : result?.local && visible(result.local) ? result.local : null;
   const activeManual = current?.kind === 'manual' ? current : null;
@@ -82,6 +83,11 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
   const statusMessage = !isConnected || readFailed
     ? (result ? 'personalContext.maintenance.showingLastStatus' : 'personalContext.maintenance.statusUnreadable')
     : !result ? 'personalContext.maintenance.statusLoading' : null;
+  const startAction = (
+    <button type="button" className="pc-services__action-link" data-testid="personal-context-maintenance-action"
+      disabled={!controlsReady || result?.enabled === false || !!manual}
+      onClick={() => void act(false)}>{t('personalContext.maintenance.start')}</button>
+  );
   const stopAction = (canStop || stopping) && (
     <button type="button" className="pc-services__action-link" disabled={!controlsReady || stopping}
       data-testid="personal-context-maintenance-stop" onClick={() => void act(true)}>
@@ -94,18 +100,15 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
 
   return (
     <section className="pc-services__maintenance-panel" data-testid="personal-context-maintenance">
-      <CategoryHeader icon={<MaintenanceIcon />} title={t('personalContext.maintenance.title')}>
-        <button type="button" className="pc-services__action-link" data-testid="personal-context-maintenance-action"
-          disabled={!controlsReady || result?.enabled === false || !!manual}
-          onClick={() => void act(false)}>{t('personalContext.maintenance.start')}</button>
-      </CategoryHeader>
+      <CategoryHeader icon={<MaintenanceIcon />} title={t('personalContext.maintenance.title')} />
       <div className="pc-services__cards pc-services__maintenance">
         {error && <div className="pc-services__failure" role="alert">{t('personalContext.maintenance.requestError')}</div>}
         {statusMessage && <p className="pc-services__result" role="status">{t(statusMessage)}</p>}
         {unavailable ? <div className="pc-services__empty">
           <p className="pc-services__empty-text">{t('personalContext.maintenance.unavailable')}</p>
         </div> : result && <>
-          {periodic && task(periodic)}
+          {periodic && <MaintenanceTask key={periodic.id} run={periodic}
+            action={<>{startAction}{periodic === current && stopAction}</>} />}
           {local && task(local)}
           {activeManual && task(activeManual)}
           {manual && task(manual)}
@@ -125,7 +128,7 @@ function maintenanceIndicator(status: string) {
     case 'idle': case 'waiting': case 'queued': return 'stateWaiting';
     case 'checking': case 'running': return 'stateCollecting';
     case 'stopping': return 'stateStopping';
-    case 'disabled': case 'stopped': return 'stateStopped';
+    case 'automatic_unknown': case 'disabled': case 'stopped': return 'stateStopped';
     case 'completed': case 'no_work': case 'daily_limit': return 'stateCompleted';
     case 'partial': case 'deferred': case 'conflict': case 'not_saved': return 'statePartial';
     case 'interrupted': return 'stateCancelled';
