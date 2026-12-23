@@ -532,15 +532,15 @@ class FallbackMcpToolsRail(RequestScopedMcpToolsRail):
         current = super()._registration()
         if not current or current.request_id != self._request_id:
             return None
-        tools = tuple(
-            tool for tool in current.tool_instances
-            if tool.card.id in current.tool_ids
-            and tool.server_name in self._servers
-            and getattr(self._parent.get(tool.card.name), "id", None) == tool.card.id
-        )
+        tools = []
+        for tool in current.tool_instances:
+            if tool.card.id not in current.tool_ids or tool.server_name not in self._servers:
+                continue
+            if getattr(self._parent.get(tool.card.name), "id", None) == tool.card.id:
+                tools.append(tool)
         if not tools:
             return None
-        return replace(current, tool_instances=tools, tool_ids=tuple(t.card.id for t in tools),
+        return replace(current, tool_instances=tuple(tools), tool_ids=tuple(t.card.id for t in tools),
                        tool_names=tuple(t.card.name for t in tools))
 
     async def before_invoke(self, ctx):

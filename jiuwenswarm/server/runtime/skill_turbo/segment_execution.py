@@ -226,7 +226,8 @@ async def run_segment_stream(
                     and previous.get("params") == (params or {})
                     and previous.get("revision") == ledger.data["revision"]
                 )
-                if previous and previous['status'] == 'ok' and (not force or guard_delivery):
+                completed = previous and previous['status'] == 'ok'
+                if completed and (not force or guard_delivery):
                     facts = {
                         key: ledger.data['facts'][key] for key in spec.outputs.facts if key in ledger.data['facts']
                     }
@@ -251,10 +252,12 @@ async def run_segment_stream(
                                 checked['warnings'].append({'code': 'upstream_revision_changed', 'keys': stale})
                             state.result = {**_result(skill, accelerator, 'ok'), **checked,
                                 'already_done': True, 'ledger': ledger.digest(), 'verified': True,
-                                'next_steps': list(spec.handoff.next_steps), 'continue_hint': spec.handoff.continue_hint,
+                                'next_steps': list(spec.handoff.next_steps),
+                                'continue_hint': spec.handoff.continue_hint,
                                 'covered_steps': list(spec.covers.steps), 'warnings': warnings + checked['warnings'],
                                 'delivery_confirmed': (
-                                    previous.get('delivery_confirmed', False) is True and historical_matches and not stale
+                                    previous.get('delivery_confirmed', False) is True
+                                    and historical_matches and not stale
                                 ),
                                 'delivery_owner': previous.get('delivery_owner', ''),
                                 'historical_delivery': historical,
@@ -395,7 +398,8 @@ async def run_segment_stream(
                     await ledger.mark_interrupted(
                         session, accelerator=accelerator, fingerprint=fingerprint,
                         execution_contract=inputs.get('execution_contract'),
-                        batch=batch_control, send_started=context.send_started and segment_policy.get("protect_delivery", False),
+                        batch=batch_control,
+                        send_started=context.send_started and segment_policy.get("protect_delivery", False),
                     )
                 await manager.clear()
             except (SkillStateError, OSError, ValueError) as exc:

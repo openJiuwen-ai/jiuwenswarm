@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
-from importlib.resources import files
+from importlib.resources import files as resource_files
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import Accelera
 
 
 SEGMENT_POLICIES = json.loads(
-    files("jiuwenswarm").joinpath("resources/skill_turbo_policies.json").read_text(encoding="utf-8")
+    resource_files("jiuwenswarm").joinpath("resources/skill_turbo_policies.json").read_text(encoding="utf-8")
 )
 
 

@@ -13,7 +13,9 @@ from jiuwenswarm.server.runtime.skill_turbo.accelerator_registry import Accelera
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import AcceleratorSpec
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager, SkillStateError
-from jiuwenswarm.server.runtime.skill_turbo.segment_context import data_fingerprint, execution_snapshot, stage_fingerprint
+from jiuwenswarm.server.runtime.skill_turbo.segment_context import (
+    data_fingerprint, execution_snapshot, stage_fingerprint,
+)
 from jiuwenswarm.server.runtime.skill_turbo.segment_execution import resolve_execution_skill
 from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import (
     SegmentInputError, validate_batch_inputs, _CONTEXT_KEYS,
@@ -355,11 +357,15 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             raise SegmentInputError('failed', 'resume_context_unavailable')
         async with skill_execution_lease(session, resume_ctx=resume_ctx):
             stored = await SkillRunLedger.current(session, skill=skill, workspace_base=workspace, task_id=task_id)
-            if resume_interrupted and (
-                stored is None or stored.task_key != previous.task_key or stored.data.get('interrupted') != checkpoint
-                or stored.data['revision'] != checkpoint['revision'] or signature != original
-            ):
-                raise SegmentInputError('blocked', 'interrupted_batch_changed')
+            if resume_interrupted:
+                if stored is None or stored.task_key != previous.task_key:
+                    raise SegmentInputError('blocked', 'interrupted_batch_changed')
+                if (
+                    stored.data.get('interrupted') != checkpoint
+                    or stored.data['revision'] != checkpoint['revision']
+                    or signature != original
+                ):
+                    raise SegmentInputError('blocked', 'interrupted_batch_changed')
             if state is not None:
                 ledger = SkillRunLedger(state['ledger'])
                 ledger.persisted = state['ledger_persisted']
