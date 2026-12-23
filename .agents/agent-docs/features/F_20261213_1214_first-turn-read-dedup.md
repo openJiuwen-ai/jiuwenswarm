@@ -12,7 +12,7 @@ design_note: 沿用现有生命周期、注册互斥与项目记忆契约，合�
 
 # 首轮会话读取、共享工具注册与项目记忆 Git 查询去重
 
-延续 [首轮性能优化](F_20261212_1411_first-turn-performance.md)，基线为 releases/0.2.10 的 80142eecbc。
+延续 [首轮性能优化](../feature-impl/F_20261212_1411_first-turn-performance.md)，基线为 releases/0.2.10 的 80142eecbc。
 
 ## 实现与边界
 
