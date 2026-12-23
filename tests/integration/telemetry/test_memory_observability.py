@@ -12,6 +12,7 @@ from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.runner.callback.events import LLMCallEvents
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+from openjiuwen.extensions.observability import span_context
 from openjiuwen.extensions.observability.config import ObservabilityConfig
 from openjiuwen.extensions.observability.semconv import (
     GEN_AI_TOOL_CALL_ARGUMENTS,
@@ -25,7 +26,6 @@ from openjiuwen.extensions.observability.setup import (
     shutdown_observability,
 )
 from openjiuwen.extensions.observability.span_context import (
-    MEMORY_TRACER_NAME,
     get_bound_root_span,
     get_current_tool_span,
     reset_state,
@@ -56,6 +56,11 @@ from jiuwenswarm.observability.store import AsyncTrajectoryReader
 from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnvironment
 from jiuwenswarm.server.runtime.skill_turbo.executor import SkillTurboExecutor
 from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
+
+pytestmark = pytest.mark.skipif(
+    not hasattr(span_context, "MEMORY_TRACER_NAME"),
+    reason="需要 agent-core !4656 提供的记忆追踪能力（MEMORY_TRACER_NAME）",
+)
 
 _MODE = min(SINGLE_AGENT_CANONICAL_MODES)
 _REQUEST_KEYS = (OJ_REQUEST_ID, OJ_SESSION_ID, OJ_AGENT_MODE)
@@ -164,7 +169,7 @@ class _Provider:
             if not tool.attributes.get(key) and root.attributes.get(key):
                 tool.set_attribute(key, root.attributes[key])
         request_attrs = {key: tool.attributes[key] for key in _REQUEST_KEYS if tool.attributes.get(key)}
-        with get_tracer(MEMORY_TRACER_NAME).start_as_current_span(
+        with get_tracer(span_context.MEMORY_TRACER_NAME).start_as_current_span(
             "vector_search",
             context=trace.set_span_in_context(tool),
             attributes=request_attrs,
