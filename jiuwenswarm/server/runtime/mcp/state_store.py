@@ -46,6 +46,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.config import coerce_config_bool
 from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
 
 logger = logging.getLogger(__name__)
@@ -277,7 +278,7 @@ def upsert_mcp_record(
     state: str = "connected",
     integration_type: str | None = None,
     skills: list[str] | None = None,
-    enabled: bool | None = None,
+    enabled: Any = None,
 ) -> dict[str, Any]:
     """Insert or update an MCP record. ``entry`` is the build_config_entry
     result (or a custom-mcp dict); its transport/url/headers/command/args/env
@@ -324,7 +325,7 @@ def upsert_mcp_record(
         if skills is not None:
             record["skills"] = list(skills)
         if enabled is not None:
-            record["enabled"] = bool(enabled)
+            record["enabled"] = coerce_config_bool(enabled, False)
         cons[n] = record
         _save(st)
         return dict(record)
@@ -417,7 +418,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     # enabled is TUI-only; carry it through so TUI's loader can filter on it.
     # Absent (legacy record) reads as False via .get default at the call site.
     if "enabled" in record:
-        entry["enabled"] = bool(record["enabled"])
+        entry["enabled"] = coerce_config_bool(record["enabled"], False)
     return entry
 
 
