@@ -7,13 +7,13 @@
 | 类型 | spec |
 | 编号 / slug | S_27 / team-external-memory-rail |
 | 关联模块 | `jiuwenswarm/agents/swarm/providers/external_memory.py`、`jiuwenswarm/agents/swarm/registry.py`、`jiuwenswarm/agents/swarm/config_specs.py`、`jiuwenswarm/agents/harness/common/memory/{external_memory_builder,external_memory_config,team_provider_facade}.py`、`jiuwenswarm/server/runtime/agent_adapter/team_helpers.py`、`jiuwenswarm/resources/config.yaml` |
-| 最近一次修订日期 | 2026-12-03 |
-| 关联 feature | F_04_team-external-memory-rail.md |
+| 最近一次修订日期 | 2026-12-22 |
+| 关联 feature | F_04_team-external-memory-rail.md、F_08_memory-provider-observability.md |
 
 ## 范围 / 边界
 
 本规约管 **team（专家团）成员挂载外部记忆 rail** 的装配契约：rail 类型
-`swarm.team_external_memory` 的门控链、角色策略、身份键与降级语义。
+`swarm.team_external_memory` 的门控链、角色策略、身份键、跳过原因采集与降级语义。
 
 不管：单 agent 三 adapter 的 `ExternalMemoryRail` 挂载（interface_deep /
 interface_code / interface_flash，契约见各自实现）；`MemoryProvider` 接口与
@@ -42,9 +42,13 @@ provider 实现（agent-core 仓）；团队本地记忆 `TeamMemoryManager`/TEA
   把请求顶层 `thread_id` **覆盖写**进 `request_metadata["thread_id"]`
   （不信外部 metadata 同键值）；该键随 build-context seed 序列化，分布式
   teammate 进程经 `from_seed` 可读。
-- **N7（agent-core 零改动）**：角色折叠只允许经 provider facade（
-  `TeamScopedProviderFacade`）实现；禁止改 agent-core 的
-  `ExternalMemoryRail` / `MemoryProvider` 签名来承载 team 语义。
+- **N7（团队角色策略）** 只由 `TeamScopedProviderFacade` 实现。agent-core 的
+  `ExternalMemoryRail` 和 `MemoryProvider` 接口不承载团队角色语义。
+- **N8（跳过原因采集）** 预取或同步被策略跳过时，包装层只在当前 Span 由记忆追踪器
+  创建、仍在记录且操作名与本次调用相符（预取 `search_memory`、同步
+  `jiuwen.memory.sync_turn`）时追加 `jiuwen.memory.skipped` 及原因。无法识别时
+  （含旧版 SDK 缺少记忆追踪器常量）跳过采集。采集不改变 N1 的挂载条件、
+  N2/N3 的角色策略和 N4 的身份参数，底层插件仍不被调用。
 
 ## 接口契约
 
@@ -58,10 +62,13 @@ def _build_team_external_memory_rail(params: dict, ctx: SwarmBuildContext)
     -> ExternalMemoryRail | None
 ```
 
-- `params` 恒被忽略（config 直读，同 `swarm.office_ace_user_profile` 先例）；
-- 构造 `ExternalMemoryRail(provider, user_id=ext.user_id, scope_id=ext.scope_id,
-  session_id=<见 N4>, thread_id=<见 N4>)`；
-- leader 且 `leader_sync=true` 传**原生 provider**（不加 facade）。
+- 忽略 `params`，直接读取配置。leader 和 teammate 均将包装后的插件传给 Rail。
+- 构造 `ExternalMemoryRail` 时沿用 `user_id`、`scope_id` 和 N4 的身份参数，
+  不向 Rail 或包装类注入任何观测对象，也不做构造签名探测。
+  Rail 通过 agent-core 原生观测接口记录预取和同步；插件用原生 OpenTelemetry
+  补充业务事件及子 Span。预取或同步被策略跳过时，包装类按 N8 记录
+  `jiuwen.memory.skipped`，标明预取关闭、同步关闭、内部消息或缺少用户消息。
+  此时 Rail 的 `returned` 仅表示包装方法返回。
 
 ### 配置面（`memory.external.team`，模板已声明）
 
@@ -86,6 +93,10 @@ prefetch/sync 遇到真实用户文本时更新（每轮覆盖，防串扰）。
 其余（name/is_available/initialize/get_tool_schemas/handle_tool_call/
 system_prompt_block/shutdown/on_session_end）全部委托 inner。
 
+五处跳过调用统一走 `_record_skip(reason, operation)`：预取用 `search_memory`，
+同步用 `jiuwen.memory.sync_turn`。方法只写原生事件，不持有上报对象；采集失败或
+无法识别当前操作时不影响返回值与角色策略（N8）。
+
 ## 数据结构
 
 | 数据 | 谁写 | 谁读 | 清理 |
@@ -103,8 +114,8 @@ system_prompt_block/shutdown/on_session_end）全部委托 inner。
   门控（N1）→ `build_memory_provider`（N5）→ 角色折叠 facade（N2/N3）→
   `ExternalMemoryRail` 挂载。
 - **P2 运行**（每个成员 DeepAgent 各自的 rail 实例）：
-  `before_invoke` provider.initialize → `before_model_call` prefetch（5s 超时，
-  leader 恒开 / member 按开关）→ 工具 `external_memory_search` 按需 →
+  `before_invoke` 首次初始化 → `before_model_call` prefetch（5s 超时，
+  leader 和 teammate 各按对应开关）→ 工具 `external_memory_search` 按需 →
   `after_invoke` sync_turn（仅 leader 生效，串行 + 熔断在 rail 内）→
   `uninit` provider.shutdown。
 - **P3 恢复**：checkpoint 内 RailSpec 名重建 → 注册表含
@@ -115,6 +126,7 @@ system_prompt_block/shutdown/on_session_end）全部委托 inner。
 | 异常 | 语义 |
 |---|---|
 | 任一门控失败 | 返回 None，零残留，团队照常（fail-open） |
+| 当前 Span 非记忆操作、已结束或 SDK 缺少记忆追踪器常量 | 不写 `jiuwen.memory.skipped`，团队策略与返回值不变（N8） |
 | `ExternalMemoryRail` import / 构造失败 | warning + None（fail-open） |
 | prefetch 超时 / 异常 | rail 既有降级：跳过注入仅 warning |
 | sync_turn 失败 | rail 既有熔断：连续 5 次失败冷却 120s |
@@ -132,6 +144,9 @@ system_prompt_block/shutdown/on_session_end）全部委托 inner。
 | `leader_sync=false` 的 leader | facade 折叠（不报） | 上报中断属配置意图 | test_leader_sync_disabled_folds_facade |
 | `member_prefetch=true` | facade 委托 prefetch，sync 仍关 | 外呼随成员数放大（配置者自担） | test_member_prefetch_enabled_delegates_prefetch |
 | 非 officeace provider | session/thread 键不透传（N4） | 无 | test_thread_id_forwarded_only_for_officeace |
+| 策略跳过且当前为记忆操作 | 追加 `jiuwen.memory.skipped` 与原因（N8） | 误判为插件已查询或写入 | test_policy_skip_reports_why_without_calling_the_plugin、test_policy_skip_reports_missing_user_message_on_finalization |
+| 非记忆 Span、已结束 Span 或 SDK 缺常量 | 不采集，角色策略不变 | 跳过原因写到外层请求 | test_policy_skip_requires_matching_memory_operation、test_policy_skip_survives_sdk_without_memory_tracer |
+| 装配注入观测对象 | 不再注入（Rail 与包装类均无该参数） | 旧插件收到多余参数 | test_team_rail_builds_without_observability_arguments |
 | `both` 引擎 + team 本地记忆开 | 双轨并存：工具名不冲突（memory_search vs external_memory_search） | 成员提示 token 变大 | 已知接受，feature 记录；无专门用例 |
 | 分布式 teammate 进程 | thread_id 随 seed 传递（N6） | teammate 进程 env 凭据可见性待联调 | M3 联调项（feature 遗留） |
 
@@ -141,6 +156,10 @@ system_prompt_block/shutdown/on_session_end）全部委托 inner。
   名单计数与 `tests/agents/swarm/test_team_external_memory_rail.py` 投影。
 - 改 `build_memory_provider` 签名/选型 → 必同步单 agent
   `build_external_memory_rail` 与本 provider 两个消费方（N5）。
+- 改跳过原因采集时，核对五处 `_record_skip` 调用的原因与操作名，覆盖非记忆
+  Span、已结束 Span 和缺少记忆追踪器常量的 SDK（N8）。同步运行
+  `tests/unit_tests/agentserver/memory/test_external_memory_builder.py`
+  和 `tests/agents/swarm/test_team_external_memory_rail.py`。
 - 改 `memory.external.team` 键名 → 模板 + `_team_bool` 解析 + config.yaml
   用户 override 清理语义（`merge_template_with_override` 删模板不存在字段）。
 - 改 team_helpers 的 request_metadata 写入位置 → 必核对
