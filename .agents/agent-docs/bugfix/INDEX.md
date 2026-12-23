@@ -1515,6 +1515,7 @@ generated: true
 | [B_20261130_1426_agent-group-uninstall-session-recovery](jiuwenswarm/server/runtime/B_20261130_1426_agent-group-uninstall-session-recovery.md) | B | 专家团卸载后旧会话永久执行中，重装后仍不可对话 | weixin_44262710 | 无独立 D：依据 issue |
 | [B_20261202_1713_frozen-management-adapter-imports](scripts/B_20261202_1713_frozen-management-adapter-imports.md) | B | 修复冻结包缺失按模块名加载的管理适配器 | jackma547 | 无独立 D：打包配置遗漏动态导入模块的缺陷修复，沿用既有 hidden imports 契约，无独立设计文档。 |
 | [B_20261203_1615_team-round-status-owner](jiuwenswarm/channels/web/frontend/B_20261203_1615_team-round-status-owner.md) | B | Team 终态恢复与下一轮状态归属修复 | 刘瑜 | 无独立 D：修复既有轮次状态契约的竞态，无独立 D；延续 session.get_metadata、processing_status 和按事件身份恢复的现有约定。 |
+| [B_20261222_1534_designer-chat-drafts](jiuwenswarm/channels/web/frontend/B_20261222_1534_designer-chat-drafts.md) | B | Keep unsent Designer chat drafts with their canvas session | BarakeelFanseuKamhoua | 无独立 D：Reuse the existing in-memory chat session lifecycle. |
 | [B_20261204_1057_control-thread-isolation](jiuwenswarm/server/ipc/B_20261204_1057_control-thread-isolation.md) | B | 业务阻塞下 ACK 积压和 IPC 心跳隔离补全 | 刘瑜 | 无独立 D：用户明确要求补全 !9604 的 IPC 独立线程隔离；沿既有线程和跨平台传输实现修复，没有独立 D。 |
 | [B_20261204_1102_stream-completion-retention](jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md) | B | Issue 7768 已结束流恢复记录提前回收 | 刘瑜 | 无独立 D：在已接纳流不重复派发的现有契约内补齐完成确认与回收，无独立设计。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
@@ -1648,6 +1649,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261221_1625_theme-surface-slots](jiuwenswarm/channels/web/frontend/B_20261221_1625_theme-surface-slots.md) | B | 主题壁纸下项目目录条透明度与输入框不一致，侧栏、悬停和对话气泡不跟随主题 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的配色部件，只扩展其 tokens 白名单并修正样式读取的变量，无独立 D。 |
+| [B_20261222_1604_rsi-rea-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1604_rsi-rea-theme-background.md) | B | 主题壁纸下 RSI 与逆向工程页面不显示背景，抽屉和全屏画布透出下层内容 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，只把两个页面写死的颜色改为读取已有的表面变量，无独立 D。 |
+| [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
 
 <a id="module-unclassified"></a>
 

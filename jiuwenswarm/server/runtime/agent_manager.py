@@ -2430,6 +2430,23 @@ class AgentManager:
             logger.error(f"[AgentManager] Error in process_message_stream: {e}", exc_info=True)
             raise
 
+    def managed_session_ids(self) -> set[str]:
+        """Union of session ids hosted by this manager's facades.
+
+        Consulted by the tenant-pool keepalive scan (B_20261221_2120, defect
+        B) against the live-run session set: a manager whose sessions hold
+        swarmflow runs waiting on human approval must not age out of the
+        pool's sliding TTL, because the eviction callback disposes every
+        agent under it and kills the run's execution context in process.
+        """
+        managed: set[str] = set()
+        for channel_agents in self.agents.values():
+            for facade in channel_agents.values():
+                getter = getattr(facade, "managed_session_ids", None)
+                if callable(getter):
+                    managed |= getter()
+        return managed
+
     async def cleanup(self) -> None:
         """清理所有 agent 实例."""
         self._cleanup_pending = True

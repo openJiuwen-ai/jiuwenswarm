@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { JSDOM, VirtualConsole } from 'jsdom';
+import postcss from 'postcss';
 import { readFileSync } from 'node:fs';
 
 // Install the browser before ReactDOM and the library inspect browser capabilities.
@@ -5831,6 +5832,121 @@ test('the default theme keeps the original chat look: one declaration per new va
     // A second declaration later in the block would win and change the default look.
     const values = [...lightTheme.matchAll(new RegExp(`^\\s*${name}:\\s*([^;]+);`, 'gm'))].map((match) => match[1].trim());
     assert.deepEqual(values, [value], name);
+  }
+});
+
+test('RSI and reverse-engineering surfaces follow a translucent theme and keep their default look', () => {
+  const { buildAppearanceCss, readSurfaceBases } = appearanceModule;
+  const read = (path) => postcss.parse(readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8'));
+  const variables = (sheet) => {
+    const found = new Map();
+    sheet.walkDecls(/^--/, (declaration) => { found.set(declaration.prop, declaration.value); });
+    return found;
+  };
+  const light = variables(read('styles/themes/default/light.css'));
+  const tokens = {
+    '--color-sidebar-surface': '#f6e0be',
+    '--color-sidebar-action-hover': '#ecd0a0',
+    '--color-conversation-active-surface': '#ebca92',
+    '--color-conversation-active-hover-surface': '#e2bc7c',
+  };
+  const themeOf = (appearance) => new Map([...light, ...variables(postcss.parse(
+    buildAppearanceCss({ surface: 'translucent', surfaceOpacity: 0.8, ...appearance }, readSurfaceBases((name) => light.get(name) ?? '')),
+  ))]);
+  const [translucent, colored] = [themeOf({}), themeOf({ tokens })];
+  const resolve = (values, value) => {
+    const name = /^var\((--[\w-]+)\)$/.exec(value ?? '')?.[1];
+    return name ? resolve(values, values.get(name)) : value;
+  };
+  const alpha = (value) => {
+    if (value === 'transparent') return 0;
+    if (/^#[0-9a-f]{6}$/i.test(value ?? '')) return 1;
+    const channel = /^rgba\(\d+, \d+, \d+, ([\d.]+)\)$/.exec(value ?? '')?.[1];
+    assert.ok(channel, `readable color: ${value}`);
+    return Number(channel);
+  };
+  // Top-level rules that name the selector, alone or in a list; the last declaration wins.
+  const rulesOf = (sheet, selector) => sheet.nodes.filter((node) => node.type === 'rule' && node.selectors.includes(selector));
+  const declared = (sheet, selector, pattern = /^background(-color)?$/) => rulesOf(sheet, selector)
+    .flatMap((rule) => rule.nodes.filter((node) => node.type === 'decl' && pattern.test(node.prop))).at(-1)?.value;
+
+  const rsi = read('features/rsi/styles/rsi.css');
+  const rea = read('features/reaSetup/reaSetup.css');
+  const popover = ['#ffffff', 0.95, 1];
+  const card = ['#ffffff', 0.3, 0.9];
+  const workspace = ['#ffffff', 0.3, 0.7];
+  // selector: [default color, lowest and highest opacity over a theme background]
+  const surfaces = [
+    [rsi, {
+      '.rsi-page': workspace,
+      '.rsi-page--intro': workspace,
+      '.rsi-intro': ['#ffffff', 0, 0],
+      '.rsi-canvas-area': ['#ffffff', 0, 0],
+      '.rsi-intro__feature': card,
+      '.rsi-detail__actions .rsi-btn--ghost': card,
+      '.rsi-rail': ['#f5f5f5', 0.3, 0.7],
+      '.rsi-rail.is-floating': ['#f5f5f5', 0.9, 1],
+      '.rsi-node': popover,
+      '.rsi-node__toggle': popover,
+      '.rsi-zoom': popover,
+      '.rsi-create-dialog__inner': popover,
+      'dialog.rsi-config-dialog.rsi-create-drawer .ui-dropdown-menu.ui-select__panel': popover,
+      '.rsi-fullscreen-canvas': ['#ffffff', 1, 1],
+      '.rsi-artifact-dialog__panel': popover,
+      '.rsi-artifact-dialog__body': popover,
+      '.rsi-confirm': popover,
+    }],
+    [rea, {
+      '.rea-page': workspace,
+      '.rea-component-card': card,
+      '.rea-guide-card': card,
+      '.rea-button--outline': card,
+      '.rea-config-field input': card,
+      '.rea-config-field textarea': card,
+      '.rea-config-path-button': card,
+      '.rea-decision-modal': popover,
+      '.rea-details-modal': popover,
+      '.rea-config-modal': popover,
+      '.rea-explanation-modal': popover,
+    }],
+  ];
+  for (const [sheet, rules] of surfaces) {
+    for (const [selector, [original, lowest, highest]] of Object.entries(rules)) {
+      const value = declared(sheet, selector);
+      assert.match(value ?? '', /^var\(--color-/, `${selector} reads a shared surface`);
+      assert.equal(resolve(light, value), original, `${selector} default color`);
+      const opacity = alpha(resolve(translucent, value));
+      assert.ok(opacity >= lowest && opacity <= highest, `${selector} opacity ${opacity} in a translucent theme`);
+    }
+    sheet.walkDecls((declaration) => {
+      assert.doesNotMatch(declaration.value, /color-mix\(/, `Chrome 107 has no color-mix(): ${declaration.prop}`);
+    });
+  }
+
+  // The experiment rail takes the colors a theme gives the sidebar, the selected row under the pointer included.
+  const rail = {
+    '.rsi-rail': ['#f5f5f5', '--color-sidebar-surface'],
+    '.rsi-rail__item:hover': ['#e6e6e6', '--color-sidebar-action-hover'],
+    '.rsi-rail__item--active': ['#e6e6e6', '--color-conversation-active-surface'],
+    '.rsi-rail__item--active:hover': ['#e6e6e6', '--color-conversation-active-hover-surface'],
+  };
+  for (const [selector, [original, token]] of Object.entries(rail)) {
+    assert.equal(resolve(light, declared(rsi, selector)), original, `${selector} default color`);
+    assert.equal(resolve(colored, declared(rsi, selector)), tokens[token], `${selector} theme color`);
+  }
+  const [hover, activeHover] = ['.rsi-rail__item:hover', '.rsi-rail__item--active:hover'].map((selector) => rsi.index(rulesOf(rsi, selector)[0]));
+  assert.ok(activeHover > hover, 'equal specificity: the selected row has to come after the plain hover');
+  const frosted = declared(rsi, '.rsi-rail.is-floating', /^backdrop-filter$/);
+  assert.equal(resolve(light, frosted), 'none');
+  assert.match(resolve(translucent, frosted) ?? '', /^blur\(/);
+
+  // Groups tint the panel surface. The last layer is the color, so only `background` accepts the variable.
+  const layers = postcss.list.comma(variables(rea).get('--rea-group-surface'));
+  assert.equal(layers.at(-1), 'var(--color-surface-panel)');
+  assert.equal(resolve(light, layers.at(-1)), '#ffffff');
+  assert.ok(alpha(resolve(translucent, layers.at(-1))) < 0.9, 'groups stay translucent');
+  for (const selector of ['.rea-group', '.rea-progress-card', '.rea-prompt-chip']) {
+    assert.equal(declared(rea, selector, /^background$/), 'var(--rea-group-surface)', selector);
   }
 });
 

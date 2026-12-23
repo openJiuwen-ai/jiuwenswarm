@@ -133,6 +133,10 @@ _CONFIGURE_FROZEN_RUNTIME = (
     and not _IS_EMAIL_MCP_CLEANUP
 )
 if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
+    from jiuwenswarm.common.ptc_config import apply_ptc_bundle_marker
+
+    apply_ptc_bundle_marker(sys.executable)
+
     # Skills may need to run bundled Python scripts on machines without an
     # external Python installation.  The frozen executable already supports
     # `jiuwenswarm.exe script.py ...` via the runpy branch below.
@@ -504,11 +508,15 @@ def _write_child_error(failure: BaseException | int) -> None:
         pass
 
     try:
+        # The desktop error log belongs to the desktop logs: <data dir>/logs/channel/desktop. The desktop
+        # shell passes where it keeps them (the location can be changed in config.yaml); without that, the
+        # default location is used.
         log_dir = Path(
-            os.environ.get(
-                "JIUWENSWARM_DATA_DIR", Path.home() / ".jiuwenswarm"
+            os.environ.get("JIUWENSWARM_DESKTOP_LOG_DIR")
+            or os.path.join(
+                os.environ.get("JIUWENSWARM_DATA_DIR", Path.home() / ".jiuwenswarm"), "logs", "channel", "desktop",
             )
-        ) / "logs"
+        )
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / ERROR_LOG_NAME
         with open(log_file, "a", encoding="utf-8", errors="replace") as f:

@@ -12,6 +12,7 @@ const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { applyPackagedPtcEnvironment } = require('./ptc_runtime.cjs');
 const { reserveLoopbackPortSync, waitForOwnedCdpTarget } = require('./cdp_port.cjs');
+const { desktopLogsDir: desktopLogsDirFromConfig } = require('./logging_dir.cjs');
 const { createShareImageExporter } = require('./share_image_export.cjs');
 const { registerDisplayMediaHandler } = require('./display_media_picker.cjs');
 const { registerMediaDevicePermissions } = require('./media_device_permissions.cjs');
@@ -110,8 +111,20 @@ async function findAvailablePorts(scanRange = 10) {
 
 let hasCdp = false;
 
+// Logs of the desktop shell go to logs/channel/desktop, next to the logs of the Python desktop app,
+// or wherever the logging section of config.yaml puts them. The location is read once, when the shell starts.
+let desktopLogsDirectory = null;
+function desktopLogsDir() {
+  if (desktopLogsDirectory === null) {
+    const dataDir = userWorkspaceDir();
+    desktopLogsDirectory = desktopLogsDirFromConfig(path.join(dataDir, 'config', 'config.yaml'), dataDir);
+  }
+  return desktopLogsDirectory;
+}
+
+
 function mainLogPath() {
-  return path.join(userWorkspaceDir(), 'logs', 'electron-main.log');
+  return path.join(desktopLogsDir(), 'electron-main.log');
 }
 
 function installMainConsoleTee() {
@@ -229,7 +242,7 @@ const logStreams = new Map();
 function logStreamFor(name) {
   if (!app.isPackaged) return 'inherit';
   if (logStreams.has(name)) return logStreams.get(name);
-  const logDir = path.join(userWorkspaceDir(), 'logs');
+  const logDir = desktopLogsDir();
   const logFile = path.join(logDir, `electron-${name}.log`);
   let fd;
   try {
@@ -288,13 +301,7 @@ function spawnService(name, ports, extraArgs = []) {
     { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath },
   );
   if (hasCdp && browserTargetResolver && !forceManagedBrowser) {
-    const targetMcpDiagnosticLog = path.join(
-      app.getPath('home'),
-      '.jiuwenswarm',
-      'agent',
-      '.logs',
-      'target_mcp_wrapper.log',
-    );
+    const targetMcpDiagnosticLog = path.join(desktopLogsDir(), 'target_mcp_wrapper.log');
     env.BROWSER_DRIVER = 'remote';
     env.BROWSER_SHARED_CONTROL = '1';
     env.PLAYWRIGHT_MCP_CDP_ENDPOINT = `http://${BACKEND_HOST}:${cdpPort}`;
@@ -2276,6 +2283,7 @@ const ATTACHMENT_DIALOG_FILTER = [{
 }];
 const IMAGE_PICK_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.jfif']);
 const MAX_IMAGE_PICK_BYTES = 10 * 1024 * 1024;
+const MAX_DOCUMENT_PICK_BYTES = 100 * 1024 * 1024;
 const FORBIDDEN_PICK_EXTENSIONS = new Set([
   '.exe', '.dll', '.msi', '.scr', '.bat', '.cmd', '.ps1', '.vbs', '.wsf', '.hta',
   '.jar', '.lnk', '.bin', '.so', '.dylib', '.app', '.dmg', '.pkg', '.command',
@@ -2362,8 +2370,8 @@ async function resolveFilePickerInitialDir(initialDir) {
 }
 
 async function describeLocalFile(rawPath) {
-  // 与 desktop_app._describe_local_file 同形: 非文件跳过; 图片内联 base64,
-  // 超限/读失败/黑名单扩展名返回 error 字段, 其余为 document。
+  // 与 desktop_app._describe_local_file 同形: 非文件跳过; 图片/文档内联 base64,
+  // 超限/读失败/黑名单扩展名返回 error 字段。
   const input = expandHomePath(rawPath);
   if (!input) return null;
   let absolute;
@@ -2399,7 +2407,16 @@ async function describeLocalFile(rawPath) {
   if (FORBIDDEN_PICK_EXTENSIONS.has(ext)) {
     return { ...base, kind: 'document', error: 'forbidden' };
   }
-  return { ...base, kind: 'document' };
+  if (base.size > MAX_DOCUMENT_PICK_BYTES) {
+    return { ...base, kind: 'document', error: 'too_large' };
+  }
+  try {
+    const payload = await fs.readFile(absolute);
+    return { ...base, kind: 'document', base64: payload.toString('base64') };
+  } catch (error) {
+    console.warn(`[electron] failed to read document ${absolute}:`, error?.message || error);
+    return { ...base, kind: 'document', error: 'read_failed' };
+  }
 }
 
 async function describeLocalPaths(paths) {
@@ -2507,12 +2524,10 @@ let startupDiagnosticsDir = null;
 let doctorOutputPath = null;
 
 function createStartupDiagnosticsSession() {
-  // 对齐 DesktopRuntime.__init__: ~/.jiuwenswarm/agent/.logs/startup/<id>,
+  // 对齐 DesktopRuntime.__init__: <data dir>/logs/channel/desktop/startup/<id>,
   // 创建失败时回退到系统临时目录。
   const startupId = randomUUID().replaceAll('-', '');
-  const preferred = path.join(
-    app.getPath('home'), '.jiuwenswarm', 'agent', '.logs', 'startup', startupId,
-  );
+  const preferred = path.join(desktopLogsDir(), 'startup', startupId);
   try {
     fsSync.mkdirSync(preferred, { recursive: true });
     startupDiagnosticsDir = preferred;
@@ -3153,7 +3168,7 @@ function registerIpcHandlers() {
           backendExecutable: serviceCommand('lifecycle').command,
           childPids: [...serviceProcesses.values()].map(child => child.pid).filter(Number.isInteger),
           ports: Object.values(sessionPorts), updatesDir: path.join(dataRoot, '.updates'),
-          logDir: path.join(dataRoot, 'logs'), arch: process.arch,
+          logDir: desktopLogsDir(), arch: process.arch,
         });
         updateShutdownReceipt = update.shutdownReceipt;
         void requestShutdown(0);
@@ -3539,6 +3554,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // The backend program writes its error log next to the logs of the shell. It is told where they are
+    // before any backend process is started.
+    process.env.JIUWENSWARM_DESKTOP_LOG_DIR = desktopLogsDir();
     await cleanupStaleUpdateDownloads();
     // 共享浏览器 partition 的 permission handler 在 ensureBrowserView 内按需注册。
     // 先读回上次运行保存的会话页面 URL（重启还原），再进入启动流程。

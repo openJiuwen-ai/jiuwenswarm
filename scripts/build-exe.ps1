@@ -460,6 +460,19 @@ if ($GitCodeVerifyProcess.ExitCode -ne 0) {
     throw "Frozen GitCode CLI bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
 }
 
+if ($PtcBuildEnabled) {
+    $PtcVerifier = Join-Path $ProjectRoot "scripts\verify_ptc_bundle.py"
+    $PtcVerifyProcess = Start-Process `
+        -FilePath $FrozenExe `
+        -ArgumentList @($PtcVerifier) `
+        -Wait `
+        -PassThru `
+        -NoNewWindow
+    if ($PtcVerifyProcess.ExitCode -ne 0) {
+        throw "Frozen PTC native bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+    }
+}
+
 # 3.5 Bundle Node.js runtime for browser tools
 if (Test-Truthy $BundleNode) {
     Write-Host "`n[3.5/4] Bundling Node.js runtime..." -ForegroundColor Yellow

@@ -228,7 +228,7 @@ Vite 自动启动一个绑定到 `127.0.0.1` 动态端口的 Python 进程，提
 
 `npm run dev` 时，前端会把 `/ws` 的请求与响应写入本地日志文件，用于排查通信问题：
 
-- 日志文件：`~/.jiuwenswarm/profile/agent/.logs/ws-dev.log`
+- 日志文件：`~/.jiuwenswarm/logs/channel/web/ws-dev.log`
 - 每行一条 JSON（JSONL）
 - 记录方向：
   - `payload.direction = "outgoing"`：前端发送的 `req`

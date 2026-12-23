@@ -5,6 +5,7 @@ import {
   findSlashCommand,
   parseGoalSlashArgs,
   prepareGoalSetFromSlash,
+  restoreCompactOperationFromHistory,
   togglePlanFromSlash,
 } from '../node_modules/.cache/slash-command-registry/components/ChatPanel/slashCommands/registry.js';
 import { webClient } from '../node_modules/.cache/slash-command-registry/services/webClient.js';
@@ -348,4 +349,276 @@ test('/plan cannot toggle while the session is busy (processing / awaiting ask_u
     'blocked_by_busy',
   );
   assert.deepEqual(closeStores.calls, [['ensurePlanRuntime', 'session-1']]);
+});
+
+
+// ── 企业版 /compact 提交＋轮询＋刷新恢复（批次一） ────────────────
+
+function withEnterpriseEdition(t) {
+  globalThis.window = { __JIUWENSWARM_EDITION__: 'enterprise' };
+  t.after(() => { delete globalThis.window; });
+}
+
+function mockImmediateTimers(t) {
+  t.mock.method(globalThis, 'setTimeout', (fn) => { fn(); return 0; });
+}
+
+test('enterprise /compact submits and polls to the terminal result', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  const calls = [];
+  t.mock.method(webClient, 'request', async (method, params) => {
+    calls.push([method, params]);
+    if (method === 'command.compact') return { operation_id: 'cmp_1', status: 'accepted' };
+    if (method === 'command.compact.status') {
+      return {
+        operation_id: 'cmp_1',
+        status: 'succeeded',
+        result: 'compressed',
+        stats: { raw_total_tokens: 1000, total_tokens: 400 },
+      };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.deepEqual(calls.map(([method]) => method), ['command.compact', 'command.compact.status']);
+  assert.equal(calls[0][1].session_id, 'existing-session');
+  assert.equal(calls[1][1].operation_id, 'cmp_1');
+  assert.equal(state.messages.length, 1);
+  assert.equal(state.messages[0].commandOutput, '✓ 上下文已压缩：0.4K / 1.0K tokens（节省 60.0%）');
+});
+
+test('enterprise /compact keeps polling while the task is running', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  let statusCalls = 0;
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact') return { operation_id: 'cmp_run', status: 'accepted' };
+    if (method === 'command.compact.status') {
+      statusCalls += 1;
+      if (statusCalls < 3) return { operation_id: 'cmp_run', status: 'running' };
+      return { operation_id: 'cmp_run', status: 'succeeded', result: 'noop', stats: null };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.equal(statusCalls, 3);
+  assert.equal(state.messages[0].commandOutput, '上下文已是最优，无需压缩。');
+});
+
+test('enterprise /compact reports busy while the same session is already polling', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  let statusStarted;
+  const statusStartedPromise = new Promise((resolve) => { statusStarted = resolve; });
+  let resolveStatus;
+  const statusPromise = new Promise((resolve) => { resolveStatus = resolve; });
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact') return { operation_id: 'cmp_busy', status: 'accepted' };
+    if (method === 'command.compact.status') {
+      statusStarted();
+      return statusPromise;
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const first = createContext('existing-session', '/compact');
+  const firstRun = findSlashCommand('compact').execute(first.context, '');
+  await statusStartedPromise;
+  const second = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(second.context, '');
+  assert.equal(second.messages.length, 1);
+  assert.equal(second.messages[0].commandOutput, '压缩已在进行中，请稍候。');
+  resolveStatus({ operation_id: 'cmp_busy', status: 'succeeded', result: 'noop', stats: null });
+  await firstRun;
+  assert.equal(first.messages[0].commandOutput, '上下文已是最优，无需压缩。');
+});
+
+test('enterprise /compact prompts retry when the task is lost', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact') return { operation_id: 'cmp_lost', status: 'accepted' };
+    return { operation_id: 'cmp_lost', status: 'failed', reason: 'lost', error: { code: 'INTERNAL_ERROR' } };
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.equal(state.messages[0].commandOutput, '压缩任务已丢失，请重试。');
+});
+
+test('enterprise /compact reports the server failure reason', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact') return { operation_id: 'cmp_fail', status: 'accepted' };
+    return { operation_id: 'cmp_fail', status: 'failed', error: { code: 'INTERNAL_ERROR', message: 'boom' } };
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.equal(state.messages[0].commandOutput, '压缩失败：boom');
+});
+
+test('enterprise /compact falls back to the generic failure copy without an error message', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact') return { operation_id: 'cmp_fail', status: 'accepted' };
+    return { operation_id: 'cmp_fail', status: 'failed', error: { code: 'INTERNAL_ERROR' } };
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.equal(state.messages[0].commandOutput, '压缩失败：网络异常或请求超时。');
+});
+
+test('enterprise /compact maps FORBIDDEN submit rejection to compactForbidden', async (t) => {
+  withEnterpriseEdition(t);
+  const calls = [];
+  t.mock.method(webClient, 'request', async (method) => {
+    calls.push(method);
+    throw Object.assign(new Error('forbidden'), { code: 'FORBIDDEN' });
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.deepEqual(calls, ['command.compact']);
+  assert.equal(state.messages[0].commandOutput, '不支持当前操作');
+});
+
+test('personal /compact keeps the single synchronous request', async (t) => {
+  const calls = [];
+  t.mock.method(webClient, 'request', async (method, _params, options) => {
+    calls.push([method, options]);
+    return { result: 'noop', stats: null };
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.deepEqual(calls.map(([method]) => method), ['command.compact']);
+  assert.equal(calls[0][1].timeoutMs, 600000);
+  assert.equal(state.messages[0].commandOutput, '上下文已是最优，无需压缩。');
+});
+
+test('restore resumes polling for an in-progress compact task', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  const calls = [];
+  t.mock.method(webClient, 'request', async (method, params) => {
+    calls.push([method, params]);
+    if (method === 'command.compact.status') {
+      return { operation_id: 'cmp_2', status: 'succeeded', result: 'noop', stats: null };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const messages = [];
+  await restoreCompactOperationFromHistory(
+    'existing-session',
+    { operation_id: 'cmp_2', status: 'running' },
+    (_sessionId, message) => messages.push(message),
+  );
+
+  assert.deepEqual(calls.map(([method]) => method), ['command.compact.status']);
+  assert.equal(calls[0][1].operation_id, 'cmp_2');
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].commandName, 'compact');
+  assert.equal(messages[0].commandOutput, '上下文已是最优，无需压缩。');
+});
+
+test('restore shows a terminal compact result without polling', async (t) => {
+  withEnterpriseEdition(t);
+  const request = t.mock.method(webClient, 'request', async () => {
+    throw new Error('terminal restore must not request');
+  });
+  const messages = [];
+  await restoreCompactOperationFromHistory(
+    'existing-session',
+    {
+      operation_id: 'cmp_3',
+      status: 'succeeded',
+      result: 'compressed',
+      stats: { raw_total_tokens: 20000, total_tokens: 18750 },
+    },
+    (_sessionId, message) => messages.push(message),
+  );
+
+  assert.equal(request.mock.calls.length, 0);
+  assert.equal(messages[0].commandOutput, '✓ 上下文已压缩：18.8K / 20.0K tokens（节省 6.2%）');
+});
+
+test('restore reports a lost task with the retry copy', async (t) => {
+  withEnterpriseEdition(t);
+  const messages = [];
+  await restoreCompactOperationFromHistory(
+    'existing-session',
+    { operation_id: 'cmp_lost', status: 'failed', reason: 'lost' },
+    (_sessionId, message) => messages.push(message),
+  );
+  assert.equal(messages[0].commandOutput, '压缩任务已丢失，请重试。');
+});
+
+test('restore shows a failed compact task error reason', async (t) => {
+  withEnterpriseEdition(t);
+  const messages = [];
+  await restoreCompactOperationFromHistory(
+    'existing-session',
+    {
+      operation_id: 'cmp_failed',
+      status: 'failed',
+      error: { code: 'INTERNAL_ERROR', message: 'context model timeout' },
+    },
+    (_sessionId, message) => messages.push(message),
+  );
+  assert.equal(messages[0].commandOutput, '压缩失败：context model timeout');
+});
+
+test('restore ignores compact task records on personal edition', async (t) => {
+  const request = t.mock.method(webClient, 'request', async () => {
+    throw new Error('personal restore must not request');
+  });
+  const messages = [];
+  await restoreCompactOperationFromHistory(
+    'existing-session',
+    { operation_id: 'cmp_4', status: 'running' },
+    (_sessionId, message) => messages.push(message),
+  );
+  assert.equal(request.mock.calls.length, 0);
+  assert.deepEqual(messages, []);
+});
+
+test('a second restore does not double-poll the same session', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  let resolveStatus;
+  const pending = new Promise((resolve) => { resolveStatus = resolve; });
+  let statusCalls = 0;
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact.status') {
+      statusCalls += 1;
+      return pending;
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const first = [];
+  const second = [];
+  const firstDone = restoreCompactOperationFromHistory(
+    'existing-session',
+    { operation_id: 'cmp_5', status: 'running' },
+    (_sessionId, message) => first.push(message),
+  );
+  await restoreCompactOperationFromHistory(
+    'existing-session',
+    { operation_id: 'cmp_5', status: 'running' },
+    (_sessionId, message) => second.push(message),
+  );
+  resolveStatus({ operation_id: 'cmp_5', status: 'succeeded', result: 'noop' });
+  await firstDone;
+
+  assert.equal(statusCalls, 1);
+  assert.equal(first.length, 1);
+  assert.deepEqual(second, []);
 });

@@ -1,13 +1,13 @@
 # 日志配置指南
 
-JiuwenSwarm 有两套互相独立的日志，配置位置不同：
+JiuwenSwarm 使用 `config/config.yaml` 配置服务日志的级别和存放位置。OpenJiuwen 框架支持通过 `config/logging.yaml` 单独设置日志格式和输出目标。
 
 | 日志 | 内容 | 配置位置 |
 |---|---|---|
-| 应用层日志 | gateway、channel、agent_server 等组件 | `<数据根>/config/config.yaml` 的 `logging:` 段 |
-| 框架层日志 | OpenJiuwen（agent-core）的 LLM、工具、团队、会话等模块 | `<数据根>/config/logging.yaml`（可选） |
+| 服务日志 | 各服务的日志目录及可配置文件的级别 | `<数据目录>/config/config.yaml` 的 `logging` 段 |
+| 框架日志 | OpenJiuwen 的 LLM、工具、团队和会话等模块 | `<数据目录>/config/logging.yaml`（可选） |
 
-`<数据根>` 默认为 `~/.jiuwenswarm`，设置了 `JIUWENSWARM_DATA_DIR` 时以它为准。两处配置都在进程启动时读取，修改后需要重启服务。
+数据目录默认是 `~/.jiuwenswarm`。设置 `JIUWENSWARM_DATA_DIR` 时使用该变量指定的目录。保存日志配置后重启相关服务。
 
 ## 1. 相关文件
 
@@ -27,52 +27,35 @@ cp jiuwenswarm/resources/logging.example.yaml ~/.jiuwenswarm/config/logging.yaml
 
 修改后重启服务。要恢复默认行为，删除 `<数据根>/config/logging.yaml` 并重启。
 
-> 不要拷贝 `resources/logging.yaml`。它缺少由代码补充的日志目录，原样加载时会写到进程工作目录下的 `./logs/`。
+自定义配置从 `logging.example.yaml` 开始。该示例包含文件输出路径。`resources/logging.yaml` 提供内置值，日志路径由服务进程补充。
 
 ## 3. 加载规则
 
-框架层日志按以下顺序取配置，前一项命中就不再看后面的：
+框架日志按以下优先级选择配置。
 
-1. 企业版下发了合法的 `harness` 日志级别：使用内置默认值，根级别取下发值，不读用户的 `logging.yaml`。Worker 启动早期尚未取得下发值，此时仍会先加载用户配置。
-2. `<数据根>/config/logging.yaml` 存在：原样加载，不与内置默认值合并。
-3. 都没有：使用 `resources/logging.yaml`。
+1. 企业版配置了有效的 Harness 级别时，服务采用内置配置，并将框架根级别设为管理员指定的值。
+2. 提供 `<数据目录>/config/logging.yaml` 时，服务加载该框架配置。
+3. 其余情况使用 `resources/logging.yaml` 的内置配置。
 
 ### 3.1 默认行为
 
-内置默认值是各进程的公共部分，以下字段由代码按进程补充：
+各服务使用以下默认目录、通用日志文件和输出目标。路径从数据目录起算。
 
 | 阶段 | `log_path` | `log_file` | `output` |
 |---|---|---|---|
-| Front | `<数据根>/logs/core/` | `run/jiuwen.log` | 仅文件 |
-| Worker 启动早期 | `<数据根>/logs/core/` | `jiuwen.log` | 控制台 + 文件 |
-| Worker 就绪后 | `<home>/.jiuwenswarm/logs/` | `run/jiuwen.log` | 控制台 + 文件 |
+| AgentServer | `logs/server/` | `agent_server.log` | 文件 |
+| Worker | `logs/worker/` | `jiuwen.log` | 控制台和文件 |
+| 网页服务 | `logs/channel/web/` | `jiuwen.log` | 控制台和文件 |
 
-Worker 在后台预加载 SDK 期间会临时改为只输出到控制台（`INFO`），就绪后由上表最后一行或用户配置取代。
+Worker 在后台预加载 SDK 时将日志输出到控制台。在内置配置下，权限检查结果写入 `logs/server/permissions.log`。目录和文件级别的设置见[日志指南](../../../docs/zh/日志.md#5-日志配置)。
 
-`<home>` 依次取 `JIUWENSWARM_HOME`、`JIUWENSWARM_DATA_DIR`、`HOME`。
+### 3.2 自定义配置
 
-没有企业版下发级别时，Worker 就绪后还会做两件事：
-
-- 把当时已创建的框架 logger 压到 `CRITICAL`，`common` 随后恢复为 `INFO`。之后才创建的模块 logger 使用默认的 `INFO`。
-- 把权限相关日志写到 `<数据根>/logs/permissions.log`。
-
-### 3.2 自定义后的差异
-
-使用自己的 `logging.yaml` 后，级别和输出完全由该文件决定，因此：
-
-- Worker 不再把框架 logger 压到 `CRITICAL`，日志量可能明显增加。
-- Worker 不再单独配置 `permissions.log`。
-- Front 和 Worker 读取同一份文件，会写入同一组日志文件。文件中可用 `{process.id}` 区分来源。
+多个进程可以读取同一份 `logging.yaml`。使用 Loguru 时，可在 `format` 中加入 `{process.id}`，以识别每条记录的来源。
 
 ### 3.3 配置有误时
 
-| 阶段 | 行为 |
-|---|---|
-| Front | 打印 `openjiuwen logging.yaml config failed`，退回内置默认值 |
-| Worker 启动早期 | 打印 `failed to load ... using built-in config`，退回内置默认值 |
-| Worker 就绪阶段 | 打印 `[Worker] openjiuwen logging.yaml config failed`，退回内置默认值 |
-
-配置有误不会阻止服务启动，但整份自定义配置都不生效，行为与 [3.1](#31-默认行为) 相同。修改后建议先按[第 7 节](#7-校验与排查)校验。
+自定义配置加载失败时，服务记录 `openjiuwen logging.yaml config failed`，并使用 [内置默认配置](#31-默认行为)。配置校验方法见[第 7 节](#7-校验与排查)。
 
 ## 4. loguru 后端（推荐）
 
@@ -85,7 +68,7 @@ logging:
     level: INFO
   sinks:
     app:
-      target: ~/.jiuwenswarm/logs/core/jiuwen.log
+      target: ~/.jiuwenswarm/logs/framework/jiuwen.log
       level: DEBUG
       rotation: 100 MB
       retention: 14 days
@@ -223,14 +206,4 @@ python -c "import os; from openjiuwen.core.common.logging.log_config import LogC
 
 ## 8. 应用层日志
 
-在 `<数据根>/config/config.yaml` 中设置：
-
-```yaml
-logging:
-  level: INFO           # 其他项的缺省级别
-  console_level: INFO   # 控制台，可用环境变量 LOG_LEVEL 覆盖
-  gateway: INFO
-  channel: INFO
-  agent_server: INFO
-  full: INFO            # 汇总日志 full.log
-```
+在 `<数据目录>/config/config.yaml` 的 `logging` 段设置日志根目录、服务目录、控制台级别和单文件级别。完整配置项和用法见[日志指南](../../../docs/zh/日志.md#5-日志配置)。

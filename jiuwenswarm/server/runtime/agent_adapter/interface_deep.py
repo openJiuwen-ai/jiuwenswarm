@@ -2549,14 +2549,20 @@ def _build_context_processor_rail(
 
         compressor_cfg = context_engine_cfg.get("dialogue_compressor_config", {})
         if isinstance(compressor_cfg, dict) and compressor_cfg:
+            compressor_cfg = dict(compressor_cfg)
+            compressor_cfg.setdefault("use_streaming", True)
             user_processors.append(("DialogueCompressor", compressor_cfg))
 
         current_round_cfg = context_engine_cfg.get("current_round_compressor_config", {})
         if isinstance(current_round_cfg, dict) and current_round_cfg:
+            current_round_cfg = dict(current_round_cfg)
+            current_round_cfg.setdefault("use_streaming", True)
             user_processors.append(("CurrentRoundCompressor", current_round_cfg))
 
         round_level_cfg = context_engine_cfg.get("round_level_compressor_config", {})
         if isinstance(round_level_cfg, dict) and round_level_cfg:
+            round_level_cfg = dict(round_level_cfg)
+            round_level_cfg.setdefault("use_streaming", True)
             user_processors.append(("RoundLevelCompressor", round_level_cfg))
 
         symphony_retrieval_spec = symphony_retrieval_compact_processor_spec()
@@ -4883,6 +4889,35 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] idle session eviction task failed",
             )
 
+    @staticmethod
+    def _session_has_active_team_runtime(sid: str) -> bool:
+        """Return whether a team run is alive for the session (B_20261219_1800).
+
+        The idle eviction used to consult only adapter-internal registries. A
+        swarmflow run suspended on human approval keeps no adapter-side
+        counters alive, yet its stream task stays registered on the team
+        manager until the round ends — evicting the adapter here would kill
+        the run's execution context even while the Pod itself is kept alive.
+        """
+        from jiuwenswarm.agents.harness.team.team_manager import (
+            active_team_runtime_session_ids,
+        )
+
+        return sid in active_team_runtime_session_ids()
+
+    def managed_session_ids(self) -> set[str]:
+        """Session ids hosted by this adapter's session registry.
+
+        Tenant-pool TTL/LRU eviction disposes the whole manager when its slot
+        expires, and a swarmflow run suspended on human approval generates no
+        foreground requests to refresh that slot — the next request then
+        replaces the manager and the eviction callback kills the waiting
+        run's execution context in process (B_20261221_2120, defect B). The
+        run keepalive scan intersects these ids with its live-run session set
+        (stream-task freshness filtered) to keep hosting managers pinned.
+        """
+        return set(self._session_adapters)
+
     def _session_has_live_subagents(self, sid: str) -> bool:
         """Return whether the session-scoped adapter still holds live subagents.
 
@@ -4977,14 +5012,7 @@ class JiuWenSwarmDeepAdapter:
                         "_has_live_root_permission_owner",
                         None,
                     )
-                    live_permission_owner = callable(
-                        has_live_permission_owner
-                    ) and has_live_permission_owner(sid)
-                    if (
-                        live_permission_owner
-                        or adapter.is_session_active(sid)
-                        or adapter.is_deep_agent_executing_for_session(sid)
-                    ):
+                    if self._session_has_live_work(adapter, sid):
                         return False
                     try:
                         await adapter.cleanup()
@@ -5008,6 +5036,26 @@ class JiuWenSwarmDeepAdapter:
         if cleaned:
             logger.info("[JiuWenSwarmDeepAdapter] session scoped DeepAgent removed: session_id=%s", sid)
         return cleaned
+
+    def _session_has_live_work(self, adapter: Any, sid: str) -> bool:
+        """Whether the session still holds live work blocking adapter eviction.
+
+        Covers the in-stream permission owner, the deep-agent execution and
+        session registries, and the team-managed run (approval waits keep no
+        adapter-side counters alive, B_20261219_1800).
+        """
+        has_live_permission_owner = getattr(
+            adapter,
+            "_has_live_root_permission_owner",
+            None,
+        )
+        if callable(has_live_permission_owner) and has_live_permission_owner(sid):
+            return True
+        if adapter.is_session_active(sid):
+            return True
+        if adapter.is_deep_agent_executing_for_session(sid):
+            return True
+        return self._session_has_active_team_runtime(sid)
 
     def _is_session_lock_idle(self, sid: str, lock: asyncio.Lock) -> bool:
         """Check whether the session lock is the current one and has no active holders or waiters."""
@@ -25358,6 +25406,7 @@ class JiuWenSwarmDeepAdapter:
             *,
             return_state: bool = False,
             processor_types: list[str] | None = None,
+            request: AgentRequest | None = None,
             # Native compaction: Reserve instructions until native integration resumes.
             # instructions: str | None = None,
     ) -> dict[str, Any]:
@@ -25367,6 +25416,7 @@ class JiuWenSwarmDeepAdapter:
             session_id: 会话ID
             session: Session 对象（可选）
             processor_types: 可选的上下文压缩处理器白名单
+            request: 触发压缩的请求（用于冷启动会话子适配器时加载请求级配置）
 
         Returns:
             包含压缩结果的字典:
@@ -25374,13 +25424,16 @@ class JiuWenSwarmDeepAdapter:
             - stats: 压缩成功且前后统计可用时返回压缩统计信息
         """
         if not self._is_session_scoped_adapter:
-            session_adapter = await self._get_or_create_session_adapter(session_id)
+            session_adapter = await self._get_or_create_session_adapter(
+                session_id, execution_request=request,
+            )
             try:
                 return await session_adapter.compress_context(
                     session_id=session_id,
                     session=session,
                     return_state=return_state,
                     processor_types=processor_types,
+                    request=request,
                     # instructions=instructions,
                 )
             finally:
@@ -25390,6 +25443,11 @@ class JiuWenSwarmDeepAdapter:
             return {"result": "noop", "stats": None}
         if self._instance is None or self._instance.react_agent is None:
             raise ValueError("Agent instance not available")
+
+        if request is not None:
+            await self._ensure_enterprise_models(request)
+            resolved_model = self._resolve_model_for_request(request)
+            self._apply_model_to_react_agent(resolved_model, session_id=session_id)
 
         context_engine = self._instance.react_agent.context_engine
         react_agent = self._instance.react_agent

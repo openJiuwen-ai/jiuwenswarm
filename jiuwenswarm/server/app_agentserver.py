@@ -826,8 +826,12 @@ def main() -> None:
         install_async_dump_handler,
         install_crash_exit_handler,
     )
+    from jiuwenswarm.common.utils import configure_openjiuwen_runtime_logging
     from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
+    # AgentServer 用到 openjiuwen_runtime 时会让它按默认配置在进程工作目录下建
+    # deployment_service.log。先告诉它日志写到哪，这一步要排在最前面。
+    configure_openjiuwen_runtime_logging()
     parser = argparse.ArgumentParser(
         prog="jiuwenswarm-agentserver",
         description="Start JiuwenSwarm AgentServer (standalone process for Gateway to connect).",

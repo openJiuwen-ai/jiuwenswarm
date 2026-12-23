@@ -2,6 +2,7 @@
 
 """Team document reads preserve overrides and degrade without stalling tools."""
 
+import logging
 import threading
 import time
 import weakref
@@ -195,6 +196,7 @@ def test_incompatible_cache_uses_bundled_descriptions_once_per_run(
 
     monkeypatch.setattr(guard.logger, "handlers", [caplog.handler])
     monkeypatch.setattr(guard.logger, "propagate", False)
+    caplog.set_level(logging.WARNING, logger=guard.logger.name)
     reads = []
 
     def read(snapshot):

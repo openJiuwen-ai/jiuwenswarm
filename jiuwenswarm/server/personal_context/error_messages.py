@@ -15,8 +15,11 @@ _ORGANIZATION_MESSAGES = {
         "The organization request timed out. This error does not trigger a downgrade.",
     ),
     "PCS_ORGANIZATION_REQUEST_FAILED": (
-        "整理模型请求失败，请确认所选模型可用后重试。",
-        "The organization model request failed. Check model availability and retry.",
+        "整理模型请求失败，不会因此降低整理档位。请确认所选模型可用后重试。",
+        (
+            "The organization model request failed. This error does not trigger a profile downgrade. "
+            "Check model availability and retry."
+        ),
     ),
     "PCS_ORGANIZATION_NO_BODY_CHANGE": (
         "整理结果没有新增或实质修改正文。",

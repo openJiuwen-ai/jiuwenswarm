@@ -158,7 +158,8 @@ def test_team_message_receipts_publish_failure_and_interrupt_are_distinct(data: 
     assert "Read at collection  no" in invoke(data, *args, "--lang", "en", text=True)
 
 
-def test_wake_signals_require_trace_and_ambiguous_task_cannot_choose_request(data: Path):
+@pytest.mark.parametrize("legacy_layout", [True, False])
+def test_wake_signals_require_trace_and_ambiguous_task_cannot_choose_request(data: Path, legacy_layout: bool):
     tid = "00000000-0000-4000-8000-000000000003"
     put_session(data, "s", [
         {"event_type": "team.task", "timestamp": i, "request_id": rid,
@@ -169,14 +170,21 @@ def test_wake_signals_require_trace_and_ambiguous_task_cannot_choose_request(dat
     trace = "1" * 32
     db.commit()
     db.close()
-    folder = data / "logs/core"
+    folder = data / "logs" / ("core" if legacy_layout else "worker")
     folder.mkdir()
-    prefix = "2026-01-01 12:00:00,000 | team | "
-    (folder / "jiuwen.log").write_text(
-        f"{prefix}{trace} | DEBUG | task trigger detected, nudging idle agent: member_name=leader\n"
-        f"{prefix}{trace} | DEBUG | [leader] scheduled dispatch: board event TaskCompletedEvent observed, no nudge\n"
-        f"{prefix}- | INFO | Woke member alice for a message from leader\n"
-        f"{prefix}- | INFO | Task {tid} completed\n"
+    def record(level: str, trace_id: str, message: str) -> str:
+        timestamp = "2026-01-01 12:00:00.000"
+        if legacy_layout:
+            return f"{timestamp} | team | {trace_id or '-'} | {level} | {message}\n"
+        correlation = f"session_id=s trace_id={trace_id}" if trace_id else ""
+        return f"{timestamp} | {level} | team | {correlation} | {message}\n"
+
+    (folder / "team.log").write_text(
+        record("DEBUG", trace, "task trigger detected, nudging idle agent: member_name=leader")
+        + record("DEBUG", trace, "[leader] scheduled dispatch: board event TaskCompletedEvent observed, no nudge")
+        + record("INFO", "", "Woke member alice for a message from leader")
+        + record("INFO", "", f"Task {tid} completed"),
+        encoding="utf-8",
     )
     result = invoke(data, "session", "--session-id", "s", "--request-id", "r")
     handoffs = result["execution"]["team_handoffs"]
