@@ -253,7 +253,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
     batch_runtime_cache = {}
     task_id = str(task_id or '').removeprefix('todo:')
     workspace = inputs.get('metadata', {}).get('output_dir', '')
-    signature = {'skill': skill, 'query': inputs.get('query', task), 'steps': copy.deepcopy(accelerators),
+    signature = {'skill': skill, 'steps': copy.deepcopy(accelerators),
                  'shared_params': copy.deepcopy(params), 'task_id': task_id,
                  'workspace_base': ''}
     try:
@@ -291,7 +291,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
         await prepare_contract(env, session, skill, inputs, resume_ctx=contract_ctx)
         if resume_interrupted and checkpoint.get('execution_contract') and not inputs.get('execution_contract'):
             raise SegmentInputError('blocked', 'execution_contract_resume_changed')
-        signature['query'] = inputs.get('query', task)
+        signature['query'] = inputs.setdefault('query', task)
         if auto_batch:
             signature['auto_request'] = {'accelerator': accelerator, 'params': copy.deepcopy(params)}
             if resume_interrupted:

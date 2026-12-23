@@ -65,6 +65,8 @@ def batch_fixture(segment, monkeypatch, storage):
         path = Path(inputs['run_dir']) / (stage + '.json')
         path.write_text(json.dumps({'stage': stage, 'value': inputs.get('value')}), encoding='utf-8')
         result = {'status': setting.get('status', 'ok'), 'facts': {stage + '_fact': stage + '-ready'}}
+        if setting.get('deliver'):
+            result['file_path'] = str(path)
         result.update(copy.deepcopy(setting.get('result', {})))
         return result
 
@@ -75,14 +77,14 @@ def batch_fixture(segment, monkeypatch, storage):
     monkeypatch.setattr(agent_module, 'SkillTurbo', lambda config: new())
 
     async def run(items=None, *, params=None, resume_ctx=None, user_input=None, config=None,
-                  auto_batch=False, accelerator='', resume_interrupted=False, **changes):
+                  auto_batch=False, accelerator='', resume_interrupted=False, task='', **changes):
         value = new()
         if config is not None:
             value._env.config['skill_turbo'] = {'enabled': True, **config}
         frames = [frame async for frame in value.run_batch_stream(
             skill='demo-craft', accelerators=items if items is not None or auto_batch else [{'id': s['id']} for s in specs],
             auto_batch=auto_batch, accelerator=accelerator, resume_interrupted=resume_interrupted,
-            params=params, inputs={**segment.inputs, **changes}, session=storage.session(),
+            params=params, task=task, inputs={**segment.inputs, **changes}, session=storage.session(),
             request_id='req', channel_id='test', resume_ctx=resume_ctx, user_input=user_input)]
         return value.segment_result(), frames
 
@@ -723,3 +725,99 @@ async def test_batch_delivery_policy_is_opt_in(batch_fixture, monkeypatch, enabl
     task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
     assert task.get('unconfirmed_delivery') == ('prep' if enabled else None)
     assert all(('batch_execution' in inputs) == enabled for _, inputs in batch_fixture.inputs_seen)
+
+
+async def test_task_only_batch_resumes_with_original_query(batch_fixture):
+    import asyncio
+
+    batch_fixture.segment.inputs.pop('query')
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run(task='original')
+    batch_fixture.control.clear()
+    result, _ = await batch_fixture.run(resume_interrupted=True)
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['prep'] == 1
+    assert [inputs['query'] for stage, inputs in batch_fixture.inputs_seen if stage == 'outline'] == [
+        'original', 'original'
+    ]
+
+
+@pytest.fixture
+def delivery_batch(batch_fixture, monkeypatch):
+    from unittest.mock import AsyncMock
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
+
+    monkeypatch.setitem(SEGMENT_POLICIES, 'demo-craft', {'protect_delivery': True})
+    batch_fixture.control['prep'] = {'deliver': True}
+    source = SOURCE.replace("return await self.call_tool('batch_probe', stage='STAGE', inputs=inputs)", """
+        result = await self.call_tool('batch_probe', stage='STAGE', inputs=inputs)
+        path = result.pop('file_path')
+        await self.call_tool('send_file_to_user', file_path=path)
+        result['__artifact__'] = {'info': {'send_file_status': 'sent'},
+            'delivery_evidence': {'new_delivery': True, 'path': path}}
+        return result""")
+    batch_fixture.segment.code.write_text(source.replace('STAGE', 'prep'), encoding='utf-8')
+    sender = AsyncMock(return_value='sent')
+
+    def new(config):
+        child = batch_fixture.new()
+        lookup = child._env.get_tool_function
+        monkeypatch.setattr(child._env, 'get_tool_function',
+                            lambda name: sender if name == 'send_file_to_user' else lookup(name))
+        return child
+
+    monkeypatch.setattr(agent_module, 'SkillTurbo', new)
+    return sender
+
+
+@pytest.mark.parametrize('prior_delivery', [False, True])
+async def test_delivery_retry_after_cancel(batch_fixture, delivery_batch, prior_delivery):
+    import asyncio
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    steps = [{'id': 'prep'}]
+    if prior_delivery:
+        result, _ = await batch_fixture.run(steps)
+        assert result['status'] == 'ok'
+        delivery_batch.assert_awaited_once()
+        delivery_batch.reset_mock()
+    delivery_batch.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run([{'id': 'prep', 'params': {'value': 2}, 'force': True}] if prior_delivery else steps)
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert task['unconfirmed_delivery'] == 'prep'
+    if prior_delivery:
+        assert task['latest_runs']['prep']['status'] == 'invalidated'
+    delivery_batch.side_effect = None
+    for resume in (True, False):
+        result, _ = await batch_fixture.run(steps, resume_interrupted=resume)
+        assert result['status'] == 'blocked' and '核实是否已送达' in result['error']
+    assert delivery_batch.await_count == 1
+    result, _ = await batch_fixture.run([{'id': 'prep', 'force': True}])
+    assert result['status'] == 'ok' and delivery_batch.await_count == 2
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert 'unconfirmed_delivery' not in task
+    assert task['latest_runs']['prep']['delivery_confirmed']
+
+
+async def test_delivery_hash_controls_duplicate_send(batch_fixture, delivery_batch):
+    import hashlib
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    result, _ = await batch_fixture.run([{'id': 'prep'}])
+    assert result['status'] == 'ok', result
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    evidence = task['latest_runs']['prep']['delivery_evidence']
+    path = Path(evidence['path'])
+    assert evidence['sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+    force = [{'id': 'prep', 'force': True}]
+    result, _ = await batch_fixture.run(force)
+    assert result['skipped'][0]['reason'] == 'already_done'
+    assert result['skipped'][0]['historical_delivery_matches_current_file']
+    assert delivery_batch.await_count == 1
+    path.write_text(json.dumps({'stage': 'prep', 'value': 1234}), encoding='utf-8')
+    assert evidence['sha256'] != hashlib.sha256(path.read_bytes()).hexdigest()
+    result, _ = await batch_fixture.run(force)
+    assert result['status'] == 'ok' and result['metrics']['executed'] == 1
+    assert delivery_batch.await_count == 2
