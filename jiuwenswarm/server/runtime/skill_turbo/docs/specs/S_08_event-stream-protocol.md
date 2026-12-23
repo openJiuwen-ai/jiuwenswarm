@@ -17,7 +17,7 @@
 
 阶段事件可选turbo_context、总结可选turbo_delivery携带对应任务/调用/文件归属；adapter重建帧时保留。pending及真实SDK顺序见 [[S_12]]，不新增前端事件类型。
 
-旧 query、完整执行、单段、自动及显式批次和恢复调用均在入口判断一次。优先采用 outer_todo_active，未绑定时以当前任务 ID 是否存在为准。无活动待办时完整入口保留节点事件及内部任务 ID，分段入口只展示加速器级进展。有活动待办时优先展示外层待办；策略见不变量 5。与 legacy 的例外见 [[S_11]]：chat.error 被消费为段错误，payload=None 的 complete 不结束父流；根结果在 JSON 序列化前捕获，handoff/artifact 内部键不得进入显示；中间段不附整任务停止提示。can_pause=false 在暂停信号外发前终止，正常 can_pause 的卡片仍由原 harness 单一路径产生。delivery_confirmed 仅从当前 holder 的真实 send_file_status=sent owner 派生，不按文件存在或业务 ok 推断，也不硬编码节点名。
+无分段技能 query、单段、自动及显式批次和恢复调用均在入口判断一次。优先采用 outer_todo_active，未绑定时以当前任务 ID 是否存在为准。无活动待办时无分段技能 query 入口保留节点事件及内部任务 ID，分段入口只展示加速器级进展。有活动待办时优先展示外层待办；策略见不变量 5。与 legacy 的例外见 [[S_11]]：chat.error 被消费为段错误，payload=None 的 complete 不结束父流；根结果在 JSON 序列化前捕获，handoff/artifact 内部键不得进入显示；中间段不附整任务停止提示。can_pause=false 在暂停信号外发前终止，正常 can_pause 的卡片仍由原 harness 单一路径产生。delivery_confirmed 仅从当前 holder 的真实 send_file_status=sent owner 派生，不按文件存在或业务 ok 推断，也不硬编码节点名。
 
 ### 本规约管什么
 
@@ -75,7 +75,7 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 13. **skip 集与 9 项反向映射表是 tool 层唯一过滤 / 转译权威**：映射缺失 = 事件被静默丢弃（无告警）。
 14. **stream_source_id 三层透传**：引擎事件注入 → gateway 透传 → 上层前端按桶分组；任一环丢失 → 并发输出逐字交错。
 15. **fallback.started / fallback.finished 不在 skip / 映射集**：以原 event_type 转发父会话。
-16. **OOB 送达数语义**：`send_push` 返回送达数，正数表示有订阅者接收，不再写 FIFO 副本。0 表示未投递，记录 warning。返回 0、推送不可用或普通异常时，当前快照及本次工具调用的后续快照均走 FIFO，下一次调用重新尝试 OOB。完整流程、分段、批次和终态补发共用该规则。仅在 OOB 有接收者或 FIFO 写入成功后更新槽位登记。
+16. **OOB 送达数语义**：`send_push` 返回送达数，正数表示有订阅者接收，不再写 FIFO 副本。0 表示未投递，记录 warning。返回 0、推送不可用或普通异常时，当前快照及本次工具调用的后续快照均走 FIFO，下一次调用重新尝试 OOB。无分段技能 query、分段、批次和终态补发共用该规则。仅在 OOB 有接收者或 FIFO 写入成功后更新槽位登记。
 
 ## 接口契约
 
@@ -86,7 +86,7 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 
 ### 分段任务列表
 
-公开工具按执行入口选择 `task.update` 的粒度。旧 query 和 `__full__` 沿用执行器的节点快照。单段只显示当前阶段。正文与右侧进展共用 task_content，优先展示加速器声明的 display_name，缺省或空白时显示 ID。阶段编号由技能声明，局部执行不重新编号。任务标识、路由、状态和恢复均沿用原 ID。批量调用按实际 `plan.steps` 顺序显示所有加速器，每次切换或结束都发完整快照。子执行器的节点快照留在内部，避免覆盖批次进展。单段、自动组批和显式批量入口均过滤子计划的 `task.start`、`task.complete` 和 `task.update`，仅移除普通输出中以 `task_` 开头的内部 ID，保留正文、思考、工具、交付事件和 `todo:` ID。加速器快照独立发送，仍遵守外层待办抑制规则。
+公开工具按执行入口选择 `task.update` 的粒度。无分段技能 query 沿用执行器的节点快照。单段只显示当前阶段。正文与右侧进展共用 task_content，优先展示加速器声明的 display_name，缺省或空白时显示 ID。阶段编号由技能声明，局部执行不重新编号。任务标识、路由、状态和恢复均沿用原 ID。批量调用按实际 `plan.steps` 顺序显示所有加速器，每次切换或结束都发完整快照。子执行器的节点快照留在内部，避免覆盖批次进展。单段、自动组批和显式批量入口均过滤子计划的 `task.start`、`task.complete` 和 `task.update`，仅移除普通输出中以 `task_` 开头的内部 ID，保留正文、思考、工具、交付事件和 `todo:` ID。加速器快照独立发送，仍遵守外层待办抑制规则。
 
 批次行 ID 由 batch_id 和序号构成，单段行 ID 由任务键和加速器 ID 构成。暂停不发终态，恢复沿用批次游标和已跳过记录。当前段进行中，后续待执行。正常结束按执行结果完成，失败段标为失败，已复用或停止后未执行的段标为跳过。仅包含 completed、failed、skipped 的非空列表为终态。
 
@@ -95,7 +95,7 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 普通段与批次向父会话写流时，普通异常记录 warning 并继续消费执行流，段验收、台账保存和结果返回仍正常进行；AbortError 与 CancelledError 保持透传。
 
 1. **skip 集**（`_SKILL_TURBO_SKIP_EVENT_TYPES`，plan/node 生命周期 4 类：plan.started / plan.finished / node.started / node.finished）→ 丢弃。防御动机：plan.started 的 content 会被外层 `_parse_stream_chunk` fallback 误改写为 chat.delta 泄露给用户。`plan.finished(failed)` 虽不转发，但 `skill_acceleration_exec` 工具层必须在丢弃前消费为失败终态（[[S_07]] 不变量 19 / [[B_30]]）。
-2. **外层 todo 抑制**：外层有活跃 todo（`get_current_task_id()` 或 rebound ContextVar）→ 内部 `task.*` 三类全 skip + `_without_inner_task_routing` 剥 `task_` 前缀 task_id；完整入口缓存最后一条被抑制的 task.update，分段与批次入口在生成终态时直接检查槽位（`_TaskUpdateDelivery.settle` + `task_slot_guard` 登记簿，例外口径见不变量 5 与 [[B_03]]）——按不变量 16 投递成功后，非终态快照登记占用（`claim_task_slot`），终态快照注销；外层 rail 发自身 task.update 亦注销（`task_execution_rail._emit_task_update_event`，槽位被外层夺回）。
+2. **外层 todo 抑制**：外层有活跃 todo（`get_current_task_id()` 或 rebound ContextVar）→ 内部 `task.*` 三类全 skip + `_without_inner_task_routing` 剥 `task_` 前缀 task_id；无分段技能 query 入口缓存最后一条被抑制的 task.update，分段与批次入口在生成终态时直接检查槽位（`_TaskUpdateDelivery.settle` + `task_slot_guard` 登记簿，例外口径见不变量 5 与 [[B_03]]）——按不变量 16 投递成功后，非终态快照登记占用（`claim_task_slot`），终态快照注销；外层 rail 发自身 task.update 亦注销（`task_execution_rail._emit_task_update_event`，槽位被外层夺回）。
 3. **反向映射**：`_prepare_parent_stream_output` 经 `_SKILL_TURBO_EVENT_TYPE_TO_OUTPUT_TYPE`（9 项）把 event_type 映射为 DeepAgent OutputSchema.type → `parent_session.write_stream(OutputSchema)` 转发。9 项：
 
 | event_type（键） | OutputSchema.type |
@@ -203,7 +203,7 @@ call_llm / stream_llm
 | `chat.delta` | content, plan_name, task_id?, data?, `_bubble_progress`? | `_make_node_delta_chunk`（节点流输出；显示名替换、progress/ok/failed/error/warning 五类状态消息 `rstrip("\n") + "\n"` 补恰好一个换行——防失败/降级横幅与后续 delta 粘连成一行） | 缓冲桶合并；横幅绕缓冲 | 映射 `llm_output`；横幅 → `content_chunk`（剥 task_id） |
 | `chat.reasoning` | content… | 节点流 / 通道 B 归一 | 可缓冲 | 映射 `llm_reasoning` |
 | `chat.error` | error, plan_name?, task_id?, code? | `_make_error_chunk` / `_make_node_error_chunk`（统一经 `server.utils.stream_utils.build_chat_error_event` 构造，按错误正文兜底补 `code`，如 `image_url_unsafe`） | 先 drain task 事件再发 | 映射 `error`（gateway：is_complete+chat.error → E2A final FAILED） |
-| `task.start` | task_id, task_content(显示名), task_index, status="in_progress", source="skill_turbo", timestamp | `_build_task_start_event` + `_before_subplan_execute`（仅 depth=1） | 延期至开始横幅之后 | 仅完整入口无活动外层待办时转发，分段入口始终过滤 |
+| `task.start` | task_id, task_content(显示名), task_index, status="in_progress", source="skill_turbo", timestamp | `_build_task_start_event` + `_before_subplan_execute`（仅 depth=1） | 延期至开始横幅之后 | 仅无分段技能 query 入口无活动外层待办时转发，分段入口始终过滤 |
 | `task.complete` | task_id, status="completed"/"failed", duration_ms, error? | `_build_task_complete_event` + `_after_subplan_execute`（业务失败 `export_status=failed` / `status=error` 也标 failed） | 先 flush deferred start 再入队 | 同上；FIFO 禁 OOB |
 | `task.update` | tasks[全量快照(深拷贝,按 index 排序)], total/completed/in_progress/pending/failed_tasks, parent_request_id, timestamp | `build_task_update_event` / `_emit_task_update_event` | 单次调用内降级后固定 FIFO | 按入口选择节点或加速器快照，再按不变量 5、16 判断是否发送及选择通道 |
 | `fallback.started` / `fallback.finished` | node_name, error?, timestamp | fallback_handler `_fallback_stream_impl` | 与 chat 流 FIFO | 原样转发（不在 skip / 映射集） |
@@ -308,7 +308,7 @@ execute_plan_stream 消费循环对 chat.delta / chat.reasoning 按 (source_id, 
 3. **resume 重放抑制**：completed stage 跳过 start / complete；in_progress stage 跳过重复 start（判定内联于 `_before_subplan_execute`，技能侧"开始执行"横幅 resume 重入时正常重发，[[F_02]] D7）；`_park_later_in_progress_tasks` 保证同时只有一个 running。
 4. **task.update OOB**：唯一允许绕过 FIFO 的 task 事件（幂等全量快照经 `send_push` 旁路直达，防 delta 淹没致任务列表滞后）。
 5. **外层 todo 抑制**：见接口契约 tool 层第 2 步。
-6. **槽位泄漏清算**（[[B_03]]）：完整入口在成功、未处理或普通异常出口检查最后一条被抑制的快照。单段和批次入口在生成被抑制的终态快照时检查。仅当父会话仍有未闭合登记且任务列表非空、状态全部为 completed/failed/skipped 时，`_TaskUpdateDelivery.settle` 才按不变量 16 补发，成功后注销。AbortError 暂停不清算；FIFO 写失败保留登记重试；登记簿键 = 外层父会话 session_id，上限 4096 会话按插入序淘汰。
+6. **槽位泄漏清算**（[[B_03]]）：无分段技能 query 入口在成功、未处理或普通异常出口检查最后一条被抑制的快照。单段和批次入口在生成被抑制的终态快照时检查。仅当父会话仍有未闭合登记且任务列表非空、状态全部为 completed/failed/skipped 时，`_TaskUpdateDelivery.settle` 才按不变量 16 补发，成功后注销。AbortError 暂停不清算；FIFO 写失败保留登记重试；登记簿键 = 外层父会话 session_id，上限 4096 会话按插入序淘汰。
 
 ### P4 终态收口
 

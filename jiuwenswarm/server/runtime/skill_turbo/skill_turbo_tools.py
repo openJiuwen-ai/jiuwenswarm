@@ -141,8 +141,7 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
             ambiguous.add(name)
         sources[name] = item.manifest_source or item.turbo_codes_dir
         accelerators[name] = item.accelerators
-        # A disabled or empty declaration must not advertise the historical full-deck workflow.
-        if name == "pptx-craft" and item.manifest_source and not any(spec.enabled for spec in item.accelerators):
+        if item.manifest_source and not any(spec.enabled for spec in item.accelerators):
             entries_by_external.pop(name, None)
         validity[name] = item.manifest_valid
         errors[name] = item.manifest_errors
@@ -1504,24 +1503,24 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             use_auto_batch = use_auto_batch and config.get('skill_turbo', config).get('batch_enabled', True) is True
         instance = SkillTurbo(config)
         inputs['execution_auto_explicit'] = auto_batch is True
+        if resume_ctx is None:
+            records = [s for s in instance.environment.skills.values() if s.external_name == skill]
+            record = records[0] if len(records) == 1 else None
+            valid_record = record is not None and record.manifest_valid
+            if valid_record and not record.manifest_source and not record.accelerators:
+                hint = (
+                    'This skill has no separate stages. To run the whole task, pass query only. '
+                    'For individual steps, use skill_tool.'
+                    if _resolve_stop_hint_language() == 'en'
+                    else '当前技能未声明分段。执行完整任务时仅传 query；只需部分步骤时用 skill_tool。'
+                )
+                return mode_result(
+                    'invalid_args', error_code='unsupported_accelerator', error=hint,
+                )
         if accelerator or accelerators is not None:
             from .execution_contract import prepare_contract
             from .segment_inputs import SegmentInputError
             from .accelerator_registry import AcceleratorRegistry
-            if skill == 'pptx-craft' and resume_ctx is None:
-                records = [s for s in instance.environment.skills.values() if s.external_name == skill]
-                record = records[0] if len(records) == 1 else None
-                has_full_plan = record is not None and record.manifest_valid and record.full_plan_code
-                if has_full_plan and not record.manifest_source and not record.accelerators:
-                    hint = (
-                        'This version of pptx-craft only supports full decks. For a new deck, pass query only. '
-                        'For individual steps, use skill_tool.'
-                        if _resolve_stop_hint_language() == 'en'
-                        else '当前 pptx-craft 仅支持整套生成。新建整套时仅传 query；只需部分步骤时用 skill_tool。'
-                    )
-                    return mode_result(
-                        'invalid_args', error_code='unsupported_accelerator', error=hint,
-                    )
             try:
                 policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
             except SegmentInputError as exc:
@@ -1671,51 +1670,47 @@ async def skill_turbo(
 
     Args:
         query: 对单个任务的忠实总结，须严格基于用户原话与历史上下文中已有的信息，不得自行扩写、脑补或补充用户未提及的内容细节（如擅自罗列章节大纲、技术要点、子主题等）。仅在用户表达零散时做必要的凝练与指代消解，确保任务目标、产物与约束完整可执行，但不新增任何信息。每次调用只处理一个任务；若用户要求多个任务，必须串行调用：等待前一次调用完成并收到返回结果后，再发起下一次调用。
-        fresh_start: 仅legacy整流程的全新任务确认。段/批次忽略此参数，不换任务、目录或清状态。仅legacy中用户明确要求与已有产物无关的新任务时才设为
+        fresh_start: 仅用于无分段技能的全新任务确认。段/批次忽略此参数，不换任务、目录或清状态。仅在无分段技能中用户明确要求与已有产物无关的新任务时才设为
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
         skill: 精确技能名；与 accelerator 指定起始段，或与 accelerators 执行显式批次。
-        accelerator: 用户明确要求执行技能完整流程时用__full__，优先于默认组批。普通阶段 id 按 auto_batch 规则执行。\
-__full__ 的任务要求全部写入 query，省略 params（含空对象）、accelerators \
-和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
-        params: 仅用于普通单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。__full__ 模式必须省略，包括空对象 {}；任务要求写入 query。
+        accelerator: 按技能声明选择起始阶段。仅传 skill 查询可用阶段。
+        params: 仅用于单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。
         accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
-        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；\
-false只执行指定单段。仅适用于已声明的分段；无分段技能仅传 query。
+        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators冲突；\
+false只执行指定单段。仅适用于已声明的分段。
     """
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
 
     clear_pending_ppt_delivery_summary()
+    if accelerator == '__full__' or (isinstance(accelerators, list) and any(
+        isinstance(step, dict) and step.get('id') == '__full__' for step in accelerators
+    )):
+        return _result(skill, accelerator, 'invalid_args', error_code='unsupported_accelerator',
+                       error='不支持该入口，请按当前技能声明调用。')
     invalid_auto = auto_batch is not None and not isinstance(auto_batch, bool)
     if auto_batch is True:
         missing_start = not skill or not accelerator
-        conflicting_start = accelerator == '__full__' or accelerators is not None
+        conflicting_start = accelerators is not None
         invalid_auto = invalid_auto or missing_start or conflicting_start
     if invalid_auto:
         from jiuwenswarm.server.runtime.skill_turbo.batch import _result as batch_result
         error = 'invalid_auto_batch_mode'
-        if skill and accelerator == '__full__' and auto_batch is True:
-            error = '__full__ 模式不接受 auto_batch=true；请移除 auto_batch，任务要求通过 query 传入。'
         return batch_result(skill, 'invalid_args', error_code='invalid_auto_batch_mode', error=error)
     invalid_batch = not skill or bool(accelerator) or not isinstance(accelerators, list)
     invalid_batch = invalid_batch or not accelerators
     if accelerators is not None and invalid_batch:
         from jiuwenswarm.server.runtime.skill_turbo.batch import _result as batch_result
         error = 'invalid_batch_execution_mode'
-        if skill and accelerator == '__full__':
-            error = '__full__ 模式不接受 accelerators；请移除 accelerators，任务要求通过 query 传入。'
         return batch_result(skill, 'invalid_args', error_code='invalid_batch_execution_mode', error=error)
     missing_selection = not accelerator and accelerators is None
-    invalid_params = not skill or missing_selection or accelerator == '__full__'
+    invalid_params = not skill or missing_selection
     invalid_params = invalid_params or not isinstance(params, dict)
     invalid_execution = bool(accelerator) and not skill
     invalid_execution = invalid_execution or (params is not None and invalid_params)
     if invalid_execution:
         error = 'invalid_execution_mode'
-        if skill and accelerator == '__full__' and params is not None:
-            error = '__full__ 模式不接受 params（包括空对象）；请将任务要求完整写入 query，并移除 params 后重试。'
         return _result(skill, accelerator, 'invalid_args', error_code='invalid_execution_mode', error=error)
-    ordinary_segment = bool(skill and accelerator != '__full__')
     # ── [TEMP-TEMPLATE-BYPASS] 模板请求拦截（临时措施，待 skill 加速器适配模板功能后删除整块）──
     # 拦截任何携带自定义模板路径的请求：前端选择自定义模板时会注入"模板目录路径/模板主文件路径"
     # 字段；LLM 引用历史中生成/上传的模板时会以自然语言包装路径（如"模板目录：D:\..."）。
@@ -1875,7 +1870,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
         if _files is not None:
             inputs["files"] = _files
 
-    if ordinary_segment:
+    if skill:
         return await _invoke_segment_tool(
             adapter=adapter, skill=skill, accelerator=accelerator, params=params, inputs=inputs,
             parent_session=parent_session, request_id=request_id, channel_id=channel_id,
@@ -2039,11 +2034,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                 task_states=resume_ctx.get("task_states"),
             )
         else:
-            stream = (
-                skill_turbo_inst.run_skill_stream(skill, inputs, request_id, channel_id)
-                if skill and accelerator == '__full__'
-                else skill_turbo_inst.run_stream(query, inputs, request_id, channel_id)
-            )
+            stream = skill_turbo_inst.run_stream(query, inputs, request_id, channel_id)
 
         plan_failure_error: str | None = None
         async for chunk in stream:
@@ -2108,7 +2099,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
         # 否则外层 LLM / 前端会把「任务已完成」当成 PPT 已生成。
         release_checkpoint = True
         from .execution_contract import finish_call
-        full_policy = inputs.get('execution_contract')
+        policy = inputs.get('execution_contract')
 
         # 交付上下文优先：blocked handoff 必须原样带回，不得被通用失败收口吞掉（B_25）。
         for entry in (skill_turbo_inst.artifact_holder or {}).values():
@@ -2124,7 +2115,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                         {'status': 'blocked', 'standard_handoff': handoff}, ensure_ascii=False,
                     ),
                 }
-                return await finish_call(blocked_result, full_policy)
+                return await finish_call(blocked_result, policy)
 
         # P10 明确交付失败比通用失败信号更具体，优先给出可操作的 PPT 失败文案。
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
@@ -2147,20 +2138,14 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                         "可按失败阶段重试，或回退 skill_tool 走标准流程。"
                     ),
                 },
-                full_policy,
+                policy,
             )
             return _wrap_skill_turbo_result(
                 failed,
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
 
-        completed = await finish_call({"success": True, "status": "ok",
-            "result": "流程执行结束" if full_policy else "任务已完成",
-            'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]
-                       if full_policy else []}, full_policy)
-        if skill and accelerator == '__full__':
-            completed.pop('results')
-            completed.update(mode='full', accelerator=accelerator, steps=skill_turbo_inst.full_steps)
+        completed = {"success": True, "status": "ok", "result": "任务已完成", "results": []}
         return _wrap_skill_turbo_result(
             completed,
             artifact_holder=skill_turbo_inst.artifact_holder,
@@ -2190,6 +2175,10 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
             artifact_holder=skill_turbo_inst.artifact_holder,
         )
     except SkillTurboNotHandled as exc:
+        if exc.segmented_skill:
+            from .accelerator_registry import AcceleratorRegistry
+            from .segment_execution import selection_result
+            return selection_result(exc.segmented_skill, AcceleratorRegistry(skill_turbo_inst.environment))
         logger.info("[SkillTurboTool] SkillTurbo 未处理: %s", exc)
         release_checkpoint = True
         # 终止性出口（B_03）：清算逻辑自守——无登记 / 无终态快照均静默

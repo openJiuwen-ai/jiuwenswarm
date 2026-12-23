@@ -149,9 +149,7 @@ async def test_single_stage_and_rewritten_query_cannot_expand_scope(batch_fixtur
 
 async def test_full_entry_cannot_bypass_partial_scope(batch_fixture, policy_host):
     value = batch_fixture.new()
-    with pytest.raises(Exception, match='execution_scope_violation'):
-        async for _ in value.run_skill_stream('demo-craft', copy.deepcopy(batch_fixture.segment.inputs), 'r', 'test'):
-            pass
+    assert not hasattr(value, 'run_skill_stream')
     assert not batch_fixture.calls
 
 

@@ -1674,10 +1674,9 @@ async def test_release_registered_tools_called_on_abort_without_tic(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('skill', ['pptx-craft', 'demo-craft', 'spreadsheet-craft'])
 @pytest.mark.parametrize('outer_todo', [None, False, True])
-async def test_full_entries_route_stages_by_outer_todo(
-    _skill_turbo_runtime, skill, outer_todo,
+async def test_legacy_query_routes_stages_by_outer_todo(
+    _skill_turbo_runtime, outer_todo,
 ):
     adapter, _ = _skill_turbo_runtime
     parent = SimpleNamespace(write_stream=AsyncMock(), get_session_id=lambda: 'all-skills')
@@ -1708,13 +1707,13 @@ async def test_full_entries_route_stages_by_outer_todo(
             yield SimpleNamespace(payload=payload)
 
     turbo = _fake_turbo()
-    turbo.run_skill_stream = MagicMock(side_effect=stream)
+    turbo.run_stream = MagicMock(side_effect=stream)
     token = set_skill_turbo_outer_todo_active(outer_todo)
     try:
         with _forwarding_env(adapter, turbo, parent, metadata={
             'request_id': 'all-skills-request', 'channel_id': 'test', 'session_id': 'all-skills',
         }, push_server=server):
-            result = await skill_turbo.invoke({'query': '执行任务', 'skill': skill, 'accelerator': '__full__'})
+            result = await skill_turbo.invoke({'query': '执行任务'})
     finally:
         reset_skill_turbo_outer_todo_active(token)
 
@@ -1724,4 +1723,4 @@ async def test_full_entries_route_stages_by_outer_todo(
     assert all(event.get('task_id') == 'task_inner' for event in source[3:-1])
     assert source[-1]['task_id'] == 'todo:outer'
     assert server.send_push.await_count == (0 if outer_todo else 1)
-    turbo.run_skill_stream.assert_called_once()
+    turbo.run_stream.assert_called_once()

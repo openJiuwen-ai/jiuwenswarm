@@ -587,7 +587,6 @@ class SkillTurboExecutor:
         # 运行期在 _after_subplan_execute 中累积，仅在中断前/流末 finally 落盘，
         # 避免每节点 post_run 的 IO 开销与事件流冲突。
         self._node_artifacts_holder: dict[str, dict[str, Any]] = {}
-        self.full_steps: list[dict[str, str]] = []
         self.segment_context = None
 
         # ──────────────────────── LLM 并发限制 ────────────────────────
@@ -694,7 +693,6 @@ class SkillTurboExecutor:
             FallbackLimitExceededError: Fallback 次数超过限制
         """
         start = time.monotonic()
-        self.full_steps.clear()
         merged_inputs = self._merge_env_config_to_inputs(inputs)
         await self._env.register_tools(
             self._build_tool_loader_context(merged_inputs)
@@ -762,7 +760,6 @@ class SkillTurboExecutor:
         from jiuwenswarm.common.schema.agent import AgentResponseChunk
 
         start = time.monotonic()
-        self.full_steps.clear()
 
         merged_inputs = self._merge_env_config_to_inputs(inputs)
         await self._env.register_tools(
@@ -3537,13 +3534,6 @@ class SkillTurboExecutor:
         is_error = isinstance(result_or_error, Exception) or _is_subplan_business_failure(
             result_or_error
         )
-        if self.segment_context is None:
-            reported = result_or_error.get("status") if isinstance(result_or_error, dict) else None
-            step_status = "failed" if is_error else "ok"
-            if not is_error and reported in ("partial", "skipped", "blocked", "failed", "fallback"):
-                step_status = reported
-            self.full_steps.append({"node": subplan.plan_name, "status": step_status})
-
         task_context = _current_task_context_var.get()
         events_queue = _task_events_queue_var.get()
         task_states = self._live_task_states()
