@@ -889,3 +889,24 @@ def test_late_model_response_cannot_retire_reloaded_skill(stores, manifest):
     with pytest.raises(RuntimeError, match="grant changed"):
         a.finish_active("session", "main", previous)
     assert b.get_active("session", "main")
+
+
+@pytest.mark.parametrize("revoke", ["none", "session", "global"])
+def test_pending_approval_handoff_rotates_grants_but_never_crosses_revocation(stores, manifest, revoke):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import file_store
+
+    old, new = stores
+    activate(old, manifest)
+    generation = old.get_authorization_generation("session")
+    if revoke == "session":
+        old.stage_revocation("session")
+        old.publish_revocation("session")
+    elif revoke == "global":
+        old.clear_all()
+    file_store._close_worker_locks(remove_files=True)
+    handoff = new.take_over_pending("session")
+    current = new.get_authorization_generation("session")
+    assert current != generation
+    assert handoff == ((generation, current) if revoke == "none" else ())
+    assert new.get_active("session", "main") is None
+    assert new.take_over_pending("session") == ()
