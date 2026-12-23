@@ -145,7 +145,7 @@ function looksLikeA2UIMessagePrefix(text: string): boolean {
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
     return false;
   }
-  return /(?:^|[{,\[])\s*\{?\s*"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)"\s*:/.test(trimmed);
+  return /^(?:\[\s*)?\{?\s*"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)"\s*:/.test(trimmed);
 }
 
 function findTrailingOpenA2UIFence(content: string, cursor: number): { start: number } | null {
@@ -183,7 +183,7 @@ function findTrailingOpenA2UIFence(content: string, cursor: number): { start: nu
     lineStart = nextLineStart;
   }
 
-  if (!inFence || fenceStart < cursor) {
+  if (!inFence) {
     return null;
   }
   if (fenceInfo !== 'a2ui' && fenceInfo !== 'a2ui-json') {

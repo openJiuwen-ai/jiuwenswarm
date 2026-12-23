@@ -50,6 +50,19 @@ test('ordinary unclosed json fence stays visible as a code block', () => {
   ]);
 });
 
+test('ordinary json with nested or non-first A2UI keys stays visible', () => {
+  const samples = [
+    'Intro\n```json\n{"example":{"beginRendering":{"surfaceId":"s1"}}}',
+    'Intro\n```json\n{"items":[{"surfaceUpdate":{"surfaceId":"s1"}}]}',
+    'Intro\n```json\n{"foo":"bar","beginRendering":{"surfaceId":"s1"}}',
+  ];
+  for (const content of samples) {
+    assert.deepEqual(parseA2UIContent(content, STREAMING_OPTIONS), [
+      { kind: 'text', text: content },
+    ]);
+  }
+});
+
 test('closed ordinary code block before an unclosed A2UI fence stays intact', () => {
   const content = '```json\n{"foo":1}\n```\n```a2ui\n{"beginRendering":{"surfaceId":"s1"}}';
   assert.deepEqual(parseA2UIContent(content, STREAMING_OPTIONS), [
