@@ -119,6 +119,7 @@ class SkillAcceleratorRail(SkillTurboPromptRail):
                 if isinstance(schema, dict) and not self.config.get('batch_enabled', True):
                     schema.get('properties', {}).pop('accelerators', None)
                     schema.get('properties', {}).pop('auto_batch', None)
+                    schema.get('properties', {}).pop('resume_interrupted', None)
                 local.description = (
                     ('当前内部支持：' if language == 'cn' else 'Currently supported: ')
                     + '、'.join(sorted(snapshot.entries)) + '\n' + guide + '\n' + index

@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-08 |
+| 最近一次修订日期 | 2026-12-23 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -83,6 +83,23 @@ latest_runs决定已完成，不依赖最多32条runs历史。未force时检查�
 完成项文件不足则blocked，不能偷偷重跑。参数改变不隐式force，跳过时告警未重用新参数。
 force=true只存在步骤内，绕过完成复用但不绕过权限、前提、源码或发送保护；恢复原force段不再次失效/重做。
 记录consumed_facts及参数，报告fact_updated_by；上游重跑不自动重算下游，跳过旧下游时披露来源revision变化。
+
+## 主动取消后的批次重入
+
+在段执行期间收到 CancelledError 时，清理 HITL 断点，向原 SkillRunLedger 写入 interrupted。
+记录包含取消段、批次 ID、剩余步骤、原批次签名、执行契约、台账版本和任务指纹，不新增成功 run，不推进业务 revision。
+仅在用户明确继续同一批次且需求未变时，模型沿用原入口传 resume_interrupted=true。
+此时可省略 query 和起始参数，运行时使用记录中的原始需求。仅传 skill 查询候选阶段时也可省略 query，普通执行仍须提供 query。
+无有效记录、批次不匹配、含 force 或交付待确认时停止恢复，不自动重跑。
+同一任务重新发起批次时仍执行正常的权限与输入检查。按后置条件核验已完成段和文件，
+可选输出未声明验证条件时不要求其具备 verified，不能因此将它提升为已验证事实。
+仅当任务、台账版本、阶段、参数、原始需求和技能快照匹配时，向该段注入 resume_cancelled_stage。
+审批恢复仍使用原 HITL 上下文。新的阶段结果使旧中断记录失效。
+
+`resources/skill_turbo_policies.json` 按技能声明批次标记（`batch_execution`）和交付保护（`protect_delivery`），未声明时两项均关闭。默认 PPT 批次通过 batch_execution 标记启用文稿进度核验。发送期间取消会记录 unconfirmed_delivery，
+普通重入阻止自动重发，核实未送达后可显式 force。已确认的新交付记录绑定文件 SHA256。
+相同参数、相同台账版本且上游未变化时，重跑已交付的 PPT 阶段也须检查文件与历史证据，
+匹配时跳过重复发送，历史结果不计作本次新交付。
 
 ## 停批与结果
 

@@ -13,7 +13,9 @@ from jiuwenswarm.server.runtime.skill_turbo.accelerator_registry import Accelera
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import AcceleratorSpec
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager, SkillStateError
-from jiuwenswarm.server.runtime.skill_turbo.segment_context import data_fingerprint, execution_snapshot
+from jiuwenswarm.server.runtime.skill_turbo.segment_context import (
+    data_fingerprint, execution_snapshot, stage_fingerprint,
+)
 from jiuwenswarm.server.runtime.skill_turbo.segment_execution import resolve_execution_skill
 from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import (
     SegmentInputError, validate_batch_inputs, _CONTEXT_KEYS,
@@ -240,7 +242,7 @@ def _resume_state(resume, signature):
 
 async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, inputs, session, params=None, task='',
                            request_id='', channel_id='', task_id='', resume_ctx=None, user_input=None,
-                           auto_batch=False, accelerator='', on_step_start=None):
+                           auto_batch=False, accelerator='', on_step_start=None, resume_interrupted=False):
     from jiuwenswarm.server.runtime.skill_turbo import agent as agent_module
 
     start = time.monotonic()
@@ -253,7 +255,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
     batch_runtime_cache = {}
     task_id = str(task_id or '').removeprefix('todo:')
     workspace = inputs.get('metadata', {}).get('output_dir', '')
-    signature = {'skill': skill, 'query': inputs.get('query', task), 'steps': copy.deepcopy(accelerators),
+    signature = {'skill': skill, 'steps': copy.deepcopy(accelerators),
                  'shared_params': copy.deepcopy(params), 'task_id': task_id,
                  'workspace_base': ''}
     try:
@@ -269,11 +271,34 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
         if params is not None and not isinstance(params, dict):
             raise SegmentInputError('invalid_args', 'params_must_be_object')
         from .execution_contract import prepare_contract, auto_selection
-        await prepare_contract(env, session, skill, inputs, resume_ctx=resume_ctx)
-        signature['query'] = inputs.get('query', task)
+        contract_ctx = resume_ctx
+        if resume_interrupted:
+            if resume_ctx is not None or user_input is not None:
+                raise SegmentInputError('invalid_args', 'invalid_interrupted_resume')
+            previous = await SkillRunLedger.current(session, skill=skill, workspace_base=workspace, task_id=task_id)
+            checkpoint = previous.data.get('interrupted') if previous else None
+            if not checkpoint or not checkpoint.get('signature'):
+                raise SegmentInputError('blocked', 'interrupted_batch_not_found')
+            if previous.data.get('unconfirmed_delivery'):
+                raise SegmentInputError('blocked', '发送期间中断，请先核实是否已送达')
+            original = checkpoint['signature']
+            if auto_batch != ('auto_request' in original) or any(step.get('force') for step in original['steps']):
+                raise SegmentInputError('blocked', 'interrupted_batch_changed')
+            if params is None:
+                params = copy.deepcopy(original.get('auto_request', {}).get('params') if auto_batch
+                                       else original['shared_params'])
+                signature['shared_params'] = params
+            inputs['query'] = original['query']
+            contract_ctx = {'inputs': {'execution_contract': checkpoint.get('execution_contract')}}
+        await prepare_contract(env, session, skill, inputs, resume_ctx=contract_ctx)
+        if resume_interrupted and checkpoint.get('execution_contract') and not inputs.get('execution_contract'):
+            raise SegmentInputError('blocked', 'execution_contract_resume_changed')
+        signature['query'] = inputs.setdefault('query', task)
         if auto_batch:
             signature['auto_request'] = {'accelerator': accelerator, 'params': copy.deepcopy(params)}
-            if resume_ctx is not None:
+            if resume_interrupted:
+                accelerators = copy.deepcopy(original['steps'])
+            elif resume_ctx is not None:
                 control = resume_ctx.get('segment')
                 batch_control = control.get('batch') if isinstance(control, dict) else None
                 saved = batch_control.get('signature') if isinstance(batch_control, dict) else None
@@ -332,6 +357,15 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             raise SegmentInputError('failed', 'resume_context_unavailable')
         async with skill_execution_lease(session, resume_ctx=resume_ctx):
             stored = await SkillRunLedger.current(session, skill=skill, workspace_base=workspace, task_id=task_id)
+            if resume_interrupted:
+                if stored is None or stored.task_key != previous.task_key:
+                    raise SegmentInputError('blocked', 'interrupted_batch_changed')
+                if (
+                    stored.data.get('interrupted') != checkpoint
+                    or stored.data['revision'] != checkpoint['revision']
+                    or signature != original
+                ):
+                    raise SegmentInputError('blocked', 'interrupted_batch_changed')
             if state is not None:
                 ledger = SkillRunLedger(state['ledger'])
                 ledger.persisted = state['ledger_persisted']
@@ -364,6 +398,14 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                          'signature': signature, 'cursor': 0, 'results': [], 'skipped': [],
                          'warnings': list(plan.warnings), 'partial': False,
                          'execution_snapshot': plan.snapshot}
+            if resume_interrupted:
+                cursor = len(plan.steps) - len(checkpoint['remaining_steps'])
+                target = plan.steps[cursor]
+                expected = stage_fingerprint(ledger, task_id, target.spec.id, target.params,
+                                             signature['query'], plan.snapshot)
+                if checkpoint['fingerprint'] != expected:
+                    raise SegmentInputError('blocked', 'interrupted_stage_changed')
+                state.update(resume_interrupted=True, interrupted_cursor=cursor)
             resume_cursor = state['cursor']
             for index in range(resume_cursor, len(plan.steps)):
                 active_index = index

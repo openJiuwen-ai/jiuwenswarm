@@ -15,7 +15,7 @@ from jiuwenswarm.server.runtime.skill_turbo.node_artifact_store import segment_a
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager, SkillStateError
 from jiuwenswarm.server.runtime.skill_turbo.segment_context import (
-    SegmentContext, SegmentRunState, data_fingerprint, execution_snapshot,
+    SEGMENT_POLICIES, SegmentContext, SegmentRunState, data_fingerprint, execution_snapshot, stage_fingerprint,
 )
 from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import (
     SegmentInputError, assemble_segment_inputs, finalize_segment_result,
@@ -137,6 +137,7 @@ async def run_segment_stream(
     task_id = str(task_id or '').removeprefix('todo:')
     query = inputs.get('query', '')
     state.result = _result(skill, accelerator, 'failed')
+    segment_policy = SEGMENT_POLICIES.get(skill, {})
     ledger = context = None
     manager = ResumeContextManager(session)
     validated_resume = marked = paused = reusable = False
@@ -155,7 +156,10 @@ async def run_segment_stream(
         if not record.manifest_valid or spec is None:
             raise SegmentInputError('invalid_args', 'unknown_or_invalid_accelerator')
         from .execution_contract import prepare_contract, check_scope
-        await prepare_contract(env, session, skill, inputs, resume_ctx=resume_ctx)
+        contract_ctx = resume_ctx
+        if batch_control and batch_control.get('resume_interrupted'):
+            contract_ctx = {'inputs': inputs}
+        await prepare_contract(env, session, skill, inputs, resume_ctx=contract_ctx)
         check_scope(inputs, [accelerator])
         query = inputs.get('query', '')
         snapshot = await asyncio.to_thread(execution_snapshot, skill_root)
@@ -213,8 +217,17 @@ async def run_segment_stream(
                     ledger = await SkillRunLedger.open(session, skill=skill, workspace_base=workspace,
                                                        task_id=task_id, query=query)
                 actual_inputs, warnings = await assemble_segment_inputs(ctx, spec, params, ledger)
+                if ledger.data.get("unconfirmed_delivery") == accelerator and not force:
+                    raise SegmentInputError("blocked", "发送期间中断，请先核实是否已送达，确认未送达后再 force 重试")
                 previous = ledger.data['latest_runs'].get(accelerator)
-                if previous and previous['status'] == 'ok' and not force:
+                guard_delivery = (
+                    batch_control is not None and segment_policy.get("protect_delivery", False) and previous
+                    and previous.get("delivery_evidence", {}).get("new_delivery") is True
+                    and previous.get("params") == (params or {})
+                    and previous.get("revision") == ledger.data["revision"]
+                )
+                completed = previous and previous['status'] == 'ok'
+                if completed and (not force or guard_delivery):
                     facts = {
                         key: ledger.data['facts'][key] for key in spec.outputs.facts if key in ledger.data['facts']
                     }
@@ -222,7 +235,8 @@ async def run_segment_stream(
                         ctx, spec, {'status': 'ok', 'facts': facts}, actual_inputs, initial_inputs=actual_inputs,
                     )
                     trusted = all(
-                        ledger.data['facts_provenance'].get(key, {}).get('verified') for key in spec.outputs.facts
+                        ledger.data['facts_provenance'].get(key, {}).get('verified')
+                        for key, proof in checked['facts_provenance'].items() if proof['verified']
                     )
                     if checked['status'] == 'ok' and trusted:
                         historical = copy.deepcopy(previous.get('delivery_evidence', {}))
@@ -231,25 +245,32 @@ async def run_segment_stream(
                             for item in checked['artifacts'])
                         stale = [key for key, source in previous.get('consumed_facts', {}).items()
                                  if source != ledger.data['facts_provenance'].get(key)]
-                        if previous.get('params') != (params or {}):
-                            checked['warnings'].append({'code': 'completed_params_not_reapplied_use_step_force'})
-                        if stale:
-                            checked['warnings'].append({'code': 'upstream_revision_changed', 'keys': stale})
-                        state.result = {**_result(skill, accelerator, 'ok'), **checked,
-                            'already_done': True, 'ledger': ledger.digest(), 'verified': True,
-                            'next_steps': list(spec.handoff.next_steps), 'continue_hint': spec.handoff.continue_hint,
-                            'covered_steps': list(spec.covers.steps), 'warnings': warnings + checked['warnings'],
-                            'delivery_confirmed': (
-                                previous.get('delivery_confirmed', False) is True and historical_matches and not stale
-                            ),
-                            'delivery_owner': previous.get('delivery_owner', ''),
-                            'historical_delivery': historical,
-                            'historical_delivery_matches_current_file': historical_matches}
-                        return
-                    if batch_control is not None:
+                        if not force or (historical_matches and not stale):
+                            if previous.get('params') != (params or {}):
+                                checked['warnings'].append({'code': 'completed_params_not_reapplied_use_step_force'})
+                            if stale:
+                                checked['warnings'].append({'code': 'upstream_revision_changed', 'keys': stale})
+                            state.result = {**_result(skill, accelerator, 'ok'), **checked,
+                                'already_done': True, 'ledger': ledger.digest(), 'verified': True,
+                                'next_steps': list(spec.handoff.next_steps),
+                                'continue_hint': spec.handoff.continue_hint,
+                                'covered_steps': list(spec.covers.steps), 'warnings': warnings + checked['warnings'],
+                                'delivery_confirmed': (
+                                    previous.get('delivery_confirmed', False) is True
+                                    and historical_matches and not stale
+                                ),
+                                'delivery_owner': previous.get('delivery_owner', ''),
+                                'historical_delivery': historical,
+                                'historical_delivery_matches_current_file': historical_matches}
+                            return
+                    if batch_control is not None and not force:
                         raise SegmentInputError(
                             'blocked', 'completed_artifacts_invalid_repair_or_force', checked['warnings'],
                         )
+                if batch_control and batch_control.get('resume_interrupted') and (
+                    batch_control['cursor'] < batch_control['interrupted_cursor']
+                ):
+                    raise SegmentInputError('blocked', 'interrupted_prefix_invalid')
                 if previous is not None or any(
                     p.get('produced_by') == accelerator for p in ledger.data['facts_provenance'].values()
                 ):
@@ -262,6 +283,13 @@ async def run_segment_stream(
                            'plan_code': spec.plan_code, 'execution_snapshot': snapshot,
                            'namespace': segment_artifact_namespace(ledger.task_key, skill, accelerator)}
             if batch_control is not None:
+                if segment_policy.get("batch_execution"):
+                    actual_inputs["batch_execution"] = True
+                actual_inputs.pop("resume_cancelled_stage", None)
+                fingerprint = stage_fingerprint(ledger, task_id, accelerator, params, query, snapshot)
+                interrupted = ledger.data.get("interrupted")
+                if not resume_ctx and interrupted and interrupted.get("fingerprint") == fingerprint:
+                    actual_inputs["resume_cancelled_stage"] = True
                 batch = copy.deepcopy(batch_control)
                 batch.update(ledger=copy.deepcopy(ledger.data), ledger_persisted=ledger.persisted,
                              ledger_save=copy.deepcopy(ledger.save_outcome))
@@ -287,12 +315,6 @@ async def run_segment_stream(
                     paused = True
                     raise
                 context.error = '该段不支持人工中断'
-            except asyncio.CancelledError:
-                try:
-                    await manager.clear()
-                except (SkillStateError, OSError, ValueError) as exc:
-                    logger.warning('cancelled segment checkpoint cleanup failed: %s', exc)
-                raise
             except (PlanCodeValidationError, PlanCodeLoadError):
                 raise
             except Exception as exc:
@@ -327,6 +349,9 @@ async def run_segment_stream(
                 checked['delivery_owner'] = owner
                 evidence = copy.deepcopy(entry.get('delivery_evidence', {}))
                 if evidence:
+                    for artifact in checked["artifacts"]:
+                        if artifact["path"] == evidence.get("path"):
+                            evidence["sha256"] = artifact["sha256"]
                     evidence['send_calls'] = copy.deepcopy(context.send_calls)
                     entry['delivery_evidence'] = evidence
                     checked['delivery_evidence'] = evidence
@@ -348,7 +373,7 @@ async def run_segment_stream(
                 'continue_hint': spec.handoff.continue_hint,
                 'delivery_confirmed': bool(delivery)}
             error = context.error or context.root_output.get('error')
-            if not error and checked['status'] == 'failed':
+            if not error and checked['status'] in {'failed', 'blocked'}:
                 error = context.root_output.get('reason')
             repair_stage = context.root_output.get('repair_stage')
             policy = actual_inputs.get('execution_contract')
@@ -366,6 +391,20 @@ async def run_segment_stream(
                     state.result['delivery_evidence'] = copy.deepcopy(entry['delivery_evidence'])
                 if entry.get('delivery_summary'):
                     state.result['delivery_summary'] = entry['delivery_summary']
+    except asyncio.CancelledError:
+        if context is not None:
+            try:
+                if batch_control is not None:
+                    await ledger.mark_interrupted(
+                        session, accelerator=accelerator, fingerprint=fingerprint,
+                        execution_contract=inputs.get('execution_contract'),
+                        batch=batch_control,
+                        send_started=context.send_started and segment_policy.get("protect_delivery", False),
+                    )
+                await manager.clear()
+            except (SkillStateError, OSError, ValueError) as exc:
+                logger.warning('cancelled segment checkpoint cleanup failed: %s', exc)
+        raise
     except AbortError:
         raise
     except (

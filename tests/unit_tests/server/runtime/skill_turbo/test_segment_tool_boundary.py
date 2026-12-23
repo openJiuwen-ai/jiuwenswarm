@@ -110,9 +110,32 @@ async def test_legacy_ppt_segment_hint_in_english(legacy_skill, invoke_segment, 
     assert not invoke_segment.instances[0].artifact_holder
 
 
+async def test_resume_interrupted_tool_without_query(batch_fixture, invoke_segment, monkeypatch):
+    batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
+    batch_fixture.save()
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    args = {'skill': 'demo-craft', 'accelerator': 'prep', 'auto_batch': True}
+    assert (await invoke_segment.invoke(args))['error'] == 'query_required'
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await invoke_segment.invoke({**args, 'query': 'original', 'params': {'value': 2}})
+    batch_fixture.control.clear()
+    args['resume_interrupted'] = True
+    result = await invoke_segment.invoke({**args, 'accelerator': '__full__'})
+    assert result['error_code'] == 'unsupported_accelerator'
+    for conflict in ({'fresh_start': True}, {'auto_batch': False}):
+        result = await invoke_segment.invoke({**args, **conflict})
+        assert result['error'] == 'invalid_interrupted_resume'
+    result = await invoke_segment.invoke(args)
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['prep'] == 1
+    assert any(data.get('resume_cancelled_stage') and data['query'] == 'original'
+               for name, data in batch_fixture.inputs_seen if name == 'outline')
+
+
 async def test_actual_tool_schema_and_intermediate_result(segment, invoke_segment):
     schema = tools.skill_turbo.card.input_params
-    assert set(schema['properties']) == {'query', 'fresh_start', 'skill', 'accelerator', 'params', 'accelerators', 'auto_batch'}
+    assert set(schema['properties']) == {'query', 'fresh_start', 'skill', 'accelerator', 'params', 'accelerators', 'auto_batch', 'resume_interrupted'}
     assert tools.skill_turbo.card.properties['resilience'] == {'timeout_s': None}
     result = await invoke_segment.invoke()
     assert result['status'] == 'ok'
@@ -342,6 +365,20 @@ async def test_full_conflicts_explain_correction_in_model_view(segment, invoke_s
     assert '不支持' in view and '技能声明' in view
     assert 'tool failed without details' not in view
     assert not segment.calls and not invoke_segment.instances
+
+
+async def test_skill_discovery_without_query(segment, invoke_segment):
+    result = await invoke_segment.invoke({'skill': 'demo-craft'})
+    assert result['status'] == 'needs_accelerator'
+    assert result['candidates'] == [{'id': 'prep', 'summary': '准备'}]
+    assert not result['delivery_confirmed'] and not segment.calls
+
+
+@pytest.mark.parametrize('selection', [{'accelerator': 'prep'}, {'accelerators': [{'id': 'prep'}]}])
+async def test_execution_requires_query(segment, invoke_segment, selection):
+    result = await invoke_segment.invoke({'skill': 'demo-craft', **selection})
+    assert result['status'] == 'invalid_args' and result['error'] == 'query_required'
+    assert not segment.calls
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': False}])

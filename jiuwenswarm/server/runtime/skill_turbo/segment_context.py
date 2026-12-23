@@ -7,14 +7,24 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
+from importlib.resources import files as resource_files
 from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import AcceleratorSpec
 
 
+SEGMENT_POLICIES = json.loads(
+    resource_files("jiuwenswarm").joinpath("resources/skill_turbo_policies.json").read_text(encoding="utf-8")
+)
+
+
 def data_fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def stage_fingerprint(ledger, task_id, accelerator, params, query, snapshot):
+    return data_fingerprint([ledger.task_key, ledger.data['revision'], task_id, accelerator, params, query, snapshot])
 
 
 def execution_snapshot(skill_root: str) -> dict:
@@ -81,6 +91,7 @@ class SegmentContext:
     namespace: str
     control: dict
     initial_inputs: dict
+    send_started: bool = False
     executed: bool = False
     completed: bool = False
     root_output: dict = field(default_factory=dict)

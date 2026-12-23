@@ -226,6 +226,19 @@ class SkillRunLedger:
             logger.warning("[SkillLedger] result save failed (business result retained): %s", exc)
             return False
 
+    async def mark_interrupted(self, session, *, accelerator, fingerprint, batch, send_started, execution_contract):
+        self.data["interrupted"] = {
+            "accelerator": accelerator, "fingerprint": fingerprint, "batch_id": batch["batch_id"],
+            "signature": copy.deepcopy(batch["signature"]),
+            "execution_contract": copy.deepcopy(execution_contract),
+            "revision": self.data["revision"],
+            "remaining_steps": [step["id"] for step in batch["signature"]["steps"][batch["cursor"]:]],
+        }
+        if send_started:
+            self.data["unconfirmed_delivery"] = accelerator
+        _touch(self.data)
+        await self.save(session)
+
     async def prepare_rerun(self, session, *, spec) -> bool:
         try:
             async with skill_execution_lease(session):
@@ -303,6 +316,9 @@ class SkillRunLedger:
         self.data["artifacts"] = [a for a in self.data["artifacts"] if a.get("produced_by") != spec.id]
         self.data["artifacts"].extend({**copy.deepcopy(a), "produced_by": spec.id, "revision": revision}
                                       for a in result.get("artifacts", []))
+        self.data.pop("interrupted", None)
+        if result.get("delivery_confirmed") and self.data.get("unconfirmed_delivery") == spec.id:
+            self.data.pop("unconfirmed_delivery", None)
         self.data["latest_runs"][spec.id] = run
         self.data["runs"] = (self.data["runs"] + [copy.deepcopy(run)])[-32:]
         self.data["covered_stages"] = _coverage(self.data)
