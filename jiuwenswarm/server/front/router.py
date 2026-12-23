@@ -309,13 +309,17 @@ class MethodRouter:
                                     and projection.state in {"succeeded", "failed", "cancelled", "interrupted"}):
                                 snapshot["recovery_pending"] = False
                                 snapshot["history_required"] = True
-                        if (request.channel_id == "web" and projection is not None
-                                and projection.state in ("waiting_for_control", "interrupted")
-                                and snapshot.get("worker_instance") and not snapshot.get("recovery_pending")):
+                        can_resume = projection is not None and projection.state in (
+                            "waiting_for_control", "interrupted",
+                        )
+                        worker_ready = bool(snapshot.get("worker_instance")) and not snapshot.get("recovery_pending")
+                        if request.channel_id == "web" and can_resume and worker_ready:
                             from jiuwenswarm.enterprise.edition import is_enterprise
                             from jiuwenswarm.server.web_approval import restore_snapshot
 
-                            if is_enterprise() and await asyncio.to_thread(restore_snapshot, session_id, snapshot, request):
+                            if is_enterprise() and await asyncio.to_thread(
+                                restore_snapshot, session_id, snapshot, request,
+                            ):
                                 foreign_unfinished = False
                         if foreign_unfinished:
                             snapshot = {**snapshot, "recovery_pending": True,
