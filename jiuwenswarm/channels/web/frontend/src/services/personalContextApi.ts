@@ -46,6 +46,8 @@ export type FetchItemError = {
 
 /** 单服务采集进度（后端 get_fetch_run_status / status.fetch_run_progress[id]）。 */
 export type FetchRunProgress = {
+  phase?: string;
+  collection_audit?: 'completed' | 'incomplete';
   vision_processing?: {
     images_total: number;
     images_succeeded: number;
@@ -205,7 +207,60 @@ export type FetchServicePatch = Partial<
   >
 >;
 
-export type PersonalContextConfig = {
+export type KnowledgeMaintenanceOptions = {
+  maintenance_enabled?: boolean;
+  maintenance_max_directories?: number;
+  maintenance_max_documents?: number;
+};
+
+export type KnowledgeMaintenanceBatch = {
+  id?: string;
+  directory: string;
+  status: string;
+  reason?: string;
+  saved?: boolean;
+  work_completed?: boolean;
+  reviewed?: string[];
+  changed?: string[];
+  upgraded?: string[];
+  moved?: Record<string, string>;
+  skipped?: string[];
+  skip_reasons?: Record<string, string>;
+  issues?: string[];
+  capacity?: Record<string, { before: number; after: number; limit: number }>;
+};
+
+export type KnowledgeMaintenanceRun = {
+  id: string;
+  kind: 'local' | 'periodic' | 'manual';
+  status: string;
+  directory_count?: number;
+  document_count?: number;
+  current_directory?: string;
+  registered_at?: string;
+  started_at?: string;
+  ended_at?: string;
+  reason?: string;
+  context_rebuilt?: boolean;
+  collection?: { service_id: string; run_id: string; finished_at?: string };
+  remaining_directories?: number;
+  remaining_documents?: number;
+  token_usage?: { total_tokens: number | null; has_estimate: boolean; incomplete: boolean };
+  batches?: KnowledgeMaintenanceBatch[];
+};
+
+export type KnowledgeMaintenanceStatus = {
+  supported: boolean;
+  enabled?: boolean;
+  automatic?: boolean;
+  running?: KnowledgeMaintenanceRun | null;
+  local?: KnowledgeMaintenanceRun | null;
+  manual?: KnowledgeMaintenanceRun | null;
+  history?: KnowledgeMaintenanceRun[];
+};
+
+export type PersonalContextConfig = KnowledgeMaintenanceOptions & {
+  maintenance_supported?: boolean;
   vision_mode?: 'auto' | 'off';
   vision_model_ref?: string | null;
   vision_resolution?: 'disabled' | 'native' | 'auxiliary' | 'text_only';
@@ -372,7 +427,19 @@ export const pcApi = {
   getConfig: () =>
     webRequest<PersonalContextConfig>('personal_context.runtime.get_config'),
 
-  patchConfig: (patch: { strategy_profile?: StrategyProfile; max_context_size_mb?: number; vision_mode?: 'auto' | 'off'; vision_model_ref?: string | null }) =>
+  getKnowledgeMaintenance: () =>
+    webRequest<KnowledgeMaintenanceStatus>('personal_context.runtime.status', { maintenance_only: true }),
+
+  startKnowledgeMaintenance: () =>
+    webRequest<KnowledgeMaintenanceStatus>('personal_context.runtime.patch_config', { maintenance_action: 'start' }),
+
+  stopKnowledgeMaintenance: () =>
+    webRequest<KnowledgeMaintenanceStatus>('personal_context.runtime.patch_config', { maintenance_action: 'stop' }),
+
+  patchConfig: (patch: KnowledgeMaintenanceOptions & {
+    strategy_profile?: StrategyProfile; max_context_size_mb?: number;
+    vision_mode?: 'auto' | 'off'; vision_model_ref?: string | null;
+  }) =>
     webRequest<PersonalContextConfig>(
       'personal_context.runtime.patch_config',
       { patch },

@@ -33,6 +33,7 @@ await build({
           [
             '../../services/personalContextApi',
             `
+          export const pcApi = {};
           export const PROVIDER_ORDER = ['local_files', 'bilibili'];
           export const PROVIDER_LABEL_KEYS = { local_files: 'local', bilibili: 'bilibili' };
           export const FREQUENCY_SECONDS = { hour: 3600, day: 86400 };
@@ -191,6 +192,38 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
   }
 }
 
+test('maintenance is its own category but shares the source navigation, panel header and card frame', async () => {
+  await renderStatus({
+    runState: 'succeeded',
+    exercise: async ({ document }) => {
+      const maintenance = document.querySelector('[data-testid="personal-context-maintenance-category"]');
+      const source = document.querySelector('.pc-services__cat.is-active');
+      const stats = document.querySelector('.pc-services__stats').textContent;
+      assert.ok(source.querySelector('.pc-services__cat-icon img'));
+      assert.ok(maintenance.querySelector('.pc-services__cat-icon svg[aria-hidden="true"]'));
+      assert.ok(!maintenance.querySelector('.pc-services__cat-count, .pc-services__cat-authorize'));
+      assert.ok(document.querySelector('.pc-services__list-head .pc-services__list-icon img'));
+      assert.ok(document.querySelector('.pc-services__cards > .pc-services__card [data-testid="personal-context-service-run"]'));
+
+      await act(async () => maintenance.click());
+      assert.equal(maintenance.getAttribute('aria-pressed'), 'true');
+      assert.equal(source.getAttribute('aria-pressed'), 'false');
+      const pane = document.querySelector('[data-testid="personal-context-maintenance"]');
+      assert.ok(pane.querySelector('.pc-services__list-head .pc-services__list-icon svg'));
+      assert.equal(pane.querySelector('.pc-services__list-title').textContent, 'personalContext.maintenance.title');
+      assert.ok(pane.querySelector('.pc-services__cards'));
+      assert.ok(!pane.querySelector('[data-testid="personal-context-service-run"], [role="switch"]'));
+      assert.equal(document.querySelector('.pc-services__stats').textContent, stats);
+
+      await act(async () => source.click());
+      assert.equal(source.getAttribute('aria-pressed'), 'true');
+      assert.equal(maintenance.getAttribute('aria-pressed'), 'false');
+      assert.ok(document.querySelector('[data-testid="personal-context-service-card"]'));
+      assert.equal(document.querySelector('[data-testid="personal-context-maintenance"]'), null);
+    },
+  });
+});
+
 test('a new request does not display the previous completed run', async () => {
   assert.equal(
     (await renderStatus({ runState: 'succeeded', pending: true })).card,
@@ -223,7 +256,7 @@ test('missing local Bilibili components return to PCS while external ASR keeps i
   }
 });
 
-test('unchanged collections hide capacity results without overwriting collection status', async () => {
+test('collection cards exclude capacity results without overwriting collection status', async () => {
   const result = {
     no_new_content: true,
     capacity_maintenance: { status: 'succeeded', removed_count: 3 },
@@ -236,7 +269,7 @@ test('unchanged collections hide capacity results without overwriting collection
     assert.equal(unchanged.result, 'personalContext.services.noNewContent');
     const incomplete = await renderStatus({ runState: 'succeeded', result: { capacity_maintenance: { status } } });
     assert.equal(incomplete.card, 'personalContext.services.stateCompleted');
-    assert.equal(incomplete.result, 'personalContext.services.capacityIncomplete');
+    assert.equal(incomplete.result, undefined);
   }
 });
 
@@ -539,8 +572,6 @@ test('successful and partially successful runs append their token usage to the e
     assert.equal(card.result, [
       'personalContext.services.createdNodes:18/18',
       'personalContext.services.updatedNodes:3',
-      'personalContext.services.capacityRemoved:2',
-      'personalContext.services.capacityIncomplete',
       'personalContext.services.tokenUsage:12.4K',
     ].join(' · '));
     assert.equal(card.card, runState === 'partial_succeeded'
