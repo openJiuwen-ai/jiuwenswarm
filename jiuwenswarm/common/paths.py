@@ -1698,11 +1698,11 @@ def _iter_legacy_tree_files(root: Path, limit: int) -> list[Path]:
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-                            if not attrs & 0x400 and not is_migration_link(Path(entry.path)):
+                            if not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT and not is_migration_link(Path(entry.path)):
                                 pending.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
                             attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-                            if not attrs & 0x400 and not is_migration_link(Path(entry.path)):
+                            if not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT and not is_migration_link(Path(entry.path)):
                                 plain = entry.path
                                 if plain.startswith("\\\\?\\UNC\\"):
                                     plain = ntpath.join("\\\\", plain[8:])
