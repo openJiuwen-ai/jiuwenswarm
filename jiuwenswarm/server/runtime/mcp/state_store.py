@@ -32,9 +32,8 @@ Layout::
       "mounts": {}
     }
 
-Token values are NEVER stored here — only ``${VAR}`` placeholders. Real
-tokens live in ``mcp/credentials/<name>.json`` and are resolved at
-``McpServerConfig`` build time via the CredentialStore resolver.
+Token values are NEVER stored here — only ``${VAR}`` placeholders.
+CredentialStore resolves protected records at ``McpServerConfig`` build time.
 """
 
 from __future__ import annotations

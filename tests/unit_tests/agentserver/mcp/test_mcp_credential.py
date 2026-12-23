@@ -16,14 +16,23 @@ subclass + the shared detection/resolution helpers.
 
 from __future__ import annotations
 
-from pathlib import Path
+import base64
 import json
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 
 from jiuwenswarm.server.runtime.mcp import credential as cred
 from tests.unit_tests.agentserver.mcp.manifest_helpers import write_manifest
+
+
+@pytest.fixture(autouse=True)
+def isolated_vault(tmp_path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(tmp_path / "vault"))
 
 
 # --- detect_credential_kind: classify an MCP by its package contents ---
@@ -186,88 +195,98 @@ def test_store_save_is_atomic_no_tmp_leftover(tmp_path: Path) -> None:
 
 
 def test_store_save_preserves_old_on_overwrite_failure(tmp_path: Path) -> None:
-    """写入过程中 os.replace 失败时,旧值应仍可读(原子性保证)."""
     store = cred.CredentialStore(workspace_dir=tmp_path)
-    store.save_token("tyc-mcp", "TIANYANCHA_API_KEY", "old-value")
-    assert store.get_token("tyc-mcp", "TIANYANCHA_API_KEY") == "old-value"
-
-    # 模拟 os.replace 抛错(目标文件被占用等),save_token 应捕获并 log,
-    # 旧值仍在(原子写失败不破坏旧文件).
-    with patch("jiuwenswarm.server.runtime.mcp.credential.os.replace",
-                side_effect=OSError("replace failed")):
-        store.save_token("tyc-mcp", "TIANYANCHA_API_KEY", "new-value")
-
-    assert store.get_token("tyc-mcp", "TIANYANCHA_API_KEY") == "old-value"
-    # 临时文件应被清理,不残留.
-    cred_files = list((tmp_path / "mcp" / "credentials").iterdir())
-    assert not any(".tmp" in p.name for p in cred_files), \
-        f"temp file leaked on failure: {cred_files}"
+    store.save_token("a", "K", "old")
+    with patch.object(cred.WorkspaceSecret, "write", side_effect=OSError), pytest.raises(RuntimeError):
+        store.save_token("a", "K", "new")
+    assert store.get_all("a") == {"K": "old"}
 
 
-# --- CredentialStore: at-rest encryption (AES-256-GCM + HKDF) ---
-
-def test_store_encrypts_at_rest_no_plaintext_on_disk(tmp_path: Path) -> None:
-    """Saved files hold an {v,salt,nonce,ct} envelope, never the raw token."""
-    import json
+def test_store_concurrent_updates_do_not_use_legacy_key(tmp_path: Path) -> None:
     store = cred.CredentialStore(workspace_dir=tmp_path)
-    store.save_token("jira", "ATLASSIAN_API_TOKEN", "secret-plaintext-value")
-    raw = (tmp_path / "mcp" / "credentials" / "jira.json").read_text(encoding="utf-8")
-    blob = json.loads(raw)
-    assert set(blob.keys()) == {"v", "salt", "nonce", "ct"}, f"envelope keys wrong: {blob.keys()}"
-    assert blob["v"] == "1"
-    assert "secret-plaintext-value" not in raw, "plaintext token leaked into the file"
+    with patch.object(cred, "_derive_legacy_key", side_effect=AssertionError):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            writes = [pool.submit(store.save_token, "a", key, key) for key in ("first", "second")]
+            for write in writes:
+                write.result()
+        assert store.get_all("a") == {"first": "first", "second": "second"}
 
 
-def test_store_roundtrip_after_encrypt(tmp_path: Path) -> None:
-    """get_token/get_all return the original plaintext after save→load."""
+def test_store_reference_failure_removes_unpublished_record(tmp_path: Path) -> None:
     store = cred.CredentialStore(workspace_dir=tmp_path)
-    store.save_token("tyc", "TIANYANCHA_API_KEY", "key-abc")
-    store.save_token("tyc", "OTHER", "val-2")
-    assert store.get_token("tyc", "TIANYANCHA_API_KEY") == "key-abc"
-    assert store.get_all("tyc") == {"TIANYANCHA_API_KEY": "key-abc", "OTHER": "val-2"}
+    path = store._path("a")
+    with patch.object(cred, "atomic_write", side_effect=OSError), pytest.raises(RuntimeError):
+        store.save_token("a", "K", "synthetic-value")
+    assert not path.exists()
+    assert cred.WorkspaceSecret(path, "mcp_credentials").read() is None
 
 
-def test_store_migrates_legacy_plaintext_on_save(tmp_path: Path) -> None:
-    """A legacy {key: value} plaintext file is readable and gets re-encrypted
-    on the next save_token (lazy migration, one file at a time)."""
-    import json
-    cred_dir = tmp_path / "mcp" / "credentials"
-    cred_dir.mkdir(parents=True)
-    (cred_dir / "legacy.json").write_text('{"OLD_TOKEN": "legacy-secret"}', encoding="utf-8")
+def test_store_references_are_bound_and_deleted(tmp_path: Path) -> None:
     store = cred.CredentialStore(workspace_dir=tmp_path)
-    # Legacy file is readable as plaintext.
+    store.save_token("a", "K", "synthetic-secret")
+    store.save_token("a", "OTHER", "value")
+    path = store._path("a")
+    record = cred.WorkspaceSecret(path, "mcp_credentials")
+    assert json.loads(path.read_bytes()) == record.reference
+    assert "synthetic-secret" not in path.read_text()
+    assert store.get_all("a") == {"K": "synthetic-secret", "OTHER": "value"}
+    store._path("b").write_bytes(path.read_bytes())
+    assert store.get_all("b") == {}
+    with pytest.raises(RuntimeError):
+        store.save_token("b", "K", "replacement")
+    store.delete_mcp("b")
+    assert store.get_token("a", "K") == "synthetic-secret"
+    store.delete_mcp("a")
+    assert record.read() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+def test_vault_creates_private_parents(tmp_path: Path, monkeypatch) -> None:
+    vault = tmp_path / "security-gateway" / "vault"
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(vault))
+    original = tmp_path.stat().st_mode
+    with cred.WorkspaceSecret(tmp_path / "a.json", "mcp_credentials").lock():
+        assert vault.parent.stat().st_mode & 0o777 == 0o700
+        assert vault.stat().st_mode & 0o777 == 0o700
+        assert tmp_path.stat().st_mode == original
+
+
+def test_store_migrates_plaintext_on_read(tmp_path: Path) -> None:
+    store = cred.CredentialStore(workspace_dir=tmp_path)
+    path = store._path("legacy")
+    path.write_text('{"OLD_TOKEN":"legacy-secret"}')
+    with patch.object(cred.WorkspaceSecret, "write", side_effect=OSError):
+        assert store.get_all("legacy") == {"OLD_TOKEN": "legacy-secret"}
+    assert json.loads(path.read_bytes()) == {"OLD_TOKEN": "legacy-secret"}
     assert store.get_token("legacy", "OLD_TOKEN") == "legacy-secret"
-    # Trigger migration by saving a new key into the same store.
+    assert "legacy-secret" not in path.read_text()
     store.save_token("legacy", "NEW_TOKEN", "new-secret")
-    raw = (cred_dir / "legacy.json").read_text(encoding="utf-8")
-    assert set(json.loads(raw).keys()) == {"v", "salt", "nonce", "ct"}, "file not re-encrypted"
-    assert "legacy-secret" not in raw and "new-secret" not in raw
-    # Both tokens survive.
     assert store.get_all("legacy") == {"OLD_TOKEN": "legacy-secret", "NEW_TOKEN": "new-secret"}
 
 
-def test_store_corrupt_ciphertext_returns_empty_not_raise(tmp_path: Path) -> None:
-    """A tampered ciphertext → {} (re-enter-token contract), never an exception."""
-    import json
-    store = cred.CredentialStore(workspace_dir=tmp_path)
-    store.save_token("a", "k", "v1")
-    p = tmp_path / "mcp" / "credentials" / "a.json"
-    blob = json.loads(p.read_text())
-    blob["ct"] = blob["ct"][:-4] + "AAAA"  # corrupt the tag
-    p.write_text(json.dumps(blob), encoding="utf-8")
-    assert store.get_all("a") == {}
+def test_store_migrates_v1_and_preserves_corrupt_input(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-
-def test_store_nonce_salt_vary_per_save(tmp_path: Path) -> None:
-    """Each save draws a fresh salt+nonce → non-deterministic ciphertext."""
-    import json
     store = cred.CredentialStore(workspace_dir=tmp_path)
-    store.save_token("a", "k", "v1")
-    b1 = json.loads((tmp_path / "mcp" / "credentials" / "a.json").read_text())
-    store.save_token("a", "k", "v2")
-    b2 = json.loads((tmp_path / "mcp" / "credentials" / "a.json").read_text())
-    assert (b1["salt"], b1["nonce"]) != (b2["salt"], b2["nonce"])
-    assert b1["ct"] != b2["ct"]
+    salt, nonce = os.urandom(16), os.urandom(12)
+    ct = AESGCM(cred._derive_legacy_key(salt)).encrypt(nonce, b'{"K":"legacy"}', salt)
+    envelope = {
+        "v": "1",
+        "salt": base64.b64encode(salt).decode(),
+        "nonce": base64.b64encode(nonce).decode(),
+        "ct": base64.b64encode(ct).decode(),
+    }
+    path = store._path("a")
+    path.write_text(json.dumps(envelope))
+    assert store.get_token("a", "K") == "legacy"
+    assert json.loads(path.read_bytes()) == cred.WorkspaceSecret(path, "mcp_credentials").reference
+    envelope["ct"] = base64.b64encode(ct[:-1]).decode()
+    broken = json.dumps(envelope)
+    store._path("b").write_text(broken)
+    assert store.get_all("b") == {}
+    with pytest.raises(RuntimeError):
+        store.save_token("b", "K", "new")
+    assert store._path("b").read_text() == broken
 
 
 # --- detect placeholders in raw mcp.json (the probe used by detect_credential_kind) ---
