@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -1011,6 +1011,604 @@ def create_sandbox_sysop_card(
         return None
 
 
+# ── Delivery verification (protected-task) execution context ──────────────
+#
+# A registered delivery task is reviewed in a dedicated, throw-away sandbox.
+# The candidate artifacts and the original inputs are mounted read-only; the
+# only writable mount is an isolated scratch directory. The project root and
+# the shared agent workspace are never mounted here. Hiding write tools from
+# the model is *not* a substitute for mount isolation: a verification run must
+# be unable to mutate the candidate, the inputs or the original project even
+# if it calls a write-capable tool or shell command.
+
+_DELIVERY_VERIFICATION_SCOPE = "delivery_verification"
+
+
+def _resolve_delivery_path(
+    raw: str | Path,
+    *,
+    field: str,
+    require_exists: bool = False,
+    require_dir: bool = False,
+) -> Path:
+    """Resolve a delivery path to its canonical absolute form.
+
+    ``Path.resolve()`` follows every symlink in the path, which is exactly the
+    property the alias checks below need: a symlink alias of the candidate or
+    the project must compare equal to its target.
+    """
+    try:
+        path = Path(raw).expanduser()
+    except (TypeError, ValueError, OSError) as exc:
+        raise ValueError(f"{field} is not a valid path: {raw!r}") from exc
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"{field} cannot be resolved: {path}") from exc
+    if require_exists and not resolved.exists():
+        raise ValueError(f"{field} does not exist: {resolved}")
+    if require_dir and not resolved.is_dir():
+        raise ValueError(f"{field} must be a directory: {resolved}")
+    return resolved
+
+
+def _paths_overlap(left: Path, right: Path) -> bool:
+    """True when two canonical paths are equal or one contains the other."""
+    return left == right or left in right.parents or right in left.parents
+
+
+def _reject_overlapping_delivery_paths(
+    left: Path,
+    right: Path,
+    *,
+    left_name: str,
+    right_name: str,
+) -> None:
+    if _paths_overlap(left, right):
+        raise ValueError(
+            f"{left_name} must not overlap or alias {right_name}: "
+            f"{left} <-> {right}"
+        )
+
+
+def _delivery_protected_state_paths(shared_root: Path | None) -> list[Path]:
+    """Service-owned state that must never become writable through scratch."""
+    try:
+        protected = _skill_state_paths(shared_root)
+    except Exception as exc:  # noqa: BLE001 - tenant context may be unavailable
+        logger.warning(
+            "[sysop_builder] cannot resolve service-owned session paths for "
+            "delivery verification: %s",
+            exc,
+        )
+        return []
+    resolved: list[Path] = []
+    for path in protected:
+        try:
+            resolved.append(path.expanduser().resolve())
+        except (OSError, RuntimeError):
+            logger.warning(
+                "[sysop_builder] skip unresolvable service-owned path %s", path
+            )
+    return resolved
+
+
+def _resolve_delivery_verification_context(
+    *,
+    candidate_dir: str | Path,
+    scratch_dir: str | Path,
+    inputs_dir: str | Path | None = None,
+    project_dir: str | Path | None = None,
+    extra_read_only_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
+    shared_dir: str | Path | None = None,
+) -> tuple[Path, Path, Path | None, tuple[Path, ...]]:
+    """Resolve and validate delivery verification mounts.
+
+    Returns ``(candidate, scratch, inputs, extra_read_only)``. Raises
+    :class:`ValueError` for missing/invalid paths and for any alias or
+    containment relationship that would let the writable scratch directory
+    reach the candidate, the inputs, the project or service-owned state.
+    """
+    candidate = _resolve_delivery_path(
+        candidate_dir, field="candidate_dir", require_exists=True, require_dir=True
+    )
+    scratch = _resolve_delivery_path(scratch_dir, field="scratch_dir")
+    inputs = (
+        _resolve_delivery_path(
+            inputs_dir, field="inputs_dir", require_exists=True, require_dir=True
+        )
+        if inputs_dir is not None and str(inputs_dir).strip()
+        else None
+    )
+    project = (
+        _resolve_delivery_path(project_dir, field="project_dir")
+        if project_dir is not None and str(project_dir).strip()
+        else _resolve_project_dir(None)
+    )
+    extras: list[Path] = []
+    raw_extras: Any = extra_read_only_paths
+    if isinstance(raw_extras, (str, Path)):
+        raw_extras = [raw_extras]
+    for raw in raw_extras or []:
+        if raw is None or not str(raw).strip():
+            continue
+        extras.append(
+            _resolve_delivery_path(
+                raw, field="extra_read_only_paths", require_exists=True
+            )
+        )
+
+    shared_root = (
+        _resolve_delivery_path(shared_dir, field="shared_dir")
+        if shared_dir is not None and str(shared_dir).strip()
+        else None
+    )
+    protected = _delivery_protected_state_paths(shared_root)
+
+    # The scratch directory is the only writable mount, so it must be disjoint
+    # from every read-only source and from service-owned session state.
+    for path, name in (
+        (candidate, "candidate_dir"),
+        *((path, "inputs_dir") for path in ([inputs] if inputs else [])),
+        *((path, "project_dir") for path in ([project] if project else [])),
+        *((path, "extra_read_only_paths") for path in extras),
+        *((path, "service-owned session state") for path in protected),
+    ):
+        _reject_overlapping_delivery_paths(
+            scratch, path, left_name="scratch_dir", right_name=name
+        )
+
+    # The shared workspace itself is never mounted, so scratch must not alias
+    # it or nest inside it: scratch under shared_dir would turn a sub-directory
+    # of the shared workspace into a writable mount.
+    if shared_root is not None:
+        _reject_overlapping_delivery_paths(
+            scratch, shared_root, left_name="scratch_dir", right_name="shared_dir"
+        )
+
+    # The candidate itself is read-only, but it must not be the project (or a
+    # sub/parent of it): a candidate inside the project would still expose the
+    # original tree to verification code and blur "candidate vs. project".
+    if project is not None:
+        _reject_overlapping_delivery_paths(
+            candidate, project, left_name="candidate_dir", right_name="project_dir"
+        )
+
+    # Only create the scratch directory after validation so a rejected path
+    # never has side effects inside the candidate/project.
+    if not scratch.exists():
+        try:
+            scratch.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(
+                f"scratch_dir could not be created: {scratch}"
+            ) from exc
+    if not scratch.is_dir():
+        raise ValueError(f"scratch_dir must be a directory: {scratch}")
+
+    return candidate, scratch, inputs, tuple(extras)
+
+
+def _build_delivery_verification_policy_from_context(
+    candidate: Path,
+    scratch: Path,
+    inputs: Path | None,
+    extras: tuple[Path, ...],
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    bind_mounts: list[dict[str, Any]] = []
+    read_only: list[str] = []
+    for path in (candidate, *([inputs] if inputs else []), *extras):
+        host_path = str(path)
+        if host_path in read_only:
+            # Candidate / inputs / extras may legitimately canonicalize to the
+            # same directory; emit one bind mount to keep the policy valid.
+            continue
+        bind_mounts.append(
+            {"host_path": host_path, "sandbox_path": host_path, "mode": "ro"}
+        )
+        read_only.append(host_path)
+    scratch_path = str(scratch)
+    bind_mounts.append(
+        {"host_path": scratch_path, "sandbox_path": scratch_path, "mode": "rw"}
+    )
+
+    fs_policy: dict[str, Any] = {
+        "files": [],
+        "directories": [],
+        "bind_mounts": bind_mounts,
+    }
+    if read_only:
+        fs_policy["read_only"] = read_only
+    fs_policy["read_write"] = [scratch_path]
+    return {"filesystem_policy": fs_policy}, []
+
+
+def build_delivery_verification_policy(
+    *,
+    candidate_dir: str | Path,
+    scratch_dir: str | Path,
+    inputs_dir: str | Path | None = None,
+    project_dir: str | Path | None = None,
+    extra_read_only_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
+    shared_dir: str | Path | None = None,
+    startup_mode: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Build a filesystem policy for a read-only delivery verification run.
+
+    ``candidate_dir``, ``inputs_dir`` and every ``extra_read_only_paths`` entry
+    are bind-mounted ``mode="ro"`` **and** promoted into ``read_only``.
+    ``scratch_dir`` is the single ``mode="rw"`` mount. ``project_dir`` and
+    ``shared_dir`` are used only for safety checks; neither is mounted, so a
+    verification run cannot write to the original project or workspace.
+
+    ``startup_mode`` is accepted for caller symmetry but intentionally ignored:
+    the verification context never inherits the ordinary startup mounts
+    (config files, shared workspace, session state).
+    """
+    del startup_mode  # verification never inherits ordinary startup mounts
+    candidate, scratch, inputs, extras = _resolve_delivery_verification_context(
+        candidate_dir=candidate_dir,
+        scratch_dir=scratch_dir,
+        inputs_dir=inputs_dir,
+        project_dir=project_dir,
+        extra_read_only_paths=extra_read_only_paths,
+        shared_dir=shared_dir,
+    )
+    return _build_delivery_verification_policy_from_context(
+        candidate, scratch, inputs, extras
+    )
+
+
+def _build_delivery_verification_yuanrong_params(
+    candidate: Path,
+    scratch: Path,
+    inputs: Path | None,
+    extras: tuple[Path, ...],
+) -> dict[str, Any]:
+    """Assemble yuanrong mounts: read-only candidate/inputs, writable scratch."""
+    endpoint = get_sandbox_endpoint()
+    executor = str(endpoint.get("executor") or "docker").strip().lower() or "docker"
+    mounts: list[dict[str, Any]] = []
+    seen_read_only: set[str] = set()
+    for path in (candidate, *([inputs] if inputs else []), *extras):
+        source = str(path)
+        if source in seen_read_only:
+            continue
+        seen_read_only.add(source)
+        mounts.append({"source": source, "target": source, "readonly": True})
+    scratch_path = str(scratch)
+    mounts.append(
+        {"source": scratch_path, "target": scratch_path, "readonly": False}
+    )
+
+    # No agent_root / shared / project identity mount here: those carry the
+    # writable original tree and would defeat the read-only candidate. Only
+    # non-mount execution options are inherited from the endpoint config.
+    extra_params: dict[str, Any] = {
+        "executor": executor,
+        "mounts": mounts,
+        "workdir": scratch_path,
+    }
+    for key in ("image", "cpu", "cpu_limit", "memory", "mem_limit"):
+        value = endpoint.get(key)
+        if value is not None:
+            extra_params[key] = value
+    return extra_params
+
+
+def _delivery_verification_isolation_custom_id(
+    candidate: Path,
+    scratch: Path,
+    *,
+    inputs: Path | None = None,
+    extras: tuple[Path, ...] = (),
+    sandbox_url: str | None = None,
+) -> str:
+    """Distinct isolation key so verification never reuses an ordinary sandbox.
+
+    The ordinary project card keys its sandbox by project dir; reusing that key
+    would hand back a container with writable project mounts. The dedicated
+    ``delivery_verify_`` prefix and candidate/scratch digest keep the two
+    families disjoint.
+    """
+    endpoint_token = (sandbox_url or "").strip().lower().rstrip("/")
+    scope = json.dumps(
+        [
+            _DELIVERY_VERIFICATION_SCOPE,
+            str(candidate),
+            str(scratch),
+            endpoint_token,
+            str(inputs) if inputs is not None else None,
+            sorted({str(path) for path in extras}),
+        ]
+    )
+    digest = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:24]
+    return f"delivery_verify_{digest}"
+
+
+def create_delivery_verification_sysop_card(
+    sandbox_url: str,
+    sandbox_type: str,
+    *,
+    candidate_dir: str | Path,
+    scratch_dir: str | Path,
+    inputs_dir: str | Path | None = None,
+    project_dir: str | Path | None = None,
+    extra_read_only_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
+    shared_dir: str | Path | None = None,
+    excluded_commands: list[str] | None = None,
+    idle_ttl_seconds: int | None = None,
+    idle_check_interval: int | None = None,
+    fallback_on_failure: bool = False,
+    startup_mode: str | None = None,
+    launcher_type: str | None = None,
+    launcher_params: dict[str, Any] | None = None,
+) -> SysOperationCard | None:
+    """Create the dedicated SysOperationCard used to verify a delivery task.
+
+    Policy invariants are enforced before any sandbox is created and propagate
+    as :class:`ValueError` (never swallowed): the candidate and inputs are
+    read-only, scratch is the only writable mount, and no writable alias of the
+    project / shared workspace can be introduced through ``launcher_params``.
+    """
+    del startup_mode  # verification never inherits ordinary startup mounts
+    # Trigger sandbox provider registration (decorator side effects).
+    import openjiuwen.extensions.sys_operation.sandbox.providers  # noqa: F401
+
+    candidate, scratch, inputs, extras = _resolve_delivery_verification_context(
+        candidate_dir=candidate_dir,
+        scratch_dir=scratch_dir,
+        inputs_dir=inputs_dir,
+        project_dir=project_dir,
+        extra_read_only_paths=extra_read_only_paths,
+        shared_dir=shared_dir,
+    )
+
+    normalized_type = str(sandbox_type or "").strip().lower()
+    normalized_launcher = str(launcher_type or "").strip().lower()
+    is_plugin_launcher = bool(normalized_launcher) and normalized_launcher != "pre_deploy"
+    if is_plugin_launcher and normalized_type == "yuanrong":
+        raise ValueError(
+            "sandbox.type=yuanrong 由 provider 自行创建沙箱，不能同时配置 "
+            f"sandbox.launcher_type={normalized_launcher!r}"
+        )
+    if is_plugin_launcher and not normalized_type:
+        normalized_type = "jiuwenbox"
+        sandbox_type = "jiuwenbox"
+        logger.warning(
+            "[sysop_builder] delivery verification sandbox.type 未配置，"
+            "launcher_type=%r 路径默认使用 type=jiuwenbox",
+            normalized_launcher,
+        )
+
+    isolation_custom_id = _delivery_verification_isolation_custom_id(
+        candidate, scratch, inputs=inputs, extras=extras, sandbox_url=sandbox_url
+    )
+
+    try:
+        if normalized_type == "yuanrong":
+            extra_params = _build_delivery_verification_yuanrong_params(
+                candidate, scratch, inputs, extras
+            )
+            gateway_config = SandboxGatewayConfig(
+                isolation=SandboxIsolationConfig(
+                    container_scope=ContainerScope.CUSTOM,
+                    custom_id=isolation_custom_id,
+                ),
+                launcher_config=PreDeployLauncherConfig(
+                    base_url=sandbox_url,
+                    sandbox_type="yuanrong",
+                    idle_ttl_seconds=idle_ttl_seconds,
+                    extra_params=extra_params,
+                ),
+            )
+            logger.info(
+                "[sysop_builder] delivery verification yuanrong SysOperationCard created:\n"
+                "  base_url=%s isolation_custom_id=%s\n"
+                "  workdir=%s mounts=%s",
+                sandbox_url,
+                isolation_custom_id,
+                extra_params.get("workdir"),
+                extra_params.get("mounts") or [],
+            )
+            return SysOperationCard(
+                mode=OperationMode.SANDBOX,
+                work_config=LocalWorkConfig(shell_allowlist=None),
+                gateway_config=gateway_config,
+            )
+
+        policy, upload_list = _build_delivery_verification_policy_from_context(
+            candidate, scratch, inputs, extras
+        )
+        if is_enterprise():
+            process_policy = build_process_policy()
+            if process_policy:
+                policy["process"] = process_policy
+
+        # Acceptance sandboxes are always fail-closed: a fallback would run the
+        # verification on the host without the read-only mount protection, no
+        # matter whether the carrier is pre_deploy or a plugin launcher.
+        effective_fallback = bool(fallback_on_failure)
+        if effective_fallback:
+            logger.warning(
+                "[sysop_builder] delivery verification 验收沙盒不允许 "
+                "sandbox.fallback_on_failure（禁止静默回落本地执行）"
+            )
+            effective_fallback = False
+        extra_params = {
+            "policy": policy,
+            "policy_mode": "append",
+            "excluded_commands": list(excluded_commands or []),
+            "fallback_on_failure": effective_fallback,
+            "preserve_file_sharing_mode": _PRESERVE_FILE_SHARING_MODE,
+            "preserve_files_upload": upload_list,
+        }
+        if idle_check_interval is not None:
+            extra_params["idle_check_interval"] = idle_check_interval
+
+        if is_plugin_launcher:
+            # Plugin params are merged first; framework keys win. Mount-like
+            # plugin keys are dropped: they could otherwise alias the project
+            # or candidate as writable and defeat the read-only policy.
+            launcher_extra = dict(launcher_params or {})
+            for key in (
+                "mounts",
+                "bind_mounts",
+                "volumes",
+                "sandbox_workspace",
+                "host_workspace",
+                "read_write",
+                "filesystem_policy",
+                "policy",
+            ):
+                if key in launcher_extra:
+                    logger.warning(
+                        "[sysop_builder] delivery verification 忽略插件载体参数 %r："
+                        "验收沙盒的挂载与读写策略由框架强制",
+                        key,
+                    )
+                    launcher_extra.pop(key, None)
+            launcher_extra.update(extra_params)
+            launcher_config = SandboxLauncherConfig(
+                launcher_type=normalized_launcher,
+                sandbox_type=sandbox_type,
+                idle_ttl_seconds=idle_ttl_seconds,
+                extra_params=launcher_extra,
+            )
+        else:
+            launcher_config = PreDeployLauncherConfig(
+                base_url=sandbox_url,
+                sandbox_type=sandbox_type,
+                idle_ttl_seconds=idle_ttl_seconds,
+                extra_params=extra_params,
+            )
+
+        gateway_config = SandboxGatewayConfig(
+            isolation=SandboxIsolationConfig(
+                container_scope=ContainerScope.CUSTOM,
+                custom_id=isolation_custom_id,
+            ),
+            launcher_config=launcher_config,
+        )
+        logger.info(
+            "[sysop_builder] delivery verification SysOperationCard created:\n"
+            "  base_url=%s sandbox_type=%s isolation_custom_id=%s\n"
+            "  launcher_type=%s policy=%s",
+            sandbox_url,
+            sandbox_type,
+            isolation_custom_id,
+            normalized_launcher or "pre_deploy",
+            json.dumps(policy, ensure_ascii=False, indent=2),
+        )
+        return SysOperationCard(
+            mode=OperationMode.SANDBOX,
+            work_config=LocalWorkConfig(shell_allowlist=None),
+            gateway_config=gateway_config,
+        )
+    except ValueError:
+        # Path/alias validation is a security boundary: never degrade it to a
+        # "card creation failed, fall back to nothing" log line.
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[sysop_builder] create delivery verification sysop card failed: %s",
+            exc,
+        )
+        return None
+
+
+def delivery_verification_card_for_team(
+    *,
+    candidate_dir: str,
+    scratch_dir: str,
+    project_dir: str | None = None,
+    extra_read_only_paths: list[str] | None = None,
+) -> SysOperationCard | None:
+    """Resolve the current sandbox configuration only for a real review."""
+    runtime = get_sandbox_runtime()
+    if not runtime.get("enabled"):
+        return None
+    from jiuwenswarm.common.config import is_dll_sandbox_enabled
+
+    if is_dll_sandbox_enabled():
+        return None
+    endpoint = get_sandbox_endpoint()
+    url = endpoint.get("url") or ""
+    sandbox_type = endpoint.get("type") or ""
+    launcher = endpoint.get("launcher_type")
+    if sandbox_type == "jiuwenbox" and launcher in ("", None, "pre_deploy"):
+        from jiuwenswarm.server.sandbox.jiuwenbox_runner import JiuwenBoxRunner
+
+        owned = JiuwenBoxRunner.instance().get_owned_endpoint()
+        if owned is not None:
+            url = f"http://{owned[0]}:{owned[1]}"
+    return create_delivery_verification_sysop_card(
+        url,
+        sandbox_type,
+        candidate_dir=candidate_dir,
+        scratch_dir=scratch_dir,
+        inputs_dir=project_dir,
+        project_dir=project_dir,
+        extra_read_only_paths=extra_read_only_paths,
+        launcher_type=launcher,
+        launcher_params=endpoint.get("launcher_params"),
+        fallback_on_failure=False,
+    )
+
+
+def make_delivery_verification_sysop_factory(
+    *,
+    sandbox_url: str,
+    sandbox_type: str,
+    project_dir: str | Path | None = None,
+    shared_dir: str | Path | None = None,
+    excluded_commands: list[str] | None = None,
+    idle_ttl_seconds: int | None = None,
+    idle_check_interval: int | None = None,
+    launcher_type: str | None = None,
+    launcher_params: dict[str, Any] | None = None,
+) -> Callable[..., SysOperationCard | None]:
+    """Return an on-demand factory for read-only delivery verification cards.
+
+    Building the factory has **no side effects**: it creates no directory and
+    no sandbox. Only when the returned callable is invoked with the candidate
+    and scratch directories does it delegate to
+    :func:`create_delivery_verification_sysop_card`, always with
+    ``fallback_on_failure=False`` so a failed mount/isolation setup can never
+    silently degrade to host-local execution.
+
+    The bound ``project_dir`` / ``shared_dir`` are passed through to every
+    call so the candidate/scratch overlap and alias checks still reject a
+    writable mount that reaches the project or the shared workspace.
+    """
+
+    def factory(
+        *,
+        candidate_dir: str | Path,
+        scratch_dir: str | Path,
+        inputs_dir: str | Path | None = None,
+        extra_read_only_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
+    ) -> SysOperationCard | None:
+        return create_delivery_verification_sysop_card(
+            sandbox_url,
+            sandbox_type,
+            candidate_dir=candidate_dir,
+            scratch_dir=scratch_dir,
+            inputs_dir=inputs_dir,
+            project_dir=project_dir,
+            extra_read_only_paths=extra_read_only_paths,
+            shared_dir=shared_dir,
+            excluded_commands=excluded_commands,
+            idle_ttl_seconds=idle_ttl_seconds,
+            idle_check_interval=idle_check_interval,
+            fallback_on_failure=False,
+            launcher_type=launcher_type,
+            launcher_params=launcher_params,
+        )
+
+    return factory
+
+
 def create_local_sysop_card(work_dir: str | None = None) -> SysOperationCard:
     """构造本地模式 SysOperationCard.
 
@@ -1303,15 +1901,18 @@ def find_auto_managed_match(
 
 __all__ = [
     "PreserveFileSharingMode",
+    "build_delivery_verification_policy",
     "build_filesystem_policy",
     "build_process_policy",
     "build_yuanrong_sandbox_status_view",
-    "create_sandbox_sysop_card",
+    "create_delivery_verification_sysop_card",
     "create_local_sysop_card",
+    "create_sandbox_sysop_card",
     "effective_files_from_policy",
     "find_auto_managed_match",
     "find_nested_files_conflict",
     "list_auto_managed_sandbox_paths",
     "list_effective_sandbox_files",
+    "make_delivery_verification_sysop_factory",
     "validate_sandbox_files_runtime",
 ]

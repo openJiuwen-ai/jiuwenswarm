@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
@@ -289,9 +290,18 @@ def _team_hide_teammate_enabled() -> bool:
 def _parse_team_stream_chunk(chunk: Any, *, _has_streamed_content: bool = False) -> dict[str, Any] | None:
     """Team stream parser: keep formatting-only deltas (newlines) for Markdown tables.
 
+    Delivery terminal events from ``agent-core`` are normalized here through
+    :func:`format_delivery_result` before the generic chunk parser sees them:
+    their carrier shape varies (explicit ``team.delivery_result`` marker, a
+    ``DeliveryOutcome`` object, or a raw status record), and every downstream
+    consumer relies on one canonical ``{event_type, delivery}`` event.
+
     Only forward kwargs that the current ``parse_stream_chunk`` callable accepts so
     unit tests that monkeypatch a one-arg stub keep working.
     """
+    delivery_record = _extract_delivery_result(chunk)
+    if delivery_record is not None:
+        return format_delivery_result(delivery_record)
     kwargs: dict[str, Any] = {}
     try:
         params = inspect.signature(parse_stream_chunk).parameters
@@ -416,6 +426,11 @@ def _build_logical_targets(event: dict) -> list[dict]:
 
     p2p 用 mention（带 @），teammate 输出用 private（不带 @），broadcast 用 mention_all。
     """
+    # 交付终态是团队级结果，固定投递 godview；即使上游误标了 teammate
+    # 角色，也不能被 private fan-out 分流到单个成员。
+    if event.get("event_type") == DELIVERY_RESULT_EVENT_TYPE:
+        return _GODVIEW_TARGET
+
     # 维度 1：team.message 内层子类型
     if event.get("event_type") == "team.message":
         inner = event.get("event", {}) or {}
@@ -831,6 +846,317 @@ def _normalize_team_query(query: Any, *, channel_id: str | None, language: str) 
     if a2ui_prompt is not None:
         return a2ui_prompt
     return query
+
+
+# ── Trusted explicit Skill selection ───────────────────────────────────────
+#
+# A protected delivery run is only enabled when the trusted request entry
+# explicitly selects a Skill for *this* round. Ordinary requests carry no such
+# field: ``inputs`` handed to the native team runner stays byte-for-byte
+# ``{"query": ...}``, so the default chain is unchanged.
+
+EXPLICIT_SKILLS_FIELD = "explicit_skills"
+_EXPLICIT_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def normalize_explicit_skills(value: Any) -> tuple[str, ...]:
+    """Normalize an explicit Skill selection into a validated name tuple.
+
+    Only well-formed Skill names are accepted; anything else is dropped rather
+    than guessed at. Returns an empty tuple when nothing valid remains, which
+    keeps the caller on the native (unprotected) path.
+    """
+    if isinstance(value, str):
+        raw_items: Sequence[Any] = (value,)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        raw_items = tuple(value)
+    else:
+        return ()
+    skills: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if not name or not _EXPLICIT_SKILL_NAME_RE.fullmatch(name):
+            continue
+        if name not in skills:
+            skills.append(name)
+    return tuple(skills)
+
+
+def resolve_explicit_skills(
+    request: Any,
+    inputs: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Read this round's explicit Skill selection from trusted request context.
+
+    Sources are consulted in order: request metadata, request params, then the
+    adapter ``inputs`` payload. The first non-empty, valid list wins. A missing
+    or malformed value yields ``()`` — never a guess derived from the query,
+    mounted directories, task titles or a previous session's Skill state.
+    """
+    sources: list[Any] = []
+    metadata = getattr(request, "metadata", None)
+    if isinstance(metadata, Mapping):
+        sources.append(metadata.get(EXPLICIT_SKILLS_FIELD))
+    params = getattr(request, "params", None)
+    if isinstance(params, Mapping):
+        sources.append(params.get(EXPLICIT_SKILLS_FIELD))
+    if isinstance(inputs, Mapping):
+        sources.append(inputs.get(EXPLICIT_SKILLS_FIELD))
+    for raw in sources:
+        skills = normalize_explicit_skills(raw)
+        if skills:
+            return skills
+    return ()
+
+
+# ── Protected delivery result transport ────────────────────────────────────
+#
+# Verification outcomes are delivered over the existing team event/reply
+# carrier (``AgentResponseChunk`` -> ``team.delivery_result``). Nothing here is
+# executed on the ordinary request path, and no new side effect is introduced
+# unless a protected task explicitly hands in a result.
+
+DELIVERY_RESULT_EVENT_TYPE = "team.delivery_result"
+DELIVERY_RESULT_OUTCOMES = frozenset(
+    {
+        "published",
+        "partial_preserved",
+        "unverified_preserved",
+        "rejected_unsafe",
+    }
+)
+
+# Fields that only appear on a delivery record. Requiring one of them (in
+# addition to a recognised outcome) keeps ordinary stream chunks such as
+# ``{"status": "completed"}`` from being mistaken for a delivery result.
+_DELIVERY_RESULT_RECORD_FIELDS = (
+    "published_paths",
+    "preserved_path",
+    "safe_candidate_path",
+    "candidate_path",
+    "blocking_reasons",
+    "missing_required",
+    "failed_checks",
+    "missing_items",
+    "candidate_digest",
+)
+
+
+def _delivery_outcome_value(record: Any) -> str:
+    if isinstance(record, Mapping):
+        value = record.get("outcome", record.get("status"))
+    else:
+        value = getattr(record, "outcome", None) or getattr(record, "status", None)
+    return str(value or "").strip().lower()
+
+
+def _delivery_record_has_field(record: Any, field: str) -> bool:
+    if isinstance(record, Mapping):
+        return field in record
+    return hasattr(record, field)
+
+
+def _looks_like_delivery_record(record: Any) -> bool:
+    """Return True when *record* carries a valid outcome plus delivery evidence."""
+    if record is None or isinstance(record, (str, bytes, int, float, bool)):
+        return False
+    if _delivery_outcome_value(record) not in DELIVERY_RESULT_OUTCOMES:
+        return False
+    return any(
+        _delivery_record_has_field(record, field)
+        for field in _DELIVERY_RESULT_RECORD_FIELDS
+    )
+
+
+def _nested_delivery_record(container: Any) -> Any | None:
+    """Pick the delivery record nested in an event block, if any."""
+    if isinstance(container, Mapping):
+        for key in ("delivery", "result", "data"):
+            nested = container.get(key)
+            if _looks_like_delivery_record(nested):
+                return nested
+        return container if _looks_like_delivery_record(container) else None
+    for key in ("delivery", "result", "data"):
+        nested = getattr(container, key, None)
+        if _looks_like_delivery_record(nested):
+            return nested
+    return container if _looks_like_delivery_record(container) else None
+
+
+def _has_delivery_marker(block: Any) -> bool:
+    """Return True when *block* explicitly declares the delivery event type."""
+    if isinstance(block, Mapping):
+        marker = block.get("event_type")
+        if marker is None:
+            marker = block.get("type")
+    else:
+        marker = getattr(block, "event_type", None)
+        if marker is None:
+            marker = getattr(block, "type", None)
+    return str(marker or "").strip() == DELIVERY_RESULT_EVENT_TYPE
+
+
+def _extract_delivery_result(chunk: Any) -> Any | None:
+    """Return the delivery record carried by *chunk*, or None.
+
+    Accepted carriers: an explicit ``team.delivery_result`` event block (top
+    level or wrapped in ``payload``), a ``DeliveryOutcome``-like object, or a
+    raw status record. An explicit marker without a parseable record is still
+    returned as-is so :func:`format_delivery_result` can reject the bad
+    outcome instead of the stream silently dropping it.
+    """
+    if chunk is None:
+        return None
+    payload = chunk.get("payload") if isinstance(chunk, Mapping) else getattr(chunk, "payload", None)
+    explicit = _has_delivery_marker(chunk) or _has_delivery_marker(payload)
+
+    if isinstance(payload, Mapping):
+        record = _nested_delivery_record(payload)
+        if record is not None:
+            return record
+        if explicit:
+            return payload
+    elif payload is not None and not isinstance(payload, (str, bytes, int, float, bool)):
+        record = _nested_delivery_record(payload)
+        if record is not None:
+            return record
+        if explicit and getattr(payload, "__dict__", None):
+            return payload
+
+    record = _nested_delivery_record(chunk)
+    if record is not None:
+        return record
+    return chunk if explicit else None
+
+
+def _is_delivery_result_chunk(chunk: Any) -> bool:
+    """Return whether *chunk* carries a protected-task delivery result."""
+    try:
+        return _extract_delivery_result(chunk) is not None
+    except Exception:  # noqa: BLE001 - detection must never break the stream
+        return False
+
+
+def _delivery_field(result: Any, *keys: str) -> Any:
+    if isinstance(result, Mapping):
+        for key in keys:
+            value = result.get(key)
+            if value is not None:
+                return value
+        return None
+    for key in keys:
+        value = getattr(result, key, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _delivery_string_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        items: Sequence[Any] = (value,)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items = tuple(value)
+    else:
+        return []
+    result: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def format_delivery_result(
+    result: Any,
+    *,
+    session_id: str | None = None,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """Format a protected-task delivery result for the team event carrier.
+
+    ``result`` may be a mapping or an object. Accepted shapes cover both the
+    team-side verification result (``safe_candidate_path`` / ``missing_items``
+    / ``failed_checks``) and the ``agent-core`` delivery records
+    (``DeliveryOutcome`` / ``TaskOpResult.data``): ``status`` or ``outcome``,
+    ``preserved_path``, ``published_paths``, ``missing_required`` and
+    ``blocking_reasons``. The outcome must be one of
+    :data:`DELIVERY_RESULT_OUTCOMES`; an unknown outcome is a programming
+    error and raises :class:`ValueError` rather than silently reporting a
+    delivery as successful.
+    """
+    outcome = str(_delivery_field(result, "outcome", "status") or "").strip().lower()
+    if outcome not in DELIVERY_RESULT_OUTCOMES:
+        raise ValueError(
+            f"invalid delivery outcome: {outcome!r}; "
+            f"expected one of {sorted(DELIVERY_RESULT_OUTCOMES)}"
+        )
+    safe_candidate_path = _delivery_field(
+        result, "safe_candidate_path", "candidate_path", "preserved_path"
+    )
+    if safe_candidate_path is not None:
+        safe_candidate_path = str(safe_candidate_path)
+    missing_items = _delivery_string_list(
+        _delivery_field(result, "missing_items", "missing", "missing_required")
+    )
+    failed_checks = _delivery_string_list(
+        _delivery_field(result, "failed_checks", "failed", "blocking_reasons")
+    )
+    published_paths = _delivery_string_list(
+        _delivery_field(result, "published_paths", "published")
+    )
+    detail = _delivery_field(result, "detail", "reason")
+    if detail is not None:
+        detail = str(detail)
+
+    summary_parts = [f"outcome={outcome}"]
+    if missing_items:
+        summary_parts.append("missing=" + ", ".join(missing_items))
+    if failed_checks:
+        summary_parts.append("failed_checks=" + ", ".join(failed_checks))
+
+    delivery: dict[str, Any] = {
+        "outcome": outcome,
+        "safe_candidate_path": safe_candidate_path,
+        "published_paths": published_paths,
+        "missing_items": missing_items,
+        "failed_checks": failed_checks,
+        "detail": detail,
+        "summary": "; ".join(summary_parts),
+    }
+    event: dict[str, Any] = {
+        "event_type": DELIVERY_RESULT_EVENT_TYPE,
+        "delivery": delivery,
+    }
+    if session_id:
+        event["session_id"] = session_id
+    if request_id:
+        event["rid"] = request_id
+    return event
+
+
+def build_delivery_result_chunk(
+    result: Any,
+    *,
+    request_id: str,
+    channel_id: str | None = None,
+    session_id: str | None = None,
+) -> AgentResponseChunk:
+    """Wrap a formatted delivery result in the existing team reply carrier."""
+    event = format_delivery_result(
+        result, session_id=session_id, request_id=request_id
+    )
+    return AgentResponseChunk(
+        request_id=request_id,
+        channel_id=channel_id,
+        payload=event,
+        is_complete=False,
+    )
 
 
 def is_team_control_continuation(request: Any, query: Any) -> bool:
@@ -2432,6 +2758,7 @@ async def _start_team_stream_round(
     debug: bool = False,
     source: str = "first",
     sessions_root: str | Path | None = None,
+    explicit_skills: Sequence[str] | None = None,
 ) -> asyncio.Queue:
     """Start a team stream round and register its waiter queue."""
     # Sync team observability with current config before streaming.
@@ -2457,15 +2784,23 @@ async def _start_team_stream_round(
     if debug:
         stream_envs[_STREAM_TRACE_ENV_KEY] = "1"
     round_id = increment_session_round_count(session_id)
+    consume_kwargs: dict[str, Any] = {
+        "round_id": round_id,
+        "envs": stream_envs or None,
+        "sessions_root": sessions_root,
+    }
+    # Keep the native call shape for ordinary requests: only a non-empty
+    # explicit selection adds the keyword, so the default chain is unchanged.
+    normalized_explicit_skills = normalize_explicit_skills(explicit_skills)
+    if normalized_explicit_skills:
+        consume_kwargs["explicit_skills"] = list(normalized_explicit_skills)
     stream_task = asyncio.create_task(
         _consume_stream_with_query(
             channel_id,
             session_id,
             team_spec,
             query,
-            round_id=round_id,
-            envs=stream_envs or None,
-            sessions_root=sessions_root,
+            **consume_kwargs,
         )
     )
     team_manager.register_stream_task(session_id, stream_task)
@@ -2533,11 +2868,17 @@ async def process_team_message_stream(
     config_base: dict[str, Any] | None = None,
     sessions_root: str | Path | None = None,
     rebuild_skill: Any | None = None,
+    explicit_skills: Sequence[str] | None = None,
 ) -> AsyncIterator[AgentResponseChunk]:
     """Process a team-mode streaming request.
 
     ``rebuild_skill`` is an optional async callable matching
     ``generate_evolution_merge_version(params)`` for ``/evolve_rebuild``.
+
+    ``explicit_skills`` carries a trusted, per-round Skill selection confirmed
+    by the request entry. When omitted it is read from the request metadata /
+    params (see :func:`resolve_explicit_skills`). An empty selection leaves the
+    native team input untouched.
     """
     session_id = request.session_id or "default"
     rid = request.request_id
@@ -2551,6 +2892,11 @@ async def process_team_message_stream(
         language=language,
     )
     query_text = query if isinstance(query, str) else ""
+    # Trusted explicit Skill selection for this round. Empty for ordinary
+    # requests, which keeps the native team input untouched.
+    explicit_skills = normalize_explicit_skills(
+        explicit_skills
+    ) or resolve_explicit_skills(request, inputs)
     try:
         from jiuwenswarm.agents.harness.team.remote_member_bootstrap import (
             wait_for_pending_shutdown_cleanup_for_session,
@@ -2720,6 +3066,24 @@ async def process_team_message_stream(
             swarmflow_config=swarmflow_config,
             **runtime_context,
         )
+        if ("deliberative-delivery" in explicit_skills
+                or query_text.strip().split(maxsplit=1)[:1] == ["/deliberative-delivery"]):
+            from jiuwenswarm.common import config as _sandbox_cfg
+            from .delivery_isolation import seal_delivery_mounts
+            from .delivery_models import apply_delivery_models
+
+            _sandbox_rt = _sandbox_cfg.get_sandbox_runtime()
+            if _sandbox_rt.get("enabled") and not _sandbox_cfg.is_dll_sandbox_enabled():
+                seal_delivery_mounts(team_spec, request_metadata.get("project_dir"))
+            else:
+                logger.info(
+                    "[TeamHelpers] deliberative-delivery running without JiuwenBox sandbox "
+                    "(sandbox.enabled=%s); skipping mount sealing",
+                    bool(_sandbox_rt.get("enabled")),
+                )
+            team_spec = apply_delivery_models(
+                team_spec, request_metadata.get("project_dir"), query_text, session_id,
+            )
         if (
             isinstance(params_obj, dict)
             and params_obj.get("enable_swarmflow") is not None
@@ -2945,6 +3309,12 @@ async def process_team_message_stream(
             # Control continuations reuse the waiter that was active before
             # delivery. Other follow-ups already own the current request queue.
             if query:
+                if (
+                    "deliberative-delivery" in explicit_skills
+                    and isinstance(query, str)
+                    and query.lstrip().split(maxsplit=1)[:1] != ["/deliberative-delivery"]
+                ):
+                    query = f"/deliberative-delivery {query}"
                 success, reason = await team_manager.interact(session_id, query)
                 if not success:
                     logger.warning(
@@ -3170,6 +3540,7 @@ async def process_team_message_stream(
                 debug=debug,
                 source=first_request_source,
                 sessions_root=sessions_root,
+                explicit_skills=explicit_skills,
             )
 
         try:
@@ -3326,6 +3697,7 @@ async def _consume_stream_with_query(
     round_id: int,
     envs: dict[str, Any] | None = None,
     sessions_root: str | Path | None = None,
+    explicit_skills: Sequence[str] | None = None,
 ) -> None:
     """Consume the team stream in the background and broadcast parsed events."""
     _envs = envs or {}
@@ -3384,9 +3756,15 @@ async def _consume_stream_with_query(
         )
         runner_entered_at = time.monotonic()
         await _await_runner_pool_release(str(getattr(team_spec, "team_name", "") or ""), session_id)
+        # Default chain is exactly ``{"query": ...}``. Only a trusted, explicit
+        # Skill selection for this round adds the extra key.
+        team_inputs: dict[str, Any] = {"query": initial_query}
+        normalized_explicit_skills = normalize_explicit_skills(explicit_skills)
+        if normalized_explicit_skills:
+            team_inputs["explicit_skills"] = list(normalized_explicit_skills)
         team_stream = _run_agent_team_streaming(
             agent_team=team_spec,
-            inputs={"query": initial_query},
+            inputs=team_inputs,
             session=session_id,
             envs=envs,
             stream_logger=lg,
@@ -3443,9 +3821,13 @@ async def _consume_stream_with_query(
                     _attach_usage_speaker(usage_event, chunk)
                     await delta_coalescer.submit(channel_id, session_id, usage_event)
                 continue
+            # Delivery terminal results are team-level events: they are not
+            # leader/teammate content, but must reach the frontend/collectors
+            # even when teammate frames are hidden.
+            is_delivery_result = _is_delivery_result_chunk(chunk)
             is_leader = _is_leader_output(chunk)
-            is_teammate = _is_teammate_output(chunk)
-            if not is_leader and not is_teammate:
+            is_teammate = _is_teammate_output(chunk) and not is_delivery_result
+            if not is_leader and not is_teammate and not is_delivery_result:
                 if received_chunks <= 3:
                     logger.info(
                         "[TeamHelpers] stream chunk filtered (non-leader/non-teammate):"
@@ -3457,7 +3839,7 @@ async def _consume_stream_with_query(
             # sees leader output. Leader-level control events
             # (team.runtime_ready / team.completed) are kept because
             # _is_leader_output returns True.
-            if _team_hide_teammate_enabled() and not is_leader:
+            if _team_hide_teammate_enabled() and not is_leader and not is_delivery_result:
                 continue
             parsed = _parse_team_stream_chunk(chunk)
             if parsed is not None:
@@ -3484,7 +3866,11 @@ async def _consume_stream_with_query(
                 if not is_leader and parsed.get("event_type") == "chat.ask_user_question":
                     continue
                 parsed["rid"] = round_id
-                if is_teammate:
+                if is_delivery_result:
+                    # Keep the delivery event role-free (team-level) and pin
+                    # the owning session so collectors can correlate it.
+                    parsed.setdefault("session_id", session_id)
+                elif is_teammate:
                     parsed = _enrich_teammate_event(parsed, chunk)
                 elif is_leader:
                     # 标记 role=leader，使 _build_logical_targets() 走 godview 兜底
