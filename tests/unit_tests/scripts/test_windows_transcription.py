@@ -46,3 +46,33 @@ def test_windows_wheel_preserves_paths_and_updates_record_after_signing(tmp_path
     with pytest.raises(FileNotFoundError):
         sign_transcription(tmp_path, repack=missing)
     assert artifact["sha256"] == hashlib.sha256(wheel.read_bytes()).hexdigest()
+
+
+def test_missing_optional_wheel_logs_skipped_directory(tmp_path, caplog):
+    sign_transcription(tmp_path, stage=tmp_path)
+    assert str(tmp_path / "bilibili-transcription") in caplog.text
+    assert "skipping transcription signing" in caplog.text
+
+
+def test_ambiguous_wheels_report_both_candidates(tmp_path):
+    folder = tmp_path / "bilibili-transcription"
+    folder.mkdir()
+    first = folder / "pywhispercpp-one.whl"
+    second = folder / "pywhispercpp-two.whl"
+    first.touch()
+    second.touch()
+    with pytest.raises(ValueError, match="Multiple transcription wheels") as error:
+        sign_transcription(tmp_path, stage=tmp_path)
+    assert first.name in str(error.value) and second.name in str(error.value)
+
+
+def test_unlisted_wheel_reports_filename_and_manifest(tmp_path):
+    folder = tmp_path / "bilibili-transcription"
+    folder.mkdir()
+    wheel = folder / "pywhispercpp-unlisted.whl"
+    wheel.touch()
+    manifest = tmp_path / "bilibili-transcription.json"
+    manifest.write_text('{"runtimes": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="No entry") as error:
+        sign_transcription(tmp_path, stage=tmp_path)
+    assert wheel.name in str(error.value) and str(manifest) in str(error.value)

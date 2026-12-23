@@ -13,7 +13,7 @@ function applyPackagedPtcEnvironment(env, { isPackaged, resourcesPath }) {
   } catch {
     return env;
   }
-  // Match common.ptc_config, including the original Windows marker.
+  // Keep accepted markers in sync with common/ptc_config.py (apply_ptc_bundle_marker).
   if (!['1', 'true', 'yes', 'on', 'enabled', 'ptc native runtime enabled'].includes(marker)) return env;
 
   const nextEnv = { ...env };
