@@ -74,8 +74,13 @@ async def test_accel_prompt_adds_member_cost_only():
     await accel.before_model_call(SimpleNamespace())
 
     assert builder.has_section(LocalSectionName.THINKING_DISCIPLINE)
+    assert builder.has_section(LocalSectionName.EXECUTION_QUALITY)
     assert builder.has_section(LocalSectionName.TEAM_COST_DISCIPLINE)
     rendered = builder.build()
+    assert "执行质量（精简版）" in rendered
+    assert "来源保真" in rendered
+    assert "交付自检（交卷前必过）" in rendered
+    assert "文件名、扩展名、表名" in rendered
     assert "团队成本意识（成员）" in rendered
     assert "成本会放大" in rendered
     assert "跟随任务卡 / leader 口径" in rendered
@@ -83,6 +88,10 @@ async def test_accel_prompt_adds_member_cost_only():
     assert "hunks" in rendered
     assert "send_message 只传" in rendered
     assert "写文件轮" in rendered
+    assert "最小交付" in rendered
+    assert "不得超出用户原话（原始请求）" in rendered
+    assert "自检报告" in rendered
+    assert "不要加活" in rendered
     assert "团队成本意识（leader）" not in rendered
 
 
@@ -94,13 +103,39 @@ async def test_accel_prompt_leader_gets_leader_cost_copy():
     accel.init(agent)
     await accel.before_model_call(SimpleNamespace())
     rendered = builder.build()
+    assert builder.has_section(LocalSectionName.EXECUTION_QUALITY)
+    assert "执行质量（精简版）" in rendered
+    assert "交付自检（交卷前必过）" in rendered
     assert "团队成本意识（leader）" in rendered
     assert "多成员成本近似相乘" in rendered
     assert "不要自己下场完成交付物" in rendered
     assert "能单人完成就不拆" not in rendered
     assert "看板完成即回执" in rendered
     assert "何时压成本 / 何时保质量" in rendered
+    assert "最小交付" in rendered
+    assert "禁止把「更完整 API」" in rendered
+    assert "自检报告" in rendered
+    assert "用户原话（原始请求）" in rendered
     assert "团队成本意识（成员）" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_accel_prompt_execution_quality_shared_for_en():
+    manager = _AbilityManager()
+    agent, builder = _agent(manager, language="en")
+    accel = AccelPromptRail(role="teammate")
+    accel.init(agent)
+    await accel.before_model_call(SimpleNamespace())
+    rendered = builder.build()
+    assert "Execution Quality (compact)" in rendered
+    assert "explicit output contract/template" in rendered
+    assert "unverified: missing X" in rendered
+    assert "Meet the user's original request first" in rendered
+    assert "Deliverable self-check" in rendered
+    assert "Filename, extension, or table name" in rendered
+    accel.uninit(agent)
+    assert not builder.has_section(LocalSectionName.EXECUTION_QUALITY)
+    assert not builder.has_section(LocalSectionName.TEAM_COST_DISCIPLINE)
 
 
 def test_normalize_team_role():
