@@ -893,3 +893,114 @@ async def test_file_reminder_budget_and_pending_id_are_request_scoped():
     s.rid = "next-request"
     await todo.before_invoke(NS(session=s, inputs=NS(query="新任务")))
     assert not todo._close_gate.file_nudge_used
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [
+    "write_file", "edit_file", "write", "write_text_file", "generate_image",
+    "bash", "exec_command", "mcp_exec_command", "invoke_tool",
+])
+async def test_file_reminder_same_request_uses_edits_before_and_after_resume(tmp_path, name):
+    """同请求重入不清空已登记文件或发送回执，不同请求从空清单开始。"""
+    from jiuwenswarm.agents.harness.common.rails.artifact_delivery import file_version, path_key
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import record_turn_artifacts
+
+    session = Session()
+    adapter, todo, _ = await build(session)
+    guard = adapter._build_flash_artifact_post_process_rail()
+    guard.bind_todo(todo)
+    first = NS(session=session, inputs=NS(query="生成报告"), extra={})
+    await guard.before_invoke(first)
+    sent = tmp_path / ("sent.png" if name == "generate_image" else "sent.pptx")
+    draft = tmp_path / "draft.md"
+    sent.write_text("v1")
+    draft.write_text("待交付", encoding="utf-8")
+    record_turn_artifacts(first, "write_file", [str(sent), str(draft)])
+    guard._state(first).receipts[path_key(str(sent))] = file_version(str(sent))
+    await guard.after_invoke(first)
+
+    resumed = NS(session=session, inputs=NS(query="继续"), extra={})
+    await todo.before_invoke(resumed)
+    await guard.before_invoke(resumed)
+    try:
+        assert guard._registered(resumed) == [str(sent), str(draft)]
+        assert guard._state(resumed).matches_delivery(str(sent))
+        edit = tool(session, name=name)
+        edit.inputs.tool_args = {"file_path": str(sent)}
+        result = {"success": True, "file_path": str(sent)}
+        if name in {"write_file", "edit_file"}:
+            result = NS(success=True, data={"file_path": str(sent)})
+        elif name == "invoke_tool":
+            edit.inputs.tool_args = {"tool_name": "edit_file", "arguments": edit.inputs.tool_args}
+            result = {"success": True, "result": result}
+        elif name == "generate_image":
+            result = {"success": True, "path": str(sent)}
+        elif name in {"bash", "exec_command", "mcp_exec_command"}:
+            result = f"💾 保存 PPTX: {sent}\n"
+        await guard.before_tool_call(edit)
+        sent.write_text("v2 changed")
+        edit.inputs.tool_result = result
+        await guard.after_tool_call(edit)
+        ctx = model(session, "草稿")
+        await guard.before_model_call(ctx)
+        await guard.after_model_call(ctx)
+        call, = ctx.inputs.response.tool_calls
+        prompt = todo._close_gate.take_file_nudge(call)
+        assert prompt.endswith(f"本轮尚未发送的候选文件：\n{draft}\n{sent}")
+    finally:
+        await guard.after_invoke(resumed)
+
+    session.rid = "other"
+    fresh = NS(session=session, inputs=NS(query="新问题"), extra={})
+    await todo.before_invoke(fresh)
+    await guard.before_invoke(fresh)
+    try:
+        assert not guard._registered(fresh)
+        assert not guard._state(fresh).receipts
+    finally:
+        await guard.after_invoke(fresh)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["failure", "skipped", "exception", "wrapped_failure", "echo", "send"])
+async def test_file_reminder_does_not_treat_late_watermark_as_edit(tmp_path, case):
+    from jiuwenswarm.agents.harness.common.rails.artifact_delivery import file_version, path_key
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import record_turn_artifacts
+    from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
+
+    session = Session()
+    adapter, todo, _ = await build(session)
+    guard = adapter._build_flash_artifact_post_process_rail()
+    guard.bind_todo(todo)
+    request = NS(session=session, inputs=NS(query="报告"), extra={})
+    await guard.before_invoke(request)
+    try:
+        path = tmp_path / "report.pptx"
+        path.write_bytes(b"sent")
+        record_turn_artifacts(request, "send_file_to_user", [str(path)])
+        state = guard._state(request)
+        state.receipts[path_key(str(path))] = file_version(str(path))
+        path.write_bytes(b"sent-marked-late")
+        name = {"wrapped_failure": "invoke_tool", "echo": "bash", "send": "send_file_to_user"}.get(case, "edit_file")
+        call = tool(session, name=name)
+        call.inputs.tool_args = {"file_path": str(path)}
+        call.inputs.tool_result = NS(success=case != "failure", data={"file_path": str(path)})
+        if case == "wrapped_failure":
+            call.inputs.tool_args = {"tool_name": "edit_file", "arguments": call.inputs.tool_args}
+            call.inputs.tool_result = {"success": True, "result": {"success": False}}
+        elif case == "echo":
+            call.inputs.tool_result = f"💾 保存 PPTX: {path}\n"
+        elif case == "skipped":
+            mark_skipped(call)
+        elif case == "exception":
+            call.exception = OSError("write failed")
+        await guard.before_tool_call(call)
+        await guard.after_tool_call(call)
+        assert not state.edited
+        ctx = model(session, "已发送")
+        await guard.before_model_call(ctx)
+        await guard.after_model_call(ctx)
+        assert not ctx.inputs.response.tool_calls
+        assert not todo._close_gate.file_nudge_used
+    finally:
+        await guard.after_invoke(request)

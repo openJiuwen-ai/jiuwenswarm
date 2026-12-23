@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from copy import copy
@@ -15,13 +16,17 @@ from openjiuwen.core.sys_operation import cwd
 from jiuwenswarm.agents.harness.common.rails.artifact_delivery import (
     DELIVERY_NUDGE_TOOL_NAME, DELIVERY_SUMMARY_EXTRA_KEY, file_version, path_key, send_request_args,
 )
-from jiuwenswarm.agents.harness.common.rails.task_execution_rail import pop_tool_start_time
+from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
+    ARTIFACT_DETECT_TIMEOUT_S, CODE_EXEC_TOOL_NAMES, INVOKE_TOOL_NAMES, pop_tool_start_time,
+)
 from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
-    _begin_turn, _end_turn, _EXTRA_ARTIFACTS, _is_contract_governed, _turn_cancelled, get_turn_request,
+    TurnArtifact, _begin_turn, _end_turn, _EXTRA_ARTIFACTS, _is_contract_governed, _session_key,
+    _turn_cancelled, get_turn_request,
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
+from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
-    confirmed_delivery_versions, remember_postprocessed_versions,
+    confirmed_delivery_versions, remember_postprocessed_versions, resolve_delivery_candidates,
 )
 from jiuwenswarm.agents.harness.flash.rails.flash_artifact_delivery_rail import (
     DeliveryState, FlashArtifactDeliveryRail,
@@ -44,7 +49,11 @@ _FILE_PROMPT = """[FILE_DELIVERY_CHECK]
 @dataclass
 class _Delivery(DeliveryState):
     request_id: str = ""
+    session_id: str = ""
+    artifacts: dict[str, TurnArtifact] = field(default_factory=dict)
     reminder_id: str | None = None
+    # 只在成功产出后登记。水印回调、发送尝试和磁盘时间变化都不是模型改稿证据。
+    edited: set[str] = field(default_factory=set)
     # 只用于本轮提示核对。保留真实发送回执，不把后处理结果登记为另一次发送。
     postprocess_versions: dict[str, tuple[tuple[int, int], tuple[int, int]]] = field(default_factory=dict)
 
@@ -65,23 +74,38 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
     log_prefix = "[FlashTurnGuardRail]"
     todo = None
 
+    def __init__(self):
+        super().__init__()
+        self._delivery: _Delivery | None = None
+        self._command_versions: dict[str, dict[str, tuple[int, int] | None]] = {}
+
     def bind_todo(self, todo):
         self.todo = todo
         todo.turn_guard = self
 
     async def before_invoke(self, ctx):
+        self._command_versions.clear()
         extra = _begin_turn(ctx)
-        extra.pop(_EXTRA_ARTIFACTS, None)
         try:
             await super().before_invoke(ctx)
             request_id = (get_turn_request(ctx) or {}).get("request_id") or ""
-            extra[DELIVERY_SUMMARY_EXTRA_KEY] = _Delivery(request_id=request_id)
+            session_id = _session_key(ctx) or ""
+            # 一次请求可分成多个 invoke。只有会话和请求都可确认时才沿用上一段的登记与回执。
+            state = self._delivery
+            if (not request_id or not session_id or state is None
+                    or state.request_id != request_id or state.session_id != session_id):
+                state = _Delivery(request_id=request_id, session_id=session_id)
+            self._delivery = state
+            extra[_EXTRA_ARTIFACTS] = state.artifacts
+            extra[DELIVERY_SUMMARY_EXTRA_KEY] = state
         except BaseException:
             _end_turn(ctx)
             raise
 
     async def after_invoke(self, ctx):
-        # 只清理本轮状态，不在最终回答后追加事件。
+        state = (getattr(ctx, "extra", None) or {}).get(DELIVERY_SUMMARY_EXTRA_KEY)
+        if self._delivery is state and (_turn_cancelled() or getattr(ctx, "exception", None) is not None):
+            self._delivery = None
         _end_turn(ctx)
 
     def _active(self, ctx, *, bind=False):
@@ -135,6 +159,40 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
         if self.todo is not None and not self._active(ctx, bind=True):
             return
         await super().before_tool_call(ctx)
+        state = self._state(ctx)
+        inputs = ctx.inputs
+        if not isinstance(inputs, ToolCallInputs) or not isinstance(state, _Delivery) or not state.receipts:
+            return
+        name = inputs.tool_name
+        if name in INVOKE_TOOL_NAMES:
+            name = send_request_args(inputs.tool_args).get("tool_name")
+        call_id = getattr(inputs.tool_call, "id", None)
+        if not isinstance(name, str) or name not in CODE_EXEC_TOOL_NAMES or not call_id or was_skipped(ctx):
+            return
+        # 命令回显旧路径也会触发登记。只比较已发送文件，不扫描工作区。
+        keys = tuple(state.receipts)
+        try:
+            self._command_versions[call_id] = await asyncio.wait_for(
+                asyncio.to_thread(lambda: {k: file_version(k) for k in keys}), ARTIFACT_DETECT_TIMEOUT_S,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Flash delivery version check timed out request=%s", state.request_id)
+
+    def _record_artifacts(self, ctx, tool_name, paths):
+        super()._record_artifacts(ctx, tool_name, paths)
+        state = self._state(ctx)
+        if (not isinstance(state, _Delivery) or not state.receipts or tool_name == DELIVERY_NUDGE_TOOL_NAME
+                or was_skipped(ctx) or getattr(ctx, "exception", None) is not None or cwd.get_cwd_remote()):
+            return
+        # 只复核发送后由成功工具再次登记的文件。最终是否仍未送达由发送台账判定。
+        keys = state.receipts.keys() & {path_key(path) for path in paths}
+        result = ctx.inputs.tool_result
+        if not keys or result is None or not normalize_tool_result(result)["success"]:
+            return
+        if tool_name in CODE_EXEC_TOOL_NAMES:
+            before = self._command_versions.get(getattr(ctx.inputs.tool_call, "id", None), {})
+            keys = {k for k in keys if k in before and file_version(k) != before[k]}
+        state.edited.update(keys)
 
     async def _post_process_artifacts(self, ctx, session_id, tool_name, paths):
         if tool_name != DELIVERY_NUDGE_TOOL_NAME:
@@ -147,6 +205,7 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
         before = {p: v for p, v in confirmed.items() if file_version(p) == v}
         if not before or not isinstance(state, _Delivery):
             return False
+        state.edited.difference_update(path_key(p) for p in before)
         fired = await super()._post_process_artifacts(ctx, session_id, tool_name, list(before))
         if not fired:
             return False
@@ -167,7 +226,11 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
             ctx = self._write_detection_context(ctx)
             if ctx is None:
                 return
-        await super().after_tool_call(ctx)
+        try:
+            await super().after_tool_call(ctx)
+        finally:
+            if isinstance(ctx.inputs, ToolCallInputs):
+                self._command_versions.pop(getattr(ctx.inputs.tool_call, "id", None), None)
 
     def _write_detection_context(self, ctx):
         """仅检测副本使用 write_file 按调用时 Agent cwd 解析的实际落盘路径。"""
@@ -188,6 +251,19 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
         detection.inputs = replace(ctx.inputs, tool_args={"file_path": actual})
         return detection
 
+    async def _reminder_candidates(self, ctx, state, registered):
+        if not state.edited:
+            candidates, _ = await self._candidates(ctx, state)
+            return candidates
+        # 同一请求先发后改：仅复核有后续写入的文件。与普通候选一起去重，保留登记顺序。
+        edits = frozenset(p for p in registered if path_key(p) in state.edited)
+        paths = [p for p in registered if p in edits or path_key(p) not in state.receipts]
+        try:
+            return await resolve_delivery_candidates(paths, session=ctx.session, recheck_edits=edits)
+        except Exception:
+            logger.warning("Flash file reminder candidate check failed request=%s", state.request_id, exc_info=True)
+            return []
+
     @staticmethod
     def _file_list(paths: list[str]) -> str:
         # 仅转义控制字符，保留 Windows 路径中的反斜线。
@@ -203,7 +279,7 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
 
     async def check_delivery(self, ctx, gate: FlashCloseGate) -> bool:
         state = self._state(ctx)
-        if (not isinstance(state, _Delivery) or gate.file_nudge_used
+        if (not isinstance(state, _Delivery) or state.reminder_id or gate.file_nudge_used
                 or not self.final_answer(ctx) or _is_contract_governed()):
             return False
         registered = self._registered(ctx)
@@ -213,13 +289,14 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
             reason = "no_hold" if not gate.held else "round_limit"
             logger.info("Flash file reminder skipped request=%s reason=%s", state.request_id, reason)
             return False
-        candidates, _ = await self._candidates(ctx, state)
+        candidates = await self._reminder_candidates(ctx, state, registered)
         if not self._active(ctx) or not self.final_answer(ctx):
             return False
         if not candidates:
             logger.debug("Flash file reminder skipped request=%s reason=no_candidates", state.request_id)
             return False
-        delivered = [path for path in registered if state.matches_delivery(path)]
+        pending = set(candidates)
+        delivered = [p for p in registered if p not in pending and state.matches_delivery(p)]
         prompt = _FILE_PROMPT.format(
             delivered_files=self._file_list(delivered), candidate_files=self._file_list(candidates),
         )

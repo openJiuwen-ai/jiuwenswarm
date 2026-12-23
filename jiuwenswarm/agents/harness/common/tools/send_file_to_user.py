@@ -1678,13 +1678,14 @@ def confirmed_delivery_versions(
     return versions
 
 
-async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) -> list[str]:
+async def resolve_delivery_candidates(
+    paths: list[str], *, session: Any = None, recheck_edits: frozenset[str] = frozenset(),
+) -> list[str]:
     """交付候选集 = 本回合产物登记 − 推送回执（身份键组 + 版本三元组 + 内容指纹）。
 
-    同一请求内同一物理文件至多投递一次：首推后被系统改写（marker/水印，无论
-    原地写还是替换式写）不构成"改版"，同请求闸直接排除——模型显式发送与回合
-    收尾直发同处一个请求生命周期，不设该闸会把系统改写误判成内容重生成而重复
-    投递。跨请求按版本三元组（size/mtime_ns/sha256）比对：同版本不进候选集，
+    默认排除本请求已投递文件。recheck_edits 仅供提醒侧复核有工具改写证据的路径，
+    仍排除匹配原回执、已知加标版本、在途和同内容文件。实际发送去重不读此参数。
+    跨请求按版本三元组（size/mtime_ns/sha256）比对：同版本不进候选集，
     版本变化仍是候选——改版后可以重发（真实内容重生成场景）。同内容异名副本
     复用 ``_collapse_same_content_paths`` 收敛：排除当前请求已投递或 inflight
     的同内容候选，候选内部同内容异名只保留首份；只读过滤，不写 inflight/内容表。
@@ -1712,7 +1713,7 @@ async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) 
         keys = _file_keys(path)
         registered = next((k for k in keys if k in sent), None)
         if registered is not None:
-            if _same_request_gate_hit(request_marks, key_origins, keys, current_request):
+            if path not in recheck_edits and _same_request_gate_hit(request_marks, key_origins, keys, current_request):
                 continue
             if sent[registered].matches(keys, record):
                 continue

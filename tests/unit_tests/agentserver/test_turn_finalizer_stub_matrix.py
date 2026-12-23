@@ -289,6 +289,12 @@ class _Rig:
 
     def _write(self, args):
         self.work_calls += 1
+        if "file_path" in args:
+            from openjiuwen.harness.tools.base_tool import ToolOutput
+
+            path = self.workspace / args["file_path"]
+            path.write_text(args["content"], encoding="utf-8")
+            return ToolOutput(success=True, data={"file_path": str(path)})
         path = self.workspace / args["path"]
         path.write_text(args["content"], encoding="utf-8")
         return f"Wrote {len(args['content'])} bytes to {path}"
@@ -710,6 +716,7 @@ async def test_file_reminder_after_todo_with_template_and_delivered_ppt(monkeypa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", [
     "manual", "recovery", "partial", "edit_before", "edit_after", "failed_hook", "edit_with_draft",
+    "delayed_mark", "edit_twice", "delayed_mark_with_draft", "delayed_mark_and_inspect", "read_only", "script_edit",
 ])
 async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(monkeypatch, tmp_path, scenario):
     """发送后加标不应误报或再次发送，真实改版和批次中的失败项仍须提示。"""
@@ -752,9 +759,24 @@ async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(mon
     if scenario == "recovery":
         steps.append(_text("文件已生成。"))
     steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
-    if scenario in ("edit_after", "edit_with_draft"):
-        steps.append(("tools", [("bash", {"path": str(report), "marker": True, "content": "real edit"})]))
-    if scenario == "edit_with_draft":
+    if scenario.startswith("delayed_mark"):
+        original = rig.model._reply
+
+        def late_write():
+            if send.called and report.read_bytes().endswith(b"-marked"):
+                report.write_bytes(report.read_bytes() + b"-late")
+            return original()
+
+        monkeypatch.setattr(rig.model, "_reply", late_write)
+    if scenario in ("edit_after", "edit_with_draft", "edit_twice"):
+        steps.append(("tools", [("write_file", {"file_path": report.name, "content": "real edit"})]))
+    if scenario == "script_edit":
+        steps.append(("tools", [("bash", {"path": str(report), "marker": True, "content": "revised"})]))
+    if scenario in ("delayed_mark_and_inspect", "read_only"):
+        steps.append(("tools", [("bash", {"path": str(report), "marker": True, "rewrite": False})]))
+    if scenario == "edit_twice":
+        steps.append(("tools", [("write_file", {"file_path": report.name, "content": "final edit"})]))
+    if scenario in ("edit_with_draft", "delayed_mark_with_draft"):
         steps.append(("tools", [("bash", {"path": str(rig.workspace / "draft.pdf"), "marker": True})]))
     await rig.start()
     try:
@@ -763,12 +785,22 @@ async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(mon
         send.assert_called_once_with({"abs_file_path_list": paths})
         check.assert_not_awaited()
         assert receipts[str(report)] != delivery.file_version(str(report))
-        assert len(rig.model.file_prompts) == int(scenario in ("recovery", "partial", "edit_with_draft"))
-        if scenario == "partial":
-            assert rig.model.file_prompts[0][2] == _file_prompt(str(report), paths[1])
-        if scenario == "edit_with_draft":
-            assert rig.model.file_prompts[0][2] == _file_prompt("无", str(rig.workspace / "draft.pdf"))
-        assert turn.answer == ("已完成。" if scenario in ("partial", "edit_with_draft") else "文件已生成。")
+        draft = str(rig.workspace / "draft.pdf")
+        expected = {
+            "partial": _file_prompt(str(report), str(rig.workspace / "appendix.pdf")),
+            "recovery": _file_prompt("无", str(report)),
+            "edit_after": _file_prompt("无", str(report)),
+            "edit_twice": _file_prompt("无", str(report)),
+            "script_edit": _file_prompt("无", str(report)),
+            "edit_with_draft": _file_prompt("无", f"{report}\n{draft}"),
+            "delayed_mark_with_draft": _file_prompt("无", draft),
+        }
+        if scenario.startswith("delayed_mark"):
+            assert report.read_bytes().endswith(b"-late")
+        assert [text for _, _, text in rig.model.file_prompts] == (
+            [expected[scenario]] if scenario in expected else []
+        )
+        assert turn.answer == ("已完成。" if scenario in expected and scenario != "recovery" else "文件已生成。")
     finally:
         await rig.stop()
 
