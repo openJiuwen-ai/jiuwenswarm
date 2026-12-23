@@ -308,6 +308,32 @@ Gateway MR !173 的检视继续指出两点：未记录归属者（`user_id` 为
 | 2026-11-25 其余涉及切换与忙碌判断的用例 | 同上 | `pytest` 运行 `tests/unit_tests` 中引用 `switch_session_mode`、`mode.set`、`SESSION_BUSY`、`has_parked_team_streams`、`is_session_running` 的其余 7 个文件（不含 `process_cli`） | 433 通过，1 跳过 | — |
 | 2026-11-25 真实服务联调 | 本地合并分支（模式切换 + 上下文共享 + 路由相关改动）叠加本次修改；临时数据目录，替身模型与替身路由，无头 Chromium | Team 提示词 → 运行结束 → 重载页面 → 发送被路由到 Agent 的提示词 | 修复前 `mode.set` 返回 `SESSION_BUSY`，提示词未发出；不重载时切换成功。修复后重载场景 `mode.set` 成功，提示词按 Agent 发出，无拒绝日志 | 未在仅含模式切换的分支上启动服务；未用真实模型和带成员的 Team 运行；活跃轮次中的拒绝只有单测覆盖 |
 
+## 2026-12-10 07:45（Asia/Singapore）续写：Web 提示可在运行前经 `prompt.route` 切换路由
+
+### 起因
+
+按提示内容自动选择 Agent 或 Team 的扩展包需要在每条提示运行前提交切换。`mode.set` 不适用：提示到达时已登记为挂起请求，
+忙碌检查会拒绝这次切换。
+
+### 决定与实现
+
+- 新增 AgentServer 事件 `prompt.route`（keep / switch / deny）。方案与取舍见
+  [F_37](../../../jiuwenswarm/extensions_v2/docs/features/F_37_prompt-route.md)，契约见
+  [S_23](../../../jiuwenswarm/extensions_v2/docs/specs/S_23_prompt-route.md)。
+- 切换仍只经 `switch_session_mode` 提交，以触发前读到的已存储模式为 `expected_mode`；本文记录的检查（可见性与归属、
+  绑定执行者、企业版、应用角色、忙碌、Team Plan 证明、比较后写入）全部适用，成功时同样追加 `session.mode_changed`。
+- `switch_session_mode`、忙碌判断、Team 驻留流判断和 `prepare_team_plan_switch` 新增仅关键字参数 `ignore_request_id`，
+  只排除本条提示自身的挂起请求，其他执行中的工作仍然拒绝切换。`mode.set` 不传该参数，行为不变。
+- 切换提交后宿主把请求的 `mode` 写为提交后的模式，“上下文与跨边界影响”中对话请求的模式纠正按新的已存储模式进行。
+
+### 实际执行与证据
+
+见 F_37 第 7.2 节。
+
+### 兼容
+
+没有扩展包处理 `prompt.route` 时，事件返回 keep，Web 提示与 `mode.set` 的行为不变。
+
 ## 已知遗留
 
 ### 2026-11-17 04:17（Asia/Singapore）：空闲 Team 监听导致误报忙碌
