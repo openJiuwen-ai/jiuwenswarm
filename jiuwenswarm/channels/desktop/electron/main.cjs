@@ -39,7 +39,13 @@ const FRONTEND_HOST = '127.0.0.1';
 const BASE_PORTS = { agentServer: 18092, gatewayApi: 19000, gatewayInternal: 19001, frontend: 5173, officeTls: 5443 };
 // Aligned with desktop_app.STARTUP_TIMEOUT_SECONDS: gateway binds the API port only
 // after its ~60s agent-connect budget, so this must stay above that.
-const STARTUP_TIMEOUT_MS = 120_000;
+function envPositiveIntMs(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+const STARTUP_TIMEOUT_MS = envPositiveIntMs('WORKSWARM_STARTUP_TIMEOUT_MS', 300_000);
 const isFrontendOnly = process.env.JIUWENSWARM_ELECTRON_FRONTEND_ONLY === '1' || (() => {
   try { return fsSync.existsSync(path.join(__dirname, '.frontend-only')); } catch { return false; }
 })();
@@ -495,7 +501,7 @@ async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_
   }
 }
 
-function runToExit(command, args, { cwd } = {}) {
+function runToExit(command, args, { cwd, timeoutMs = STARTUP_TIMEOUT_MS } = {}) {
   const name = 'workspace-prepare';
   return new Promise((resolve, reject) => {
     assertServiceStartAllowed();
@@ -516,8 +522,15 @@ function runToExit(command, args, { cwd } = {}) {
       shell: false,
     });
     serviceProcesses.set(name, child);
-    child.once('error', reject);
+    const timer = setTimeout(() => {
+      console.error(`[electron] workspace preparation timed out after ${timeoutMs}ms`);
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      reject(new Error(`${command} workspace preparation timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.once('error', error => { clearTimeout(timer); reject(error); });
     child.once('exit', code => {
+      clearTimeout(timer);
       if (code === 0) resolve();
       else reject(new Error(`${command} workspace preparation exited with code ${code ?? 'signal'}`));
     });
