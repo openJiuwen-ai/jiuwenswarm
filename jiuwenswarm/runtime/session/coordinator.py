@@ -839,6 +839,7 @@ class RuntimeSessionCoordinator:
         terminal_error: Callable[[T], str | None] | None = None,
         channel_id: str = "default",
         permission_delivery: AgentRequest | None = None,
+        team_work_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run a Team stream with explicit Team execution ownership.
 
@@ -847,6 +848,10 @@ class RuntimeSessionCoordinator:
             control_outcome: Classifies a Team control's delivery receipt.
                 True retires its question immediately; False retains it.
                 None uses normal completion when no receipt was observed.
+            team_work_active: Reports whether a Team round or background
+                stream still owns the Session. A persistent response owner
+                stays RUNNING instead of completing when its foreground
+                stream ends while that work is active.
         """
         if work_kind not in _TEAM_WORK_KINDS:
             raise ValueError("non-Team work must use run_stream")
@@ -878,6 +883,7 @@ class RuntimeSessionCoordinator:
             team=details,
             control_outcome=control_outcome,
             terminal_error=terminal_error,
+            team_work_active=team_work_active,
         )
         async with aclosing(stream):
             async for item in stream:
@@ -899,6 +905,7 @@ class RuntimeSessionCoordinator:
         team: TeamExecutionDetails | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
         terminal_error: Callable[[T], str | None] | None = None,
+        team_work_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run the shared stream lifecycle for generic and Team entry points."""
         record = self._require_open_session(session_id)
@@ -979,9 +986,47 @@ class RuntimeSessionCoordinator:
                         handle, SessionExecutionState.FAILED, error=failure_reason,
                     )
                 else:
-                    self._registry.mark_terminal(
-                        handle, SessionExecutionState.SUCCEEDED
+                    team_work_pending = False
+                    is_persistent_team_owner = (
+                        team is not None
+                        and team.waiter_kind is TeamWaiterKind.PERSISTENT
+                        and not team.observation_only
                     )
+                    if is_persistent_team_owner and team_work_active is not None:
+                        try:
+                            team_work_pending = bool(
+                                team_work_active(handle.session_id, handle.generation)
+                            )
+                        except Exception:
+                            logger.warning(
+                                "[Coordinator] team_work_active probe failed: "
+                                "session_id=%s execution_id=%s request_id=%s generation=%s",
+                                handle.session_id,
+                                handle.execution_id,
+                                handle.request_id,
+                                handle.generation,
+                                exc_info=True,
+                            )
+                            team_work_pending = False
+                    if team_work_pending:
+                        # The foreground short stream ended after handing the
+                        # round to its background runner/session_live stream. Keep
+                        # the persistent response owner RUNNING so its terminal
+                        # fact does not publish a versioned idle frame while the
+                        # Team round is still active; round release parks it via
+                        # mark_session_waiting_for_input.
+                        logger.info(
+                            "[Coordinator] team_stream_deferred_terminal session_id=%s "
+                            "execution_id=%s request_id=%s generation=%s",
+                            handle.session_id,
+                            handle.execution_id,
+                            handle.request_id,
+                            handle.generation,
+                        )
+                    else:
+                        self._registry.mark_terminal(
+                            handle, SessionExecutionState.SUCCEEDED
+                        )
                 terminal_item = _StreamItem(done=True)
             finally:
                 if stream is not None:

@@ -553,6 +553,46 @@ class TeamsManagement:
                 result = await host._execution_runtime().delete_team(
                     team_name=team_name, channel_id=request.channel_id
                 )
+                # Purge team/quota rows for deleted Sessions on the control-plane
+                # HTTP path too (same contract as handlers/team.py). A partial
+                # delete keeps the entity for survivors, so only the removed
+                # Sessions' rows are purged; the name fallback is safe on a
+                # full delete.
+                session_only = not result.deleted
+                purges: list[tuple[str, str]] = [
+                    (sid, "") for sid in result.session_ids
+                ]
+                if not purges and result.deleted:
+                    purges = [("", team_name)]
+                try:
+                    from jiuwenswarm.enterprise.team.session_cleanup import (
+                        purge_team_for_deleted_session,
+                    )
+
+                    from jiuwenswarm.infrastructure.db.team_store_actor import (
+                        run_team_store,
+                    )
+                except Exception:
+                    logger.exception(
+                        "[Team] quota release after delete failed: %s", team_name
+                    )
+                else:
+                    for sid, purge_name in purges:
+                        try:
+                            await run_team_store(
+                                purge_team_for_deleted_session,
+                                session_id=sid,
+                                team_name=purge_name,
+                                session_only=session_only,
+                            )
+                        except Exception:
+                            logger.exception(
+                                "[Team] quota release after delete failed: %s "
+                                "session_id=%s team_name=%s",
+                                team_name,
+                                sid or "-",
+                                purge_name or "-",
+                            )
                 payload = {
                     "team_name": result.team_name,
                     "session_ids": list(result.session_ids),

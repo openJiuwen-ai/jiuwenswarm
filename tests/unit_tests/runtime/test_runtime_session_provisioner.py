@@ -477,6 +477,79 @@ async def test_delete_team_releases_every_session_then_deletes_runner_once(
 
 
 @pytest.mark.asyncio
+async def test_team_delete_drains_writes_and_fences_before_removing_session(
+    env, monkeypatch
+):
+    from jiuwenswarm.server.runtime.session import lifecycle
+    from jiuwenswarm.server.runtime.session import session_history, session_metadata
+
+    sid = "team-race"
+    (env.root / sid).mkdir()
+    env.metadata.update(mode="team.work.normal", team_name="team-race")
+
+    def record_flush(name):
+        def _flush(timeout=10):
+            env.events.append(name)
+            return True
+
+        return _flush
+
+    monkeypatch.setattr(
+        session_history,
+        "flush_pending_writes",
+        record_flush("flush.history"),
+    )
+    monkeypatch.setattr(
+        session_metadata,
+        "flush_pending_writes",
+        record_flush("flush.metadata"),
+    )
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: env.root)
+
+    class BindingStore:
+        def get(self, _name):
+            return SimpleNamespace(session_ids=(sid,))
+
+        def unbind_session(self, **_kwargs):
+            pass
+
+        def delete(self, _name):
+            pass
+
+    class EntityStore:
+        def exists(self, _name):
+            return True
+
+        def delete_team_directory(self, _name):
+            pass
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
+        lambda: BindingStore(),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
+        lambda: EntityStore(),
+    )
+
+    result = await env.runtime.delete_team(team_name="team-race", channel_id="web")
+
+    assert result.ok and result.deleted and result.session_ids == (sid,)
+    assert env.events.index("flush.history") < env.events.index("flush.metadata")
+    assert env.events.index("flush.metadata") < env.events.index("team.committed")
+    assert not (env.root / sid).exists()
+    assert lifecycle.state("session", sid).get("write_blocked") is True
+    with pytest.raises(lifecycle.LifecycleError):
+        session_metadata.update_session_metadata(
+            session_id=sid,
+            title="late",
+            touch_last_message_at=False,
+            sync_write=True,
+        )
+    assert not (env.root / sid).exists()
+
+
+@pytest.mark.asyncio
 async def test_team_delete_cancellation_rolls_back_current_participant(
     env,
     monkeypatch,
