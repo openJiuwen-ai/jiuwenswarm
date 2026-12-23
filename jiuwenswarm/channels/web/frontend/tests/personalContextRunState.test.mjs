@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
@@ -317,6 +317,19 @@ test('a failed run explains the stages, business code, counts and failed items',
     { ref: 'E:/DO WORK/b.log', message: 'personalContext.errors.fileError' },
   ]);
   assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:3');
+});
+
+test('failure stage headings use a common prefix across the two supported languages', () => {
+  const stageLabels = (lang) => JSON.parse(readFileSync(
+    new URL(`../src/i18n/locales/${lang}.json`, import.meta.url), 'utf8',
+  )).personalContext.services.failureStage;
+  const zh = stageLabels('zh');
+  const en = stageLabels('en');
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  for (const stage of new Set(['pipeline', 'validation', ...Object.keys(zh)])) {
+    assert.match(zh[stage] ?? '', /^失败阶段：\S/, `zh.${stage}`);
+    assert.match(en[stage] ?? '', /^Failed at: [a-z]/, `en.${stage}`);
+  }
 });
 
 test('a partially completed run still lists its failed items', async () => {

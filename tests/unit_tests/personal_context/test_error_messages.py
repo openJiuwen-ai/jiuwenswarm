@@ -54,11 +54,12 @@ def test_organization_reasons_survive_run_and_item_error_localization(language, 
     from jiuwenswarm.server.personal_context.error_messages import localize_payload
 
     payload = {
-        "run_state": run_state, "completed_items": 8, "failed_items": 2 if run_state == "partial_succeeded" else 0,
+        "run_state": run_state, "completed_items": 8, "failed_items": 3 if run_state == "partial_succeeded" else 0,
         "last_error": "PCS_ORGANIZATION_DIRECTORY_DESCRIPTION",
         "item_errors": [
             {"item_ref": "one.md", "code": 154004, "message": "PCS_ORGANIZATION_TIMEOUT"},
             {"item_ref": "two.md", "code": 154004, "message": "PCS_ORGANIZATION_BALANCED_RESPONSE"},
+            {"item_ref": "", "code": 154004, "message": "PCS_ORGANIZATION_REQUEST_FAILED"},
         ],
     }
     translated = localize_payload(payload, language)
@@ -71,6 +72,10 @@ def test_organization_reasons_survive_run_and_item_error_localization(language, 
     assert ("补问" if language == "zh" else "corrected") in translated["item_errors"][1]["message"]
     assert payload["item_errors"][0]["message"] == "PCS_ORGANIZATION_TIMEOUT"
     assert translated["item_errors"][0]["kind"] == "request"
+    request = translated["item_errors"][2]
+    assert request["kind"] == "request"
+    assert ("不会因此降低整理档位" if language == "zh" else "does not trigger a profile downgrade") in request["message"]
+    assert ("重试" if language == "zh" else "retry") in request["message"]
 
 
 @pytest.mark.parametrize("identifier,stage", [

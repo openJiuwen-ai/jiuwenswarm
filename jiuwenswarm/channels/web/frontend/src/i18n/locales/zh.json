@@ -4482,8 +4482,8 @@
       "failureStage": {
         "scan": "失败阶段：目录扫描",
         "fetch": "失败阶段：数据抓取",
-        "pipeline": "内容处理失败",
-        "validation": "内容校验失败",
+        "pipeline": "失败阶段：内容处理",
+        "validation": "失败阶段：内容校验",
         "publish": "失败阶段：写入索引",
         "config": "失败阶段：配置校验",
         "state": "失败阶段：状态检查",
