@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { parseA2UIContent } from '../node_modules/.cache/a2ui-content/a2uiContent.mjs';
+
+const STREAMING_OPTIONS = {
+  isStreaming: true,
+  pendingText: 'A2UI interface is being generated...',
+};
+
+test('unclosed a2ui fence shows pending placeholder while streaming', () => {
+  const partial = 'Intro\n```a2ui\n{"beginRendering":{"surfaceId":"s1"}}';
+  assert.deepEqual(parseA2UIContent(partial, STREAMING_OPTIONS), [
+    { kind: 'text', text: 'Intro\n' },
+    { kind: 'text', text: 'A2UI interface is being generated...' },
+  ]);
+});
+
+test('unclosed a2ui-json fence and json fence with A2UI prefix show pending', () => {
+  const a2uiJson = '```a2ui-json\n[{"beginRendering":';
+  assert.deepEqual(parseA2UIContent(a2uiJson, STREAMING_OPTIONS), [
+    { kind: 'text', text: 'A2UI interface is being generated...' },
+  ]);
+
+  const json = 'Intro\n```json\n{"surfaceUpdate":{"surfaceId":"s1","components":[]}}';
+  assert.deepEqual(parseA2UIContent(json, STREAMING_OPTIONS), [
+    { kind: 'text', text: 'Intro\n' },
+    { kind: 'text', text: 'A2UI interface is being generated...' },
+  ]);
+});
+
+test('closed A2UI fence still renders as an A2UI part', () => {
+  const complete = 'Intro\n```a2ui\n{"beginRendering":{"surfaceId":"s1","root":"r"}}\n```';
+  const parts = parseA2UIContent(complete, STREAMING_OPTIONS);
+  assert.equal(parts.length, 2);
+  assert.deepEqual(parts[0], { kind: 'text', text: 'Intro\n' });
+  assert.equal(parts[1].kind, 'a2ui');
+  assert.deepEqual(parts[1].surfaceIds, ['s1']);
+});
+
+test('ordinary unclosed json fence stays visible as a code block', () => {
+  const content = 'Intro\n```json\n{"foo":"bar","nested":{"count":1}}';
+  assert.deepEqual(parseA2UIContent(content, STREAMING_OPTIONS), [
+    { kind: 'text', text: content },
+  ]);
+
+  const python = 'Intro\n```python\n{"beginRendering": "not json"}';
+  assert.deepEqual(parseA2UIContent(python, STREAMING_OPTIONS), [
+    { kind: 'text', text: python },
+  ]);
+});
+
+test('closed ordinary code block before an unclosed A2UI fence stays intact', () => {
+  const content = '```json\n{"foo":1}\n```\n```a2ui\n{"beginRendering":{"surfaceId":"s1"}}';
+  assert.deepEqual(parseA2UIContent(content, STREAMING_OPTIONS), [
+    { kind: 'text', text: '```json\n{"foo":1}\n```\n' },
+    { kind: 'text', text: 'A2UI interface is being generated...' },
+  ]);
+});
+
+test('tag form pending behavior is unchanged', () => {
+  const content = 'Intro\n<a2ui-json>\n{"beginRendering":{"surfaceId":"s1"}}';
+  assert.deepEqual(parseA2UIContent(content, STREAMING_OPTIONS), [
+    { kind: 'text', text: 'Intro\n' },
+    { kind: 'text', text: 'A2UI interface is being generated...' },
+  ]);
+});

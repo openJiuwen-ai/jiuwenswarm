@@ -140,6 +140,63 @@ function findNextFencedA2UIBlock(content: string, cursor: number): FencedA2UIBlo
   return null;
 }
 
+function looksLikeA2UIMessagePrefix(text: string): boolean {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return false;
+  }
+  return /(?:^|[{,\[])\s*\{?\s*"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)"\s*:/.test(trimmed);
+}
+
+function findTrailingOpenA2UIFence(content: string, cursor: number): { start: number } | null {
+  let inFence = false;
+  let fenceInfo = '';
+  let fenceStart = -1;
+  let fenceBodyStart = -1;
+  let lineStart = cursor;
+
+  while (lineStart <= content.length) {
+    const newlineIndex = content.indexOf('\n', lineStart);
+    const lineEnd = newlineIndex === -1 ? content.length : newlineIndex;
+    const rawLine = content.slice(lineStart, lineEnd);
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const nextLineStart = newlineIndex === -1 ? content.length + 1 : newlineIndex + 1;
+
+    if (!inFence) {
+      const openMatch = line.match(/^[ \t]*```(.*)$/);
+      if (openMatch) {
+        inFence = true;
+        fenceInfo = openMatch[1].trim().toLowerCase();
+        fenceStart = lineStart;
+        fenceBodyStart = nextLineStart;
+      }
+    } else if (/^[ \t]*```[ \t]*$/.test(line)) {
+      inFence = false;
+      fenceInfo = '';
+      fenceStart = -1;
+      fenceBodyStart = -1;
+    }
+
+    if (newlineIndex === -1) {
+      break;
+    }
+    lineStart = nextLineStart;
+  }
+
+  if (!inFence || fenceStart < cursor) {
+    return null;
+  }
+  if (fenceInfo !== 'a2ui' && fenceInfo !== 'a2ui-json') {
+    if (fenceInfo !== '' && fenceInfo !== 'json') {
+      return null;
+    }
+    if (!looksLikeA2UIMessagePrefix(content.slice(fenceBodyStart))) {
+      return null;
+    }
+  }
+  return { start: fenceStart };
+}
+
 function getMessageSurfaceId(message: ServerToClientMessage): string | null {
   if (message.beginRendering?.surfaceId) {
     return message.beginRendering.surfaceId;
@@ -265,6 +322,18 @@ export function parseA2UIContent(
     const fencedIndex = fencedBlock?.start ?? -1;
 
     if (openIndex < 0 && fencedIndex < 0) {
+      const openFence = options.isStreaming
+        ? findTrailingOpenA2UIFence(content, cursor)
+        : null;
+      if (openFence) {
+        const beforeFence = content.slice(cursor, openFence.start);
+        if (beforeFence.trim()) {
+          parts.push({ kind: 'text', text: beforeFence });
+        }
+        sawA2UIBlock = true;
+        parts.push(pendingA2UIFallback(options.pendingText));
+        break;
+      }
       const tail = content.slice(cursor);
       if (tail) {
         parts.push({ kind: 'text', text: tail });
