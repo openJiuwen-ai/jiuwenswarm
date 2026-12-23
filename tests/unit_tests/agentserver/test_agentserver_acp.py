@@ -3939,3 +3939,117 @@ def test_parse_stream_chunk_maps_toolcall_progress_to_processing_status():
     assert "is_complete" not in parsed
     # payload diagnostics are intentionally dropped (heartbeat is a pure signal)
     assert "elapsed_s" not in parsed
+
+
+# ── #7899: session.create 预热只能发生在租户池 ─────────────────────────────
+# 非租户池渠道(普通 web / acp / chat-service)的首条 chat 走 AgentServer 自己的
+# agent_manager, 与 TenantAgentPool 的 AgentManager 缓存不共享。无条件预热会让
+# 同一 session 出现两套 adapter → 两套 ExternalMemoryRail / MemoryProvider,
+# 同名记忆工具在进程级 Runner.resource_mgr 里后注册覆盖先注册。
+
+
+def _prewarm_spy():
+    """Return (pool_namespace, prewarm_mock, tenant_pool_mock)."""
+    from unittest.mock import AsyncMock, Mock
+
+    prewarm = AsyncMock()
+    pool = types.SimpleNamespace(prewarm_session_in_background=prewarm)
+    return pool, prewarm, Mock(return_value=pool)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel_id", ["web", "acp", "chat-service"])
+async def test_session_create_skips_prewarm_for_non_tenant_pool_channels(
+    monkeypatch, tmp_path, channel_id,
+):
+    server = AgentWebSocketServerHarness()
+    fake_manager = FakeAgentManager(session_id=f"sess_no_prewarm_{channel_id}")
+    server.set_agent_manager_for_test(fake_manager)
+    fake_ws = FakeWebSocket()
+    sessions_root = tmp_path / "sessions"
+
+    patch_shared_name(monkeypatch, "encode_agent_response_for_wire", fake_encode_agent_response_for_wire)
+    patch_session_roots(monkeypatch, sessions_root)
+
+    _pool, prewarm, tenant_pool = _prewarm_spy()
+    monkeypatch.setattr(server, "_tenant_pool", tenant_pool)
+
+    request = AgentRequest(
+        request_id=f"req-no-prewarm-{channel_id}",
+        channel_id=channel_id,
+        req_method=ReqMethod.SESSION_CREATE,
+        params={"create_token": f"token-{channel_id}"},
+    )
+
+    await server.handle_session_create_for_test(fake_ws, request, asyncio.Lock())
+    await asyncio.sleep(0)
+
+    assert fake_ws.sent[0]["ok"] is True
+    # 关键断言: 非租户池渠道不得触发任何 TenantAgentPool 预热
+    tenant_pool.assert_not_called()
+    prewarm.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_session_create_keeps_prewarm_for_officeclaw_tenant_pool(
+    monkeypatch, tmp_path,
+):
+    server = AgentWebSocketServerHarness()
+    fake_manager = FakeAgentManager(session_id="sess_prewarm_officeclaw")
+    server.set_agent_manager_for_test(fake_manager)
+    fake_ws = FakeWebSocket()
+    sessions_root = tmp_path / "sessions"
+
+    patch_shared_name(monkeypatch, "encode_agent_response_for_wire", fake_encode_agent_response_for_wire)
+    patch_session_roots(monkeypatch, sessions_root)
+
+    _pool, prewarm, tenant_pool = _prewarm_spy()
+    monkeypatch.setattr(server, "_tenant_pool", tenant_pool)
+
+    request = AgentRequest(
+        request_id="req-prewarm-officeclaw",
+        channel_id="officeclaw",
+        req_method=ReqMethod.SESSION_CREATE,
+        params={"create_token": "token-officeclaw"},
+    )
+
+    await server.handle_session_create_for_test(fake_ws, request, asyncio.Lock())
+    await asyncio.sleep(0)
+
+    assert fake_ws.sent[0]["ok"] is True
+    # 租户池渠道的预热行为保持不变
+    tenant_pool.assert_called_once()
+    prewarm.assert_awaited_once()
+    assert prewarm.await_args.kwargs["session_id"] == "sess_prewarm_officeclaw"
+
+
+@pytest.mark.asyncio
+async def test_session_create_prewarms_when_named_tenant_ids_present(
+    monkeypatch, tmp_path,
+):
+    """非 officeclaw 渠道但带非默认 agent_id/service_id 时仍属租户池路径。"""
+    server = AgentWebSocketServerHarness()
+    fake_manager = FakeAgentManager(session_id="sess_prewarm_named_tenant")
+    server.set_agent_manager_for_test(fake_manager)
+    fake_ws = FakeWebSocket()
+    sessions_root = tmp_path / "sessions"
+
+    patch_shared_name(monkeypatch, "encode_agent_response_for_wire", fake_encode_agent_response_for_wire)
+    patch_session_roots(monkeypatch, sessions_root)
+
+    _pool, prewarm, tenant_pool = _prewarm_spy()
+    monkeypatch.setattr(server, "_tenant_pool", tenant_pool)
+
+    request = AgentRequest(
+        request_id="req-prewarm-named-tenant",
+        channel_id="web",
+        req_method=ReqMethod.SESSION_CREATE,
+        params={"create_token": "token-named-tenant"},
+        agent_id="tenant_a",
+    )
+
+    await server.handle_session_create_for_test(fake_ws, request, asyncio.Lock())
+    await asyncio.sleep(0)
+
+    assert fake_ws.sent[0]["ok"] is True
+    prewarm.assert_awaited_once()

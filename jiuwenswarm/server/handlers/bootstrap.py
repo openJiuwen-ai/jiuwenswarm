@@ -21,6 +21,7 @@ from jiuwenswarm.server.handlers._shared import (
     _background_session_kvc_tasks,
     _log_background_session_kvc_failure,
     _sessions_dir_for_request,
+    _uses_tenant_pool,
     bootstrap_preconditions,
     resolve_request_runtime_mode,
 )
@@ -459,17 +460,32 @@ async def handle_session_create(ctx: RequestContext) -> None:
             logger.info("[AgentServer] session.create completed: session_id=%s", session_id)
 
             # [PERF 优化③] create 成功后后台预热该会话(租户池路径,带真实身份
-            # 构建 agent,无 LLM 轮次、不写历史),让首条 chat 免付 ~10s 冷构建
-            asyncio.create_task(
-                ctx.services.tenant_pool().prewarm_session_in_background(
-                    session_id=session_id,
-                    channel_id=channel_id or "default",
-                    mode=canonical_mode,
-                    adapter_mode=adapter_mode,
-                    project_dir=(str(project_dir).strip() or None) if project_dir else None,
-                    request=request,
+            # 构建 agent,无 LLM 轮次、不写历史),让首条 chat 免付 ~10s 冷构建。
+            #
+            # 预热只能发生在租户池:它建的 agent 落在 TenantAgentPool 自己的
+            # AgentManager 里,而非租户池请求(普通 web / acp 等)的首条 chat 走
+            # AgentServer 自己的 agent_manager,两边缓存不共享。无条件预热会让同一
+            # session 出现两套 adapter → 两套 ExternalMemoryRail / MemoryProvider,
+            # 同名记忆工具在进程级 Runner.resource_mgr 里后注册覆盖先注册,工具执行
+            # 取到从未 initialize 的 provider(#7899 线上问题)。故按渠道收敛。
+            if _uses_tenant_pool(request):
+                asyncio.create_task(
+                    ctx.services.tenant_pool().prewarm_session_in_background(
+                        session_id=session_id,
+                        channel_id=channel_id or "default",
+                        mode=canonical_mode,
+                        adapter_mode=adapter_mode,
+                        project_dir=(str(project_dir).strip() or None) if project_dir else None,
+                        request=request,
+                    )
                 )
-            )
+            else:
+                logger.info(
+                    "[AgentServer] session.create prewarm skipped (non tenant-pool "
+                    "channel): session_id=%s channel_id=%s",
+                    session_id,
+                    channel_id,
+                )
 
             if switch_context is not None and dispatch_signals is not None:
                 kvc_task = asyncio.create_task(
