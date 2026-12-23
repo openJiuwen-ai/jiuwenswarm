@@ -70,6 +70,73 @@ def _is_saved_pending_tool_call(
         )
     )
 
+
+def _ctx_session_id(ctx: AgentCallbackContext) -> str:
+    """Read the host session id from a rail callback context."""
+    session = getattr(ctx, "session", None)
+    if session is None:
+        return ""
+    for attr_name in ("get_session_id", "session_id"):
+        attr = getattr(session, attr_name, None)
+        try:
+            value = attr() if callable(attr) else attr
+        except Exception:
+            value = None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _unattended_cron_turn(ctx: AgentCallbackContext) -> bool:
+    """Whether this turn is unattended cron, matching permission-rail detection.
+
+    Enterprise cron now runs on the Web identity, so channel alone is not
+    enough. The current request ``metadata.cron``, ``__cron__``, or a
+    ``cron-`` host request id all count. A later ordinary message on the
+    same session is interactive again.
+    """
+    from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+        AUTHORIZATION_EXECUTION_CONTEXTS,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+        TOOL_PERMISSION_CHANNEL_ID,
+        TOOL_PERMISSION_REQUEST_ID,
+    )
+
+    session_id = _ctx_session_id(ctx)
+    execution_context = AUTHORIZATION_EXECUTION_CONTEXTS.get(session_id)
+    host_request_id = str(TOOL_PERMISSION_REQUEST_ID.get() or "").strip()
+    if execution_context is None and host_request_id:
+        execution_context = AUTHORIZATION_EXECUTION_CONTEXTS.get_by_request_id(
+            host_request_id
+        )
+
+    channel = str(TOOL_PERMISSION_CHANNEL_ID.get() or "").strip()
+    metadata: dict[str, Any] = {}
+    if execution_context is not None:
+        if execution_context.channel_id:
+            channel = str(execution_context.channel_id).strip()
+        if isinstance(execution_context.metadata, dict):
+            metadata = execution_context.metadata
+        if execution_context.request_id:
+            host_request_id = str(execution_context.request_id).strip()
+
+    if channel == "__cron__":
+        return True
+    if metadata.get("cron"):
+        return True
+    if host_request_id.startswith("cron-"):
+        return True
+    return False
+
+
+_CRON_ASK_USER_REJECT = (
+    "[CRON_INTERACTION_UNAVAILABLE] Unattended scheduled execution cannot "
+    "ask the user. Continue with the information already available, write "
+    "the assumptions and missing details into the report, and do not call "
+    "ask_user again."
+)
+
 # ---------------------------------------------------------------------------
 # Extended input schema
 # ---------------------------------------------------------------------------
@@ -348,6 +415,8 @@ class StructuredAskUserRail(AskUserRail):
         from jiuwenswarm.runtime.client_tools import supports_host_approval
         if not supports_host_approval(ctx, self):
             return self.reject(tool_result="[INTERACTION_UNAVAILABLE] Ask the user in ordinary text on this channel.")
+        if _unattended_cron_turn(ctx):
+            return self.reject(tool_result=_CRON_ASK_USER_REJECT)
         strict_initial_request = (
             self._strict_continuation_contract
             and user_input is None
