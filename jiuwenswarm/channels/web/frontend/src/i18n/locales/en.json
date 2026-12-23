@@ -6677,7 +6677,9 @@
       "create": "Failed to create conversation",
       "send": "Failed to send message",
       "quotaExceededTitle": "Workspace is full",
-      "quotaExceeded": "Unable to create a new conversation. Clean deletable files in <space>Workspace</space>, or <expand>request expansion</expand> and try again."
+      "quotaExceeded": "Unable to create a new conversation. Clean deletable files in <space>Workspace</space>, or <expand>request expansion</expand> and try again.",
+      "capacityTitle": "Concurrency limit reached",
+      "capacity": "Unable to create a new conversation. This agent is at its concurrency limit, or has no runtime instance available right now. Try again later; if this keeps happening, ask an administrator to adjust the concurrency settings."
     }
   },
   "subagent": {
