@@ -331,6 +331,8 @@ python scripts/build_python_packages.py --skip-root --skip-sidecar --clean
 
 #### 6.2.2 Windows 平台打包（EXE）
 
+Windows Electron 正式签名时，`scripts/build-electron-exe.ps1` 会验证转写 wheel 中已有的厂商签名，为未签名的原生库签名并加时间戳，然后更新 wheel 的 `RECORD`、大小和 SHA-256。开启 PTC 后，脚本会在组装后的后端中实际执行 JavaScript，失败时停止打包。
+
 **使用批处理脚本（推荐）：**
 
 ```cmd

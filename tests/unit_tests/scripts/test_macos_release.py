@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from wheel.wheelfile import WheelFile
 
-from scripts.sign_macos_transcription import sign_transcription
+from scripts.sign_transcription import sign_transcription
 
 
 def test_sign_transcription_updates_only_bundled_wheel(tmp_path, monkeypatch):

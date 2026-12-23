@@ -222,8 +222,8 @@ fi
 if [ "$DO_SIGN" = "1" ]; then
   printf '\n[6/9] Code sign the .app (hardened runtime + entitlements, --deep)...\n'
   if [ "$SIGN_IDENTITY" != "-" ]; then
-    uv run --no-sync python "$PROJECT_ROOT/scripts/sign_macos_transcription.py" \
-      "$APP_PATH/Contents/Resources/jiuwenswarm/resources" "$SIGN_IDENTITY"
+    uv run --no-sync python "$PROJECT_ROOT/scripts/sign_transcription.py" \
+      "$APP_PATH/Contents/Resources/jiuwenswarm/resources" --identity "$SIGN_IDENTITY"
   fi
   # Seal the embedded driver explicitly; --deep may skip code under Resources.
   native_bundle_name="$(uv run --no-sync python "$PROJECT_ROOT/scripts/build_computer_use.py")"

@@ -475,8 +475,8 @@ fi
 # codesign --deep does not reliably discover). Seal the outer app last.
 if [ "$DO_SIGN" = "1" ]; then
     if [ "$FRONTEND_ONLY" = false ] && [ "$SIGN_IDENTITY" != "-" ]; then
-        uv run --no-sync python "$PROJECT_ROOT/scripts/sign_macos_transcription.py" \
-            "$APP_BUNDLE/Contents/Resources/backend/_internal/jiuwenswarm/resources" "$SIGN_IDENTITY"
+        uv run --no-sync python "$PROJECT_ROOT/scripts/sign_transcription.py" \
+            "$APP_BUNDLE/Contents/Resources/backend/_internal/jiuwenswarm/resources" --identity "$SIGN_IDENTITY"
     fi
     echo "  Code signing Electron.app (hardened runtime)..."
     while IFS= read -r -d '' native_file; do

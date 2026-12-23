@@ -347,6 +347,8 @@ The desktop version uses [PyInstaller](https://pyinstaller.org/) to package the 
 
 #### 6.2.2 Windows Packaging (EXE)
 
+For signed Windows Electron builds, `scripts/build-electron-exe.ps1` verifies existing vendor signatures in the transcription wheel, signs and timestamps unsigned native libraries, then updates the wheel RECORD, size and SHA-256. When PTC is enabled, a failed JavaScript probe in the assembled backend stops packaging.
+
 **Using batch script (recommended):**
 
 ```cmd

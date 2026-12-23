@@ -707,7 +707,10 @@ def test_windows_electron_signs_payload_installer_and_uninstaller() -> None:
     payload_sign_index = source.index("Invoke-CodeSigning", rcedit_end_index)
     iscc_index = source.index("& $Iscc @IsccArguments")
     verify_index = source.index("Assert-ValidEmbeddedSignature", iscc_index)
-    assert icon_index < payload_sign_index < iscc_index < verify_index
+    stage = source.index("--stage $WheelStage")
+    repack = source.index("--repack $WheelStage")
+    probe = source.index("verify_ptc_bundle.py")
+    assert icon_index < stage < payload_sign_index < repack < probe < iscc_index < verify_index
     assert "$BatchSize = 20" in source
     assert "Invoke-SignToolBatchVerification" in source
     assert "-ForceResignPaths @($ShellExePath)" in source
