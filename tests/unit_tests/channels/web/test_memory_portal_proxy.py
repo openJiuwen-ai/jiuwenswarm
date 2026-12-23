@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -388,12 +389,14 @@ def test_discovery_is_private_scoped_and_rejects_pid_reuse(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("broken_member", ["create_time", "status", "oserror"])
-def test_liveness_check_failure_is_logged_and_still_rejected(tmp_path, monkeypatch, caplog, broken_member):
-    """A record whose owner cannot be probed stays rejected but explains itself.
+def test_liveness_check_failure_contract(tmp_path, monkeypatch, caplog, broken_member):
+    """psutil probe failures keep the identity contract and stay explainable.
 
     Regression context: a long-lived web process whose psutil probes kept
     failing made every proxy request report "Memory Portal is not running"
     while the listener was healthy, and the silent ``except`` left no trace.
+    The OS probe now verifies the owner directly: a live owner is rescued, a
+    gone owner's stale record is discarded, an unknown owner stays rejected.
     """
     import errno
     import logging
@@ -440,22 +443,99 @@ def test_liveness_check_failure_is_logged_and_still_rejected(tmp_path, monkeypat
     monkeypatch.setattr(endpoints.psutil, "Process", broken_process_factory(broken_member))
     monkeypatch.setattr(endpoints, "_process_started", fake_process_started)
     try:
-        with caplog.at_level(logging.WARNING, logger="jiuwenswarm.common.memory_portal_endpoint"):
-            assert endpoints.read_portal_port() is None
-        assert "owner check failed" in caplog.text
-        assert "8137" in caplog.text
-        if broken_member == "oserror":
+        with caplog.at_level(logging.INFO, logger="jiuwenswarm.common.memory_portal_endpoint"):
+            result = endpoints.read_portal_port()
+        if broken_member == "create_time":
+            # psutil 确认 owner 已死：记录被清理，下次 Portal open 会重新发布
+            assert result is None
+            assert not path.exists()
+            assert "Removed stale" in caplog.text
+            assert "8137" in caplog.text
+        elif broken_member == "status":
+            # 异常发生在时间戳已匹配之后：OS 探测发现 started 不符，保守拒绝且保留记录
+            assert result is None
+            assert path.exists()
+            assert "owner check failed" in caplog.text
+            assert "8137" in caplog.text
+            assert "AccessDenied" in caplog.text
+        else:
+            # psutil 不可用但 owner 经 OS 探测仍然存活：恢复服务而不是拒绝
+            assert result == 8137
+            assert "owner check failed" in caplog.text
+            assert "8137" in caplog.text
             assert "OSError" in caplog.text
             assert f"errno={errno.EMFILE}" in caplog.text
-        elif broken_member == "create_time":
-            assert "NoSuchProcess" in caplog.text
-        else:
-            assert "AccessDenied" in caplog.text
     finally:
         monkeypatch.setattr(endpoints.psutil, "Process", original_process)
         monkeypatch.setattr(endpoints, "_process_started", original_started)
         path.write_text(original_record)
     assert endpoints.read_portal_port() == 8137
+
+
+def test_stale_record_is_removed_when_owner_is_gone_and_republish_recovers(tmp_path):
+    """A crashed publisher's record must not keep discovery broken forever."""
+    import psutil
+
+    sleeper = subprocess.Popen(["sleep", "30"])
+    started = endpoints._process_started(psutil.Process(sleeper.pid))
+    sleeper.kill()
+    sleeper.wait()
+    path = endpoints._endpoint_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "port": 8137, "pid": sleeper.pid, "started": started, "generation": "stale-gen",
+    }))
+    assert endpoints.read_portal_port() is None
+    assert not path.exists()
+    endpoints.publish_portal_endpoint(8237)
+    assert endpoints.read_portal_port() == 8237
+
+
+def test_psutil_broken_live_owner_is_rescued_by_os_probe(tmp_path, monkeypatch, caplog):
+    """The Mode-2 outage: psutil unusable in-process while the listener lives.
+
+    A healthy portal must stay discoverable, so the OS probe takes over.
+    """
+    import logging
+
+    import psutil
+
+    def denied_process_factory(pid):
+        raise psutil.AccessDenied(pid=pid)
+
+    endpoints.publish_portal_endpoint(8137)
+    monkeypatch.setattr(endpoints.psutil, "Process", denied_process_factory)
+    with caplog.at_level(logging.INFO, logger="jiuwenswarm.common.memory_portal_endpoint"):
+        assert endpoints.read_portal_port() == 8137
+    assert "verified without psutil" in caplog.text
+
+
+def test_psutil_broken_unverifiable_owner_keeps_conservative_rejection(tmp_path, monkeypatch, caplog):
+    """No psutil and no OS probe: reject, keep the record, explain the probe."""
+    import logging
+
+    import psutil
+
+    def denied_process_factory(pid):
+        raise psutil.AccessDenied(pid=pid)
+
+    endpoints.publish_portal_endpoint(8137)
+    monkeypatch.setattr(endpoints.psutil, "Process", denied_process_factory)
+    monkeypatch.setattr(endpoints, "_os_owner_facts", lambda pid: None)
+    with caplog.at_level(logging.INFO, logger="jiuwenswarm.common.memory_portal_endpoint"):
+        assert endpoints.read_portal_port() is None
+    assert "owner check failed" in caplog.text
+    assert endpoints._endpoint_path().exists()
+
+
+def test_started_matches_tolerates_ps_second_rounding():
+    """Numeric start times compare within tolerance; counter tokens must match."""
+    assert endpoints._started_matches({"started": "1000.0"}, "1000.0")
+    assert endpoints._started_matches({"started": "1000.0"}, "1001.5")
+    assert not endpoints._started_matches({"started": "1000.0"}, "1002.5")
+    assert not endpoints._started_matches({"started": "boot:100"}, "boot:101")
+    assert endpoints._started_matches({"started": "boot:100"}, "boot:100")
+    assert not endpoints._started_matches({"started": None}, "1000.0")
 
 
 def test_enterprise_routes_are_not_claimed(tmp_path, monkeypatch):
