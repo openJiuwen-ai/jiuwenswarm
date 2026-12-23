@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -19,6 +20,7 @@ from weakref import WeakValueDictionary
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
 from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer, JsonlCheckpointerOptions
+from sqlalchemy.exc import DBAPIError
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.utils import get_checkpoint_dir
@@ -37,6 +39,66 @@ class CheckpointMigrationError(RuntimeError):
     """The JSONL root cannot be made ready because migration did not finish."""
 
 
+_SQLITE_BUSY = 5
+_SQLITE_LOCKED = 6
+_SQLITE_READONLY = 8
+_SQLITE_IOERR = 10
+_SQLITE_CORRUPT = 11
+_SQLITE_NOTADB = 26
+_SQLITE_PRIMARY_CODE_MASK = 0xFF
+_SQLITE_CHECK_TIMEOUT_SECONDS = 5.0
+_SQLITE_UNREADABLE_CODES = frozenset({_SQLITE_IOERR, _SQLITE_CORRUPT, _SQLITE_NOTADB})
+_SQLITE_INCONCLUSIVE_CHECK_CODES = frozenset({
+    _SQLITE_BUSY,
+    _SQLITE_LOCKED,
+    _SQLITE_READONLY,
+    _SQLITE_IOERR,
+})
+
+CHECKPOINT_UNREADABLE_ERROR_CODE = "checkpoint_unreadable"
+CHECKPOINT_UNREADABLE_MESSAGE_ZH = (
+    "会话存档读取失败，当前会话无法恢复。请新建会话继续使用；"
+    "原存档数据已保留，可用于问题排查。"
+)
+CHECKPOINT_UNREADABLE_MESSAGE_EN = (
+    "Failed to read the session checkpoint, so this session cannot be recovered. "
+    "Please create a new session to continue; the original checkpoint files are "
+    "kept for troubleshooting."
+)
+
+
+def resolve_checkpoint_unreadable_message() -> str:
+    """Return the user-facing checkpoint read failure text for the active language."""
+    try:
+        from openjiuwen.harness.prompts import resolve_language
+
+        language = resolve_language(
+            str(get_config().get("preferred_language", "zh")).strip().lower()
+        )
+    except Exception:
+        logger.debug(
+            "[JiuWenSwarmDeepAdapter] failed to resolve language for checkpoint message",
+            exc_info=True,
+        )
+        language = "zh"
+    return (
+        CHECKPOINT_UNREADABLE_MESSAGE_EN
+        if language.startswith("en")
+        else CHECKPOINT_UNREADABLE_MESSAGE_ZH
+    )
+
+
+class CheckpointUnavailableError(RuntimeError):
+    """Session checkpoint storage is unreadable; retrying the same session cannot recover it."""
+
+    code = CHECKPOINT_UNREADABLE_ERROR_CODE
+
+    def __init__(self, message: str | None = None):
+        super().__init__(
+            resolve_checkpoint_unreadable_message() if message is None else message
+        )
+
+
 def tenant_checkpoint_location(
     workspace_dir: Path, *, service_id: str | None, agent_id: str | None,
 ) -> tuple[Path, tuple[str, str]]:
@@ -50,6 +112,306 @@ def tenant_checkpoint_location(
 def legacy_sqlite_path(base_dir: Path) -> Path:
     """The file written by the local persistence provider for this scope."""
     return Path(base_dir) / "checkpoint.db"
+
+
+def _sqlite_primary_code(exc: sqlite3.Error) -> int | None:
+    """Return the primary SQLite error code exposed by Python 3.11+."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is None:
+        return None
+    try:
+        return int(code) & _SQLITE_PRIMARY_CODE_MASK
+    except (TypeError, ValueError):
+        return None
+
+
+def _first_error_line(value: Any, limit: int = 200) -> str:
+    lines = str(value or "").splitlines()
+    first = lines[0] if lines else ""
+    return first[:limit]
+
+
+def _iter_exception_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        chain.append(node)
+        stack.append(getattr(node, "__cause__", None))
+        stack.append(getattr(node, "__context__", None))
+        if isinstance(node, DBAPIError):
+            stack.append(node.orig)
+    return chain
+
+
+def is_sqlite_checkpoint_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` wraps a SQLite IO or corruption failure.
+
+    Classification relies on the driver exception type and its
+    ``sqlite_errorcode`` only, never on message text that business errors
+    could embed. Cancellation chains are never treated as storage failures.
+    """
+    chain = _iter_exception_chain(exc)
+    if any(isinstance(node, asyncio.CancelledError) for node in chain):
+        return False
+    for node in chain:
+        if not isinstance(node, sqlite3.Error):
+            continue
+        if _sqlite_primary_code(node) in _SQLITE_UNREADABLE_CODES:
+            return True
+    return False
+
+
+def sqlite_error_details(exc: BaseException) -> dict[str, Any]:
+    """Extract a log-safe summary of the SQLite driver error in ``exc``."""
+    for node in _iter_exception_chain(exc):
+        if not isinstance(node, sqlite3.Error):
+            continue
+        raw_code = getattr(node, "sqlite_errorcode", None)
+        if _sqlite_primary_code(node) not in _SQLITE_UNREADABLE_CODES:
+            continue
+        return {
+            "error_type": type(node).__name__,
+            "sqlite_code": raw_code,
+            "sqlite_name": str(getattr(node, "sqlite_errorname", "") or ""),
+            "error_message": _first_error_line(node),
+        }
+    return {
+        "error_type": type(exc).__name__,
+        "sqlite_code": None,
+        "sqlite_name": "",
+        "error_message": _first_error_line(exc),
+    }
+
+
+def _uses_enterprise_remote_checkpoint() -> bool:
+    """Mirror ``attach_enterprise_db_client_if_needed`` effective backend selection."""
+    if not is_enterprise():
+        return False
+    db_type = os.getenv("CHECKPOINT_DB_TYPE", "").strip().lower()
+    if not db_type or db_type == "sqlite":
+        return False
+    if not os.getenv("GATEWAY_DB_HOST", "").strip():
+        return False
+    from openjiuwen_runtime.foundation.db.utils import is_mysql, is_postgresql
+
+    return is_mysql(db_type) or is_postgresql(db_type)
+
+
+def _resolve_local_sqlite_checkpoint_path_from_env() -> Path | None:
+    if get_configured_checkpoint_type() != "persistence":
+        return None
+    if _uses_enterprise_remote_checkpoint():
+        return None
+    return legacy_sqlite_path(Path(get_checkpoint_dir()))
+
+
+def local_sqlite_checkpoint_path() -> Path | None:
+    """Return the process-default flat SQLite checkpoint path, if used.
+
+    ``AgentSession.pre_run`` resolves its checkpointer through
+    ``CheckpointerFactory.get_checkpointer()`` (the process default created by
+    ``ensure_persistent_checkpointer``), so the resolved path recorded at
+    initialization is authoritative. Re-resolving ``get_checkpoint_dir()`` per
+    request can drift to a tenant-bound workspace (for example
+    ``agent_office``) instead of the startup default (``agent_default``).
+    Adapter-local tenant checkpointers are not involved in that restore step.
+    """
+    if _shared_local_sqlite_checkpoint_path_resolved:
+        return _shared_local_sqlite_checkpoint_path
+    return _resolve_local_sqlite_checkpoint_path_from_env()
+
+
+_RECOVERY_SEGMENT_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+)
+
+
+def _safe_recovery_segment(session_id: str) -> str | None:
+    """Return a path-safe, deterministic directory segment for a session id.
+
+    Arbitrary ids (tenant-scoped, multi-byte, separator-bearing) are hashed into
+    a stable short token rather than written verbatim, so a hostile or unusual
+    ``session_id`` can never escape the recovery directory.
+    """
+    value = str(session_id or "").strip()
+    if not value or value in (".", ".."):
+        return None
+    if any(ch not in _RECOVERY_SEGMENT_CHARS for ch in value):
+        import hashlib
+
+        return "s-" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+    return value
+
+
+def recovery_checkpoint_dir(session_id: str) -> Path | None:
+    """Deterministic isolated checkpoint directory used to recover a session whose
+    shared local-SQLite archive row is unreadable.
+
+    Only meaningful for the local-SQLite persistence backend; returns ``None``
+    for remote / in-memory backends where per-session recovery is out of scope.
+    The directory is stable across requests and process restarts, so a recovered
+    session keeps accumulating its state on later turns instead of re-reading
+    the unreadable shared archive.
+    """
+    shared = local_sqlite_checkpoint_path()
+    if shared is None:
+        return None
+    segment = _safe_recovery_segment(session_id)
+    if segment is None:
+        return None
+    return shared.parent / "recovered" / segment
+
+
+async def build_recovery_checkpointer(session_id: str) -> Any | None:
+    """Create (or reopen) the isolated persistence checkpointer for a recovered session.
+
+    Returns ``None`` when per-session recovery is unavailable so callers fall
+    back to the explicit unreadable-checkpoint error.
+    """
+    base = recovery_checkpoint_dir(session_id)
+    if base is None:
+        return None
+    try:
+        conf = build_checkpointer_conf("persistence", base, tenant_scope=None)
+    except (OSError, CheckpointMigrationError):
+        return None
+    return await create_or_reuse_checkpointer("persistence", conf, base_dir=base)
+
+
+def _file_size(path: Path) -> int | None:
+    try:
+        return path.stat().st_size if path.is_file() else None
+    except OSError:
+        return None
+
+
+def _sync_sqlite_quick_check(db_path: Path) -> dict[str, str]:
+    """Read-only ``PRAGMA quick_check`` plus a coarse integrity verdict."""
+    try:
+        exists = db_path.is_file()
+    except OSError as exc:
+        return {
+            "integrity": "inconclusive",
+            "integrity_detail": f"stat failed: {_first_error_line(exc)}",
+        }
+    if not exists:
+        return {"integrity": "inconclusive", "integrity_detail": "database file missing"}
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {
+            "integrity": "inconclusive",
+            "integrity_detail": f"path resolve failed: {_first_error_line(exc)}",
+        }
+    try:
+        connection = sqlite3.connect(
+            uri,
+            uri=True,
+            timeout=_SQLITE_CHECK_TIMEOUT_SECONDS,
+        )
+    except sqlite3.Error as exc:
+        code = _sqlite_primary_code(exc)
+        return {
+            "integrity": "inconclusive",
+            "integrity_detail": f"open failed: code={code} {_first_error_line(exc)}",
+        }
+    try:
+        rows = connection.execute("PRAGMA quick_check").fetchall()
+    except sqlite3.Error as exc:
+        return _quick_check_failure("quick_check failed", exc)
+    finally:
+        try:
+            connection.close()
+        except sqlite3.Error as close_exc:
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] sqlite integrity connection close failed: %s",
+                close_exc,
+            )
+    healthy = len(rows) == 1 and str(rows[0][0]).lower() == "ok"
+    if healthy:
+        return {"integrity": "ok", "integrity_detail": "ok"}
+    problems = "; ".join(str(row[0]) for row in rows[:3])
+    return {
+        "integrity": "corrupt",
+        "integrity_detail": f"quick_check reported: {problems[:300]}",
+    }
+
+
+def _quick_check_failure(stage: str, exc: sqlite3.Error) -> dict[str, str]:
+    code = _sqlite_primary_code(exc)
+    integrity = "inconclusive" if code in _SQLITE_INCONCLUSIVE_CHECK_CODES else "corrupt"
+    return {
+        "integrity": integrity,
+        "integrity_detail": f"{stage}: code={code} {_first_error_line(exc)}",
+    }
+
+
+async def diagnose_sqlite_checkpoint_failure(
+    session_id: str,
+    exc: BaseException,
+) -> dict[str, Any]:
+    """Collect read-only diagnostics for a checkpoint read failure and log them."""
+    details = sqlite_error_details(exc)
+    diagnostic: dict[str, Any] = {"session_id": session_id, **details}
+    try:
+        db_path = local_sqlite_checkpoint_path()
+    except Exception as path_exc:  # noqa: BLE001 - diagnostics must not mask the read failure
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] failed to resolve local checkpoint path: %s",
+            path_exc,
+        )
+        db_path = None
+    if db_path is None:
+        diagnostic.update({
+            "path": "",
+            "db_bytes": None,
+            "wal_bytes": None,
+            "shm_bytes": None,
+            "integrity": "not_sqlite",
+            "integrity_detail": "non-local-sqlite backend",
+        })
+    else:
+        try:
+            check = await asyncio.to_thread(_sync_sqlite_quick_check, db_path)
+        except Exception as check_exc:  # noqa: BLE001 - diagnostics must not mask the read failure
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] checkpoint quick_check raised: %s",
+                check_exc,
+            )
+            check = {
+                "integrity": "inconclusive",
+                "integrity_detail": f"quick_check raised: {_first_error_line(check_exc)}",
+            }
+        diagnostic.update({
+            "path": str(db_path),
+            "db_bytes": _file_size(db_path),
+            "wal_bytes": _file_size(Path(f"{db_path}-wal")),
+            "shm_bytes": _file_size(Path(f"{db_path}-shm")),
+            **check,
+        })
+    logger.error(
+        "[JiuWenSwarmDeepAdapter] checkpoint storage read failed: "
+        "session_id=%s error_type=%s sqlite_code=%s sqlite_name=%s "
+        "integrity=%s integrity_detail=%s path=%s db_bytes=%s wal_bytes=%s "
+        "shm_bytes=%s message=%s",
+        diagnostic["session_id"],
+        diagnostic["error_type"],
+        diagnostic["sqlite_code"],
+        diagnostic["sqlite_name"],
+        diagnostic["integrity"],
+        diagnostic["integrity_detail"],
+        diagnostic["path"],
+        diagnostic["db_bytes"],
+        diagnostic["wal_bytes"],
+        diagnostic["shm_bytes"],
+        diagnostic["error_message"],
+    )
+    return diagnostic
 
 
 def _safe_get_config() -> dict[str, Any]:
@@ -276,6 +638,8 @@ _PERSISTENT_CHECKPOINTER_READY = False
 _shared_checkpoint_checkpointer: Any = None
 _shared_mysql_checkpoint_engine: Any = None
 _shared_postgresql_checkpoint_engine: Any = None
+_shared_local_sqlite_checkpoint_path: Path | None = None
+_shared_local_sqlite_checkpoint_path_resolved = False
 _OWNED_SQLITE_CHECKPOINTERS: WeakValueDictionary[int, Any] = WeakValueDictionary()
 _OWNED_SQLITE_CHECKPOINTERS_LOCK = threading.Lock()
 _JSONL_CHECKPOINTER_BY_ROOT: dict[
@@ -508,6 +872,9 @@ def reset_shared_checkpoint_for_tests() -> None:
     global _shared_checkpoint_checkpointer, _PERSISTENT_CHECKPOINTER_READY
     global _PERSISTENT_CHECKPOINTER_LOCK, _PERSISTENT_CHECKPOINTER_LOCK_LOOP
     global _shared_mysql_checkpoint_engine, _shared_postgresql_checkpoint_engine
+    global _shared_local_sqlite_checkpoint_path, _shared_local_sqlite_checkpoint_path_resolved
+    _shared_local_sqlite_checkpoint_path = None
+    _shared_local_sqlite_checkpoint_path_resolved = False
     _shared_checkpoint_checkpointer = None
     _PERSISTENT_CHECKPOINTER_READY = False
     _PERSISTENT_CHECKPOINTER_LOCK = None
@@ -834,6 +1201,20 @@ def _reuse_shared_checkpointer() -> Any:
     return checkpointer
 
 
+def _record_shared_sqlite_checkpoint_path(
+    checkpoint_type: str,
+    conf: dict[str, Any],
+) -> None:
+    """Record the exact local SQLite path chosen for the process default."""
+    global _shared_local_sqlite_checkpoint_path, _shared_local_sqlite_checkpoint_path_resolved
+    is_local_sqlite = checkpoint_type == "persistence" and conf.get("db_type") == "sqlite"
+    if is_local_sqlite and conf.get("db_client") is None:
+        _shared_local_sqlite_checkpoint_path = Path(str(conf.get("db_path", "")))
+    else:
+        _shared_local_sqlite_checkpoint_path = None
+    _shared_local_sqlite_checkpoint_path_resolved = True
+
+
 async def ensure_persistent_checkpointer() -> Any:
     """Ensure the process-wide default checkpointer is initialized per configuration.
 
@@ -881,6 +1262,7 @@ async def ensure_persistent_checkpointer() -> Any:
                 checkpoint_type,
                 conf,
             )
+            _record_shared_sqlite_checkpoint_path(checkpoint_type, conf)
 
             checkpointer = await create_or_reuse_checkpointer(
                 checkpoint_type,
