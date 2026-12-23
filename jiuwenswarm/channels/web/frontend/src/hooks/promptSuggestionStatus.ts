@@ -12,8 +12,8 @@ export function readCommittedRevision(payload: Record<string, unknown>): number 
 
 /**
  * A busy frame ends the open suggestion only when it is a current turn.
- * Frames without a revision keep the request-id rule. A committed frame whose
- * revision is still unknown, or not newer than the session baseline, is replay.
+ * Frames without a revision keep the request-id rule. Until a snapshot sets
+ * the session baseline, a committed frame is replay and must not finish the chip.
  */
 export function committedBusyEndsSuggestion(revision: number | null, known: number | undefined): boolean {
   if (revision === null) return true;
@@ -22,7 +22,7 @@ export function committedBusyEndsSuggestion(revision: number | null, known: numb
 }
 
 export function nextCommittedRevision(known: number | undefined, revision: number | null): number | undefined {
-  if (revision === null) return known;
-  if (known === undefined || revision > known) return revision;
+  if (revision === null || known === undefined) return known;
+  if (revision > known) return revision;
   return known;
 }

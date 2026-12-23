@@ -48,7 +48,7 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
   const accepted = useRef<Suggestion | null>(null);
   const unshown = useRef(new Map<string, Suggestion[]>());
   const completedRequests = useRef(new Map<string, string | null>());
-  // Latest committed revision seen for a session. Replay of an older status must not end a suggestion.
+  // Snapshot revision for a session. Status frames only advance a baseline the snapshot already set.
   const committedRevisions = useRef(new Map<string, number>());
   const enabled = useRef(false);
   // The session this page just sent in, until its request is running: a push meanwhile follows the
