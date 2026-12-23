@@ -12,8 +12,8 @@ from jiuwenswarm.common.ptc_config import (
 def test_ptc_bundle_marker_enables_both_switches(tmp_path):
     executable = tmp_path / "WorkSwarm"
     executable.touch()
-    (tmp_path / ".ptc-enabled").write_text("true\n", encoding="utf-8")
-    environ = {}
+    (tmp_path / ".ptc-enabled").write_text("PTC native runtime enabled\n", encoding="ascii")
+    environ = {PTC_ENABLED_ENV_VAR: "  ", PTC_STORE_ENABLED_ENV_VAR: "\t"}
 
     assert apply_ptc_bundle_marker(executable, environ) is True
     assert environ == {

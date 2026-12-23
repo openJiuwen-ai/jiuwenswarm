@@ -65,6 +65,7 @@ fi
 # 本文件已定义 PROJECT_ROOT（source 的函数依赖它）。
 source "$PROJECT_ROOT/scripts/build-runtimes.sh"
 source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
+source "$PROJECT_ROOT/scripts/macos-notary.sh"
 
 if ptc_build_enabled; then
   PTC_BUILD_ENABLED=true
@@ -220,6 +221,10 @@ fi
 # TUI 二进制、内置 node-runtime）仍是最省事的方式，会把所有可执行码一次性签掉。
 if [ "$DO_SIGN" = "1" ]; then
   printf '\n[6/9] Code sign the .app (hardened runtime + entitlements, --deep)...\n'
+  if [ "$SIGN_IDENTITY" != "-" ]; then
+    uv run --no-sync python "$PROJECT_ROOT/scripts/sign_transcription.py" \
+      "$APP_PATH/Contents/Resources/jiuwenswarm/resources" --identity "$SIGN_IDENTITY"
+  fi
   # Seal the embedded driver explicitly; --deep may skip code under Resources.
   native_bundle_name="$(uv run --no-sync python "$PROJECT_ROOT/scripts/build_computer_use.py")"
   native_bundle_found=0
@@ -244,7 +249,7 @@ fi
 if [ "$DO_NOTARIZE" = "1" ]; then
   printf '\n[7/9] Notarize the .app (submit to Apple + staple)...\n'
   ditto -c -k --keepParent "$APP_PATH" "$APP_PATH.zip"
-  xcrun notarytool submit "$APP_PATH.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  submit_for_notarization "$APP_PATH.zip" "$NOTARY_PROFILE"
   xcrun stapler staple "$APP_PATH"
   rm -f "$APP_PATH.zip"
   xcrun stapler validate "$APP_PATH"
@@ -265,12 +270,12 @@ if [ "$DO_SIGN" = "1" ]; then
   codesign --sign "$SIGN_IDENTITY" "$DMG_PATH"
 fi
 if [ "$DO_NOTARIZE" = "1" ]; then
-  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  submit_for_notarization "$DMG_PATH" "$NOTARY_PROFILE"
   xcrun stapler staple "$DMG_PATH"
   xcrun stapler validate "$DMG_PATH"
-fi
-# Gatekeeper 评估（公证后应 accepted, source=Notarized Developer ID）
-if [ "$DO_SIGN" = "1" ]; then
+  spctl -a -t open --context context:primary-signature -v "$DMG_PATH"
+elif [ "$DO_SIGN" = "1" ]; then
+  # A signed local build has no notarization ticket.
   spctl -a -t open --context context:primary-signature -v "$DMG_PATH" 2>&1 || true
 fi
 

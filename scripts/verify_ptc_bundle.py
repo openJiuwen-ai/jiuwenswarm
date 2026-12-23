@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 from pathlib import Path
@@ -10,6 +11,16 @@ import sys
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+async def _run_probe(session) -> None:
+    # Loading the extension alone does not exercise V8 in the packaged process.
+    loop = asyncio.get_running_loop()
+    result = loop.create_future()
+    session.start(loop, "return 6 * 7;", "[]", result.set_result)
+    outcome = await asyncio.wait_for(asyncio.shield(result), timeout=15)
+    if not outcome.ok or outcome.return_value_json != "42":
+        raise RuntimeError(f"Frozen PTC JavaScript execution failed: {outcome}")
 
 
 def verify_ptc_bundle() -> Path:
@@ -32,13 +43,10 @@ def verify_ptc_bundle() -> Path:
         raise RuntimeError(f"Bundled PTC native extension is missing: {origin}")
 
     session = module.NativeV8Session(memory_limit_mb=16, oom_headroom_mb=4)
-    close = getattr(session, "close", None)
     try:
-        if not callable(getattr(session, "start", None)) or not callable(close):
-            raise RuntimeError("Bundled PTC native extension has an incompatible API")
+        asyncio.run(_run_probe(session))
     finally:
-        if callable(close):
-            close()
+        session.close()
     return origin
 
 

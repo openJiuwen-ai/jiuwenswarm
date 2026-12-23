@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
-import json
-import importlib.util
 from pathlib import Path
 
 import pytest
 
+from jiuwenswarm.common.ptc_config import _TRUE_STRINGS, apply_ptc_bundle_marker
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 PTC_BUILD_MODULE = PROJECT_ROOT / "scripts" / "build-ptc-v8.psm1"
@@ -155,6 +155,14 @@ def test_macos_builds_use_shared_ptc_native_helper_and_enable_darwin_spec() -> N
         assert source.index("build_ptc_native") < source.index("pyinstaller")
 
 
+def test_shell_wheel_build_uses_optional_ptc_helper() -> None:
+    source = (PROJECT_ROOT / "scripts" / "build.sh").read_text(encoding="utf-8")
+    assert 'source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"' in source
+    start = source.index("if ptc_build_enabled; then")
+    assert 'build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"' in source[start:source.index("\nfi", start)]
+    assert source.index("uv sync") < start < source.index("python -m build --wheel")
+
+
 def test_macos_builds_verify_ptc_inside_the_frozen_backend() -> None:
     verifier = PROJECT_ROOT / "scripts" / "verify_ptc_bundle.py"
     assert verifier.is_file()
@@ -187,7 +195,7 @@ def test_frozen_entry_applies_ptc_marker_without_overriding_explicit_values() ->
     config = (PROJECT_ROOT / "jiuwenswarm" / "common" / "ptc_config.py").read_text(
         encoding="utf-8"
     )
-    assert "apply_ptc_bundle_marker(sys.executable)" in entry
+    assert entry.count("apply_ptc_bundle_marker(sys.executable)") == 1
     assert "marker_path = Path(executable).resolve().parent / \".ptc-enabled\"" in config
     assert "if not target.get(PTC_ENABLED_ENV_VAR, \"\").strip()" in config
     assert "if not target.get(PTC_STORE_ENABLED_ENV_VAR, \"\").strip()" in config
@@ -197,7 +205,6 @@ def test_ptc_marker_is_written_only_after_native_build_and_consumed_by_frozen_en
     build_exe = (PROJECT_ROOT / "scripts" / "build-exe.ps1").read_text(encoding="utf-8")
     electron = (PROJECT_ROOT / "scripts" / "build-electron-exe.ps1").read_text(encoding="utf-8")
     macos_electron = (PROJECT_ROOT / "scripts" / "build-electron-exe.sh").read_text(encoding="utf-8")
-    entry = (PROJECT_ROOT / "scripts" / "jiuwenswarm_exe_entry.py").read_text(encoding="utf-8")
 
     for source in (build_exe, electron):
         assert '".ptc-enabled"' in source
@@ -212,8 +219,6 @@ def test_ptc_marker_is_written_only_after_native_build_and_consumed_by_frozen_en
     assert electron.index('$PtcRuntimeEnabled = $PtcBuildEnabled') < electron.index('Set-Content -LiteralPath $PtcMarkerPath')
     assert 'cp "$DESKTOP_DIR/ptc_runtime.cjs" "$APP_DIR/"' in macos_electron
     assert 'REQUIRED_FILES=(main.cjs ptc_runtime.cjs' in macos_electron
-    assert 'frozen_executable.parent / ".ptc-enabled"' in entry
-    assert 'if not os.environ.get(variable, "").strip()' in entry
 
 
 @pytest.mark.parametrize("build_enabled", [True, False])
@@ -277,85 +282,28 @@ def test_electron_reuse_backend_preserves_packaged_ptc_capability(
         assert (backend / ".ptc-enabled").is_file() == build_enabled
 
 
-def test_electron_ptc_marker_enables_backend_environment(tmp_path: Path) -> None:
+@pytest.mark.parametrize("marker", [*sorted(_TRUE_STRINGS), "PTC native runtime enabled", "false", ""])
+@pytest.mark.parametrize("override", ["", "false"])
+def test_electron_ptc_marker_matches_frozen_backend(tmp_path: Path, marker: str, override: str) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js is required to verify the Electron startup helper")
 
-    resources = tmp_path / "resources"
-    backend = resources / "backend"
-    backend.mkdir(parents=True)
-    (backend / ".ptc-enabled").write_text("PTC native runtime enabled\n", encoding="ascii")
+    backend = tmp_path / "backend"
+    backend.mkdir()
+    (backend / ".ptc-enabled").write_text(marker + "\n", encoding="ascii")
     helper = PROJECT_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "ptc_runtime.cjs"
-    script = (
-        "const { applyPackagedPtcEnvironment } = require(%s);"
-        "const result = applyPackagedPtcEnvironment({}, { isPackaged: true, resourcesPath: %s });"
-        "process.stdout.write(JSON.stringify(result));"
-        % (json.dumps(str(helper)), json.dumps(str(resources)))
+    env = {PTC_ENV_VAR: override, PTC_STORE_ENV_VAR: override}
+    script = """
+        const { applyPackagedPtcEnvironment } = require(process.argv[1]);
+        const result = applyPackagedPtcEnvironment(JSON.parse(process.argv[2]), {
+            isPackaged: true, resourcesPath: process.argv[3],
+        });
+        process.stdout.write(JSON.stringify(result));
+    """
+    result = subprocess.run(
+        [node, "-e", script, str(helper), json.dumps(env), str(tmp_path)],
+        check=True, capture_output=True, text=True,
     )
-    result = subprocess.run([node, "-e", script], check=False, capture_output=True, text=True)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == '{"JIUWENSWARM_PTC_ENABLED":"true","JIUWENSWARM_PTC_STORE_ENABLED":"true"}'
-
-
-def test_electron_ptc_marker_does_not_override_explicit_environment(tmp_path: Path) -> None:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node.js is required to verify the Electron startup helper")
-
-    resources = tmp_path / "resources"
-    backend = resources / "backend"
-    backend.mkdir(parents=True)
-    (backend / ".ptc-enabled").write_text("enabled\n", encoding="ascii")
-    helper = PROJECT_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "ptc_runtime.cjs"
-    script = (
-        "const { applyPackagedPtcEnvironment } = require(%s);"
-        "const result = applyPackagedPtcEnvironment(%s, { isPackaged: true, resourcesPath: %s });"
-        "process.stdout.write(JSON.stringify(result));"
-        % (
-            json.dumps(str(helper)),
-            json.dumps({PTC_ENV_VAR: "false", PTC_STORE_ENV_VAR: "false"}),
-            json.dumps(str(resources)),
-        )
-    )
-    result = subprocess.run([node, "-e", script], check=False, capture_output=True, text=True)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == '{"JIUWENSWARM_PTC_ENABLED":"false","JIUWENSWARM_PTC_STORE_ENABLED":"false"}'
-
-
-def test_frozen_entry_ptc_marker_enables_backend_environment(tmp_path: Path, monkeypatch) -> None:
-    package_dir = tmp_path / "package"
-    package_dir.mkdir()
-    (package_dir / ".ptc-enabled").write_text("enabled\n", encoding="ascii")
-    entry_path = PROJECT_ROOT / "scripts" / "jiuwenswarm_exe_entry.py"
-    spec = importlib.util.spec_from_file_location("jiuwenswarm_exe_entry_test", entry_path)
-    assert spec and spec.loader
-    entry = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(entry)
-
-    monkeypatch.delenv(PTC_ENV_VAR, raising=False)
-    monkeypatch.delenv(PTC_STORE_ENV_VAR, raising=False)
-    entry._apply_packaged_ptc_environment(package_dir / "workswarm.exe")
-
-    assert os.environ[PTC_ENV_VAR] == "true"
-    assert os.environ[PTC_STORE_ENV_VAR] == "true"
-
-
-def test_frozen_entry_ptc_marker_replaces_blank_environment_values(tmp_path: Path, monkeypatch) -> None:
-    package_dir = tmp_path / "package"
-    package_dir.mkdir()
-    (package_dir / ".ptc-enabled").write_text("enabled\n", encoding="ascii")
-    entry_path = PROJECT_ROOT / "scripts" / "jiuwenswarm_exe_entry.py"
-    spec = importlib.util.spec_from_file_location("jiuwenswarm_exe_entry_blank_test", entry_path)
-    assert spec and spec.loader
-    entry = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(entry)
-
-    monkeypatch.setenv(PTC_ENV_VAR, " \t")
-    monkeypatch.setenv(PTC_STORE_ENV_VAR, "\n")
-    entry._apply_packaged_ptc_environment(package_dir / "workswarm.exe")
-
-    assert os.environ[PTC_ENV_VAR] == "true"
-    assert os.environ[PTC_STORE_ENV_VAR] == "true"
+    apply_ptc_bundle_marker(backend / "workswarm", env)
+    assert json.loads(result.stdout) == env
