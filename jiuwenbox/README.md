@@ -410,11 +410,12 @@ not enabled.
 It is based on `enterprise-policy.yaml` and sets `name: server-lite`,
 `runtime: lite`, and `network.mode: isolated`. With `egress.default: deny`
 and an empty allow-list, the Lite proxy blocks outbound TCP connections
-except DNS (TCP/UDP 53); configure explicit `allowed_domains`, `allowed_ips`
-and `allowed_ports` to allow required destinations. The bundled egress policy
-also blocks `169.254.169.254/32` (cloud metadata). Deployments that require
-direct access to the pod network can set `network.mode: host`. Keep `cgroup`
-empty. Deployment packages select this file with
+except TCP 53 (DNS), matching the Lite implementation; UDP traffic does not
+go through the Lite TCP proxy and is not covered by this exception. Configure
+explicit `allowed_domains`, `allowed_ips` and `allowed_ports` to allow required
+destinations. The bundled egress policy also blocks `169.254.169.254/32`
+(cloud metadata). Deployments that require direct access to the pod network
+can set `network.mode: host`. Keep `cgroup` empty. Deployment packages select this file with
 `SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
 bwrap still require on-site validation.
 
