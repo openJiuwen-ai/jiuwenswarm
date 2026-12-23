@@ -332,7 +332,7 @@ def test_non_enterprise_adapter_applies_memory_patch_only(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(deep_mod, "is_enterprise", lambda: False)
     monkeypatch.setattr(
-        deep_mod, "apply_mcp_call_timeout_patch", lambda: None
+        deep_mod, "ensure_mcp_transport_patches", lambda: None
     )
     monkeypatch.setattr(
         deep_mod, "apply_deepagent_task_plan_binding_patch", lambda: None
@@ -366,7 +366,7 @@ def test_enterprise_adapter_applies_memory_patches(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(deep_mod, "is_enterprise", lambda: True)
     monkeypatch.setattr(
-        deep_mod, "apply_mcp_call_timeout_patch", lambda: None
+        deep_mod, "ensure_mcp_transport_patches", lambda: None
     )
     monkeypatch.setattr(
         deep_mod, "apply_deepagent_task_plan_binding_patch", lambda: None

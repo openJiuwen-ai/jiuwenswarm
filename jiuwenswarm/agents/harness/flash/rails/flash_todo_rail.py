@@ -525,10 +525,10 @@ class FlashTodoRail(DeepAgentRail):
             await self.finish_close(ctx)
 
     async def finish_close(self, ctx, guard=None):
-        # 两方 before_model_call 都已执行，此时才能区分单方票据和共享正文。
         gate = self._close_gate
         scrub = self._refusal_scrub
-        gate.join_delivery_hold(ctx)
+        if guard is None:
+            gate.join_delivery_hold(ctx)
         if self._waiting_or_stopped(ctx):
             await gate.finish(ctx.session, dropped=False)
             await scrub.finish(ctx.session, dropped=False)
@@ -536,8 +536,8 @@ class FlashTodoRail(DeepAgentRail):
         if self._replace_canned_refusal(ctx):
             # 先丢掉挂起的拒答原文，再写提示。顺序反了会被同一次 hold 一起丢掉。
             await gate.finish(ctx.session, dropped=True)
-            coordinator = round_hold_coordinator(ctx)
-            if coordinator.pending:
+            coordinator = round_hold_coordinator(ctx) if guard is None else None
+            if coordinator is not None and coordinator.pending:
                 # 强制收尾后不能等后续钩子。先丢弃交付侧仍扣住的拒答，
                 # 否则 task.complete 会提前冲出原文，替换提示也会被缓冲。
                 coordinator.declare("todo", "drop")

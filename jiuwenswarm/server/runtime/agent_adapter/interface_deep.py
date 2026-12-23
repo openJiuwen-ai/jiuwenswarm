@@ -43,6 +43,7 @@ from openjiuwen.core.foundation.tool import ToolCard, McpServerConfig
 from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
+from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer
 from openjiuwen.core.single_agent import AgentCard, ReActAgentConfig
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.sys_operation import (
@@ -131,6 +132,7 @@ from openjiuwen.harness.workspace.workspace import Workspace, WorkspaceNode
 from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
+from jiuwenswarm.server.runtime import chat_startup
 from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
     DEFAULT_STATUSLINE_SETUP_MAX_ITERATIONS,
     STATUSLINE_SETUP_AGENT_TYPE,
@@ -292,6 +294,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     _gateway_db_pool_kwargs,
     attach_enterprise_db_client_if_needed,
     build_checkpointer_conf,
+    check_jsonl_migration,
     create_or_reuse_checkpointer,
     ensure_persistent_checkpointer,
     format_checkpointer_log_target,
@@ -571,6 +574,7 @@ from jiuwenswarm.agents.harness.common.tools.todo_compat import (
     install_todo_modify_compat_patch,
 )
 from jiuwenswarm.common.openjiuwen_rail_compat import (
+    attach_output_accepts_steal,
     call_attach_output,
     filter_unsupported_kwargs,
     install_evolution_rail_kwargs_compat,
@@ -865,6 +869,8 @@ from jiuwenswarm.common.mcp_config import (
     bind_active_office_claw_mcp_tools,
     build_mcp_server_config,
     clear_agent_office_claw_tool_ids,
+    close_request_mcp_discovery,
+    ensure_mcp_transport_patches,
     extract_enabled_mcp_server_entries,
     extract_office_claw_mcp,
     extract_request_mcp_servers,
@@ -882,6 +888,8 @@ from jiuwenswarm.common.mcp_config import (
     release_request_scoped_mcp_sessions,
     revoke_live_office_claw_allowlist,
     set_agent_office_claw_tool_ids,
+    start_request_mcp_discovery,
+    take_request_mcp_discovery,
     unregister_live_office_claw_tool_instance,
     validate_office_claw_mcp_config,
     _positive_timeout_s,
@@ -904,10 +912,8 @@ from jiuwenswarm.common.mcp_server_registry import (
 from jiuwenswarm.server.runtime.agent_adapter.deepagent_task_plan_binding_patch import (
     apply_deepagent_task_plan_binding_patch,
 )
-from jiuwenswarm.common.mcp_call_timeout_patch import apply_mcp_call_timeout_patch
 from jiuwenswarm.common.task_loop_config import resolve_task_loop_completion_timeout
 from jiuwenswarm.server.runtime.mcp.apps import apply_mcp_apps_patch
-from jiuwenswarm.common.mcp_http_hook import apply_mcp_http_auth_patch
 from jiuwenswarm.common.mcp_tool_list_refresh_patch import (
     apply_mcp_tool_list_refresh_patch,
     refresh_registered_mcp_tool_lists,
@@ -1216,6 +1222,12 @@ class JiuWenSwarmDeepAdapter:
     _deepresearch_requires_todo_owner: ClassVar[bool] = False
     # 只有实际 Flash Adapter 延迟图片 SDK 初始化，其他 Adapter 在构造时完成。
     _defer_image_sdk_imports: ClassVar[bool] = False
+    # chat.send 接管 output lease 的代际计数，接管方在抢占生效前自增；持有 lease 的流在流末
+    # 比对"自己拿到 lease 时的代际"即可得知已被接管。作用域与 lease 一致——都是本 adapter 的
+    # DeepAgent 实例：共享同一实例的多个会话之间也会互相接管，被打断的流同样需要得到提示，
+    # 所以不能按 session 分键。声明为类级默认值：单测与重建路径会绕过 __init__ 构造实例，
+    # 而每个请求的流末都会读取它。
+    _output_steal_generation: int = 0
     SESSION_ADAPTER_IDLE_TTL_SEC = _session_adapter_idle_ttl_default()
     SESSION_ADAPTER_EVICT_BATCH_SIZE = 3
     SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC = 30.0
@@ -1278,23 +1290,23 @@ class JiuWenSwarmDeepAdapter:
 
             _ensure_image_dependencies()
 
-        # Apply the MCP per-call timeout patch once per process: remote HTTP
-        # call_tool/list_tools use asyncio.wait_for (not anyio.fail_after on
-        # the transport; that collides with SDK cancel scopes). Timeout force-
-        # invalidates the session so the next call can reconnect
-        # (TC_MCP_CALL_014). AbilityManager __init_subclass__ hook is a
-        # classmethod. Honors config ``timeout_s``. Idempotent (_PATCHED).
-        apply_mcp_call_timeout_patch()
+        ensure_mcp_transport_patches()
+        # web_flash's fetch timeout may be written nested (``fetch.timeout_seconds``);
+        # agent-core's argument-timeout resolver reads only top-level keys, so a
+        # nested declaration used to fall back to the 300s default. Wrap the
+        # resolver once per process (Flash calls web_flash directly, so no rail
+        # sits in between). Idempotent; skipped on a runtime without the hook.
+        from jiuwenswarm.agents.harness.flash.tools.web_flash_deadline_patch import (
+            apply_web_flash_deadline_patch,
+        )
+
+        apply_web_flash_deadline_patch()
         # MCP Apps: tag UI-linked MCP tool results with an ``mcp_app`` block
         # (resourceUri + raw CallToolResult) for the web renderer. Idempotent.
         apply_mcp_apps_patch()
         # 企业 MCP 模板：远端 list_tools 结果可按 TTL 刷新进 ResourceMgr，
         # 避免会话中途新加工具一直看不到。幂等。
         apply_mcp_tool_list_refresh_patch()
-        # MCP HTTP 出口埋点（before_mcp_http）：扩展可逐请求改写发往 MCP 的
-        # 鉴权头（短时令牌 / 每请求签名）。协议头与 Content-Type 等由宿主保留。
-        # 幂等；扩展未注册时零副作用。
-        apply_mcp_http_auth_patch()
         # 绑定交互续轮的 task id 到 TaskPlan 任务，使外层循环收敛。幂等。
         apply_deepagent_task_plan_binding_patch()
         self._instance: DeepAgent | None = None
@@ -1655,6 +1667,8 @@ class JiuWenSwarmDeepAdapter:
         project_dir: str | None,
     ) -> None:
         """Persist diagnostic Git/runtime state without delaying chat handling."""
+        if chat_startup.mock_checkpoint.get() is not None:
+            return
         # Some lightweight adapters are restored or constructed without the
         # full initializer (including focused rail tests). Treat the missing
         # diagnostic-task slot as idle; runtime-state persistence must never
@@ -1812,14 +1826,21 @@ class JiuWenSwarmDeepAdapter:
         """Wire adapter-local checkpointer into rails (align with test/jiuwenclaw)."""
         stream_rail = getattr(self, "_stream_event_rail", None)
         checkpointer = getattr(self, "_checkpointer", None)
+        check_jsonl_migration(checkpointer)
         if stream_rail is not None and checkpointer is not None:
             stream_rail.set_checkpointer(checkpointer)
 
     def _get_adapter_checkpointer(self) -> Any:
         """Prefer instance checkpointer; fall back to process default only if unset."""
-        if self._checkpointer is not None:
-            return self._checkpointer
-        return CheckpointerFactory.get_checkpointer()
+        cp = self._checkpointer if self._checkpointer is not None else CheckpointerFactory.get_checkpointer()
+        check_jsonl_migration(cp)
+        return cp
+
+    def _jsonl_scope(self):
+        """A pooled agent's supervisor and temporary sessions must use the rail's handle pool."""
+        cp = getattr(self, "_checkpointer", None)
+        check_jsonl_migration(cp)
+        return CheckpointerFactory.use_checkpointer(cp) if isinstance(cp, JsonlCheckpointer) else nullcontext()
 
     def _new_session_scoped_adapter(
         self,
@@ -2542,11 +2563,14 @@ class JiuWenSwarmDeepAdapter:
     ) -> "JiuWenSwarmDeepAdapter":
         """Return the session-owned adapter, creating and initializing it once."""
         if self._is_session_scoped_adapter:
+            check_jsonl_migration(getattr(self, "_checkpointer", None))
             self._touch_session_adapter(session_id)
             return self
 
         sid = _session_adapter_key(session_id)
         lock = self._session_adapter_lock(sid)
+        if request is not None:
+            start_request_mcp_discovery(request)
         emit_timing("session_prepare_start", request_id=getattr(request, "request_id", None), session_id=sid)
         lock_requested_at = time.monotonic()
         background_reloading = sid in self._prepared_reloading_sessions()
@@ -2588,6 +2612,7 @@ class JiuWenSwarmDeepAdapter:
                 existing = None
             if existing is not None:
                 # 准备实例第一次被取用即转为普通会话实例，作废未使用回收。
+                check_jsonl_migration(getattr(existing, "_checkpointer", None))
                 was_prepared = self._forget_prepared_session(sid)
                 stale = (
                     self._session_adapter_versions.get(sid, 0)
@@ -4131,11 +4156,17 @@ class JiuWenSwarmDeepAdapter:
         *,
         skip_office_claw: bool = False,
     ) -> str:
+        # Also cover direct callers and profiles updated during registry discovery.
+        start_request_mcp_discovery(request)
         for server_name, server_config in request_mcp_servers.items():
             if server_name == "office-claw" and skip_office_claw:
                 continue
             try:
-                tool_defs, params = await list_request_mcp_server_tools(server_name, server_config)
+                pending = take_request_mcp_discovery(request.request_id, server_name, server_config)
+                emit_timing("mcp_connector_start", request_id=request.request_id, server=server_name,
+                            prefetched=pending is not None)
+                tool_defs, params = await (pending or list_request_mcp_server_tools(server_name, server_config))
+                emit_timing("mcp_connector_end", request_id=request.request_id, server=server_name)
             except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] request-scoped MCP connector discovery failed: "
@@ -4314,6 +4345,9 @@ class JiuWenSwarmDeepAdapter:
                     request, request_mcp_servers, buffers,
                     skip_office_claw=office_claw_config is not None,
                 )
+            if request_mcp_servers and (server_names or office_claw_config is not None):
+                # Tool profiles can inject connectors after the initial request hook.
+                start_request_mcp_discovery(request)
             if server_names:
                 invocation_id = await self._append_registry_mcp_server_tools(
                     request, server_names, buffers,
@@ -4690,6 +4724,8 @@ class JiuWenSwarmDeepAdapter:
     async def _register_mcp_servers_from_config(
         self, config_base: dict[str, Any], *, tag: str = "agent.main"
     ) -> None:
+        if chat_startup.mock_checkpoint.get() is not None:
+            return
         enabled_entries = self._extract_enabled_mcp_server_entries(config_base)
         for entry in enabled_entries:
             cfg = self._build_mcp_server_config(entry)
@@ -5442,6 +5478,8 @@ class JiuWenSwarmDeepAdapter:
 
     async def set_checkpoint(self) -> None:
         """Create / reuse a per-agent checkpointer under ``workspace_{key}/.checkpoint``."""
+        if self._checkpointer is None:
+            self._checkpointer = chat_startup.mock_checkpoint.get()
         if self._checkpointer is not None:
             self._bind_checkpointer_to_rails()
             return
@@ -5465,6 +5503,14 @@ class JiuWenSwarmDeepAdapter:
                 else:
                     checkpoint_path = Path(get_checkpoint_dir())
                     tenant_scope = None
+                if checkpoint_type == "jsonl" and tenant_scope in (None, ("default", "default")):
+                    from jiuwenswarm.server.runtime.chat_startup import prepared_checkpointer
+
+                    prepared = prepared_checkpointer(checkpoint_path, tenant_scope)
+                    if prepared is not None:
+                        self._checkpointer = prepared
+                        self._bind_checkpointer_to_rails()
+                        return
 
                 conf = build_checkpointer_conf(
                     checkpoint_type,
@@ -11144,6 +11190,20 @@ class JiuWenSwarmDeepAdapter:
                     await asyncio.sleep(0)
                     return
 
+                # The tenant, permissions, thread and workspace are now bound. Neither
+                # read depends on constructing the agent or registering its tools.
+                if mode == "flash" and self._is_session_scoped_adapter and bootstrap_request is not None:
+                    chat_startup.warm_plan_pause_path(
+                        bootstrap_request, self._parent_session_id, self._workspace_dir, self._checkpointer,
+                    )
+                    if self._external_memory_rail is None:
+                        try:
+                            chat_startup.prepare_cloud_recall(self, bootstrap_request)
+                        except Exception:
+                            logger.warning("Cloud recall warmup skipped", exc_info=True)
+                        if self._external_memory_rail is not None:
+                            await asyncio.sleep(0)
+
                 self._refresh_multimodal_configs(config_base)
 
                 if (
@@ -13067,11 +13127,12 @@ class JiuWenSwarmDeepAdapter:
             raise RuntimeError("DeepAgent instance is not initialized")
         from openjiuwen.core.session.agent import create_agent_session
 
-        session = create_agent_session(
-            session_id=session_id,
-            card=getattr(self._instance, "card", None),
-        )
-        await session.pre_run(inputs={})
+        with self._jsonl_scope():
+            session = create_agent_session(
+                session_id=session_id,
+                card=getattr(self._instance, "card", None),
+            )
+            await session.pre_run(inputs={})
         emit_timing("session_pre_run_done", session_id=session_id)
         # Bind env overlay and session id so the DeepAgent supervisor task
         # (created by start() via asyncio.create_task) copies them. One
@@ -13081,7 +13142,8 @@ class JiuWenSwarmDeepAdapter:
         log_bind = bind_log_session(session_id)
         ns_token, overlay_token, wk_token = self._bind_request_env_overlay()
         try:
-            await self._instance.start(session=session)
+            with self._jsonl_scope():
+                await self._instance.start(session=session)
             logger.info(
                 "[JiuWenSwarmDeepAdapter] start completed: session_id=%s",
                 session_id,
@@ -13726,9 +13788,13 @@ class JiuWenSwarmDeepAdapter:
                 if runtime_session is not None:
                     _paused_cheap, _ = read_plan_pause_from_session(runtime_session)
                 if not _paused_cheap:
-                    _paused_cheap, _ = read_plan_pause_from_file(
-                        Path(self._workspace_dir), session_id
+                    emit_timing("plan_pause_read_start", request_id=getattr(request, "request_id", None),
+                                session_id=session_id)
+                    _paused_cheap, _ = await asyncio.to_thread(
+                        read_plan_pause_from_file, Path(self._workspace_dir), session_id
                     )
+                    emit_timing("plan_pause_read_end", request_id=getattr(request, "request_id", None),
+                                session_id=session_id, paused=_paused_cheap)
             except Exception as _exc:  # noqa: BLE001 - 判定失败退回全量路径
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] plan pause light check failed, "
@@ -13740,8 +13806,10 @@ class JiuWenSwarmDeepAdapter:
                 return
 
         from openjiuwen.core.session.agent import create_agent_session
-        session = create_agent_session(session_id=session_id, card=self._instance.card)
-        await session.pre_run(inputs=None)
+        with self._jsonl_scope():
+            session = create_agent_session(session_id=session_id, card=self._instance.card)
+            await session.pre_run(inputs=None)
+        read_only = False
         try:
             # 哨兵：已有其他恢复机制注入则跳过。经 SessionFlagProxy 同时查
             # 临时 session（磁盘态）与运行时 session（in-memory 态），避免
@@ -13755,9 +13823,13 @@ class JiuWenSwarmDeepAdapter:
             # CP may have been overwritten by the aborted stream; fall back to disk.
             if not paused:
                 try:
-                    paused, snapshot = read_plan_pause_from_file(
-                        Path(self._workspace_dir), session_id
+                    emit_timing("plan_pause_read_start", request_id=getattr(request, "request_id", None),
+                                session_id=session_id)
+                    paused, snapshot = await asyncio.to_thread(
+                        read_plan_pause_from_file, Path(self._workspace_dir), session_id
                     )
+                    emit_timing("plan_pause_read_end", request_id=getattr(request, "request_id", None),
+                                session_id=session_id, paused=paused)
                 except Exception as file_exc:
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] read plan pause file failed session=%s: %s",
@@ -13765,6 +13837,7 @@ class JiuWenSwarmDeepAdapter:
                         file_exc,
                     )
             if not paused:
+                read_only = True
                 return
 
             state = self._instance.load_state(session)
@@ -13805,7 +13878,10 @@ class JiuWenSwarmDeepAdapter:
                 exc_info=True,
             )
         finally:
-            await session.post_run()
+            if read_only and isinstance(getattr(self, "_checkpointer", None), JsonlCheckpointer):
+                await session.close_stream()
+            else:
+                await session.post_run()
 
     async def prepare_interrupt_resume_for_request(self, request: AgentRequest) -> None:
         """On agent.plan continue/resume: inject todo resume guidance when active todos exist."""
@@ -13819,9 +13895,10 @@ class JiuWenSwarmDeepAdapter:
         # _interaction_session 是 before_invoke 实际读取的运行时 session，
         # 透传让哨兵标志落在 before_invoke 看得到的地方。
         runtime_session = getattr(self._instance, "_interaction_session", None)
-        await prepare_interrupt_resume_for_request(
-            self, request, runtime_session=runtime_session
-        )
+        with self._jsonl_scope():
+            await prepare_interrupt_resume_for_request(
+                self, request, runtime_session=runtime_session
+            )
 
     async def prepare_stale_todo_cleanup_for_new_request(self, request: AgentRequest) -> bool:
         """Bump the todo generation token before a fresh non-resume user turn."""
@@ -13835,11 +13912,13 @@ class JiuWenSwarmDeepAdapter:
         # _interaction_session 是 before_invoke 实际读取的运行时 session。
         # 把它透传给清理逻辑，让 generation token 落在广播层看得到的地方。
         runtime_session = getattr(self._instance, "_interaction_session", None)
-        return await prepare_stale_todo_cleanup_for_request(
-            request,
-            agent_card=self._instance.card,
-            runtime_session=runtime_session,
-        )
+        with self._jsonl_scope():
+            return await prepare_stale_todo_cleanup_for_request(
+                request,
+                agent_card=self._instance.card,
+                runtime_session=runtime_session,
+                allow_overlap=self._is_session_scoped_adapter and self._session_instance_mode == "flash",
+            )
 
     async def _freeze_checkpoint_before_abort(
         self,
@@ -13930,8 +14009,9 @@ class JiuWenSwarmDeepAdapter:
 
         try:
             from openjiuwen.core.session.agent import create_agent_session
-            session = create_agent_session(session_id=session_id, card=self._instance.card)
-            await session.pre_run(inputs=None)
+            with self._jsonl_scope():
+                session = create_agent_session(session_id=session_id, card=self._instance.card)
+                await session.pre_run(inputs=None)
             # 清理/落终态统一走 flag proxy：临时 session（post_agent_execute
             # 落盘 checkpointer）与运行时 _interaction_session（内存态）同时
             # 生效——这些标志标记时均经 proxy 双写，只清临时 session 会在
@@ -14561,6 +14641,14 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.common.chat_final import reasoning_only_empty_reply_fallback_text
 
         return reasoning_only_empty_reply_fallback_text(self._resolve_runtime_language())
+
+    def _output_stolen_fallback(self) -> str:
+        if self._resolve_runtime_language() == "en":
+            return (
+                "This turn was interrupted by a newer message. "
+                "Please refer to the reply to that message."
+            )
+        return "本轮已被新消息打断，请以新任务的回复为准。"
 
 
     def _fill_reasoning_only_empty_final_if_needed(
@@ -17515,7 +17603,8 @@ class JiuWenSwarmDeepAdapter:
                         request_id=request.request_id, channel_id=request.channel_id,
                         ok=False, payload=stopping_error, metadata=request.metadata,
                     )
-                if not is_team_control_continuation(request, inputs.get("query")):
+                if (chat_startup.mock_checkpoint.get() is None
+                        and not is_team_control_continuation(request, inputs.get("query"))):
                     try:
                         emit_timing(
                             "mcp_register_start", request_id=request.request_id, session_id=request.session_id,
@@ -17543,7 +17632,8 @@ class JiuWenSwarmDeepAdapter:
                 _LLM_TRACE_ITERATION.reset(_early_trace_iter)
                 _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
                 try:
-                    await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
+                    if chat_startup.mock_checkpoint.get() is None:
+                        await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
                 finally:
                     await self._evict_idle_session_adapters()
 
@@ -17984,6 +18074,11 @@ class JiuWenSwarmDeepAdapter:
                 steal_output = self._should_steal_output_lease(
                     request.params, req_method=request.req_method
                 )
+                # 与流式路径同一规则：运行时不支持 steal 时不会发生接管，不自增；这里的
+                # 非流式请求同样可能接管一条正在输出的流，所以真实接管前必须自增。
+                steal_output = steal_output and attach_output_accepts_steal(self._instance)
+                if steal_output:
+                    self._output_steal_generation += 1
                 interaction_stream = await call_attach_output(
                     self._instance, steal=steal_output
                 )
@@ -17995,6 +18090,9 @@ class JiuWenSwarmDeepAdapter:
                             mode=dispatch_mode,
                         )
                     )
+                elif steal_output:
+                    # 没有拿到租约，这次没有发生接管：撤销自增。
+                    self._output_steal_generation -= 1
             if interaction_stream is None:
                 return AgentResponse(
                     request_id=request.request_id,
@@ -18514,6 +18612,7 @@ class JiuWenSwarmDeepAdapter:
                                 metadata=request.metadata or {},
                             ))
                         else:
+                            await chat_startup.join_todo_commit(request)
                             with bind_active_office_claw_mcp_tools(
                                 request_mcp.tool_ids if request_mcp is not None else ()
                             ):
@@ -18532,6 +18631,7 @@ class JiuWenSwarmDeepAdapter:
                     _LLM_TRACE_ITERATION.reset(_early_trace_iter)
                     _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
                     await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
+                    await close_request_mcp_discovery(request.request_id)
                 # The child has finished its steering scope and this request's
                 # MCP resources are released. Unrelated idle-session maintenance
                 # must not delay or invalidate the current request's boundary.
@@ -19610,7 +19710,10 @@ class JiuWenSwarmDeepAdapter:
                     is_complete=True,
                 )
 
+            # 本条流拿到 lease 时的代际；流末与当前值不一致，说明持有期间被新 chat.send 接管。
+            stream_steal_generation: int | None = None
             if pending_goal_op is not None:
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await self._instance.attach_output()
                 control = await self._dispatch_goal_control(
                     action=str(pending_goal_op.get("action") or "get"),
@@ -19713,6 +19816,7 @@ class JiuWenSwarmDeepAdapter:
                             yield chunk
                         interaction_stream_abort = False
                         return
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await self._instance.attach_output()
                 if interaction_stream is None:
                     async for chunk in _yield_runtime_accepted():
@@ -19723,6 +19827,7 @@ class JiuWenSwarmDeepAdapter:
                 # Idle → become the reader; busy → inject and accept.
                 # Interrupt resumes (permission/confirm/ask-user) must send_input
                 # even when Goal already holds the output lease.
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await self._instance.attach_output()
                 # Last stop before the message is injected into the running
                 # single-agent interaction (interrupt / HITL resume).
@@ -19751,6 +19856,7 @@ class JiuWenSwarmDeepAdapter:
                     # Give that predecessor a bounded chance to unwind before
                     # falling back to the ACK-only path for genuinely busy
                     # sessions owned by another consumer.
+                    stream_steal_generation = self._output_steal_generation
                     interaction_stream = await self._reattach_interrupt_output(
                         request.session_id or "default"
                     )
@@ -19763,10 +19869,25 @@ class JiuWenSwarmDeepAdapter:
                 steal_output = self._should_steal_output_lease(
                     request.params, req_method=request.req_method
                 )
+                # 只有运行时支持 steal 时才会发生接管。dest-stable 的 SDK 没有 steal 形参，
+                # call_attach_output 会把它丢掉，attach 退化为"租约被占即返回 None"，没有打断
+                # 任何流；此时若仍自增，现持有者会在流末被误判为被接管。
+                steal_output = steal_output and attach_output_accepts_steal(self._instance)
+                if steal_output:
+                    # 必须在抢占生效前自增：被接管的流可能先于本协程被调度，其流末必须
+                    # 已经能看到这次接管。
+                    self._output_steal_generation += 1
+                # 抢占方取自己这次自增后的值，而不是 attach 之后重读：并发的另一次接管
+                # 才不会被误当成自己的基线。
+                stream_steal_generation = self._output_steal_generation
                 interaction_stream = await call_attach_output(
                     self._instance, steal=steal_output
                 )
                 if interaction_stream is None:
+                    if steal_output:
+                        # 没有拿到租约（输出通道已关闭），这次没有发生接管：撤销自增，避免
+                        # 现持有者在流末被误判。撤销只抵消本次尝试，不会抵消并发的真实接管。
+                        self._output_steal_generation -= 1
                     async for chunk in _yield_runtime_accepted():
                         yield chunk
                     interaction_stream_abort = False
@@ -20522,13 +20643,45 @@ class JiuWenSwarmDeepAdapter:
                 # Use had_visible_text_ever (not visible_text_since_last_final): the
                 # latter is cleared on tool_call, which would wrongly inject the
                 # "no visible reply" text after pre-tool deltas + post-tool reasoning.
-                fallback_content = _apply_reasoning_only_empty_reply_fallback(
-                    has_streamed_content=had_visible_text_ever,
-                    had_reasoning_output=had_reasoning_output,
-                    fallback_content=fallback_content,
-                    reasoning_only_fallback=self._reasoning_only_empty_reply_fallback(),
-                    emitted_chat_error=emitted_chat_error,
+                # 持有 lease 期间被新 chat.send 接管：本轮已被取消，不会再有模型 final。
+                output_stolen = (
+                    stream_steal_generation is not None
+                    and self._output_steal_generation != stream_steal_generation
                 )
+                final_fields: dict[str, Any] = {}
+                if output_stolen and not had_visible_text_ever:
+                    # 空白会被用户当成连接中断；也不能套用 reasoning-only 补白，把"被打断"
+                    # 说成"模型未回复"。
+                    fallback_content = self._output_stolen_fallback()
+                else:
+                    fallback_content = _apply_reasoning_only_empty_reply_fallback(
+                        has_streamed_content=had_visible_text_ever,
+                        had_reasoning_output=had_reasoning_output,
+                        fallback_content=fallback_content,
+                        reasoning_only_fallback=self._reasoning_only_empty_reply_fallback(),
+                        emitted_chat_error=emitted_chat_error,
+                    )
+                if output_stolen:
+                    # 沿用既有的取消语义字段对（同被取消的工具结果帧），让前端区分
+                    # "被打断"与"正常结束"；不识别该字段的消费者行为不变。
+                    final_fields = {"cancelled": True, "cancel_reason": "output_stolen"}
+                    logger.warning(
+                        "[output-stolen] 轮次被新消息打断: request_id=%s session_id=%s "
+                        "had_visible_text=%s",
+                        rid,
+                        session_id,
+                        had_visible_text_ever,
+                    )
+                elif not str(fallback_content or "").strip():
+                    # 未被接管的空收尾（如 goal pause→clear）：留痕，供排查"用户看到空白"。
+                    logger.info(
+                        "[empty-final-observability] 合成空 chat.final: request_id=%s "
+                        "session_id=%s had_reasoning=%s had_visible_text=%s",
+                        rid,
+                        session_id,
+                        had_reasoning_output,
+                        had_visible_text_ever,
+                    )
                 if str(fallback_content or "").strip():
                     for _delta in _iter_delta_for_unstreamed_final(
                         content=fallback_content,
@@ -20548,6 +20701,7 @@ class JiuWenSwarmDeepAdapter:
                 for _payload in _terminal_payloads(note_chat_payload({
                     "event_type": "chat.final",
                     "content": fallback_content,
+                    **final_fields,
                 })):
                     yield AgentResponseChunk(
                         request_id=rid,
@@ -21194,8 +21348,9 @@ class JiuWenSwarmDeepAdapter:
             return False
         try:
             from openjiuwen.core.session.agent import create_agent_session
-            session = create_agent_session(session_id=session_id, card=self._instance.card)
-            await session.pre_run(inputs=None)
+            with self._jsonl_scope():
+                session = create_agent_session(session_id=session_id, card=self._instance.card)
+                await session.pre_run(inputs=None)
             try:
                 runtime_session = getattr(self._instance, "_interaction_session", None)
                 proxy = build_flag_proxy(session, runtime_session)
@@ -21226,6 +21381,8 @@ class JiuWenSwarmDeepAdapter:
             return False
 
     async def _handle_memory_rail_by_config(self, mode: str):
+        if chat_startup.mock_checkpoint.get() is not None:
+            return
         config = (
             self._startup_config_base
             if isinstance(self._startup_config_base, dict)
@@ -21298,6 +21455,21 @@ class JiuWenSwarmDeepAdapter:
             thread_id=self._parent_thread_id,
         )
 
+    def prepare_external_memory_rail(self, session_id: str) -> Any | None:
+        """Stage a session-local rail for later registration by the adapter."""
+        if self._parent_session_id != session_id or self._external_memory_rail is not None:
+            return None
+        rail = self._build_external_memory_rail()
+        if rail is None or not hasattr(rail, "prepare_recall"):
+            return None
+        self._external_memory_rail = rail
+        return rail
+
+    def release_prepared_memory_rail(self, rail: Any) -> None:
+        """Drop only this request's rail if registration did not take ownership."""
+        if self._external_memory_rail is rail and not self._external_memory_rail_registered:
+            self._external_memory_rail = None
+
     async def _handle_external_memory_rail_by_config(self):
         """Register / unregister ExternalMemoryRail based on config.
 
@@ -21307,6 +21479,8 @@ class JiuWenSwarmDeepAdapter:
         Not part of `_get_current_agent_rails()`, so it is not torn down on
         config hot-reload (preserves prefetch cache + circuit breaker state).
         """
+        if chat_startup.mock_checkpoint.get() is not None:
+            return
         from jiuwenswarm.agents.harness.common.memory.external_memory_config import (
             is_external_memory_enabled,
         )
@@ -21394,6 +21568,8 @@ class JiuWenSwarmDeepAdapter:
         画像按需拉取：rail 的 before_model_call 在本地缓存失效时才 fetch
         （per-agent user_id）。
         """
+        if chat_startup.mock_checkpoint.get() is not None:
+            return
         from jiuwenswarm.agents.harness.common.memory.external_memory_config import (
             is_office_ace_user_profile_enabled,
         )
@@ -22535,7 +22711,7 @@ class JiuWenSwarmDeepAdapter:
 
 
     async def try_start_dreaming(self, busy_checker: Callable[[], bool] | None = None) -> None:
-        if self._dreaming_started:
+        if self._dreaming_started or chat_startup.mock_checkpoint.get() is not None:
             return
         try:
             from jiuwenswarm.agents.harness.common.memory.dreaming import start_dreaming

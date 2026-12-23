@@ -310,6 +310,59 @@ async def test_invoke_tool_hints_resident_for_floor_tool():
     assert result["success"] is False
     assert "常驻可见" in result["error"]
     assert "未注册" not in result["error"]
+    assert "原始 arguments" in result["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("send_file_to_user", {"abs_file_path_list": ["/tmp/example.csv"]}),
+        ("read_file", {"file_path": "/tmp/example.csv"}),
+    ],
+)
+async def test_invoke_tool_hints_direct_call_for_resident_tools(name, arguments):
+    """代理未执行目标工具，需在本轮用原参数直接调用。"""
+    rail, agent = _build_rail(
+        eager_tools=["tools_search", "invoke_tool", name],
+        protected_eager_tools=None,
+        cards=[_card(name), _card("mcp_x")],
+    )
+    names = await _run_turn(rail, agent, _WHITELIST_MODEL)
+    assert name in names
+    tool = next(t for t in rail._meta_tool_instances() if t.card.name == "invoke_tool")
+    result = await tool.invoke({"tool_name": name, "arguments": arguments})
+
+    assert result["success"] is False
+    assert result["tool_name"] == name
+    assert "未执行" in result["error"]
+    assert f"直接调用 {name}" in result["error"]
+    assert "原始 arguments" in result["error"]
+    assert "本轮" in result["error"]
+    assert "发送文件" not in result["error"]
+    assert "直接调用" in tool.card.description
+    assert "send_file_to_user" not in tool.card.description
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registered", [True, False])
+async def test_unavailable_eager_tool_does_not_suggest_direct_call(registered):
+    name = "read_file"
+    rail, agent = _build_rail(
+        eager_tools=["tools_search", "invoke_tool", name],
+        protected_eager_tools=None,
+        cards=[_card(name), _card("mcp_x")] if registered else [_card("mcp_x")],
+        disabled_tools=[name] if registered else [],
+    )
+    names = await _run_turn(rail, agent, _WHITELIST_MODEL)
+    assert name not in names
+    result = await rail._invoke_target_tool_with_binding(
+        None, SimpleNamespace(tool_name=name, arguments={})
+    )
+    assert result["success"] is False
+    if registered:
+        assert "已禁用" in result["error"]
+    assert "直接调用" not in result["error"]
 
 
 @pytest.mark.asyncio
@@ -551,6 +604,8 @@ async def test_invoke_tool_floor_hint_is_case_insensitive():
 
     assert result["success"] is False
     assert "常驻可见" in result["error"]
+    assert "直接调用 open_pptx" in result["error"]
+    assert result["tool_name"] == "OPEN_PPTX"
     assert "未注册" not in result["error"]
 
 

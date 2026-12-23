@@ -148,7 +148,8 @@ async def prepare_contract(env, session, skill, inputs, *, resume_ctx=None):
     workspace = inputs.get('metadata', {}).get('output_dir')
     if not workspace:
         raise SegmentInputError('blocked', 'workspace_missing')
-    definitions = [spec.model_dump(mode='json') for spec in specs]
+    # 保留旧声明的默认空值，展示文案不改变执行契约或模型输入。
+    definitions = [dict(spec.model_dump(mode='json'), display_name='') for spec in specs]
     manifest_hash = hashlib.sha256(json.dumps(definitions, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     task_id = _outer_task_id()
     identity = [turn.session_id, turn.source, workspace, skill, task_id]

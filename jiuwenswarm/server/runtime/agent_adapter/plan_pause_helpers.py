@@ -215,10 +215,24 @@ async def persist_checkpoint_for_session(
             await session.post_run()
 
 
+def _checkpoint_session(session: Any) -> Any:
+    actual_session = resolve_actual_session(session)
+    return getattr(actual_session, "_inner", actual_session)
+
+
+async def try_commit_agent_for_session(session: Any) -> bool:
+    """Only a confirmed save allows the caller to skip the normal post_run retry."""
+    inner = _checkpoint_session(session)
+    save = getattr(inner.checkpointer(), "try_commit_agent", None)
+    if save is None:
+        await post_agent_execute_for_session(session)
+        return False
+    return await save(inner)
+
+
 async def post_agent_execute_for_session(session: Any, checkpointer: Any | None = None) -> None:
     """Flush session state to checkpointer without post_run."""
-    actual_session = getattr(session, "_parent", session) or session
-    inner = getattr(actual_session, "_inner", actual_session)
+    inner = _checkpoint_session(session)
     cp = checkpointer if checkpointer is not None else CheckpointerFactory.get_checkpointer()
     await cp.post_agent_execute(inner)
 
@@ -538,6 +552,18 @@ def write_plan_pause_to_file(
         logger.warning("[recovery] write_plan_pause_to_file failed session=%s", session_id)
 
 
+def probe_plan_pause_path(workspace_dir: Path, session_id: str, request_id: str) -> None:
+    """Speculative metadata only. A concurrent pause or resume must remain observable."""
+    from jiuwenswarm.perf.timing_log import emit_timing
+
+    emit_timing("plan_pause_probe_start", request_id=request_id, session_id=session_id)
+    try:
+        (_get_recovery_dir(workspace_dir, session_id) / _PLAN_PAUSE_FILE_NAME).stat()
+    except OSError:
+        pass  # Missing is normal. The real read handles errors at the point of use.
+    emit_timing("plan_pause_probe_end", request_id=request_id, session_id=session_id)
+
+
 def read_plan_pause_from_file(
     workspace_dir: Path,
     session_id: str,
@@ -545,8 +571,6 @@ def read_plan_pause_from_file(
     """Read plan_paused flag/snapshot from disk. Returns (False, None) when absent."""
     file_path = _get_recovery_dir(workspace_dir, session_id) / _PLAN_PAUSE_FILE_NAME
     try:
-        if not file_path.exists():
-            return False, None
         with file_path.open(encoding="utf-8") as fh:
             data = json.load(fh)
         if data.get("paused") is not True:
@@ -555,6 +579,8 @@ def read_plan_pause_from_file(
         if isinstance(snapshot, dict):
             return True, snapshot
         return True, None
+    except FileNotFoundError:
+        return False, None
     except Exception:
         logger.debug("[recovery] read_plan_pause_from_file failed session=%s", session_id)
         return False, None

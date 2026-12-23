@@ -174,8 +174,9 @@ def parse_delivery_check(raw: str, candidates: list[str], *, strict: bool = Fals
         return None
     if not isinstance(data.get("deliver", []), list) or not isinstance(data.get("missing", []), list):
         return None
-    reason = str(data.get("skip_reason") or "none").strip().lower()
-    if strict and data.get("skip_reason") not in _SKIP_REASONS:
+    raw_reason = data.get("skip_reason")
+    reason = raw_reason.strip().lower() if isinstance(raw_reason, str) else ""
+    if strict and reason not in _SKIP_REASONS:
         # Automatic sends require an explicit decision. Unknown or absent reasons
         # must never be treated as permission to send.
         return DeliveryCheck(skip_reason="not_final")

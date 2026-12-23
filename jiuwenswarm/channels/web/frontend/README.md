@@ -184,6 +184,7 @@ PORT=19000 python -m jiuwenswarm.api.app
 - `chat.tool_call`
 - `chat.tool_result`
 - `todo.updated`
+- `task.update`（Flash 执行计划，`source=todo`，实时与历史均为全量快照）
 - `chat.processing_status`
 - `chat.interrupt_result`
 - `chat.subtask_update`

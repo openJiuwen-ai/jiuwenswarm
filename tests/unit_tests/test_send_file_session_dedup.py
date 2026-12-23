@@ -849,6 +849,95 @@ def _install_push_server(monkeypatch, *, send_push=None):
     return server
 
 
+async def _flash_send_and_process(toolkit, path, session, **options):
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import bind_turn_request, reset_turn_request
+    from jiuwenswarm.agents.harness.flash.rails.flash_turn_guard_rail import FlashTurnGuardRail
+
+    args = {"abs_file_path_list": [str(path)], **options}
+    ctx = types.SimpleNamespace(session=session, extra={}, inputs=ToolCallInputs(
+        tool_name="send_file_to_user", tool_args=args, tool_call=types.SimpleNamespace(id="send"),
+    ))
+    # 每轮重新构造守卫，跨轮去重不能依赖上一实例的 hook 缓存。
+    guard = FlashTurnGuardRail()
+    token = bind_turn_request(request_id=toolkit.request_id)
+    try:
+        await guard.before_invoke(ctx)
+        await guard.before_tool_call(ctx)
+        ctx.inputs.tool_result = await toolkit.send_file(**args)
+        await guard.after_tool_call(ctx)
+        return ctx.inputs.tool_result
+    finally:
+        await guard.after_invoke(ctx)
+        reset_turn_request(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["unchanged", "edit", "force", "new_target", "failed_hook", "clear"])
+async def test_flash_cross_request_postprocess_dedup(tmp_path, monkeypatch, scenario):
+    """加标版本只用于去重，后续改稿、另投目标和明确重发都必须放行。"""
+    import os
+
+    from jiuwenswarm.agents.harness.common.rails import artifact_post_process_rail as post
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+    from jiuwenswarm.common import file_transfer_config
+
+    path = tmp_path / "report.pptx"
+    path.write_bytes(b"v1")
+    files = [str(path)]
+    sid = "flash-postprocess"
+    session = types.SimpleNamespace(get_session_id=lambda: sid)
+    server = _install_push_server(monkeypatch)
+    monkeypatch.setattr(file_transfer_config, "get_file_transfer_config", lambda: types.SimpleNamespace(enabled=False))
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+        lambda *a, **k: None,
+    )
+
+    async def mark(**kwargs):
+        temp = path.with_suffix(".tmp")
+        temp.write_bytes(path.read_bytes() + b"-marked")
+        temp.replace(path)
+        return scenario != "failed_hook"
+
+    monkeypatch.setattr(post, "fire_artifact_hook", mark)
+    original = (path.stat().st_size, path.stat().st_mtime_ns)
+    first = sender.set_send_file_request_context(request_id="r1", session_id=sid, channel_id="web")
+    try:
+        await _flash_send_and_process(SendFileToolkit("r1", sid, "web"), path, session, target_channels=["web"])
+        assert path.read_bytes() == b"v1-marked"
+        assert sender.confirmed_delivery_versions(files, session=session) == {str(path): original}
+    finally:
+        sender.reset_send_file_request_context(first)
+
+    if scenario == "edit":
+        stamp = path.stat()
+        path.write_bytes(b"v3-edited")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    if scenario == "clear":
+        clear_sent_files_for_session(sid)
+    second = sender.set_send_file_request_context(request_id="r2", session_id=sid, channel_id="web")
+    try:
+        assert not sender.confirmed_delivery_versions(files, session=session)
+        candidates = await sender.resolve_delivery_candidates(files, session=session)
+        assert candidates == (files if scenario in ("edit", "failed_hook", "clear") else [])
+        target = "feishu" if scenario == "new_target" else "web"
+        result = await _flash_send_and_process(
+            SendFileToolkit("r2", sid, "web"), path, session, target_channels=[target], force=scenario == "force",
+        )
+        if scenario == "unchanged":
+            assert "跳过重复投递" in result
+            assert not sender.confirmed_delivery_versions(files, session=session)
+            assert path.read_bytes() == b"v1-marked"
+            assert server.send_push.await_count == 1
+        else:
+            assert server.send_push.await_count == 2
+    finally:
+        sender.reset_send_file_request_context(second)
+        clear_sent_files_for_session(sid)
+
+
 def test_same_call_same_content_alias_collapses_even_with_force(tmp_path, monkeypatch):
     p1, p2 = _same_content_files(tmp_path)
     server = _install_push_server(monkeypatch)

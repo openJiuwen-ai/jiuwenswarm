@@ -33,10 +33,23 @@ def execution_snapshot(skill_root: str) -> dict:
             path = Path(directory) / filename
             if not path.resolve(strict=True).is_relative_to(root):
                 raise ValueError('execution_source_outside_skill')
+            content = path.read_bytes()
+            if path == root / 'turbo' / 'accelerators.json' and b'"display_name"' in content:
+                # 仅剔除阶段标题，保持旧断点使用的清单序列化格式及其余字段。
+                manifest = json.loads(content)
+                body = content.rstrip()
+                pretty = b'\n' in body
+                options = {'ensure_ascii': False, 'indent': 2} if pretty else {}
+                # 无法逐字节还原时仍校验原文件，避免忽略其他声明或格式变化。
+                if json.dumps(manifest, **options).encode() == body:
+                    for item in manifest['accelerators']:
+                        if isinstance(item, dict) and isinstance(item.get('display_name'), str):
+                            del item['display_name']
+                    content = json.dumps(manifest, **options).encode() + content[len(body):]
             # SDK把字典键中的点解析为路径；文件名必须放在值内，不能作状态键。
             sources.append({
                 'path': path.relative_to(root).as_posix(),
-                'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                'sha256': hashlib.sha256(content).hexdigest(),
             })
     sources.sort(key=lambda item: item['path'])
     if not sources:

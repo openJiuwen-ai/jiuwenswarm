@@ -142,6 +142,96 @@ def _agent(monkeypatch):
     return agent, invoke
 
 
+async def test_legacy_database_published_after_inspection_is_migrated(tmp_path):
+    inspected = await asyncio.to_thread(checkpoint_db.inspect_default_jsonl, tmp_path)
+    _seed_legacy(tmp_path, _round("before hook", "restored", "old"))
+    cp = await checkpoint_db.prepare_default_jsonl(inspected)
+    try:
+        session = await _restored(cp)
+        try:
+            assert _messages(session) == ["before hook", "restored"]
+            assert SID in _statuses(tmp_path)
+        finally:
+            await session.close_stream()
+    finally:
+        await cp.close()
+
+
+async def test_live_jsonl_never_silently_skips_new_legacy_source(monkeypatch, tmp_path):
+    inspected = await asyncio.to_thread(checkpoint_db.inspect_default_jsonl, tmp_path)
+    cp = await checkpoint_db.prepare_default_jsonl(inspected)
+    try:
+        _seed_legacy(tmp_path, _round("old", "restored", "old"))
+        with pytest.raises(checkpoint_db.CheckpointMigrationError, match="restart to migrate"):
+            await checkpoint_db.prepare_default_jsonl(inspected)
+        monkeypatch.setenv("CHECKPOINT_MIGRATION_MODE", "off")
+        assert await checkpoint_db.prepare_default_jsonl(inspected) is cp
+    finally:
+        await cp.close()
+
+
+async def test_restored_legacy_path_blocks_existing_root(monkeypatch, tmp_path):
+    root = tmp_path / "current"
+    cp = await _shared(root, monkeypatch)
+    restored = tmp_path / "restored"
+    _seed_legacy(restored, _round("old", "restored", "old"))
+    # Simulate the resolved source changing after the host restores a link.
+    monkeypatch.setattr(checkpoint_db, "legacy_sqlite_path", lambda base: restored / "checkpoint.db")
+    try:
+        with pytest.raises(checkpoint_db.CheckpointMigrationError):
+            await checkpoint_db.prepare_default_jsonl()
+        with pytest.raises(checkpoint_db.CheckpointMigrationError, match="restart to migrate"):
+            await checkpoint_db.ensure_persistent_checkpointer()
+    finally:
+        await cp.close()
+
+
+@pytest.mark.parametrize("mode", ["startup", "verify"])
+async def test_late_database_blocks_dispatch_and_both_caches(monkeypatch, tmp_path, mode):
+    from jiuwenswarm.common.e2a.wire_codec import parse_agent_server_wire_unary
+    from jiuwenswarm.server import pipeline
+
+    monkeypatch.setenv("CHECKPOINT_MIGRATION_MODE", mode)
+    root = tmp_path / ".checkpoint"
+    cp = await _shared(root, monkeypatch)
+    adapter = _tenant_adapter(tmp_path, "default", "default")
+    await adapter.set_checkpoint()
+    assert adapter._checkpointer is cp
+    _seed_legacy(root, _round("old", "restored", "old"))
+    request = AgentRequest(
+        request_id="late", session_id=SID, channel_id="officeclaw", req_method=ReqMethod.CHAT_SEND,
+        is_stream=True, params={"mode": "flash", "query": "continue"},
+    )
+    ctx = SimpleNamespace(request=request, services=SimpleNamespace(session_stream_tasks={}),
+                          sink=SimpleNamespace(send_wire=AsyncMock()))
+    dispatch = AsyncMock(return_value=True)
+    monkeypatch.setattr(pipeline, "dispatch_with_context", dispatch)
+    monkeypatch.setattr(pipeline, "_trigger_before_chat_request_hook", AsyncMock())
+    try:
+        await pipeline.dispatch_parsed_request(ctx, request)
+        dispatch.assert_not_awaited()
+        assert not ctx.services.session_stream_tasks
+        payload = parse_agent_server_wire_unary(ctx.sink.send_wire.await_args.args[0]).payload
+        assert "restart to migrate" in payload["error"]
+        assert str(root) not in payload["error"]
+        with pytest.raises(checkpoint_db.CheckpointMigrationError, match="restart to migrate"):
+            await checkpoint_db.ensure_persistent_checkpointer()
+        with pytest.raises(checkpoint_db.CheckpointMigrationError, match="restart to migrate"):
+            await adapter.set_checkpoint()
+        with pytest.raises(checkpoint_db.CheckpointMigrationError, match="restart to migrate"):
+            adapter._get_adapter_checkpointer()
+        other = _tenant_adapter(tmp_path / "other")
+        await other.set_checkpoint()
+        await other._checkpointer.close()
+        monkeypatch.setenv("CHECKPOINT_MIGRATION_MODE", "off")
+        await pipeline.dispatch_parsed_request(ctx, request)
+        dispatch.assert_awaited_once()
+        assert not ctx.services.session_stream_tasks
+        assert await checkpoint_db.ensure_persistent_checkpointer() is cp
+    finally:
+        await cp.close()
+
+
 async def test_sqlite_history_reaches_the_first_model_call_after_upgrade(monkeypatch, tmp_path):
     _seed_legacy(tmp_path, _round("make the poster", "poster saved", "old"))
     cp = await _shared(tmp_path, monkeypatch)

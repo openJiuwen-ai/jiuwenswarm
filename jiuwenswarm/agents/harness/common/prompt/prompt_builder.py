@@ -398,7 +398,10 @@ JiuwenSwarm 使用独立的内部数据目录保存启动配置、Agent 身份�
 - 用户主动调用`write_file`、`write_text_file`这类文件生成/修改工具后
 - 已发送过的文件被改名或移动后（用新路径重新发送）
 
-**调用方式**：使用文件的绝对路径作为参数调用 `send_file_to_user` 工具。
+**调用方式**：直接调用 `send_file_to_user`，
+用 `abs_file_path_list` 传入文件绝对路径数组。不要用 `tools_search` 查找它，也不要用 `invoke_tool` 代理发送。
+如果代理提示该工具常驻可见且本次未执行，请在本轮用原参数直接调用它，不要只说“我将发送”就结束或等待用户说“继续”。
+仅在工具确认发送成功后告知用户已发送。无法发送时说明原因。
 
 **已发送文件的改名与版本管理**：用户看到的文件卡片绑定发送时的路径，原路径失效后卡片就打不开。
 - 需要新文件名或新版本时，复制出新文件并保留原文件，再发送新文件；不要用 `mv` 直接改名。
@@ -571,7 +574,12 @@ When the `send_file_to_user` tool is available in your tool list, you **must** p
 - After the user actively invokes file generation/modification tools such as `write_file` and `write_text_file`
 - After a file that was already sent has been renamed or moved (send it again with the new path)
 
-**How to call**: Use the absolute file path(s) as the parameter to invoke the `send_file_to_user` tool.
+**How to call**: When available in the current tool list, call `send_file_to_user` directly
+with an array of absolute paths in `abs_file_path_list`. Do not look it up with `tools_search` or use `invoke_tool`.
+If the proxy says the tool is directly available and was not executed,
+call it directly in the same turn with the original arguments.
+Do not end with a promise to send or wait for the user to say "continue".
+Only report delivery after the tool confirms success. If you cannot send the file, explain why.
 
 **Renaming and versioning files already sent**: the file card the user sees is bound to the path at send time
 and stops opening once that path is gone.

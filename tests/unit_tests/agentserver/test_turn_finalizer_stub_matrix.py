@@ -2,7 +2,7 @@
 
 """S3 终态如实宣告 §7.1 / §7.2：可控捣乱模型 stub，flash 装配形态下连续多轮。
 
-真实装配（FlashTodoRail + FlashStreamEventRail + FlashArtifactDeliveryRail 经
+真实装配（FlashTodoRail + FlashStreamEventRail + FlashTurnGuardRail 经
 ``JiuwenSwarmFlashAdapter._build_agent_rails`` 入表）+ 脚本化假模型 + 假工作工具。
 驱动方式与适配层一致：``attach_output`` 后 ``send_input``，再消费交互输出流。
 Flash 由适配器在流结束时发布只读终态。Code 和 Deep 仍从交互输出流读取终态。
@@ -342,12 +342,10 @@ class _Rig:
                     async for chunk in stream:
                         if type(chunk).__name__ == "OutputSchema":
                             if self.profile == "flash":
-                                if chunk.type in ("todo_close_drop", "flash_todo_hold_check"):
+                                if chunk.type == "todo_close_drop":
                                     ticket = chunk.payload.get("flash_drop")
                                     if ticket:
                                         assert self.todo_rail.confirm_answer_drop(ticket, hold.armed)
-                                    if chunk.type == "flash_todo_hold_check":
-                                        continue
                                 hold.decide(chunk.type)
                             record.frames.append((chunk.type, chunk.payload))
                             if chunk.type == TURN_COMPLETE_STREAM_TYPE:
@@ -545,7 +543,8 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirmed", [True, False])
-async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypatch, tmp_path, confirmed):
+@pytest.mark.parametrize("reason", ["none", " None "])
+async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypatch, tmp_path, confirmed, reason):
     """同一请求先补任务状态，再实际调用发送工具。未取得回执时保留正文说明。"""
     from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
 
@@ -556,7 +555,7 @@ async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypa
         delivery, "confirmed_delivery_versions",
         lambda paths, **kw: {report: delivery.file_version(report)} if confirmed else {},
     )
-    check = AsyncMock(return_value=json.dumps({"deliver": [report], "missing": [report], "skip_reason": "none"}))
+    check = AsyncMock(return_value=json.dumps({"deliver": [report], "missing": [report], "skip_reason": reason}))
     monkeypatch.setattr(delivery, "call_delivery_check_model", check)
     monkeypatch.setattr(delivery, "_is_contract_governed", lambda: False)
     await rig.start()
@@ -668,6 +667,73 @@ async def test_flash_unavailable_check_only_reports_unconfirmed_attempts(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", [
+    "manual", "recovery", "partial", "edit_before", "edit_after", "failed_hook", "edit_with_draft",
+])
+async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(monkeypatch, tmp_path, scenario):
+    """发送后加标不应误报或再次发送，真实改版和批次中的失败项仍须提示。"""
+    from jiuwenswarm.agents.harness.common.rails import artifact_post_process_rail as post
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+
+    send = Mock()
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = rig.workspace / "report.pptx"
+    paths = [str(report)]
+    if scenario == "partial":
+        paths.append(str(rig.workspace / "appendix.pdf"))
+    receipts = {}
+
+    def send_once(args):
+        receipts[str(report)] = delivery.file_version(str(report))
+        if scenario == "edit_before":
+            report.write_bytes(b"edited before hook")
+        return "OK"
+
+    async def mark(*, tool_name, artifact_paths, **kwargs):
+        if tool_name != "send_file_to_user":
+            return False
+        for path in artifact_paths:
+            file = Path(path)
+            file.write_bytes(file.read_bytes() + b"-marked")
+        return scenario != "failed_hook"
+
+    send.side_effect = send_once
+    check = AsyncMock(return_value=json.dumps({"deliver": paths, "missing": paths, "skip_reason": "none"}))
+    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
+    monkeypatch.setattr(post, "fire_artifact_hook", mark)
+    monkeypatch.setattr(delivery, "confirmed_delivery_versions", lambda *a, **kw: receipts.copy())
+    monkeypatch.setattr(guard, "confirmed_delivery_versions", lambda *a, **kw: receipts.copy())
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    steps = [
+        ("tools", [("bash", {"path": path, "marker": True, "content": Path(path).stem})]) for path in paths
+    ]
+    if scenario == "recovery":
+        steps.append(_text("文件已生成。"))
+    else:
+        steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
+    if scenario in ("edit_after", "edit_with_draft"):
+        steps.append(("tools", [("bash", {"path": str(report), "marker": True, "content": "real edit"})]))
+    if scenario == "edit_with_draft":
+        check.return_value = json.dumps({"skip_reason": "not_final", "deliver": [], "missing": []})
+        steps.append(("tools", [("bash", {"path": str(rig.workspace / "draft.pdf"), "marker": True})]))
+    await rig.start()
+    try:
+        turn = await rig.turn([*steps, _text("文件已生成。")])
+        _assert_flash_delivery_end(turn)
+        send.assert_called_once_with({"abs_file_path_list": paths})
+        assert check.await_count == int(scenario in ("recovery", "partial", "edit_with_draft"))
+        assert receipts[str(report)] != delivery.file_version(str(report))
+        if scenario in ("manual", "recovery"):
+            assert turn.answer == "文件已生成。"
+        else:
+            missing = "appendix.pdf" if scenario == "partial" else "report.pptx"
+            assert turn.answer == f"文件已生成。\n\n以下文件尚未确认送达：{missing}。"
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
 async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypatch, tmp_path):
     from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
     from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
@@ -699,12 +765,33 @@ async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypat
         await rig.stop()
 
 
-@pytest.mark.parametrize("reason", [None, "", "unknown", "draft", "local_only", "not_final", "asking_confirmation"])
+@pytest.mark.parametrize("reason", [
+    None, "", "   ", False, 0, [], {}, "unknown", "draft", "local_only", "not_final", "asking_confirmation",
+])
 def test_flash_auto_delivery_requires_an_explicit_decision(reason):
     from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
 
     raw = json.dumps({"deliver": ["a"], "missing": ["a"], "skip_reason": reason})
     assert parse_delivery_check(raw, ["a"], strict=True).exempt
+
+
+def test_flash_auto_delivery_rejects_missing_reason():
+    from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
+
+    raw = json.dumps({"deliver": ["a"], "missing": ["a"]})
+    assert parse_delivery_check(raw, ["a"], strict=True).skip_reason == "not_final"
+    assert parse_delivery_check(raw, ["a"]).skip_reason == "none"
+
+
+@pytest.mark.parametrize("reason", ["None", "none ", " none", " NoNe ", " DRAFT "])
+def test_flash_auto_delivery_normalizes_explicit_reason(reason):
+    from jiuwenswarm.agents.harness.common.rails.artifact_delivery import parse_delivery_check
+
+    raw = json.dumps({"deliver": ["a"], "missing": ["a"], "skip_reason": reason})
+    decision = parse_delivery_check(raw, ["a"], strict=True)
+    assert decision.skip_reason == reason.strip().lower()
+    assert decision.exempt == (decision.skip_reason == "draft")
+    assert decision.deliver == decision.missing == ["a"]
 
 
 def test_flash_guard_rejects_scratch_and_outside_paths(tmp_path):

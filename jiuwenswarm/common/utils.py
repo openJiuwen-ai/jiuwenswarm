@@ -452,12 +452,19 @@ def fill_template_defaults(
     """
     if depth >= 4:
         return target
-    result = copy.deepcopy(target)
+    # Copy each branch once. Recursing into an already deep-copied mapping would
+    # copy every descendant again at each level. Keep YAML aliases in separate
+    # template branches independent even if they share the same source mapping.
+    result = copy.copy(target)
+    memo = {}
+    for key, value in target.items():
+        if isinstance(value, dict) and isinstance(template.get(key), dict) and depth < 3:
+            result[key] = fill_template_defaults(value, template[key], depth + 1)
+        else:
+            result[key] = copy.deepcopy(value, memo)
     for key, tmpl_val in template.items():
         if key not in result:
             result[key] = copy.deepcopy(tmpl_val)
-        elif isinstance(result[key], dict) and isinstance(tmpl_val, dict):
-            result[key] = fill_template_defaults(result[key], tmpl_val, depth + 1)
     return result
 
 

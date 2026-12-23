@@ -18,6 +18,7 @@ from weakref import WeakValueDictionary
 
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
+from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer, JsonlCheckpointerOptions
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.utils import get_checkpoint_dir
@@ -129,6 +130,7 @@ def build_checkpointer_conf(
     *,
     tenant_scope: tuple[str, str] | None = None,
     config: dict[str, Any] | None = None,
+    create_root: bool = True,
 ) -> dict[str, Any]:
     """Build backend-specific ``CheckpointerConfig.conf`` without leaking foreign keys.
 
@@ -182,7 +184,8 @@ def build_checkpointer_conf(
             yaml_conf["max_segment_events"] = env_max_events
 
         try:
-            root.mkdir(parents=True, exist_ok=True)
+            if create_root:
+                root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             if legacy_sqlite_path(base_dir).is_file():
                 raise CheckpointMigrationError(f"cannot prepare JSONL migration root {root}: {exc}") from exc
@@ -281,6 +284,22 @@ _JSONL_CHECKPOINTER_BY_ROOT: dict[
 _JSONL_CHECKPOINTER_INFLIGHT: dict[
     str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]
 ] = {}
+_JSONL_MIGRATION_BLOCKED: set[Path] = set()
+
+
+def check_jsonl_migration(checkpointer: Any) -> None:
+    """Reject known conflicts on fast cache hits without another filesystem probe."""
+    if not _JSONL_MIGRATION_BLOCKED or not isinstance(checkpointer, JsonlCheckpointer):
+        return
+    _check_jsonl_root(checkpointer.options.root)
+
+
+def _check_jsonl_root(root: Path) -> None:
+    if root in _JSONL_MIGRATION_BLOCKED:
+        from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_migration import migration_mode
+
+        if migration_mode(_safe_get_config()) != "off":
+            raise CheckpointMigrationError("legacy checkpoint changed after JSONL opened; restart to migrate")
 
 
 def _normalize_jsonl_root_key(conf: dict[str, Any]) -> str:
@@ -288,6 +307,40 @@ def _normalize_jsonl_root_key(conf: dict[str, Any]) -> str:
     if raw_root is None or not str(raw_root).strip():
         return ""
     return str(Path(str(raw_root)).expanduser().resolve())
+
+
+def _jsonl_paths(conf: dict[str, Any], base_dir: Path | None) -> tuple[str, Path, bool]:
+    root_key = _normalize_jsonl_root_key(conf)
+    try:
+        source = legacy_sqlite_path(base_dir if base_dir is not None else Path(root_key)).resolve()
+        return root_key, source, source.is_file()
+    except OSError as exc:
+        raise CheckpointMigrationError(f"cannot locate legacy checkpoint for JSONL root {root_key}: {exc}") from exc
+
+
+def inspect_default_jsonl(base: Path) -> tuple[dict[str, Any], Path, JsonlCheckpointerOptions]:
+    """Validate options off the event loop without deciding whether to migrate."""
+    conf = build_checkpointer_conf("jsonl", base, create_root=False)
+    options = JsonlCheckpointerOptions.from_conf({**conf, "root": _normalize_jsonl_root_key(conf)})
+    return conf, base, options
+
+
+async def prepare_default_jsonl(inspected=None) -> Any:
+    """Use the same migration gate and handle pool as the adapter."""
+    if inspected is None:
+        inspected = await asyncio.to_thread(inspect_default_jsonl, Path(get_checkpoint_dir()))
+    conf, base, options = inspected
+    # Hooks can restore links or publish a legacy database. Resolve both
+    # paths and check the migration source only after the hook has returned.
+    paths = await asyncio.to_thread(_jsonl_paths, conf, base)
+    if options.root != Path(paths[0]):
+        options = await asyncio.to_thread(JsonlCheckpointerOptions.from_conf, {**conf, "root": paths[0]})
+    if paths[2]:
+        # Migration needs the target before it can open its own files.
+        await asyncio.to_thread(options.root.mkdir, parents=True, exist_ok=True)
+        return await _reuse_jsonl(conf, *paths)
+    # Without migration the engine creates a missing root on first lock acquisition.
+    return await _reuse_jsonl(conf, *paths, prepared_options=options)
 
 
 async def create_or_reuse_checkpointer(
@@ -321,26 +374,28 @@ async def create_or_reuse_checkpointer(
                         _OWNED_SQLITE_CHECKPOINTERS[id(close)] = close
         return checkpointer
 
-    root_key = _normalize_jsonl_root_key(conf)
-    if not root_key:
+    if not str(conf.get("root") or "").strip():
         return await CheckpointerFactory.create(
             CheckpointerConfig(type=cp_type, conf=conf),
         )
+    return await _reuse_jsonl(conf, *_jsonl_paths(conf, base_dir))
 
+
+async def _reuse_jsonl(
+    conf: dict[str, Any], root_key: str, source: Path, source_exists: bool,
+    *, prepared_options: JsonlCheckpointerOptions | None = None,
+) -> Any:
     loop = asyncio.get_running_loop()
     incoming_opts = {key: value for key, value in conf.items() if key != "root"}
     root = Path(root_key)
-    try:
-        source = legacy_sqlite_path(base_dir if base_dir is not None else root).resolve()
-        source_exists = source.is_file()
-    except OSError as exc:
-        raise CheckpointMigrationError(f"cannot locate legacy checkpoint for JSONL root {root}: {exc}") from exc
     incoming_opts["legacy_source"] = source
     incoming_opts["legacy_source_exists"] = source_exists
 
     async def create_ready_jsonl() -> Any:
+        if prepared_options is not None and not source_exists:
+            return JsonlCheckpointer(prepared_options)
         checkpointer = await CheckpointerFactory.create(
-            CheckpointerConfig(type=cp_type, conf={**conf, "root": root_key}),
+            CheckpointerConfig(type="jsonl", conf={**conf, "root": root_key}),
         )
         if source_exists:
             from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_migration import (
@@ -353,11 +408,17 @@ async def create_or_reuse_checkpointer(
         return checkpointer
 
     while True:
+        _check_jsonl_root(root)
         cached = _JSONL_CHECKPOINTER_BY_ROOT.get(root_key)
         if cached is not None:
             cached_loop, cached_cp, cached_opts = cached
             if cached_loop is loop:
-                if cached_opts["legacy_source"] != source and (cached_opts["legacy_source_exists"] or source_exists):
+                # A restored link may change both presence and resolved source.
+                different_source = cached_opts["legacy_source"] != source
+                if source_exists and (not cached_opts["legacy_source_exists"] or different_source):
+                    _JSONL_MIGRATION_BLOCKED.add(root)
+                    _check_jsonl_root(root)
+                if different_source and (cached_opts["legacy_source_exists"] or source_exists):
                     raise CheckpointMigrationError(f"legacy checkpoint source differs for active JSONL root {root}")
                 if cached_opts != incoming_opts:
                     logger.warning(
@@ -455,6 +516,7 @@ def reset_shared_checkpoint_for_tests() -> None:
     _shared_postgresql_checkpoint_engine = None
     _JSONL_CHECKPOINTER_BY_ROOT.clear()
     _JSONL_CHECKPOINTER_INFLIGHT.clear()
+    _JSONL_MIGRATION_BLOCKED.clear()
     with _OWNED_SQLITE_CHECKPOINTERS_LOCK:
         _OWNED_SQLITE_CHECKPOINTERS.clear()
 
@@ -764,6 +826,14 @@ async def _build_postgresql_async_engine():
         raise
 
 
+def _reuse_shared_checkpointer() -> Any:
+    checkpointer = _shared_checkpoint_checkpointer
+    if checkpointer is not None:
+        check_jsonl_migration(checkpointer)
+        CheckpointerFactory.set_default_checkpointer(checkpointer)
+    return checkpointer
+
+
 async def ensure_persistent_checkpointer() -> Any:
     """Ensure the process-wide default checkpointer is initialized per configuration.
 
@@ -778,9 +848,7 @@ async def ensure_persistent_checkpointer() -> Any:
     global _PERSISTENT_CHECKPOINTER_READY, _shared_checkpoint_checkpointer
 
     if _PERSISTENT_CHECKPOINTER_READY:
-        if _shared_checkpoint_checkpointer is not None:
-            CheckpointerFactory.set_default_checkpointer(_shared_checkpoint_checkpointer)
-        return _shared_checkpoint_checkpointer
+        return _reuse_shared_checkpointer()
 
     t_cp_start = time.perf_counter()
     lock = await _get_persistent_checkpointer_lock()
@@ -799,9 +867,7 @@ async def ensure_persistent_checkpointer() -> Any:
             raise
         acquired = True
         if _PERSISTENT_CHECKPOINTER_READY:
-            if _shared_checkpoint_checkpointer is not None:
-                CheckpointerFactory.set_default_checkpointer(_shared_checkpoint_checkpointer)
-            return _shared_checkpoint_checkpointer
+            return _reuse_shared_checkpointer()
 
         try:
             checkpoint_type = get_configured_checkpoint_type()

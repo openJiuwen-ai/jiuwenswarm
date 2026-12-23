@@ -11,12 +11,14 @@ from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.handlers._shared import _uses_tenant_pool
+from jiuwenswarm.server.request_summary_log import record_control_outcome
 # _MAX_STEER_IMAGE_FILES 单处定义在 agent_adapter(提取层也用它做截断),
 # 校验层导入同一常量,避免两处独立维护漂移(漏改一处时多出的张数会在
 # 提取层被静默截断、零报错)。
 from jiuwenswarm.server.runtime.agent_adapter.steering import (
     _MAX_STEER_IMAGE_FILES,
     rejected,
+    unavailable,
 )
 from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
 
@@ -94,13 +96,26 @@ async def handle_chat_steering(ctx: RequestContext) -> None:
                     break
         if owner is None:
             if query and not input_id:
-                result = {"supported": False, "reason": "RUN_NOT_ACTIVE"}
+                result = unavailable("RUN_NOT_ACTIVE", "unknown")
             elif query:
                 result = {"input_id": input_id, "status": "unknown"}
             else:
                 result = rejected("RUN_NOT_ACTIVE", input_id=input_id)
         else:
             result = await owner.process_steering(request, query=query)
+    # pipeline 平面的汇总 status 无法体现"被拒绝"：把业务结局带入汇总行，not_applied
+    # 不再隐身于 ok。带 input_id 的回执查询只读取既有回执，不记录。
+    if not query:
+        record_control_outcome(
+            status=str(result.get("status") or ""),
+            reason=str(result.get("reason") or "") or None,
+        )
+    elif not input_id:
+        record_control_outcome(
+            status="capability",
+            supported=bool(result.get("supported")),
+            reason=str(result.get("reason") or "") or None,
+        )
     payload = {
         **result,
         "input_id": input_id,
