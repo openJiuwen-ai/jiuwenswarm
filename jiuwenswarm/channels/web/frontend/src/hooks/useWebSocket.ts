@@ -6339,6 +6339,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
           turnError: errorMsg,
+          ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
         });
         const genericFreeModelFailure = payload.code === 'free_model_unavailable'
           && payload.upstream === true && !payload.detail_key;

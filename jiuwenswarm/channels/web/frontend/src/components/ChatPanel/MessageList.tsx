@@ -953,6 +953,7 @@ export function ChatTimelineList({
             contentAfterOwnedExternally={
               Boolean(messageContentAfterRequestId) && messageContentAfterRequestId === latestContentAfterRequestId
             }
+            errorTurnFooter={item.turnFeedback}
             disableA2UIInteraction={disableA2UIInteraction}
             disableCollapse={disableCollapse}
             enableAssistantAvatar={!isTeamMode}
