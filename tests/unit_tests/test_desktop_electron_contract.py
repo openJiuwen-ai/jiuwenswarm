@@ -937,8 +937,8 @@ def test_macos_electron_build_has_distribution_signing_pipeline() -> None:
 def test_macos_electron_build_locks_python_dependencies_and_requires_icon() -> None:
     """DMG builds preserve uv.lock and fail instead of shipping Electron branding."""
     source = _read(BUILD_ELECTRON_SH)
-    dependency_sync = source.index("uv sync", source.index("[1/6]"))
-    assert "uv sync --locked --extra dev" in source
+    dependency_sync = source.index("uv sync --locked --extra dev", source.index("[1/6]"))
+    assert "uv run --no-sync python scripts/build_tui.py --target current" in source[dependency_sync:]
     assert 'if [ ! -f "$ICON_PATH" ]; then' in source
     assert "ERROR: required macOS icon is missing" in source
 
