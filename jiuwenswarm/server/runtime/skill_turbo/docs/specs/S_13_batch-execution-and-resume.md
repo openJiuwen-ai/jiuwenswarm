@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-08 |
+| 最近一次修订日期 | 2026-12-23 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -96,7 +96,7 @@ force=true只存在步骤内，绕过完成复用但不绕过权限、前提、�
 仅当任务、台账版本、阶段、参数、原始需求和技能快照匹配时，向该段注入 resume_cancelled_stage。
 审批恢复仍使用原 HITL 上下文。新的阶段结果使旧中断记录失效。
 
-PPT 批次通过 batch_execution 标记启用文稿进度核验。发送期间取消会记录 unconfirmed_delivery，
+`resources/skill_turbo_policies.json` 按技能声明批次标记（`batch_execution`）和交付保护（`protect_delivery`），未声明时两项均关闭。默认 PPT 批次通过 batch_execution 标记启用文稿进度核验。发送期间取消会记录 unconfirmed_delivery，
 普通重入阻止自动重发，核实未送达后可显式 force。已确认的新交付记录绑定文件 SHA256。
 相同参数、相同台账版本且上游未变化时，重跑已交付的 PPT 阶段也须检查文件与历史证据，
 匹配时跳过重复发送，历史结果不计作本次新交付。

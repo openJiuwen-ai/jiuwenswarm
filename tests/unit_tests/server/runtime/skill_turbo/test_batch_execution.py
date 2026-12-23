@@ -695,3 +695,31 @@ async def test_identical_inner_tool_arguments_in_different_steps_get_distinct_ca
     calls = [frame.payload for frame in frames if frame.payload and frame.payload.get('event_type') == 'chat.tool_call']
     common = [call['tool_call']['tool_call_id'] for call in calls if call['tool_call']['arguments'].get('stage') == 'common']
     assert len(common) == 3 and len(set(common)) == 3, calls
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+async def test_batch_delivery_policy_is_opt_in(batch_fixture, monkeypatch, enabled):
+    import asyncio
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    if enabled:
+        monkeypatch.setitem(SEGMENT_POLICIES, 'demo-craft', SEGMENT_POLICIES['pptx-craft'])
+    instance = batch_fixture.new()
+    monkeypatch.setattr(instance._env, '_mcp_request', ('session', 'request'))
+    monkeypatch.setattr(agent_module, 'SkillTurbo', lambda config: instance)
+
+    async def cancel_send():
+        executor = instance._executor
+        assert executor._fallback_mcp_request() == (
+            ('session', 'request', ('pptx-lazy', 'pptx-mcp')) if enabled else None
+        )
+        executor.segment_context.send_started = True
+        raise asyncio.CancelledError()
+
+    batch_fixture.control['prep'] = {'wait': cancel_send}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run()
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert task.get('unconfirmed_delivery') == ('prep' if enabled else None)
+    assert all(('batch_execution' in inputs) == enabled for _, inputs in batch_fixture.inputs_seen)

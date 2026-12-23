@@ -15,7 +15,7 @@ from jiuwenswarm.server.runtime.skill_turbo.node_artifact_store import segment_a
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager, SkillStateError
 from jiuwenswarm.server.runtime.skill_turbo.segment_context import (
-    SegmentContext, SegmentRunState, data_fingerprint, execution_snapshot, stage_fingerprint,
+    SEGMENT_POLICIES, SegmentContext, SegmentRunState, data_fingerprint, execution_snapshot, stage_fingerprint,
 )
 from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import (
     SegmentInputError, assemble_segment_inputs, finalize_segment_result,
@@ -127,6 +127,7 @@ async def run_segment_stream(
     task_id = str(task_id or '').removeprefix('todo:')
     query = inputs.get('query', '')
     state.result = _result(skill, accelerator, 'failed')
+    segment_policy = SEGMENT_POLICIES.get(skill, {})
     ledger = context = None
     manager = ResumeContextManager(session)
     validated_resume = marked = paused = reusable = False
@@ -221,7 +222,7 @@ async def run_segment_stream(
                     raise SegmentInputError("blocked", "发送期间中断，请先核实是否已送达，确认未送达后再 force 重试")
                 previous = ledger.data['latest_runs'].get(accelerator)
                 guard_delivery = (
-                    batch_control is not None and skill == "pptx-craft" and previous
+                    batch_control is not None and segment_policy.get("protect_delivery", False) and previous
                     and previous.get("delivery_evidence", {}).get("new_delivery") is True
                     and previous.get("params") == (params or {})
                     and previous.get("revision") == ledger.data["revision"]
@@ -280,7 +281,7 @@ async def run_segment_stream(
                            'plan_code': spec.plan_code, 'execution_snapshot': snapshot,
                            'namespace': segment_artifact_namespace(ledger.task_key, skill, accelerator)}
             if batch_control is not None:
-                if skill == "pptx-craft":
+                if segment_policy.get("batch_execution"):
                     actual_inputs["batch_execution"] = True
                 actual_inputs.pop("resume_cancelled_stage", None)
                 fingerprint = stage_fingerprint(ledger, task_id, accelerator, params, query, snapshot)
@@ -395,7 +396,7 @@ async def run_segment_stream(
                     await ledger.mark_interrupted(
                         session, accelerator=accelerator, fingerprint=fingerprint,
                         execution_contract=inputs.get('execution_contract'),
-                        batch=batch_control, send_started=context.send_started and skill == "pptx-craft",
+                        batch=batch_control, send_started=context.send_started and segment_policy.get("protect_delivery", False),
                     )
                 await manager.clear()
             except (SkillStateError, OSError, ValueError) as exc:

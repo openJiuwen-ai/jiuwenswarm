@@ -7,10 +7,16 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import AcceleratorSpec
+
+
+SEGMENT_POLICIES = json.loads(
+    files("jiuwenswarm").joinpath("resources/skill_turbo_policies.json").read_text(encoding="utf-8")
+)
 
 
 def data_fingerprint(value: Any) -> str:

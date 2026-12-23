@@ -516,12 +516,13 @@ def find_team_skill_rail(request_id: str, channel_id: str | None = None):
         return None
 
 
-class PptFallbackToolsRail(RequestScopedMcpToolsRail):
-    """Keep one fallback bound to the parent request across lazy PPT catalog changes."""
+class FallbackMcpToolsRail(RequestScopedMcpToolsRail):
+    """Keep one fallback bound to the parent request across MCP catalog changes."""
 
-    def __init__(self, session_id, request_id, parent_manager):
+    def __init__(self, session_id, request_id, servers, parent_manager):
         super().__init__(session_id)
         self._request_id = request_id
+        self._servers = servers
         self._parent = parent_manager
         self._invoke_ctx = None
         self._names = set()
@@ -534,9 +535,11 @@ class PptFallbackToolsRail(RequestScopedMcpToolsRail):
         tools = tuple(
             tool for tool in current.tool_instances
             if tool.card.id in current.tool_ids
-            and (".pptx-lazy." in tool.card.id or ".pptx-mcp." in tool.card.id)
+            and tool.server_name in self._servers
             and getattr(self._parent.get(tool.card.name), "id", None) == tool.card.id
         )
+        if not tools:
+            return None
         return replace(current, tool_instances=tools, tool_ids=tuple(t.card.id for t in tools),
                        tool_names=tuple(t.card.name for t in tools))
 

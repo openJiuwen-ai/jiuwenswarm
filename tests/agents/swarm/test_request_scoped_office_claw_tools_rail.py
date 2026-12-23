@@ -242,18 +242,18 @@ async def test_late_cleanup_does_not_remove_new_mount_of_same_registration():
 @pytest.mark.asyncio
 async def test_fallback_refreshes_only_parent_visible_ppt_tools_for_original_request():
     from openjiuwen.core.single_agent.ability_manager import AbilityManager
-    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import PptFallbackToolsRail
+    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import FallbackMcpToolsRail
 
     parent = _AbilityManager()
     child = AbilityManager(owner_id="ppt-fallback")
     agent = SimpleNamespace(ability_manager=child)
-    rail = PptFallbackToolsRail("session-1", "req-1", parent)
+    rail = FallbackMcpToolsRail("session-1", "req-1", ("pptx-lazy", "pptx-mcp"), parent)
     ctx = AgentCallbackContext(agent=agent)
     ctx.inputs = SimpleNamespace(tools=[])
     original_execute = child.execute
 
     def publish(request, server, names):
-        tools = tuple(SimpleNamespace(card=ToolCard(
+        tools = tuple(SimpleNamespace(server_name=server, card=ToolCard(
             name=name, id=f"office-claw-request-{request}.{server}.{name}", description=name,
             input_params={"type": "object"},
         )) for name in names)
@@ -277,6 +277,13 @@ async def test_fallback_refreshes_only_parent_visible_ppt_tools_for_original_req
     await rail.before_tool_call(ctx)
     assert mcp_config.get_active_office_claw_mcp_tool_ids() == {card.id for card in child.list()}
     await rail.after_tool_call(ctx)
+    publish("req-1", "unrelated", ("other.pptx-mcp.tool",))
+    await rail.before_model_call(ctx)
+    assert not child.list() and not ctx.inputs.tools
+    assert child.execute == original_execute
+    publish("req-1", "pptx-mcp", ("apply_ops",))
+    await rail.before_model_call(ctx)
+    assert child.get("apply_ops")
     publish("req-2", "pptx-mcp", ("save_pptx",))
     await rail.before_model_call(ctx)
     assert not child.list() and not ctx.inputs.tools
