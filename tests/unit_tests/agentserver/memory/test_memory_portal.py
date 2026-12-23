@@ -57,6 +57,36 @@ def config(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_open_refusals_leave_a_diagnosable_trace(config, monkeypatch, caplog):
+    """Silent Portal refusals previously made outages undiagnosable.
+
+    The 2026-12-23 outage lost its diagnosis window to two behaviors at once:
+    refusal branches returned ``unavailable`` without logging anything, and
+    the generic handler logged only the exception type while subsystem
+    ValueErrors carry the actual precondition that was refused.
+    """
+    import logging
+
+    async def refuse(_config):
+        raise ValueError('Built-in memory HTTP service is not running')
+
+    config['memory']['builtin']['jiuwen']['portal']['enabled'] = False
+    with caplog.at_level(logging.INFO, logger='jiuwenswarm.server.runtime.memory_portal'):
+        service = MemoryPortalService(managed_open=refuse)
+        try:
+            disabled = await service.open(config)
+            assert disabled == {'mode': 'http', 'status': 'disabled', 'code': 'not_enabled'}
+            assert 'portal or builtin memory disabled' in caplog.text
+
+            config['memory']['builtin']['jiuwen']['portal']['enabled'] = True
+            result = await service.open(config)
+            assert result == {'mode': 'http', 'status': 'unavailable', 'code': 'portal_unavailable'}
+            assert 'Built-in memory HTTP service is not running' in caplog.text
+        finally:
+            await service.close()
+
+
+@pytest.mark.asyncio
 async def test_offline_managed_portal_does_not_fall_back_to_sdk(config):
     launch = AsyncMock(side_effect=ValueError('listener stopped'))
     service = MemoryPortalService(factory=lambda *_: pytest.fail('must not create SDK'), managed_open=launch)

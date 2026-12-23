@@ -47,6 +47,10 @@ def _read_record(path: Path) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _linux_boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+
+
 def _linux_process_identity(pid: int) -> tuple[str, str]:
     """Return the (start token, state char) pair procfs reports for ``pid``.
 
@@ -56,8 +60,7 @@ def _linux_process_identity(pid: int) -> tuple[str, str]:
     """
     stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
     fields = stat.rsplit(")", 1)[1].split()
-    boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
-    return f"{boot}:{fields[19]}", fields[0]
+    return f"{_linux_boot_id()}:{fields[19]}", fields[0]
 
 
 def _process_started(process: psutil.Process) -> str:
@@ -102,13 +105,22 @@ def _os_owner_facts(pid: int) -> _OwnerFacts | None:
     """Verify a process without psutil; None when this platform has no probe."""
     try:
         if sys.platform == "linux":
-            started, state = _linux_process_identity(pid)
-            return _OwnerFacts(dead=False, started=started, zombie=state == "Z")
+            # Only the stat entry's absence proves the pid is gone. boot_id is
+            # a publish-time prerequisite, but its absence here must degrade to
+            # "cannot verify" instead of confirming a live owner dead.
+            try:
+                stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                return _OwnerFacts(dead=True, started=None, zombie=False)
+            fields = stat.rsplit(")", 1)[1].split()
+            return _OwnerFacts(
+                dead=False, started=f"{_linux_boot_id()}:{fields[19]}", zombie=fields[0] == "Z",
+            )
         if sys.platform == "darwin":
             return _darwin_owner_facts(pid)
-    except FileNotFoundError:
-        return _OwnerFacts(dead=True, started=None, zombie=False)
-    except (OSError, ValueError, IndexError):
+    except OSError:
+        return None
+    except (ValueError, IndexError):
         return None
     return None
 

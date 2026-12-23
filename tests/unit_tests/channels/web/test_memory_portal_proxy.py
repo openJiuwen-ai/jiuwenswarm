@@ -565,6 +565,23 @@ def test_zombie_owner_record_is_removed_after_os_confirmation(tmp_path):
         sleeper.wait()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="procfs owner identity")
+def test_linux_boot_id_absence_cannot_confirm_death(tmp_path, monkeypatch):
+    """A missing boot_id degrades to cannot-verify instead of deleting a record.
+
+    The stat entry alone proves death; boot_id is only half of the start
+    token, so losing it must keep the conservative rejection (record intact).
+    """
+    endpoints.publish_portal_endpoint(8137)
+
+    def missing_boot_id():
+        raise FileNotFoundError('/proc/sys/kernel/random/boot_id')
+
+    monkeypatch.setattr(endpoints, "_linux_boot_id", missing_boot_id)
+    assert endpoints.read_portal_port() is None
+    assert endpoints._endpoint_path().exists()
+
+
 def test_psutil_broken_live_owner_is_rescued_by_os_probe(tmp_path, monkeypatch, caplog):
     """The Mode-2 outage: psutil unusable in-process while the listener lives.
 
