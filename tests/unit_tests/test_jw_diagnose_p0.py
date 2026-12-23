@@ -48,8 +48,10 @@ def test_scope_and_probe_identity(data: Path):
     assert invoke(data, "profile", "--identity", "wrong", expected=2)["error"] == "ValueError"
 
 
-def test_freeze_and_replay_burst(data: Path):
-    log = data / "logs/agent/agent_server.log"
+@pytest.mark.parametrize("service_dir", ["agent", "server"])
+def test_freeze_and_replay_burst(data: Path, service_dir: str):
+    log = data / "logs" / service_dir / "agent_server.log"
+    log.parent.mkdir(exist_ok=True)
     log.write_text(json.dumps({"observed_at": time.time(), "worker_loop_beat_age": 9, "last_rx_age": 0.1}) + "\n")
     result = invoke(data, "observe", "--interval", "5", "--duration", "1.4", "--lookback", "60")
     assert result["samples"] >= 3

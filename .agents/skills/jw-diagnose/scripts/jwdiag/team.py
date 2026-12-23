@@ -11,6 +11,10 @@ HEADER = re.compile(
     r"^\d{4}-\d\d-\d\d[ T][\d:.,+-]+Z?\s*\|\s*team\s*\|\s*([^|]{0,160})\|\s*"
     r"(DEBUG|INFO|WARNING|ERROR)\s*\|\s*(.*)$"
 )
+CORE_HEADER = re.compile(
+    r"^\d{4}-\d\d-\d\d[ T][\d:.,+-]+Z?\s*\|\s*"
+    r"(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s*\|\s*team\s*\|\s*([^|]{0,160})\|\s*(.*)$"
+)
 SIGNALS = (
     ("message_published", rf"(?:Message|Broadcast) event published: (?P<message_id>{ID})"),
     ("message_publish_failed", rf"Failed to publish (?:message|broadcast) event for (?P<message_id>{ID}):.*"),
@@ -28,16 +32,27 @@ SIGNALS = (
 
 
 def signal(text: str) -> dict:
-    header = HEADER.fullmatch(text.strip())
-    if not header:
-        return {}
-    trace, level, body = header.groups()
+    text = text.strip()
+    header = CORE_HEADER.fullmatch(text)
+    session = None
+    if header:
+        level, correlation, body = header.groups()
+        correlation_keys = dict(part.split("=", 1) for part in correlation.split() if "=" in part)
+        session = correlation_keys.get("session_id")
+        trace = correlation_keys.get("trace_id", "")
+    else:
+        header = HEADER.fullmatch(text)
+        if not header:
+            return {}
+        trace, level, body = header.groups()
     for name, pattern in SIGNALS:
         match = re.fullmatch(pattern, body)
         if match:
             item = {"type": "team." + name, **match.groupdict()}
-            if level == "ERROR":
+            if level in ("ERROR", "CRITICAL"):
                 item["severity"] = level
+            if session and re.fullmatch(ID, session):
+                item["session_id"] = session
             if re.fullmatch("[0-9a-fA-F]{32}", trace.strip()) and int(trace.strip(), 16):
                 item["trace_id"] = trace.strip().lower()
             return item

@@ -155,6 +155,7 @@ generated: true
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
+| [observability](#module-observability) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
@@ -2079,6 +2080,14 @@ generated: true
 | [S_02_stream-completion-retention](specs/jiuwenswarm/server/ipc/S_02_stream-completion-retention.md) | S | 驻留 Worker 流完成确认与恢复记录回收 | 刘瑜 | — |
 | [S_04_team-automatic-recovery](specs/jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
 | [S_06_web-background-notification](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
+
+<a id="module-observability"></a>
+
+## observability
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_0202_logs-by-service-and-agentcore-handlers](features/F_20261208_0202_logs-by-service-and-agentcore-handlers.md) | F | 服务日志与配置 | hh0205 | 无独立 D：服务日志的目录、格式、轮转和配置方法见日志指南。 |
 
 <a id="module-openjiuwen-agent_teams"></a>
 
