@@ -740,7 +740,10 @@ export class RealtimeDuplexSession {
   private correctionTarget(name: string): Record<string, unknown> | null | undefined {
     const cards = name === 'jiuwen_form_answer' ? this.pendingForms
       : name === 'jiuwen_task_answer' ? this.pendingApprovals : null;
-    if (!cards) return this.hasVoiceCards ? undefined : null;
+    if (!cards) {
+      if (this.hasVoiceCards || (name !== 'jiuwen_delegate' && name !== 'jiuwen_queue_manage')) return;
+      return null;
+    }
     if (this.pendingForms.size + this.pendingApprovals.size !== 1 || !cards.size || this.cardAnswers.size) return;
     const [key, card] = cards.entries().next().value!;
     if (this.inputEpoch > (this.cardOpenedEpochs.get(key) ?? this.inputEpoch)) return card;
@@ -749,7 +752,10 @@ export class RealtimeDuplexSession {
   private matchesCorrection(call: RealtimeToolCall): boolean {
     const fix = this.correction;
     if (!fix || call.name !== fix.name || this.correctionTarget(call.name) !== fix.card) return false;
-    if (!fix.card) return true;
+    if (!fix.card) {
+      const field = call.name === 'jiuwen_delegate' ? 'task' : 'instruction';
+      return Object.keys(call.parameters).length === 1 && call.parameters[field] === this.inputTexts.get(fix.input);
+    }
     const { answers, job_id, interaction_id } = call.parameters;
     if (!Array.isArray(answers) || !Array.isArray(fix.card.questions)
         || answers.length !== fix.card.questions.length) return false;
@@ -808,20 +814,20 @@ export class RealtimeDuplexSession {
     fix.phase = 'requested';
     this.emitDiagnostic('realtime_tool_correction_requested', { name: fix.name, call_id: fix.callId, response_id: responseId, reason: fix.reason });
     const zh = this.config.replyLanguage === 'zh-CN';
-    const format = fix.name === 'jiuwen_delegate'
-      ? (zh ? '仅提供非空的 task 字符串。' : 'Use only a non-empty task string.')
-      : fix.name === 'jiuwen_queue_manage'
-        ? (zh ? '仅用 instruction 保留完整原始指令和指代。' : 'Use only instruction with the complete request and references.')
-        : fix.card
-          ? (zh ? '仅用 answers 数组按顺序提交明确回答，不猜测或扩大授权。'
-            : 'Use only answers in question order as an array of explicit answers. Never guess or expand consent.')
-          : (zh ? '遵守原工具的参数定义。' : 'Follow the original tool schema exactly.');
+    const field = fix.name === 'jiuwen_delegate' ? 'task' : 'instruction';
+    const format = fix.card
+      ? (zh ? '仅用 answers 数组按顺序提交明确回答，不猜测或扩大授权。'
+        : 'Use only answers in question order as an array of explicit answers. Never guess or expand consent.')
+      : (zh ? '逐字复制 required_arguments 中的参数。' : 'Copy required_arguments exactly as the arguments.');
     const instruction = zh
       ? '调用尚未提交。只纠正一次 ' + fix.name + '，使用新调用 ID 和有效 JSON。' + format
         + '保留原意，不调用其他工具，收到回执之前不要声称成功。'
       : 'This call was not submitted. Correct only ' + fix.name + ' once using a new call ID and valid JSON. '
         + format + ' Preserve the original request. Do not call other tools or claim success before the receipt.';
-    const output = { ...rejected, retryable: true, instruction };
+    const output = {
+      ...rejected, retryable: true, instruction,
+      ...(!fix.card && { required_arguments: { [field]: this.inputTexts.get(fix.input) } }),
+    };
     if (!this.sendResponse(() => this.protocol.sendReceipt({ callId: fix.callId, output,
       delivery: 'output', reply: { kind: 'answer' } }), false, undefined, fix.callId)) fix.phase = 'finished';
   }

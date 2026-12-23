@@ -582,9 +582,27 @@ test('delegate drops only invalid display titles and retains scheduling data', (
   }
 });
 
+test('legacy tools reject malformed JSON without requesting a replacement call', () => {
+  for (const name of ['jiuwen_task_cancel', 'jiuwen_task_query', 'jiuwen_task_modify',
+    'jiuwen_task_reorder', 'jiuwen_research']) {
+    const { session, sent, functionCalls, errors } = createSession();
+    session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'u' });
+    spokenTurn(session, 'cancel task A', 'u');
+    session.handleEvent({ type: 'response.created', response: { id: 'first' } });
+    sent.length = 0;
+    session.handleEvent({ type: 'response.function_call_arguments.done', name, response_id: 'first',
+      call_id: 'bad', arguments: '{' });
+    session.handleEvent({ type: 'response.done', response: { id: 'first', status: 'completed' } });
+    assert.equal(sent.length, 1, name);
+    assert.equal(JSON.parse(sent[0].item.output).retryable, false);
+    assert.equal(functionCalls.length, 0);
+    assert.equal(errors.length, 1);
+  }
+});
+
 for (const [name, transcript, parameters, outcomes] of [
-  ['jiuwen_delegate', 'prepare slides', {task:'prepare slides'}, ['corrected','invalid','silent','sibling','interrupted']],
-  ['jiuwen_queue_manage', 'move the introduction first', {instruction:'move the introduction first'}, ['corrected','switched','invalid','cancelled','rejected','preempted']],
+  ['jiuwen_delegate', 'prepare slides', {task:'prepare slides'}, ['corrected','invalid','silent','sibling','interrupted','source-cancelled','changed-target']],
+  ['jiuwen_queue_manage', 'move the introduction first', {instruction:'move the introduction first'}, ['corrected','switched','invalid','changed-target','cancelled','rejected','preempted']],
   ['jiuwen_form_answer', 'two people', {answers:['two people']}, ['corrected','closed']],
   ['jiuwen_task_answer', 'Allow once', {answers:['Allow once']}, ['corrected','escalated','wrong-card']],
 ]) for (const outcome of outcomes) {
@@ -612,6 +630,21 @@ for (const [name, transcript, parameters, outcomes] of [
     assert.equal(diagnostic.reason,'invalid_json');
     assert.doesNotMatch(JSON.stringify(diagnostic),/sensitive/);
     assert.equal(sent.length,0);
+    if (outcome === 'source-cancelled') {
+      assert.equal(session.correction.phase, 'pending');
+      session.interruptResponse('next', 256, 1000, 80);
+      session.handleEvent({ type: 'response.cancelled', response_id: 'first' });
+      assert.equal(session.correction.phase, 'finished');
+      assert.equal(errors.length, 0);
+      assert.equal(sent.some(e => e.type === 'response.create'), false);
+      session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'next' });
+      spokenTurn(session, 'next task', 'next');
+      start('next-response');
+      call('next-response', 'next-bad', '{');
+      assert.equal(session.correction.phase, 'pending');
+      assert.equal(session.correction.input, 'next');
+      return;
+    }
     if(outcome==='sibling') call('first','ok',valid);
     if(outcome==='interrupted') session.interruptResponse('next',256,1000,80);
     end('first');
@@ -623,7 +656,9 @@ for (const [name, transcript, parameters, outcomes] of [
     }
     assert.equal(count(),1);
     assert.equal(JSON.parse(sent[0].item.output).error,'invalid_json');
-    assert.ok(JSON.parse(sent[0].item.output).instruction.includes(name));
+    const receipt = JSON.parse(sent[0].item.output);
+    assert.ok(receipt.instruction.includes(name));
+    if (!name.endsWith('_answer')) assert.deepEqual(receipt.required_arguments, parameters);
     if (['cancelled','rejected','preempted'].includes(outcome)) {
       if (outcome === 'cancelled') {
         start('retry');
@@ -642,6 +677,10 @@ for (const [name, transcript, parameters, outcomes] of [
       return;
     }
     start('retry');
+    if (outcome === 'changed-target') {
+      const field = name === 'jiuwen_delegate' ? 'task' : 'instruction';
+      call('retry', 'changed', JSON.stringify({ [field]: 'cancel task B' }));
+    }
     if(outcome==='closed') session.enqueueQuestion('job', {...card,state:'accepted'});
     if(outcome==='switched') call('retry','switch','{"task":"cancel everything"}','jiuwen_delegate');
     if(outcome==='escalated') call('retry','escalate','{"answers":["Always allow"]}');
