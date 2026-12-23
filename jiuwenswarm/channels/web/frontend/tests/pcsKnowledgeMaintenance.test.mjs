@@ -40,9 +40,11 @@ test('maintenance shows only the summary until expanded and uses independent act
   dom.window.setInterval = (callback) => { poll = callback; return 0; }; // Drive state without waiting on time.
   const actions = [];
   let manualRunning = false;
+  let override;
+  let pendingRead;
   let refreshed = 0;
   globalThis.__knowledgeMaintenanceTestApi = {
-    getKnowledgeMaintenance: async () => manualRunning ? ({
+    getKnowledgeMaintenance: async () => pendingRead ?? override ?? (manualRunning ? ({
       supported: true, enabled: true, automatic: true,
       running: { id: 'manual-active', kind: 'manual', status: 'running', directory_count: 1, document_count: 2 },
     }) : ({
@@ -54,7 +56,7 @@ test('maintenance shows only the summary until expanded and uses independent act
           issues: ['meaning'],
         }, { directory: '另一个主题', status: 'conflict', reason: 'published_dependencies_changed', reviewed: ['另一个主题/新版.md'] }],
       }, { id: 'no-save', kind: 'local', status: 'failed', ended_at: 'synthetic', batches: [] }],
-    }),
+    })),
     startKnowledgeMaintenance: async () => {
       actions.push('start');
       if (manualRunning) return { supported: true, enabled: true, automatic: true,
@@ -101,7 +103,13 @@ test('maintenance shows only the summary until expanded and uses independent act
     async function click(name) {
       await act(async () => element(name).click());
     }
+    assert.ok(element('summary').closest('.pc-services__card'));
+    assert.ok(element('summary').querySelector('.pc-services__card-status svg[aria-hidden="true"]'));
+    assert.equal(element('details-toggle').getAttribute('aria-expanded'), 'false');
     await click('details-toggle');
+    assert.equal(element('details-toggle').getAttribute('aria-expanded'), 'true');
+    assert.equal(element('details-toggle').getAttribute('aria-controls'), element('details').id);
+    assert.ok(!element('details').classList.contains('pc-services__failure'));
     assert.match(element('details').textContent, /91 Token/);
     assert.match(element('details').textContent, /从 原目录\/历史.md 移到 合成资料\/历史.md/);
     assert.match(element('details').textContent, /直属文档 21 → 19（上限 20）/);
@@ -121,6 +129,74 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.equal(element('action').disabled, true);
     assert.equal(document.querySelectorAll('[data-kind="manual"]').length, 2);
     assert.match(document.body.textContent, /手动维护.*正在维护.*手动维护.*排队中/s);
+    assert.equal(element('stop').closest('[data-kind]').dataset.variant, 'manual-active');
+
+    override = { supported: true, enabled: true, automatic: false, history: [
+      { id: 'error', kind: 'manual', status: 'failed', reason: 'maintenance_runtime_error' },
+      { id: 'empty', kind: 'periodic', status: 'no_work' },
+    ] };
+    await act(async () => { poll(); });
+    assert.equal(element('action').disabled, false); // Automatic OFF must not disable a manual run.
+    const empty = document.querySelector('[data-variant="empty"]');
+    assert.ok(empty.querySelector('.pc-services__status-text--stateCompleted'));
+    assert.equal(empty.querySelector('button'), null); // Do not expand an empty detail box.
+    const failed = document.querySelector('[data-variant="error"]');
+    const failedToggle = failed.querySelector('.pc-services__details-toggle');
+    await act(async () => failedToggle.click());
+    assert.match(failed.querySelector('.pc-services__failure').textContent, /维护中断/);
+    await act(async () => failedToggle.click());
+    assert.equal(failedToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(failed.querySelector('.pc-services__failure'), null);
+
+    override = { supported: false };
+    await act(async () => { poll(); });
+    assert.ok(element('action').disabled);
+    assert.match(document.body.textContent, /当前版本暂不支持知识维护/);
+    assert.equal(document.querySelector('[data-testid="personal-context-maintenance-task"]'), null);
+    let rejectRead;
+    pendingRead = new Promise((_, reject) => { rejectRead = reject; });
+    await act(async () => root.render(React.createElement(I18nextProvider, { i18n }, React.createElement(
+      KnowledgeMaintenancePanel, { key: 'fresh', isConnected: true, refreshKnowledge: async () => true },
+    ))));
+    assert.match(document.querySelector('[role="status"]').textContent, /正在读取维护状态/);
+    assert.equal(element('action').disabled, true);
+    assert.equal(document.querySelector('[data-variant="disabled"]'), null);
+    await act(async () => { rejectRead(new Error('offline')); });
+    assert.match(document.querySelector('[role="status"]').textContent, /暂时无法读取维护状态/);
+    assert.ok(element('action').disabled);
+    assert.equal(document.querySelector('[data-testid="personal-context-maintenance-task"]'), null);
+
+    pendingRead = undefined;
+    override = { supported: true, automatic: true,
+      running: { id: 'last-running', kind: 'manual', status: 'running' } };
+    await act(async () => { poll(); });
+    assert.equal(document.querySelector('[role="status"]'), null);
+    assert.ok(document.querySelector('[data-variant="idle"]'));
+    await act(async () => {
+      pendingRead = Promise.reject(new Error('offline again'));
+      poll();
+    });
+    assert.match(document.querySelector('[role="status"]').textContent, /上次读取的维护状态/);
+    assert.ok(document.querySelector('[data-variant="idle"]'));
+    assert.ok(element('action').disabled);
+    assert.ok(element('stop').disabled);
+    const renderConnection = (connected) => act(async () => root.render(React.createElement(
+      I18nextProvider, { i18n }, React.createElement(KnowledgeMaintenancePanel,
+        { key: 'fresh', isConnected: connected, refreshKnowledge: async () => true }),
+    )));
+    pendingRead = undefined;
+    await act(async () => { poll(); });
+    assert.equal(element('stop').disabled, false);
+    await renderConnection(false);
+    let resolveReconnect;
+    pendingRead = new Promise((resolve) => { resolveReconnect = resolve; });
+    await renderConnection(true);
+    assert.match(document.querySelector('[role="status"]').textContent, /上次读取的维护状态/);
+    assert.ok(element('stop').disabled);
+    await act(async () => { resolveReconnect({ supported: true, enabled: true, automatic: false }); });
+    assert.equal(element('stop'), null);
+    assert.equal(element('action').disabled, false);
+    assert.equal(document.querySelector('[role="status"]'), null);
   } finally {
     await act(async () => root.unmount());
     delete globalThis.__knowledgeMaintenanceTestApi;

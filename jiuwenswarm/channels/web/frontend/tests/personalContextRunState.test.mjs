@@ -192,6 +192,38 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
   }
 }
 
+test('maintenance is its own category but shares the source navigation, panel header and card frame', async () => {
+  await renderStatus({
+    runState: 'succeeded',
+    exercise: async ({ document }) => {
+      const maintenance = document.querySelector('[data-testid="personal-context-maintenance-category"]');
+      const source = document.querySelector('.pc-services__cat.is-active');
+      const stats = document.querySelector('.pc-services__stats').textContent;
+      assert.ok(source.querySelector('.pc-services__cat-icon img'));
+      assert.ok(maintenance.querySelector('.pc-services__cat-icon svg[aria-hidden="true"]'));
+      assert.ok(!maintenance.querySelector('.pc-services__cat-count, .pc-services__cat-authorize'));
+      assert.ok(document.querySelector('.pc-services__list-head .pc-services__list-icon img'));
+      assert.ok(document.querySelector('.pc-services__cards > .pc-services__card [data-testid="personal-context-service-run"]'));
+
+      await act(async () => maintenance.click());
+      assert.equal(maintenance.getAttribute('aria-pressed'), 'true');
+      assert.equal(source.getAttribute('aria-pressed'), 'false');
+      const pane = document.querySelector('[data-testid="personal-context-maintenance"]');
+      assert.ok(pane.querySelector('.pc-services__list-head .pc-services__list-icon svg'));
+      assert.equal(pane.querySelector('.pc-services__list-title').textContent, 'personalContext.maintenance.title');
+      assert.ok(pane.querySelector('.pc-services__cards'));
+      assert.ok(!pane.querySelector('[data-testid="personal-context-service-run"], [role="switch"]'));
+      assert.equal(document.querySelector('.pc-services__stats').textContent, stats);
+
+      await act(async () => source.click());
+      assert.equal(source.getAttribute('aria-pressed'), 'true');
+      assert.equal(maintenance.getAttribute('aria-pressed'), 'false');
+      assert.ok(document.querySelector('[data-testid="personal-context-service-card"]'));
+      assert.equal(document.querySelector('[data-testid="personal-context-maintenance"]'), null);
+    },
+  });
+});
+
 test('a new request does not display the previous completed run', async () => {
   assert.equal(
     (await renderStatus({ runState: 'succeeded', pending: true })).card,

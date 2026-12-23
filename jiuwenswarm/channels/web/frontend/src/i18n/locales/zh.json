@@ -4753,6 +4753,9 @@
         "disabled": "自动维护已关闭"
       },
       "unavailable": "当前版本暂不支持知识维护",
+      "statusLoading": "正在读取维护状态…",
+      "statusUnreadable": "暂时无法读取维护状态。连接恢复后会自动刷新。",
+      "showingLastStatus": "暂时无法刷新，以下为上次读取的维护状态。",
       "recent": "最近记录",
       "contextRebuilt": "上下文已重建",
       "currentDirectory": "正在处理 {{path}}",

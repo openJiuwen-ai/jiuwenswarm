@@ -4756,6 +4756,9 @@
         "disabled": "Automatic maintenance is off"
       },
       "unavailable": "Knowledge maintenance is unavailable in this version",
+      "statusLoading": "Loading maintenance status…",
+      "statusUnreadable": "Maintenance status is unavailable. It will refresh when the connection is restored.",
+      "showingLastStatus": "Cannot refresh right now. Showing the last known maintenance status.",
       "recent": "Recent runs",
       "contextRebuilt": "Context rebuilt",
       "currentDirectory": "Processing {{path}}",

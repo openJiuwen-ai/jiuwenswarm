@@ -40,6 +40,7 @@ import feishuIcon from '../../assets/settings/channels/feishu.svg';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import bilibiliIcon from '../../assets/pcs-bilibili.svg';
+import { CardDetailsToggle, CategoryButton, CategoryHeader, MaintenanceIcon, ServiceCardFrame, StatusIcon } from './ServiceCardLayout';
 import { KnowledgeMaintenancePanel } from './KnowledgeMaintenancePanel';
 import './ServicesPanel.css';
 
@@ -348,16 +349,9 @@ export function PersonalContextServicesPanel({
               const active = !maintenanceSelected && p === selectedProvider;
               const authorized = isProviderAuthorized(p);
               return (
-                <button
-                  key={p}
-                  type="button"
-                  className={`pc-services__cat${active ? ' is-active' : ''}${!authorized ? ' is-disabled' : ''}`}
-                  onClick={() => { setSelectedProvider(p); setMaintenanceSelected(false); setUserTouched(true); }}
-                >
-                  <span className={'pc-services__cat-icon' + (p === 'gitcode' ? ' pc-services__cat-icon--gitcode' : '')}>
-                    <img src={PROVIDER_ICON[p]} alt="" />
-                  </span>
-                  <span className="pc-services__cat-name">{t(PROVIDER_LABEL_KEYS[p])}</span>
+                <CategoryButton key={p} active={active} unauthorized={!authorized} gitcode={p === 'gitcode'}
+                  icon={<img src={PROVIDER_ICON[p]} alt="" />} title={t(PROVIDER_LABEL_KEYS[p])}
+                  onClick={() => { setSelectedProvider(p); setMaintenanceSelected(false); setUserTouched(true); }}>
                   {authorized ? (
                     <span className="pc-services__cat-count">{count}</span>
                   ) : (
@@ -369,14 +363,12 @@ export function PersonalContextServicesPanel({
                       {t('personalContext.authorization.goAuthorize')}
                     </span>
                   )}
-                </button>
+                </CategoryButton>
               );
             })}
-            <button type="button" className={`pc-services__cat${maintenanceSelected ? ' is-active' : ''}`}
-              data-testid="personal-context-maintenance-category"
-              onClick={() => { setMaintenanceSelected(true); setUserTouched(true); }}>
-              <span className="pc-services__cat-name">{t('personalContext.maintenance.title')}</span>
-            </button>
+            <CategoryButton active={maintenanceSelected} testId="personal-context-maintenance-category"
+              icon={<MaintenanceIcon />} title={t('personalContext.maintenance.title')}
+              onClick={() => { setMaintenanceSelected(true); setUserTouched(true); }} />
           </aside>
 
           {/* 右侧：当前分类内容 */}
@@ -389,13 +381,8 @@ export function PersonalContextServicesPanel({
                   !!run.collection?.finished_at && runTimestampValue(record.finished_at) >= runTimestampValue(run.collection.finished_at)
                 )),
               )} /> : <>
-            <div className="pc-services__list-head">
-              <div className="pc-services__list-head-left">
-                <span className={'pc-services__list-icon' + (selectedProvider === 'gitcode' ? ' pc-services__list-icon--gitcode' : '')}>
-                  <img src={PROVIDER_ICON[selectedProvider]} alt="" />
-                </span>
-                <h3 className="pc-services__list-title">{t(PROVIDER_LABEL_KEYS[selectedProvider])}</h3>
-              </div>
+            <CategoryHeader icon={<img src={PROVIDER_ICON[selectedProvider]} alt="" />}
+              title={t(PROVIDER_LABEL_KEYS[selectedProvider])} gitcode={selectedProvider === 'gitcode'}>
               {false && <button
                   type="button"
                   className="pc-services__collect-all"
@@ -406,7 +393,7 @@ export function PersonalContextServicesPanel({
                   {t('personalContext.services.collectAll')}
                 </button>
               }
-            </div>
+            </CategoryHeader>
 
             {categoryServices.length === 0 ? (
               <div className="pc-services__empty">
@@ -503,39 +490,6 @@ function NoDataIcon() {
       <path d="M39.9993 6C40.2773 6 40.5026 6.19725 40.5026 6.44058L40.5026 12.6086C40.5026 12.852 40.2773 13.0492 39.9993 13.0492C39.7214 13.0492 39.4961 12.852 39.4961 12.6086L39.4961 6.44058C39.4961 6.19725 39.7214 6 39.9993 6Z" fill="rgb(128,128,128)" fillRule="nonzero" />
       <path d="M0.503237 0C0.78117 0 1.00647 0.197253 1.00647 0.440575L1.00647 6.60863C1.00647 6.85195 0.78117 7.04921 0.503237 7.04921C0.225307 7.04921 0 6.85195 0 6.60863L0 0.440575C0 0.197253 0.225307 0 0.503237 0Z" fill="rgb(128,128,128)" fillRule="nonzero" transform="matrix(0.866025,0.5,-0.5,0.866025,56.1172,8.39185)" />
       <path d="M0.503238 0C0.781168 0 1.00648 0.197253 1.00648 0.440575L1.00648 6.60863C1.00648 6.85195 0.781168 7.0492 0.503238 7.0492C0.225307 7.0492 0 6.85195 0 6.60863L0 0.440575C0 0.197253 0.225307 0 0.503238 0Z" fill="rgb(128,128,128)" fillRule="nonzero" transform="matrix(0.866025,-0.5,0.5,0.866025,23.0117,8.89502)" />
-    </svg>
-  );
-}
-
-const STATUS_RING_PATH = 'M8 3C5.24 3 3 5.24 3 8C3 10.76 5.24 13 8 13C10.76 13 13 10.76 13 8C13 5.24 10.76 3 8 3ZM8 11C6.34 11 5 9.66 5 8C5 6.34 6.34 5 8 5C9.66 5 11 6.34 11 8C11 9.66 9.66 11 8 11Z';
-const STATUS_WAITING_PATHS = [
-  'M11 11L5 11L5 9.03003L3 9.03003L3 11C3 12.1 3.9 13 5 13L11 13C12.1 13 13 12.1 13 11L13 9.03003L11 9.03003L11 11Z',
-  'M11 3L5 3C3.9 3 3 3.9 3 5L3 7.03L5 7.03L5 5L11 5L11 7.03L13 7.03L13 5C13 3.9 12.1 3 11 3Z',
-];
-const STATUS_RING_COLORS: Record<string, string> = {
-  stateStopped: '#C2C2C2',
-  stateCompleted: '#5CB300',
-  statePartial: 'var(--color-feedback-warning)',
-  stateFailed: '#F23030',
-  stateCollecting: '#5CB300',
-  stateStopping: '#808080',
-  stateCancelled: 'var(--color-text-secondary)',
-};
-
-function StatusIcon({ statusKey }: { statusKey: string }) {
-  if (statusKey === 'stateWaiting') {
-    return (
-      <svg className="pc-services__status-svg" viewBox="0 0 16 16" width="14" height="14" fill="none">
-        <path d={STATUS_WAITING_PATHS[0]} fill="#0BB8B2" fillRule="nonzero" />
-        <path d={STATUS_WAITING_PATHS[1]} fill="#0BB8B2" fillRule="nonzero" />
-      </svg>
-    );
-  }
-  const color = STATUS_RING_COLORS[statusKey] ?? '#C2C2C2';
-  const pulse = statusKey === 'stateCollecting' ? ' pc-services__status-svg--pulse' : '';
-  return (
-    <svg className={`pc-services__status-svg${pulse}`} viewBox="0 0 16 16" width="14" height="14" fill="none">
-      <path d={STATUS_RING_PATH} fill={color} fillRule="nonzero" />
     </svg>
   );
 }
@@ -705,10 +659,8 @@ const ServiceCard = memo(function ServiceCard({
     : undefined;
 
   return (
-    <div className="pc-services__card" data-testid="personal-context-service-card" data-variant={service.service_id}>
-      <div className="pc-services__card-head" title={service.service_id}>
-        {service.service_id}
-      </div>
+    <ServiceCardFrame title={service.service_id} tooltip={service.service_id}
+      testId="personal-context-service-card" variant={service.service_id}>
       <div className="pc-services__card-body">
         {/* 左：采样周期 + 上次采集时间 */}
         <div className="pc-services__card-schedule">
@@ -740,19 +692,10 @@ const ServiceCard = memo(function ServiceCard({
             {t(`personalContext.services.${statusKey}`)}
           </span>
           {showFailureDetail ? (
-            <button
-              type="button"
-              className="pc-services__details-toggle"
-              data-testid="personal-context-service-details-toggle"
-              aria-expanded={failureExpanded}
-              aria-controls={failureDetailId}
-              onClick={() => setExpandedFailureRun(failureExpanded ? null : failureRunKey)}
-            >
-              {t(failureExpanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
+            <CardDetailsToggle expanded={failureExpanded} detailsId={failureDetailId}
+              testId="personal-context-service-details-toggle"
+              label={t(failureExpanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
+              onClick={() => setExpandedFailureRun(failureExpanded ? null : failureRunKey)} />
           ) : null}
           {hasProgress && (
             <>
@@ -878,6 +821,6 @@ const ServiceCard = memo(function ServiceCard({
           {manualRunBlockedReason}
         </div>
       )}
-    </div>
+    </ServiceCardFrame>
   );
 });

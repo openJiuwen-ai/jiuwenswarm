@@ -503,16 +503,26 @@
   display: none;
 }
 
-.pc-services__failure {
+.pc-services__failure,
+.pc-services__run-details {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 10px 12px;
-  border: 1px solid rgba(242, 48, 48, 0.24);
   border-radius: 12px;
-  background: rgba(242, 48, 48, 0.04);
   font-size: 12px;
   line-height: 18px;
+}
+
+.pc-services__failure {
+  border: 1px solid rgba(242, 48, 48, 0.24);
+  background: rgba(242, 48, 48, 0.04);
+}
+
+.pc-services__run-details {
+  border: 1px solid var(--color-settings-border);
+  background: var(--color-button-hover);
+  color: var(--color-text-secondary);
 }
 
 .pc-services__failure-head {
@@ -895,37 +905,31 @@
   }
 }
 
-.pc-services__maintenance {
+.pc-services__maintenance-panel {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
-  gap: 8px;
-  padding: 14px 18px;
-  border: 1px solid var(--color-settings-border);
-  border-radius: 16px;
 }
 
-.pc-services__maintenance-summary {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
+.pc-services__maintenance-icon {
+  color: var(--color-text-link);
+}
+
+/* The shared header stays put; only the list of current and past maintenance cards scrolls. */
+.pc-services__maintenance {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .pc-services__maintenance-details {
-  display: grid;
-  gap: 8px;
   max-height: min(32vh, 280px);
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: 8px 0 2px;
-  border-top: 1px solid var(--color-settings-border);
 }
 
-.pc-services__maintenance-batch {
-  padding: 8px 0 0;
+.pc-services__maintenance-batch + .pc-services__maintenance-batch {
+  padding-top: 6px;
   border-top: 1px solid var(--color-settings-border);
 }
 
@@ -933,17 +937,15 @@
   margin: 0;
 }
 
-.pc-services__maintenance-task {
-  padding: 12px;
-  border: 1px solid var(--color-settings-border);
-  border-radius: 12px;
-}
-
-.pc-services__maintenance-task h4 {
-  margin: 0 0 8px;
-}
-
 .pc-services__maintenance-history {
-  display: grid;
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pc-services__history-title {
+  margin: 8px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  font-weight: 600;
 }

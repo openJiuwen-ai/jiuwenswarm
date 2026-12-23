@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown } from 'lucide-react';
+import { CardDetailsToggle, CategoryHeader, MaintenanceIcon, ServiceCardFrame, StatusIcon } from './ServiceCardLayout';
 import { pcApi, type KnowledgeMaintenanceRun, type KnowledgeMaintenanceStatus } from '../../services/personalContextApi';
 
 const POLL_MS = 5000;
@@ -16,11 +16,15 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
   const [result, setResult] = useState<KnowledgeMaintenanceStatus | null>(null);
   const [writing, setWriting] = useState(false);
   const [error, setError] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const revision = useRef(0);
   const lastCompletion = useRef('');
 
   useEffect(() => {
-    if (!isConnected) return;
+    if (!isConnected) {
+      setReadFailed(true);
+      return;
+    }
     let disposed = false;
     let reading = false;
     const read = async () => {
@@ -31,12 +35,13 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
         const view = await pcApi.getKnowledgeMaintenance();
         if (disposed || revision.current !== current) return;
         setResult(view);
+        setReadFailed(false);
         const saved = view.history?.slice().reverse().find((run) => run.ended_at && run.batches?.some((item) => item.saved));
         if (saved && lastCompletion.current !== saved.id) {
-          if (await refreshKnowledge()) lastCompletion.current = saved.id;
+          if (await refreshKnowledge().catch(() => false)) lastCompletion.current = saved.id;
         }
       } catch {
-        // Optional status reads never block the normal collection panel.
+        if (!disposed && revision.current === current) setReadFailed(true);
       } finally {
         reading = false;
       }
@@ -63,65 +68,104 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
   const visible = (run: KnowledgeMaintenanceRun) => run.kind !== 'local' || !collectionSettled || collectionSettled(run);
   const current = result?.running && visible(result.running) ? result.running : null;
   const history = (result?.history ?? []).filter(visible);
-  const periodic: KnowledgeMaintenanceRun = current?.kind === 'periodic' ? current : {
-    id: 'periodic', kind: 'periodic', status: result?.automatic ? 'idle' : 'disabled',
-  };
+  const periodic: KnowledgeMaintenanceRun | null = current?.kind === 'periodic' ? current
+    : typeof result?.automatic === 'boolean' ? {
+      id: 'periodic', kind: 'periodic', status: result.automatic ? 'idle' : 'disabled',
+    } : null;
   const local = current?.kind === 'local' ? current : result?.local && visible(result.local) ? result.local : null;
   const activeManual = current?.kind === 'manual' ? current : null;
   const manual = result?.manual;
   const stopping = current?.status === 'stopping';
   const canStop = current?.status === 'running';
   const unavailable = result?.supported === false;
+  const controlsReady = isConnected && !readFailed && !!result && !unavailable && !writing;
+  const statusMessage = !isConnected || readFailed
+    ? (result ? 'personalContext.maintenance.showingLastStatus' : 'personalContext.maintenance.statusUnreadable')
+    : !result ? 'personalContext.maintenance.statusLoading' : null;
+  const stopAction = (canStop || stopping) && (
+    <button type="button" className="pc-services__action-link" disabled={!controlsReady || stopping}
+      data-testid="personal-context-maintenance-stop" onClick={() => void act(true)}>
+      {t('personalContext.maintenance.stop')}
+    </button>
+  );
+  const task = (run: KnowledgeMaintenanceRun) => (
+    <MaintenanceTask key={run.id} run={run} action={run === current ? stopAction : undefined} />
+  );
+
   return (
-    <section className="pc-services__maintenance" data-testid="personal-context-maintenance">
-      <div className="pc-services__head-row">
-        <h3 className="pc-services__list-title">{t('personalContext.maintenance.title')}</h3>
-        <button type="button" className="pc-services__action-link"
-          data-testid="personal-context-maintenance-action"
-          disabled={!isConnected || writing || unavailable || result?.enabled === false || !!manual}
+    <section className="pc-services__maintenance-panel" data-testid="personal-context-maintenance">
+      <CategoryHeader icon={<MaintenanceIcon />} title={t('personalContext.maintenance.title')}>
+        <button type="button" className="pc-services__action-link" data-testid="personal-context-maintenance-action"
+          disabled={!controlsReady || result?.enabled === false || !!manual}
           onClick={() => void act(false)}>{t('personalContext.maintenance.start')}</button>
+      </CategoryHeader>
+      <div className="pc-services__cards pc-services__maintenance">
+        {error && <div className="pc-services__failure" role="alert">{t('personalContext.maintenance.requestError')}</div>}
+        {statusMessage && <p className="pc-services__result" role="status">{t(statusMessage)}</p>}
+        {unavailable ? <div className="pc-services__empty">
+          <p className="pc-services__empty-text">{t('personalContext.maintenance.unavailable')}</p>
+        </div> : result && <>
+          {periodic && task(periodic)}
+          {local && task(local)}
+          {activeManual && task(activeManual)}
+          {manual && task(manual)}
+          {!!history.length && <section className="pc-services__maintenance-history" aria-label={t('personalContext.maintenance.recent')}>
+            <h4 className="pc-services__history-title">{t('personalContext.maintenance.recent')}</h4>
+            {[...history].reverse().map((run) => <MaintenanceTask key={run.id} run={run} />)}
+          </section>}
+        </>}
       </div>
-      {error && <p role="alert">{t('personalContext.maintenance.requestError')}</p>}
-      {unavailable ? <p>{t('personalContext.maintenance.unavailable')}</p> : <>
-        <MaintenanceTask key={periodic.id} run={periodic} />
-        {local && <MaintenanceTask key={local.id} run={local} />}
-        {activeManual && <MaintenanceTask key={activeManual.id} run={activeManual} />}
-        {manual && <MaintenanceTask key={manual.id} run={manual} />}
-        {(canStop || stopping) && <button type="button" className="pc-services__action-link"
-          disabled={!isConnected || writing || stopping} data-testid="personal-context-maintenance-stop"
-          onClick={() => void act(true)}>{t('personalContext.maintenance.stop')}</button>}
-        {!!history.length && <div className="pc-services__maintenance-history">
-          <h4>{t('personalContext.maintenance.recent')}</h4>
-          {[...history].reverse().map((run) => <MaintenanceTask key={run.id} run={run} recent />)}
-        </div>}
-      </>}
     </section>
   );
 }
 
-function MaintenanceTask({ run, recent = false }: { run: KnowledgeMaintenanceRun; recent?: boolean }) {
+// Share the collection cards' status indicators, not their fetching state machine or labels.
+function maintenanceIndicator(status: string) {
+  switch (status) {
+    case 'idle': case 'waiting': case 'queued': return 'stateWaiting';
+    case 'checking': case 'running': return 'stateCollecting';
+    case 'stopping': return 'stateStopping';
+    case 'disabled': case 'stopped': return 'stateStopped';
+    case 'completed': case 'no_work': case 'daily_limit': return 'stateCompleted';
+    case 'partial': case 'deferred': case 'conflict': case 'not_saved': return 'statePartial';
+    case 'interrupted': return 'stateCancelled';
+    default: return 'stateFailed';
+  }
+}
+
+function MaintenanceTask({ run, action }: { run: KnowledgeMaintenanceRun; action?: ReactNode }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const detailsId = `maintenance-${run.id}-${recent ? 'recent' : 'task'}`;
+  const detailsId = useId();
+  const tone = maintenanceIndicator(run.status);
+  const hasDetails = Boolean(run.current_directory || run.context_rebuilt || run.reason ||
+    run.remaining_directories != null || run.token_usage || run.batches?.length);
   const reason = (code: string) => t(`personalContext.maintenance.reasons.${code}`, {
     defaultValue: t('personalContext.maintenance.requestError'),
   });
   return (
-    <article className="pc-services__maintenance-task" data-testid="personal-context-maintenance-task" data-kind={run.kind} data-variant={run.id}>
-      <h4>{t(`personalContext.maintenance.kinds.${run.kind}`)}</h4>
-      <div className="pc-services__maintenance-summary" data-testid="personal-context-maintenance-summary">
-        <span data-variant={run.status}>{t(`personalContext.maintenance.states.${run.status}`, {
-          defaultValue: t('personalContext.maintenance.states.failed'),
-        })}</span>
-        <span>{t('personalContext.maintenance.directories', { count: run.directory_count ?? 0 })}</span>
-        <span>{t('personalContext.maintenance.documents', { count: run.document_count ?? 0 })}</span>
-        <button type="button" className="pc-services__details-toggle" aria-expanded={expanded} aria-controls={detailsId}
-          data-testid="personal-context-maintenance-details-toggle" onClick={() => setExpanded((value) => !value)}>
-          {t(expanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
-          <ChevronDown size={12} aria-hidden="true" />
-        </button>
+    <ServiceCardFrame title={t(`personalContext.maintenance.kinds.${run.kind}`)}
+      testId="personal-context-maintenance-task" variant={run.id} kind={run.kind}>
+      <div className="pc-services__card-body" data-testid="personal-context-maintenance-summary">
+        <div className="pc-services__card-schedule">
+          <span className="pc-services__card-freq">{t('personalContext.maintenance.directories', { count: run.directory_count ?? 0 })}</span>
+          <span className="pc-services__card-schedule-divider" aria-hidden="true" />
+          <span className="pc-services__card-freq">{t('personalContext.maintenance.documents', { count: run.document_count ?? 0 })}</span>
+        </div>
+        <div className="pc-services__card-status">
+          <StatusIcon statusKey={tone} />
+          <span className={`pc-services__status-text pc-services__status-text--${tone}`} data-variant={run.status}>
+            {t(`personalContext.maintenance.states.${run.status}`, { defaultValue: t('personalContext.maintenance.states.failed') })}
+          </span>
+          {hasDetails && <CardDetailsToggle expanded={expanded} detailsId={detailsId}
+            testId="personal-context-maintenance-details-toggle"
+            label={t(expanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
+            onClick={() => setExpanded((value) => !value)} />}
+        </div>
+        {action && <div className="pc-services__card-actions">{action}</div>}
       </div>
-      {expanded && <div id={detailsId} className="pc-services__maintenance-details" data-testid="personal-context-maintenance-details">
+      {hasDetails && expanded && <div id={detailsId} data-testid="personal-context-maintenance-details"
+        className={`pc-services__maintenance-details ${tone === 'stateFailed' ? 'pc-services__failure' : 'pc-services__run-details'}`}>
         {run.current_directory && <p>{t('personalContext.maintenance.currentDirectory', { path: run.current_directory })}</p>}
         {run.context_rebuilt && <p>{t('personalContext.maintenance.contextRebuilt')}</p>}
         {run.reason && <p>{reason(run.reason)}</p>}
@@ -153,6 +197,6 @@ function MaintenanceTask({ run, recent = false }: { run: KnowledgeMaintenanceRun
             {t(`personalContext.maintenance.capacity.${kind}`, counts)}</p>)}
         </div>)}
       </div>}
-    </article>
+    </ServiceCardFrame>
   );
 }
