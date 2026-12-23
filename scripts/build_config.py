@@ -18,7 +18,6 @@ import shutil
 import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from itertools import chain
 from pathlib import Path
 from typing import Mapping, TextIO
 
@@ -205,36 +204,6 @@ def render_runtime_python(config: BuildConfig) -> str:
     ]
     lines.extend(f"{key} = {value!r}" for key, value in _constant_values(config).items())
     return "\n".join(lines) + "\n"
-
-
-def sync_gateway_build_config(main_analysis, mcp_analysis, runtime_config_path: Path) -> None:
-    """Use the host identity for desktop update checks in every bundled copy."""
-    module = "agent_gateway.common._build_config"
-    source = str(runtime_config_path)
-    # New Gateway releases resolve their own distribution metadata in common.version.
-    # Keep the legacy path if either archive expects the generated config.
-    if not any(name == module for name, _, _ in chain(main_analysis.pure, mcp_analysis.pure)):
-        module = "agent_gateway.common.version"
-        source = str(PROJECT_ROOT / "scripts" / "frozen_gateway_version.py")
-
-    def replace(entries, target: str, collection: str):
-        # PYZ caches bytecode by list identity. Keep the original list untouched.
-        result = []
-        matched = False
-        for name, path, kind in entries:
-            if name.replace("\\", "/") == target:
-                path = source
-                matched = True
-            result.append((name, path, kind))
-        if not matched:
-            raise BuildConfigError(f"Missing Gateway build config in {collection}: {target}")
-        return result
-
-    main_analysis.pure, mcp_analysis.pure, main_analysis.datas = (
-        replace(main_analysis.pure, module, "main.pure"),
-        replace(mcp_analysis.pure, module, "mcp.pure"),
-        replace(main_analysis.datas, module.replace(".", "/") + ".py", "main.datas"),
-    )
 
 
 def render_shell(config: BuildConfig) -> str:

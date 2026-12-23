@@ -11,10 +11,12 @@ def main() -> None:
 
     parse_dotenv_early()
 
+    from jiuwenswarm.common._build_config import DISPLAY_NAME
     from jiuwenswarm.common.utils import prepare_local_gateway_config
 
     env = os.environ.copy()
     prepare_local_gateway_config(env)
+    env.setdefault("AGENT_GATEWAY_APP_DISPLAY_NAME", DISPLAY_NAME)
     os.environ.update(env)
 
     from agent_gateway.app_gateway import main as gateway_main
