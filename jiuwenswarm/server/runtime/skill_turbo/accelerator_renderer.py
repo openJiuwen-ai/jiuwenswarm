@@ -75,6 +75,7 @@ def render_guide(language='cn', *, batch_enabled=True, max_batch_steps=8, ppt_se
             'Completed segments default to already_done.',
         )
         text += f"""
+Only when the user explicitly continues an interrupted batch unchanged, set resume_interrupted=true with the original batch entry. Omit query and starting params. Never use fresh_start or force for recovery. Otherwise query is required.
 When no execution mode is specified and subsequent steps and how to obtain their inputs are clear, prefer one call covering multiple stages. Stop at the corresponding boundary when the user limits the scope, requests an intermediate check, or needs results before deciding what follows. A request to do a step first may itself limit scope; the user need not say single stage.
 Use skill_acceleration_exec(query=faithful_goal, skill=exact_name, accelerator=start_id,\
  params=start_arguments). Omitted/null auto_batch defaults to following declared batch.auto_next successors;\
@@ -102,7 +103,7 @@ For preparation only (including do preparation first), use prep with auto_batch=
         return text + f"""skill_acceleration_exec(query=faithful_goal, skill=exact_name,\
  accelerators=[{{"id":"segment_id","params":{{}},"force":false}}], params=shared_arguments).
 accelerators and accelerator are mutually exclusive. Shared params must be valid for every target; step.params non-None values override them. Do not share prep-only arguments with later schemas. Keep declaration order; no duplicate IDs or __full__. batch.standalone=false permits only an exclusive one-element batch, including step.force=true. There is no top-level single-segment force.
-Skip completed work by default. An explicit step.force rerun first persists invalidation and never bypasses pe\
+When asked to continue a cancelled batch, reuse its task, query and original batch arguments without force. Skip completed work by default. An explicit step.force rerun first persists invalidation and never bypasses pe\
 rmissions, provenance, review or send protection. After an upstream rerun, decide whether stale downstream out\
 puts need recomputation; they are not silently regenerated. A batch stops on failure/blocking. Repair stopped_\
 at before using resume_remaining. Review defaults to a checkpoint; continue only when continue_after_resume=tr\
@@ -111,6 +112,7 @@ ume the original entire call, not a fresh batch. Batch success covers only its r
 story is not a new delivery."""
     text = text.replace('不支持批量或force参数。', '').replace('已完成段already_done跳过，无强制重跑；', '已完成段默认already_done跳过；')
     text += f"""
+仅当用户明确继续已中断批次且需求不变时，沿用原批次入口并传 resume_interrupted=true，可省略 query 和起始参数。不要用 fresh_start 或 force 恢复。其他调用必须传 query。
 用户未指定执行模式且后续步骤及输入获取方式已经明确时，优先一次调用多个阶段。用户限定执行范围、要求中间检查或需要根据结果决定后续步骤时，在对应边界停止。「先做某一步」也可能是在限定范围，不必等用户说出「单段」。
 调用 skill_acceleration_exec(query=忠实目标, skill=准确技能名, accelerator=起始段id, params=起始段参数)。\
 auto_batch省略或null时普通起始段默认沿batch.auto_next组批；true明确要求组批，auto_batch=false明确只执行指定单段。没有后继只执行起始段，不按order猜后继；\
@@ -132,7 +134,7 @@ params只给起始段，每批1～{min(max_batch_steps, 8)}段，每条声明链
     return text + f"""skill_acceleration_exec(query=忠实目标, skill=准确技能名,\
  accelerators=[{{"id":"准确段id","params":{{}},"force":false}}], params=共享参数)。
 accelerators与accelerator互斥；共享params须在每个目标schema均合法，step.params的非None值覆盖共享值，prep专属参数不要共享给后段。按声明顺序，不重复id，不放__full__。batch.standalone=false只能独占单元素批量，也可使用步骤内force=true；不新增单段顶层force。
-默认跳过已完成段；明确step.force重跑须先可靠保存失效，不绕过权限、producer、文件、审阅或发送保护。上游重跑后由外层判断下游是否重算，不自动重做、不宣称旧下游基于新事实生成。失败/阻断即停，先修复stop\
+用户要求继续已停止的批次时，沿用原任务、原 query 和批次参数，不新建 todo，不设 force。默认跳过已完成段；明确step.force重跑须先可靠保存失效，不绕过权限、producer、文件、审阅或发送保护。上游重跑后由外层判断下游是否重算，不自动重做、不宣称旧下游基于新事实生成。失败/阻断即停，先修复stop\
 ped_at，再按实际前提调用resume_remaining。review默认停批，仅continue_after_resume=true且stop_after=never双条件同时成立才续；clarify按其字段，未\
 答卡始终等待。恢复原整批调用，不另开新批重做前段。success只表示本批范围完成；全部already_done/历史发送不构成本批新交付。"""
 

@@ -36,6 +36,9 @@ class RequestScopedMcpToolsRail(DeepAgentRail):
         super().__init__()
         self._session_id = str(session_id or "").strip()
 
+    def _registration(self):
+        return get_request_scoped_mcp_registration(self._session_id)
+
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         agent = getattr(ctx, "agent", None)
         ability_manager = getattr(agent, "ability_manager", None)
@@ -48,7 +51,7 @@ class RequestScopedMcpToolsRail(DeepAgentRail):
         previous = getattr(ability_manager, _MOUNT_STATE_ATTR, None)
         if previous is not None:
             self._unmount(agent, ability_manager, previous)
-        registration = get_request_scoped_mcp_registration(self._session_id)
+        registration = self._registration()
         if registration is None:
             return
 
@@ -158,7 +161,7 @@ class RequestScopedMcpToolsRail(DeepAgentRail):
 
     def _allowed_tool_ids(self, manager) -> frozenset[str]:
         state = getattr(manager, _MOUNT_STATE_ATTR, None)
-        registration = get_request_scoped_mcp_registration(self._session_id)
+        registration = self._registration()
         return state[1].intersection(registration.tool_ids) if state and registration else frozenset()
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:

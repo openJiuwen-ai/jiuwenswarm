@@ -106,7 +106,7 @@ p10 命中后**既不触发节点级 fallback，也不抛 FallbackContractError*
 10. **降级预算请求内有效**：`ExecutorConfig.max_fallback_count=3`；`_fallback_count` 在每次 execute_plan_stream 建立执行上下文时重置为 0（每请求新建 executor 实例）；`_check_fallback_limit` 先于 `_record_fallback_call` 执行。
 11. **开关与缺 handler 诚实**：`enable_fallback=False` 或 `env.fallback_handler is None` → re-raise 原错误，不得制造新的异常类型。
 12. **超限保留因果**：`FallbackLimitExceededError` 必须 `from error` 抛出，保留原始失败链。
-13. **子代理会话隔离**：spawn 子代理会话 id 固定格式 `{parent}_skill_turbo_fallback_{uuid8}`；三类权限 rail（PermissionInterruptRail / SkillAuthorizationPermissionRail / SkillTurboPermissionRail）挂起必须在 finally 恢复，且 `host.get_permissions_snapshot` 回调同步临时替换——父 agent 与子代理共享同一 rail 实例。
+13. **子代理会话隔离**：spawn 子代理会话 id 固定格式 `{parent}_skill_turbo_fallback_{uuid8}`。PPT 分段的流式和非流式 fallback 按当前 session_id 和 request_id 挂载父代理可见的 pptx-lazy 与 pptx-mcp 工具，保留权限检查。每轮模型调用前刷新目录，工具执行前重新校验允许集合，结束或取消时卸载。其余调用中三类权限 rail（PermissionInterruptRail / SkillAuthorizationPermissionRail / SkillTurboPermissionRail）挂起必须在 finally 恢复，且 `host.get_permissions_snapshot` 回调同步临时替换——父 agent 与子代理共享同一 rail 实例。
 14. **interrupt 显式报错**：子代理以未解决的 HITL interrupt 结束时，`spawn_fallback` 必须抛 RuntimeError，不得吞成空输出（空输出会被解析层判为契约失败，丢失中断语义）。
 15. **交付失败硬门禁**：`delivery_status=failed` → 工具返回强制 `success=false`，与 plan 流程是否"正常结束"无关。
 16. **收尾诚实性**：success 且无交付骨架且无 `send_file_status=="sent"` 确认 → 必须追加 NEUTRAL 中性提示（禁止宣称已发送）；失败分支不追加停止提示（留给 LLM 自主降级）。NEUTRAL 提示不得禁止 skill_tool 回退或用户显式要求后的重试——"未确认交付"不是"禁止补救"，回退自主权留给外层 LLM（[[B_30]]）。
@@ -298,7 +298,7 @@ planner.plan 返回 None（无匹配 / 低置信 / 未注册 / model_client 缺�
 
 ### P5 spawn 子代理执行
 
-`DeepAgentFallbackHandler._fallback_stream_impl` → yield `fallback.started`（node_name / error / timestamp）→ `adapter.spawn_fallback(query, parent_session)`：隔离子会话（`{parent}_skill_turbo_fallback_{uuid8}`）→ 挂起三类权限 rail（finally 恢复 + 快照回调替换）→ 阻塞执行 → 子代理以未解决 HITL interrupt 结束时抛 RuntimeError → yield `fallback.finished`。子代理输出（正文 + 末尾契约声明）进入 P6。
+`DeepAgentFallbackHandler._fallback_stream_impl` → yield `fallback.started`（node_name / error / timestamp）→ `adapter.spawn_fallback(query, parent_session)`：隔离子会话（`{parent}_skill_turbo_fallback_{uuid8}`）→ PPT 分段携带有效会话与请求标识时保留权限检查，其他调用挂起三类权限 rail（finally 恢复 + 快照回调替换）→ 阻塞执行 → 子代理以未解决 HITL interrupt 结束时抛 RuntimeError → yield `fallback.finished`。子代理输出（正文 + 末尾契约声明）进入 P6。
 
 ### P6 第一层契约解析（fail-closed）
 

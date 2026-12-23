@@ -73,6 +73,8 @@ async def test_cached_declaration_cannot_authorize_disabled_skill(segment):
     ({'reason': '使用已有产物'}, 'ok', None),
     ({'reason': '正文缺失', 'repair_stage': 'generate', 'issues': ['正文缺失']}, 'ok', None),
     ({'status': 'failed', 'reason': '节点明确失败'}, 'failed', '节点明确失败'),
+    ({'status': 'blocked', 'reason': '前置文件缺失'}, 'blocked', '前置文件缺失'),
+    ({'status': 'blocked', 'error': '输入无效', 'reason': '附加说明'}, 'failed', '输入无效'),
     ({'success': False, 'reason': '业务拒绝'}, 'failed', '业务拒绝'),
     ({'error': 'explicit error', 'reason': '附加说明'}, 'failed', 'explicit error'),
 ])

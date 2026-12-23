@@ -17,6 +17,10 @@ def data_fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
+def stage_fingerprint(ledger, task_id, accelerator, params, query, snapshot):
+    return data_fingerprint([ledger.task_key, ledger.data['revision'], task_id, accelerator, params, query, snapshot])
+
+
 def execution_snapshot(skill_root: str) -> dict:
     root = Path(skill_root).resolve(strict=True)
     sources = []
@@ -81,6 +85,7 @@ class SegmentContext:
     namespace: str
     control: dict
     initial_inputs: dict
+    send_started: bool = False
     executed: bool = False
     completed: bool = False
     root_output: dict = field(default_factory=dict)

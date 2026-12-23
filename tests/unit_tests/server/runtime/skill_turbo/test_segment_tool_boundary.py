@@ -106,9 +106,30 @@ async def test_legacy_ppt_segment_hint_in_english(legacy_ppt, invoke_segment, mo
     assert not invoke_segment.instances[0].artifact_holder
 
 
+async def test_resume_interrupted_tool_without_query(batch_fixture, invoke_segment, monkeypatch):
+    batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
+    batch_fixture.save()
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    args = {'skill': 'demo-craft', 'accelerator': 'prep', 'auto_batch': True}
+    assert (await invoke_segment.invoke(args))['error'] == 'query_required'
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await invoke_segment.invoke({**args, 'query': 'original', 'params': {'value': 2}})
+    batch_fixture.control.clear()
+    args['resume_interrupted'] = True
+    for conflict in ({'fresh_start': True}, {'auto_batch': False}, {'accelerator': '__full__'}):
+        result = await invoke_segment.invoke({**args, **conflict})
+        assert result['error'] == 'invalid_interrupted_resume'
+    result = await invoke_segment.invoke(args)
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['prep'] == 1
+    assert any(data.get('resume_cancelled_stage') and data['query'] == 'original'
+               for name, data in batch_fixture.inputs_seen if name == 'outline')
+
+
 async def test_actual_tool_schema_and_intermediate_result(segment, invoke_segment):
     schema = tools.skill_turbo.card.input_params
-    assert set(schema['properties']) == {'query', 'fresh_start', 'skill', 'accelerator', 'params', 'accelerators', 'auto_batch'}
+    assert set(schema['properties']) == {'query', 'fresh_start', 'skill', 'accelerator', 'params', 'accelerators', 'auto_batch', 'resume_interrupted'}
     assert tools.skill_turbo.card.properties['resilience'] == {'timeout_s': None}
     result = await invoke_segment.invoke()
     assert result['status'] == 'ok'

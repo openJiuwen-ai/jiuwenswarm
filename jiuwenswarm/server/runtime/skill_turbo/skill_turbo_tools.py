@@ -1457,7 +1457,7 @@ def _wrap_segment_result(result, holder):
 
 async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, parent_session,
                                request_id, channel_id, external_session_id, outer_task_id,
-                               has_outer_todo, accelerators=None, auto_batch=None):
+                               has_outer_todo, accelerators=None, auto_batch=None, resume_interrupted=False):
     from openjiuwen.core.session.agent import create_agent_session
     from openjiuwen.core.session.stream.base import OutputSchema
     from jiuwenswarm.server.runtime.skill_turbo.agent import SkillTurbo
@@ -1523,7 +1523,9 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                         'invalid_args', error_code='unsupported_accelerator', error=hint,
                     )
             try:
-                policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
+                policy = None
+                if not resume_interrupted:
+                    policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
             except SegmentInputError as exc:
                 return mode_result(exc.status, error=str(exc))
             if policy and auto_batch is None:
@@ -1609,6 +1611,8 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             selection = {'accelerator': accelerator, 'auto_batch': True}
         if is_batch:
             selection['on_step_start'] = start_step
+        if resume_interrupted:
+            selection['resume_interrupted'] = True
         stream = method(
             skill=skill, **selection, params=params, inputs=inputs, session=session,
             request_id=request_id, channel_id=channel_id, task_id=outer_task_id,
@@ -1663,14 +1667,15 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
     stateless=True,
 )
 async def skill_turbo(
-    query: str, fresh_start: bool = False, skill: str = '', accelerator: str = '',
+    query: str = '', fresh_start: bool = False, skill: str = '', accelerator: str = '',
     params: dict[str, Any] | None = None, accelerators: list[dict[str, Any]] | None = None,
-    auto_batch: bool | None = None,
+    auto_batch: bool | None = None, resume_interrupted: bool = False,
 ) -> dict[str, Any] | str:
     """执行 SkillAccelerationExec 任务。
 
     Args:
-        query: 对单个任务的忠实总结，须严格基于用户原话与历史上下文中已有的信息，不得自行扩写、脑补或补充用户未提及的内容细节（如擅自罗列章节大纲、技术要点、子主题等）。仅在用户表达零散时做必要的凝练与指代消解，确保任务目标、产物与约束完整可执行，但不新增任何信息。每次调用只处理一个任务；若用户要求多个任务，必须串行调用：等待前一次调用完成并收到返回结果后，再发起下一次调用。
+        resume_interrupted: 仅用户明确继续原中断批次且需求不变时传 true，沿用原批次入口，可省略 query 和起始参数。禁止与 fresh_start 或 force 合用。
+        query: 除显式恢复外必填。对单个任务的忠实总结，须严格基于用户原话与历史上下文中已有的信息，不得自行扩写、脑补或补充用户未提及的内容细节（如擅自罗列章节大纲、技术要点、子主题等）。仅在用户表达零散时做必要的凝练与指代消解，确保任务目标、产物与约束完整可执行，但不新增任何信息。每次调用只处理一个任务；若用户要求多个任务，必须串行调用：等待前一次调用完成并收到返回结果后，再发起下一次调用。
         fresh_start: 仅legacy整流程的全新任务确认。段/批次忽略此参数，不换任务、目录或清状态。仅legacy中用户明确要求与已有产物无关的新任务时才设为
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
@@ -1686,6 +1691,15 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
 
     clear_pending_ppt_delivery_summary()
+    if not isinstance(resume_interrupted, bool) or (resume_interrupted and (
+        fresh_start or not skill or accelerator == '__full__' or auto_batch is False
+        or (not accelerator and accelerators is None)
+    )):
+        return _result(skill, accelerator, 'invalid_args', error='invalid_interrupted_resume')
+    if not resume_interrupted and not query:
+        return _result(skill, accelerator, 'invalid_args', error='query_required')
+    if resume_interrupted and accelerator and auto_batch is None:
+        auto_batch = True
     invalid_auto = auto_batch is not None and not isinstance(auto_batch, bool)
     if auto_batch is True:
         missing_start = not skill or not accelerator
@@ -1881,7 +1895,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
             parent_session=parent_session, request_id=request_id, channel_id=channel_id,
             external_session_id=external_session_id, outer_task_id=outer_task_id,
             has_outer_todo=has_outer_todo,
-            accelerators=accelerators, auto_batch=auto_batch,
+            accelerators=accelerators, auto_batch=auto_batch, resume_interrupted=resume_interrupted,
         )
 
     delivery = _TaskUpdateDelivery(parent_session, request_id, channel_id, external_session_id)

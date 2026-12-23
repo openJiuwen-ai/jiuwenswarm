@@ -480,6 +480,10 @@ class SkillTurboEnvironment:
         card = lookup(name)
         return card if card is not None and card.id in current.tool_ids else None
 
+    @property
+    def mcp_request(self) -> tuple[str, str]:
+        return self._mcp_request
+
     def has_tool(self, name: str) -> bool:
         return self.get_tool_function(name) is not None
 

@@ -1945,6 +1945,8 @@ class SkillTurboExecutor:
 
             try:
                 async with track_tool_resp(tool_name, session_id=self._interface_log_session_id()):
+                    if self.segment_context is not None and tool_name == "send_file_to_user":
+                        self.segment_context.send_started = True
                     result = await tool_fn(**kwargs)
                 logger.debug(
                     "[SkillTurboExecutor] use_tool done name=%s result_type=%s",
@@ -2591,11 +2593,18 @@ class SkillTurboExecutor:
                 error=error,
                 parent_session=_session_var.get(),
                 result_validator=node.validate_fallback_success,
+                ppt_request=self._ppt_fallback_request(),
             )
         )
         if self.segment_context is not None:
             self.segment_context.capture_repair(node, result)
         return result
+
+    def _ppt_fallback_request(self) -> tuple[str, str] | None:
+        if self.segment_context is None or self.segment_context.skill != "pptx-craft":
+            return None
+        request = self._env.mcp_request
+        return request if all(request) else None
 
     async def fallback_stream(
         self,
@@ -2644,6 +2653,7 @@ class SkillTurboExecutor:
                 error=error,
                 parent_session=_session_var.get(),
                 result_validator=node.validate_fallback_success,
+                ppt_request=self._ppt_fallback_request(),
                 result_holder=fallback_result,
             )
         async for chunk in handler.fallback_stream(call):

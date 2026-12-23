@@ -26,6 +26,7 @@ from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnviron
 @pytest.mark.parametrize('status,error', [
     ('failed', 'Expecting value: line 1 column 1 (char 0)'),
     ('failed', 'completed_artifacts_invalid_repair_or_force'),
+    ('blocked', '前置文件不存在或越界: prep-state.json'),
 ])
 async def test_failed_batch_queue_keeps_error_and_continuation_in_model_message(
         batch_fixture, queued_flash, monkeypatch, entry, status, error):
@@ -42,7 +43,8 @@ async def test_failed_batch_queue_keeps_error_and_continuation_in_model_message(
     monkeypatch.setattr(SkillTurboEnvironment, 'model_client', property(lambda self: Model()))
     await queued_flash.request('Create and deliver final file with all stages accelerated.')
     batch_fixture.control['prep'] = {'result': {'facts': {'prep_fact': 'INTERNAL_FACT_' * 1000}}}
-    batch_fixture.control['outline'] = {'status': status, 'result': {'error': error}}
+    details = {'reason': error, 'next_steps': [error, '请修复当前输入文件后重试本段']} if status == 'blocked' else {'error': error}
+    batch_fixture.control['outline'] = {'status': status, 'result': details}
     arguments = {'query': 'Make final file', 'skill': 'demo-craft'}
     if entry == 'auto':
         for index, spec in enumerate(batch_fixture.specs[:-1]):

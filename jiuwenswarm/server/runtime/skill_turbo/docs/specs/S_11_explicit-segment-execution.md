@@ -25,7 +25,7 @@ repair_request 的 mode 从宿主契约读取，不能由技能自行授权；�
 1. N1 `skill_turbo(query, fresh_start=False, skill='', accelerator='', params=None, accelerators=None, auto_batch=None)` 保留旧位置参数。
    普通段精确选择，零 planner；不接受顶层force；accelerators选择批次且与accelerator互斥，未选择普通段或批次时拒绝params。auto_batch省略/null由调用形式分流，普通起始段默认组批，显式false执行单段；true须带skill及普通accelerator，互斥accelerators/__full__。自动批次params仅传起始段，经 [[S_13]] 批量执行器运行。
 2. N2 执行前无缓存重读当前清单和源码并验证。初次身份保存、实际重试失效保存未经确认，零业务执行。
-3. N3 已完成段核对文件和事实后默认跳过，零新 run；query/fresh_start 不改变任务身份。
+3. N3 已完成段按 postconditions 核对文件和已验证事实，未设验证条件的可选输出不阻止复用。通过后默认跳过，零新 run；query/fresh_start 不改变任务身份。
 4. N4 根输出在 JSON 序列化前捕获；内部 handoff 不进入显示和 after，子节点产物仍保留真实 owner。
    未恢复子失败不能被 root ok 覆盖；已修复 fallback 按实际最终结果验收，记录次数。
 5. N5 仅实际执行的非暂停/取消终态记账；校验/加载失败 failed、零业务、零 run。
@@ -74,7 +74,7 @@ P2 原答案通道 → 读原断点 → 身份/参数/工作区/入口/内容快
 ## 异常分支与退出路径
 
 参数 invalid_args、前提 blocked、业务 failed/partial 如实返回，段 chat.error 不外发为整轮失败。
-根输出 reason 仅是诊断说明，不单独构成错误信号；已有 failed 状态可用 reason 补充失败文案。
+根输出 reason 仅是诊断说明，不单独构成错误信号；状态为 failed 或 blocked 且无明确错误时，用 reason 补充错误文案。
 context.error 与根输出 error 保留明确错误语义，repair_stage/issues 按修复交接处理，不因 reason 将成功结果归一为失败。
 执行器启动前找不到匹配 external_name 的技能记录时，抛出 PlanCodeLoadError(execution_definition_unknown_skill)，由段门面返回 failed；不执行业务节点、不记录完成 run。
 无断点答案返回 resume_context_unavailable；确定不可复用的本次断点清除，不清其他任务。

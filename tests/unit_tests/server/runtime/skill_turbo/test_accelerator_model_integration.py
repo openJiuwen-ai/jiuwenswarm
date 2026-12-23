@@ -97,11 +97,14 @@ async def test_auto_batch_disclosure_and_disabled_schema_share_same_policy(discl
     assert ('先做某一步' if language == 'cn' else 'do a step first') in description
     assert ('后续步骤及输入获取方式已经明确' if language == 'cn' else 'how to obtain their inputs are clear') in description
     assert 'auto_batch' in ctx.inputs.tools[0].parameters['properties']
+    assert 'resume_interrupted' in ctx.inputs.tools[0].parameters['properties']
+    assert 'resume_interrupted=true' in ctx.inputs.tools[0].description
     rail.config['batch_enabled'] = False
     ctx.inputs = ModelCallInputs(tools=[card])
     await rail.before_model_call(ctx)
     assert 'auto_batch=false' not in ctx.inputs.tools[0].description
     assert 'auto_batch' not in ctx.inputs.tools[0].parameters['properties']
+    assert 'resume_interrupted' not in ctx.inputs.tools[0].parameters['properties']
     assert 'accelerators' not in ctx.inputs.tools[0].parameters['properties']
     assert 'auto_batch' in card.parameters['properties']
 

@@ -37,6 +37,7 @@ class FallbackCall:
     parent_session: Session | None = None
     result_validator: ResultValidator | None = None
     result_holder: dict[str, Any] | None = None
+    ppt_request: tuple[str, str] | None = None
 
 
 class FallbackContractError(Exception):
@@ -335,7 +336,8 @@ class DeepAgentFallbackHandler(SkillTurboFallbackHandler):
             call.node_name, call.instruction, call.inputs, call.error
         )
         return await self._adapter.spawn_fallback(
-            query, parent_session=call.parent_session
+            query, parent_session=call.parent_session,
+            **({"ppt_request": call.ppt_request} if call.ppt_request else {}),
         )
 
     async def fallback(self, call: FallbackCall) -> dict[str, Any]:
