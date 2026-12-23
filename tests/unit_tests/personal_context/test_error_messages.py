@@ -203,3 +203,18 @@ def test_error_logs_redact_credential_values(monkeypatch, text):
     error_messages.log_error(RuntimeError(text))
     assert messages
     assert "private-value" not in messages[0]
+
+
+@pytest.mark.parametrize("zh,en", [("音频转写失败", "Audio transcription failed"), ("视频转写失败", "Video transcription failed")])
+def test_media_errors_are_localized_and_redacted(zh, en):
+    from jiuwenswarm.server.personal_context.error_messages import localize_payload
+
+    error = {"code": 154002, "message": f"{zh}：token=private"}
+    payload = {"run_state": "failed", "last_error": error, "item_errors": [dict(error, item_ref="clip")]}
+    for language, expected in (("zh", zh), ("en", en)):
+        result = localize_payload(payload, language)
+        assert result["last_error_stage"] == "scan"
+        for item in (result["last_error"], result["item_errors"][0]):
+            assert expected in item["message"]
+            assert "private" not in item["message"]
+            assert item["code"] == 154002
