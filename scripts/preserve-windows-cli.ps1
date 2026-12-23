@@ -22,6 +22,7 @@ $safeRoot=$false
 $script:pathWarning=''
 $script:progressValue=0
 $script:progressWritten=[DateTime]::MinValue
+$script:dataRoot=''
 $timings=[ordered]@{inventory_ms=0.0; copy_ms=0.0; verification_ms=0.0}
 
 # A separate, atomically replaced progress file keeps UI polling independent of
@@ -91,12 +92,37 @@ function Inside([string]$Path, [string]$Root) {
     $a=Full-Path $Path; $b=Full-Path $Root
     $a.Equals($b,[StringComparison]::OrdinalIgnoreCase) -or $a.StartsWith($b+'\',[StringComparison]::OrdinalIgnoreCase)
 }
+function Test-SafeDataRootLink([string]$LinkPath) {
+    # A user data root may legitimately be a junction (e.g. ~/.jiuwenswarm ->
+    # D:\.jiuwenswarm). Resolve the link target and accept it only when it
+    # cannot reach the installation or OS directories. Links anywhere else
+    # (recovery roots, preserved trees) stay rejected by Check-Parents.
+    try {
+        $item=Get-Item -LiteralPath (Long-Path $LinkPath) -Force -ErrorAction Stop
+        $target=@($item.Target) | Where-Object { $_ } | Select-Object -First 1
+        if (-not $target) { return $false }
+        if (-not [IO.Path]::IsPathRooted($target)) { $target=Join-Path (Split-Path $LinkPath -Parent) $target }
+        $resolved=Full-Path $target
+    } catch { return $false }
+    if ($resolved.Equals($LinkPath,[StringComparison]::OrdinalIgnoreCase)) { return $false }
+    if (Inside $resolved $InstallDir) { return $false }
+    foreach ($blocked in @($env:SystemRoot,$env:ProgramFiles,${env:ProgramFiles(x86)})) {
+        if ($blocked -and (Inside $resolved $blocked)) { return $false }
+    }
+    return $true
+}
 function Check-Parents([string]$Path) {
     $current=Full-Path $Path
     while ($current) {
         $extended=Long-Path $current
         if ([IO.Directory]::Exists($extended) -or [IO.File]::Exists($extended)) {
-            if ([IO.File]::GetAttributes($extended) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked path requires manual preservation: $current" }
+            if ([IO.File]::GetAttributes($extended) -band [IO.FileAttributes]::ReparsePoint) {
+                if ($script:dataRoot -and $current.Equals($script:dataRoot,[StringComparison]::OrdinalIgnoreCase) -and (Test-SafeDataRootLink $current)) {
+                    Write-Warning "User data directory is a linked path; using its resolved target: $current"
+                } else {
+                    throw "Linked path requires manual preservation: $current"
+                }
+            }
         }
         $parent=[IO.Path]::GetDirectoryName($current)
         if ($parent -eq $current) { break }
@@ -590,6 +616,7 @@ try {
     }
     if (-not [IO.Path]::IsPathRooted($data)) { throw 'The user data directory must be an absolute path for upgrade preservation.' }
     $dataRoot=Full-Path $data
+    $script:dataRoot=$dataRoot
     $npmRoot=Full-Path (Join-Path $dataRoot 'runtime\npm')
     if (Inside $dataRoot $InstallDir) { throw 'The CLI preservation directory must be outside the installation directory.' }
     Check-Parents $npmRoot
