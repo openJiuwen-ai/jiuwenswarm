@@ -10,7 +10,7 @@ import pytest
         (154001, "状态", "state"),
         (154002, "文件", "file"),
         (154003, "数据来源", "source"),
-        (154004, "模型", "model"),
+        (154004, "内容处理", "Content processing"),
         (154005, "写入", "write"),
         (154006, "超时", "timed out"),
         (999999, "重试", "retry"),
@@ -54,11 +54,12 @@ def test_organization_reasons_survive_run_and_item_error_localization(language, 
     from jiuwenswarm.server.personal_context.error_messages import localize_payload
 
     payload = {
-        "run_state": run_state, "completed_items": 8, "failed_items": 2 if run_state == "partial_succeeded" else 0,
+        "run_state": run_state, "completed_items": 8, "failed_items": 3 if run_state == "partial_succeeded" else 0,
         "last_error": "PCS_ORGANIZATION_DIRECTORY_DESCRIPTION",
         "item_errors": [
             {"item_ref": "one.md", "code": 154004, "message": "PCS_ORGANIZATION_TIMEOUT"},
             {"item_ref": "two.md", "code": 154004, "message": "PCS_ORGANIZATION_BALANCED_RESPONSE"},
+            {"item_ref": "", "code": 154004, "message": "PCS_ORGANIZATION_REQUEST_FAILED"},
         ],
     }
     translated = localize_payload(payload, language)
@@ -70,6 +71,11 @@ def test_organization_reasons_survive_run_and_item_error_localization(language, 
     assert ("超时" if language == "zh" else "timed out") in translated["item_errors"][0]["message"]
     assert ("补问" if language == "zh" else "corrected") in translated["item_errors"][1]["message"]
     assert payload["item_errors"][0]["message"] == "PCS_ORGANIZATION_TIMEOUT"
+    assert translated["item_errors"][0]["kind"] == "request"
+    request = translated["item_errors"][2]
+    assert request["kind"] == "request"
+    assert ("不会因此降低整理档位" if language == "zh" else "does not trigger a profile downgrade") in request["message"]
+    assert ("重试" if language == "zh" else "retry") in request["message"]
 
 
 @pytest.mark.parametrize("identifier,stage", [
@@ -86,7 +92,10 @@ def test_organization_stages_preserve_numeric_codes_only_when_provided(identifie
 
 
 def test_organization_identifiers_require_an_exact_safe_match():
-    from jiuwenswarm.server.personal_context.error_messages import describe_error, localize_error
+    from jiuwenswarm.server.personal_context.error_messages import (
+        describe_error,
+        localize_error,
+    )
 
     for error in ["PCS_ORGANIZATION_TIMEOUT token=private-value", "PCS_ORGANIZATION_FUTURE"]:
         assert describe_error(error) == {"code": "", "stage": "unknown"}
@@ -96,6 +105,41 @@ def test_organization_identifiers_require_an_exact_safe_match():
             assert "PCS_ORGANIZATION" not in message
     message = localize_error({"code": 154004, "message": "PCS_ORGANIZATION_TIMEOUT token=private-value"}, "en")
     assert "Content processing failed" in message and "private-value" not in message
+
+
+def test_reference_failure_keeps_code_and_classifies_only_known_diagnostics():
+    from jiuwenswarm.server.personal_context.error_messages import localize_payload
+
+    payload = localize_payload({
+        "run_state": "failed", "last_error": "[154004] PCS_ORGANIZATION_INVALID_REFERENCE",
+        "item_errors": [
+            {"item_ref": "bad/notes.md", "code": 154004, "message": "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE"},
+            {"item_ref": "prior/notes.md", "code": 154002, "message": "legacy read failure"},
+        ],
+    }, "zh")
+    assert (payload["last_error_stage"], payload["last_error_code"]) == ("validation", "154004")
+    assert "无效引用" in payload["last_error"] and "模型" not in payload["last_error"]
+    source, legacy = payload["item_errors"]
+    assert (source["item_ref"], source["kind"]) == ("bad/notes.md", "source_reference")
+    assert "重新采集" in source["message"] and "kind" not in legacy
+
+
+@pytest.mark.parametrize("reason,expected_kind", [
+    ("PCS_LOCAL_FILE_CONVERSION_INVALID", None),
+    ("PCS_LOCAL_FILE_RUN_CONVERSION_INVALID", "current_file"),
+    ("PCS_LOCAL_FILE_RUN_READ_FAILED", "current_file"),
+])
+def test_file_failure_keeps_scan_stage_without_promoting_retry_history(reason, expected_kind):
+    from jiuwenswarm.server.personal_context.error_messages import localize_payload
+
+    error = {"code": 154002, "message": reason}
+    for last_error in (f"[154002] {reason}", error):
+        record = localize_payload({
+            "run_state": "failed", "last_error": last_error,
+            "item_errors": [{"item_ref": "notes.md", **error}],
+        }, "en")
+        assert (record["last_error_code"], record["last_error_stage"]) == ("154002", "scan")
+        assert record["item_errors"][0].get("kind") == expected_kind
 
 
 def test_run_records_expose_failure_stage_and_business_code():

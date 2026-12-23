@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
@@ -319,6 +319,19 @@ test('a failed run explains the stages, business code, counts and failed items',
   assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:3');
 });
 
+test('failure stage headings use a common prefix across the two supported languages', () => {
+  const stageLabels = (lang) => JSON.parse(readFileSync(
+    new URL(`../src/i18n/locales/${lang}.json`, import.meta.url), 'utf8',
+  )).personalContext.services.failureStage;
+  const zh = stageLabels('zh');
+  const en = stageLabels('en');
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  for (const stage of new Set(['pipeline', 'validation', ...Object.keys(zh)])) {
+    assert.match(zh[stage] ?? '', /^失败阶段：\S/, `zh.${stage}`);
+    assert.match(en[stage] ?? '', /^Failed at: [a-z]/, `en.${stage}`);
+  }
+});
+
 test('a partially completed run still lists its failed items', async () => {
   const card = await renderStatus({
     runState: 'partial_succeeded',
@@ -446,6 +459,41 @@ test('a successful run renders no failure panel', async () => {
   const card = await renderStatus({ runState: 'succeeded', completed: 3 });
   assert.equal(card.failureStage, undefined);
   assert.equal(card.failureCounts, undefined);
+});
+
+test('validation distinguishes proven files, unpublished items and model request errors', async () => {
+  const diagnostic = { item_ref: 'bad/notes.md', code: 154004, failed_at: '2026-12-22',
+    message: 'Invalid source reference', kind: 'source_reference' };
+  const card = await renderStatus({ runState: 'failed', failed: 1, result: {
+    total_items: 2, last_error_stage: 'validation', item_errors: [diagnostic],
+  } });
+  assert.ok(card.failureCounts.includes('validationFailureCounts'));
+  assert.ok(card.markup.includes('personalContext.services.currentFileFailures'));
+  assert.ok(card.markup.includes('personalContext.services.failureUnpublished'));
+  assert.ok(!card.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.ok(!card.markup.includes('personalContext.services.quarantinedFiles'));
+  assert.deepEqual(card.failureItems, [{ ref: 'bad/notes.md', message: diagnostic.message }]);
+  const unknown = await renderStatus({ runState: 'failed', result: {
+    total_items: 2, last_error_stage: 'validation',
+  } });
+  assert.ok(unknown.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(unknown.failureItems, []);
+  const independentFile = { ...diagnostic, item_ref: 'unreadable.pdf', message: 'File could not be read', kind: 'current_file' };
+  const withFile = await renderStatus({ runState: 'failed', failed: 2, result: {
+    total_items: 3, last_error_stage: 'validation', quarantined_items: 0,
+    item_errors: [independentFile], omitted_item_errors: 1,
+  } });
+  assert.deepEqual(withFile.failureItems, [{ ref: independentFile.item_ref, message: independentFile.message }]);
+  assert.ok(withFile.markup.includes('personalContext.services.failureCauseSeparateFromFile'));
+  assert.ok(!withFile.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.equal(withFile.failureOmitted, 'personalContext.services.failureOmitted:1');
+  assert.ok(!withFile.markup.includes('personalContext.services.quarantinedFiles'));
+  const request = await renderStatus({ runState: 'failed', result: {
+    last_error_stage: 'pipeline', item_errors: [{ ...diagnostic, kind: 'request', message: 'Model unavailable' }],
+  } });
+  assert.ok(request.markup.includes('Model unavailable'));
+  assert.ok(!request.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(request.failureItems, []);
 });
 
 test('a stopping fetch remains visible in the active task count', async () => {

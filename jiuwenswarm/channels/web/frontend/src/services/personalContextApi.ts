@@ -41,6 +41,7 @@ export type FetchItemError = {
   code: number;
   message: string;
   failed_at: string;
+  kind?: 'source_reference' | 'current_file' | 'request';
 };
 
 /** 单服务采集进度（后端 get_fetch_run_status / status.fetch_run_progress[id]）。 */
@@ -63,7 +64,7 @@ export type FetchRunProgress = {
   item_errors: FetchItemError[];
   omitted_item_errors: number;
   last_error: string | null;
-  /** 后端给出的一轮失败阶段标识：scan / fetch / pipeline / publish / config / state / timeout / unknown。 */
+  /** 后端给出的一轮失败阶段标识：scan / fetch / pipeline / validation / publish / config / state / timeout / unknown。 */
   last_error_stage?: string | null;
   /** 失败的业务错误码（如 154002），仅稳定数字码，不含内部原因文本。 */
   last_error_code?: string | null;
