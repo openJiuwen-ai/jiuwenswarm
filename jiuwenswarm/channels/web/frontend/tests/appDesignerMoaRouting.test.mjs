@@ -17,7 +17,7 @@ function findSendCallback(node) {
 findSendCallback(tree);
 assert.ok(sendCallback, 'App send callback is present');
 const dependencyNames = [
-  'isEnterprise', 'route',
+  'isEnterprise', 'route', 'permissionDraft', 'permissionRequestsRef', 'permissionDraftsRef', 'canControlPermission',
   'sessionIdRef', 'creatingSessionRef', 'useSessionStore', 'useChatStore', 'useWorkspaceStore',
   'submitDesignComposer', 'navigate', 'toast', 't', 'window', 'sendMessage', 'disposeInFlightHistoryHandles',
   'generateUuidV4', 'resolvePlanWireMode', 'usePlanStore', 'createConversationTitle', 'sessionViewIdRef',
@@ -27,6 +27,7 @@ const dependencyNames = [
 await build({
   stdin: {
     contents: `
+      import { isModelGroupMoaToggleVisible } from './src/multi-session/state/conversationModelSelection';
       import { normalizeComposerSkillOrder } from './src/components/ChatPanel/composerDraftHydrate';
       import { parsePersistSessionCommand } from './src/multi-session/state/createConversationSession';
       const NEW_CONVERSATION_ID = 'new';
@@ -67,6 +68,10 @@ function fixture({ workMode = 'design', sessionId = 'new', mode = 'agent', cronI
   };
   const dependencies = {
     isEnterprise: () => false,
+    permissionDraft: undefined,
+    permissionRequestsRef: { current: new Map() },
+    permissionDraftsRef: { current: {} },
+    canControlPermission: false,
     route: { kind: sessionId === 'new' ? 'chat-new' : 'chat-session' },
     sessionIdRef: { current: sessionId },
     creatingSessionRef,
