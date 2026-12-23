@@ -22,6 +22,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from jiuwenswarm.agents.harness.common.rails.execution_guard.circuit_breaker_rail import (
+    ToolResultErrorDetector,
+)
 from jiuwenswarm.agents.harness.common.rails.progressive_tool_rail import (
     _unwrap_tool_failure,
 )
@@ -94,7 +97,6 @@ def test_normalize_text_recognises_bare_mcp_error() -> None:
     [
         REJECTED,
         {"applied": False, "status": "rejected"},
-        {"status": "denied", "message": "permission denied"},
         {"errors": ["op 1 failed"]},
         {"applied": True, "failures": [{"index": 2, "error": "no such shape"}]},
     ],
@@ -142,11 +144,14 @@ def test_all_rejected_batch_is_a_failure_everywhere() -> None:
     assert _infer_tool_result_error(ALL_REJECTED_BATCH) is True
 
 
-def test_unwrap_tool_failure_detects_bare_mcp_error_text() -> None:
-    failed, text = _unwrap_tool_failure({"result": MCP_ERROR_TEXT})
+def test_nested_plain_text_is_not_treated_as_failure_by_consumers() -> None:
+    """嵌套裸文本是业务正文，不能被消费面重新套用顶层失败启发式。"""
+    payload = {"result": MCP_ERROR_TEXT}
 
-    assert failed is True
-    assert text.startswith("MCP error")
+    assert normalize_tool_result(payload)["status"] == "success"
+    assert _unwrap_tool_failure(payload) == (False, "")
+    assert _infer_tool_result_error(payload) is None
+    assert ToolResultErrorDetector().has_error(payload) is False
 
 
 def test_unwrap_tool_failure_reads_is_error_envelope() -> None:
@@ -174,7 +179,7 @@ def test_unwrap_tool_failure_keeps_plain_success(payload: object) -> None:
     [
         REJECTED,
         {"applied": False, "status": "rejected"},
-        {"status": "blocked", "reason": "target busy"},
+        {"failures": [{"reason": "target busy"}]},
     ],
 )
 def test_stream_rail_marks_nested_business_failure_as_error(payload: dict) -> None:
@@ -184,8 +189,13 @@ def test_stream_rail_marks_nested_business_failure_as_error(payload: dict) -> No
     assert _infer_tool_result_error(frame_result) is True
 
 
-def test_stream_rail_marks_nested_mcp_error_text_as_error() -> None:
-    assert _infer_tool_result_error({"success": True, "result": MCP_ERROR_TEXT}) is True
+def test_stream_rail_keeps_wrapper_success_for_nested_plain_text() -> None:
+    frame_result = {"success": True, "result": MCP_ERROR_TEXT}
+
+    assert normalize_tool_result(frame_result)["status"] == "success"
+    assert _unwrap_tool_failure(frame_result) == (False, "")
+    assert _infer_tool_result_error(frame_result) is False
+    assert ToolResultErrorDetector().has_error(frame_result) is False
 
 
 def test_stream_rail_keeps_wrapper_success_when_inner_is_clean() -> None:
@@ -224,9 +234,52 @@ def test_stream_rail_does_not_regex_a_parsed_json_body() -> None:
     assert _unwrap_tool_failure(frame) == (False, "")
 
 
-def test_stream_rail_still_scans_short_nested_failure_text() -> None:
-    assert _infer_tool_result_error({"success": True, "result": "Error: no slide 2"}) is True
-    assert _infer_tool_result_error({"success": True, "result": "success: False, aborted"}) is True
+def test_stream_rail_does_not_scan_nested_plain_text_failure_words() -> None:
+    assert _infer_tool_result_error({"success": True, "result": "Error: no slide 2"}) is False
+    assert _infer_tool_result_error({"success": True, "result": "success: False, aborted"}) is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"success": True, "result": "[PERMISSION_DENIED] denied"},
+        {"result": "[PERMISSION_DENIED] denied"},
+        {"success": True, "result": MCP_ERROR_TEXT},
+        {"success": True, "result": "Error: no slide 2"},
+        {"success": True, "result": "success: False, aborted"},
+        {"result": {"status": "rejected"}},
+        {"result": json.dumps({"status": "rejected"})},
+        {"result": [{"applied": False, "status": "rejected"}]},
+        {"success": True, "result": [{"applied": False, "status": "rejected"}]},
+        {"result": {"result": "[PERMISSION_DENIED] denied"}},
+    ],
+)
+def test_nested_text_and_list_markers_are_data_across_all_surfaces(payload: dict) -> None:
+    """信封内的裸文本、无操作键的域状态与列表都不参与失败判定。"""
+    normalized = normalize_tool_result(payload)
+
+    assert normalized["status"] == "success"
+    assert normalized.get("error_code") is None
+    assert ToolResultErrorDetector().has_error(payload) is False
+    assert _unwrap_tool_failure(payload) == (False, "")
+    assert _infer_tool_result_error(payload) is not True
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"result": {"success": False, "error": "boom"}},
+        {"result": json.dumps({"success": False, "error": "boom"})},
+        {"result": {"result": json.dumps({"error": {"message": "boom"}})}},
+        {"result": {"applied": False, "status": "rejected"}},
+        {"data": {"applied": False, "status": "rejected"}},
+    ],
+)
+def test_nested_structural_and_business_failures_agree_across_all_surfaces(payload: dict) -> None:
+    assert normalize_tool_result(payload)["status"] == "error"
+    assert ToolResultErrorDetector().has_error(payload) is True
+    assert _unwrap_tool_failure(payload)[0] is True
+    assert _infer_tool_result_error(payload) is True
 
 
 def test_stream_rail_still_reports_unknown_for_plain_payload() -> None:

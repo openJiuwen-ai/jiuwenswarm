@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_03 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-17 |
+| 修订日期 | 2026-12-19 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（与 [[S_02]] 同文件的另一机制面：`_todo_close_nudge_message` / `_attach_todo_close_nudge` / `_arm/_finish/_retry/_mark/_write_todo_close_control` / `_reject_todo_close_nudge` / `_is_last_react_iteration` / `_started_in_progress_tasks`）<br>`jiuwenswarm/server/runtime/agent_adapter/todo_close_text_hold.py`（117 行，adapter 侧缓冲状态机）<br>消费点：`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py` stream() 主循环（实例创建 ~21056、first_chunk 判定 ~21121、decide 分派 ~21206、buffer push ~21298、`_parse_stream_chunk` 剔除 ~22402）<br>配合面（不展开）：`skill_turbo/rails/skill_prompt_rail.py` 的 guide 文本与 `_PPT_DELIVERY_SUMMARY_POST_TOOL_HINT`、`JiuSwarmStreamEventRail` 对 nudge 的静默处理 |
 | 装配点 | rail 侧随 [[S_02]]（config `enable_task_execution_rail`，默认 False）一并装配，无独立开关；adapter 侧在每条用户请求的 stream() 循环内新建 `TodoCloseTextHold()` 实例（per-request 生命周期） |
 
@@ -202,14 +202,13 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 
 ## 10. Flash 本轮未完成工作的有界续接
 
-`FlashTodoRail` 复用 `TodoCloseGate` 及既有三帧协议，不修改普通模式的收口条件。
+`FlashTodoRail` 使用 `FlashCloseGate` 管理待办催办。只有本轮接纳的未完成普通任务参与催办，显式续跑可恢复同一计划。查询、持久提醒和旧代任务不单独触发催办。停止、等待审批、拒答、异常、截断和轮次不足时不追加内部调用。催办不修改任务，用户停止保留任务状态。
 
-- 只在本轮成功的 `todo(create/modify)` 后维护未完成执行项。成功提交快照优先；旧结果沿已有读路径刷新。仅 list/get、失败修改或历史残留不会自行启动续接。
-- 未完成执行项包括 `pending/in_progress`，排除持久提醒。`in_progress` 仍单独用于原拒答取消和任务段收口；催办本身不修改文件、不自动启动或完成任务。
-- 真正的工具调用照常执行。纯文本且仍有未完成执行项时，在剩余轮数足够的条件下最多附加一次内部 todo 催办，要求实际执行，或明确说明需要用户信息及阻塞；不要求把全部条目改为完成。
-- 已有中断状态、异常和 force-finish 请求不触发催办或补充说明。`finish_reason=length` 沿用原截断处理。没有可信轮数时不附加工具调用，循环外模型调用不追加未完成说明。
-- 催办预算用尽或剩余轮数不足而正常文本收尾时，沿现有 `llm_output` 补充剩余待办的状态，并同步模型响应正文；不增加事件类型，不把待办状态等同于产物验收结论。
-- 每次 invoke 重置状态和一次预算。自然语言中的“等待用户”无法可靠分类；无结构化中断时，模型可在一次催办后明确回复等待原因并保留待办。
+当前 `FlashTurnGuardRail` 通过 `FlashTodoRail` 复用同一个 `FlashCloseGate`，每次模型调用最多暂存一次正文，不创建回合协调器。先判断是否需要催办待办，没有触发催办时再检查交付。流式路径用 `todo_close_drop` 携带本次票据，适配器确认正文仍在缓冲区后才丢弃。确认或写入失败时保留原答复。待办催办与文件补发各有一次机会。
+
+仅在旧版独立挂载 `FlashArtifactDeliveryRail` 和 `FlashTodoRail`、两者均暂存正文时，`flash_todo_hold_check` 才用于探测缓冲状态，适配器消费后不出站。回合协调器只提交一次 DROP 或 RELEASE。固定拒答触发强制收尾时，先丢弃暂存的拒答原文，再关闭任务段和输出替换提示，避免原拒答被提前放出或替换提示被缓冲。见 [[B_31]]。
+
+普通任务未获确认时，程序保留用户可见的未完成说明。回复已带相同尾注时不重复写流。回复元数据中的 `todo_unfinished_notice` 记录尾注原文。下轮首次模型调用前，Rail 仅从带该标记的助手消息末尾移除完全匹配的内容，保留正文、用户消息和无标记引用。不追溯改写旧版历史。见 [[B_29]]。
 
 回归入口：`test_flash_todo_close_nudge.py`、`test_todo_close_text_hold.py`，普通模式兼容入口为 `rails/test_task_execution_todo_close_nudge.py`。故障与验证边界见 [B_05](../bugfix/B_05_flash-todo-pending-completion.md)。
 - `server/runtime/skill_turbo/AGENTS.md`：guide 文本与 PPT 交付 hint 的"先单独 todo_modify"是 prompt 层配合，减少 nudge 触发概率；机制本体在本 spec
@@ -221,17 +220,8 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 判断归 CompatibleTodoModifyTool 的保存前共用入口；不在 TaskExecutionRail 添加业务完成拦截、初始化执行上下文
 或专用调度。skill_complete 调用同一判定函数。详见 [[S_01]] 及 SkillTurbo 的 S_14。
 
-## 多守卫同轮 HOLD 的统一提交
+## Flash 主会话共用一个正文缓冲
 
-正文缓冲是全局单份、没有 hold id。同一轮里若有第二个守卫（Flash 产物交付守卫
-`FlashArtifactDeliveryRail`，见 [[S_30]]）也要 HOLD，后写者会清空前者的缓冲，先到的
-RELEASE 又会提前放出对方想丢弃的正文。约定：
+FlashTurnGuardRail 在模型返回后先检查 Todo，再检查交付。FlashTodoRail 继续管理计划和催办预算。只暂存一份正文，每次替换前需确认已丢弃草稿。待办需要续接时先处理待办，文件核对留到下一次纯文本收尾。还存在打开的任务段时，在释放最终正文前关段，保留未完成项的原始状态。
 
-- 本轮写了 HOLD 的参与方只向回合级协调器 `RoundHoldCoordinator`（`todo_close_gate.py`，
-  状态放在回合级 extra）登记意图：DROP / RELEASE；全部登记后由最后登记的一方统一写入
-  一帧。任一方要 DROP 即 DROP，否则 RELEASE。
-- 只有一个参与方时，登记即提交，行为与无协调器时逐帧一致；Code 模式
-  `CodeTaskPlanningRail` 与普通模式 `TaskExecutionRail` 不接入协调器，收口不变。
-- 参与方异常退出没有登记时，`FlashArtifactDeliveryRail.after_invoke` 无条件提交；
-  未登记意图按 RELEASE。
-- 回归入口：`test_flash_artifact_delivery_guard.py`（双 HOLD 用例）。
+文件补发使用真实工具，沿用权限、去重和工具回执。等待用户、强制结束、截断或取消时不发起补发。after_invoke 只清理回合，不补发协议事件。其他模式继续使用原有收尾流程。

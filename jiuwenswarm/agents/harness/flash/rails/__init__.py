@@ -6,6 +6,7 @@ from .flash_artifact_delivery_rail import FlashArtifactDeliveryRail
 from .flash_memory_rail import FlashMemoryRail
 from .flash_subagent_rail import FlashSubagentRail
 from .flash_todo_rail import FlashTodoRail
+from .flash_turn_guard_rail import FlashTurnGuardRail
 from .slim_sys_operation_rail import SlimSysOperationRail
 
 __all__ = [
@@ -13,5 +14,6 @@ __all__ = [
     "FlashMemoryRail",
     "FlashSubagentRail",
     "FlashTodoRail",
+    "FlashTurnGuardRail",
     "SlimSysOperationRail",
 ]

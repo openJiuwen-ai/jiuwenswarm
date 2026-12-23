@@ -524,3 +524,64 @@ async def test_history_tenant_failure_keeps_messages_without_using_default_manag
     await session_handlers.handle_history_get_stream(RequestContext(ctx.request, sink, "test", services))
     native_lookup.assert_not_called()
     assert sink.sent and all(frame["payload"]["event_type"] == "history.message" for frame in sink.sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel,expected", [("officeclaw", "task.update"), ("web", "task.update")])
+async def test_flash_history_uses_one_projection_for_each_channel(channel, expected, _history):
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.harness.tools.todo_store import TodoSnapshot
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_flash import JiuwenSwarmFlashAdapter
+
+    ctx, sink = _context(1)
+    ctx.request.channel_id = channel
+    snapshot = TodoSnapshot([
+        {"id": "A", "content": "A", "status": "pending"},
+        {"id": "memo", "content": "personal", "status": "pending", "meta_data": {"persistent": True}},
+        {"id": "B", "content": "B", "status": "completed"},
+        {"id": "C", "content": "C", "status": "cancelled"},
+    ], "P", 8)
+    adapter = object.__new__(JiuwenSwarmFlashAdapter)
+    adapter.read_todo_snapshot = AsyncMock(return_value=(snapshot, None))
+    manager = SimpleNamespace(get_agent_for_session_nowait=lambda **_: object())
+    services = SimpleNamespace(
+        agent_manager=manager,
+        tenant_pool=lambda: SimpleNamespace(get_agent_manager=AsyncMock(return_value=manager)),
+        resolve_adapter=lambda agent: adapter,
+    )
+    await session_handlers.handle_history_get_stream(RequestContext(ctx.request, sink, "test", services))
+    assert [frame["payload"]["event_type"] for frame in sink.sent] == ["history.message", expected, "history.message"]
+    payload = sink.sent[1]["payload"]
+    rows = payload["tasks"]
+    assert [row["status"] for row in rows] == ["pending", "completed", "cancelled"]
+    if channel == "officeclaw":
+        assert payload["todo_meta"] == {"plan_id": "P", "revision": 8}
+        assert payload["cancelled_tasks"] == 1
+        assert [row["task_index"] for row in rows] == [0, 1, 2]
+    else:
+        assert "todo_meta" not in payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 2])
+@pytest.mark.parametrize("mode", ["versioned", "todo", "legacy"])
+async def test_failed_flash_history_send_logs_task_count(monkeypatch, _history, caplog, count, mode):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.common.todo_snapshot import FrontendTodos
+
+    ctx, sink = _context(1)
+    rows = [{"id": str(i), "status": "pending"} for i in range(count)]
+    if mode == "legacy":
+        snapshot = FrontendTodos(rows, None)
+    elif mode == "todo":
+        snapshot = {"event_type": "todo.updated", "todos": rows}
+    else:
+        snapshot = {"event_type": "task.update", "tasks": [{"task_id": f"todo:{i}"} for i in range(count)],
+                    "todo_meta": {"plan_id": "P", "revision": 4}}
+    monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(sink, "send_wire", AsyncMock(side_effect=[True, False, True]))
+    await session_handlers.handle_history_get_stream(ctx)
+    assert f"todo_count={count}" in caplog.text

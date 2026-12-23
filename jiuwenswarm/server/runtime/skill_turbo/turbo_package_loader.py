@@ -344,16 +344,15 @@ def discover_external_turbo_skills(
                     continue
                 if skill_name in seen_skill_names:
                     continue
-                if find_skill_root_file(name_dir) is None:
+                manifest = load_manifest_record(skill_dir, skill_name=skill_name, meta=meta)
+                external_name = str(meta.get("external_name") or skill_dir.name)
+                if not manifest.source and find_skill_root_file(name_dir) is None:
                     continue
                 seen_skill_names.add(skill_name)
-                manifest = load_manifest_record(skill_dir, skill_name=skill_name, meta=meta)
                 found.append(
                     ExternalTurboSkill(
                         skill_name=skill_name,
-                        external_name=str(
-                            meta.get("external_name") or skill_dir.name
-                        ),
+                        external_name=external_name,
                         turbo_codes_dir=str(codes_root.resolve()),
                         meta=meta,
                         accelerators=manifest.accelerators,

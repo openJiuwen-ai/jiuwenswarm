@@ -8,11 +8,18 @@
 | 编号 / slug | S_20 / stream-event-emission-channel |
 | 关联模块（agent-core 仓） | `openjiuwen/core/session/stream/`（`base.py` 三 schema 与模式枚举 / `emitter.py` StreamEmitter + AsyncStreamQueue / `writer.py` StreamWriter 三型 / `manager.py` StreamWriterManager / `chunk_logging.py` 分块日志开关） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（发射面：六个 `_emit_*` + sid 解析 + cwd rebind + symphony 桥接）；`agents/harness/common/rails/symphony/tool_stream_events.py`（SymphonyToolStreamHandler）；装配层：`server/runtime/agent_adapter/interface_deep.py`（`_build_stream_event_rail` @9620 / `_RailBuildInfo` 注册 @10618）、`server/runtime/agent_adapter/interface_code.py`（@730）、`server/runtime/agent_adapter/interface_flash.py`（`_FLASH_RAIL_KEEP` @238 继承）、`server/runtime/skill_turbo/executor.py`（@471）、`agents/harness/team/team_runtime_inheritance.py`（@202）、`agents/harness/common/auto_harness/service.py`（@276）、`agents/swarm/providers/builtin_rails.py`（`swarm.stream_event` 命名空间）；消费侧：`jiuwenswarm/cli/events.py`（终态/交互判定）、`jiuwenswarm/perf/todo_tracker.py`（todo 快照旁路） |
-| 最近一次修订日期 | 2026-12-16 |
+| 最近一次修订日期 | 2026-12-22 |
 | 关联 feature | 暂无 |
 | 关联 bugfix | server/docs/bugfix/B_09_remote-cwd-rebind-and-enabled-gate.md（N5：remote 随路径存取） |
 
 ## 范围 / 边界
+
+错误生产者（auto-harness、上下文恢复、模型重试 rail）在 `type="error"` payload
+同时提供用户可读 `error` 和稳定 `code`。重试耗尽优先使用 `error_details.stage`
+对应超时码，再区分重复输出和通用耗尽；无 stage 的诊断字典不触发 KeyError。
+适配层转为 `chat.error`，码表、优先级、裸 401 兼容和下游映射状态统一见
+[server S_03](../../../../server/docs/specs/S_03_runtime-agent-management.md#chaterror-结构化错误)。
+相关故障归档见 [B_33](../bugfix/B_33_chat-error-producer-codes.md)。
 
 本规约管 **前端流式事件从 rail 发射、经 agent-core stream 队列、到宿主消费的正向通道**——事件长什么样、何时发、经什么管道、谁装配、谁消费：
 
@@ -20,7 +27,7 @@
 - **六类事件的发射时机与 payload 构造**（`stream_event_rail.py`）：`tool_call` / `tool_result` / `tool_update` / `todo.updated` / `context.usage` / `chat.ask_user_question`，全部经 `session.write_stream(OutputSchema(...))` 单一入口
 - **sid 解析三序**：`ctx.extra[_SID_KEY]` 继承（子代理继承父 invoke）→ `_main_sessions` 身份反查 → `"default"` 兜底；`before_invoke` 捕获 conversation_id 并写 extra、注册 shell 会话 token
 - **cwd rebind 双模式**：`set_runtime_cwd_paths` 存储（project_root / workspace 缺省回落 cwd + **remote 远端标记**——远端工作区模式下重绑 `init_cwd` 必须透传 `remote=True`，否则本地执行类工具的远端拒绝守卫在轮任务里失效，评审 #205588030）→ `_rebind_runtime_cwd(replace=True)` 在 `before_invoke`（gather 复制 ContextVar 引用前 `init_cwd`）→ `replace=False` 在 `before_model_call` / `before_tool_call`（mutate 共享 CwdState，remote 标记随 replace 装入的状态保留、mutate 分支只改路径）；含 `_rebase_path_from_agent_workspace`（agent 内部子树前缀白名单不重写）与 whitespace 路径修复旁路
-- **装配挂载七处**：deep / code / flash（继承不重建）/ skill_turbo executor / team_runtime_inheritance / auto_harness / swarm builtin_rails
+- **装配挂载七处**：deep / code / flash（同槽位子类）/ skill_turbo executor / team_runtime_inheritance / auto_harness / swarm builtin_rails
 - **symphony 工具进度桥接**：`SymphonyToolStreamHandler` 的 progress ContextVar 绑定、`tool_update` 进度发射、结果字段富化、`request_force_finish`
 - **消费侧判定**：`cli/events.py` 的 `is_terminal_event` / `needs_user_input` / `event_kind`；`perf/todo_tracker.sync_main_agent_todos` 旁路（仅主 rail，`_member_name` 为空）
 
@@ -44,13 +51,23 @@
 - **N5（cwd rebind 双模式语义）**：`replace=True` 只在 `before_invoke` 调（`init_cwd` 装新 CwdState，须赶在工具 `asyncio.gather` 复制 ContextVar 引用之前）；`replace=False` 在 `before_model_call` / `before_tool_call` 调（`set_cwd` / `set_project_root` / `set_workspace` mutate 共享实例，让已持有引用的 gather 兄弟看到更新）。两处调用点换位会分别导致"兄弟任务看不到 cwd"或"覆盖兄弟任务的并发 cwd"。
 - **N6（context.usage 轻量模式不丢不阻塞）**：`JIUWENCLAW_ADAPTER_CKPT_LIGHT` 开启时 `after_model_call` 把 `_emit_context_usage` 丢进 `asyncio.create_task` 后台发射（`_bg_emit_tasks` 集合持有防 GC，done 回调自摘）；无 loop 时退回同步 await。跳过条件是 `extra["_context_usage_event_emitted"]`（agent-core 已发 v1 快照）——**不得**改判 `context_usage_report`（core 在 analyze/write_stream 之前赋值，发射失败后跳过会同时丢 v1 帧与 legacy 兜底）。
 - **N7（symphony force_finish 条件）**：`request_force_finish` 仅当结果 `direct_display` 为真、渲染内容非空、且 `continue_after_display` 为假时调 `ctx.request_force_finish`；`_RESULT_FIELDS` 五字段（graph_status / graph_build / direct_display / continue_after_display / followup_action）从 raw_output dict 富化进 tool_result payload。
-- **N8（flash 继承不重建）**：`interface_flash._FLASH_RAIL_KEEP` 含 `"_stream_event_rail"`——flash 复用 deep 父类已建实例，跳过每请求"卸载→重建"churn，生命周期交给 `_set_user_interaction_enabled`。从该集合移除会破坏 flash 会话的 sid 连续性与暂停状态。
+- **N8 Flash 专用流式出口**。FlashStreamEventRail 继承公共类，沿用优先级 80，ProgressiveToolRail 同值在先。子类覆写 _emit_todo_updated，跳过公共工具后与恢复时的重复投影。FlashTodoRail 在接纳有效快照后同步主任务统计，直接传入只读 OutputSchema 序列。publish_tasks 按序写出，返回已确认前缀长度和首个未确认位置。该返回约定优先于公共旁路事件的失败处理。其他模式不变。
+  Flash 主流沿用 chat.final、原有错误事件和传输结束标志。等待交互、停止和异常沿用各自路径。主流移除 turn.complete 及文件漏发类 chat.system_notice，其他系统通知和子流保持原义。
+  写入返回的两个位置只表示会话流的写入进度。超时、连接断开或未知异常时以 `UncertainTaskWrite` 标记首个未确认位置，由 [[S_05]] N23 区分可能已入队的帧和后续未尝试的帧。取消异常保留已写数量并向上传播。
+  Flash 的实时和历史列表均为 task.update。officeclaw 默认携带 todo_meta（plan_id、revision）。配置 task 可省略版本，旧值 todo 回退到渠道默认格式。Relay 以 task.start 和 task.complete 限定任务正文，单独出现 in_progress 不占用主回复。
 - **N9（发射跳过名单）**：`before_tool_call` 按当前工具调用 ID 区分外层权限回执和技能作答。`skill_acceleration_exec` 获批后首次执行正常发射事件，技能交互恢复时跳过 `_emit_tool_call` / `_emit_tool_update`，避免重复发射。`is_todo_close_nudge(tc)` 同跳。`after_tool_call` 对 deepresearch_execute 的 TIE 结果、todo close nudge 提前 return。
-- **N10（装配失败降级为 None 不抛）**：`_build_stream_event_rail`（deep @9620）try/except——构建失败记 warning 返回 None，adapter 以 `_stream_event_rail is None` 分支继续运行（无流式事件但功能不瘫）。
+- **N10（公共工厂装配失败降级，Flash 启用任务时须完整绑定）**：`_build_stream_event_rail`（deep @9620）try/except——构建失败记 warning 返回 None，adapter 以 `_stream_event_rail is None` 分支继续运行（无流式事件但功能不瘫）。
 
 ## 阶段加速交付接缝
 
 SkillTurbo的新模式在现有工具/文本事件中使用可选turbo_context、turbo_delivery，adapter解析保留任务、外层/子调用和文件归属；不新增事件类型。目录加载和交付总结实际SDK顺序、Flash收尾约束由 `jiuwenswarm/server/runtime/skill_turbo/docs/specs/S_12_model-disclosure-and-delivery.md` 维护；实现/测试记录见同模块F_09。
+
+主会话调用 `skill_acceleration_exec` 时，已有的 `outer_todo_active` 布尔值优先，包括显式的 `False`。
+缺少该值时，StreamEventRail 只在本轮收到已提交的权威 Todo 写入回执，或确认步骤恢复、交互恢复、补充请求（`is_supplement=True`）或用户明确续跑后，才通过主会话 Todo 工具读取计划。普通查询不建立计划归属。新请求、任务重置和会话清理均清除旧归属。
+
+本轮已记录计划版本后，较早的写入回执即使晚到也不能降低版本。续跑首次读取时确定计划身份，此后仅接受同一计划且版本未回退的权威快照。异步读取期间若新请求已清除计划归属，丢弃该次读取结果。
+
+按当前代际过滤并排除持久提醒后，有 `pending` 或 `in_progress` 项则优先展示外层计划。归属不明、读取失败或快照不可靠时保留 `None`，由 Turbo 沿用原任务上下文判断。此过程不额外向前端发送进度事件。
 
 ## 接口契约
 
@@ -96,7 +113,7 @@ stream_output(first_frame_timeout=-1, timeout=-1, need_close=True)
 - `display_name` 优先级：模型 `call_goal` 文案 → `build_tool_display_name(name, arguments)` 规则兜底
 - `source_skill`：`_resolve_source_skill(session)`（经 `get_current_skill_name`）
 - `success` / `status` / `is_error` 仅在 `_infer_tool_result_error` 判定非 None 时写入（success 取反、error 时三键齐发）
-- `_infer_tool_result_error` 判定顺序：`success=false` → `is_error`/`isError`/`ok=false` → `status`/`result_type`/`kind` → exit code → `business_failure_signal`（业务拒绝态，见 [[S_08]]）→ **嵌套** `data`/`raw_output`/`result` 递归（嵌套失败优先于外层 `success=true`）→ 最后才用 `success=true` 收尾。嵌套字符串只在 JSON 文本、失败独有前缀（`MCP error`/`[ERROR]`/`[TOOL_NOT_AVAILABLE]`）或 ≤500 字符时做全文判定——`invoke_tool` 的 `result` 常是目标工具完整正文，长正文里的 `exit code` 字样不能算失败
+- `_infer_tool_result_error` 判定顺序：顶层 `success=false` → `is_error`/`isError`/`ok=false` → `status`/`result_type`/`kind` → exit code → `business_failure_signal`（顶层业务拒绝态，见 [[S_08]]）→ **嵌套**层复用归一器门控（`_nested_business_failure` 仅含操作键的载荷、`_envelope_structural_failure` + 直接 `data` dict 的结构化失败；嵌套裸文本和列表不扫描）→ 最后才用 `success=true` 收尾。顶层裸文本保留失败前缀/短文本启发式；嵌套字符串只按 JSON 结构或操作键业务态判定
 - `raw_output`：`_structured_tool_result_payload(result)` 非 dict-like 时为 None；symphony 富化只发生在 raw_output 非 None 分支
 
 ### 装配 API
@@ -140,7 +157,7 @@ _runtime_cwd_remote: bool                # 远端工作区标记，随路径存�
 
 ## 执行路径全景
 
-- **P1 装配**：deep `_build_stream_event_rail`（@9620，失败降级 None）→ `_RailBuildInfo` 注册（@10618）→ adapter 集成面注入（checkpointer @14084 / adapter @14082 / metadata @13542 / cwd @13396）；code 同构（@730 / @1475-1497）；flash 经 `_FLASH_RAIL_KEEP` 继承（@238）；skill_turbo executor 独立实例（@471）；team_runtime_inheritance 团队继承（@202，member_name / role 参数）；auto_harness（@276）；swarm `builtin_rails` 以 `swarm.stream_event` 注册
+- **P1 装配**：deep `_build_stream_event_rail`（@9620，失败降级 None）→ `_RailBuildInfo` 注册（@10618）→ adapter 集成面注入（checkpointer @14084 / adapter @14082 / metadata @13542 / cwd @13396）；code 同构（@730 / @1475-1497）；flash 在原槽位覆写工厂（@238）；skill_turbo executor 独立实例（@471）；team_runtime_inheritance 团队继承（@202，member_name / role 参数）；auto_harness（@276）；swarm `builtin_rails` 以 `swarm.stream_event` 注册
 - **P2 invoke 边界**：`before_invoke` 捕获 sid（conversation_id 或 default，登记 `_conversation_ids` / `_main_sessions`）。有 conversation_id 时，Agent step-resume 补发当前 `todo.updated`。无 Agent 步骤检查点时，文本请求优先用 `run_context.extra["raw_query"]` 的原始用户文本判定，缺省时使用 `InvokeInputs.query`。`is_resume_user_query` 识别到短续跑文本，且当前代计划有 pending 或 in_progress 项，才补发。普通新任务和仅有持久提醒的计划不补发。文本续跑补发适用于装配此 Rail 且具备主会话和 conversation_id 的调用，包括 deep、code 和继承该 Rail 的 flash。补发在模型调用前完成，失败只记 debug，见 N1。随后写 `_SID_KEY`、存 shell token 并 rebind cwd。`after_invoke` pop token 复位 shell 会话、重置 SkillTurbo 上下文，再由 adapter 兜底清理。
 - **P3 模型边界**：`before_model_call`（@1006）→ pause wait + abort 检查（S_21）→ `_rebind_runtime_cwd(replace=False)` → call_goal schema 注入（S_21）→ 图片剥离 + 上下文修复（S_21）→ 早 checkpoint（S_21）；`after_model_call`（@1179）→ `_context_usage_event_emitted` 检查 → light 模式分支 → `_emit_context_usage`
 - **P4 工具边界**：`before_tool_call`（@1208）→ pause/abort（S_21）→ cwd mutate → write_file/edit_file rebase + whitespace fix → call_goal 剥离（S_21）→ 跳过名单判定 → `_emit_tool_call` + `_emit_tool_update` → symphony bind_progress → inflight 登记；`after_tool_call`（@1312）→ skill_turbo 复位 → HITL 改写（S_21）→ `_emit_tool_result` + symphony force_finish → `_emit_ask_user_question_if_interrupted` → todo 工具则 `_emit_todo_updated`

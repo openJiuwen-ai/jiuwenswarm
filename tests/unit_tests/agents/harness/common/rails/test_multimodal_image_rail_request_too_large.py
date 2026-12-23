@@ -209,3 +209,36 @@ def test_on_model_exception_ignores_413_without_images() -> None:
     asyncio.run(rail.on_model_exception(ctx))
 
     assert retries == []
+
+
+def test_on_model_exception_413_does_not_mutate_producer_error_code() -> None:
+    """413 降级不得覆盖 agent-core BaseError 的数值 code/状态契约。"""
+
+    from jiuwenswarm.server.utils.stream_utils import (
+        build_chat_error_event,
+        default_internal_error_code,
+    )
+
+    exc = _wrapped_413()
+    original_code = exc.code
+    original_status = exc.status
+    original_str = str(exc)
+    original_dict = exc.to_dict()
+    messages = [_read_file_image_message(1)]
+    ctx, retries = _ctx(messages, exception=exc)
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert exc.code == original_code
+    assert isinstance(exc.code, int)
+    assert exc.status == original_status
+    assert str(exc) == original_str
+    assert exc.to_dict() == original_dict
+    event = build_chat_error_event(
+        exc,
+        str(exc),
+        default_code=default_internal_error_code(str(exc)),
+    )
+    assert event["code"] == "request_too_large"

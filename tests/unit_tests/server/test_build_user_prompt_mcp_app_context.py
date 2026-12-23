@@ -35,6 +35,14 @@ def _prompt(metadata=None) -> str:
     )
 
 
+def test_cron_channel_distinguishes_by_source_not_type():
+    """510 段对照：cron 请求的 user_message_context 用 source=__cron__ 区分，type 仍为 user input。"""
+    prompt = build_user_prompt("执行定时任务", files={}, channel="__cron__", language="cn")
+    envelope = _envelope(prompt)
+    assert envelope["source"] == "__cron__"
+    assert envelope["type"] == "user input"
+
+
 def test_prompt_includes_valid_mcp_app_context_without_changing_user_content():
     context = {
         "app_instance_id": "tool-call-1",

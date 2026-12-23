@@ -46,6 +46,7 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_helpers import (
     push_evolution_published,
     push_evolution_status,
 )
+from jiuwenswarm.common.chat_final import has_visible_chat_final_text
 from jiuwenswarm.common.config import (
     get_config,
     get_evolution_review_trigger_enabled,
@@ -1033,7 +1034,9 @@ def _should_fill_reasoning_only_empty_final(
         return False
     if parsed.get("event_type") != "chat.final":
         return False
-    if str(parsed.get("content") or "").strip():
+    # 仅含出站协议信封等同于空可见回复；必须在 drain 重路由前识别，
+    # 否则信封会被当作正文改写成 chat.delta 上屏。
+    if has_visible_chat_final_text(parsed.get("content")):
         return False
     if not had_reasoning_output:
         return False

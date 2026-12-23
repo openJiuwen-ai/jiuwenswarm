@@ -169,7 +169,7 @@ async def test_flash_sdk_queue_binds_original_scope_and_rejects_full(
     before = batch_fixture.calls.copy()
     result, msg = await queued_flash.invoke('skill_acceleration_exec', {
         'query': 'Switch to full now.', 'skill': 'demo-craft', 'accelerator': '__full__'})
-    assert 'execution_scope_violation' in str(result), (result, msg)
+    assert 'unsupported_accelerator' in str(result), (result, msg)
     assert batch_fixture.calls == before
     assert len(prompts) == 1
 
@@ -326,6 +326,171 @@ async def test_delivery_survives_independent_tool_calls_and_session_reload(
         assert len((await contract.restore_turn(loaded)).receipts) == 1
     finally:
         sender.clear_sent_files_for_session(sid)
+
+
+_TURBO_STEPS = [{'id': name, 'mode': 'turbo'} for name in ('prep', 'outline', 'generate')]
+
+
+async def _statically_rejected(queued_flash, monkeypatch, steps, delivery_required=True):
+    """契约解析成功，随后在参数校验处被拒绝，留下没有任何阶段记录的契约。"""
+    from jiuwenswarm.server.runtime.skill_turbo import batch
+    from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import SegmentInputError
+    policy = {'goal': 'Final file', 'delivery_required': delivery_required,
+        'extensions': ['.bin'] if delivery_required else [], 'steps': steps}
+
+    class Model:
+        async def stream(self, *args, **kwargs):
+            yield SimpleNamespace(content=json.dumps(policy))
+
+    async def rejected(*args, **kwargs):
+        raise SegmentInputError('invalid_args', 'schema_invalid')
+
+    monkeypatch.setattr(SkillTurboEnvironment, 'model_client', property(lambda self: Model()))
+    monkeypatch.setattr(batch, 'build_batch_plan', rejected)
+    await queued_flash.request('Create and send the final file with acceleration.')
+    result, _ = await queued_flash.invoke('skill_acceleration_exec', {
+        'query': 'prepare', 'skill': 'demo-craft', 'accelerator': steps[0]['id'], 'auto_batch': True})
+    assert result['status'] == 'invalid_args' and result['task_progress']['task_complete'] is False, result
+    assert (await contract.restore_turn(queued_flash.session)).contracts
+
+
+@pytest_asyncio.fixture
+async def real_delivery(queued_flash, batch_fixture, monkeypatch):
+    """通过真实发送 owner 记录传输端确认的投递。"""
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+    from jiuwenswarm.server.runtime.session import session_history
+    monkeypatch.setattr(sender.SendFileToolkit, '_should_use_obs_download', classmethod(lambda cls: False))
+    monkeypatch.setattr(session_history, 'append_history_record', lambda **kwargs: None)
+    server = SimpleNamespace(send_push=AsyncMock(return_value=1))
+    monkeypatch.setitem(sys.modules, 'jiuwenswarm.server.agent_ws_server', SimpleNamespace(
+        AgentWebSocketServer=SimpleNamespace(get_instance=lambda: server)))
+    sid = queued_flash.session.get_session_id()
+    path = batch_fixture.segment.workspace / 'final.bin'
+    path.write_bytes(b'delivered by the standard workflow')
+
+    @tool(name='confirmed_send')
+    async def confirmed_send():
+        """通过真实发送 owner 记录传输端确认。"""
+        return await sender.SendFileToolkit(request_id='send', session_id=sid, channel_id='web').send_file(str(path))
+
+    queued_flash.manager.add_ability(confirmed_send.card, confirmed_send)
+    sender.clear_sent_files_for_session(sid)
+    yield SimpleNamespace(send=lambda: queued_flash.invoke('confirmed_send', {}))
+    sender.clear_sent_files_for_session(sid)
+
+
+async def _create_root_todo(queued_flash):
+    await queued_flash.invoke('todo_create', {'tasks': [
+        {'id': 'root', 'content': 'Final file', 'status': 'in_progress'}]})
+
+
+def _saved_todos(queued_flash):
+    saved = json.loads(queued_flash.todo_path.read_text(encoding='utf-8'))
+    return [(row['id'], row['status']) for row in (saved['todos'] if isinstance(saved, dict) else saved)]
+
+
+@pytest.mark.parametrize('delivered', [False, True])
+async def test_static_rejection_does_not_block_todo_after_real_delivery(
+        queued_flash, monkeypatch, real_delivery, delivered):
+    """加速调用被静态拒绝后契约没有任何阶段记录：真实交付前仍拦截，交付后放行收口。"""
+    await _statically_rejected(queued_flash, monkeypatch, _TURBO_STEPS)
+    await _create_root_todo(queued_flash)
+    before = queued_flash.todo_path.read_bytes()
+    result, msg = await queued_flash.invoke('todo', {
+        'action': 'modify', 'modify_action': 'update', 'todos': [{'id': 'root', 'status': 'completed'}]})
+    assert 'TASK_INCOMPLETE' in msg.content, result
+    assert queued_flash.todo_path.read_bytes() == before
+    if not delivered:
+        return
+    await real_delivery.send()
+    result, msg = await queued_flash.invoke('todo', {
+        'action': 'modify', 'modify_action': 'update', 'todos': [{'id': 'root', 'status': 'completed'}]})
+    assert 'TASK_INCOMPLETE' not in msg.content, result
+    assert _saved_todos(queued_flash) == [('root', 'completed')]
+
+
+@pytest.mark.parametrize('entry', ['todo_modify', 'flash_todo', 'skill_complete'])
+async def test_empty_contract_delivery_releases_every_completion_entry(
+        queued_flash, monkeypatch, real_delivery, entry):
+    """普通 todo_modify、Flash todo 与 skill_complete 共用完成判定，对空契约的放行口径一致。"""
+    await _statically_rejected(queued_flash, monkeypatch, _TURBO_STEPS)
+    await _create_root_todo(queued_flash)
+    completed = Mock()
+    if entry == 'skill_complete':
+        @tool(name='skill_complete')
+        async def skill_complete(skill_name: str):
+            """用于观察宿主完成门是否放行。"""
+            completed()
+            return ToolOutput(success=True)
+
+        queued_flash.manager.add_ability(skill_complete.card, skill_complete)
+
+    async def close():
+        if entry == 'skill_complete':
+            return await queued_flash.invoke('skill_complete', {'skill_name': 'demo-craft'})
+        flash = entry == 'flash_todo'
+        prefix = {'action': 'modify', 'modify_action': 'update'} if flash else {'action': 'update'}
+        return await queued_flash.invoke('todo' if flash else 'todo_modify',
+            {**prefix, 'todos': [{'id': 'root', 'status': 'completed'}]})
+
+    before = queued_flash.todo_path.read_bytes()
+    result, msg = await close()
+    assert 'TASK_INCOMPLETE' in msg.content, result
+    assert queued_flash.todo_path.read_bytes() == before
+    completed.assert_not_called()
+    await real_delivery.send()
+    result, msg = await close()
+    assert 'TASK_INCOMPLETE' not in msg.content, result
+    if entry == 'skill_complete':
+        completed.assert_called_once()
+        assert result.success is True
+    else:
+        assert _saved_todos(queued_flash) == [('root', 'completed')]
+
+
+async def test_partial_turbo_success_still_blocks_root_after_real_delivery(
+        batch_fixture, queued_flash, monkeypatch, real_delivery):
+    """有过 Turbo 成功记录的契约不按空契约放行：真实交付后根任务仍阻断，阶段 todo 只看自己的记录。"""
+    policy = {'goal': 'Final file', 'delivery_required': True, 'extensions': ['.bin'],
+        'steps': [{'id': 'prep', 'mode': 'turbo'}, {'id': 'outline', 'mode': 'turbo'},
+            {'id': 'generate', 'mode': 'standard'}]}
+
+    class Model:
+        async def stream(self, *args, **kwargs):
+            yield SimpleNamespace(content=json.dumps(policy))
+
+    monkeypatch.setattr(SkillTurboEnvironment, 'model_client', property(lambda self: Model()))
+    await queued_flash.request('Make the final file. Accelerate prep and outline.')
+    await queued_flash.invoke('todo_create', {'tasks': [
+        {'id': 'prep', 'content': 'Prepare', 'status': 'in_progress'},
+        {'id': 'root', 'content': 'Final file', 'status': 'pending'}]})
+    result, _ = await queued_flash.invoke('skill_acceleration_exec', {
+        'query': 'prepare', 'skill': 'demo-craft', 'accelerator': 'prep', 'auto_batch': False})
+    assert result['status'] == 'ok' and result['task_progress']['task_complete'] is False, result
+    assert (await contract.restore_turn(queued_flash.session)).contracts
+    policy = next(iter((await contract.restore_turn(queued_flash.session)).contracts.values()))['policy']
+    assert policy['completed'] == ['prep']
+    await real_delivery.send()
+    before = queued_flash.todo_path.read_bytes()
+    result, msg = await queued_flash.invoke('todo', {'action': 'modify', 'modify_action': 'update', 'todos': [
+        {'id': 'prep', 'status': 'completed'}, {'id': 'root', 'status': 'completed'}]})
+    assert 'TASK_INCOMPLETE' in msg.content, result
+    assert queued_flash.todo_path.read_bytes() == before
+    result, msg = await queued_flash.invoke('todo', {'action': 'modify', 'modify_action': 'update', 'todos': [
+        {'id': 'prep', 'status': 'completed'}, {'id': 'root', 'status': 'in_progress'}]})
+    assert 'TASK_INCOMPLETE' not in msg.content, result
+    assert _saved_todos(queued_flash) == [('prep', 'completed'), ('root', 'in_progress')]
+
+
+async def test_empty_local_only_contract_still_blocks_completion(queued_flash, monkeypatch):
+    """仅本地保存的契约没有交付回执，空契约不因收口放宽而被放行。"""
+    await _statically_rejected(queued_flash, monkeypatch, _TURBO_STEPS, delivery_required=False)
+    await _create_root_todo(queued_flash)
+    before = queued_flash.todo_path.read_bytes()
+    result, msg = await queued_flash.invoke('todo_modify',
+        {'action': 'update', 'todos': [{'id': 'root', 'status': 'completed'}]})
+    assert 'TASK_INCOMPLETE' in msg.content, result
+    assert queued_flash.todo_path.read_bytes() == before
 
 
 @pytest.mark.parametrize('large_receipt', [False, True])

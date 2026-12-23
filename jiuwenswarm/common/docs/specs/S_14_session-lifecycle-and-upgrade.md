@@ -130,3 +130,7 @@ version.__version__（唯一版本真源）
 - [[S_02]]：version 被 ACP initialize 消费（能力自述里的版本上报）。
 - [[S_07]]：cleanup 的目录清理不经 zone 删除链（边界见其范围段）。
 - [[S_01]]：cleanup 装配点登记（app_gateway）。
+
+## Flash 主会话任务输出的例外
+
+Flash 在 common/flash_task_snapshot.py 统一过滤本代执行项、映射字段和生成计数。区别于 N2 的公共投影，取消行保留，后续行的真实状态不做串行遮罩。历史和实时使用相同编码。服务端 todo.flash_task_channels 可为渠道选择 versioned、task 或 todo。默认 officeclaw 输出带版本的 task.update，Web/TUI 等旧入口继续消费 todo.updated。其他渠道按服务端版本策略输出任务列表。旧文件数组无真实版本时不伪造递增版本。非权威、缺失、损坏的快照不清表。

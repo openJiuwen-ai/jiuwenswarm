@@ -2,7 +2,8 @@
  * Todo 类型定义
  */
 
-export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+export const TODO_STATUSES = ['pending', 'in_progress', 'completed', 'cancelled'] as const;
+export type TodoStatus = (typeof TODO_STATUSES)[number];
 
 export interface TodoItem {
   id: string;

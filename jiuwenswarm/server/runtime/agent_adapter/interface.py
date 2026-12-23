@@ -73,11 +73,17 @@ from jiuwenswarm.common.chat_final import (
     annotate_chat_final,
     ensure_final_mode_inplace,
     fill_reasoning_only_empty_final_content,
+    has_visible_chat_final_text,
     reasoning_only_empty_reply_fallback_text,
     turn_stalled_fallback_text,
 )
 from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
-from jiuwenswarm.server.utils.stream_utils import MODEL_EMPTY_RESPONSE_CODE
+from jiuwenswarm.server.utils.stream_utils import (
+    MODEL_EMPTY_RESPONSE_CODE,
+    build_chat_error_event,
+    default_internal_error_code,
+    extract_chat_error_message,
+)
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import MemoryHookContext
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
@@ -2498,7 +2504,7 @@ class JiuWenSwarm:
                 "action": "continue_without_overlay",
                 "approved": False,
                 "auto_confirm": False,
-                "feedback": custom_input or "用户选择仅加载不授权",
+                "feedback": f"[PERMISSION_REJECTED] {custom_input or '用户选择仅加载不授权'}",
             }
         elif is_permission_interrupt and explicit_action == "approve_once":
             confirm_payload = {
@@ -2519,7 +2525,7 @@ class JiuWenSwarm:
                 "action": "continue_without_overlay",
                 "approved": False,
                 "auto_confirm": False,
-                "feedback": custom_input or "用户选择仅加载不授权",
+                "feedback": f"[PERMISSION_REJECTED] {custom_input or '用户选择仅加载不授权'}",
             }
         elif value in ("approve", "本次允许", "Approve", "Proceed", "批准", "开始执行"):
             confirm_payload = {"approved": True, "auto_confirm": False, "feedback": ""}
@@ -2568,11 +2574,21 @@ class JiuWenSwarm:
             feedback = custom_input or (
                 "用户希望继续规划" if value in ("Keep planning", "继续规划", "其他意见") else "用户拒绝"
             )
+            if is_permission_interrupt:
+                feedback = f"[PERMISSION_REJECTED] {feedback}"
             confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
         elif custom_input:
-            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": custom_input}
+            feedback = (
+                f"[PERMISSION_REJECTED] {custom_input}"
+                if is_permission_interrupt
+                else custom_input
+            )
+            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
         else:
-            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": f"未知选项: {value}"}
+            feedback = f"未知选项: {value}"
+            if is_permission_interrupt:
+                feedback = f"[PERMISSION_REJECTED] {feedback}"
+            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
 
         interactive_input.update(request_id, confirm_payload)
         logger.info(
@@ -3083,7 +3099,10 @@ class JiuWenSwarm:
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     ok=False,
-                    payload={"error": "Goal command not handled"},
+                    payload={
+                        "code": "goal_command_unhandled",
+                        "error": "Goal command not handled",
+                    },
                     metadata=request.metadata,
                 )
             except Exception as exc:
@@ -3096,7 +3115,10 @@ class JiuWenSwarm:
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     ok=False,
-                    payload={"error": f"Goal command error: {exc}"},
+                    payload={
+                        "code": "goal_command_error",
+                        "error": f"Goal command error: {exc}",
+                    },
                     metadata=request.metadata,
                 )
 
@@ -3271,7 +3293,11 @@ class JiuWenSwarm:
                         continue
                     try:
                         logger.debug("[JiuWenClaw] prepare-hook %s: calling session_id=%s", log_name, session_id)
+                        emit_timing("prepare_hook_start", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         await hook(request)
+                        emit_timing("prepare_hook_end", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         logger.debug("[JiuWenClaw] prepare-hook %s: ok session_id=%s", log_name, session_id)
                     except Exception as exc:
                         logger.warning(
@@ -3487,7 +3513,10 @@ class JiuWenSwarm:
                         yield AgentResponseChunk(
                             request_id=request.request_id,
                             channel_id=request.channel_id,
-                            payload={"event_type": "chat.error", "error": "Goal command not handled"},
+                            payload=build_chat_error_event(
+                                {"code": "goal_command_unhandled"},
+                                "Goal command not handled",
+                            ),
                             is_complete=True,
                         )
                         return
@@ -3526,7 +3555,10 @@ class JiuWenSwarm:
                     yield AgentResponseChunk(
                         request_id=request.request_id,
                         channel_id=request.channel_id,
-                        payload={"event_type": "chat.error", "error": f"Goal command error: {exc}"},
+                        payload=build_chat_error_event(
+                            {"code": "goal_command_error"},
+                            f"Goal command error: {exc}",
+                        ),
                         is_complete=True,
                     )
                 return
@@ -3568,7 +3600,11 @@ class JiuWenSwarm:
                         if isinstance(raw_payload, dict)
                         else "unknown error"
                     )
-                    chunk_payload = {"event_type": "chat.error", "error": error_msg}
+                    chunk_payload = build_chat_error_event(
+                        raw_payload if isinstance(raw_payload, dict) else {},
+                        error_msg,
+                        default_code="stateless_rpc_error",
+                    )
                 yield AgentResponseChunk(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
@@ -3716,7 +3752,11 @@ class JiuWenSwarm:
                         continue
                     try:
                         logger.debug("[JiuWenClaw] prepare-hook %s: calling session_id=%s", log_name, session_id)
+                        emit_timing("prepare_hook_start", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         await hook(request)
+                        emit_timing("prepare_hook_end", request_id=request.request_id,
+                                    session_id=session_id, hook=log_name)
                         logger.debug("[JiuWenClaw] prepare-hook %s: ok session_id=%s", log_name, session_id)
                     except Exception as exc:
                         logger.warning(
@@ -3733,7 +3773,10 @@ class JiuWenSwarm:
             yield AgentResponseChunk(
                 request_id=rid,
                 channel_id=cid,
-                payload={"event_type": "chat.error", "error": str(exc)},
+                payload=build_chat_error_event(
+                    {"code": "team_plan_approval_invalid"},
+                    str(exc),
+                ),
                 is_complete=False,
             )
             yield AgentResponseChunk(
@@ -4209,14 +4252,15 @@ class JiuWenSwarm:
                             mode=request.params.get("mode", "unknown"),
                             extra={"error_type": "TurnStalled"},
                         )
+                        stall_payload = build_chat_error_event(
+                            {"code": "turn_stalled"},
+                            stall_error,
+                        )
+                        stall_payload["error_type"] = "TurnStalled"
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=cid,
-                            payload={
-                                "event_type": "chat.error",
-                                "error": stall_error,
-                                "error_type": "TurnStalled",
-                            },
+                            payload=stall_payload,
                             is_complete=False,
                         )
                         break
@@ -4266,9 +4310,12 @@ class JiuWenSwarm:
                     error_type = (
                         type(data).__name__ if isinstance(data, BaseException) else ""
                     )
-                    from jiuwenswarm.server.utils.stream_utils import build_chat_error_event
-
-                    error_payload = build_chat_error_event(data, str(data))
+                    error_message = extract_chat_error_message(data, str(data))
+                    error_payload = build_chat_error_event(
+                        data,
+                        error_message,
+                        default_code=default_internal_error_code(error_message),
+                    )
                     if error_type:
                         error_payload["error_type"] = error_type
                     self._append_history_record(
@@ -4470,7 +4517,7 @@ class JiuWenSwarm:
                                 # reasoning-only fill，污染子流内容并掏空父缓冲。
                                 if not frame_is_foreign:
                                     if (
-                                        not str(payload_content or "").strip()
+                                        not has_visible_chat_final_text(payload_content)
                                         and durable_pending_final_chunks
                                         and isinstance(data.payload, dict)
                                     ):
@@ -4485,7 +4532,7 @@ class JiuWenSwarm:
                                 has_visible_streamed_text = bool(
                                     "".join(final_answer_chunks).strip()
                                     or "".join(durable_pending_final_chunks).strip()
-                                    or str(payload_content or "").strip()
+                                    or has_visible_chat_final_text(payload_content)
                                 )
                                 has_reasoning = bool(
                                     "".join(durable_pending_reasoning_chunks).strip()
@@ -4710,7 +4757,7 @@ class JiuWenSwarm:
                             has_visible_streamed_text = bool(
                                 "".join(final_answer_chunks).strip()
                                 or "".join(durable_pending_final_chunks).strip()
-                                or str(payload_content or "").strip()
+                                or has_visible_chat_final_text(payload_content)
                             )
                             has_reasoning = bool(
                                 "".join(durable_pending_reasoning_chunks).strip()
@@ -4720,7 +4767,7 @@ class JiuWenSwarm:
                             # CR#3：子流空 final 不得合并/掏空父轮 durable
                             if (
                                 not frame_is_foreign
-                                and not str(payload_content or "").strip()
+                                and not has_visible_chat_final_text(payload_content)
                                 and durable_pending_final_chunks
                             ):
                                 merged = "".join(durable_pending_final_chunks)

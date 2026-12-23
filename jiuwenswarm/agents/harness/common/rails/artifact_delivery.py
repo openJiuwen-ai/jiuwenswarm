@@ -106,16 +106,19 @@ def partition_by_receipt(
     return missing, outdated
 
 
-def send_request_paths(tool_args: Any) -> list[str]:
-    """从 ``send_file_to_user`` 入参里取出文件路径（容忍 JSON 字符串与单值）。"""
+def send_request_args(tool_args: Any) -> dict:
+    """路径和目标须来自同一次解析，兼容工具回调的 JSON 字符串入参。"""
     if isinstance(tool_args, str):
         try:
             tool_args = json.loads(tool_args)
         except ValueError:
-            return []
-    if not isinstance(tool_args, dict):
-        return []
-    raw = tool_args.get("abs_file_path_list")
+            return {}
+    return tool_args if isinstance(tool_args, dict) else {}
+
+
+def send_request_paths(tool_args: Any) -> list[str]:
+    """从 send_file_to_user 入参里取出文件路径。"""
+    raw = send_request_args(tool_args).get("abs_file_path_list")
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):
@@ -159,7 +162,7 @@ def delivery_check_user_prompt(
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
-def parse_delivery_check(raw: str, candidates: list[str]) -> DeliveryCheck | None:
+def parse_delivery_check(raw: str, candidates: list[str], *, strict: bool = False) -> DeliveryCheck | None:
     """解析判定输出；结构非法返回 None（调用方按「未交付且不催办」处理）。"""
     from jiuwenswarm.server.runtime.skill_turbo.json_utils import extract_llm_json
 
@@ -171,7 +174,12 @@ def parse_delivery_check(raw: str, candidates: list[str]) -> DeliveryCheck | Non
         return None
     if not isinstance(data.get("deliver", []), list) or not isinstance(data.get("missing", []), list):
         return None
-    reason = str(data.get("skip_reason") or "none").strip().lower()
+    raw_reason = data.get("skip_reason")
+    reason = raw_reason.strip().lower() if isinstance(raw_reason, str) else ""
+    if strict and reason not in _SKIP_REASONS:
+        # Automatic sends require an explicit decision. Unknown or absent reasons
+        # must never be treated as permission to send.
+        return DeliveryCheck(skip_reason="not_final")
     allowed = set(candidates)
 
     def _paths(items: Any) -> list[str]:
@@ -281,6 +289,7 @@ __all__ = [
     "parse_delivery_check",
     "partition_by_receipt",
     "path_key",
+    "send_request_args",
     "send_request_paths",
     "undelivered_notice",
 ]

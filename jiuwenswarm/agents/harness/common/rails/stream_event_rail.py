@@ -16,6 +16,7 @@ import os
 import re
 from typing import Any, List, Optional
 
+from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.context_engine.context.context_utils import ContextUtils
 from openjiuwen.core.foundation.llm import (
     AssistantMessage,
@@ -80,6 +81,9 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
     PRE_NORMALIZE_RESULT_KEY,
 )
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    _envelope_structural_failure,
+    _is_failure_payload,
+    _nested_business_failure,
     business_failure_signal,
     clip_tool_text,
 )
@@ -415,28 +419,6 @@ def _nonzero_exit(value: Any) -> bool | None:
     return None
 
 
-_NESTED_TEXT_SCAN_MAX_CHARS = 500
-_NESTED_FAILURE_PREFIXES = ("MCP error", "[ERROR]", "[TOOL_NOT_AVAILABLE]")
-
-
-def _nested_text_may_signal_error(text: str) -> bool:
-    """嵌套字符串值是否值得做失败扫描。
-
-    ``invoke_tool`` 的 ``result`` 里常是目标工具的完整正文（文件内容、日志、
-    代码片段）。对任意长正文套 ``exit code`` / ``success: False`` 正则，会把
-    "正文里恰好提到失败字样"误判成失败，因此只扫 JSON 文本、失败独有前缀和
-    短文本（与 ``tool_result_schema._normalize_text`` 的短文本阈值一致）。
-    """
-    stripped = text.strip()
-    if not stripped:
-        return False
-    if stripped[0] in "{[":
-        return True
-    if stripped.startswith(_NESTED_FAILURE_PREFIXES):
-        return True
-    return len(stripped) <= _NESTED_TEXT_SCAN_MAX_CHARS
-
-
 def _infer_tool_result_error(value: Any) -> bool | None:
     if isinstance(value, dict):
         if _boolish_false(value.get("success")):
@@ -463,26 +445,18 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         business_failed, _ = business_failure_signal(value)
         if business_failed:
             return True
-        # 嵌套信封：外层 success=True 只说明"包装调用"成功，内层失败仍然优先。
-        # 这段递归此前永远走不到——success 为真时在上方提前 return False，
-        # 导致 invoke_tool / MCP 包装里的真实失败被上报为成功。
-        # 键集合与顺序对齐 ``_unwrap_tool_failure``，且**任一键失败即失败**：
-        # 多键载荷可能同时带一个干净的 result 与一个被拒的 data，不能由首个
-        # 非 None 结论决定。
-        nested_results: list[bool | None] = []
-        for key in ("result", "data", "raw_output", "rawOutput"):
-            nested = value.get(key)
-            if isinstance(nested, (dict, list)):
-                nested_error = _infer_tool_result_error(nested)
-            elif isinstance(nested, str) and _nested_text_may_signal_error(nested):
-                nested_error = _infer_tool_result_error(nested)
-            else:
-                continue
-            if nested_error is True:
-                return True
-            nested_results.append(nested_error)
-        if any(nested_error is False for nested_error in nested_results):
-            return False
+        # 嵌套信封沿用归一器的同一组门控：业务拒绝只认含操作键的载荷，
+        # 结构化失败只看 result / raw_output / rawOutput 与直接 data dict；
+        # 嵌套裸文本和列表是业务数据，不能重新套用顶层文本启发式。
+        nested_business_failed, _ = _nested_business_failure(value)
+        if nested_business_failed:
+            return True
+        envelope_failed, _ = _envelope_structural_failure(value)
+        if envelope_failed:
+            return True
+        data = value.get("data")
+        if isinstance(data, dict) and _is_failure_payload(data):
+            return True
         if _boolish_true(value.get("success")):
             return False
         return None
@@ -572,6 +546,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # Per-session conversation context
         self._conversation_ids: dict[str, str] = {}
         self._main_sessions: dict[str, Session] = {}
+        # 仅记录本轮已提交的计划身份；显式续跑在首次读取时确认计划。
+        self._turbo_todo_plans: dict[str, tuple[str, int] | None] = {}
         # Shared across sessions (same workspace → same tool instance)
         self._main_todo_tool: Optional[TodoListTool] = None
         # Track in-flight tool calls for cancellation status emission
@@ -759,7 +735,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         paths = self._resolve_runtime_cwd_paths()
         if paths is None:
             return None
-        runtime_cwd, _, _ = paths
+        runtime_cwd = paths[0]
         try:
             from jiuwenswarm.common.utils import get_agent_workspace_dir
         except Exception:
@@ -1231,6 +1207,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._get_pause_event(sid).set()
         self._conversation_ids.pop(sid, None)
         self._main_sessions.pop(sid, None)
+        self._turbo_todo_plans.pop(sid, None)
 
     def cleanup_session(self, session_id: str = "") -> None:
         """Remove ALL per-session state for *session_id*.
@@ -1244,6 +1221,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._pause_events.pop(sid, None)
         self._conversation_ids.pop(sid, None)
         self._main_sessions.pop(sid, None)
+        self._turbo_todo_plans.pop(sid, None)
         self._cancelled_tool_results.pop(sid, None)
 
     def get_cancelled_tool_results(self, session_id: str = "") -> list[dict[str, Any]]:
@@ -1318,16 +1296,23 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # "default" would trigger _emit_todo_updated with a bogus session key.
         from jiuwenswarm.server.runtime.skill_turbo.execution_contract import remember_request
         from jiuwenswarm.agents.harness.common.rails.skill_active_state import _is_interrupt_resume_invoke
-        if self._skill_turbo_adapter is not None and not _is_interrupt_resume_invoke(ctx):
+        from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import get_turn_request
+        interrupt_resume = _is_interrupt_resume_invoke(ctx)
+        if self._skill_turbo_adapter is not None and not interrupt_resume:
             remember_request(ctx.session, ctx.inputs.query, self._skill_turbo_request_metadata)
         raw_conv_id = ctx.inputs.conversation_id or ""
         sid = raw_conv_id or "default"
         if raw_conv_id:
             self._conversation_ids[sid] = raw_conv_id
         self._main_sessions[sid] = ctx.session
+        self._turbo_todo_plans.pop(sid, None)
         if raw_conv_id:
             try:
+                request = get_turn_request(ctx) or {}
+                if interrupt_resume or request.get("is_supplement"):
+                    self._turbo_todo_plans[sid] = None
                 if has_pending_step_resume(ctx.session):
+                    self._turbo_todo_plans[sid] = None
                     await self._emit_todo_updated(ctx.session, raw_conv_id)
                 elif isinstance(ctx.inputs.query, str):
                     # Adapter prompts wrap the raw user message. Use the same
@@ -1336,6 +1321,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     run_extra = run_context.extra if run_context is not None else {}
                     user_query = run_extra.get("raw_query", ctx.inputs.query)
                     if isinstance(user_query, str) and is_resume_user_query(user_query):
+                        self._turbo_todo_plans[sid] = None
                         await self._emit_todo_updated(ctx.session, raw_conv_id, require_active=True)
             except Exception:
                 logger.debug("[StreamEventRail] resume todo.updated emit failed", exc_info=True)
@@ -1853,6 +1839,36 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 execution_turn = await restore_turn(execution_session, self._skill_turbo_request_metadata)
             except Exception:
                 logger.warning("[StreamEventRail] restore execution contract failed", exc_info=True)
+            needs_todo_check = (
+                _outer_todo_active is None and isinstance(ctx.inputs, ToolCallInputs)
+                and tool_name == "skill_acceleration_exec"
+            )
+            owns_plan = (
+                sid in self._turbo_todo_plans and not self._member_name
+                and self._main_sessions.get(sid) is execution_session
+            )
+            if needs_todo_check and owns_plan:
+                plan = self._turbo_todo_plans[sid]
+                try:
+                    todo_tool = self._get_todo_tool()
+                    if todo_tool is not None:
+                        items = await todo_tool.load_todos(sid)
+                        snapshot = getattr(items, "snapshot", None)
+                        authoritative = snapshot and snapshot.exists and snapshot.read_authoritative
+                        valid_plan = authoritative and not snapshot.read_only_backend and snapshot.plan_id
+                        if valid_plan and plan is not None:
+                            valid_plan = snapshot.plan_id == plan[0] and snapshot.revision >= plan[1]
+                        still_owned = (
+                            self._main_sessions.get(sid) is execution_session
+                            and sid in self._turbo_todo_plans and self._turbo_todo_plans[sid] == plan
+                        )
+                        if valid_plan and still_owned:
+                            token = get_todo_generation_token(execution_session)
+                            rows = filter_todos_for_execution(items, token)
+                            self._turbo_todo_plans[sid] = (snapshot.plan_id, snapshot.revision)
+                            _outer_todo_active = has_active_todo_items(rows)
+                except (BaseError, OSError, ValueError, RuntimeError):
+                    logger.debug("[StreamEventRail] Turbo 外层待办快照不可用", exc_info=True)
             bind_skill_turbo_context(
                 ctx,
                 execution_turn=execution_turn,
@@ -2057,6 +2073,21 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         sid = self._resolve_sid(ctx, session)
         conv_id = self._conversation_ids.get(sid, "")
         if tool_name in _TODO_TOOL_NAMES:
+            result = ctx.inputs.tool_result
+            main_call = (
+                conv_id and not self._member_name
+                and self._main_sessions.get(sid) is getattr(session, "_parent", session)
+            )
+            committed = (
+                ctx.exception is None and getattr(result, "tool_commit_state", None) == "committed"
+                and getattr(result, "todo_read_authoritative", False)
+            )
+            if main_call and committed:
+                snapshot = getattr(result, "todo_snapshot", None)
+                plan = self._turbo_todo_plans.get(sid)
+                if snapshot and snapshot.get("plan_id"):
+                    if plan is None or snapshot["revision"] >= plan[1]:
+                        self._turbo_todo_plans[sid] = (snapshot["plan_id"], snapshot["revision"])
             # Prefer conversation_id (main session key for todo.json). Fall back
             # to resolved sid so perf/todo.updated still fire if mapping is late.
             todo_sid = conv_id or sid

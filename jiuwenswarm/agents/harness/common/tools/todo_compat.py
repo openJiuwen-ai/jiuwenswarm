@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextvars import ContextVar
 from typing import Any, Optional
 
@@ -43,16 +44,38 @@ def _query_names_todo(query: str, todo: TodoItem) -> bool:
     return len(content) >= 4 and content in text
 
 
-def _keep_persistent_reminder(todo: TodoItem) -> bool:
-    """Keep a reminder unless this turn names it, or asks to clear them all."""
-    if not is_persistent_todo(todo):
-        return False
-    query = _TURN_QUERY.get()
-    if not user_query_drops_reminder(query):
-        return True
-    if _query_names_todo(query, todo):
-        return False
-    return not user_query_drops_all_reminders(query)
+# 完整正文也可能出现在否定指令或询问删除后果的句子中。
+_REMINDER_DROP_VETO = re.compile(
+    r"(?:别|勿|不要|禁止|暂不)\s*(?:再|先)?(?:把|将|删|移除|清空|取消|执行)|会(?:怎么样|怎样|如何)"
+)
+_NAMED_REMINDER = re.compile(
+    r"""(?:请|帮我|麻烦|给我|你|\s)*(?:把|将)\s*["'“‘]?([^"'“”‘’，。！？、\n]{4,100})["'”’]?\s*"""
+    r"(?:这|那)(?:个|条)(?:待办|提醒)(?:删除|删掉|删了|移除|去掉|取消)(?:吧|了)?"
+    r"(?:[，,。；;\s]*(?:请|再|并|然后)[^，。！？\n]{0,40}(?:核实|核对|确认|查一下))?[。！!]*"
+)
+
+
+def _protected_reminder_ids(todos: list[TodoItem]) -> set[str]:
+    """按修改前的完整清单判定，模型传入的 ID 不能消除用户原话中的歧义。"""
+    reminders = {item.id: item for item in todos if is_persistent_todo(item)}
+    if not reminders:
+        return set()
+    query = _TURN_QUERY.get().strip()
+    if not user_query_drops_reminder(query) or _REMINDER_DROP_VETO.search(query):
+        return set(reminders)
+    if user_query_drops_all_reminders(query):
+        return set()
+
+    match = _NAMED_REMINDER.fullmatch(query)
+    if not match:
+        return {key for key, item in reminders.items() if not _query_names_todo(query, item)}
+
+    # 「把提交测试报告这个待办删了」可以省略日期，但只能命中一条。
+    title = match[1].strip()
+    if len(title) < 4:
+        return set(reminders)
+    matches = {key for key, item in reminders.items() if key == title or title in item.content}
+    return reminders.keys() - matches if len(matches) == 1 else set(reminders)
 
 
 class CompatibleTodoModifyTool(_OpenJiuWenTodoModifyTool):
@@ -80,6 +103,7 @@ class CompatibleTodoModifyTool(_OpenJiuWenTodoModifyTool):
         ids: list[str],
         current_todos: list[TodoItem],
     ) -> str:
+        protected = _protected_reminder_ids(current_todos)
         delete_ids = set(ids)
         remaining: list[TodoItem] = []
         deleted: list[str] = []
@@ -88,7 +112,7 @@ class CompatibleTodoModifyTool(_OpenJiuWenTodoModifyTool):
             if todo.id not in delete_ids:
                 remaining.append(todo)
                 continue
-            if _keep_persistent_reminder(todo):
+            if todo.id in protected:
                 remaining.append(todo)
                 kept.append(todo.id)
                 continue
@@ -103,13 +127,14 @@ class CompatibleTodoModifyTool(_OpenJiuWenTodoModifyTool):
         ids: list[str],
         current_todos: list[TodoItem],
     ) -> str:
+        protected = _protected_reminder_ids(current_todos)
         cancel_ids = set(ids)
         cancelled: list[str] = []
         kept: list[str] = []
         for todo in current_todos:
             if todo.id not in cancel_ids:
                 continue
-            if _keep_persistent_reminder(todo):
+            if todo.id in protected:
                 kept.append(todo.id)
                 continue
             todo.status = TodoStatus.CANCELLED
@@ -140,6 +165,7 @@ class CompatibleTodoModifyTool(_OpenJiuWenTodoModifyTool):
             raise build_error(StatusCode.TOOL_TODOS_VALIDATION_INVALID,
                 reason='[TASK_INCOMPLETE] ' + json.dumps(progress, ensure_ascii=False))
 
+        protected = _protected_reminder_ids(current_todos)
         todo_map = {todo.id: todo for todo in current_todos}
         deleted_ids: set[str] = set()
         kept_ids: list[str] = []
@@ -163,7 +189,7 @@ class CompatibleTodoModifyTool(_OpenJiuWenTodoModifyTool):
                 status_value = "cancelled"
             current_todo = todo_map[todo_id]
             dropping = status_value in ("deleted", "delete", "cancelled")
-            if dropping and _keep_persistent_reminder(current_todo):
+            if dropping and todo_id in protected:
                 kept_ids.append(todo_id)
                 continue
             if status_value in ("deleted", "delete"):
@@ -404,6 +430,8 @@ def _install_backlog_create_patch(tool_cls: type) -> None:
 
     @todo_operation
     async def invoke(self: Any, inputs: Any, **kwargs: Any) -> Any:
+        if getattr(self, "execution_only", False) is True:
+            return await original(self, inputs, **kwargs)
         session = kwargs.get("session")
         session_id = _session_id_of(session)
         before: list[TodoItem] = []
@@ -426,6 +454,8 @@ def _install_backlog_list_patch(tool_cls: type) -> None:
     @todo_operation
     async def invoke(self: Any, inputs: Any, **kwargs: Any) -> Any:
         result = await original(self, inputs, **kwargs)
+        if getattr(self, "execution_only", False) is True:
+            return result
         return await merge_persistent_list_items(self, kwargs.get("session"), result)
 
     invoke.backlog_list_patched = True  # type: ignore[attr-defined]

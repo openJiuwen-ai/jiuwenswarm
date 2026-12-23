@@ -375,6 +375,7 @@ def _stalled_errors(chunks: List[AgentResponseChunk]) -> List[AgentResponseChunk
         if isinstance(chunk.payload, dict)
         and chunk.payload.get("event_type") == "chat.error"
         and chunk.payload.get("error_type") == "TurnStalled"
+        and chunk.payload.get("code") == "turn_stalled"
     ]
 
 

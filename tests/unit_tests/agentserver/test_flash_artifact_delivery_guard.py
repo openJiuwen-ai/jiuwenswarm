@@ -42,6 +42,10 @@ def sent(monkeypatch) -> set[str]:
     async def _resolve(paths, session=None):
         return [path for path in paths if path not in delivered]
 
+    def _confirmed(paths, **_kwargs):
+        return {path: artifact_delivery.file_version(path) for path in paths if path in delivered}
+
+    monkeypatch.setattr(guard_rail, "confirmed_delivery_versions", _confirmed)
     monkeypatch.setattr(guard_rail, "resolve_delivery_candidates", _resolve)
     monkeypatch.setattr(guard_rail, "_is_contract_governed", lambda: False)
     return delivered

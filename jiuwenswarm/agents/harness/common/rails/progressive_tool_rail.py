@@ -43,7 +43,6 @@ from jiuwenswarm.agents.harness.common.rails.read_file_validation import (
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
-    business_failure_signal,
     normalize_tool_result,
 )
 from jiuwenswarm.agents.harness.common.tools.invoke_tool_tool import (
@@ -189,25 +188,15 @@ def _unwrap_tool_failure(value: Any) -> tuple[bool, str]:
 
     ``RequestScopedOfficeClawMcpTool`` returns ``{"result": "<json text>"}``,
     so a tool-level error sits one or more envelopes below the dict that this
-    rail used to stamp as ``success: True``. Normalize first (covers
-    ``success: false`` / status / error keys / exit codes), then peel the
-    envelope keys (``result`` / ``data`` / ``raw_output`` / ``rawOutput`` —
-    same set as ``_infer_tool_result_error``) and JSON strings until a payload
-    remains.
-
-    Normalization alone is not enough for servers that report a rejected
-    operation as a *successful* RPC: ``{"applied": false, "status": "rejected",
-    "failures": [...]}`` carries no generic error key, and a bare
-    ``MCP error -32602 ...`` string never parses as JSON. Both are real tool
-    failures, so ``business_failure_signal`` is consulted at every level.
+    rail used to stamp as ``success: True``. The shared normalizer owns the
+    whole verdict, including envelope structural failures and business
+    rejections under the operation-key gate, so model-facing failure and
+    ``tool_stats`` / ``chat.tool_result`` stay on one predicate.
     """
     if value is None:
         return False, ""
     if isinstance(value, BaseException):
         return True, str(value).strip()
-    business_failed, business_text = business_failure_signal(value)
-    if business_failed:
-        return True, business_text
     normalized = normalize_tool_result(value)
     if normalized.get("status") != "success":
         text = (
@@ -217,24 +206,6 @@ def _unwrap_tool_failure(value: Any) -> tuple[bool, str]:
             or ""
         )
         return True, str(text).strip()
-    if isinstance(value, dict):
-        # 下探键与 ``_infer_tool_result_error`` 对齐：``data`` 是 openjiuwen
-        # ToolOutput 的载荷键，``raw_output`` / ``rawOutput`` 是命令类工具的
-        # 原始输出键。任一键下探到失败即失败（多键载荷可能同时带 result 与
-        # data，不能只看第一个成功的键）。
-        for key in ("result", "data", "raw_output", "rawOutput"):
-            inner = value.get(key)
-            if inner is value:
-                continue
-            if isinstance(inner, str):
-                parsed = _try_parse_json_dict(inner)
-                if parsed is not None:
-                    inner = parsed
-            if not isinstance(inner, (dict, list, str)):
-                continue
-            failed, text = _unwrap_tool_failure(inner)
-            if failed:
-                return True, text
     return False, ""
 
 
@@ -2651,20 +2622,25 @@ class ProgressiveToolRail(DeepAgentRail):
         # 常驻可见（BUG20261117410859）。floor 命中按卡片规范名小写归一
         # 比较（CR-14），与 schema floor 分支 / deferred 池 / 反查同一策略。
         floor_names = {item.lower() for item in self._protected_eager_tools}
-        resident_floor = (
-            registered_card is not None
-            and str(getattr(registered_card, "name", "") or "").strip().lower()
-            in floor_names
-        )
+        canonical_name = str(getattr(registered_card, "name", "") or "").strip()
+        resident_floor = bool(canonical_name) and canonical_name.lower() in floor_names
         resident_visible = (
             tool_name in self.eager_tools
             or _is_pinned_schema_tool(tool_name, registered_card)
             or resident_floor
         )
         if resident_visible:
+            if canonical_name:
+                error = (
+                    "常驻可见工具可直接调用，本次 invoke_tool 未执行目标工具。"
+                    f"请在本轮使用原始 arguments 直接调用 {canonical_name}，"
+                    "不要只回复调用计划或等待用户说「继续」。"
+                )
+            else:
+                error = f"当前工具列表中未找到 '{tool_name}'，无法通过 invoke_tool 调用。"
             return {
                 "success": False,
-                "error": f"工具 '{tool_name}' 是常驻可见工具，可直接调用，无需通过 invoke_tool。",
+                "error": error,
                 "tool_name": tool_name,
             }
 

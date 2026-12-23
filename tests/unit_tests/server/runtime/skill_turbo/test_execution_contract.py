@@ -149,9 +149,7 @@ async def test_single_stage_and_rewritten_query_cannot_expand_scope(batch_fixtur
 
 async def test_full_entry_cannot_bypass_partial_scope(batch_fixture, policy_host):
     value = batch_fixture.new()
-    with pytest.raises(Exception, match='execution_scope_violation'):
-        async for _ in value.run_skill_stream('demo-craft', copy.deepcopy(batch_fixture.segment.inputs), 'r', 'test'):
-            pass
+    assert not hasattr(value, 'run_skill_stream')
     assert not batch_fixture.calls
 
 
@@ -365,6 +363,8 @@ async def test_same_source_retry_reuses_policy_and_detects_manifest_changes(batc
     session = batch_fixture.storage.session()
     await contract.prepare_contract(batch_fixture.new()._env, session, 'demo-craft', inputs)
     policy_host.policy['steps'][0]['mode'] = 'turbo'
+    batch_fixture.specs[0]['display_name'] = 'Stage 1：解析需求与确定风格'
+    batch_fixture.save()
     second = await contract.prepare_contract(batch_fixture.new()._env, session, 'demo-craft', inputs)
     assert second['steps'][0]['mode'] == 'standard'
     assert len(policy_host.prompts) == 1

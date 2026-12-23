@@ -52,10 +52,11 @@ def invoke_segment(segment, monkeypatch):
 
 
 @pytest.fixture
-def legacy_ppt(segment):
-    skill, _, _ = make_skill(segment.skill.parent, internal='ppt', external='pptx-craft')
+def legacy_skill(segment, request):
+    name, external = getattr(request, 'param', ('ppt', 'pptx-craft'))
+    skill, _, _ = make_skill(segment.skill.parent, internal=name, external=external)
     (skill / 'turbo/accelerators.json').unlink()
-    (skill / 'turbo/turbo_codes/ppt/ppt_gen_root.py').write_text('''from skill_turbo_runtime import PlanNode
+    (skill / f'turbo/turbo_codes/{name}/{name}_gen_root.py').write_text('''from skill_turbo_runtime import PlanNode
 class Export(PlanNode):
     async def _execute(self, inputs):
         info = {'name': inputs['skill_name'], 'root': inputs['skill_root']}
@@ -65,31 +66,34 @@ class Deck(PlanNode):
         return await self.execute_subplan(self.sub_plans[0], inputs)
 root = Deck(plan_name='deck', instruction='full', sub_plans=[Export(plan_name='export', instruction='export')])
 ''', encoding='utf-8')
-    return skill
+    return name, skill
 
 
-@pytest.mark.parametrize('selection', [{}, {'skill': 'pptx-craft', 'accelerator': '__full__'}])
-async def test_legacy_ppt_full_entry(segment, legacy_ppt, invoke_segment, selection, monkeypatch):
+@pytest.mark.parametrize('legacy_skill', [('ppt', 'pptx-craft'), ('docx', 'docx-craft')], indirect=True)
+async def test_legacy_query_entry(segment, legacy_skill, invoke_segment, monkeypatch):
     from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
 
+    name, skill = legacy_skill
+    if name == 'docx':
+        make_skill(segment.skill.parent, internal='pptx_craft', external='pptx-craft')
+
     async def route(messages, **kwargs):
-        yield SimpleNamespace(content='{"skill_name":"ppt","confidence":1}')
+        yield SimpleNamespace(content='{"skill_name":"' + name + '","confidence":1}')
 
     engine = segment.new()
-    if not selection:
-        engine._planner = SkillTurboPlanner(engine.environment)
-        engine.environment._model_client = SimpleNamespace(stream=route)
+    engine._planner = SkillTurboPlanner(engine.environment)
+    engine.environment._model_client = SimpleNamespace(stream=route)
     monkeypatch.setattr(segment, 'new', lambda: engine)
-    result = await invoke_segment.invoke({'query': '生成一份演示文稿', **selection})
+    result = await invoke_segment.invoke({'query': skill.name})
     assert '任务已结束' in str(result)
-    assert engine.artifact_holder['export']['info'] == {'name': 'pptx-craft', 'root': str(legacy_ppt.parent)}
+    assert engine.artifact_holder['export']['info'] == {'name': skill.name, 'root': str(skill.parent)}
 
 
 @pytest.mark.parametrize('selection', [
-    {'accelerator': 'prep'}, {'accelerator': 'outline', 'auto_batch': False},
+    {}, {'accelerator': 'prep'}, {'accelerator': 'outline', 'auto_batch': False},
     {'accelerators': [{'id': 'prep'}]},
 ])
-async def test_legacy_ppt_rejects_segment_without_starting_full_deck(segment, legacy_ppt, invoke_segment, selection):
+async def test_legacy_ppt_rejects_segment_without_starting_full_deck(segment, legacy_skill, invoke_segment, selection):
     result = await invoke_segment.invoke({'query': '仅制作大纲', 'skill': 'pptx-craft', **selection})
     assert result['status'] == 'invalid_args'
     assert '仅传 query' in result['error'] and 'skill_tool' in result['error']
@@ -97,7 +101,7 @@ async def test_legacy_ppt_rejects_segment_without_starting_full_deck(segment, le
 
 
 @pytest.mark.parametrize('metadata', [{'language': 'en'}, {'preferred_language': 'en-US'}])
-async def test_legacy_ppt_segment_hint_in_english(legacy_ppt, invoke_segment, monkeypatch, metadata):
+async def test_legacy_ppt_segment_hint_in_english(legacy_skill, invoke_segment, monkeypatch, metadata):
     monkeypatch.setattr(tools, 'get_current_request_metadata', lambda: metadata)
     result = await invoke_segment.invoke({'query': 'Outline only', 'skill': 'pptx-craft', 'accelerator': 'outline'})
     assert result['status'] == 'invalid_args'
@@ -142,8 +146,58 @@ async def test_sdk_auto_batch_schema_is_nullable_and_defaults_to_none():
     assert schema['type'] == 'boolean' and schema['nullable'] is True
 
 
+@pytest.mark.parametrize('mode', ['auto', 'explicit', 'failed', 'outer'])
+async def test_batch_progress_keeps_the_plan(batch_fixture, invoke_segment, monkeypatch, mode):
+    from test_accelerator_manifest import declaration
+    from test_batch_execution import SOURCE
+
+    names = ['prep', 'outline', 'generate', 'export']
+    batch_fixture.specs.append(declaration('export', 40))
+    (batch_fixture.segment.code.parent / 'accel_export.py').write_text(
+        SOURCE.replace('STAGE', 'export'), encoding='utf-8',
+    )
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(tools, '_push_task_event_out_of_band', push)
+    titles = ['Stage 1：解析需求与确定风格', 'Stage 2：规划内容与生成大纲',
+              'Stage 3：逐页设计与排版', 'Stage 4：导出与交付 PPT']
+    for spec, title in zip(batch_fixture.specs, titles):
+        spec['display_name'] = title
+    for spec, successor in zip(batch_fixture.specs, names[1:]):
+        spec['batch'] = {'auto_next': successor}
+    batch_fixture.save()
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    if mode == 'failed':
+        batch_fixture.control['outline'] = {'status': 'failed'}
+    selection = {'accelerator': 'prep', 'auto_batch': True}
+    if mode == 'explicit':
+        selection = {'accelerators': [{'id': name} for name in names]}
+    result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft', **selection},
+                                         outer_todo=mode == 'outer')
+    assert result['status'] == ('failed' if mode == 'failed' else 'ok')
+    assert all(call.args[0].type != 'task.update' for call in invoke_segment.writes.await_args_list)
+    rows = [call.args[1]['tasks'] for call in push.await_args_list]
+    if mode == 'outer':
+        assert not rows
+        return
+    ids = [task['task_id'] for task in rows[0]]
+    assert len(set(ids)) == len(names)
+    for tasks in rows:
+        assert [task['task_content'] for task in tasks] == titles
+        assert [task['task_id'] for task in tasks] == ids
+    statuses = [[task['status'] for task in tasks] for tasks in rows]
+    assert statuses[0] == ['in_progress', 'pending', 'pending', 'pending']
+    assert ['completed', 'in_progress', 'pending', 'pending'] in statuses
+    if mode == 'failed':
+        assert statuses[-1] == ['completed', 'failed', 'skipped', 'skipped']
+    else:
+        assert ['completed', 'completed', 'in_progress', 'pending'] in statuses
+        assert ['completed', 'completed', 'completed', 'in_progress'] in statuses
+        assert statuses[-1] == ['completed'] * 4
+
+
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': True}, {'auto_batch': False}])
 async def test_sdk_start_mode_controls_real_chain(batch_fixture, invoke_segment, monkeypatch, mode):
+    batch_fixture.specs[0]['display_name'] = 'Stage 1：解析需求与确定风格'
     batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
     batch_fixture.save()
     monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
@@ -155,6 +209,12 @@ async def test_sdk_start_mode_controls_real_chain(batch_fixture, invoke_segment,
     assert batch_fixture.calls['outline'] == (0 if mode.get('auto_batch') is False else 1)
     assert batch_fixture.calls['generate'] == 0
     assert result['ledger']['revision'] == (1 if mode.get('auto_batch') is False else 2)
+    expected = ['Stage 1：解析需求与确定风格']
+    if mode.get('auto_batch') is not False:
+        expected.append('outline')
+    rows = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
+            if call.args[0].type == 'task.update']
+    assert rows and all([task['task_content'] for task in tasks] == expected for tasks in rows)
     assert result['delivery_confirmed'] is False
 
 
@@ -209,10 +269,18 @@ async def test_sdk_default_batch_resumes_original_call(batch_fixture, invoke_seg
                  'params': {'pause': True}, **mode}
     paused = await invoke_segment.invoke(arguments)
     assert '__skill_turbo_hitl__' in paused
+    batch_fixture.specs[1]['display_name'] = 'Stage 2：规划内容与生成大纲'
+    batch_fixture.save()
     result = await invoke_segment.invoke(arguments, answers=[{'question': 'Review prep?', 'selected_options': ['yes']}])
     assert result['status'] == 'ok' and result['planned_steps'] == ['prep', 'outline'], result
     assert batch_fixture.calls['leaf:prep'] == 1 and batch_fixture.calls['prep'] == 1
     assert batch_fixture.calls['outline'] == 1 and not batch_fixture.calls['generate']
+    snapshots = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
+                 if call.args[0].type == 'task.update']
+    assert [task['task_content'] for task in snapshots[0]] == ['prep', 'outline']
+    assert [task['task_content'] for task in snapshots[-1]] == ['prep', 'Stage 2：规划内容与生成大纲']
+    assert len({tuple(task['task_id'] for task in tasks) for tasks in snapshots}) == 1
+    assert [task['status'] for task in snapshots[-1]] == ['completed', 'completed']
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': False}])
@@ -263,19 +331,15 @@ async def test_invalid_modes_have_no_business_execution(segment, invoke_segment,
     assert not segment.calls
 
 
-@pytest.mark.parametrize('extra,code,field', [
-    ({'params': {}}, 'invalid_execution_mode', 'params'),
-    ({'params': {'pages': 5}}, 'invalid_execution_mode', 'params'),
-    ({'auto_batch': True}, 'invalid_auto_batch_mode', 'auto_batch'),
-    ({'accelerators': [{'id': 'prep'}]}, 'invalid_batch_execution_mode', 'accelerators'),
-])
-async def test_full_conflicts_explain_correction_in_model_view(segment, invoke_segment, extra, code, field):
+@pytest.mark.parametrize('extra', [{'params': {}}, {'params': {'pages': 5}}, {'auto_batch': True},
+                                   {'accelerators': [{'id': 'prep'}]}])
+async def test_full_conflicts_explain_correction_in_model_view(segment, invoke_segment, extra):
     result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft',
                                          'accelerator': '__full__', **extra})
     assert result['status'] == 'invalid_args' and result['success'] is False
-    assert result['error_code'] == code
+    assert result['error_code'] == 'unsupported_accelerator'
     view = render_tool_result_for_llm(normalize_tool_result(result))
-    assert '__full__' in view and field in view and 'query' in view
+    assert '不支持' in view and '技能声明' in view
     assert 'tool failed without details' not in view
     assert not segment.calls and not invoke_segment.instances
 
@@ -288,7 +352,7 @@ async def test_skill_only_lists_exact_candidates_without_model(segment, invoke_s
     assert result['success'] is False and result['delivery_confirmed'] is False
     assert result['candidates'] == [{'id': 'prep', 'summary': '准备'}]
     view = render_tool_result_for_llm(normalize_tool_result(result))
-    assert '尚未执行' in view and '__full__' in view and 'prep' in view and '准备' in view
+    assert '尚未执行' in view and '__full__' not in view and 'prep' in view and '准备' in view
     assert 'tool failed without details' not in view
     assert not segment.calls
 
@@ -312,18 +376,28 @@ async def test_segment_ignores_fresh_start_for_existing_task(segment, invoke_seg
     second = await invoke_segment.invoke({'query': '导出已有 PPT 页面', 'skill': 'demo-craft',
                                           'accelerator': 'prep', 'auto_batch': False, 'fresh_start': True})
     assert second['already_done'] is True
+    snapshots = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
+                 if call.args[0].type == 'task.update']
+    assert snapshots[-1][0]['status'] == 'skipped'
+    assert snapshots[-1][0]['task_id'] == snapshots[0][0]['task_id']
     assert first['ledger']['task_key'] == second['ledger']['task_key']
     assert segment.calls == {'first': 1, 'root': 1}
 
 
 @pytest.mark.parametrize('outer_todo', [False, True])
-async def test_all_segments_suppress_inner_tasks(segment, invoke_segment, outer_todo):
+async def test_segment_pushes_only_visible_task_snapshots(segment, invoke_segment, outer_todo, monkeypatch):
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(tools, '_push_task_event_out_of_band', push)
     result = await invoke_segment.invoke(outer_todo=outer_todo)
     assert result['success'] is True
     outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
-    assert outputs
-    assert all(output.type not in {'task.start', 'task.complete', 'task.update'} for output in outputs)
-    assert all(not str(getattr(output, 'payload', {}).get('task_id', '')).startswith('task_') for output in outputs)
+    assert all(output.type != 'task.update' for output in outputs)
+    snapshots = [call.args[1] for call in push.await_args_list]
+    assert bool(snapshots) is not outer_todo
+    if snapshots:
+        assert all([task['task_content'] for task in snap['tasks']] == ['prep'] for snap in snapshots)
+        assert any(task['status'] == 'in_progress' for snap in snapshots for task in snap['tasks'])
+        assert all(task['status'] == 'completed' for task in snapshots[-1]['tasks'])
 
 
 @pytest.mark.parametrize('outer_todo', [None, False, True])
@@ -332,7 +406,7 @@ async def test_all_segments_suppress_inner_tasks(segment, invoke_segment, outer_
     {'accelerator': 'prep'},
     {'accelerators': [{'id': 'prep'}]},
 ])
-async def test_stage_rows_hidden_for_single_auto_and_explicit_batch(
+async def test_stage_rows_for_single_auto_and_explicit_batch(
     segment, invoke_segment, outer_todo, selection,
 ):
     segment.control['root_output'] = {'message': '内部工作内容保留'}
@@ -342,9 +416,40 @@ async def test_stage_rows_hidden_for_single_auto_and_explicit_batch(
     assert segment.calls == {'first': 1, 'root': 1}
     outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
     assert outputs
-    assert all(output.type not in {'task.start', 'task.complete', 'task.update'} for output in outputs)
+    assert not any(output.type in {'task.start', 'task.complete'} for output in outputs)
     assert all(not str(output.payload.get('task_id', '')).startswith('task_') for output in outputs)
+    snapshots = [output.payload['tasks'] for output in outputs if output.type == 'task.update']
+    assert bool(snapshots) == (not outer_todo)
+    for tasks in snapshots:
+        assert [task['task_content'] for task in tasks] == ['prep']
     assert any('内部工作内容保留' in output.payload.get('content', '') for output in outputs)
+
+
+async def test_segment_preserves_work_events_without_inner_task_ids(invoke_segment, monkeypatch):
+    from _segment_fixture import SkillTurbo
+
+    original = SkillTurbo.run_accelerator_stream
+    events = [
+        {'event_type': 'chat.reasoning', 'content': '分析', 'task_id': 'task_inner'},
+        {'event_type': 'chat.tool_call', 'name': 'read_file', 'tool_call_id': 'read', 'task_id': 'task_inner'},
+        {'event_type': 'chat.tool_result', 'content': '结果', 'tool_call_id': 'read', 'task_id': 'task_inner'},
+        {'event_type': 'chat.delta', 'content': '回复', 'task_id': 'todo:outer'},
+    ]
+
+    async def stream(self, **kwargs):
+        async for chunk in original(self, **kwargs):
+            yield chunk
+        for event in events:
+            yield SimpleNamespace(payload=event)
+
+    monkeypatch.setattr(SkillTurbo, 'run_accelerator_stream', stream)
+    result = await invoke_segment.invoke()
+    assert result['success']
+    outputs = [call.args[0].payload for call in invoke_segment.writes.await_args_list
+               if call.args[0].type != 'task.update']
+    work = [{k: v for k, v in item.items() if k != 'turbo_context'} for item in outputs[-4:]]
+    assert work == [{k: v for k, v in item.items() if k != 'task_id'} for item in events[:3]] + events[3:]
+    assert all(item['task_id'] == 'task_inner' for item in events[:3])
 
 
 async def test_tool_answers_without_checkpoint_do_not_fresh_execute(segment, invoke_segment):
@@ -366,26 +471,18 @@ async def test_tool_pause_marker_and_resume_complete(segment, invoke_segment):
     assert segment.calls == {'first': 1, 'root': 1}
     outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
     assert outputs
-    assert all(output.type not in {'task.start', 'task.complete', 'task.update'} for output in outputs)
-    assert all(not str(output.payload.get('task_id', '')).startswith('task_') for output in outputs)
+    snapshots = [output.payload['tasks'] for output in outputs if output.type == 'task.update']
+    assert snapshots
+    assert [task['task_id'] for task in snapshots[0]] == [task['task_id'] for task in snapshots[-1]]
+    assert all(task['status'] == 'completed' for task in snapshots[-1])
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': False}])
-async def test_explicit_full_builds_selected_root_without_planner(segment, invoke_segment, mode):
-    segment.code.write_text('''from skill_turbo_runtime import PlanNode
-class Leaf(PlanNode):
-    async def _execute(self, inputs):
-        return {'status': 'ok', '__artifact__': {'info': {'full_executed': True}}}
-class Root(PlanNode):
-    async def _execute(self, inputs):
-        return await self.execute_subplan(self.sub_plans[0], inputs)
-root = Root(plan_name='root', instruction='full', sub_plans=[Leaf(plan_name='full_stage', instruction='full stage')])
-''', encoding='utf-8')
-    result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft', 'accelerator': '__full__', **mode})
-    value = invoke_segment.instances[0]
-    assert value.artifact_holder['full_stage']['info']['full_executed'] is True
-    assert '任务已结束' in str(result)
-    value._planner.plan.assert_not_awaited()
+async def test_explicit_full_rejected_before_execution(segment, invoke_segment, mode, legacy_skill):
+    for skill in ('pptx-craft', 'demo-craft'):
+        result = await invoke_segment.invoke({'query': 'original', 'skill': skill, 'accelerator': '__full__', **mode})
+        assert result['error_code'] == 'unsupported_accelerator'
+    assert not segment.calls and not invoke_segment.instances
 
 
 async def test_unrecoverable_model_identity_fails_without_fresh_run(segment, invoke_segment):
@@ -449,7 +546,7 @@ async def test_parent_stream_control_signal_propagates(segment, invoke_segment, 
         await tools._invoke_segment_tool(
             adapter=invoke_segment.adapter, skill='demo-craft', accelerator='prep', params=None,
             inputs=segment.inputs, parent_session=parent, request_id='req', channel_id='test',
-            external_session_id=parent.get_session_id(), outer_task_id='', auto_batch=False,
+            external_session_id=parent.get_session_id(), outer_task_id='', has_outer_todo=False, auto_batch=False,
         )
 
     assert raised.value is signal
@@ -463,7 +560,6 @@ async def test_parent_stream_control_signal_propagates(segment, invoke_segment, 
     {'accelerator': 'prep', 'auto_batch': False},
     {'accelerators': [{'id': 'prep'}]},
     {'accelerator': 'prep'},
-    {'accelerator': '__full__'},
 ])
 async def test_ppt_unsupported_requests_are_blocked_in_all_modes(segment, invoke_segment, query, selection):
     result = await invoke_segment.invoke({'query': query, 'skill': 'demo-craft', **selection})
@@ -486,3 +582,76 @@ async def test_ppt_guards_do_not_block_other_document_types(segment, invoke_segm
     result = await invoke_segment.invoke({'query': query, 'skill': 'demo-craft', **selection})
     assert result['status'] == 'ok', result
     assert segment.calls == {'first': 1, 'root': 1}
+
+
+async def test_segmented_ppt_query_needs_selection_without_starting(segment, invoke_segment, monkeypatch):
+    from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
+
+    skill, _, _ = make_skill(segment.skill.parent, internal='pptx_craft', external='pptx-craft')
+    (skill / 'turbo/turbo_codes/pptx_craft/pptx_craft_gen_root.py').unlink()
+
+    async def route(messages, **kwargs):
+        yield SimpleNamespace(content='{"skill_name":"pptx_craft","confidence":1}')
+
+    engine = segment.new()
+    engine._planner = SkillTurboPlanner(engine.environment)
+    engine.environment._model_client = SimpleNamespace(stream=route)
+    monkeypatch.setattr(segment, 'new', lambda: engine)
+    result = await invoke_segment.invoke({'query': '制作 PPT'})
+    assert result['status'] == 'needs_accelerator' and 'prep' in result['error']
+    assert not segment.calls and not engine.artifact_holder
+
+
+@pytest.mark.parametrize('legacy_skill', [('ppt', 'pptx-craft'), ('docx', 'docx-craft')], indirect=True)
+async def test_resume_uses_saved_skill(segment, legacy_skill, monkeypatch):
+    engine = segment.new()
+    name, skill = legacy_skill
+    plan = engine._planner.build_plan_code(name)
+    assert plan
+
+    async def replay(plan_code, inputs, request_id, channel_id):
+        yield engine.environment.skill_name
+
+    monkeypatch.setattr(engine._executor, 'execute_plan_stream', replay)
+    args = dict(request_id='r', channel_id='test', pending_tool_call_id='tc', user_input={})
+    inputs = {'skill_name': skill.name}
+    assert [item async for item in engine.resume_stream(plan_code=plan, inputs=inputs, **args)] == [skill.name]
+    with pytest.raises(agent.SkillTurboNotHandled, match='无法恢复'):
+        async for _ in engine.resume_stream(plan_code='different', inputs=inputs, **args):
+            pytest.fail('入口不一致时不得重放')
+
+
+async def test_root_resume_scan_failure_keeps_checkpoint_for_retry(segment, legacy_skill, invoke_segment, monkeypatch):
+    from jiuwenswarm.server.runtime.skill_turbo import turbo_package_loader
+    from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager
+
+    name, skill = legacy_skill
+    plan = segment.new()._planner.build_plan_code(name)
+    await ResumeContextManager(segment.storage.session()).save(
+        plan_code=plan, inputs={**segment.inputs, 'skill_name': skill.name}, pending_tool_call_id='tc',
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(turbo_package_loader, 'external_metadata_snapshot', Mock(side_effect=OSError('scan failed')))
+        result = await invoke_segment.invoke({'query': 'original'}, answers=[{}])
+    assert not result['success']
+    saved = await ResumeContextManager(segment.storage.session()).load()
+    assert saved and saved['pending_tool_call_id'] == 'tc' and not saved.get('resume_in_flight')
+    await invoke_segment.invoke({'query': 'original'}, answers=[{}])
+    assert invoke_segment.instances[-1].artifact_holder['export']['info']['name'] == skill.name
+    assert await ResumeContextManager(segment.storage.session()).load() is None
+
+
+async def test_segmented_ppt_cannot_resume_old_root(segment):
+    from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
+
+    make_skill(segment.skill.parent, internal='pptx_craft', external='pptx-craft')
+    engine = segment.new()
+    engine._planner = SkillTurboPlanner(engine.environment)
+    with pytest.raises(agent.SkillTurboNotHandled, match='无法恢复'):
+        async for _ in engine.resume_stream(
+            plan_code='from skill_turbo_codes_pptx_craft.pptx_craft.pptx_craft_gen_root import root',
+            inputs={'skill_name': 'pptx-craft'}, request_id='r',
+            channel_id='test', pending_tool_call_id='old', user_input={},
+        ):
+            pytest.fail('旧根节点不应产生事件')
+    assert not segment.calls

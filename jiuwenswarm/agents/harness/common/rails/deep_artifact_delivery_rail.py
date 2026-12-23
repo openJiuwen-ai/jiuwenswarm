@@ -54,6 +54,7 @@ from jiuwenswarm.agents.harness.common.rails.artifact_delivery import (
     parse_delivery_check,
     partition_by_receipt,
     path_key,
+    send_request_args,
     send_request_paths,
     undelivered_notice,
 )
@@ -75,6 +76,7 @@ from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
+    confirmed_delivery_versions,
     resolve_delivery_candidates,
 )
 from jiuwenswarm.common.utils import logger
@@ -96,7 +98,7 @@ class DeliveryState:
     hold_pending: bool = False
     hold_retry: str | None = None
     nudges: int = 0
-    send_failed: bool = False
+    attempted: set[str] = field(default_factory=set)
     exempt: bool = False
     wanted: list[str] = field(default_factory=list)  # 最近一次判定认为应交付但未送达的路径
     undelivered: list[dict[str, str]] = field(default_factory=list)
@@ -167,9 +169,11 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
         tools = getattr(ctx.inputs, "tools", None) or []
         return any(getattr(tool, "name", None) == DELIVERY_NUDGE_TOOL_NAME for tool in tools)
 
-    def _can_nudge(self, ctx: Any, state: DeliveryState) -> bool:
+    def _can_nudge(self, ctx: Any, state: DeliveryState, paths: list[str]) -> bool:
         # 第 2 次提醒只在模型尝试发送且失败时给。
-        budget = state.nudges < 1 or (state.nudges < _MAX_NUDGES and state.send_failed)
+        unconfirmed = state.attempted.difference(state.receipts)
+        retry = any(path_key(path) in unconfirmed for path in paths)
+        budget = state.nudges < 1 or (state.nudges < _MAX_NUDGES and retry)
         return (
             not state.exempt
             and budget
@@ -192,7 +196,7 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
         raw = await call_delivery_check_model(ctx, DELIVERY_CHECK_SYSTEM_PROMPT, prompt)
         if raw is None:
             return None
-        return parse_delivery_check(raw, candidates)
+        return parse_delivery_check(raw, candidates, strict=getattr(self, "strict_delivery_check", False))
 
     def _attachable(self, ctx: Any) -> bool:
         """模型这一轮是否以可判定的纯文本收尾（无工具调用、未截断、未中断）。"""
@@ -276,15 +280,6 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         await super().before_invoke(ctx)
         turn_extra(ctx)[DELIVERY_SUMMARY_EXTRA_KEY] = DeliveryState()
-        # after_model_call 的 ctx.inputs 是 ModelCallInputs，读不到 invoke 层的
-        # query；这里把用户原文写进会话态，供判定 prompt 与收尾核对回读。
-        query = getattr(getattr(ctx, "inputs", None), "query", None)
-        if isinstance(query, str) and query.strip():
-            from jiuwenswarm.agents.harness.common.tools.todo_resume import (
-                remember_turn_user_query,
-            )
-
-            remember_turn_user_query(ctx.session, query)
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         await super().before_model_call(ctx)
@@ -300,7 +295,7 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
         registered = self._registered(ctx)
         if not registered or all(path_key(path) in state.receipts for path in registered):
             return
-        if not self._can_nudge(ctx, state):
+        if not self._can_nudge(ctx, state, registered):
             return
         candidates, _ = await self._candidates(ctx, state)
         if candidates and await self._arm(ctx, state):
@@ -330,7 +325,7 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
         candidates, _ = await self._candidates(ctx, state)
         check = await self._judge(ctx, candidates)
         missing = self._record_check(state, candidates, check)
-        if missing and self._can_nudge(ctx, state):
+        if missing and self._can_nudge(ctx, state, missing):
             response.content = ""
             response.tool_calls = [
                 ToolCall(
@@ -372,27 +367,17 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
         state = self._state(ctx)
         if state is None:
             return
-        paths = [
-            path
-            for path in send_request_paths(getattr(inputs, "tool_args", None))
-            if file_version(path) is not None
-        ]
-        try:
-            undelivered = (
-                await resolve_delivery_candidates(paths, session=ctx.session)
-                if paths and getattr(ctx, "exception", None) is None
-                else list(paths)
-            )
-        except Exception:  # noqa: BLE001 - 回执解析失败按未送达处理
-            logger.warning("%s receipt resolve failed", self.log_prefix, exc_info=True)
-            undelivered = list(paths)
-        # 回执只登记真实送达的路径，指纹取发送时的版本；此后文件再被改写不触发补发循环。
-        for path in paths:
-            if path not in undelivered:
-                version = file_version(path)
-                if version is not None:
-                    state.receipts[path_key(path)] = version
-        state.send_failed = bool(undelivered)
+        args = send_request_args(inputs.tool_args)
+        paths = send_request_paths(args)
+        if not paths:
+            return
+        state.attempted.update(path_key(path) for path in paths)
+        # 候选集还会排除在途预占和同内容副本，不能用差集反推送达。
+        confirmed = confirmed_delivery_versions(
+            paths, session=ctx.session, target_channels=args.get("target_channels"),
+        )
+        for path, version in confirmed.items():
+            state.receipts[path_key(path)] = version
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         await super().after_invoke(ctx)
@@ -412,8 +397,10 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
         # 只列「判定应交付」或「判定失败」的路径；模型判不应交付的不算未交付。
         wanted = set(state.wanted)
         undelivered = [path for path in undelivered if path in wanted]
-        reason = REASON_SEND_FAILED if state.send_failed else REASON_NOT_ATTEMPTED
-        state.undelivered = [{"path": path, "reason": reason} for path in undelivered]
+        state.undelivered = [
+            {"path": path, "reason": REASON_SEND_FAILED if path_key(path) in state.attempted else REASON_NOT_ATTEMPTED}
+            for path in undelivered
+        ]
         state.undelivered += [{"path": path, "reason": REASON_VERSION_UPDATED} for path in outdated]
         state.notice = undelivered_notice(state.undelivered)
 
@@ -439,6 +426,18 @@ class DeepArtifactDeliveryRail(ArtifactDeliveryGuardRail, ArtifactPostProcessRai
 
     log_prefix = "[DeepArtifactDeliveryRail]"
     _skip_registered_artifacts = True
+
+    async def before_invoke(self, ctx: AgentCallbackContext) -> None:
+        await super().before_invoke(ctx)
+        # Deep 默认没有任务 Rail。Flash 的用户正文由 FlashTodoRail 解包并保存，
+        # 不能再由公共守卫用含渠道元数据的整条消息覆盖。
+        query = getattr(getattr(ctx, "inputs", None), "query", None)
+        if isinstance(query, str) and query.strip():
+            from jiuwenswarm.agents.harness.common.tools.todo_resume import (
+                remember_turn_user_query,
+            )
+
+            remember_turn_user_query(ctx.session, query)
 
     def __init__(self) -> None:
         super().__init__(coauthor_header_enabled=False)

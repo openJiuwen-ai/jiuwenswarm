@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION` / `_partition_sent_files` / `_collapse_same_content_paths` / `resolve_delivery_candidates`）、`jiuwenswarm/agents/harness/common/rails/artifact_delivery.py`（交付判定的纯函数与模型调用）、`jiuwenswarm/agents/harness/common/rails/deep_artifact_delivery_rail.py`（交付守卫，Flash / Deep 共用）、`jiuwenswarm/agents/harness/flash/rails/flash_artifact_delivery_rail.py`（Flash 组合类）、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（文件发送提示） |
-| 最近一次修订日期 | 2026-12-18 |
+| 最近一次修订日期 | 2026-12-22 |
 | 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放） |
 
 ## 范围 / 边界
@@ -31,7 +31,7 @@
 
 1. **去重键 = 文件身份键组，不是路径字符串**：注册、查询、版本比对统一经 `_file_keys(path)` 返回的身份键组——`rp:{realpath}`（realpath 别名键，不随 inode 漂移）+ `dev:{st_dev}:{st_ino}`（stat 可得时追加）；**任一键命中即视为同一已登记文件**。inode 单键不设防两类场景：原子替换式改写（写临时文件后 `os.replace`，inode 变化）会漏判双发；inode 复用会误吞新交付物——realpath 键补前者，闸的存活校验补后者（不变量 2）。同一物理文件经不同挂载别名（如沙箱内 `/home/service/...` 与宿主 `/data/chats/...`）访问时必须归一；纯字面 abspath 键会让两条投递通道互不可见（[[B_21]] 根因一）。
 2. **同请求至多投递一次（身份粒度）**：首次成功投递时以发送时的请求 id 打伴生标记；同请求内的任何后续发送/直发尝试，只要身份命中即跳过，**与文件内容是否被改写无关**（含替换式改写）。请求 id 取可信路由，三级来源：调用方显式传参（`route.request_id`）→ 请求级 ContextVar（`send_file_request_context`）→ 会话态路由镜像（原生交互模式下回合任务读不到 ContextVar，同 `_registry_session_id` 既有事实）；仅 inode 键命中（别名访问）时，须与该 inode 键**配对登记**的原大小写 realpath 路径仍在盘上——登记时按键留存原路径（`_SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION`），不得由小写化键反推（大小写敏感文件系统上小写串恒不存在，[[B_21]] 第二轮 CR-2）；别名共存则命中，配对登记路径已删除视为 inode 复用，放行新交付物。存活校验不得取本请求其它登记路径的存活状态代替——多文件同请求下会把 inode 复用的新交付物误判成已投递。交付候选集的解析（`resolve_delivery_candidates`）与模型显式发送发生在同一请求生命周期内（适配层在流结束后的 finally 才重置请求上下文），已由模型投递的文件不再进入候选集。
-3. **跨请求按版本与目标放行**：不同请求间的重发先按文件版本比对——`(size, mtime_ns, sha256)` 三元组相等视为同版本（跳过，返回下载链接提示）；版本变化视为"改版后可以重发"（设计意图：内容真实重生成场景）。同版本跳过还需目标维度覆盖：本次显式 `target_channels` 非空时，须全部出现在该文件已投递目标中（按身份键累计，`_SENT_FILE_DELIVERY_TARGETS_BY_SESSION`），缺一即放行——同文件发往新目标必须可达，新目标端收不到文件比已投递端多收一份更不可接受（[[B_21]] 第二轮 CR-3）；未显式指定目标（默认全渠道路由）不参与比对，维持既有跳过行为。版本比对取自投递回执记录（`capture_delivery` 的 `_file_record`），比对双方按身份键匹配，禁止整 dict 相等比较（路径别名会让同文件的两个记录永远不等）。
+3. **跨请求按版本与目标放行**：不同请求间的重发先按文件版本比对——`(size, mtime_ns, sha256)` 三元组与原始回执或已验证的 Flash 发送后处理版本相等，视为同版本（跳过，返回下载链接提示）；版本变化视为"改版后可以重发"（设计意图：内容真实重生成场景）。同版本跳过还需目标维度覆盖：本次显式 `target_channels` 非空时，须全部出现在该文件已投递目标中（按身份键累计，`_SENT_FILE_DELIVERY_TARGETS_BY_SESSION`），缺一即放行——同文件发往新目标必须可达，新目标端收不到文件比已投递端多收一份更不可接受（[[B_21]] 第二轮 CR-3）；未显式指定目标（默认全渠道路由）不参与比对，维持既有跳过行为。版本比对取自投递回执或对应后处理快照（`capture_delivery` 的 `_file_record`），比对双方按身份键匹配，禁止整 dict 相等比较（路径别名会让同文件的两个记录永远不等）。
 4. **候选集与工具去重同源**：交付候选集经 `resolve_delivery_candidates` 计算，与 `SendFileToolkit.send_file` 的 `_partition_sent_files` 消费同一注册表与同一套判定；同内容收敛复用同一 `_collapse_same_content_paths`（`resolve_delivery_candidates` 为 `force=False, reserve=False` 的只读过滤）；禁止在 rail 侧另建第二套去重（单一真相源）。
 5. **`force=True` 只放行同一文件身份/版本重发，内容副本不旁路**：显式 force 重发只跳过同一文件身份/版本的重复投递保护（用户明确要求重发同一文件场景）；内容指纹收敛在 `send_file` 中无条件执行，force 不得放行同内容异名副本，也不得放行当前请求 inflight 的同内容并行副本。同一次 force 调用混合 `[副本, 原件]` 且原件为当前请求已登记身份时，只保留并重发原件、副本进入 `copy_skipped_files`。
 6. **注册表生命周期随会话**：`clear_sent_files_for_session` 必须同时清理主表、请求标记表、原路径表、目标表，以及 `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION`（内容表清理在 `_CONTENT_LEDGER_LOCK` 内）；登记对象"更换"（对象身份不同）即本次新投递。
@@ -50,7 +50,7 @@ previous = 注册表[key]
 previous 不存在             → 进入内容指纹收敛
 同请求标记命中              → 跳过（同请求身份至多一次）
 receipt 缺失（无法验版本）  → 跳过（保守去重，沿用历史行为）
-版本三元组相等且目标已覆盖  → 跳过（同版本已推送）
+匹配原始版本或后处理版本，且目标已覆盖 → 跳过（不重复投递）
 否则                        → 进入内容指纹收敛
 
 内容指纹收敛（send_file 无条件 reserve=True；resolve_delivery_candidates 只读 reserve=False）：
@@ -106,22 +106,32 @@ request_id 为空                 → 不做跨调用内容表比对/预占，�
 - 交付判定 `skip_reason` 非空（正文征询是否发送 / 草稿待确认 / 用户只要本地保存 /
   中间版本）视为豁免：不催办、不追加未交付清单。
 
-## 交付守卫（`ArtifactDeliveryGuardRail`：Flash / Deep 共用）
+## Flash 主会话的静默补发
 
-Flash（`FlashArtifactDeliveryRail`）与 Deep（`DeepArtifactDeliveryRail`，仅 `agent*`
-装配）都始终挂载交付守卫（无开关），漏发由守卫提醒模型补发，**系统不代发**。
-Code 没有交付守卫，也没有系统直发。
+FlashTurnGuardRail 复用产物登记、发送台账和交付判定，在最终正文放出前检查。核对器必须明确返回字符串 skip_reason，去除首尾空白并转为小写后值为 none，且同一文件同时出现在 deliver 和 missing。字段缺失、非字符串、空白或未知值均不允许自动补发。文件必须来自本轮登记，位于当前工作区且版本未变化。排除临时文件、工作区外路径、已尝试发送的路径及无有效请求路由的调用。草稿、仅本地保存、等待确认、合同接管和停止路径不自动发送。
+
+同一次执行最多合成一批真实 send_file_to_user 调用，经工具权限、去重、正常上下文和回执处理。只有确认丢弃被暂存的草稿且剩余轮次足够才替换为工具调用。成功时无需另发通知，已判断应交付但回执不匹配的文件在回答中列出。Flash 不追加 turn.complete 或文件类 chat.system_notice。
+
+Flash 逐文件保留本次请求的成功回执。若 `send_file_to_user` 的同步产物后处理成功，且处理前版本与回执一致、处理后版本与收尾时一致，则该次后处理改写（如加水印）无需提示或重发。会话台账在原回执旁保存该文件处理后的大小、修改时间与 SHA256，只供工具去重和收尾筛选共同使用，不作为新的发送证明。跳过重复投递的路径不重复执行加标。新的成功投递替换该文件登记，清理会话同时释放两种版本。后处理前已改稿、处理后再编辑或缺少成功回执时，不适用此规则。核对器的豁免只作用于本次候选，不跳过对其他已发文件版本及先前补发的核对。
+
+交付核对不可用时，Flash 不发起补发。对本轮已尝试发送或前一次核对已判定应交付的文件，若缺少当前版本的有效回执，在最终回答中列出文件名。仅登记过的产物（如本地草稿）不据此提示。
+
+## Deep 交付守卫及公共回执约定
+
+Deep 的 agent 模式沿用 DeepArtifactDeliveryRail 提醒主模型。Code 不挂载交付守卫。以下催办和终态清单仅适用于原有路径。
 
 - **候选集**：本回合产物登记 − 推送回执。回执 = `send_file_to_user` 真实送达的
   「路径 + 发送时版本指纹 `(size, mtime_ns)`」；候选解析复用 `resolve_delivery_candidates`
   （台账已送达 / 同请求已投递 / 不存在的文件不计入）。
+- **逐文件回执**（[[B_32]]）　`confirmed_delivery_versions` 在本会话成功表中核对请求、文件身份及显式目标覆盖，版本取自发送时的回执。批量文件采样记录本身不能证明其中任一项已送达。候选集还会排除进行中的预占和同内容副本，禁止根据候选差集登记成功。
+- **逐文件尝试**　记录当前回合实际调用发送工具的路径，内部提醒不记为尝试。对仍应交付的候选，按路径区分发送失败和未尝试。只有当前缺失项中仍有尝试后未确认送达的文件，才允许消耗第二次提醒。
 - **过程文件排除**：`_work/` 下的技能运行暂存文件（契约 / IR / 回执 / 校验报告）在
   本回合存在非 `_work` 候选时不进候选集；整轮产物都在 `_work` 时保留，避免用户确实
   要求在该目录产出时静默漏交付。按文件名 / 后缀排除中间产物不在本规约内。
 - **判定调用**：独立模型调用 `max_tokens=2048`；思考档位按 `common.thinking` 厂商白名单
   下发——仅「始终思考」族（GLM-5.3 / Kimi K3）带 `reasoning_effort="low"`（reasoning
   计入输出预算），非推理模型（gpt-4o 等）不带该参数，避免端点 400 导致判定恒降级；
-  用户原文取自 invoke 入参并镜像到会话态，供判定提示词与收尾核对回读。
+  用户原文由 FlashTodoRail 解包保存，Deep 则由 DeepArtifactDeliveryRail 保存。公共守卫读取会话态用于判定，不再覆盖 Todo 已提取的正文。
 - **提醒**：模型给出纯文本结尾且存在未送达候选时，做一次交付判定；`deliver` ∪ `missing`
   内的未送达路径非空则挂 HOLD 并丢弃该正文，补一条合成的 `send_file_to_user` 调用
   （id 前缀 `artifact-delivery-nudge-`）。该调用在 `before_tool_call` 被拦下并标记

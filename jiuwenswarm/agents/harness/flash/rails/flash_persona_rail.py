@@ -11,14 +11,21 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     PersonaIntroSection,
+    PersonaFallbackIdentity,
+    _ARTIFACT_PRESENTATION_CN,
+    _ARTIFACT_PRESENTATION_EN,
     _IDENTITY_BLOCKS_CN,
     _IDENTITY_BLOCKS_EN,
     _INTRO_NAME,
+    _INTRO_PRIORITY,
     _INTRO_TITLE_CN,
     _INTRO_TITLE_EN,
+    _NAME_ARTIFACT_PRESENTATION,
+    _PRIO_ARTIFACT_PRESENTATION,
     _PRIO_ENV_RESIDUAL,
     _SECTION_IDENTITY,
     _build_env_residual_entity,
+    _identity_sections,
     _split_identity,
 )
 from jiuwenswarm.agents.harness.flash.prompt.registry import (
@@ -36,10 +43,24 @@ _PERSONA_DERIVED_NAMES: tuple[str, ...] = (
     "workspace_model",       # 200
     "output_placement",      # 220
     "execution_principles",  # 400
-    "artifact_format",       # 420
-    "file_delivery",         # 460
+    "artifact_presentation",  # 530（420 + 460 合并）
     "runtime_environment",   # 1001（Python 库与权限）
 )
+
+
+_MERGED_ARTIFACT_NAMES = {"artifact_format", "file_delivery"}
+
+
+def _strip_merged_artifact_blocks(content: str, language: str, *, split_block: bool = False) -> str:
+    """只移除 420/460 自身，保留未登记的同级或更高层级标题及其正文。"""
+    blocks = _IDENTITY_BLOCKS_CN if language == "cn" else _IDENTITY_BLOCKS_EN
+    targets = {header for header, name, _ in blocks if name in _MERGED_ARTIFACT_NAMES}
+    sections = _identity_sections(content)
+    if split_block:
+        # 正常拆分已将 420/460 的首标题提升为 H1。跳过首块，其余按原始标题过滤。
+        next(sections, None)
+    kept = "".join(content[start:end] for header, start, end in sections if header not in targets)
+    return kept if split_block or kept == content else kept.rstrip() + "\n"
 
 
 class FlashPersonaRail(DeepAgentRail):
@@ -109,21 +130,38 @@ class FlashPersonaRail(DeepAgentRail):
         )
         builder.remove_section(_SECTION_IDENTITY)
         intro_title = _INTRO_TITLE_CN if language == "cn" else _INTRO_TITLE_EN
+        identity_parts: list[str] = []
         for name, priority, text in split:
-            # 000 身份：intro 原以正文开头、无标题，按语言补 H1（cn「# 身份」/ en「# Identity」）。
-            if name == _INTRO_NAME and text.strip() and not text.lstrip().startswith("#"):
-                text = intro_title + "\n\n" + text
-            # 210 运行环境残留 → 独立实体「Python 库与权限」（一次性裁剪：库清单 + 沙箱权限），
-            # 迁到 1001 与 env@1000 并列；丢弃与 env 重复的平台/Shell/命令表。
-            elif name == "runtime_environment":
+            if name == _INTRO_NAME:
+                if not text.lstrip().startswith("#"):
+                    text = intro_title + "\n\n" + text
+                identity_parts.append(text)
+                continue
+            if name in _MERGED_ARTIFACT_NAMES:
+                # split 只按登记标题切分。首块已并入 530，后续未登记的段落仍归源 identity。
+                extra = _strip_merged_artifact_blocks(text, language, split_block=True)
+                if extra:
+                    identity_parts.append(extra)
+                continue
+            # 210 运行环境残留 → 独立实体「Python 库与权限」，迁到 1001 与 env@1000 并列。
+            if name == "runtime_environment":
                 text = _build_env_residual_entity(text, language)
                 priority = _PRIO_ENV_RESIDUAL
-            section_type = PersonaIntroSection if name == _INTRO_NAME else PromptSection
-            builder.add_section(section_type(
-                name=name,
-                content={language: text},
-                priority=priority,
+            builder.add_section(PromptSection(name=name, content={language: text}, priority=priority))
+        if identity_parts:
+            builder.add_section(PersonaIntroSection(
+                name=_INTRO_NAME,
+                content={language: "".join(identity_parts)},
+                priority=_INTRO_PRIORITY,
             ))
+        # 530 产物展示：420 + 460 合并后的硬编码正文（独立于 identity 拆分内容）。
+        builder.add_section(PromptSection(
+            name=_NAME_ARTIFACT_PRESENTATION,
+            content={
+                language: _ARTIFACT_PRESENTATION_CN if language == "cn" else _ARTIFACT_PRESENTATION_EN,
+            },
+            priority=_PRIO_ARTIFACT_PRESENTATION,
+        ))
         # 静态段从 registry 拿：020/210 无条件注入；200/220/400 依赖 identity 拆分，
         # 源段存在才 add（保留 _rewrite_workspace 的存在性守卫语义）。
         ctx = PromptRenderContext(lang=language)
@@ -138,10 +176,40 @@ class FlashPersonaRail(DeepAgentRail):
     def _apply_fallback(self, builder: Any, language: str) -> None:
         """保留最新原文和独立静态规则，清掉依赖旧正文的派生段。"""
         if self._applied_builder is builder and self._fallback_language == language:
-            return
+            # 仅当当前 identity 仍是上一轮生成的回退段时复用；SDK 重写新原文（普通
+            # PromptSection）时须继续重新剥除，避免旧 460 与新注入的 530 并存。
+            section = self._get_section(builder, _SECTION_IDENTITY)
+            if isinstance(section, PersonaFallbackIdentity):
+                return
         self.restore(builder)
+        # 420/460 已并入 530：回退时仍注入 530（意见一/意见二修正对回退路径同样生效），
+        # 并剥掉 raw identity 里的 420/460 块，避免旧正文（如 target_channels 默认描述）
+        # 与 530 冲突。原文快照存 _original_identity，关闭 Persona 时可恢复。
+        identity_section = self._get_section(builder, _SECTION_IDENTITY)
+        if identity_section is not None:
+            self._original_identity = (
+                _SECTION_IDENTITY,
+                int(getattr(identity_section, "priority", 0) or 0),
+                getattr(identity_section, "content", None),
+            )
+            stripped = _strip_merged_artifact_blocks(
+                self._extract_content(identity_section, builder), language
+            )
+            builder.remove_section(_SECTION_IDENTITY)
+            builder.add_section(PersonaFallbackIdentity(
+                name=_SECTION_IDENTITY,
+                content={language: stripped},
+                priority=int(getattr(identity_section, "priority", 0) or 0),
+            ))
         for section in _render_persona(PromptRenderContext(lang=language)):
             builder.add_section(section)
+        builder.add_section(PromptSection(
+            name=_NAME_ARTIFACT_PRESENTATION,
+            content={
+                language: _ARTIFACT_PRESENTATION_CN if language == "cn" else _ARTIFACT_PRESENTATION_EN,
+            },
+            priority=_PRIO_ARTIFACT_PRESENTATION,
+        ))
         self._applied_builder = builder
         self._fallback_language = language
         logger.warning(
@@ -158,7 +226,8 @@ class FlashPersonaRail(DeepAgentRail):
                     builder.remove_section(name)
             section = self._get_section(builder, _SECTION_IDENTITY)
             if self._original_identity is not None and (
-                section is None or isinstance(section, PersonaIntroSection)
+                section is None
+                or isinstance(section, (PersonaIntroSection, PersonaFallbackIdentity))
             ):
                 name, priority, content = self._original_identity
                 builder.add_section(PromptSection(name=name, content=content, priority=priority))

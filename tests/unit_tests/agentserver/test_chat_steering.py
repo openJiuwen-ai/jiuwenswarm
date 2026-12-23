@@ -208,6 +208,7 @@ async def test_waiting_permission_is_not_resumed_and_capability_is_nonmutating()
         "supported": False,
         "reason": "RUN_WAITING_INPUT",
         "target": "single",
+        "phase": "running",
     }
     assert (await control.handle(control_request(), query=False))[
         "reason"
@@ -404,7 +405,7 @@ async def test_actual_adapter_stream_finalizes_binding_when_original_stream_ends
     ] == "consumed"
     assert await adapter.process_steering(
         control_request(query=True, input_id=""), query=True
-    ) == {"supported": False, "reason": "RUN_NOT_ACTIVE"}
+    ) == {"supported": False, "reason": "RUN_NOT_ACTIVE", "phase": "finished"}
     late = control_request(input_id="late", client_message_id="late")
     assert (await adapter.process_steering(late, query=False))["reason"] == "RUN_NOT_ACTIVE"
 
@@ -592,7 +593,7 @@ async def test_status_cannot_claim_an_unbound_invocation():
     control, _, agent, _ = session()
     original = control.bind_request(run_request(params={"mode": "agent"}))
     result = await control.handle(control_request(query=True, input_id=""), query=True)
-    assert result == {"supported": False, "reason": "RUN_NOT_ACTIVE"}
+    assert result == {"supported": False, "reason": "RUN_NOT_ACTIVE", "phase": "unknown"}
     assert original.invocation_id == ""
     result = await control.handle(control_request(), query=False)
     assert result["reason"] == "RUN_NOT_ACTIVE"
@@ -1097,3 +1098,201 @@ def test_steer_validate_still_rejects_other_attachment_shapes():
     params = dict(control_request().params)
     params["media_items"] = [{"type": "image", "path": "/tmp/a.png"}]
     assert _validate(params, query=False) == "CONTENT_UNSUPPORTED"
+
+
+def _steer_wire_ctx(request, instances=()):
+    """构造分发上下文。instances 为空表示没有任何 adapter 认领目标轮次（RUN_NOT_ACTIVE）。"""
+    manager = SimpleNamespace(iter_jiuwenswarm_instances=lambda: iter(instances))
+    pool = SimpleNamespace(get_cached_agent_manager=AsyncMock(return_value=manager))
+    return SimpleNamespace(
+        request=request,
+        connection_id="conn-steer",
+        # handler 先读 agent_manager，再按渠道改用租户池；两处返回同一个 manager。
+        services=SimpleNamespace(agent_manager=manager, tenant_pool=lambda: pool),
+        sink=SimpleNamespace(send_wire=AsyncMock()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_rejected_steer_records_not_applied_outcome():
+    """被拒绝的 chat.steer 记录业务结局；汇总行不再只有 pipeline 平面的 ok。"""
+    from jiuwenswarm.server.handlers.steering import handle_chat_steering
+    from jiuwenswarm.server.request_summary_log import consume_control_outcome
+
+    ctx = _steer_wire_ctx(control_request())
+    await handle_chat_steering(ctx)
+
+    details = ctx.sink.send_wire.await_args.args[0]["body"]["details"]
+    assert details["reason"] == "RUN_NOT_ACTIVE"
+    assert consume_control_outcome() == {
+        "status": "not_applied",
+        "reason": "RUN_NOT_ACTIVE",
+        "supported": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_capability_probe_records_supported_outcome():
+    from jiuwenswarm.server.handlers.steering import handle_chat_steering
+    from jiuwenswarm.server.request_summary_log import consume_control_outcome
+
+    await handle_chat_steering(_steer_wire_ctx(control_request(query=True, input_id="")))
+
+    assert consume_control_outcome() == {
+        "status": "capability",
+        "reason": "RUN_NOT_ACTIVE",
+        "supported": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_receipt_status_query_records_no_outcome():
+    """带 input_id 的回执查询只读取既有回执，不记录业务结局。"""
+    from jiuwenswarm.server.handlers.steering import handle_chat_steering
+    from jiuwenswarm.server.request_summary_log import consume_control_outcome
+
+    await handle_chat_steering(_steer_wire_ctx(control_request(query=True)))
+
+    assert consume_control_outcome() is None
+
+
+@pytest.mark.asyncio
+async def test_pipeline_summary_reports_rejected_steer(monkeypatch):
+    """经真实流水线分发：被拒绝的业务结局出现在该请求的汇总行上。"""
+    from jiuwenswarm.server import pipeline
+
+    captured: list[dict] = []
+    monkeypatch.setattr(pipeline, "emit_request_summary", captured.append)
+    request = replace(control_request(), request_id="steer-wire-1")
+    await pipeline.dispatch_parsed_request(_steer_wire_ctx(request), request)
+
+    assert len(captured) == 1
+    assert captured[0]["method"] == "chat.steer"
+    assert captured[0]["status"] == "ok"
+    assert captured[0]["semantic_status"] == "not_applied"
+    assert captured[0]["semantic_reason"] == "RUN_NOT_ACTIVE"
+
+
+def _probe(control, **params):
+    """能力探测：不带 input_id 的状态查询。"""
+    return control.handle(control_request(query=True, input_id="", **params), query=True)
+
+
+@pytest.mark.asyncio
+async def test_capability_phase_is_preparing_until_round_starts():
+    """请求已受理、尚未开始执行：现在不能追加，但稍后可以。"""
+    control, _, agent, _ = session()
+    agent.get_steering_capability = AsyncMock(
+        return_value={"supported": False, "reason": "not_active"}
+    )
+
+    assert await _probe(control) == {
+        "supported": False,
+        "reason": "RUN_NOT_ACTIVE",
+        "target": "single",
+        "phase": "preparing",
+    }
+
+
+@pytest.mark.asyncio
+async def test_capability_phase_is_running_while_round_executes():
+    control, _, _, _ = session()
+    assert await _probe(control) == {"supported": True, "target": "single", "phase": "running"}
+
+    # 等待用户确认时轮次仍在执行，只是暂时不能追加。
+    control, _, agent, _ = session()
+    agent.get_steering_capability = AsyncMock(
+        return_value={"supported": False, "reason": "waiting_input"}
+    )
+    result = await _probe(control)
+    assert (result["reason"], result["phase"]) == ("RUN_WAITING_INPUT", "running")
+
+
+@pytest.mark.asyncio
+async def test_capability_phase_is_finished_once_turn_ends_or_is_replaced():
+    control, binding, agent, _ = session()
+    await control.finish_request(binding)
+    assert await _probe(control) == {
+        "supported": False,
+        "reason": "RUN_NOT_ACTIVE",
+        "phase": "finished",
+    }
+
+    # 同一会话上已有新请求接管，旧请求不会再开始执行。
+    control, _, agent, _ = session()
+    control.bind_request(
+        run_request(request_id="run-2", params={"mode": "agent", "invocation_id": "invocation-2"})
+    )
+    result = await _probe(control)
+    assert (result["reason"], result["phase"]) == ("RUN_NOT_ACTIVE", "finished")
+    agent.get_steering_capability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_capability_phase_is_unknown_when_turn_cannot_be_located():
+    control, _, _, _ = session()
+    missing = await _probe(control, active_request_id="missing")
+    assert missing == {"supported": False, "reason": "RUN_NOT_ACTIVE", "phase": "unknown"}
+    mismatched = await _probe(control, invocation_id="other")
+    assert mismatched["phase"] == "unknown"
+
+    control, _, _, _ = session(mode="flash")
+    unsupported = await _probe(control)
+    assert unsupported == {"supported": False, "reason": "STEER_UNSUPPORTED", "phase": "unknown"}
+
+
+@pytest.mark.asyncio
+async def test_capability_phase_is_unknown_when_runtime_is_gone():
+    control, _, _, resolver = session()
+    resolver.return_value = None
+
+    assert await _probe(control) == {
+        "supported": False,
+        "reason": "RUN_NOT_ACTIVE",
+        "phase": "unknown",
+    }
+
+
+@pytest.mark.asyncio
+async def test_steer_receipts_do_not_carry_phase():
+    """phase 只用于能力探测；追加请求的回执形状不变。"""
+    control, _, agent, _ = session()
+    agent.get_steering_capability = AsyncMock(
+        return_value={"supported": False, "reason": "not_active"}
+    )
+
+    assert await control.handle(control_request(), query=False) == {
+        "input_id": "input-1",
+        "status": "not_applied",
+        "reason": "RUN_NOT_ACTIVE",
+    }
+
+
+@pytest.mark.asyncio
+async def test_capability_probe_wire_carries_phase():
+    """能力探测的 wire 结果带上 phase；没有 adapter 认领请求时为 unknown。"""
+    from jiuwenswarm.server.handlers.steering import handle_chat_steering
+
+    owner = SimpleNamespace(
+        owns_steering_request=lambda _request: True,
+        process_steering=AsyncMock(
+            return_value={
+                "supported": False,
+                "reason": "RUN_NOT_ACTIVE",
+                "target": "single",
+                "phase": "preparing",
+            }
+        ),
+    )
+    request = control_request(query=True, input_id="")
+
+    claimed = _steer_wire_ctx(request, instances=[owner])
+    await handle_chat_steering(claimed)
+    result = claimed.sink.send_wire.await_args.args[0]["body"]["result"]
+    assert result["phase"] == "preparing"
+    assert (result["supported"], result["reason"]) == (False, "RUN_NOT_ACTIVE")
+
+    unclaimed = _steer_wire_ctx(request)
+    await handle_chat_steering(unclaimed)
+    result = unclaimed.sink.send_wire.await_args.args[0]["body"]["result"]
+    assert (result["phase"], result["reason"]) == ("unknown", "RUN_NOT_ACTIVE")

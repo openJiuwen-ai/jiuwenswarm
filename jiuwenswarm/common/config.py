@@ -126,6 +126,10 @@ def resolve_env_vars(value: Any) -> Any:
         解析后的值
     """
     if isinstance(value, str):
+        # Match re.sub's plain str result for YAML scalars and other str subclasses.
+        value = str.__str__(value)
+        if "${" not in value:
+            return value
         pattern = r'\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}'
 
         def replace_env(match):

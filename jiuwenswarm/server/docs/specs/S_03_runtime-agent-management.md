@@ -7,10 +7,18 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / runtime-agent-management |
 | 关联模块 | jiuwenswarm/server/runtime/{agent_manager.py, tenant_agent_pool.py, agent_warm_pool.py, agent_adapter/, a2ui/, debug_trace/, session/, skill/, workspace/, agent_config_service.py, prewarm.py, proactive_adapter.py, team_binding_store.py, team_entity_store.py, team_snapshot_refresh.py} |
-| 最近一次修订日期 | 2026-12-14 |
-| 关联 feature | F_08_checkpointer-jsonl-backend.md |
+| 最近一次修订日期 | 2026-12-21 |
+| 关联 feature | F_08_checkpointer-jsonl-backend.md、[F_11 默认会话的首轮准备](../features/F_11_chat-startup.md) |
 
 ## 范围 / 边界
+
+默认 OfficeClaw 流式对话可在请求前钩子期间只读检查路径。钩子通过且租户、存储配置仍匹配后，
+才重新解析迁移来源、迁移和预读 JSONL。团队请求跳过提前建连与预读，缺省模式按租户会话记录核对。
+普通预取失败时记录告警，交由适配器按原流程校验、迁移和恢复。已确认的迁移异常必须阻止分发。
+请求取消、前置钩子拒绝、正式恢复失败仍向调用方传播。
+临时会话和交互任务使用适配器绑定的检查点。会话适配器输出终帧前关闭未移交的 MCP 预取连接。
+若 JSONL 实例启用后才检测到旧 SQLite 库，且迁移策略未关闭，共享实例和会话适配器均拒绝复用
+该根目录，待重启后执行迁移。缓存命中只检查已发现的冲突，不重复探测磁盘。
 
 ### 本规约管什么
 
@@ -71,6 +79,50 @@
 15. **模型超时**。直接 error 与 controller 的 task_failed.metadata 均经 `build_chat_error_event` 转换。保留原错误字符串，通过 `error_details.error_code` 传递 Core 框架错误码，按 stage 输出 `llm_first_chunk_timeout`、`llm_idle_chunk_timeout` 或 `llm_request_timeout`。error_details 只透传允许的诊断字段。缺少本次调用的上下文占用率时返回 null。详见 B_17 和 harness S_07。
 
 ## 接口契约
+
+### chat.error 结构化错误
+
+`server/utils/stream_utils.py:build_chat_error_event(source, message, *, default_code=None)`
+是模型异常与通用执行错误的归一化入口。wire 载荷保留 `event_type="chat.error"`、
+用户可读的 `error`，存在有效分型时携带字符串 `code`；诊断信息放在受限的
+`error_details`，不将整个结构化 payload 转成用户错误文案。
+
+- 结构化字段依次读取 `code`、`error_code`、`finish_reason`，忽略空值和占位字符串；
+  兼容 `soft_stop_recovery_exhausted` 及白名单 `error_type`。
+- 异常对象沿 `cause` / `__cause__` 防环遍历，读取字符串码、`details.code/error_code`、
+  HTTP 413；`MemoryError` 与白名单 guard 类型提供兼容分型。整数框架状态码不改写为字符串。
+- `error_details.stage` 为 `first_chunk`、`idle_chunk`、`request` 时，统一使用
+  `llm_<stage>_timeout`，允许覆盖通用生产者码，诊断字段仅按构造器白名单透传。
+- 没有结构化分型时依次识别图片审核、请求过大、本地内存、空响应、重复输出，最后才用
+  `default_code`。通用错误出口使用 `default_internal_error_code(message)`：正文含
+  `Error code: 401` 且没有具体分型时不补码，保留下游原有认证分类。
+- `extract_chat_error_message` 依次取 `error`、`message`、标量 `output`、默认文案，
+  不直接序列化整个字典。unary RPC 的错误仍为 RPC payload，不附加 `event_type`；
+  COMMAND_GOAL 未处理及异常出口分别携带 `goal_command_unhandled`、`goal_command_error`。
+
+#### 错误码产生位置与消费边界
+
+下表登记本次补齐的出口及兼容分型；已有具体上游字符串码继续透传。
+
+| 产生位置 | code |
+|---|---|
+| `interface.py` | `goal_command_unhandled`、`goal_command_error`、`stateless_rpc_error`、`team_plan_approval_invalid`、`turn_stalled`、通用 `internal_error` |
+| `interface_deep.py` | `invalid_request`、`mcp_registry_error`、`model_not_configured`、`rsi_harness_selection_failed`、`stale_cron_permission_resume`、`DEEPRESEARCH_CHECKPOINT_UNCERTAIN`、通用 `internal_error` |
+| `deep/stream_parse.py`、`utils/stream_utils.py` | `execution_error`、通用 `internal_error`；优先保留上游码及词法细分 |
+| `team_helpers.py` | `team_runtime_inactive`、`team_create_failed`、`team_internal_error`、`team_interact_failed`、`team_member_error`；斜杠错误优先 `code/error_code`，否则 `team_slash_command_failed` |
+| `skill_turbo/executor.py` | `skill_turbo_plan_code_invalid`、`skill_turbo_plan_code_load_failed`、`skill_turbo_execution_timeout`、`skill_turbo_execution_error`、`skill_turbo_node_error` |
+| `handlers/session.py` | `session_history_not_found` |
+| `gateway/channel_manager/channel_manager.py` | `cron_delivery_failed` |
+| `agents/harness/common/auto_harness/service.py` | `auto_harness_task_running`、`auto_harness_activate_failed`、`auto_harness_interaction_missing`、`auto_harness_interaction_id_missing` |
+| harness context-overflow / retry rails | `context_overflow_circuit_break`、`llm_first_chunk_timeout`、`llm_idle_chunk_timeout`、`llm_request_timeout`、`model_repeated_output`、`llm_retry_exhausted` |
+| 统一构造器兼容与词法分型 | `image_url_unsafe`、`request_too_large`、`local_memory_exhausted`、`model_empty_response`、`model_repeated_output`；`TurnStalled` → `turn_stalled`、`context_overflow_circuit_break` → 同名码 |
+
+这些字符串是后端传输契约，不表示每个客户端已有专用文案。RelayClaw 的逐码映射在本仓
+没有验证证据，状态为待消费方核对；本改动不宣称同步完成下游映射。裸 401 保持既有分类入口。
+相关根因与验证见 [B_21](../bugfix/B_21_chat-error-structured-codes.md)。
+
+修改错误出口时，同时核对 dict / typed / response、controller task_failed / answer error、
+adapter 顶层异常 / run_failure、unary / streaming，并覆盖具体码优先、裸 401、通用默认码场景。
 
 ### AgentManager（简化）
 

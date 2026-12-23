@@ -24,6 +24,11 @@ from openjiuwen.core.foundation.tool import tool
 
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import get_current_task_id
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import AcceleratorSpec
+from jiuwenswarm.server.runtime.skill_turbo.task_slot_guard import (
+    claim_task_slot,
+    peek_leaked_task_slot,
+    release_task_slot,
+)
 
 if TYPE_CHECKING:
     from openjiuwen.core.session.agent import Session
@@ -136,8 +141,7 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
             ambiguous.add(name)
         sources[name] = item.manifest_source or item.turbo_codes_dir
         accelerators[name] = item.accelerators
-        # A disabled or empty declaration must not advertise the historical full-deck workflow.
-        if name == "pptx-craft" and item.manifest_source and not any(spec.enabled for spec in item.accelerators):
+        if item.manifest_source and not any(spec.enabled for spec in item.accelerators):
             entries_by_external.pop(name, None)
         validity[name] = item.manifest_valid
         errors[name] = item.manifest_errors
@@ -470,12 +474,16 @@ _SKILL_TURBO_SKIP_EVENT_TYPES: frozenset[str] = frozenset({
     "node.finished",
 })
 
-# 内部阶段仅供执行与恢复使用，不作为外层助手的独立任务行展示。
+# 有活动外层待办时，内部阶段不占用父会话的任务列表。
 _SKILL_TURBO_TASK_EVENT_TYPES: frozenset[str] = frozenset({
     "task.start",
     "task.complete",
     "task.update",
 })
+# 仅 task.update 可带外推送：成功后不再向 FIFO 写副本。
+# task.start/task.complete 驱动前端 taskStack，必须与 chat.* 保持 FIFO 顺序；
+# 带外抢先 complete 会导致迟到的思考/工具调用丢 segment（见外层 todo 注释）。
+_SKILL_TURBO_OOB_TASK_EVENT_TYPES: frozenset[str] = frozenset({"task.update"})
 
 
 def _without_inner_task_routing(payload: dict[str, Any]) -> dict[str, Any]:
@@ -488,6 +496,61 @@ def _without_inner_task_routing(payload: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _task_ids_from_snapshot(payload: Any) -> set[str]:
+    """从 task.update 快照提取任务集 task_id 集（槽位登记簿的观测值）。"""
+    if not isinstance(payload, dict):
+        return set()
+    tasks = payload.get("tasks")
+    if not isinstance(tasks, list):
+        return set()
+    return {
+        str(t.get("task_id")).strip()
+        for t in tasks
+        if isinstance(t, dict) and str(t.get("task_id") or "").strip()
+    }
+
+
+def _is_terminal_task_snapshot(payload: Any) -> bool:
+    """终态快照判定：tasks 非空且全部状态落在 {completed, failed, skipped}。
+
+    依据 tasks 列表逐项 status，不依赖计数字段（in_progress_tasks 等）——
+    事件构造方（executor）虽有计数，但以逐项判定为唯一口径可容忍缺计数的
+    快照来源。空列表不算终态：无内容可关账。
+    """
+    if not isinstance(payload, dict):
+        return False
+    tasks = payload.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        return False
+    statuses: set[str] = set()
+    for t in tasks:
+        if not isinstance(t, dict):
+            return False
+        statuses.add(str(t.get("status") or "").strip())
+    return bool(statuses) and statuses.issubset({"completed", "failed", "skipped"})
+
+
+def _parent_session_slot_key(parent_session: Any) -> str:
+    """槽位登记簿键：外层父会话 session_id。
+
+    与外层 rail 侧（task_execution_rail._emit_task_update_event 的
+    session.get_session_id()）同一 session 对象、同一 id 口径——两侧键不对齐
+    则外层夺回时的注销永远打不中。
+    """
+    if parent_session is None:
+        return ""
+    getter = getattr(parent_session, "get_session_id", None)
+    sid = ""
+    if callable(getter):
+        try:
+            sid = str(getter() or "").strip()
+        except Exception:
+            sid = ""
+    if not sid:
+        sid = str(getattr(parent_session, "session_id", "") or "").strip()
+    return sid
+
+
 def _prepare_parent_stream_output(
     event_type: str, payload: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
@@ -498,6 +561,127 @@ def _prepare_parent_stream_output(
         cleaned.pop("task_id", None)
         return "content_chunk", cleaned
     return _SKILL_TURBO_EVENT_TYPE_TO_OUTPUT_TYPE.get(event_type, event_type), payload
+
+
+async def _push_task_event_out_of_band(
+    event_type: str,
+    payload: dict[str, Any],
+    *,
+    request_id: str,
+    channel_id: str,
+    session_id: str,
+) -> bool:
+    """仅推送 Turbo 任务快照，返回是否有订阅者成功接收。"""
+    from .plan_node import AbortError
+
+    if event_type not in _SKILL_TURBO_OOB_TASK_EVENT_TYPES:
+        return False
+    if not request_id or not channel_id or not session_id:
+        logger.debug(
+            "[SkillTurboTool] skip send_push %s: missing ids request_id=%s "
+            "channel_id=%s session_id=%s",
+            event_type,
+            bool(request_id),
+            bool(channel_id),
+            bool(session_id),
+        )
+        return False
+    try:
+        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+        server = AgentWebSocketServer.get_instance()
+    except AbortError:
+        raise
+    except Exception:
+        logger.debug(
+            "[SkillTurboTool] skip send_push %s: AgentWebSocketServer unavailable",
+            event_type,
+            exc_info=True,
+        )
+        return False
+
+    push_payload = dict(payload)
+    push_payload.setdefault("event_type", event_type)
+    msg = {
+        "request_id": request_id,
+        "channel_id": channel_id,
+        "session_id": session_id,
+        "payload": push_payload,
+        "is_complete": False,
+    }
+    try:
+        delivered = await server.send_push(msg)
+        if delivered == 0:
+            logger.warning(
+                "[SkillTurboTool] send_push %s delivered=0, switching to FIFO request_id=%s session_id=%s",
+                event_type, request_id, session_id,
+            )
+            return False
+        logger.info(
+            "[SkillTurboTool] send_push %s delivered=%s request_id=%s session_id=%s",
+            event_type,
+            delivered,
+            request_id,
+            session_id,
+        )
+        return True
+    except AbortError:
+        raise
+    except Exception:
+        logger.warning(
+            "[SkillTurboTool] send_push %s failed request_id=%s",
+            event_type,
+            request_id,
+            exc_info=True,
+        )
+        return False
+
+
+@dataclass
+class _TaskUpdateDelivery:
+    """单次 Turbo 调用内，一旦快照进入 FIFO，后续快照不能再走旁路超车。"""
+
+    parent_session: Any
+    request_id: str
+    channel_id: str
+    external_session_id: str
+    fifo_only: bool = False
+
+    async def send(self, payload):
+        from openjiuwen.core.session.stream.base import OutputSchema
+        from .plan_node import AbortError
+
+        if not self.fifo_only:
+            self.fifo_only = not await _push_task_event_out_of_band(
+                "task.update", payload,
+                request_id=str(self.request_id or ""),
+                channel_id=str(self.channel_id or ""),
+                session_id=_resolve_skill_turbo_resume_session_id(self.external_session_id, self.parent_session),
+            )
+        if self.fifo_only:
+            try:
+                await self.parent_session.write_stream(OutputSchema(type="task.update", index=0, payload=payload))
+            except AbortError:
+                raise
+            except Exception:
+                logger.warning("[SkillTurboTool] task.update FIFO write failed request_id=%s",
+                               self.request_id, exc_info=True)
+                return
+
+        slot_key = _parent_session_slot_key(self.parent_session)
+        if slot_key:
+            if _is_terminal_task_snapshot(payload):
+                release_task_slot(slot_key)
+            else:
+                claim_task_slot(slot_key, _task_ids_from_snapshot(payload))
+
+    async def settle(self, last_task_update):
+        """B_03：续跑抑制阶段事件时，仅为尚未释放的槽位补发终态。"""
+        if not isinstance(last_task_update, dict) or not _is_terminal_task_snapshot(last_task_update):
+            return
+        slot_key = _parent_session_slot_key(self.parent_session)
+        if slot_key and peek_leaked_task_slot(slot_key) is not None:
+            await self.send(last_task_update)
 
 
 # ── ContextVar：在 before_tool_call 中注入，供工具函数读取 ──
@@ -1272,7 +1456,7 @@ def _wrap_segment_result(result, holder):
 
 async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, parent_session,
                                request_id, channel_id, external_session_id, outer_task_id,
-                               accelerators=None, auto_batch=None):
+                               has_outer_todo, accelerators=None, auto_batch=None):
     from openjiuwen.core.session.agent import create_agent_session
     from openjiuwen.core.session.stream.base import OutputSchema
     from jiuwenswarm.server.runtime.skill_turbo.agent import SkillTurbo
@@ -1319,24 +1503,24 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             use_auto_batch = use_auto_batch and config.get('skill_turbo', config).get('batch_enabled', True) is True
         instance = SkillTurbo(config)
         inputs['execution_auto_explicit'] = auto_batch is True
+        if resume_ctx is None:
+            records = [s for s in instance.environment.skills.values() if s.external_name == skill]
+            record = records[0] if len(records) == 1 else None
+            valid_record = record is not None and record.manifest_valid
+            if valid_record and not record.manifest_source and not record.accelerators:
+                hint = (
+                    'This skill has no separate stages. To run the whole task, pass query only. '
+                    'For individual steps, use skill_tool.'
+                    if _resolve_stop_hint_language() == 'en'
+                    else '当前技能未声明分段。执行完整任务时仅传 query；只需部分步骤时用 skill_tool。'
+                )
+                return mode_result(
+                    'invalid_args', error_code='unsupported_accelerator', error=hint,
+                )
         if accelerator or accelerators is not None:
             from .execution_contract import prepare_contract
             from .segment_inputs import SegmentInputError
             from .accelerator_registry import AcceleratorRegistry
-            if skill == 'pptx-craft' and resume_ctx is None:
-                records = [s for s in instance.environment.skills.values() if s.external_name == skill]
-                record = records[0] if len(records) == 1 else None
-                has_full_plan = record is not None and record.manifest_valid and record.full_plan_code
-                if has_full_plan and not record.manifest_source and not record.accelerators:
-                    hint = (
-                        'This version of pptx-craft only supports full decks. For a new deck, pass query only. '
-                        'For individual steps, use skill_tool.'
-                        if _resolve_stop_hint_language() == 'en'
-                        else '当前 pptx-craft 仅支持整套生成。新建整套时仅传 query；只需部分步骤时用 skill_tool。'
-                    )
-                    return mode_result(
-                        'invalid_args', error_code='unsupported_accelerator', error=hint,
-                    )
             try:
                 policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
             except SegmentInputError as exc:
@@ -1349,37 +1533,22 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                         use_auto_batch = False
                 if accelerators is None and resume_ctx is not None:
                     use_auto_batch = isinstance(resume_ctx.get('segment', {}).get('batch'), dict)
-        method = (
-            instance.run_batch_stream
-            if accelerators is not None or use_auto_batch else instance.run_accelerator_stream
-        )
-        selection = {'accelerators': accelerators} if accelerators is not None else {'accelerator': accelerator}
-        if use_auto_batch:
-            selection = {'accelerator': accelerator, 'auto_batch': True}
-        stream = method(
-            skill=skill, **selection, params=params, inputs=inputs, session=session,
-            request_id=request_id, channel_id=channel_id, task_id=outer_task_id,
-            resume_ctx=resume_ctx,
-            user_input=_resume_user_input_from_raw(answers, resume_ctx, adapter) if answers is not None else None,
-        )
-        async for chunk in stream:
-            payload = chunk.payload
-            if not payload:
-                continue
-            event_type = payload.get('event_type', 'unknown')
-            if event_type in _SKILL_TURBO_SKIP_EVENT_TYPES or event_type == 'chat.error':
-                continue
-            if event_type in _SKILL_TURBO_TASK_EVENT_TYPES:
-                continue
-            payload = _without_inner_task_routing(payload)
+        from .executor import SkillTurboExecutor
+
+        delivery = _TaskUpdateDelivery(parent_session, request_id, channel_id, external_session_id)
+
+        async def forward(event_type, payload):
             if parent_session is None:
-                continue
+                return
             payload = {**payload, 'turbo_context': {
                 'skill': skill, 'accelerator': payload.get('accelerator', accelerator),
                 'batch_id': payload.get('batch_id', ''),
                 'task_key': payload.get('task_key') or instance.segment_task_key,
                 'outer_tool_call_id': (get_current_request_metadata() or {}).get('turbo_tool_call_id', ''),
             }}
+            if event_type == "task.update":
+                await delivery.send(payload)
+                return
             output_type, forwarded = _prepare_parent_stream_output(event_type, payload)
             try:
                 await parent_session.write_stream(
@@ -1393,10 +1562,84 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                     event_type,
                     exc_info=True,
                 )
+                return
+
+        # 分段入口只发布加速器快照，内部节点不再生成额外的正文任务行。
+        tasks = {}
+        display_names = {}
+        active = None
+        batch_id = ''
+        task_key = ''
+
+        async def publish_progress():
+            payload = SkillTurboExecutor.build_task_update_event(tasks)['payload']
+            payload.update(parent_request_id=request_id, accelerator=active, batch_id=batch_id, task_key=task_key)
+            if not has_outer_todo:
+                await forward('task.update', payload)
+            elif _is_terminal_task_snapshot(payload):
+                await delivery.settle(payload)
+
+        async def start_step(names, index, skipped, key, batch='', *, already_done=False):
+            nonlocal active, batch_id, task_key
+            active, batch_id, task_key = names[index], batch, key
+            if not tasks:
+                display_names.update({
+                    spec.id: spec.display_name.strip() or spec.id
+                    for spec in AcceleratorRegistry(instance.environment).list_for(skill)
+                })
+            skipped_ids = {item['accelerator'] for item in skipped}
+            for pos, name in enumerate(names):
+                status = 'pending'
+                if pos < index:
+                    status = 'skipped' if name in skipped_ids else 'completed'
+                elif pos == index:
+                    status = 'skipped' if already_done else 'in_progress'
+                tasks[name] = {
+                    'task_id': f'task_{batch or key}_{pos if batch else name}',
+                    'task_content': display_names.get(name, name),
+                    'task_index': pos, 'status': status, 'source': 'skill_turbo',
+                }
+            await publish_progress()
+
+        is_batch = accelerators is not None or use_auto_batch
+        method = instance.run_batch_stream if is_batch else instance.run_accelerator_stream
+        selection = {'accelerators': accelerators} if accelerators is not None else {'accelerator': accelerator}
+        if use_auto_batch:
+            selection = {'accelerator': accelerator, 'auto_batch': True}
+        if is_batch:
+            selection['on_step_start'] = start_step
+        stream = method(
+            skill=skill, **selection, params=params, inputs=inputs, session=session,
+            request_id=request_id, channel_id=channel_id, task_id=outer_task_id,
+            resume_ctx=resume_ctx,
+            user_input=_resume_user_input_from_raw(answers, resume_ctx, adapter) if answers is not None else None,
+        )
+        async for chunk in stream:
+            payload = chunk.payload
+            if not payload:
                 continue
+            event_type = payload.get('event_type', 'unknown')
+            if not is_batch and not tasks and accelerator:
+                await start_step([accelerator], 0, [], instance.segment_task_key)
+            if event_type in _SKILL_TURBO_SKIP_EVENT_TYPES or event_type == 'chat.error':
+                continue
+            if event_type in _SKILL_TURBO_TASK_EVENT_TYPES:
+                continue
+            await forward(event_type, _without_inner_task_routing(payload))
+
         result = instance.segment_result()
         from .execution_contract import finish_call
         result = await finish_call(result, inputs.get('execution_contract'))
+        if not is_batch and result.get('already_done'):
+            await start_step([accelerator], 0, [], result['ledger']['task_key'], already_done=True)
+        elif tasks:
+            skipped_ids = {item['accelerator'] for item in result.get('skipped', [])}
+            for name, row in tasks.items():
+                if name in skipped_ids or row['status'] == 'pending':
+                    row['status'] = 'skipped'
+                elif name == active:
+                    row['status'] = 'completed' if result['status'] in {'ok', 'partial'} else 'failed'
+            await publish_progress()
         return _wrap_segment_result(result, instance.artifact_holder)
     except AbortError as exc:
         tic = extract_tool_interrupt(exc)
@@ -1427,51 +1670,47 @@ async def skill_turbo(
 
     Args:
         query: 对单个任务的忠实总结，须严格基于用户原话与历史上下文中已有的信息，不得自行扩写、脑补或补充用户未提及的内容细节（如擅自罗列章节大纲、技术要点、子主题等）。仅在用户表达零散时做必要的凝练与指代消解，确保任务目标、产物与约束完整可执行，但不新增任何信息。每次调用只处理一个任务；若用户要求多个任务，必须串行调用：等待前一次调用完成并收到返回结果后，再发起下一次调用。
-        fresh_start: 仅legacy整流程的全新任务确认。段/批次忽略此参数，不换任务、目录或清状态。仅legacy中用户明确要求与已有产物无关的新任务时才设为
+        fresh_start: 仅用于无分段技能的全新任务确认。段/批次忽略此参数，不换任务、目录或清状态。仅在无分段技能中用户明确要求与已有产物无关的新任务时才设为
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
         skill: 精确技能名；与 accelerator 指定起始段，或与 accelerators 执行显式批次。
-        accelerator: 用户明确要求执行技能完整流程时用__full__，优先于默认组批。普通阶段 id 按 auto_batch 规则执行。\
-__full__ 的任务要求全部写入 query，省略 params（含空对象）、accelerators \
-和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
-        params: 仅用于普通单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。__full__ 模式必须省略，包括空对象 {}；任务要求写入 query。
+        accelerator: 按技能声明选择起始阶段。仅传 skill 查询可用阶段。
+        params: 仅用于单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。
         accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
-        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；\
-false只执行指定单段。仅适用于已声明的分段；无分段技能仅传 query。
+        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators冲突；\
+false只执行指定单段。仅适用于已声明的分段。
     """
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
 
     clear_pending_ppt_delivery_summary()
+    if accelerator == '__full__' or (isinstance(accelerators, list) and any(
+        isinstance(step, dict) and step.get('id') == '__full__' for step in accelerators
+    )):
+        return _result(skill, accelerator, 'invalid_args', error_code='unsupported_accelerator',
+                       error='不支持该入口，请按当前技能声明调用。')
     invalid_auto = auto_batch is not None and not isinstance(auto_batch, bool)
     if auto_batch is True:
         missing_start = not skill or not accelerator
-        conflicting_start = accelerator == '__full__' or accelerators is not None
+        conflicting_start = accelerators is not None
         invalid_auto = invalid_auto or missing_start or conflicting_start
     if invalid_auto:
         from jiuwenswarm.server.runtime.skill_turbo.batch import _result as batch_result
         error = 'invalid_auto_batch_mode'
-        if skill and accelerator == '__full__' and auto_batch is True:
-            error = '__full__ 模式不接受 auto_batch=true；请移除 auto_batch，任务要求通过 query 传入。'
         return batch_result(skill, 'invalid_args', error_code='invalid_auto_batch_mode', error=error)
     invalid_batch = not skill or bool(accelerator) or not isinstance(accelerators, list)
     invalid_batch = invalid_batch or not accelerators
     if accelerators is not None and invalid_batch:
         from jiuwenswarm.server.runtime.skill_turbo.batch import _result as batch_result
         error = 'invalid_batch_execution_mode'
-        if skill and accelerator == '__full__':
-            error = '__full__ 模式不接受 accelerators；请移除 accelerators，任务要求通过 query 传入。'
         return batch_result(skill, 'invalid_args', error_code='invalid_batch_execution_mode', error=error)
     missing_selection = not accelerator and accelerators is None
-    invalid_params = not skill or missing_selection or accelerator == '__full__'
+    invalid_params = not skill or missing_selection
     invalid_params = invalid_params or not isinstance(params, dict)
     invalid_execution = bool(accelerator) and not skill
     invalid_execution = invalid_execution or (params is not None and invalid_params)
     if invalid_execution:
         error = 'invalid_execution_mode'
-        if skill and accelerator == '__full__' and params is not None:
-            error = '__full__ 模式不接受 params（包括空对象）；请将任务要求完整写入 query，并移除 params 后重试。'
         return _result(skill, accelerator, 'invalid_args', error_code='invalid_execution_mode', error=error)
-    ordinary_segment = bool(skill and accelerator != '__full__')
     # ── [TEMP-TEMPLATE-BYPASS] 模板请求拦截（临时措施，待 skill 加速器适配模板功能后删除整块）──
     # 拦截任何携带自定义模板路径的请求：前端选择自定义模板时会注入"模板目录路径/模板主文件路径"
     # 字段；LLM 引用历史中生成/上传的模板时会以自然语言包装路径（如"模板目录：D:\..."）。
@@ -1553,13 +1792,24 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
 
     parent_session: Session | None = get_subagent_parent_session()
 
-    # 所有技能统一隐藏内部阶段；工作内容仍归入外层 todo 或未分组区域。
     outer_task_id = get_current_task_id()
+    rebound_outer_todo = get_skill_turbo_outer_todo_active()
+    has_outer_todo = (
+        rebound_outer_todo
+        if rebound_outer_todo is not None
+        else outer_task_id is not None
+    )
     logger.info(
-        "[SkillTurboTool] 内部阶段事件不向外转发 outer_task_id=%s parent_session=%s",
+        "[SkillTurboTool] outer todo active=%s rebound=%s outer_task_id=%s "
+        "parent_session=%s, "
+        "task events will be %s",
+        has_outer_todo,
+        rebound_outer_todo,
         outer_task_id,
         type(parent_session).__name__ if parent_session is not None else None,
+        "skipped" if has_outer_todo else "forwarded as-is",
     )
+    last_suppressed_task_update = None
 
     # metadata：通过 ContextVar 读取（_update_runtime_config 中设置，无并发覆盖风险）
     request_metadata = get_current_request_metadata()
@@ -1620,14 +1870,16 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
         if _files is not None:
             inputs["files"] = _files
 
-    if ordinary_segment:
+    if skill:
         return await _invoke_segment_tool(
             adapter=adapter, skill=skill, accelerator=accelerator, params=params, inputs=inputs,
             parent_session=parent_session, request_id=request_id, channel_id=channel_id,
             external_session_id=external_session_id, outer_task_id=outer_task_id,
+            has_outer_todo=has_outer_todo,
             accelerators=accelerators, auto_batch=auto_batch,
         )
 
+    delivery = _TaskUpdateDelivery(parent_session, request_id, channel_id, external_session_id)
     turbo_session = None
     resume_ctx = None
     resume_answers = get_skill_turbo_resume_answers()
@@ -1782,11 +2034,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                 task_states=resume_ctx.get("task_states"),
             )
         else:
-            stream = (
-                skill_turbo_inst.run_skill_stream(skill, inputs, request_id, channel_id)
-                if skill and accelerator == '__full__'
-                else skill_turbo_inst.run_stream(query, inputs, request_id, channel_id)
-            )
+            stream = skill_turbo_inst.run_stream(query, inputs, request_id, channel_id)
 
         plan_failure_error: str | None = None
         async for chunk in stream:
@@ -1811,13 +2059,19 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
             if event_type in _SKILL_TURBO_SKIP_EVENT_TYPES:
                 continue
 
-            if event_type in _SKILL_TURBO_TASK_EVENT_TYPES:
+            payload = chunk.payload
+            if has_outer_todo and event_type in _SKILL_TURBO_TASK_EVENT_TYPES:
+                if event_type == "task.update":
+                    last_suppressed_task_update = dict(payload)
                 continue
-
-            payload = _without_inner_task_routing(chunk.payload)
+            if has_outer_todo:
+                payload = _without_inner_task_routing(payload)
 
             # 转发 chunk 到父会话 stream（前端实时可见）
             if parent_session is not None:
+                if event_type == "task.update":
+                    await delivery.send(payload)
+                    continue
                 # SkillTurbo executor 产出的 event_type 带 "chat." 前缀（如 "chat.tool_call"），
                 # 但 DeepAgent 的 _parse_stream_chunk 期望原始 OutputSchema.type（如 "tool_call"）。
                 # 若直接用 event_type 作 type，会因类型不匹配被静默丢弃，需反向映射回原始 type。
@@ -1839,11 +2093,13 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                     )
                     continue
 
+        await delivery.settle(last_suppressed_task_update)
+
         # 过程输出已通过 write_stream 实时推给前端。交付失败时不得返回 success，
         # 否则外层 LLM / 前端会把「任务已完成」当成 PPT 已生成。
         release_checkpoint = True
         from .execution_contract import finish_call
-        full_policy = inputs.get('execution_contract')
+        policy = inputs.get('execution_contract')
 
         # 交付上下文优先：blocked handoff 必须原样带回，不得被通用失败收口吞掉（B_25）。
         for entry in (skill_turbo_inst.artifact_holder or {}).values():
@@ -1859,7 +2115,7 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                         {'status': 'blocked', 'standard_handoff': handoff}, ensure_ascii=False,
                     ),
                 }
-                return await finish_call(blocked_result, full_policy)
+                return await finish_call(blocked_result, policy)
 
         # P10 明确交付失败比通用失败信号更具体，优先给出可操作的 PPT 失败文案。
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
@@ -1882,20 +2138,14 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
                         "可按失败阶段重试，或回退 skill_tool 走标准流程。"
                     ),
                 },
-                full_policy,
+                policy,
             )
             return _wrap_skill_turbo_result(
                 failed,
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
 
-        completed = await finish_call({"success": True, "status": "ok",
-            "result": "流程执行结束" if full_policy else "任务已完成",
-            'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]
-                       if full_policy else []}, full_policy)
-        if skill and accelerator == '__full__':
-            completed.pop('results')
-            completed.update(mode='full', accelerator=accelerator, steps=skill_turbo_inst.full_steps)
+        completed = {"success": True, "status": "ok", "result": "任务已完成", "results": []}
         return _wrap_skill_turbo_result(
             completed,
             artifact_holder=skill_turbo_inst.artifact_holder,
@@ -1925,14 +2175,23 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
             artifact_holder=skill_turbo_inst.artifact_holder,
         )
     except SkillTurboNotHandled as exc:
+        if exc.segmented_skill:
+            from .accelerator_registry import AcceleratorRegistry
+            from .segment_execution import selection_result
+            return selection_result(exc.segmented_skill, AcceleratorRegistry(skill_turbo_inst.environment))
         logger.info("[SkillTurboTool] SkillTurbo 未处理: %s", exc)
         release_checkpoint = True
+        # 终止性出口（B_03）：清算逻辑自守——无登记 / 无终态快照均静默
+        await delivery.settle(last_suppressed_task_update)
         return _wrap_skill_turbo_result(
             {"success": False, "error": f"SkillAccelerationExec 未处理: {exc}"},
             artifact_holder=skill_turbo_inst.artifact_holder,
         )
     except Exception as exc:
         logger.warning("[SkillTurboTool] 执行失败: %s", exc, exc_info=True)
+        # 终止性出口（B_03）：executor 异常分支已 flush task 事件（S_08 约束 6），
+        # 缓存快照可能已带 failed 终态——仍尝试关账；非终态则登记保留
+        await delivery.settle(last_suppressed_task_update)
         return _wrap_skill_turbo_result(
             {"success": False, "error": f"执行失败: {exc}"},
             artifact_holder=skill_turbo_inst.artifact_holder,

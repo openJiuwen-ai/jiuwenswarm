@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_05 |
 | 状态 | 当前实现的真实描述（含未装配遗留的登记） |
-| 修订日期 | 2026-12-07 |
+| 修订日期 | 2026-12-22 |
 | 关联模块 | `jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（code 侧装配 rail，~290 行）<br>`jiuwenswarm/agents/harness/code/tools/code_todo_tools.py`（四子类，115 行）<br>`jiuwenswarm/agents/harness/code/prompt/code_todo_tool_prompts.py`（CC 对齐描述与 schema，174 行）<br>`jiuwenswarm/agents/harness/flash/tools/flash_todo.py`（UnifiedTodoTool 4 合 1，222 行）<br>`jiuwenswarm/agents/harness/flash/rails/flash_todo_rail.py`（flash 侧挂载 rail，310 行）<br>`jiuwenswarm/agents/harness/flash/permissions/tool_policy_projection.py`（统一名权限投影，~95-126）<br>`jiuwenswarm/agents/harness/common/tools/todo_compat.py`（openjiuwen 兼容 shim + 持久提醒，404 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_resume.py`（持久提醒 / 代际 token / 续跑词汇层，476 行）<br>`jiuwenswarm/agents/harness/common/tools/user_todo_tool.py`（用户个人待办，400 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_toolkits.py`（markdown 行式工具链，**未装配遗留**，367 行） |
 | 装配点 | code：`server/runtime/agent_adapter/interface_code.py` `_build_code_task_planning_rail()`（~885）+ `agents/swarm/providers/code_rails.py`（~434，swarm 编排路径）<br>flash：`server/runtime/agent_adapter/interface_flash.py` `_build_task_planning_rail()`（~994，替换 stock `TaskPlanningRail` 的 4→1 位点）<br>compat：`interface_deep.py` 模块级 `install_todo_modify_compat_patch()`（~744，import 时执行，详见 [[S_01]]）<br>user_todos：`interface_code.py` 工具构建映射 `"user_todos" → _build_user_todos_tool`（~309/~1593）+ `agents/swarm/providers/tools.py` `build_user_todos`（~565）+ `resources/config*.yaml` 三份的工具清单 |
 | 消费点 | 前端 `channels/web/frontend/src/utils/toolProtocol.ts`（工具名白名单 + `todo_` 前缀兜底）、`AvatarPermEditor.tsx`（权限编辑器列五个历史名）、subagent 展示层（`includes('todo')` 宽匹配） |
@@ -68,11 +68,9 @@ create 的 todos 项要求非空 content，id 可选：模型提供时保留，�
 
 430正文由Flash本仓中英文常量提供，运行时与离线注册表共用，明确活动计划继续/追加使用todo(action=modify)，显式替换使用plan_action=new/rebuild；不再从SDK正文做工具名或整句替换。正文迁移不撤销创建保护，也不改变取消回执和版本事件配对。
 
-拒答后的取消更新优先使用修改引擎返回的提交快照，不重新读取另一并发提交。默认 legacy 保持原字段与展示；显式 versioned 时连同该快照的 todo_meta 发送，无法确认快照时不发送无版本替代包。提交结果标记 unknown 的异常不得转换成“校验拒绝、未提交”提示。
+拒答取消仅使用修改引擎的提交结果，失败不宣告已取消。仅因续跑而打开的段只关段，不扩大取消范围。状态为 unknown 时不假设未写入，恢复按所属会话读取。
 
-深适配器将 `todo.updated` 的 OutputSchema 转为出站事件时，保留生产方已提供的可选 todo_meta；转换器不重新读取快照或生成版本，legacy 输入不增加该字段。
-
-直接继承 `DeepAgentRail`（priority=90，替换旧的 `ConcurrentSafeTaskPlanningRail`）：**不做 TaskPlan 同步、不实现 after_task_iteration**——TaskPlan 同步与推进提醒在 flash 有意丢弃；但 **close nudge（[[S_03]] 机制）已接入**：构造 `TodoCloseGate(_UNIFIED_TODO_NAME)`（@60），before_invoke 重置 gate → before_model_call `_close_gate.arm` → after_model_call `_close_gate.attach`（文本收尾被替换为一次内部 todo 调用）→ before_tool_call 拦截 nudge 工具调用并注入消息 → after_tool_call 加载 in_progress 条目。挂载面 = init 建引擎并注册统一工具、before/after_model_call 提示注入与 nudge 装挂、before/after_tool_call nudge 拦截与加载、uninit 反注册。任务段事件（task.start / task.complete / task.update）已接入，见 N23；仍未启用的是 TaskPlan 同步与推进提醒。
+Flash 适配器实例化后将子类流式出口绑定至 FlashTodoRail。显式禁用 Todo 时不绑定任务生产者，保留通用流处理。收尾预算和正文控制见 S_03 第 10 节。
 
 **N9 四引擎共享一把锁，引擎永不单独注册**
 init 建四个 openjiuwen 引擎实例（create/list/get/modify，共享**单个** `TodoLockManager`），仅 `UnifiedTodoTool` 进 `ability_manager`。modify 引擎实例化的实为 `CompatibleTodoModifyTool`（N13 的 monkeypatch 换类后的产物）——容忍 deleted/canceled 状态变体。
@@ -93,16 +91,21 @@ modify 的 update/append 必须提供 `todos` 数组，单项修改也使用数�
 
 **兜底**：进行中项连续 12 次（`stale_work_tool_threshold`）非 todo 工具调用没有 todo 更新、且最近的带序号声明没有对应到它时，注入一次陈旧核对文案，并写明「仍在执行则无需改动状态」——防止模型为了让提醒消失而提前标 completed。「最近一次声明一致」只对那次声明对应的任务有效：本轮没有步骤声明、或进行中的任务换了，该判定即失效（否则旧的「一致」会一直挡住陈旧兜底）；判定一致时陈旧计数从零开始。陈旧提醒只针对最新快照里进行中的普通任务（排除持久提醒项，续跑会话以懒加载到的快照为准）；`_open_todos` 仍只记录经 todo 回执确认的进行中项，拒答时取消的仍是这一批，不因续跑懒加载而扩大；收尾催办与「本轮仍未完成的待办」后缀依据的未完成清单（`_unfinished_todos`）在懒加载后按读到的同一份快照刷新（`_refresh_unfinished`）——续跑请求在 `before_invoke` 里就加载任务，即使首轮直接用文字收尾、本轮没碰过 todo 工具，未完成项同样会被催办；新问题不读取上一轮的任务列表，不会被旧任务催办（续跑的判定见 N23）。
 
-**自动纠正优先于提醒**：声明项为 pending 且不是进行中项时，守卫先经修改引擎（`engines["modify"].invoke({"action": "update", …})`，与拒答取消同一入口）在同一次 update 里把原进行中项退回 pending、声明项置 in_progress——这是对模型已声明切换的落实，不是按顺序推进。「开始另一项」不等于「上一项已完成」：退回待办保留它的未完成状态，是否完成仍由模型明确操作，收尾时它仍按未完成任务催办；随后复用 `_apply_rows` 刷新跟踪状态并按 N23 映射任务段事件（先 complete 后 start，再发快照），并用同一份已提交快照补发 `todo.updated`（不经工具调用流程的写入不会触发流式 rail 的 todo.updated，部分前端渠道的任务列表只认它），后续正文归进声明项的任务卡，不再注入不一致提醒。有任务让位时，下一轮 430 段末尾改为提醒一次（`advance` 文案，不占不一致提醒的轮次预算）：上一项已退回待办，确已完成请在下一次 todo(action=modify) 里标为 completed，未完成则保持待办；注入前按最新任务卡复核，上一项已不是待办（模型已标完成或取消）时不再注入。修改引擎缺失、调用异常、回执没有已提交快照或 todo 被禁用时退回「只提醒」。已 completed / cancelled 的声明项、持久提醒项与序号越界不自动处理（提醒置为进行中会被修改引擎清掉保护标记，声明指向提醒时改为提醒模型改回执行步骤）。切换当轮的正文在检测之前已经输出，会留在上一项的任务段里（每次切换至多一轮）。
+**自动纠正优先于提醒**：声明项为 pending 且不是进行中项时，守卫先经修改引擎（`engines["modify"].invoke({"action": "update", …})`，与拒答取消同一入口）在同一次 update 里把原进行中项退回 pending、声明项置 in_progress——这是对模型已声明切换的落实，不是按顺序推进。「开始另一项」不等于「上一项已完成」：退回待办保留它的未完成状态，是否完成仍由模型明确操作，收尾时它仍按未完成任务催办；随后通过同一已提交快照入口产生有序任务段和唯一列表，后续正文归进声明项的任务卡，不再注入不一致提醒。有任务让位时，下一轮 430 段末尾改为提醒一次（`advance` 文案，不占不一致提醒的轮次预算）：上一项已退回待办，确已完成请在下一次 todo(action=modify) 里标为 completed，未完成则保持待办；注入前按最新任务卡复核，上一项已不是待办（模型已标完成或取消）时不再注入。修改引擎缺失、调用异常、回执没有已提交快照或 todo 被禁用时退回「只提醒」。已 completed / cancelled 的声明项、持久提醒项与序号越界不自动处理（提醒置为进行中会被修改引擎清掉保护标记，声明指向提醒时改为提醒模型改回执行步骤）。切换当轮的正文在检测之前已经输出，会留在上一项的任务段里（每次切换至多一轮）。
 
 提醒注入侧：todo 禁用、waiting/stopped 或 430 段缺失时不注入。文案按 builder 语言出中英两版，引用任务只用 `content`，不暴露英文 id。以数字开头且带空白的步骤名（如「5 页大纲」）无法与序号区分，依赖轮次预算与注入前复核收敛；自动纠正同样受此歧义影响，由「声明项必须仍是 pending」限制一次误判的范围。一致性判定与自动改写都只看普通任务：持久提醒项不算进行中项、不会被标完成；续跑懒加载的行保留 `meta_data`，保证该判定在续跑会话里同样生效。
 
-**N23 任务段事件：todo 状态 → task.start / task.complete / task.update，只发事件不改状态**
-relay-claw 把正文归进任务卡要两个条件同时成立：`task.start` 打开任务段（前端任务栈），且 `task.update` 快照里有进行中项（快照里没有进行中项时它会剥掉正文上的任务上下文）。`FlashTodoRail.after_tool_call` 在统一 todo 工具 create / modify 成功后，按前后两份快照映射转换，分两趟遍历、与各项在列表里的先后无关：第一趟只处理已结束项——发 `task.complete`（completed → `succeeded`，cancelled 与被删除 → `skipped`；待办直接结束的先补 `task.start`，对齐 [[S_02]] 铁律 4；已开始的项退回待办（in_progress → pending，如自动切换时让位）时关闭其任务段，状态记为 `skipped`、不记作完成）；第二趟才为新进行中项发 `task.start`；最后发全量 `task.update`（排除持久提醒项；`task_index` 从 0 起，与 deep 一致；`tasks[].task_id` 带 `todo:` 前缀而 deep 为裸 id，relay-claw 的 `canonicalRelayClawTaskId` 对两种写法归一后相同）。
+**N23 主计划快照和任务段**
 
-start 的时机：create 轮工具自动置进行中的首项，以及本 invoke 首份快照里已在进行中的项（续跑会话），都不立即发 start，而由首个非 todo 工作工具调用后的懒启动补发（`_lazy_start_open_tasks`；create 与首个工作工具同批调用而工作工具先结束时，create 回调拿到快照后立即补发，不必等下一个工作工具；列表未加载时经 list 引擎读一次。懒加载只在续跑类请求里进行：`before_invoke` 按 `ctx.inputs.query` 判定（`_is_resume_turn`），交互应答（卡片作答、权限确认后的恢复）或用户原文命中 `is_resume_user_query`（「继续」「接着做」等短语）才算续跑。flash 模式的请求不切换 todo 代际（prepare hook 只对 agent / agent.plan 生效），上一轮留下的任务会留在磁盘上；新问题不读取它们，旧任务不重开任务段、不进入未完成清单，也不参与步骤声明比对，模型在本轮调用 todo 工具后照常按回执处理。打字确认（如「可以，开始生成吧」）不算续跑，任务卡要等模型更新状态时才重新亮起。本请求尚未发过任务快照时，把读到的快照以 `task.update` 同步给前端——不论列表是这里加载的还是被步骤声明检查提前加载的，因为正文归属还要求快照里有进行中项；todo 回执、自动切换或这里任一处发过之后不再重复）——否则「只建待办 + 回复用户」的正文会被吞进任务段。只有 modify 快照里「从未进行中变为进行中」的项才在 todo 回调点立即发。
+Flash 无需向 Turbo 单独传递待办状态。公共 StreamEventRail 在调用 `skill_acceleration_exec` 时按 [[S_20]] 判断外层计划的进度展示优先级。持久提醒不参与判断。
 
-计数与失败：已打开 / 已关闭集合按请求重置（前端任务栈按流）；同一项同一段内 start 至多一次，已收口的项在后续快照里仍是已结束状态时不重复发 complete，已完成项被改回进行中时重新打开任务段并重新计时；本 invoke 开始前就已结束的项不重放 complete。发射走 `_write_control`（失败仅 debug 日志，fail-open）；失败的 todo 调用不发事件。拒答路径：有经 todo 回执确认的进行中项时，仍是取消后收口；没有时（续跑会话的任务段只由懒启动打开）只对已打开且未收口的任务段补发 `task.complete`（`skipped`），不改任务状态，停止提示才落在回答气泡。守卫 N22 只改提示词，与本条互不影响。
+Flash 主会话从已提交结果的 todo_snapshot 取得计划与版本。显式恢复才可读取权威文件。查询、失败或无变化不刷新执行计划。同一份接纳快照先过滤旧代。N22 步骤守卫保留完整顺序和提醒标记，声明指向提醒时只提示，不自动切换。任务事件和统计另行排除个人提醒，任务索引从 0 连续编号，保留取消行与 activeForm，四类状态总数等于可见行数。用户停止仅停止执行，后续“继续”按原计划恢复。
+
+`FlashTaskPlan` 在调用范围内管理已接受版本、已写列表和已写段边界。会话锁覆盖接纳、守卫集合替换、组帧和有界写出，工具执行不持锁。旧版本和过期计划不得修改内存或产生事件。原生交互的内层控制器未继承外层调用上下文时，前置钩子必须核对会话和请求号，并在回调共享的 extra 中记录本轮标记。后置钩子不得按会话号重新绑定迟到回执。同版冲突须回查。写出失败按已写前缀恢复，不能重复开关已确认的段。
+
+未写出的段边界与待同步列表分开保存。再次收到同版、更新版快照或工作回调时，依次补写可重试的边界和最新列表，保留原段号与时间。若写入结果不确定，跳过该帧。开段结果不确定时一并跳过对应的关段。换计划时只允许补关已确认打开的旧段，不得在新计划重开旧段。见 [[B_30]]。
+
+创建首项、恢复时先发布列表，实际工作后才开段。工作与创建同批且工作先返回时在列表后补开。明确切换时先关旧段再开新段，最后发布列表。当前修改直接完成或取消未开段项时补一对边界。成功为 succeeded，取消、退回、删除已开段项为 skipped。重开重新计时，纯文案变化不重开。列表和边界分别去重。任务帧只通过 S_20 的 publish_tasks 写出。
 
 ### 2.3 common 支线一：兼容 shim 与持久提醒（todo_compat + todo_resume）
 
@@ -110,10 +113,15 @@ start 的时机：create 轮工具自动置进行中的首项，以及本 invoke
 `install_todo_modify_compat_patch()` 以模块级标志防重入；在 `interface_deep.py` **模块 import 时**执行，必须早于任何 `TodoModifyTool` 实例化（flash 的 modify 引擎因此天然拿到兼容类）。装配时序与双命名空间换类细节归 [[S_01]]；本条在 S_05 的意义是：flash 统一工具的 modify 通道 = 兼容类的入口。
 
 **N14 持久提醒双视图**
+
+Flash 的统一 todo 工具仅管理执行计划。FlashTodoRail 从普通输入或首次交互输入提取用户原话，供本轮收尾使用。Flash 按工具参数管理计划，不依据用户原话中的提醒关键词拦截或改写任务。Flash 不挂载九问个人待办与定时工具，OfficeAce 的定时任务由宿主调度工具处理。已有 persistent 行在事务内对执行引擎不可见，写回时按原记录保留，不进入新计划、步骤编号、催办或任务事件。下述个人提醒规则适用于仍启用该功能的模式。
+
 `filter_todos_for_execution`（执行地图视图，TaskExecutionRail 绑定用）**排除** persistent 标记条目；`filter_todos_for_display`（list/read 视图）**保留**（persistent 无条件保留，非 persistent 按代际 token 过滤）。"记一条待办"永远不进执行地图，但 todo_list 可见。快照面（`snapshot_includes_persistent_todos`）：list/get 恒展示；create 仅当产物含 persistent 条目；modify 仅当目标 id 命中 persistent——技能计划自身的快照留在执行地图上。
 
 **N15 删除意图判定：动词 + 名词共现**
 持久提醒仅当用户**点名删除**或**清全部**时才移除。`user_query_drops_reminder` 要求删除动词（删/去掉/不要了/移除/清空/退掉/划掉…）与「待办/提醒」名词**共现**，或命中显式短语（取消待办/不要这条提醒…）；**「取消」单独出现判为放弃执行计划，不带走提醒**。`user_query_drops_all_reminders` 在此之上再要求清全标记（都删/全删/所有待办/待办都…）——单独的「都」太宽。
+
+删除保护按 [[S_01]] N8 对修改前的全部提醒判定。始终以用户原话为准，按省略日期的标题删除时要求明确的指令和唯一匹配。允许删除后附带核对要求。
 
 **N16 代际重打**
 `CompatibleTodoModifyTool._update_todos` 更新条目时**重打 generation_token**——被修改的旧代条目重新归入当代，续跑轮可见（否则修改动作本身会把条目"改丢"）。
@@ -152,7 +160,7 @@ start 的时机：create 轮工具自动置进行中的首项，以及本 invoke
 | `filter_todos_for_execution` / `filter_todos_for_display` | `common/tools/todo_resume.py` | TaskExecutionRail（[[S_02]]）/ StreamEventRail |
 | `is_backlog_todo_query` / `user_query_drops_reminder` / `user_query_drops_all_reminders` | `common/tools/todo_resume.py` | agent_adapter prepare hooks / todo_compat |
 | `bump_todo_generation_token` / `get_todo_generation_token` | `common/tools/todo_resume.py` | prepare hook（生产）/ 广播层（消费） |
-| `remember_turn_user_query` / `read_turn_user_query` | `common/tools/todo_resume.py` | prepare hook（写）/ todo_compat（读） |
+| `remember_turn_user_query` / `read_turn_user_query` | `common/tools/todo_resume.py` | FlashTodoRail 或原 prepare hook（写）/ todo_compat（读） |
 | `has_active_todo_items` / `is_resume_user_query` / `format_todo_snapshot_lines` / `build_interrupt_resume_*` / `todo_create_blocked_message` / `todo_create_read_failed_message` | `common/tools/todo_resume.py` | 中断续跑与 todo_create 守门文案（中断交互域消费） |
 | `user_todos` 工具 + `get_decorated_tools()` + `set_global_workspace_dir` / `set_global_channel_id` / `set_created_by` | `common/tools/user_todo_tool.py` | `interface_code._build_user_todos_tool` / `swarm build_user_todos` |
 | `TodoToolkit` / `get_tools()`（**未装配**） | `common/tools/todo_toolkits.py` | 无生产消费（R1） |
@@ -180,7 +188,7 @@ start 的时机：create 轮工具自动置进行中的首项，以及本 invoke
 `interface_deep` import → `install_todo_modify_compat_patch()`（幂等）→ openjiuwen 命名空间 `TodoModifyTool = CompatibleTodoModifyTool` → flash 的 modify 引擎实例化时即兼容类（deleted/canceled 容忍）。细节归 [[S_01]]。
 
 **P5 持久提醒生命周期**
-用户说「记一条待办」→ prepare hook `remember_turn_user_query` 存轮次 query → `TodoCreateTool.invoke`（被 patch）读 turn query → `is_backlog_todo_query`：命中 backlog 标记（添加待办/记个待办/提醒我…）且**无** execute-now 标记（现在就做/马上做/开始执行…）→ `persist_backlog_create`：状态改 pending + `mark_persistent_todo` + 去 execute-now 提示 → 后续轮：prepare hook bump token，旧代条目被代际过滤，但 `filter_todos_for_display` 保留 persistent / `filter_todos_for_execution` 排除 → 新计划 `todo_create` 整文件替换时 `restore_persistent_reminders` 回填活跃提醒 / `todo_list` 的 `merge_persistent_list_items` 合并被 generation 过滤掉的提醒 → 用户点名删除或清全部（N15 判定）→ `_delete_todos` / `_cancel_todos` 解除豁免。
+启用个人提醒的模式下，用户说「添加一个待办」→ prepare hook `remember_turn_user_query` 存轮次 query → `TodoCreateTool.invoke`（被 patch）读 turn query → `is_backlog_todo_query`：命中 backlog 标记（添加待办/记个待办/提醒我…）且**无** execute-now 标记（现在就做/马上做/开始执行…）→ `persist_backlog_create`：状态改 pending + `mark_persistent_todo` + 去 execute-now 提示 → 后续轮：prepare hook bump token，旧代条目被代际过滤，但 `filter_todos_for_display` 保留 persistent / `filter_todos_for_execution` 排除 → 新计划 `todo_create` 整文件替换时 `restore_persistent_reminders` 回填活跃提醒 / `todo_list` 的 `merge_persistent_list_items` 合并被 generation 过滤掉的提醒 → 用户点名删除或清全部（N15 判定）→ `_delete_todos` / `_cancel_todos` 解除豁免。
 
 **P6 user_todos 流**
 adapter 构建时 `set_global_workspace_dir` + `set_global_channel_id`（cron 上下文）→ 请求级 ContextVar set → 模型调 `user_todos`（六动作）→ YAML frontmatter markdown 读写 → 返回 dict。ImportError 时工具整体 skip（不阻断 agent）。
@@ -224,7 +232,7 @@ adapter 构建时 `set_global_workspace_dir` + `set_global_channel_id`（cron �
 7. **user_todos 新增动作** → `UserTodosParams` + `_handle_user_todos` 分发 + 工具描述同步（域界声明勿删，N20）
 8. **调 code 提醒阈值** → 三个构造参数（`task_reminder_turns_since_management` / `task_reminder_turns_between_reminders` / `max_tracked_task_reminder_sessions`）有默认值，改默认需评估附件注入频率对上下文占用的影响
 9. **改规则 1 声明格式或守卫判定** → 同步 `FlashTodoRail` 的 `parse_step_declaration` 正则（中英）与 `resolve_step_declaration` 文案，并跑 `test_flash_todo_step_guard.py`；自动纠正必须与拒答取消共用同一修改引擎和 `_apply_rows`，不得绕过引擎直接写 todo.json；调阈值只动构造参数默认值（`step_warning_rounds` / `stale_work_tool_threshold`，不进配置），评估提醒频率对上下文占用的影响（N22）
-10. **改 flash 的任务段事件** → 同步核对 relay-claw 的消费条件：`task.start` / `task.complete` 必须带 `task_id`，正文归属还依赖 `task.update` 快照里的进行中项；转换顺序保持先关后开，create 与续跑的首个 start 保持懒启动（N23），懒加载只在续跑类请求里进行（改续跑判定口径时同步 `_is_resume_turn` 的用例）、懒启动打开的任务段在拒答路径也要收口，跑 `test_flash_todo_task_segments.py` 与 `test_flash_todo_close_nudge.py`
+10. **改 flash 的任务段事件** → 同步核对 relay-claw 的消费条件：`task.start` / `task.complete` 必须带 `task_id`，Flash 正文归属跟随实际打开的任务段；转换顺序保持先关后开，create 与续跑的首个 start 保持懒启动（N23），懒加载只在续跑类请求里进行（改续跑判定口径时同步 `_is_resume_turn` 的用例）、懒启动打开的任务段在拒答路径也要收口，跑 `test_flash_todo_task_segments.py` 与 `test_flash_todo_close_nudge.py`
 
 ## 9. 与其它 spec 的关系
 
