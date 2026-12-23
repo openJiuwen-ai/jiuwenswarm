@@ -9,8 +9,6 @@ import subprocess
 import socket
 import sys
 from dataclasses import replace
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +16,7 @@ from quality_observation import TREE_HOLD, wait_until
 from test_functional_boundaries import command, successful
 from test_functional_lifecycle import ready
 
-from jiuwenbox.enclio import Endpoint, LiteSandboxEngine, Mount, Network, RunResult, SandboxPolicy
+from jiuwenbox.enclio import Endpoint, LiteSandboxEngine, Mount, Network, SandboxPolicy
 from jiuwenbox.enclio._engine import _Output, _notify, _read_result
 
 
