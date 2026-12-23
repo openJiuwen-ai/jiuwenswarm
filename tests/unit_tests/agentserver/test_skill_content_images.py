@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -259,6 +260,61 @@ def test_rewrite_skips_fenced_code_block_images(manager: SkillManager) -> None:
     assert "/file-api/download?token=" in out
     assert "session_id=sess-fence" in out
     assert "```md\n![code](assets/flow.png)\n```" in out
+
+
+def test_rewrite_skips_parent_traversal_image(manager: SkillManager) -> None:
+    skill_dir = manager._skills_dir / "visual-doc"
+    _write_skill(skill_dir, name="visual-doc", body="x")
+    (skill_dir / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    out = rewrite_skill_markdown_images(
+        "![up](../logo.png)",
+        skill_name="visual-doc",
+        version=None,
+        content_root=skill_dir,
+        session_id="sess-traversal",
+    )
+    assert out == "![up](../logo.png)"
+
+
+def test_rewrite_keeps_dot_prefixed_directory_image(manager: SkillManager) -> None:
+    skill_dir = manager._skills_dir / "visual-doc"
+    _write_skill(skill_dir, name="visual-doc", body="x")
+    hidden_dir = skill_dir / ".images"
+    hidden_dir.mkdir()
+    (hidden_dir / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    out = rewrite_skill_markdown_images(
+        "![dot](.images/a.png)",
+        skill_name="visual-doc",
+        version=None,
+        content_root=skill_dir,
+        session_id="sess-dot",
+    )
+    assert "/file-api/download?token=" in out
+    token = unquote(out.split("token=")[1].split("&")[0].split(")")[0])
+    payload = validate_file_download_token(token)
+    assert payload is not None
+    assert payload.get("relative_path") == ".images/a.png"
+
+
+def test_rewrite_strips_only_dot_slash_prefix(manager: SkillManager) -> None:
+    skill_dir = manager._skills_dir / "visual-doc"
+    _write_skill(skill_dir, name="visual-doc", body="x")
+    assets = skill_dir / "assets"
+    assets.mkdir()
+    (assets / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    out = rewrite_skill_markdown_images(
+        "![a](./assets/a.png) ![b](././assets/a.png)",
+        skill_name="visual-doc",
+        version=None,
+        content_root=skill_dir,
+        session_id="sess-prefix",
+    )
+    assert out.count("/file-api/download?token=") == 2
+    for part in out.split("![")[1:]:
+        token = unquote(part.split("token=")[1].split("&")[0].split(")")[0])
+        payload = validate_file_download_token(token)
+        assert payload is not None
+        assert payload.get("relative_path") == "assets/a.png"
 
 
 @pytest.mark.asyncio
