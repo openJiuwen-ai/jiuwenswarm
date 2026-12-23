@@ -3,12 +3,14 @@
 import argparse
 import hashlib
 import json
+import logging
 import subprocess
 import tempfile
 from pathlib import Path
 
 from wheel.wheelfile import WheelFile
 
+LOGGER = logging.getLogger(__name__)
 WINDOWS_BINARIES = {".pyd", ".dll", ".exe"}
 
 
@@ -55,13 +57,20 @@ def sign_transcription(
     stage: Path | None = None,
     repack: Path | None = None,
 ) -> None:
-    wheels = list((resources / "bilibili-transcription").glob("pywhispercpp-*.whl"))
+    folder = resources / "bilibili-transcription"
+    wheels = sorted(folder.glob("pywhispercpp-*.whl"))
     if not wheels:
+        LOGGER.warning("No pywhispercpp wheel in %s, skipping transcription signing", folder)
         return
-    wheel, = wheels
+    if len(wheels) > 1:
+        names = ", ".join(path.name for path in wheels)
+        raise ValueError(f"Multiple transcription wheels in {folder}: {names}")
+    wheel = wheels[0]
     manifest = resources / "bilibili-transcription.json"
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    artifact = next(item for item in data["runtimes"] if item["filename"] == wheel.name)
+    artifact = next((item for item in data["runtimes"] if item["filename"] == wheel.name), None)
+    if artifact is None:
+        raise ValueError(f"No entry for {wheel.name} in {manifest}")
     if hashlib.sha256(wheel.read_bytes()).hexdigest() != artifact["sha256"]:
         raise ValueError(f"Unexpected transcription wheel checksum: {wheel.name}")
 

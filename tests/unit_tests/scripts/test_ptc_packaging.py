@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from jiuwenswarm.common.ptc_config import _TRUE_STRINGS, apply_ptc_bundle_marker
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 PTC_BUILD_MODULE = PROJECT_ROOT / "scripts" / "build-ptc-v8.psm1"
 PTC_MACOS_HELPER = PROJECT_ROOT / "scripts" / "build-ptc-v8.sh"
@@ -280,11 +282,9 @@ def test_electron_reuse_backend_preserves_packaged_ptc_capability(
         assert (backend / ".ptc-enabled").is_file() == build_enabled
 
 
-@pytest.mark.parametrize("marker", ["true", "PTC native runtime enabled", "false", ""])
+@pytest.mark.parametrize("marker", [*sorted(_TRUE_STRINGS), "PTC native runtime enabled", "false", ""])
 @pytest.mark.parametrize("override", ["", "false"])
 def test_electron_ptc_marker_matches_frozen_backend(tmp_path: Path, marker: str, override: str) -> None:
-    from jiuwenswarm.common.ptc_config import apply_ptc_bundle_marker
-
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js is required to verify the Electron startup helper")
