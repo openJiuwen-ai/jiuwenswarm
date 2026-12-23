@@ -21,7 +21,10 @@ WS_URL = "ws://localhost:20000/ws?user_id=smoke-user"
 
 
 def note(msg):
-    logger.info(msg, flush=True)
+    # ``logging.Logger.info()`` has no ``flush`` keyword (that is ``print``'s);
+    # passing it raises TypeError on the very first call. StreamHandler already
+    # flushes after every emitted record.
+    logger.info(msg)
 
 
 class Client:
@@ -151,6 +154,10 @@ async def main():
              f"idle frame seen={saw_idle} (revision={idle_revision}); chat.final seen={saw_final}")
         note(f"[smoke] processing_status revisions: {revisions}; unversioned frames: {unversioned}")
 
+        # Collected across both rounds; round-2 failures below must land here,
+        # so the list has to exist before the round-2 assertions run.
+        failures: list[str] = []
+
         # Round 2 (steering): new busy must carry a revision above round 1's idle.
         send2 = await client.request("chat.send", {
             "session_id": sid,
@@ -192,7 +199,6 @@ async def main():
              f"runtime.is_processing={runtime.get('is_processing')} "
              f"recovery_pending={runtime.get('recovery_pending')}")
 
-        failures = []
         if not saw_busy:
             failures.append("no versioned busy frame")
         if not saw_idle:
