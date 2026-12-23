@@ -470,8 +470,14 @@ async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_
     if (child && (child.exitCode !== null || child.signalCode !== null)) {
       throw new Error(`Service for ${url} exited with code ${child.exitCode ?? `signal ${child.signalCode}`}`);
     }
+    // Bound the request itself by the remaining budget: a gateway that accepts
+    // the connection but never answers would otherwise hold the loop past the
+    // deadline, since the deadline is only re-checked between iterations.
+    const remaining = Math.max(1, deadline - Date.now());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remaining);
     try {
-      const response = await net.fetch(url);
+      const response = await net.fetch(url, { signal: controller.signal });
       if (response.ok) {
         const payload = await response.json();
         const ready = payload?.data?.agent_ready ?? payload?.agent_ready;
@@ -479,6 +485,8 @@ async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_
       }
     } catch {
       // Gateway may still be binding or closing connections; retry until deadline.
+    } finally {
+      clearTimeout(timer);
     }
     if (Date.now() >= deadline) {
       throw new Error(`Timed out waiting for agent readiness at ${url}`);
