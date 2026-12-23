@@ -100,7 +100,7 @@ class HookMatcher:
 
         query: 主要匹配字段（PreToolUse 时为 tool_name，SessionStart 时为 source）
         """
-        pattern = self.matcher.strip()
+        pattern = self.matcher.strip() if isinstance(self.matcher, str) else "*"
         if pattern == "*" or pattern == "":
             return True
 
@@ -190,10 +190,21 @@ def load_hooks_config(config_base: dict | None = None) -> HooksConfig:
                 msg = "hooks config: entry in event %s expects a dict, got %s"
                 logger.warning(msg, event.value, type(entry).__name__)
                 continue
-            matchers.append(HookMatcher(
-                matcher=entry.get("matcher", "*"),
-                hooks=entry.get("hooks", []),
-            ))
+            raw_matcher = entry.get("matcher", "*")
+            if raw_matcher is None:
+                raw_matcher = "*"
+            if not isinstance(raw_matcher, str):
+                msg = "hooks config: matcher in event %s expects a str, got %s"
+                logger.warning(msg, event.value, type(raw_matcher).__name__)
+                continue
+            raw_hooks = entry.get("hooks", [])
+            if raw_hooks is None:
+                raw_hooks = []
+            if not isinstance(raw_hooks, list):
+                msg = "hooks config: hooks in event %s expects a list, got %s"
+                logger.warning(msg, event.value, type(raw_hooks).__name__)
+                continue
+            matchers.append(HookMatcher(matcher=raw_matcher, hooks=raw_hooks))
         if matchers:
             events[event.value] = matchers
 
