@@ -822,7 +822,10 @@ async def _run_interactive_loop(
                             f"{primary.get('question') or primary.get('message', 'Input needed')}\n"
                         )
 
-                    answer = (await asyncio.to_thread(input, "> ")).strip()
+                    try:
+                        answer = (await asyncio.to_thread(input, "> ")).strip()
+                    except EOFError:
+                        return 0
                     # Map numeric input or label text to the option's value.
                     # E.g. "1" → "approve", "Approve" → "approve", "批准" → "approve"
                     selected = answer

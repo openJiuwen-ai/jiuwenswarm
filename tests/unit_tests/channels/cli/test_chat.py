@@ -488,6 +488,35 @@ class TestInteractiveLoop:
         assert sent[-1]["params"]["request_id"] == "call-null-opts"
 
     @pytest.mark.asyncio
+    async def test_interactive_eof_exits_cleanly(self):
+        from jiuwenswarm.channels.cli.chat import _run_interactive_loop
+
+        question = {
+            "request_id": "call-eof",
+            "source": "ask_user_interrupt",
+            "questions": [{"question": "Which?", "options": [{"label": "A"}]}],
+        }
+        client = await self._make_connected_client([
+            {"type": "event", "event": "chat.ask_user_question", "payload": question},
+        ])
+        sent = []
+
+        async def record(frame):
+            sent.append(frame)
+
+        request = {
+            "type": "req", "id": "r1", "method": "chat.send", "is_stream": True,
+            "params": {"session_id": "s1", "query": "hi", "mode": "code.normal"},
+        }
+        with (
+            patch.object(client, "send_request", record),
+            patch("jiuwenswarm.channels.cli.chat.sys.stdin.isatty", return_value=True),
+            patch("builtins.input", side_effect=EOFError),
+        ):
+            assert await _run_interactive_loop(client, HumanRenderer(), request) == 0
+        assert sent == [request]
+
+    @pytest.mark.asyncio
     async def test_stream_delta_until_final(self):
         messages = [
             {"type": "event", "event": "chat.delta", "payload": {"content": "Hello"}},
