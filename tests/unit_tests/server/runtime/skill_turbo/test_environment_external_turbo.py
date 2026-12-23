@@ -58,14 +58,14 @@ def test_external_skill_registered_with_package_info(external_root):
     assert "skill_turbo_codes_fakedeck." in env.skill_code_import_prefixes
 
 
-def test_unsegmented_non_ppt_has_no_query_entry(external_root):
+def test_plan_code_uses_dynamic_package(external_root):
     from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
 
     _write_min_skill(external_root, "fakedeck", "fakedeck-craft")
     env = _make_env()
     planner = SkillTurboPlanner(env)
     plan_code = planner.build_plan_code("fakedeck")
-    assert plan_code is None
+    assert plan_code == "from skill_turbo_codes_fakedeck.fakedeck.fakedeck_gen_root import root"
 
 
 def test_builtin_skill_plan_code_unchanged(external_root, monkeypatch):
@@ -239,8 +239,7 @@ def test_external_validator_allows_absolute_self_import(external_root):
 
     planner = SkillTurboPlanner(env)
     executor = SkillTurboExecutor(env)
-    assert planner.build_plan_code("fakelib") is None
-    plan_code = "from skill_turbo_codes_fakelib.fakelib.fakelib_gen_root import root"
+    plan_code = planner.build_plan_code("fakelib")
     root = executor._prepare_root_node(plan_code)
     assert root.plan_name == "fakelib_root"
 

@@ -101,11 +101,11 @@ def test_refresh_updates_card_description(tmp_path, monkeypatch, _isolated_state
     assert "docx-craft" not in stt.skill_turbo.card.description  # 共享模板不包含请求清单
 
     names = stt.refresh_skill_acceleration_description()
-    assert names == ["pptx-craft"]
+    assert sorted(names) == ["docx-craft", "pptx-craft", "xlsx-craft"]
     desc = stt.skill_turbo.card.description
     assert "暂无" not in desc
-    assert "docx-craft" not in desc
-    assert "xlsx-craft" not in desc
+    assert "docx-craft" in desc
+    assert "xlsx-craft" in desc
     assert "【临时排除】" in desc  # 静态尾部不受刷新影响
 
 

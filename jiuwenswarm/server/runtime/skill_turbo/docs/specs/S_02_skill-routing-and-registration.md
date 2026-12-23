@@ -112,7 +112,7 @@ def discover_external_turbo_skills(skill_roots=None, *, include_disabled=False) 
 def dynamic_package_prefix(skill_name: str) -> str   # "skill_turbo_codes_{skill}." 唯一来源
 ```
 
-- 约定路径即协议：`{skill_root}/{external_name}/turbo/turbo_codes/{skill_name}/` 下按分段声明发现入口，无需额外根文件。无声明时仍发现根文件供权限校验，只有旧版 pptx-craft 可用 query 执行。segment_root.py 不作为旧根入口。
+- 约定路径即协议：`{skill_root}/{external_name}/turbo/turbo_codes/{skill_name}/` 下按分段声明发现入口，无需额外根文件。无声明时已启用且具有合法根入口的技能可用 query 执行。segment_root.py 不作为旧根入口。
 - `skill_name` 以 `_` / `.` 开头的子目录跳过；同 skill_name 多源按 roots 顺序取第一个。
 - `enable_turbo` 开关：meta 读取自 `{skill_root}/{external_name}/turbo/meta.json`，在发现循环 `load_skill_meta` 之后判定（不变量 18，[[F_05]]）。
 - `include_disabled=True` 仅供 [[S_03]] 审批前读取关闭记录，仍按有序 roots 和内部技能名去重，不注册包、不导入入口、不授权执行。默认值为 False，注册池与描述清单的发现行为不变；权限入口按目标 external_name 使用当前元数据，不按模型 query 推断技能。

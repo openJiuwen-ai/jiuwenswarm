@@ -38,7 +38,7 @@ skill_turbo 从"节点失败"到"交还外层 LLM"的**降级体系全景**：
 
 ## 降级体系总览
 
-下述整流程收尾适用于 旧版 PPT query。普通段按 [[S_11]] 返回结构化结果，校验/加载异常为 failed 且零业务、零 run，不统一包装 SkillTurboNotHandled。AbortError 在 can_pause=false 的段门面收口为 failed，不触发 fallback。
+下述整流程收尾适用于 无分段技能 query。普通段按 [[S_11]] 返回结构化结果，校验/加载异常为 failed 且零业务、零 run，不统一包装 SkillTurboNotHandled。AbortError 在 can_pause=false 的段门面收口为 failed，不触发 fallback。
 
 FallbackCall 增加可选 result_holder；DeepAgentFallbackHandler 契约和节点级验收均通过后，将实际 completed 结果交给 holder。段 executor 据此解除已修复子树的旧失败标记，将 completed 归一为 ok 候选，再由 [[S_10]] 验收事实与产物；缺失产物仍 partial。原流事件、inputs 回写和 legacy 返回不变。
 

@@ -21,7 +21,7 @@ None不选择批模式；空列表非法，不能回legacy。必须准确skill�
 每批1～8段，元素只含id、params、严格bool force；不支持__full__、重复、乱序、跨技能。
 standalone=false可以独占单元素批量（含force），原列表长度大于1时整批拒绝，不扣除预计跳过项。
 共享params在每段均须合法，step.params的非None值覆盖共享；未知/保留键即使值为None也拒绝。
-单段不新增顶层force；只有旧版 PPT 支持 query-only。
+单段不新增顶层force；无分段声明且具备合法根入口的已启用技能支持 query-only。
 
 ## 声明驱动的自动组批
 

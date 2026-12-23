@@ -170,7 +170,7 @@ def test_delete_add_manifest_switches_source(tmp_path, isolated, inline):
     file.unlink()
     expected = ["inline"] if inline else []
     snapshot = isolated.collect_accelerator_catalog()
-    assert ("demo-craft" in snapshot.entries) == inline
+    assert "demo-craft" in snapshot.entries
     assert [s.id for s in snapshot.accelerators.get("demo-craft", ())] == expected
     assert [s.id for s in env().skills["demo"].accelerators] == expected
     rewrite(skill, raw)

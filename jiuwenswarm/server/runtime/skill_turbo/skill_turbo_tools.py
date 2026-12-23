@@ -111,8 +111,6 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
                 if find_skill_root_file(skill_dir) is None:
                     continue
                 meta = load_skill_meta(name, skill_dir)
-                if (meta.get("external_name") or name.replace("_", "-")) != "pptx-craft":
-                    continue
                 _add_entry(
                     str(meta.get("external_name") or name.replace("_", "-")),
                     str(meta.get("description") or f"{name} 任务流"),
@@ -131,8 +129,6 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
     errors = {}
     ambiguous = set()
     for item in discovered:
-        if not item.manifest_source and item.external_name != "pptx-craft":
-            continue
         _add_entry(item.external_name, str(item.meta.get("description") or f"{item.skill_name} 任务流"),
                    list(item.meta.get("match_keywords") or [item.skill_name]))
         name = item.external_name
@@ -1323,15 +1319,15 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             use_auto_batch = use_auto_batch and config.get('skill_turbo', config).get('batch_enabled', True) is True
         instance = SkillTurbo(config)
         inputs['execution_auto_explicit'] = auto_batch is True
-        if skill == 'pptx-craft' and resume_ctx is None:
+        if resume_ctx is None:
             records = [s for s in instance.environment.skills.values() if s.external_name == skill]
             record = records[0] if len(records) == 1 else None
             if record and record.manifest_valid and not record.manifest_source and not record.accelerators:
                 hint = (
-                    'This version of pptx-craft only supports full decks. For a new deck, pass query only. '
+                    'This skill has no separate stages. To run the whole task, pass query only. '
                     'For individual steps, use skill_tool.'
                     if _resolve_stop_hint_language() == 'en'
-                    else '当前 pptx-craft 仅支持整套生成。新建整套时仅传 query；只需部分步骤时用 skill_tool。'
+                    else '当前技能未声明分段。执行完整任务时仅传 query；只需部分步骤时用 skill_tool。'
                 )
                 return mode_result(
                     'invalid_args', error_code='unsupported_accelerator', error=hint,
@@ -1430,7 +1426,7 @@ async def skill_turbo(
 
     Args:
         query: 对单个任务的忠实总结，须严格基于用户原话与历史上下文中已有的信息，不得自行扩写、脑补或补充用户未提及的内容细节（如擅自罗列章节大纲、技术要点、子主题等）。仅在用户表达零散时做必要的凝练与指代消解，确保任务目标、产物与约束完整可执行，但不新增任何信息。每次调用只处理一个任务；若用户要求多个任务，必须串行调用：等待前一次调用完成并收到返回结果后，再发起下一次调用。
-        fresh_start: 仅用于旧版 PPT 的全新任务确认。段/批次忽略此参数，不换任务、目录或清状态。仅旧版 PPT 中用户明确要求与已有产物无关的新任务时才设为
+        fresh_start: 仅用于无分段技能的全新任务确认。段/批次忽略此参数，不换任务、目录或清状态。仅在无分段技能中用户明确要求与已有产物无关的新任务时才设为
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
         skill: 精确技能名；与 accelerator 指定起始段，或与 accelerators 执行显式批次。
@@ -1695,10 +1691,6 @@ false只执行指定单段。仅适用于已声明的分段。
     # 继续，阻止盲目 fresh 重启 turbo 从 Stage 1 清盘重跑；仅 fresh_start=true
     # （LLM 明确全新任务）清空产物记录后放行。
     if resume_ctx is None:
-        catalog = collect_accelerator_catalog()
-        if catalog.accelerators.get("pptx-craft"):
-            return _result("pptx-craft", "", "needs_accelerator", error_code="needs_accelerator",
-                           error="请选择已声明的阶段。完整新建 PPT 请指定 skill=pptx-craft、accelerator=prep 自动组批。")
         guard_reject = await _fresh_call_artifacts_guard(
             adapter=adapter,
             parent_session=parent_session,
@@ -1918,6 +1910,10 @@ false只执行指定单段。仅适用于已声明的分段。
             artifact_holder=skill_turbo_inst.artifact_holder,
         )
     except SkillTurboNotHandled as exc:
+        if exc.segmented_skill:
+            from .accelerator_registry import AcceleratorRegistry
+            from .segment_execution import selection_result
+            return selection_result(exc.segmented_skill, AcceleratorRegistry(skill_turbo_inst.environment))
         logger.info("[SkillTurboTool] SkillTurbo 未处理: %s", exc)
         release_checkpoint = True
         return _wrap_skill_turbo_result(

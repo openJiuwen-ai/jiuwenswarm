@@ -10,15 +10,11 @@ from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnviron
 from jiuwenswarm.server.runtime.skill_turbo.executor import PlanCodeLoadError, SkillTurboExecutor
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.validator import PlanCodeValidationError
-from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
+from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboNotHandled, SkillTurboPlanner
 from jiuwenswarm.server.runtime.skill_turbo.segment_context import SegmentRunState
 
 if TYPE_CHECKING:
     from jiuwenswarm.common.schema.agent import AgentResponseChunk
-
-
-class SkillTurboNotHandled(Exception):
-    """SkillTurbo 无法处理该任务，需要降级到 DeepAgent。"""
 
 
 class SkillTurbo:
@@ -174,9 +170,9 @@ class SkillTurbo:
         ``PermissionInterruptRail`` 据此给出 approve / reject。
         """
         record = next((item for item in self._env.skills.values()
-                       if item.external_name == "pptx-craft" and not item.manifest_source), None)
+                       if (item.external_name or item.name) == inputs.get("skill_name")), None)
         if record is None or self._planner.build_plan_code(record) != plan_code:
-            raise SkillTurboNotHandled("旧版 PPT 入口已失效，无法恢复")
+            raise SkillTurboNotHandled("技能根入口已失效，无法恢复")
         self._env.set_skill_name(record)
         self._executor.set_pending_resume(
             expected_tool_call_id=pending_tool_call_id,

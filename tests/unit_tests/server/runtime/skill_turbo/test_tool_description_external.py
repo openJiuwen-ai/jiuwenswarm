@@ -64,7 +64,7 @@ def test_description_includes_external_skills(tmp_path, monkeypatch):
     desc = stt._build_tool_description()
     assert "pptx-craft" in desc
     assert "外部 ppt" in desc
-    assert "docx-craft" not in desc
+    assert "docx-craft" in desc
     assert "extkw" in desc
 
 

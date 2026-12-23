@@ -17,7 +17,7 @@
 execution_contract 与 execution_auto_explicit 是宿主控制字段，不能经声明参数或上游事实覆盖。
 repair_request 的 mode 从宿主契约读取，不能由技能自行授权；正文问题可交回标准制作修复。
 
-第四步在 [[S_10]] 的唯一台账和输入装配 API 上接入真实 PlanNode。仅无分段声明的旧版 PPT 保留 query 路由；批次和步骤force由 [[S_13]] 编排，单段工具不新增顶层force。公开工具指定普通起始段且省略/null auto_batch 默认组批；精确单段须显式 auto_batch=false。底层 run_accelerator_stream 不改变单段语义。PPT四段业务在技能侧；第六步加载描述及交付关联见 [[S_12]]。
+第四步在 [[S_10]] 的唯一台账和输入装配 API 上接入真实 PlanNode。已启用且具有合法根入口的无分段技能保留 query 路由；批次和步骤force由 [[S_13]] 编排，单段工具不新增顶层force。公开工具指定普通起始段且省略/null auto_batch 默认组批；精确单段须显式 auto_batch=false。底层 run_accelerator_stream 不改变单段语义。PPT四段业务在技能侧；第六步加载描述及交付关联见 [[S_12]]。
 
 ## 不变量
 
