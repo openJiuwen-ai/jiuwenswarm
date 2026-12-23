@@ -118,6 +118,172 @@ async def test_workspace_upload_chunks_stay_in_injected_user_dir(
 
 
 @pytest.mark.asyncio
+async def test_upload_chunk_rejects_unbound_resolved_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """后续块的 resolved_path 必须是本 upload_id 首块认领的文件。
+
+    未绑定时客户端可对工作区内任意既有文件（team.db、会话产物、其他上传）
+    追加写入造成静默损坏；未登记与路径不匹配都必须拒绝且不落一字节。
+    """
+    from jiuwenswarm.server.runtime.gateway_adapter import (
+        workspace_file_adapter as module,
+    )
+
+    monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(module, "is_path_within_user_dirs", lambda path: Path(path).is_relative_to(tmp_path))
+    adapter = WorkspaceFileAdapter()
+
+    victim = tmp_path / "agent" / "workspace" / "MEMORY.md"
+    victim.parent.mkdir(parents=True, exist_ok=True)
+    victim.write_text("keep-me", encoding="utf-8")
+
+    # 未登记的 upload_id 直接携带 resolved_path：拒绝。
+    orphan = await adapter.handle(
+        _request(
+            ReqMethod.FILE_UPLOAD_CHUNK,
+            {
+                "upload_id": "orphan",
+                "target_rel_path": "agent/workspace/MEMORY.md",
+                "resolved_path": str(victim),
+                "data": base64.b64encode(b"evil").decode("ascii"),
+                "final": True,
+            },
+        )
+    )
+    assert orphan.ok is False
+    assert orphan.payload["code"] == "UNKNOWN_UPLOAD_ID", orphan.payload
+    assert victim.read_text(encoding="utf-8") == "keep-me"
+
+    # 正常首块认领后，换一个不匹配的 resolved_path：拒绝且目标不受影响。
+    first = await adapter.handle(
+        _request(
+            ReqMethod.FILE_UPLOAD_CHUNK,
+            {
+                "upload_id": "u1",
+                "target_rel_path": "agent/uploads/x.bin",
+                "data": base64.b64encode(b"head").decode("ascii"),
+                "final": False,
+            },
+        )
+    )
+    assert first.ok is True
+    mismatch = await adapter.handle(
+        _request(
+            ReqMethod.FILE_UPLOAD_CHUNK,
+            {
+                "upload_id": "u1",
+                "target_rel_path": "agent/workspace/MEMORY.md",
+                "resolved_path": str(victim),
+                "data": base64.b64encode(b"evil").decode("ascii"),
+                "final": True,
+            },
+        )
+    )
+    assert mismatch.ok is False
+    assert mismatch.payload["code"] == "UPLOAD_TARGET_MISMATCH", mismatch.payload
+    assert victim.read_text(encoding="utf-8") == "keep-me"
+
+    # 正确的 resolved_path 照常追加。
+    follow = await adapter.handle(
+        _request(
+            ReqMethod.FILE_UPLOAD_CHUNK,
+            {
+                "upload_id": "u1",
+                "target_rel_path": "agent/uploads/x.bin",
+                "resolved_path": first.payload["path"],
+                "data": base64.b64encode(b"-tail").decode("ascii"),
+                "final": True,
+            },
+        )
+    )
+    assert follow.ok is True
+    assert Path(first.payload["path"]).read_bytes() == b"head-tail"
+
+
+async def test_import_url_rejects_non_http_schemes(tmp_path, monkeypatch) -> None:
+    """file:// 等本地地址必须拒绝：否则服务器任意文件可被导入进工作区。"""
+    from jiuwenswarm.server.runtime.gateway_adapter import (
+        workspace_file_adapter as module,
+    )
+
+    monkeypatch.setattr(module, "get_agent_workspace_dir", lambda: tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("topsecret", encoding="utf-8")
+    with pytest.raises(ValueError, match="http"):
+        module._import_url_file({"url": f"file://{secret}"})
+    assert not list(tmp_path.glob("*.txt")) or secret.read_text(encoding="utf-8") == "topsecret"
+
+
+async def test_import_url_rejects_path_traversal_name(tmp_path, monkeypatch) -> None:
+    """落盘名携带目录成分时必须收敛为 basename，不得逃逸注入目录。"""
+    import jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter as module
+
+    monkeypatch.setattr(module, "get_agent_workspace_dir", lambda: tmp_path)
+
+    class _TinyResponse:
+        def __init__(self):
+            self._sent = False
+
+        def read(self, limit=-1):
+            if self._sent:
+                return b""
+            self._sent = True
+            return b"payload"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    calls: list[str] = []
+
+    def fake_urlopen(request, timeout):
+        calls.append(request.full_url)
+        return _TinyResponse()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    result = module._import_url_file({
+        "url": "http://x/y.txt", "filename": "../escaped.txt",
+    })
+    assert Path(result["path"]).parent == tmp_path
+    assert Path(result["path"]).name == "escaped.txt"
+
+
+async def test_import_url_size_cap_cleans_partial_file(tmp_path, monkeypatch) -> None:
+    """超过导入上限必须中止并删除半成品，不留孤儿文件。"""
+    import jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter as module
+
+    monkeypatch.setattr(module, "get_agent_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(module, "_IMPORT_URL_MAX_BYTES", 8)
+
+    class _BigResponse:
+        def __init__(self):
+            self._sent = False
+
+        def read(self, limit=-1):
+            if self._sent:
+                return b""
+            self._sent = True
+            return b"x" * 64
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda request, timeout: _BigResponse(),
+    )
+    with pytest.raises(ValueError, match="100 MiB"):
+        module._import_url_file({"url": "http://x/big.bin", "filename": "big.bin"})
+    assert not list(tmp_path.glob("big.bin*"))
+
+
+@pytest.mark.asyncio
 async def test_upload_chunk_concurrent_same_name_does_not_clobber(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

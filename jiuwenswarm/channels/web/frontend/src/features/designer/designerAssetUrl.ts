@@ -3,10 +3,17 @@ import { gatewayFetch } from '../../services/gatewayFetch';
 
 import { webRequest } from '../../services/webClient';
 
-/** Canvas uploads keep the pre-existing 32 MiB ceiling; chunks stay at 512 KiB. */
+/** 画布素材分块上传：普通素材 32 MiB，视频与 designer_upload_http.py 的
+ * MAX_DESIGNER_VIDEO_UPLOAD_BYTES 对齐（1 GiB）；分块保持 512 KiB。 */
 export const DESIGNER_UPLOAD_MAX_BYTES = 32 * 1024 * 1024;
+export const DESIGNER_VIDEO_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
 export const DESIGNER_UPLOAD_CHUNK_BYTES = 512 * 1024;
 export const DESIGNER_UPLOAD_TOO_LARGE = 'file_too_large';
+
+export function maxDesignerUploadBytes(file: Pick<File, 'type'>): number {
+  const isVideo = String(file.type || '').toLowerCase().startsWith('video/');
+  return isVideo ? DESIGNER_VIDEO_UPLOAD_MAX_BYTES : DESIGNER_UPLOAD_MAX_BYTES;
+}
 // ``file.upload_chunk`` resolves a relative target under the user workspace
 // (~/.jiuwenswarm). Keep uploads under ``agent/`` so the app_web preview root
 // (/file-api/raw-file) accepts the persisted path in production builds.
@@ -176,7 +183,7 @@ export async function uploadDesignerAsset(file: File): Promise<{
   if (!file || file.size === 0) {
     throw new Error('empty_file');
   }
-  if (file.size > DESIGNER_UPLOAD_MAX_BYTES) {
+  if (file.size > maxDesignerUploadBytes(file)) {
     throw new Error(DESIGNER_UPLOAD_TOO_LARGE);
   }
   const uploadToken = uploadId();

@@ -4,9 +4,9 @@ import test from 'node:test';
 
 import {
   DESIGNER_UPLOAD_TOO_LARGE,
-  isDesignerUploadTooLarge,
   buildUploadedDesignerNode,
   canReplaceUploadedNode,
+  isDesignerUploadTooLarge,
   storeDesignerUpload,
   uploadAcceptForNodeType,
   uploadKindFromMime,
@@ -89,16 +89,24 @@ test('uploadedNodeConfig swaps the upload while keeping unrelated config', () =>
   assert.equal(next.upload.asset_id, '');
 });
 
-test('storeDesignerUpload rejects files over 32 MB before reading them', async () => {
-  const oversized = {
+test('storeDesignerUpload rejects files over the per-kind limit before reading them', async () => {
+  const reject = (file) => assert.rejects(storeDesignerUpload(file), { message: 'file_too_large' });
+  const unreadable = (size, type) => ({
     name: 'clip.mp4',
-    type: 'video/mp4',
-    size: 32 * 1024 * 1024 + 1,
+    type,
+    size,
     slice() {
       throw new Error('oversized files must not be read');
     },
-  };
-  await assert.rejects(storeDesignerUpload(oversized), { message: 'file_too_large' });
+  });
+  await reject(unreadable(32 * 1024 * 1024 + 1, 'image/png'));
+  await reject(unreadable(1024 * 1024 * 1024 + 1, 'video/mp4'));
+});
+
+test('storeDesignerUpload accepts videos between 32 MB and 1 GB at validation', () => {
+  // 修复前这里被 32 MiB 顶误拒：视频走分块上传，上限与 designer_upload_http.py 对齐（1 GiB）。
+  const inRange = { name: 'clip.mp4', type: 'video/mp4', size: 32 * 1024 * 1024 + 1 };
+  assert.equal(isDesignerUploadTooLarge(inRange), false);
 });
 
 test('imported media inputs allow replacement before the first upload', () => {

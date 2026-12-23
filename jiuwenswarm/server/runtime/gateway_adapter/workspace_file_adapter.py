@@ -29,6 +29,7 @@ import os
 import stat
 import tempfile
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Final
 
@@ -256,8 +257,17 @@ def _list_registered_project_dirs() -> list[Path]:
     return roots
 
 
+# 外链导入（file.import_url）与文档附件共用同一大小上限；导入无分片，
+# 超限即中止下载并删除半成品。
+_IMPORT_URL_MAX_BYTES: Final = 100 * 1024 * 1024
+
+
 class WorkspaceFileAdapter(GatewayAdapter):
     """工作区与文件域适配器：media/document/path/upload/file_import/im_file_persist。"""
+
+    # file.upload_chunk 的首块认领登记：upload_id → 认领的绝对路径。上限防止
+    # 异常客户端无限占内存（淘汰最旧登记，等同其上传作废，客户端需重来）。
+    _UPLOAD_BINDINGS_MAX: Final = 256
 
     methods: frozenset[str] = frozenset(
         {
@@ -279,6 +289,24 @@ class WorkspaceFileAdapter(GatewayAdapter):
             ReqMethod.WORKSPACE_DOWNLOAD.value,
         }
     )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._upload_bindings: OrderedDict[str, str] = OrderedDict()
+
+    def _bind_upload(self, upload_id: str, target: str) -> None:
+        """登记首块认领的落盘路径，供后续块做归属校验。"""
+        self._upload_bindings.pop(upload_id, None)
+        self._upload_bindings[upload_id] = target
+        while len(self._upload_bindings) > self._UPLOAD_BINDINGS_MAX:
+            self._upload_bindings.popitem(last=False)
+
+    def _claimed_path(self, upload_id: str) -> str | None:
+        """返回该 upload_id 首块认领的路径；未登记返回 None。"""
+        bound = self._upload_bindings.get(upload_id)
+        if bound is not None:
+            self._upload_bindings.move_to_end(upload_id)
+        return bound
 
     async def handle(self, request: AgentRequest) -> AgentResponse:
         method = request.req_method
@@ -751,12 +779,22 @@ class WorkspaceFileAdapter(GatewayAdapter):
         )
         if not is_path_within_user_dirs(str(target)):
             return build_error_response(request, "path_outside_workspace", code="BAD_REQUEST")
+        if resolved_path:
+            # 后续块只允许追加到本 upload_id 首块认领的文件：resolved_path 若
+            # 不校验归属，客户端可对工作区内任意既有文件（team.db、会话产物、
+            # 其他上传）追加写入造成静默损坏。
+            claimed = self._claimed_path(upload_id)
+            if claimed is None:
+                return build_error_response(request, "unknown_upload_id", code="UNKNOWN_UPLOAD_ID")
+            if str(target) != claimed:
+                return build_error_response(request, "upload_target_mismatch", code="UPLOAD_TARGET_MISMATCH")
         try:
             if not resolved_path:
                 # 首块用独占创建（O_EXCL）认领同名去重槽位：并发首块
                 # check-then-write 会写进同一路径互相覆盖。后续块 append 到
                 # 本上传已认领的 resolved_path，无同名竞态。
                 target = await asyncio.to_thread(atomic_write_unique, target, chunk)
+                self._bind_upload(upload_id, str(target.resolve(strict=False)))
             else:
                 await asyncio.to_thread(_append_upload_chunk, target, chunk)
             size = target.stat().st_size
@@ -978,11 +1016,16 @@ def _append_upload_chunk(target: Path, chunk: bytes) -> None:
 def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[str, Any]:
     """下载单个外部 url 文件到注入 workspace 并返回带本地 path 的元数据。"""
     import mimetypes as _mimetypes
+    from urllib.parse import urlsplit
     import urllib.request
 
     file_url = str(item.get("url") or item.get("uri") or "").strip()
     if not file_url:
         raise ValueError("missing url for file import")
+    if urlsplit(file_url).scheme.lower() not in {"http", "https"}:
+        # urllib 默认 FileHandler 会原样读取 file:// 等本地地址，等于把
+        # 服务器任意文件导进用户工作区；外部导入只允许 http(s)。
+        raise ValueError("only http(s) urls can be imported")
     fallback_name = "download"
     try:
         fallback_name = Path(file_url.split("?")[0]).name or "download"
@@ -991,19 +1034,37 @@ def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[s
     filename = str(
         item.get("name") or item.get("filename") or fallback_name
     ).strip() or "download"
+    # 落盘名只保留文件名本身：overwrite 直写与 unique 变体都以 workspace
+    # 根为基准，携带分隔符/".." 的名字会逃逸出注入目录。
+    filename = Path(filename.replace("\\", "/")).name
+    if filename in {"", ".", ".."}:
+        filename = "download"
 
     workspace_dir = get_agent_workspace_dir()
     workspace_dir.mkdir(parents=True, exist_ok=True)
     target = workspace_dir / filename if overwrite else unique_upload_path(workspace_dir / filename)
 
     req = urllib.request.Request(file_url, headers={"User-Agent": "jiuwenswarm-agent"})
-    with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
-        with open(target, "wb") as out:
-            while True:
-                chunk = upstream.read(65536)
-                if not chunk:
-                    break
-                out.write(chunk)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
+            with open(target, "wb") as out:
+                written = 0
+                while True:
+                    chunk = upstream.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > _IMPORT_URL_MAX_BYTES:
+                        raise ValueError("imported file exceeds the 100 MiB import limit")
+                    out.write(chunk)
+    except BaseException:
+        # 失败不落半成品：非 overwrite 目标是新认领的唯一路径，删除无副作用；
+        # overwrite 目标的旧内容在打开瞬间已被截断，保留残片只会更误导。
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     size = 0
     try:
         size = target.stat().st_size
