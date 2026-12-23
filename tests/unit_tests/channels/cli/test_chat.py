@@ -465,6 +465,7 @@ class TestInteractiveLoop:
         }
         client = await self._make_connected_client([
             {"type": "event", "event": "chat.ask_user_question", "payload": question},
+            {"type": "event", "event": "chat.final", "payload": {"content": "before the answer"}},
             {"type": "event", "event": "chat.final", "payload": {"content": "done"}},
         ])
         sent = []
