@@ -109,6 +109,27 @@ export function resolveModelReasoning(
   return modelRule?.capabilities[protocol] ?? null;
 }
 
+export type CustomReasoningAdvice =
+  | { kind: 'family'; options: readonly string[] }
+  | { kind: 'fixed' }
+  | { kind: 'unknown'; options: readonly string[] };
+
+/**
+ * Advisory hint for a hand-typed level on a custom endpoint, derived from the model
+ * name alone. It never decides what is accepted: the backend validates the level
+ * against core on save, which can also apply provider rules the catalog does not carry.
+ */
+export function resolveCustomReasoningAdvice(
+  catalog: VendorPresetMap,
+  modelName: string,
+  protocol: keyof ModelReasoningProtocols,
+): CustomReasoningAdvice | null {
+  if (!catalog.reasoning || !modelName.trim()) return null;
+  const family = resolveModelReasoning(catalog, undefined, modelName, protocol);
+  if (!family) return { kind: 'unknown', options: catalog.reasoning.protocol_defaults[protocol].options };
+  return family.options.length > 0 ? { kind: 'family', options: family.options } : { kind: 'fixed' };
+}
+
 export function buildReasoningOptions(
   capability: ModelReasoningCapability,
   defaultLabel: string,
