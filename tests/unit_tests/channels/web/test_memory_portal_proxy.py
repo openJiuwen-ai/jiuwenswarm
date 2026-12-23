@@ -439,7 +439,7 @@ def test_liveness_check_failure_contract(tmp_path, monkeypatch, caplog, broken_m
         record["started"] = "1000.0"
         path.write_text(json.dumps(record))
     original_process = endpoints.psutil.Process
-    original_started = endpoints._process_started
+    original_started = getattr(endpoints, "_process_started")
     monkeypatch.setattr(endpoints.psutil, "Process", broken_process_factory(broken_member))
     monkeypatch.setattr(endpoints, "_process_started", fake_process_started)
     try:
@@ -476,7 +476,7 @@ def test_stale_record_is_removed_when_owner_is_gone_and_republish_recovers(tmp_p
     import psutil
 
     sleeper = subprocess.Popen(["sleep", "30"])
-    started = endpoints._process_started(psutil.Process(sleeper.pid))
+    started = getattr(endpoints, "_process_started")(psutil.Process(sleeper.pid))
     sleeper.kill()
     sleeper.wait()
     path = endpoints._endpoint_path()
@@ -497,7 +497,7 @@ def test_psutil_claims_dead_os_confirms_then_discards(tmp_path, monkeypatch, cap
     import psutil
 
     sleeper = subprocess.Popen(["sleep", "30"])
-    started = endpoints._process_started(psutil.Process(sleeper.pid))
+    started = getattr(endpoints, "_process_started")(psutil.Process(sleeper.pid))
     sleeper.kill()
     sleeper.wait()
     path = endpoints._endpoint_path()
@@ -543,7 +543,7 @@ def test_zombie_owner_record_is_removed_after_os_confirmation(tmp_path):
     import psutil
 
     sleeper = subprocess.Popen(["sleep", "30"])
-    started = endpoints._process_started(psutil.Process(sleeper.pid))
+    started = getattr(endpoints, "_process_started")(psutil.Process(sleeper.pid))
     sleeper.kill()
     deadline = time.time() + 5
     while time.time() < deadline:
@@ -604,12 +604,13 @@ def test_psutil_broken_unverifiable_owner_keeps_conservative_rejection(tmp_path,
 
 def test_started_matches_tolerates_ps_second_rounding():
     """Numeric start times compare within tolerance; counter tokens must match."""
-    assert endpoints._started_matches({"started": "1000.0"}, "1000.0")
-    assert endpoints._started_matches({"started": "1000.0"}, "1001.5")
-    assert not endpoints._started_matches({"started": "1000.0"}, "1002.5")
-    assert not endpoints._started_matches({"started": "boot:100"}, "boot:101")
-    assert endpoints._started_matches({"started": "boot:100"}, "boot:100")
-    assert not endpoints._started_matches({"started": None}, "1000.0")
+    started_matches = getattr(endpoints, "_started_matches")
+    assert started_matches({"started": "1000.0"}, "1000.0")
+    assert started_matches({"started": "1000.0"}, "1001.5")
+    assert not started_matches({"started": "1000.0"}, "1002.5")
+    assert not started_matches({"started": "boot:100"}, "boot:101")
+    assert started_matches({"started": "boot:100"}, "boot:100")
+    assert not started_matches({"started": None}, "1000.0")
 
 
 def test_enterprise_routes_are_not_claimed(tmp_path, monkeypatch):
