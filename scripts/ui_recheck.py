@@ -4,11 +4,14 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 import asyncio
-import glob
 import os
-import re
+import sys
 import subprocess
 from playwright.async_api import async_playwright
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+
+from runtime_logs import latest_worker_pid  # noqa: E402
 
 BADGE = '.conversation-list-item__status-error'
 
@@ -38,13 +41,7 @@ async def main():
         })""")
         logger.info(f"轮中: {state1}")
         log_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        logs = sorted(glob.glob(os.path.join(log_dir, "logs", "swarm-*.log")))
-        pid = None
-        with open(logs[-1], encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                m = re.search(r"agent_ready pid=(\d+)", line)
-                if m:
-                    pid = int(m.group(1))
+        pid = latest_worker_pid(log_dir)
         logger.info(f"killing worker pid: {pid}")
         if pid:
             subprocess.run(["C:/Windows/System32/taskkill.exe", "/F", "/PID", str(pid)], capture_output=True)

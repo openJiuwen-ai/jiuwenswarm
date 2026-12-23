@@ -13,30 +13,21 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 import asyncio
-import glob
 import json
-import re
+import os
 import subprocess
+import sys
 import time
 import uuid
 
 import websockets
 
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+
+from runtime_logs import latest_worker_pid  # noqa: E402
+
 WS_URL = "ws://localhost:20000/ws?user_id=verify-bug3"
 RESULTS_PATH = "scripts/verify-bug3-results.json"
-
-
-def latest_worker_pid():
-    logs = sorted(glob.glob("logs/swarm-*.log"))
-    if not logs:
-        return None
-    pids = []
-    with open(logs[-1], encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            m = re.search(r"agent_ready pid=(\d+)", line)
-            if m:
-                pids.append(int(m.group(1)))
-    return pids[-1] if pids else None
 
 
 class Client:

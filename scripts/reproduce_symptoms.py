@@ -14,6 +14,7 @@ import uuid
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
 from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
+from runtime_logs import count_agent_ready, latest_worker_pid, worker_log_path  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -151,25 +152,20 @@ async def r185_load(client):
             "session_id": sid, "content": f"数到{i * 10 + 20}，一个一个数，不要省略。",
             "mode": "agent"}, timeout=60, is_stream=True)
     await asyncio.sleep(2)
-    import glob
-    import re
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    logs = sorted(glob.glob(os.path.join(root, "logs", "swarm-*.log")))
-    pid = None
-    for line in open(logs[-1], encoding="utf-8", errors="replace"):
-        m = re.search(r"agent_ready pid=(\d+)", line)
-        if m:
-            pid = int(m.group(1))
-    note(f"[R-185] killing pid={pid}")
+    log_path = worker_log_path(root)
+    pid = latest_worker_pid(root)
+    note(f"[R-185] killing pid={pid} log={log_path}")
+    if pid is None or log_path is None:
+        note("[R-185] no worker log/pid found; cannot drive kill")
+        return
     subprocess.run(["C:/Windows/System32/taskkill.exe", "/F", "/PID", str(pid)], capture_output=True)
     t0 = asyncio.get_running_loop().time()
     deadline = t0 + 150
     restarted_at = None
-    log_path = logs[-1]
     while asyncio.get_running_loop().time() < deadline:
-        lines = open(log_path, encoding="utf-8", errors="replace").readlines()
-        now = sum(1 for line in lines if "agent_ready pid" in line)
+        now = count_agent_ready(log_path)
         if now > 1 and restarted_at is None:
             restarted_at = asyncio.get_running_loop().time() - t0
             note(f"[R-185] worker restarted at +{restarted_at:.1f}s")
