@@ -31,6 +31,7 @@ before(async () => {
       TaskQueue: 'queue-component',
     },
     absWorkingDir: frontendRoot,
+    alias: { '@webui-resources': join(frontendRoot, '../../../resources/extensions_v2/webui') },
     bundle: true,
     splitting: true,
     format: 'esm',
@@ -141,7 +142,9 @@ async function mount(context) {
     return createElement(Fragment, null,
       createElement(TaskQueue, {
         isProcessing: true,
-        onSendTask: (text, media, options) => api.sendMessage(text, sid, media, options),
+        onSendTask: (text, media, options) => options && 'package_id' in options
+          ? api.sendMessage(text, sid, media, undefined, undefined, options)
+          : api.sendMessage(text, sid, media, options),
         onContinueQueuedSessionMessages: (targetSessionId) =>
           api.request('session.message.continue_queued', { session_id: targetSessionId }),
         onDrainTaskQueueIfIdle: api.drainTaskQueueIfIdle,
@@ -3363,7 +3366,9 @@ test('a prompt sent while a mode switch is pending waits in the queue until the 
     act(() => c.store.setModeSwitchPending(c.sid, true));
     let sent;
     await act(async () => {
-      sent = await c.api().sendMessage('held prompt', c.sid);
+      sent = await c.api().sendMessage('held prompt', c.sid, [], undefined, undefined, {
+        package_id: 'router', instance_key: 'auto',
+      });
     });
     assert.equal(sent, true, 'the prompt is accepted into the queue, not refused');
     assert.equal(c.requests().length, 0);
@@ -3386,8 +3391,38 @@ test('a prompt sent while a mode switch is pending waits in the queue until the 
     await c.flush();
     assert.equal(c.requests().length, 1);
     assert.equal(c.requests()[0].params.content, 'held prompt');
+    assert.deepEqual(c.requests()[0].params.chat_mode_option, { package_id: 'router', instance_key: 'auto' });
     assert.equal(c.runtime().taskQueue.length, 0);
     act(() => c.socket.response(c.requests()[0].id));
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('resuming the queue preserves the submitted option only for its own prompt', async (context) => {
+  const c = await mount(context);
+  try {
+    const option = { package_id: 'router', instance_key: 'auto' };
+    act(() => {
+      c.store.setQueuePaused(c.sid, true);
+      c.store.addToTaskQueue(c.sid, 'plugin prompt', [], option);
+      c.store.addToTaskQueue(c.sid, 'native prompt');
+    });
+    option.instance_key = 'later-selection';
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    await c.flush();
+    assert.equal(c.requests().length, 0);
+    await act(async () => document.querySelector('[data-testid="chat-panel-task-queue-resume"]').click());
+    await c.flush();
+    const first = c.requests()[0];
+    assert.deepEqual(first.params.chat_mode_option, { package_id: 'router', instance_key: 'auto' });
+    act(() => c.socket.response(first.id));
+    c.receive('chat.processing_status', { is_processing: true, request_id: first.id });
+    c.receive('chat.processing_status', { is_processing: false, request_id: first.id });
+    await c.flush();
+    assert.equal(c.requests()[1].params.content, 'native prompt');
+    assert.equal('chat_mode_option' in c.requests()[1].params, false);
+    act(() => c.socket.response(c.requests()[1].id));
   } finally {
     await c.dispose();
   }

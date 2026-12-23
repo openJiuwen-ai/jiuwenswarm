@@ -10,7 +10,7 @@ If a confirmation-required error appears without a dialog, ensure the frontend b
 
 ## Chat mode options
 
-In personal WebSocket sessions, system plugins can add options to the chat mode menu. Select an option to include it with ordinary messages. Select Cluster or Agent to return to manual control. Disabled or removed options are omitted from subsequent messages.
+In personal WebSocket sessions, system plugins can add options to the chat mode menu. Select an option to include it with ordinary messages. Each queued message keeps the option selected when you submitted it, even if you change the menu selection later. Select Cluster or Agent to return to manual control. Disabled or removed options are omitted from subsequent messages.
 
 ## Installing a system plugin from the terminal
 

@@ -203,6 +203,7 @@ import {
   emitSubagentSignal,
   emitToolCallSignal,
   emitToolDoneSignal,
+  isChatModeOptionAvailable,
   resetHostPanelSignals,
 } from '../features/webui';
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
@@ -2277,7 +2278,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (!sendMessageRef.current) return;
     const nextTask = useChatStore.getState().claimQueuedTask(sessionId);
     if (nextTask) {
-      sendMessageRef.current(nextTask.content, sessionId, nextTask.mediaItems ?? []);
+      sendMessageRef.current(
+        nextTask.content, sessionId, nextTask.mediaItems ?? [], undefined, undefined, nextTask.modeOption,
+      );
     }
   }, []);
 
@@ -2307,7 +2310,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       if (promptWaitsForModeSwitch(sessionId, useChatStore.getState().getRuntime(sessionId)?.modeSwitchPending)) {
         if (options?.queuedTaskId) return false;
         if (!content.trim() && !mediaItems.length) return false;
-        useChatStore.getState().addToTaskQueue(sessionId, content, mediaItems);
+        useChatStore.getState().addToTaskQueue(sessionId, content, mediaItems, modeOption);
         return true;
       }
       if (!options?.queuedTaskId && selectedExpertTeamId(sessionId)) {
@@ -2659,7 +2662,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(outgoingMediaItems ? { media_items: outgoingMediaItems } : {}),
           ...(outgoingFiles ? { files: outgoingFiles } : {}),
           mode: outgoingMode,
-          ...(modeOption ? { chat_mode_option: modeOption } : {}),
+          ...(modeOption && (!webUIRuntime || isChatModeOptionAvailable(webUIRuntime, modeOption))
+            ? { chat_mode_option: modeOption }
+            : {}),
           ...useSessionStore.getState().getOutgoingModelParams(sessionId),
           ...workContext,
           skills: selectedSkillsForRequest,
@@ -2761,6 +2766,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       closeActiveTeamLeaderMessages,
       clearConnectionPresentationForUserAction,
       drainTaskQueueIfIdle,
+      webUIRuntime,
       markPendingAgentGroupBinding,
       persistDocuments,
       persistMedia,

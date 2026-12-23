@@ -26,6 +26,7 @@ import {
   ContextCompressionSummary,
   MoaOperation,
   MoaStatusPayload,
+  type ChatModeOption,
   MediaItem,
 } from '../types';
 import { useTodoStore } from './todoStore';
@@ -138,6 +139,7 @@ export interface TaskInputReceipt {
 }
 
 interface TaskItem {
+  modeOption?: ChatModeOption;
   id: string;
   content: string;
   timestamp: number;
@@ -489,7 +491,12 @@ interface ChatState {
   clearMessages: (sessionId: string) => void;
   clearCurrentTurnData: (sessionId: string, requestId?: string) => void;
   prependMessages: (sessionId: string, olderFirst: Message[]) => void;
-  addToTaskQueue: (sessionId: string, content: string, mediaItems?: MediaItem[]) => void;
+  addToTaskQueue: (
+    sessionId: string,
+    content: string,
+    mediaItems?: MediaItem[],
+    modeOption?: ChatModeOption,
+  ) => void;
   claimQueuedTask: (sessionId: string, taskId?: string) => TaskItem | undefined;
   claimTaskInput: (sessionId: string, taskId: string) => TaskItem | undefined;
   bindTaskInputRequest: (sessionId: string, taskId: string, requestId: string) => void;
@@ -2032,7 +2039,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  addToTaskQueue: (sessionId, content, mediaItems) => {
+  addToTaskQueue: (sessionId, content, mediaItems, modeOption) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -2049,6 +2056,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
                 timestamp: Date.now(),
                 status: 'queued',
                 ...(mediaItems && mediaItems.length > 0 ? { mediaItems } : {}),
+                ...(modeOption ? { modeOption: { ...modeOption } } : {}),
               },
             ],
           },

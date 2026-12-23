@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { ChatModeOption } from '../../../types';
 import type { LocalizedText } from '../catalog/components/localizedText.ts';
 import { preferenceVersion, readInstanceVisibility, subscribePreferences } from '../client/preferences.ts';
 import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
@@ -63,6 +64,28 @@ function releaseModeMenuOwner(runtime: WebUIRuntime, slot: ModeMenuSlot, handle:
   if (existing.consumers > 0) return;
   modeMenuOwners.delete(runtime);
   handle.release();
+}
+
+function visibleModeItem(runtime: WebUIRuntime, key: string) {
+  const instance = runtime.getInstance(key);
+  const frame = instance?.frame;
+  if (!instance || !frame || frame.tree.component !== 'ModeItem') return;
+  try {
+    if (readInstanceVisibility(frame)) return { instance, frame };
+  } catch {
+    return;
+  }
+}
+
+/** A queued selection can outlive its plugin contribution. */
+export function isChatModeOptionAvailable(runtime: WebUIRuntime, option: ChatModeOption): boolean {
+  const scope = runtime.getScopeSnapshot('', CHAT_MODE_MENU_SLOT);
+  return scope.mounted && scope.instanceKeys.some((key) => {
+    const item = visibleModeItem(runtime, key);
+    if (!item?.instance.connected || item.frame.tree.props.disabled === true) return false;
+    const { packageId, instanceKey } = item.instance.target;
+    return packageId === option.package_id && instanceKey === option.instance_key;
+  });
 }
 
 /**
@@ -145,17 +168,10 @@ export function useWebUIModeItems({
     if (!scope.mounted) return noItems;
     const resolved: WebUIModeMenuItem[] = [];
     for (const key of scope.instanceKeys) {
-      const instance = runtime.getInstance(key);
-      const frame = instance?.frame;
-      const root = frame?.tree;
-      if (!instance || !frame || !root || root.component !== 'ModeItem') continue;
-      let visible = true;
-      try {
-        visible = readInstanceVisibility(frame);
-      } catch {
-        continue;
-      }
-      if (!visible) continue;
+      const item = visibleModeItem(runtime, key);
+      if (!item) continue;
+      const { instance, frame } = item;
+      const root = frame.tree;
       const title = resolveLocalizedText(root.props.title as LocalizedText | undefined, language)?.trim();
       if (!title) continue;
       const description = resolveLocalizedText(root.props.description as LocalizedText | undefined, language)?.trim() || undefined;

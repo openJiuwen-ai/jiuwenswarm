@@ -105,7 +105,7 @@ try {
 const [
   { InputArea },
   { ConversationSidebar },
-  { WebUIProvider, WebUISlotProvider, WebUIPageHost, createComponentRendererRegistry },
+  { WebUIProvider, WebUISlotProvider, WebUIPageHost, createComponentRendererRegistry, isChatModeOptionAvailable },
   { componentCatalog },
   { createWebUIRuntime },
   { createMockTransport },
@@ -196,7 +196,7 @@ async function withChatInput(run) {
         });
       };
 
-      await run({ transport, renderForSession });
+      await run({ transport, runtime, renderForSession });
     });
   } finally {
     stores.forEach((store, index) => store.setState(previous[index], true));
@@ -289,7 +289,7 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
 });
 
 test('a live chat ModeItem adds a third choice and routes only prompts submitted with that choice', async () => {
-  await withChatInput(async ({ transport, renderForSession }) => {
+  await withChatInput(async ({ transport, runtime, renderForSession }) => {
     const sends = [];
     const switches = [];
     const props = {
@@ -332,6 +332,19 @@ test('a live chat ModeItem adds a third choice and routes only prompts submitted
     assert.equal(sends.length, 1);
     assert.deepEqual(sends[0][2], { package_id: target.package_id, instance_key: target.instance_key });
 
+    const submitted = sends[0][2];
+    assert.equal(isChatModeOptionAvailable(runtime, submitted), true);
+    assert.equal(isChatModeOptionAvailable(runtime, { ...submitted, instance_key: 'other' }), false);
+
+    await act(async () => useSessionStore.getState().setMode(NEW_CONVERSATION_ID, 'agent'));
+    await renderForSession(null, { ...props, isProcessing: true });
+    await send();
+    assert.equal(sends.length, 1);
+    const queued = useChatStore.getState().getRuntime(NEW_CONVERSATION_ID).taskQueue;
+    assert.equal(queued.length, 1);
+    assert.deepEqual(queued[0].modeOption, submitted);
+    await renderForSession(null, props);
+
     // A router decision updates the underlying executor without cancelling the user's choice.
     await act(async () => useSessionStore.getState().setMode(NEW_CONVERSATION_ID, 'team'));
     await click(trigger());
@@ -354,6 +367,7 @@ test('a live chat ModeItem adds a third choice and routes only prompts submitted
     assert.equal(menu().length, 0);
     await renderForSession(null, props);
     await inject(2, true);
+    assert.equal(isChatModeOptionAvailable(runtime, submitted), false);
     await click(trigger());
     assert.ok(menu()[2].disabled);
     assert.equal(trigger().dataset.variant, 'team');
@@ -361,6 +375,7 @@ test('a live chat ModeItem adds a third choice and routes only prompts submitted
     assert.equal(trigger().textContent, '自动');
     await act(async () => transport.injectClearFrame({ target, schema_version: 1, revision: 4 }));
     assert.equal(menu().length, 2);
+    assert.equal(isChatModeOptionAvailable(runtime, submitted), false);
     assert.equal(trigger().dataset.variant, 'team');
   });
 });

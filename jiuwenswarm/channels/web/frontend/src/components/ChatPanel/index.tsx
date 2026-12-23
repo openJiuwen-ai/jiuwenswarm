@@ -378,7 +378,7 @@ export function AgentActivityCard({
   onContinueQueuedSessionMessages,
 }: {
   isProcessing: boolean;
-  onSendTask?: (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions) => void;
+  onSendTask?: (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions | ChatModeOption) => void;
   onContinueQueuedSessionMessages?: (sessionId: string) => void | Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(true);
@@ -437,7 +437,7 @@ export function AgentActivityCard({
     // 触发下一条队列任务
     const nextTask = onSendTask && useChatStore.getState().claimQueuedTask(sid);
     if (nextTask) {
-      onSendTask?.(nextTask.content, nextTask.mediaItems);
+      onSendTask?.(nextTask.content, nextTask.mediaItems, nextTask.modeOption);
     }
   };
 
