@@ -23,9 +23,9 @@ from typing import Any, Dict, Optional
 from jiuwenswarm.perf.timing_log import emit_timing
 
 from .external_memory_config import (
+    is_cloud_deployment,
     build_openjiuwen_provider_config,
     get_external_memory_config,
-    is_cloud_deployment,
 )
 
 logger = logging.getLogger(__name__)

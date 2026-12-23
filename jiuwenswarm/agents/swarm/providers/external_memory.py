@@ -111,6 +111,9 @@ def _build_team_external_memory_rail(
         allow_prefetch = team_leader_prefetch_enabled(config)
     else:
         allow_prefetch = team_member_prefetch_enabled(config)
+    provider = TeamScopedProviderFacade(
+        provider, allow_prefetch=allow_prefetch, allow_sync=allow_sync
+    )
 
     try:
         from openjiuwen.harness.rails import ExternalMemoryRail
@@ -132,9 +135,6 @@ def _build_team_external_memory_rail(
         )
 
     try:
-        provider = TeamScopedProviderFacade(
-            provider, allow_prefetch=allow_prefetch, allow_sync=allow_sync
-        )
         rail = ExternalMemoryRail(
             provider,
             user_id=ext_cfg.get("user_id", _DEFAULT_ID),

@@ -74,9 +74,7 @@ def is_team_internal_query(text: str | None) -> bool:
 class TeamScopedProviderFacade:
     """Delegate-all provider facade folding team role policy into two flags."""
 
-    def __init__(
-        self, inner: Any, *, allow_prefetch: bool, allow_sync: bool,
-    ) -> None:
+    def __init__(self, inner: Any, *, allow_prefetch: bool, allow_sync: bool) -> None:
         self._inner = inner
         self._allow_prefetch = bool(allow_prefetch)
         self._allow_sync = bool(allow_sync)
@@ -134,7 +132,8 @@ class TeamScopedProviderFacade:
     # Behaviour folding — the two role-scoped flags
     # ------------------------------------------------------------------
 
-    def _record_skip(self, reason: str, operation: str) -> None:
+    @staticmethod
+    def _record_skip(reason: str, operation: str) -> None:
         # Rail 只能看到包装方法正常返回。标明策略跳过，避免误判为插件已查询或写入。
         # 旧版 SDK 没有记忆追踪器常量时只执行业务策略，不采集。
         with suppress(Exception):
