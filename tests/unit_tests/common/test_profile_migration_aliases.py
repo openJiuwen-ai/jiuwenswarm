@@ -3,6 +3,7 @@
 """Profile migration must never absorb a compatibility alias into itself."""
 
 import os
+import pathlib
 
 import pytest
 
@@ -140,3 +141,43 @@ def test_leftover_old_log_directory_is_not_pending_migration(tmp_path):
     (root / "agent" / "sessions" / "session.json").write_text("{}", encoding="utf-8")
 
     assert paths._has_unmigrated_legacy_layout(root) is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length paths")
+def test_legacy_tree_scan_walks_paths_longer_than_max_path(tmp_path):
+    """A file under a >260 character legacy directory is still found for lock release."""
+    root = tmp_path / "long"
+    deep = root / ("segment-" * 12) / ("nested-" * 12) / ("leaf-" * 12)
+    extended = pathlib.Path("\\\\?\\" + str(deep))
+    extended.mkdir(parents=True)
+    (extended / "payload.txt").write_text("x", encoding="utf-8")
+
+    found = paths._iter_legacy_tree_files(root, 10)
+
+    assert len(found) == 1
+    assert found[0].name == "payload.txt"
+    assert not str(found[0]).startswith("\\\\?\\")
+
+
+def test_legacy_tree_scan_skips_unreadable_subtree(tmp_path, monkeypatch, caplog):
+    """A directory that disappears or is blocked must not abort the whole migration."""
+    root = tmp_path / "legacy"
+    good = root / "good"
+    good.mkdir(parents=True)
+    (good / "ok.txt").write_text("x", encoding="utf-8")
+    blocked = root / "blocked"
+    blocked.mkdir()
+
+    real_scandir = os.scandir
+
+    def fake_scandir(path):
+        if str(path).endswith("blocked"):
+            raise FileNotFoundError(3, "The system cannot find the path specified", path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(paths.os, "scandir", fake_scandir)
+
+    found = paths._iter_legacy_tree_files(root, 10)
+
+    assert [entry.name for entry in found] == ["ok.txt"]
+    assert any("skip unreadable directory during lock scan" in record.message for record in caplog.records)
