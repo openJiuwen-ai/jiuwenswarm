@@ -1087,6 +1087,7 @@ export class WebHttpClient {
       }
       if (options.signal?.aborted) {
         if (
+          !permissionResume &&
           assembled.kind === 'sse' &&
           typeof params?.session_id === 'string' &&
           !shouldSkipEnterpriseAutoInterrupt()
@@ -1302,7 +1303,9 @@ export class WebHttpClient {
           // Register the receipt before the idle event can start a queued turn.
           // 宏任务再发 cancel：刷新时 beforeunload 通常先于 timer；卸载后 timer
           // 常被取消。interruptChat 入口仍会再判 pageUnloading。
-          if (!shouldSkipEnterpriseAutoInterrupt()) {
+          // A rejected answer may be from an old tab. Until this stream actually resumes,
+          // it does not own the session's current turn and must never cancel it.
+          if (!resumedPermissionId && !shouldSkipEnterpriseAutoInterrupt()) {
             window.setTimeout(() => {
               void this.interruptChat(sessionId);
             }, 0);

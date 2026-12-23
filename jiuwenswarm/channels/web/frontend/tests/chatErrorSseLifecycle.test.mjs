@@ -842,3 +842,23 @@ test('an enterprise permission timeout does not cancel the task and the same ans
     },
   );
 });
+
+test('a rejected old permission answer cannot interrupt a newer pending tool in another tab', async () => {
+  const cancels = [];
+  await withMockedChatSse(
+    () => new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(error));
+        controller.close();
+      },
+    }),
+    async (client) => {
+      client.interruptChat = (id) => cancels.push(id);
+      await client.request('chat.send', {
+        session_id: 's1', query: '', source: 'permission_interrupt', interrupt_id: 'obsolete',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.deepEqual(cancels, []);
+    },
+  );
+});
