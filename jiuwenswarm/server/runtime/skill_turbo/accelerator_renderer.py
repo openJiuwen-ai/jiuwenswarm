@@ -75,7 +75,7 @@ def render_guide(language='cn', *, batch_enabled=True, max_batch_steps=8, ppt_se
             'Completed segments default to already_done.',
         )
         text += f"""
-Only when the user explicitly continues an interrupted batch unchanged, set resume_interrupted=true with the original batch entry. Omit query and starting params. Never use fresh_start or force for recovery. Otherwise query is required.
+Only when the user explicitly continues an interrupted batch unchanged, set resume_interrupted=true with the original batch entry. Omit query and starting params. Never use fresh_start or force for recovery. A skill-only lookup also allows omitting query. All other calls require query.
 When no execution mode is specified and subsequent steps and how to obtain their inputs are clear, prefer one call covering multiple stages. Stop at the corresponding boundary when the user limits the scope, requests an intermediate check, or needs results before deciding what follows. A request to do a step first may itself limit scope; the user need not say single stage.
 Use skill_acceleration_exec(query=faithful_goal, skill=exact_name, accelerator=start_id,\
  params=start_arguments). Omitted/null auto_batch defaults to following declared batch.auto_next successors;\
@@ -112,7 +112,7 @@ ume the original entire call, not a fresh batch. Batch success covers only its r
 story is not a new delivery."""
     text = text.replace('不支持批量或force参数。', '').replace('已完成段already_done跳过，无强制重跑；', '已完成段默认already_done跳过；')
     text += f"""
-仅当用户明确继续已中断批次且需求不变时，沿用原批次入口并传 resume_interrupted=true，可省略 query 和起始参数。不要用 fresh_start 或 force 恢复。其他调用必须传 query。
+仅当用户明确继续已中断批次且需求不变时，沿用原批次入口并传 resume_interrupted=true，可省略 query 和起始参数。不要用 fresh_start 或 force 恢复。仅传 skill 查询候选阶段时也可省略 query。其他调用必须传 query。
 用户未指定执行模式且后续步骤及输入获取方式已经明确时，优先一次调用多个阶段。用户限定执行范围、要求中间检查或需要根据结果决定后续步骤时，在对应边界停止。「先做某一步」也可能是在限定范围，不必等用户说出「单段」。
 调用 skill_acceleration_exec(query=忠实目标, skill=准确技能名, accelerator=起始段id, params=起始段参数)。\
 auto_batch省略或null时普通起始段默认沿batch.auto_next组批；true明确要求组批，auto_batch=false明确只执行指定单段。没有后继只执行起始段，不按order猜后继；\

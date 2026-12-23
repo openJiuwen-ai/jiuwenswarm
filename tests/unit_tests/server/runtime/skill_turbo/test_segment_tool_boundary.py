@@ -367,6 +367,20 @@ async def test_full_conflicts_explain_correction_in_model_view(segment, invoke_s
     assert not segment.calls and not invoke_segment.instances
 
 
+async def test_skill_discovery_without_query(segment, invoke_segment):
+    result = await invoke_segment.invoke({'skill': 'demo-craft'})
+    assert result['status'] == 'needs_accelerator'
+    assert result['candidates'] == [{'id': 'prep', 'summary': '准备'}]
+    assert not result['delivery_confirmed'] and not segment.calls
+
+
+@pytest.mark.parametrize('selection', [{'accelerator': 'prep'}, {'accelerators': [{'id': 'prep'}]}])
+async def test_execution_requires_query(segment, invoke_segment, selection):
+    result = await invoke_segment.invoke({'skill': 'demo-craft', **selection})
+    assert result['status'] == 'invalid_args' and result['error'] == 'query_required'
+    assert not segment.calls
+
+
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': False}])
 @pytest.mark.parametrize('fresh_start', [False, True])
 async def test_skill_only_lists_exact_candidates_without_model(segment, invoke_segment, mode, fresh_start):
