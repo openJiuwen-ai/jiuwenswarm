@@ -503,16 +503,26 @@
   display: none;
 }
 
-.pc-services__failure {
+.pc-services__failure,
+.pc-services__run-details {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 10px 12px;
-  border: 1px solid rgba(242, 48, 48, 0.24);
   border-radius: 12px;
-  background: rgba(242, 48, 48, 0.04);
   font-size: 12px;
   line-height: 18px;
+}
+
+.pc-services__failure {
+  border: 1px solid rgba(242, 48, 48, 0.24);
+  background: rgba(242, 48, 48, 0.04);
+}
+
+.pc-services__run-details {
+  border: 1px solid var(--color-settings-border);
+  background: var(--color-button-hover);
+  color: var(--color-text-secondary);
 }
 
 .pc-services__failure-head {
@@ -731,6 +741,12 @@
   flex-shrink: 0;
 }
 
+.pc-services__maintenance-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* 卡片开关(components/Switch):32×16,滑块 12px,左右留 2px,选中位移 18px */
 .pc-services__card-actions button[role='switch'] {
   width: 32px;
@@ -893,4 +909,49 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+.pc-services__maintenance-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pc-services__maintenance-icon {
+  color: var(--color-text-link);
+}
+
+/* The shared header stays put; only the list of current and past maintenance cards scrolls. */
+.pc-services__maintenance {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pc-services__maintenance-details {
+  max-height: min(32vh, 280px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.pc-services__maintenance-batch + .pc-services__maintenance-batch {
+  padding-top: 6px;
+  border-top: 1px solid var(--color-settings-border);
+}
+
+.pc-services__maintenance-details p {
+  margin: 0;
+}
+
+.pc-services__maintenance-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pc-services__history-title {
+  margin: 8px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  font-weight: 600;
 }

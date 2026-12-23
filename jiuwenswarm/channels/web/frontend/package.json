@@ -12,6 +12,7 @@
     "test:collapsible-message": "esbuild src/components/ChatPanel/CollapsibleMessage.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/collapsible-message/CollapsibleMessage.mjs && node --import ./tests/fixtures/browserGlobals.mjs --test tests/collapsibleMessage.test.mjs",
     "test:entity-header-tags": "esbuild src/components/ui/EntityHeader/EntityHeader.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/entity-header/EntityHeader.mjs && node --test tests/entityHeaderTags.test.mjs",
     "test:expert-team-batch": "node --test tests/expertTeamBatch.test.mjs",
+    "test:pcs-knowledge-maintenance": "node --test tests/pcsKnowledgeMaintenance.test.mjs",
     "test:personal-context-surfaces": "node --test tests/personalContextSurfaces.test.mjs",
     "test:personal-context-vision": "node --test tests/personalContextVision.test.mjs tests/multimodalSelect.test.mjs",
     "test:video-duplex": "node ../../../extensions/video_duplex/tests/frontend/testSupport.mjs",
