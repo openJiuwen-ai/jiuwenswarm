@@ -1436,3 +1436,30 @@ def test_team_delivery_factory_returns_none_when_sandbox_disabled_or_dll(tmp_pat
         candidate_dir=str(tmp_path / "cand"),
         scratch_dir=str(tmp_path / "scratch"),
     ) is None
+
+
+@pytest.mark.asyncio
+async def test_panorama_delivery_monitor_events(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    class Handler:
+        team_id = "team"
+
+        async def delivery_events(self):
+            for kind in ("team.delivery_progress", "team.delivery_result"):
+                yield SimpleNamespace(event_type=kind, payload={
+                    "task_id": "final", "outcome": "published", "candidate_digest": "digest", "review_round": 2,
+                })
+
+    frames = []
+    snapshot = {"taskId": "final", "writer": "author", "outcome": {"status": "published"}}
+    monkeypatch.setattr(team_helpers, "_read_delivery_snapshot", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(team_helpers, "_broadcast_event", lambda c, s, e: frames.append(e))
+    await team_helpers._consume_delivery_events("officeclaw", "session", Handler())
+    assert frames[0]["event"]["delivery"] == snapshot
+    assert "status" not in frames[0]["event"]
+    assert frames[-1]["event_type"] == "team.delivery_result"
+    assert frames[-1]["delivery"]["task_id"] == "final"
+    assert frames[-1]["delivery"]["review_round"] == 2
+    assert frames[-1]["delivery"]["candidate_digest"] == "digest"

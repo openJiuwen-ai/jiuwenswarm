@@ -1133,6 +1133,10 @@ def format_delivery_result(
         "event_type": DELIVERY_RESULT_EVENT_TYPE,
         "delivery": delivery,
     }
+    for key in ("task_id", "review_round", "candidate_digest", "contract_version", "validator_version"):
+        value = _delivery_field(result, key)
+        if value is not None:
+            delivery[key] = value
     if session_id:
         event["session_id"] = session_id
     if request_id:
@@ -1866,11 +1870,15 @@ async def _broadcast_team_state_snapshot(
 
         # Broadcast task status snapshot
         for t in snapshot.get("tasks", []):
+            delivery = await _read_delivery_snapshot(team_id, session_id, t["task_id"])
+            if stream_task is not None and not team_manager.owns_stream_task(session_id, stream_task):
+                return
             event = {
                 "event_type": "team.task",
                 "session_id": session_id,
                 "event": {
                     "type": "team.task.status_snapshot",
+                    **({"delivery": delivery} if delivery else {}),
                     "team_id": team_id,
                     "task_id": t["task_id"],
                     "status": t["status"],
@@ -4171,12 +4179,53 @@ async def _consume_stream_with_query(
                     team_manager.clear_session_initialized(session_id)
 
 
+async def _read_delivery_snapshot(team_id: str, session_id: str, task_id: str) -> dict | None:
+    if not team_id or not task_id:
+        return None
+    try:
+        from openjiuwen.agent_teams.delivery.panorama import delivery_snapshot
+        from openjiuwen.agent_teams.delivery.store import DeliveryStore
+        from openjiuwen.agent_teams.paths import team_workspace_dir
+
+        store = DeliveryStore(team_workspace_dir(team_id) / "delivery")
+        return await asyncio.to_thread(delivery_snapshot, store, team_id, session_id, task_id)
+    except Exception:
+        logger.warning("Could not project delivery for task %s", task_id, exc_info=True)
+        return None
+
+
+async def _consume_delivery_events(channel_id, session_id, handler):
+    """Attach durable progress to the existing task, with no inferred task status."""
+    async for message in handler.delivery_events():
+        try:
+            task_id = message.payload["task_id"]
+            team_id = handler.team_id
+            delivery = await _read_delivery_snapshot(team_id, session_id, task_id)
+            if not delivery:
+                continue
+            event = {
+                "event_type": "team.task",
+                "session_id": session_id,
+                "event": {"type": "team.task.delivery", "team_id": team_id, "task_id": task_id,
+                          "assignee": delivery["writer"], "delivery": delivery},
+            }
+            _broadcast_event(channel_id, session_id, event)
+            if message.event_type == DELIVERY_RESULT_EVENT_TYPE and delivery.get("outcome"):
+                result = format_delivery_result(message.payload, session_id=session_id)
+                _broadcast_event(channel_id, session_id, result)
+        except Exception:
+            logger.warning("Could not forward delivery event", exc_info=True)
+
+
 async def _consume_monitor_events(
     channel_id: str | None,
     session_id: str,
     monitor_handler: TeamMonitorHandler,
 ) -> None:
     """Consume monitor events in the background and broadcast them."""
+    delivery_task = None
+    if callable(getattr(type(monitor_handler), "delivery_events", None)):
+        delivery_task = asyncio.create_task(_consume_delivery_events(channel_id, session_id, monitor_handler))
     try:
         logger.info(
             "[TeamHelpers] monitor event loop started: channel_id=%s session_id=%s",
@@ -4206,6 +4255,10 @@ async def _consume_monitor_events(
             session_id,
             exc,
         )
+    finally:
+        if delivery_task is not None:
+            delivery_task.cancel()
+            await asyncio.gather(delivery_task, return_exceptions=True)
 
 
 # --- swarmflow workflow.updated → web team.member / team.task conversion ---
