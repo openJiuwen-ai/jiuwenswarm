@@ -1777,11 +1777,29 @@
         "description": "When a single send does not name a language, the model follows this preference. Auto follows this turn's content.",
         "auto": "Auto"
       },
+      "agent_use_enabled": {
+        "title": "Use personal context in conversations",
+        "description": "Allow conversation agents to use your collected personal knowledge without changing collection."
+      },
       "max_context_size_mb": {
         "title": "Knowledge capacity (MB)",
         "description": "After collection, trim over-limit content to 60%.",
         "placeholder": "10 to 10000, default 50",
         "invalid": "Enter a whole number from 10 to 10000 MB."
+      },
+      "maintenance_enabled": {
+        "title": "Automatic knowledge maintenance",
+        "description": "Schedule periodic maintenance and local maintenance after Agent collection when work is needed. Manual maintenance remains available when disabled."
+      },
+      "maintenance_max_directories": {
+        "title": "Folder limit per maintenance run",
+        "description": "Target folders processed per periodic or manual run. Local maintenance has a separate limit of 2 folders.",
+        "placeholder": "1 to 50, default 5"
+      },
+      "maintenance_max_documents": {
+        "title": "Document limit per maintenance run",
+        "description": "Documents reviewed or processed per periodic or manual run. Local maintenance has a separate limit of 10 documents.",
+        "placeholder": "1 to 500, default 50"
       },
       "chrome_path": {
         "title": "Browser path",
@@ -4349,9 +4367,6 @@
       "feature3Title": "Task integration · awaken graph context",
       "feature3Desc": "When running complex AI tasks or conversations, directly mount and retrieve graph knowledge for more accurate output and richer context."
     },
-    "chat": {
-      "toggleLabel": "Personal Context"
-    },
     "settings": {
       "title": "Context",
       "subtitle": "Choose how personal context is collected, organized, and generated.",
@@ -4489,7 +4504,8 @@
       "failureStage": {
         "scan": "Failed at: directory scan",
         "fetch": "Failed at: data fetching",
-        "pipeline": "Failed at: content processing (chunking and embedding)",
+        "pipeline": "Failed at: content processing",
+        "validation": "Failed at: content validation",
         "publish": "Failed at: index writing",
         "config": "Failed at: configuration validation",
         "state": "Failed at: state check",
@@ -4497,7 +4513,11 @@
         "unknown": "Failed at: unknown stage"
       },
       "failureCode": "Error code {{code}}",
-      "failureFileUnknown": "The content processor did not identify a specific file for this failure.",
+      "validationFailureCounts": "Scanned {{total}} · Completed {{completed}} · Confirmed errors {{failed}}",
+      "failureFileUnknown": "No specific file was identified as the cause of this run stopping. Retry or check the run log if it fails again.",
+      "failureCauseSeparateFromFile": "The files below had read or conversion errors. No file was confirmed as the cause of this run stopping.",
+      "currentFileFailures": "Files with confirmed errors in this run",
+      "failureUnpublished": "{{count}} other item(s) were not published because this run stopped",
       "quarantinedFiles": "Files awaiting a retry (including earlier runs)",
       "failureCounts": "Scanned {{total}} · succeeded {{completed}} · failed {{failed}}",
       "failureOmitted": "The service did not return details for {{count}} other failed items",
@@ -4528,7 +4548,13 @@
       "statCollecting": "Active fetch tasks",
       "knowledgeSource": "Context Source",
       "lastRun": "Last Run",
-      "fetchTaskRunning": "A fetch task is running or stopping. Please wait for it to finish before changing settings."
+      "fetchTaskRunning": "A fetch task is running or stopping. Please wait for it to finish before changing settings.",
+      "phases": {
+        "reviewing": "Reviewing this batch",
+        "correcting": "Correcting review findings",
+        "queued": "Waiting for an execution slot"
+      },
+      "auditIncomplete": "Review incomplete. Content was saved according to this run’s validation results."
     },
     "addContent": {
       "title": "Add content",
@@ -4666,6 +4692,96 @@
       "STOPPING": "Stopping",
       "STOPPED": "Stopped",
       "FAILED": "Failed"
+    },
+    "maintenance": {
+      "title": "Knowledge maintenance",
+      "start": "Maintain now",
+      "stop": "Stop maintenance",
+      "directories": "Folders maintained: {{count}}",
+      "documents": "Documents reviewed or processed: {{count}}",
+      "remaining": "Remaining: {{directories}} folders and {{documents}} documents.",
+      "limitReached": "This run reached its workload limit.",
+      "unpublished": "Documents not published in this batch",
+      "capacity": {
+        "pages": "Direct documents: {{before}} → {{after}} (limit {{limit}})",
+        "subdirectories": "Direct subfolders: {{before}} → {{after}} (limit {{limit}})"
+      },
+      "tokensEstimated": "Estimated tokens used: {{count}}",
+      "tokensIncomplete": "(Usage missing for some requests)",
+      "tokens": "Tokens used: {{count}}",
+      "requestError": "The action could not finish. Try again later.",
+      "invalidSettings": "Check the maintenance workload limits.",
+      "validationDetails": "Validation details",
+      "issues": {
+        "capacity": "The document or subdirectory count still exceeds the allowed capacity.",
+        "sources": "Original source attribution was not fully preserved.",
+        "meaning": "Original facts or conditions have not been confirmed as fully retained.",
+        "length": "A long document was neither safely split nor given a valid length exception.",
+        "checklist": "The batch review checklist is incomplete.",
+        "scope": "Changes or level upgrades exceed the scope reviewed in this batch.",
+        "integrity": "Files, references or moves did not pass integrity validation."
+      },
+      "reasons": {
+        "maintenance_state_read_failed": "Could not read the maintenance record. No batch started.",
+        "maintenance_state_save_failed": "Could not save the maintenance record. Pending batches remain pending and published changes are kept.",
+        "maintenance_runtime_error": "Maintenance stopped unexpectedly. Published changes are kept.",
+        "maintenance_yielded": "Deferred this batch to let collection or a conversation continue.",
+        "maintenance_snapshot_changed": "Knowledge changed during maintenance. This batch was not published to protect the newer version.",
+        "maintenance_model_request_failed": "The model did not finish this batch. The original pages were kept.",
+        "collection_has_priority": "Collection has priority. This batch was not saved.",
+        "published_dependencies_changed": "Published knowledge changed. This batch was not saved.",
+        "snapshot_changed": "Published knowledge changed during preparation. This batch was not saved.",
+        "model_request_failed": "The model request exhausted its retries. This run has ended.",
+        "service_restarted": "The service restarted. This run has ended.",
+        "validation_failed": "Batch validation failed. Original content and levels were preserved."
+      },
+      "root": "Knowledge root",
+      "changed": "Updated",
+      "approved": "Approved",
+      "skipped": "Left untouched",
+      "moved": "Moved {{original}} to {{destination}}",
+      "states": {
+        "idle": "Ready",
+        "waiting": "Waiting",
+        "checking": "Checking organizing model",
+        "running": "Maintaining",
+        "stopping": "Stopping after the current batch",
+        "stopped": "Stopped",
+        "completed": "Maintenance complete",
+        "partial": "Partially complete",
+        "failed": "Maintenance failed",
+        "no_work": "No maintenance needed",
+        "model_unavailable": "Maintenance model unavailable",
+        "daily_limit": "Automatic run already used today",
+        "rejected": "Validation rejected",
+        "prepare_error": "Could not prepare the batch",
+        "model_error": "Organizing model failed",
+        "publish_error": "Batch not published",
+        "deferred": "Deferred to let collection run",
+        "queued": "Queued",
+        "not_saved": "Run not saved",
+        "conflict": "Batch not saved",
+        "interrupted": "Maintenance interrupted",
+        "automatic_unknown": "Automatic maintenance status unknown",
+        "disabled": "Automatic maintenance is off"
+      },
+      "unavailable": "Knowledge maintenance is unavailable in this version",
+      "statusLoading": "Loading maintenance status…",
+      "statusUnreadable": "Maintenance status is unavailable. It will refresh when the connection is restored.",
+      "showingLastStatus": "Cannot refresh right now. Showing the last known maintenance status.",
+      "recent": "Recent runs",
+      "automaticLabel": "Auto maintenance",
+      "enableAutomatic": "Enable automatic knowledge maintenance",
+      "disableAutomatic": "Disable automatic knowledge maintenance",
+      "registeredAt": "Registered",
+      "timeUnrecorded": "Time not recorded",
+      "contextRebuilt": "Context rebuilt",
+      "currentDirectory": "Processing {{path}}",
+      "kinds": {
+        "periodic": "Periodic maintenance",
+        "local": "Local maintenance",
+        "manual": "Manual maintenance"
+      }
     }
   },
   "skills": {
