@@ -180,6 +180,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import logging
+import ntpath
 import os
 import re
 import shutil
@@ -1696,13 +1697,15 @@ def _iter_legacy_tree_files(root: Path, limit: int) -> list[Path]:
                         break
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            pending.append(entry.path)
+                            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+                            if not attrs & 0x400 and not is_migration_link(Path(entry.path)):
+                                pending.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
                             attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
                             if not attrs & 0x400 and not is_migration_link(Path(entry.path)):
                                 plain = entry.path
                                 if plain.startswith("\\\\?\\UNC\\"):
-                                    plain = "\\\\" + plain[8:]
+                                    plain = ntpath.join("\\\\", plain[8:])
                                 elif plain.startswith("\\\\?\\"):
                                     plain = plain[4:]
                                 files.append(Path(plain))
