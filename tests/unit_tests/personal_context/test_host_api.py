@@ -3541,6 +3541,51 @@ async def test_optional_maintenance_binding_preserves_old_core_and_routes_new_co
     assert not (await host.get_runtime_config())["collection_enabled"]
 
 
+@pytest.mark.parametrize("transition", ["shutdown", "master_off", "master_cycle", "caller_cancel"])
+@pytest.mark.asyncio
+async def test_revocation_cancels_inflight_manual_admission_without_holding_collection_lock(
+    fake_host, tmp_path, monkeypatch, transition,
+) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
+    entered, release = asyncio.Event(), asyncio.Event()
+    admitted = []
+
+    async def slow_start(**_):
+        assert not host._operation_lock.locked()
+        entered.set()
+        await release.wait()
+        admitted.append(True)
+        return {"status": "running"}
+
+    binding.start.side_effect = slow_start
+    old_request = asyncio.create_task(host.start_knowledge_maintenance())
+    await entered.wait()
+    if transition == "caller_cancel":
+        old_request.cancel()
+    elif transition == "shutdown":
+        await host.stop()
+    else:
+        await host.set_master_enabled(False)
+        if transition == "master_cycle":
+            await host.set_master_enabled(True)
+    release.set()
+    if transition == "caller_cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await old_request
+    else:
+        with pytest.raises(PersonalContext.Error, match="disabled"):
+            await old_request
+    assert not admitted and not host._manual_maintenance_admissions
+    binding.stop.assert_not_awaited()
+    if transition in {"master_cycle", "caller_cancel"}:
+        # Revoking the earlier admission must not stop a newer legitimate one.
+        assert await host.start_knowledge_maintenance() == {"status": "running"}
+        assert admitted == [True]
+
+
 @pytest.mark.asyncio
 async def test_automatic_maintenance_rechecks_eligibility_after_due_probe(
     fake_host, tmp_path, monkeypatch,

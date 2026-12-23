@@ -431,10 +431,14 @@ export const pcApi = {
     webRequest<KnowledgeMaintenanceStatus>('personal_context.runtime.status', { maintenance_only: true }),
 
   startKnowledgeMaintenance: () =>
-    webRequest<KnowledgeMaintenanceStatus>('personal_context.runtime.patch_config', { maintenance_action: 'start' }),
+    webRequest<KnowledgeMaintenanceStatus>(
+      'personal_context.runtime.patch_config', { maintenance_action: 'start' }, { timeoutMs: FETCH_CONFIG_TIMEOUT_MS },
+    ),
 
   stopKnowledgeMaintenance: () =>
-    webRequest<KnowledgeMaintenanceStatus>('personal_context.runtime.patch_config', { maintenance_action: 'stop' }),
+    webRequest<KnowledgeMaintenanceStatus>(
+      'personal_context.runtime.patch_config', { maintenance_action: 'stop' }, { timeoutMs: FETCH_CONFIG_TIMEOUT_MS },
+    ),
 
   patchConfig: (patch: KnowledgeMaintenanceOptions & {
     strategy_profile?: StrategyProfile; max_context_size_mb?: number;

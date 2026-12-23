@@ -58,18 +58,18 @@ export function KnowledgeMaintenancePanel({
     return () => { disposed = true; revision.current += 1; window.clearInterval(poll); };
   }, [isConnected, refreshKnowledge]);
 
-  const writeThenRead = async (read: () => Promise<KnowledgeMaintenanceStatus>, save?: () => Promise<void>) => {
+  const writeThenRead = async (write: () => Promise<KnowledgeMaintenanceStatus | void>) => {
     if (writeInFlight.current) return;
     writeInFlight.current = true;
     const current = ++revision.current;
     setWriting(true);
     setError(false);
     try {
-      // The write response may be lost even if the preference was saved. Always read back effective status.
-      if (save) {
-        try { await save(); } catch { if (revision.current === current) setError(true); }
-      }
-      const view = await read();
+      // A lost reply is not a rejected mutation. Reconcile without issuing the command a second time.
+      let receipt: KnowledgeMaintenanceStatus | void = undefined;
+      try { receipt = await write(); } catch { if (revision.current === current) setError(true); }
+      if (revision.current !== current) return;
+      const view = receipt ?? await pcApi.getKnowledgeMaintenance();
       if (revision.current === current) {
         setResult(view);
         setReadFailed(false);
@@ -77,7 +77,7 @@ export function KnowledgeMaintenancePanel({
     } catch {
       if (revision.current === current) {
         setError(true);
-        if (save) setReadFailed(true);
+        setReadFailed(true);
       }
     } finally {
       writeInFlight.current = false;
@@ -95,7 +95,7 @@ export function KnowledgeMaintenancePanel({
     } : null;
   const local = current?.kind === 'local' ? current : result?.local && visible(result.local) ? result.local : null;
   const activeManual = current?.kind === 'manual' ? current : null;
-  const manual = result?.manual;
+  const queuedManual = result?.manual && result.manual.id !== activeManual?.id ? result.manual : null;
   const stopping = current?.status === 'stopping';
   const canStop = current?.status === 'running';
   const unavailable = result?.supported === false;
@@ -105,7 +105,7 @@ export function KnowledgeMaintenancePanel({
     : !result ? 'personalContext.maintenance.statusLoading' : null;
   const startAction = (
     <button type="button" className="pc-services__action-link" data-testid="personal-context-maintenance-action"
-      disabled={!controlsReady || result?.enabled === false || !!manual}
+      disabled={!controlsReady || result?.enabled === false || !!queuedManual}
       onClick={() => void writeThenRead(pcApi.startKnowledgeMaintenance)}>{t('personalContext.maintenance.start')}</button>
   );
   const stopAction = (canStop || stopping) && (
@@ -120,7 +120,7 @@ export function KnowledgeMaintenancePanel({
       <span className="pc-services__card-freq" aria-hidden="true">{t('personalContext.maintenance.automaticLabel')}</span>
       <Switch checked={result.automatic} disabled={!controlsReady || automaticWriteBlocked}
         title={t(result.automatic ? 'personalContext.maintenance.disableAutomatic' : 'personalContext.maintenance.enableAutomatic')}
-        onChange={(enabled) => void writeThenRead(pcApi.getKnowledgeMaintenance, () => onSetAutomatic(enabled))} />
+        onChange={(enabled) => void writeThenRead(() => onSetAutomatic(enabled))} />
     </span>
   </>;
   const task = (run: KnowledgeMaintenanceRun) => (
@@ -140,7 +140,7 @@ export function KnowledgeMaintenancePanel({
             action={<>{startAction}{periodic === current && stopAction}{automaticToggle}</>} />}
           {local && task(local)}
           {activeManual && task(activeManual)}
-          {manual && task(manual)}
+          {queuedManual && task(queuedManual)}
           {!!history.length && <section className="pc-services__maintenance-history" aria-label={t('personalContext.maintenance.recent')}>
             <h4 className="pc-services__history-title">{t('personalContext.maintenance.recent')}</h4>
             {[...history].reverse().map((run) => <MaintenanceTask key={run.id} run={run} history />)}
