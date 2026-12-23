@@ -15818,6 +15818,15 @@ class JiuWenSwarmDeepAdapter:
                     event_subagent_configs=subagent_registration_plan.event_subagents,
                     extension_bus=subagent_registration_plan.extension_bus,
                 )
+            from jiuwenswarm.server.runtime.agent_adapter.rail_registration import (
+                build_rail_registration_meta,
+                resolve_rail_registration_bus,
+            )
+            rail_bus = resolve_rail_registration_bus(eval_mode=eval_mode)
+            if rail_bus is not None:
+                common_kwargs.setdefault("extension_bus", rail_bus)
+                common_kwargs["rail_registration_mode"] = "event"
+                common_kwargs["rail_registration_meta"] = build_rail_registration_meta(mode)
             self._instance = await _run_history_io_with_result(
                 create_deep_agent,
                 **common_kwargs,
@@ -16338,6 +16347,21 @@ class JiuWenSwarmDeepAdapter:
         if preserve_active_model:
             omitted_fields["model"] = model
             deep_cfg.model = None
+        from jiuwenswarm.common.eval_mode import is_eval_mode
+        from jiuwenswarm.server.runtime.agent_adapter.rail_registration import (
+            build_rail_registration_meta,
+            resolve_rail_registration_bus,
+        )
+        rail_bus = resolve_rail_registration_bus(eval_mode=is_eval_mode())
+        if rail_bus is not None:
+            set_bus = getattr(self._instance, "set_extension_bus", None)
+            if callable(set_bus):
+                set_bus(rail_bus)
+            if hasattr(deep_cfg, "rail_registration_mode"):
+                deep_cfg.rail_registration_mode = "event"
+                deep_cfg.rail_registration_meta = build_rail_registration_meta(
+                    self._last_mode or config.get("mode") or "agent"
+                )
         try:
             self._instance.configure(deep_cfg)
         finally:
@@ -16349,6 +16373,10 @@ class JiuWenSwarmDeepAdapter:
         # ToolRetrievalPromptRail, rendering both disclosures. Mirror the
         # create_instance drop here.
         self._drop_pending_progressive_tool_rail()
+        if rail_bus is not None:
+            apply_reload_rails = getattr(self._instance, "apply_pending_rails_for_reload", None)
+            if callable(apply_reload_rails):
+                await apply_reload_rails()
         self._commit_reload_fingerprints(reload_fingerprints)
         # Issue #4059: configure() above moved _permission_rail (if any) into
         # _pending_rails. The persistent interaction loop never re-runs
