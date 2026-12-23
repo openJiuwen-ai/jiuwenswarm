@@ -6505,6 +6505,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             content: errorContent,
             timestamp: new Date().toISOString(),
             turnError: errorMsg,
+            ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
           });
         } else {
           chatStore.addMessage(sessionId, {
@@ -6513,6 +6514,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             content: errorContent,
             timestamp: new Date().toISOString(),
             turnError: errorMsg,
+            ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
           });
         }
         const genericFreeModelFailure = payload.code === 'free_model_unavailable'
