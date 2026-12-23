@@ -1,10 +1,12 @@
 """Regression checks for the frozen lazy-adapter startup gate."""
 from pathlib import Path
+from runpy import run_path
 from shutil import copytree
 from types import SimpleNamespace
 
 import pytest
 
+from jiuwenswarm.common import version as host
 from scripts import verify_gateway_adapter_bundle as verifier
 from scripts.build_config import BuildConfigError, sync_gateway_build_config
 
@@ -32,6 +34,25 @@ def test_sync_gateway_build_config_updates_both_archives_and_source(gateway_arch
     assert mcp.pure == [expected]
     assert main.datas == [(name, "host.py", "DATA")]
     assert original[0][1] == "old.py"
+
+
+def test_gateway_without_build_config_uses_host_version_in_both_archives():
+    module = "agent_gateway.common.version"
+    entry = (module, "gateway.py", "PYMODULE")
+    data = ("agent_gateway/common/version.py", "gateway.py", "DATA")
+    main = SimpleNamespace(pure=[entry], datas=[data])
+    mcp = SimpleNamespace(pure=[entry])
+
+    sync_gateway_build_config(main, mcp, Path("host.py"))
+
+    source = main.pure[0][1]
+    assert main.pure == mcp.pure == [(module, source, "PYMODULE")]
+    assert main.datas == [(data[0], source, "DATA")]
+
+    frozen = run_path(source)
+    assert frozen["__version__"] == host.__version__
+    assert frozen["get_runtime_version"]() == host.get_runtime_version()
+    assert frozen["get_runtime_version_label"]() == host.get_runtime_version_label()
 
 
 @pytest.mark.parametrize("archive, field", [("main", "pure"), ("mcp", "pure"), ("main", "datas")])

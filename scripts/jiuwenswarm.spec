@@ -367,6 +367,7 @@ for lazy_package in (
     "jiuwenswarm.agents.harness.common.tools",
     "jiuwenswarm.agents.harness.common.rails",
     "jiuwenswarm.common.auth",
+    "jiuwenswarm.common.version",
     # Management providers are selected by an explicit import_module registry.
     "jiuwenswarm.server.management",
     # Attachment exports resolve through __getattr__; Worker startup uses watch.
