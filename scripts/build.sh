@@ -8,6 +8,12 @@ PROJECT_ROOT="$(cd "$(dirname "$(dirname "$0")")" && pwd)"
 
 echo "[build] 项目根目录: $PROJECT_ROOT"
 
+# Vite's production chunk rendering can exceed Node's default old-space limit
+# on CI agents. Keep an existing NODE_OPTIONS configuration and append the
+# build-specific limit so callers can override it with JIUWENSWARM_NODE_HEAP_MB.
+NODE_HEAP_MB="${JIUWENSWARM_NODE_HEAP_MB:-4096}"
+export NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=${NODE_HEAP_MB}"
+
 
 # 版本 PR 只修改根 pyproject.toml；构建入口自动同步 TUI 与 Python 运行时元数据。
 uv run --no-project --python 3.11 python "$PROJECT_ROOT/scripts/build_config.py" --sync
@@ -28,7 +34,8 @@ if [[ ! -d node_modules ]]; then
     echo "[build] 安装 npm 依赖..."
     npm install
 fi
-npm run build
+# Rollup exceeds the 2 GiB default heap on the CI worker. Explicit Node options take precedence.
+NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTIONS:+ $NODE_OPTIONS}" npm run build
 # Office task pane, served by the desktop at /office/ (inside the frontend dist built above).
 cd "$PROJECT_ROOT/packages/jiuwenswarm-office-addin"
 npm ci --no-audit --no-fund

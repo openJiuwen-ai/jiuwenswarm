@@ -408,7 +408,7 @@ export function MarketplacePage({
       const id = pendingInstallIdRef.current;
       if (!id) return;
       pendingInstallIdRef.current = null;
-      clearPluginInstallPending(id);
+      clearPluginInstallPending(id, true);
       void installPlugin(id).then((outcome) => {
         // 连接续跑成功后补装仍失败时，上传导入的副本会滞留（mine 不展示且占住 id）；
         // discardImported 只对本次上传标记过的 id 生效，普通安装不受影响。
@@ -596,7 +596,7 @@ export function MarketplacePage({
   const pluginListFilter: 'plaza' | 'mine' = scope === 'mine' ? 'mine' : 'plaza';
   const listFilter = isMcpList ? mcpListFilter : pluginListFilter;
   // Category tabs only exist on the catalogue tabs; "mine" must not inherit a stale selection.
-  const activeCategory = topTab === 'my'
+  const activeCategory = topTab === 'my' || (enterpriseEdition && isMcpList)
     ? 'all'
     : isMcpList
       ? category
@@ -1009,11 +1009,14 @@ export function MarketplacePage({
                   showBuiltin={!enterpriseEdition && mineBuiltinSupported}
                   showPreset={enterpriseEdition}
                 />
-                <CatalogSortSelect
-                  value={effectiveSortValue}
-                  onChange={setSortValue}
-                  showRanking={topTab !== 'my'}
-                />
+                {/* 企业版连接器广场 / 我的扩展不展示排序入口。 */}
+                {!enterpriseEdition && (
+                  <CatalogSortSelect
+                    value={effectiveSortValue}
+                    onChange={setSortValue}
+                    showRanking={topTab !== 'my'}
+                  />
+                )}
               </>
             ) : null}
             <PageToolbarSearch
@@ -1104,13 +1107,15 @@ export function MarketplacePage({
                             onRegisterCustomMcp();
                           }}
                         />
-                        <MenuItem
-                          label={t('connectorMarket.create.uploadMcp')}
-                          onClick={() => {
-                            setCreateMenuOpen(false);
-                            onCreateWithUpload('mcp');
-                          }}
-                        />
+                        {!enterpriseEdition && (
+                          <MenuItem
+                            label={t('connectorMarket.create.uploadMcp')}
+                            onClick={() => {
+                              setCreateMenuOpen(false);
+                              onCreateWithUpload('mcp');
+                            }}
+                          />
+                        )}
                       </>
                     )}
                   </div>
@@ -1155,7 +1160,8 @@ export function MarketplacePage({
         </div>
       )}
 
-      {topTab === 'mcp' && categoryTabs.length > 1 && (
+      {/* Enterprise connector plaza keeps the 17g layout: source tabs only, no category row. */}
+      {!enterpriseEdition && topTab === 'mcp' && categoryTabs.length > 1 && (
         <div className="page-shell">
           <CategoryTabs
             items={categoryTabs}

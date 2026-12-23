@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Shared CronJob construct / patch helpers used by file and etcd stores."""
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from agent_gateway.common.work_mode import (
     DEFAULT_WEB_WORK_MODE,
     normalize_work_mode,
 )
+from jiuwenswarm.runtime.cron.cron_expr import validate_cron_expression
 from jiuwenswarm.runtime.cron.models import (
     CRON_JOB_DEFAULT_MODE,
     CronJob,
@@ -209,6 +212,7 @@ def build_new_cron_job(
         bot_id=normalize_tenant_id(bot_id),
         credential_ref=str(credential_ref or "").strip(),
     )
+    validate_cron_expression(job.cron_expr, timezone=job.timezone)
     CronJob.from_dict(job.to_dict())
     return job
 
@@ -336,5 +340,7 @@ def apply_cron_job_patch(existing: CronJob, patch: dict[str, Any]) -> CronJob:
         )
 
     updated.updated_at = time.time()
+    if "cron_expr" in patch or "timezone" in patch:
+        validate_cron_expression(updated.cron_expr, timezone=updated.timezone)
     CronJob.from_dict(updated.to_dict())
     return updated

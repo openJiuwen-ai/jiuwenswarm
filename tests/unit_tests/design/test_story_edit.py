@@ -18,6 +18,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     NODE_TYPE_TABLE,
     NODE_TYPE_TEXT,
     NODE_TYPE_VIDEO,
+    apply_graph_patch,
     normalize_execution_graph,
 )
 from jiuwenswarm.server.runtime.design.context import StoreNodeSpawner, get_design_context_registry
@@ -37,18 +38,26 @@ _APPROVED_STORYBOARD = (
 _EDIT = "把全片的女店员改成男店员"
 
 
-def _graph(*, brief: str = _APPROVED_BRIEF, storyboard: str = _APPROVED_STORYBOARD) -> dict:
+_DEFAULT_CHARACTERS = [
+    {
+        "id": "char_1",
+        "name": "店员",
+        "description": "年轻女店员，长发，围裙",
+        "identity_attrs": {"sex": "female", "wardrobe": "apron"},
+        "reference_ids": ["ref_1"],
+    },
+]
+
+
+def _graph(
+    *,
+    brief: str = _APPROVED_BRIEF,
+    storyboard: str = _APPROVED_STORYBOARD,
+    characters: list[dict] | None = None,
+) -> dict:
     metadata: dict = {
         "script_analysis": {
-            "characters": [
-                {
-                    "id": "char_1",
-                    "name": "店员",
-                    "description": "年轻女店员，长发，围裙",
-                    "identity_attrs": {"sex": "female", "wardrobe": "apron"},
-                    "reference_ids": ["ref_1"],
-                },
-            ],
+            "characters": characters if characters is not None else _DEFAULT_CHARACTERS,
         },
     }
     if brief:
@@ -250,6 +259,119 @@ async def test_story_edit_tool_is_report_only_after_a_run(workspace, llm_prompts
 
 
 @pytest.mark.asyncio
+async def test_story_edit_blocks_a_cast_rename_that_duplicates_another_characters_name(workspace, monkeypatch):
+    """#15016: renaming a character onto an existing name must not reach the graph;
+    the tool's error is what lets the Director ask the user for a different name."""
+    two_characters = [
+        *_DEFAULT_CHARACTERS,
+        {"id": "char_2", "name": "老板", "description": "中年男店长", "identity_attrs": {}, "reference_ids": []},
+    ]
+
+    async def complete(prompt: str, *, delegate: str = "") -> str:
+        if "\n\nCast:\n" in prompt:
+            cast = json.loads(prompt.split("\n\nCast:\n", 1)[1])
+            for character in cast:
+                if character.get("id") == "char_2":
+                    character["name"] = "店员"  # collides with char_1
+            return json.dumps(cast, ensure_ascii=False)
+        if "Approved storyboard:\n" in prompt:
+            return prompt.split("Approved storyboard:\n", 1)[1]
+        return prompt.split("Approved Brief:\n", 1)[1]
+
+    monkeypatch.setattr(story_edit, "complete_designer_node_text", complete)
+    store = DesignerGraphStore()
+    before = store.save_graph(_graph(characters=two_characters))
+
+    reply = await _build_story_edit_tool(_spawner(store)).invoke({"edit": "把老板改名叫店员"})
+
+    assert reply.startswith("error:") and "店员" in reply
+    assert store.get_graph("g_story")["metadata"] == before["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_story_edit_allows_a_rename_to_a_genuinely_unique_name(workspace, monkeypatch):
+    """A rename that lands on a name no other character holds must go through --
+    the duplicate check must not confuse "introduces a collision" with "touches a name"."""
+    two_characters = [
+        *_DEFAULT_CHARACTERS,
+        {"id": "char_2", "name": "老板", "description": "中年男店长", "identity_attrs": {}, "reference_ids": []},
+    ]
+
+    async def complete(prompt: str, *, delegate: str = "") -> str:
+        if "\n\nCast:\n" in prompt:
+            cast = json.loads(prompt.split("\n\nCast:\n", 1)[1])
+            for character in cast:
+                if character.get("id") == "char_1":
+                    character["name"] = "张伟"
+            return json.dumps(cast, ensure_ascii=False)
+        if "Approved storyboard:\n" in prompt:
+            return prompt.split("Approved storyboard:\n", 1)[1]
+        return prompt.split("Approved Brief:\n", 1)[1]
+
+    monkeypatch.setattr(story_edit, "complete_designer_node_text", complete)
+    store = DesignerGraphStore()
+    store.save_graph(_graph(characters=two_characters))
+
+    reply = json.loads(await _build_story_edit_tool(_spawner(store)).invoke({"edit": "把店员改名叫张伟"}))
+
+    assert "script_analysis" in reply["revised"]
+    cast = store.get_graph("g_story")["metadata"]["script_analysis"]["characters"]
+    assert [c["name"] for c in cast] == ["张伟", "老板"]
+
+
+@pytest.mark.asyncio
+async def test_story_edit_allows_a_name_unrelated_edit_despite_a_pre_existing_duplicate(workspace, llm_prompts):
+    """A graph that already has two same-named characters (e.g. from an earlier
+    unconstrained write path) must still accept edits that don't touch names --
+    the duplicate check should only fire on duplicates the edit itself introduces."""
+    two_characters = [
+        {**_DEFAULT_CHARACTERS[0]},
+        {"id": "char_2", "name": "店员", "description": "另一位男店员", "identity_attrs": {}, "reference_ids": []},
+    ]
+    store = DesignerGraphStore()
+    store.save_graph(_graph(characters=two_characters))
+
+    reply = json.loads(await _build_story_edit_tool(_spawner(store)).invoke({"edit": _EDIT}))
+
+    assert reply["revised"] == ["approved_brief", "approved_storyboard", "script_analysis"]
+    cast = store.get_graph("g_story")["metadata"]["script_analysis"]["characters"]
+    assert [c["name"] for c in cast] == ["店员", "店员"]
+
+
+@pytest.mark.asyncio
+async def test_story_edit_blocks_a_third_character_joining_an_already_duplicate_name(workspace, monkeypatch):
+    """A graph that already has two same-named characters (e.g. from an earlier
+    unconstrained write path) must still block a THIRD character renaming onto
+    that same name -- the pre-existing pair must not make that name key look
+    "already duplicated" and let a new collision through unnoticed."""
+    three_characters = [
+        {**_DEFAULT_CHARACTERS[0]},
+        {"id": "char_2", "name": "店员", "description": "另一位男店员", "identity_attrs": {}, "reference_ids": []},
+        {"id": "char_3", "name": "老板", "description": "中年男店长", "identity_attrs": {}, "reference_ids": []},
+    ]
+
+    async def complete(prompt: str, *, delegate: str = "") -> str:
+        if "\n\nCast:\n" in prompt:
+            cast = json.loads(prompt.split("\n\nCast:\n", 1)[1])
+            for character in cast:
+                if character.get("id") == "char_3":
+                    character["name"] = "店员"  # joins the already-duplicate pair
+            return json.dumps(cast, ensure_ascii=False)
+        if "Approved storyboard:\n" in prompt:
+            return prompt.split("Approved storyboard:\n", 1)[1]
+        return prompt.split("Approved Brief:\n", 1)[1]
+
+    monkeypatch.setattr(story_edit, "complete_designer_node_text", complete)
+    store = DesignerGraphStore()
+    before = store.save_graph(_graph(characters=three_characters))
+
+    reply = await _build_story_edit_tool(_spawner(store)).invoke({"edit": "把老板改名叫店员"})
+
+    assert reply.startswith("error:") and "店员" in reply
+    assert store.get_graph("g_story")["metadata"] == before["metadata"]
+
+
+@pytest.mark.asyncio
 async def test_story_edit_keeps_the_graph_when_the_storyboard_revision_drops_a_shot(workspace, monkeypatch):
     async def complete(prompt: str, *, delegate: str = "") -> str:
         if "Approved storyboard:\n" in prompt:
@@ -297,6 +419,40 @@ async def test_revised_storyboard_keeps_the_original_shot_numbers(monkeypatch):
 
 
 # ─── node prompt patches (designer_graph_patch) ────────────────────────────
+
+
+def test_agent_cannot_add_clip_reference_even_with_an_existing_edge_id(workspace):
+    store = DesignerGraphStore()
+    graph = store.save_graph(_graph())
+    pushed = []
+    patch = {
+        "title": "must not be saved",
+        "upsert_nodes": [{
+            "id": "shot_b", "type": "video", "label": "B",
+            "config": {"pipeline": "clip", "clip_index": 2},
+        }],
+        "upsert_edges": [{"id": "e_2", "source": "n_clip_1", "target": "shot_b"}],
+    }
+    with pytest.raises(ValueError, match="config.clip_index"):
+        _spawner(store, pushed=pushed).apply_agent_graph_patch("g_story", patch)
+
+    assert pushed == []
+    assert store.get_graph("g_story") == graph
+
+
+def test_manual_clip_reference_survives_unrelated_agent_edits_and_can_be_removed(workspace):
+    store = DesignerGraphStore()
+    manual = apply_graph_patch(_graph(), {
+        "upsert_nodes": [{"id": "n_clip_2", "type": "video", "label": "B", "config": {"clip_index": 2}}],
+        "upsert_edges": [{"id": "ref", "source": "n_clip_1", "target": "n_clip_2"}],
+    })
+    store.save_graph(manual)
+    spawner = _spawner(store)
+    saved = spawner.apply_agent_graph_patch("g_story", {"title": "updated"})
+    assert any(e["id"] == "ref" for e in saved["edges"])
+
+    saved = spawner.apply_agent_graph_patch("g_story", {"remove_edge_ids": ["ref"]})
+    assert all(e["id"] != "ref" for e in saved["edges"])
 
 
 def _patch(graph: dict, node_id: str, prompt: str) -> dict:

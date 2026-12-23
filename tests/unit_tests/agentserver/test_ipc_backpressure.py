@@ -417,9 +417,9 @@ async def test_worker_process_inherits_stdout_and_persists_stderr(
 
 
 def _native_fault_dump(worker_pid: int) -> Path:
-    from jiuwenswarm.common.paths import get_agent_logs_dir
+    from jiuwenswarm.common.paths import get_worker_logs_dir
 
-    matches = list((get_agent_logs_dir() / "runtime_diagnostics").glob(f"worker-{worker_pid}-*.fault.log"))
+    matches = list(get_worker_logs_dir().glob(f"worker-{worker_pid}-*.fault.log"))
     assert len(matches) == 1, "The fault-injection Worker must own exactly one native stack file"
     return matches[0]
 
@@ -1137,6 +1137,8 @@ async def test_real_loopback_180_second_stall_logs_business_before_replacing_wor
         pid = supervisor.worker_pid
         creation_time = supervisor._worker_create_time
         request = _request(1)
+        # Random UUIDs can contain phone-like digits that log masking redacts.
+        request.request_id = "diagnostic-stall-request"
         request.session_id = "diagnostic-blocked-session"
         async with _gateway(supervisor) as (url, gateway, attached):
             async with ws_connect(url, proxy=None) as client:

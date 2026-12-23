@@ -15,6 +15,7 @@ const dom = new JSDOM('<!doctype html><div class="chat-panel-shell"><div id="roo
 });
 const slashRequests = [];
 const assetRegisterRequests = [];
+const selectionSetRequests = [];
 let completeCompact;
 // Single-shot: when set, the next session.assets.register call fails (rejects)
 // instead of succeeding, to exercise the registration-failure rollback path.
@@ -38,6 +39,7 @@ class MockWebSocket extends dom.window.EventTarget {
     if (![
       'agent_groups.list', 'commands.list', 'skills.list', 'command.compact',
       'session.assets.list', 'session.assets.register', 'session.assets.rename', 'session.assets.remove',
+      'session.selection.set',
     ].includes(request.method)) {
       throw new Error(`Unexpected WebSocket request: ${request.method}`);
     }
@@ -104,6 +106,12 @@ class MockWebSocket extends dom.window.EventTarget {
       payload = { assets: [] };
     } else if (request.method === 'session.assets.list') {
       payload = { items: [] };
+    } else if (request.method === 'session.selection.set') {
+      selectionSetRequests.push(request.params);
+      payload = {
+        model_selection: request.params.model_selection,
+        moa_model_enabled: request.params.moa_model_enabled,
+      };
     }
     const respond = () => {
       this.onmessage?.({
@@ -276,6 +284,44 @@ test('personal composer retains mode, permissions and extra menu entries', async
       assert.ok(byId(`chat-panel-input-attach-menu-${entry}`));
     }
   });
+});
+
+test('single-agent model group attach menu toggles MoA model intent', async () => {
+  const previousGroups = useSessionStore.getState().availableModelGroups;
+  const group = {
+    model_group_id: 'mgp-composer-toggle',
+    display_name: 'Composer group',
+    enabled: true,
+    routes: [{ route_id: 'route-a', model_id: 'mdl-a', enabled: true }],
+  };
+  const selection = { type: 'model_group', id: group.model_group_id };
+  useSessionStore.getState().setAvailableModelGroups([group]);
+  selectionSetRequests.length = 0;
+  try {
+    await mount({ sessionId: 'moa-toggle-real', mode: 'agent' }, async ({ render, sessionId }) => {
+      await act(async () => {
+        useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
+      });
+      await render();
+      await click(byId('chat-panel-input-attach-trigger'));
+      const entry = byId('chat-panel-input-attach-menu-moa-model');
+      const toggle = () => entry.querySelector('[role="switch"]');
+      assert.equal(entry.querySelector('.chat-mode-select__label').textContent, 'MoA');
+      assert.equal(toggle().getAttribute('aria-checked'), 'true');
+
+      await click(entry);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).moaModelEnabled, false);
+      assert.equal(toggle().getAttribute('aria-checked'), 'false');
+      assert.deepEqual(selectionSetRequests, [{
+        session_id: sessionId,
+        model_selection: selection,
+        moa_model_enabled: false,
+      }]);
+    });
+  } finally {
+    useSessionStore.getState().setAvailableModelGroups(previousGroups);
+  }
 });
 
 test('personal new conversation retains the project directory selector', async () => {
@@ -1375,6 +1421,49 @@ for (const workMode of ['work', 'code']) {
   });
 }
 
+test('first Team send shows the server selection until the final binding supersedes it', async () => {
+  await mount({ mode: 'team', profile: 'default' }, async ({ sessionId, props, render, saved }) => {
+    const store = useSessionStore.getState();
+    const original = store.currentSession;
+    const session = { session_id: sessionId, mode: 'team', message_count: 0 };
+    const trigger = () => byId('chat-panel-permission-selector-trigger');
+    try {
+      await act(async () => {
+        store.setCurrentSession(session);
+        store.setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      props.isProcessing = true;
+      await render();
+      assert.equal(trigger().dataset.variant, 'unknown');
+      await act(async () => store.setSessionPermissionSelection(sessionId, { profile: 'full_access', revision: 0 }));
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await click(trigger());
+      const choices = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+      assert.equal(choices.length, 3);
+      assert.ok(choices.every((choice) => choice.disabled));
+      await click(trigger());
+      props.isProcessing = false;
+      await render();
+      assert.notEqual(trigger().dataset.variant, 'full_access');
+      props.isProcessing = true;
+      await render();
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await act(async () => store.setCurrentSession({ ...session, message_count: 1 }));
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await act(async () => store.setCurrentSession({ ...session, message_count: 2 }));
+      assert.equal(trigger().dataset.variant, 'unknown');
+      await act(async () => store.setCurrentSession({ ...session, team_name: 'old-team', message_count: 1 }));
+      assert.equal(trigger().dataset.variant, 'unknown');
+      props.boundTeamPermission = 'default';
+      await render();
+      assert.equal(trigger().dataset.variant, 'default');
+      assert.deepEqual(saved, []);
+    } finally {
+      await act(async () => store.setCurrentSession(original));
+    }
+  });
+});
+
 test('an existing Team keeps its selected profile while all choices are read-only', async () => {
   await mount({ mode: 'team', profile: 'default' }, async ({ saved, sessionId, props, render }) => {
     await act(async () => useWorkspaceStore.setState({ workMode: 'work' }));
@@ -1721,6 +1810,23 @@ test('work landing plus menu still offers more than file attachment', async () =
     await click(byId('chat-panel-input-attach-trigger'));
     assert.ok(document.querySelector('[data-testid="chat-panel-input-attach-menu-file"]'));
     assert.ok(document.querySelector('[data-testid="chat-panel-input-attach-menu-agent"]'));
+  });
+});
+
+test('PTC hides personal context and only exposes Full Access permission', async () => {
+  await mount({ mode: 'ptc' }, async ({ props, render }) => {
+    props.ptcEnabled = true;
+    await render();
+
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-personal-context"]'),
+      null,
+    );
+
+    await click(byId('chat-panel-permission-selector-trigger'));
+    const options = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+    assert.deepEqual(options.map((option) => option.dataset.variant), ['full_access']);
   });
 });
 
@@ -2280,6 +2386,7 @@ test('a mode switch reports whether this Session switched in place', async () =>
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: async () => true,
     enterNewConversation: () => {},
     ...overrides,
@@ -2314,6 +2421,7 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: (...args) => switches.push(args),
     enterNewConversation: () => assert.fail('a saved Session switches in place'),
   });
@@ -2353,11 +2461,38 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     handleSwitchMode('team');
     assert.deepEqual(switches, [], 'refused while the prompt runs');
     chat.setProcessing(sessionId, false);
-    handleSwitchMode('team');
+    await handleSwitchMode('team');
     assert.deepEqual(switches, [[sessionId, 'agent', 'team']]);
   } finally {
     chat.removeRuntime(sessionId);
   }
+});
+
+test('PTC mode transitions require Full Access in both directions', async () => {
+  let profile = 'default';
+  const saved = [];
+  const ensure = loadCallback('App.tsx', 'ensurePtcPermissionForModeSwitch', {
+    NEW_CONVERSATION_ID: 'new',
+    permissionRequestsRef: { current: new Map() },
+    permissionDraftsRef: { current: {} },
+    commitPermissionDraft: async () => true,
+    savePermissionSilent: async (update) => {
+      saved.push(update);
+      profile = update.permissions_profile;
+    },
+    useSessionStore: { getState: () => ({
+      getRuntime: () => ({ permissionSelection: { profile } }),
+    }) },
+    sessionIdRef: { current: 'ptc-transition' },
+    composerPermissionProfile: null,
+    serverConfig: null,
+    toast: { open: () => assert.fail('Full Access should be applied automatically') },
+    t: (key) => key,
+  });
+
+  assert.equal(await ensure('ptc-transition', 'agent', 'ptc'), true);
+  assert.equal(await ensure('ptc-transition', 'ptc', 'agent'), true);
+  assert.deepEqual(saved, [{ permissions_profile: 'full_access' }]);
 });
 
 test('new-conversation runtime converges to the global swarmflow gate on rebuild', async () => {
@@ -2498,13 +2633,14 @@ test('late session records preserve a confirmed permission profile and revision'
   }
 });
 
-for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) {
-  test(`permission control preserves a draft until confirmed: ${outcome}`, async () => {
+for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment', 'unknown outcome', 'unreadable recovery', 'unreadable selection']) {
+  test(`permission control rolls back a draft on definite failure and keeps it while the outcome is unknown: ${outcome}`, async () => {
     const target = 'permission-control-origin';
     const draft = { profile: 'automatic', revision: 2 };
     const permissionDraftsRef = { current: { [target]: draft } };
     const calls = [], updates = [], toasts = [];
     let saved = { profile: 'default', revision: outcome === 'conflict' ? 3 : 2 };
+    let gets = 0;
     const commit = loadCallback('App.tsx', 'commitPermissionDraft', {
       permissionDraftsRef,
       permissionRequestsRef: { current: new Map() },
@@ -2512,12 +2648,18 @@ for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) 
       request: async (method, params) => {
         calls.push({ method, params });
         assert.equal(params.session_id, target);
-        if (method === 'session.permission.get') return { permission_selection: saved, read_only: false };
+        if (method === 'session.permission.get') {
+          if (outcome === 'unknown outcome' && ++gets > 1) throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
+          if (outcome === 'unreadable recovery' && ++gets > 1) return { permission_selection: null, read_only: false };
+          return { permission_selection: saved, read_only: false };
+        }
         assert.equal(method, 'session.permission.set');
         assert.deepEqual(params, { session_id: target, profile: 'automatic', revision: 2 });
         if (outcome === 'busy') throw new Error('SESSION_BUSY');
+        if (outcome === 'unreadable selection') return { permission_selection: null };
         saved = { profile: 'automatic', revision: 3 };
         if (outcome === 'lost acknowledgment') throw new Error('disconnected');
+        if (outcome === 'unknown outcome' || outcome === 'unreadable recovery') throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
         return { permission_selection: saved };
       },
       useSessionStore: { getState: () => ({
@@ -2531,12 +2673,17 @@ for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) 
       t: (key) => key,
     });
     const confirmed = outcome === 'confirmed' || outcome === 'lost acknowledgment';
+    const uncertain = outcome === 'unknown outcome' || outcome === 'unreadable recovery' || outcome === 'unreadable selection';
     assert.equal(await commit(target), confirmed);
-    assert.equal(permissionDraftsRef.current[target] === undefined, confirmed);
+    assert.equal(permissionDraftsRef.current[target] === draft, uncertain);
+    assert.equal(permissionDraftsRef.current[target] === undefined, !uncertain);
     assert.equal(updates.filter(update => update.patch.permission_selection.profile === 'automatic').length, confirmed ? 1 : 0);
     assert.equal(toasts.length, confirmed ? 0 : 1);
+    if (!confirmed) assert.equal(toasts[0].content, uncertain ? 'chat.sessionModeSwitch.uncertain' : 'chat.sessionModeSwitch.failed');
     if (outcome === 'conflict') assert.equal(calls.length, 1, 'stale draft never overwrites a newer server choice');
     if (confirmed) assert.equal(updates[0].id, target, 'late confirmation updates only its original conversation');
+    if (outcome === 'unknown outcome' || outcome === 'unreadable recovery') assert.equal(calls.length, 3, 'set plus pre-write and compensating read-back');
+    if (outcome === 'unreadable selection') assert.equal(calls.length, 2, 'set answered without a readable selection');
   });
 }
 

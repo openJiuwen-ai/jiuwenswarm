@@ -62,9 +62,10 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 
 ### 语言分轨（选错入口即串语）
 
-- **界面语**：只驱动 Web UI 与原样展示的配额 / 操作反馈 notice；来源 `ui_language` / 设置偏好（`configured_preferred_language`）。**不参与** `resolve_turn_language_state`。
-- **回合 / 会话锁**：`resolve_turn_language_state`（显式 `preferred_response_language` → query 检测 → 偏好链；首轮写入会话锁后团队文案沿用）。供 lead-in、会话正文旁白、模型可见句、信封。
-- **系统类回合**（cron / heartbeat / 跨会话无用户原文）：信封与相关文案用 `configured_preferred_language`，不被本轮检测盖掉。
+- **界面语**：驱动 Web UI 与原样展示的配额 / 操作反馈 notice；来源 `ui_language` / 设置偏好（`configured_preferred_language`）。检测不出语言时，作为框架语的最后兜底。
+- **回合语言 + 团队会话锁**：`resolve_turn_language_state`（模型语言偏好 → 团队锁 → query 检测 → 界面语）。`session_language` 只在团队会话落盘。非团队每轮按检测结果换框架语，不读旧锁。供 lead-in、会话正文旁白、模型可见句。
+- **模型语言偏好**（企业版 `model_response_language`，`auto` / `zh` / `en`）：AgentServer 入口（`_request_language_context`）每个请求读一次：该用户保存过的值；没有则取管理面写下的集群默认（同一张表 `user_id` 为 `__default__` 的记录）；再没有为 `auto`。生效为 `zh` / `en` 时，无团队锁则本轮框架语与信封一起变成该语种；已有团队锁则只改最终回复。`auto` 不进入该分支。请求参数里没有对应字段，发送方不需要读取或携带它。个人版不读。
+- **系统类回合**（cron / heartbeat / 跨会话）：与用户回合共用决议函数和入口读取。模型语言偏好为 `zh` / `en` 时信封用该语种；否则信封跟随框架语（内容检测，检测不出用界面语）。
 - **码表**：界面 / 偏好 / catalog / 回合决议用 `zh`/`en`；harness / rail / agent-core 运行时用 `cn`/`en`。跨过去必须经 `to_runtime_language()`（`zh`→`cn`），禁止混写。
 - 入口重绑回合 memo 后，`resolve_preferred_language()` 读到的是回合语，**不能**再当「界面/配置偏好」用。
 
@@ -83,17 +84,18 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
   - `metadata.json`：`mode`、`team_name`、`session_team_dispatch_mode`（autonomous / scheduled）、`model_selection`、`work_mode` 等会话级事实。
   - `history.jsonl`：每行一条事件。`chat.tool_call` 带 `tool_call.arguments` 与 `reasoning_content`；`chat.tool_result` 的 `rendered_result` 就是模型实际看到的工具返回文本；另有 `team.task`（看板事件）、`context.usage`、`chat.final`。
   - 归档会话在 `<root>/profile/agent/sessions_archived/`。
+- **项目会话索引** `<root>/profile/agent/sessions_index/`（企业版为 `<root>/profile/profile_{tk}/agent/sessions_index/`）：agent 子树下可重建的派生数据。跨进程锁保护分片和 `meta.json` 清单，`dirty/` 存放待刷新会话的变更令牌。
 - **会话运行态** `<root>/profile/runtime_state/<session_id>.yaml`（企业版租户在 `<root>/profile/profile_{tk}/runtime_state/`，随工作空间/租户隔离；当前模型、可用模型、语言、git 上下文；自 config/ 迁出），同目录 `<session_id>.<digest>.skill-retrieval.json` 是 skill 检索预算快照。
 - **团队数据** `<root>/profile/.agent_teams/`（企业版租户在 `<root>/profile/profile_{tk}/.agent_teams/`，按租户隔离）：
   - `team.db`：所有团队的成员名册、任务、消息（SQLite，由 agent-core `openjiuwen.agent_teams` 维护）。
   - `<team_name>/`（web 会话默认 `jiuwen_team_<session_id>`）：`sessions/<session_id>/tasks/task-*.md` 任务正文；`team-workspace/prompts/` 是 `build_team` 时物化的全部系统提示词与工具描述（`infra/`、`tool/<domain>/`、`tool/fragments/`、`tool/tool.param.<lang>.md`），**不按 dispatch_mode 过滤**，成员可用文件工具读到；`team-workspace/artifacts/` 交付物；`workspaces/<member>_workspace/` 成员私有工作区。
-- **日志**（数据根 `logs/` 下，按组件分子目录；企业版容器打印 stdout 由客户采集留存，文件副本随 Pod 本地存储（随 Pod 生命周期，企业版由客户从 stdout 采集留存））：业务日志 `<root>/logs/agent/`：`agent_server.log`（agents / server）、`gateway.log`、`full.log`（汇总）、`context_usage.jsonl`；core 日志 `<root>/logs/core/jiuwen.log` 与 `jiuwen_details.log`；CLI 诊断 `<root>/logs/process_cli/`。gateway 日志目录可由 `AGENTOS_GATEWAY_LOG_DIR` 单独指定。
+- **日志**默认按服务保存在 `<root>/logs/` 下。AgentServer 的运行日志与权限检查结果位于 `server/`，Worker 的框架日志位于 `worker/`，网关日志位于 `gateway/`。业务代码通过 `jiuwenswarm/common/paths.py` 的日志路径函数获取目录。日志位置由 `config.yaml` 的 `logging` 段配置。企业版容器的控制台日志由部署方采集，文件副本保存在 Pod 本地。完整目录和配置方法见[日志指南](docs/zh/日志.md)。
 - **观测轨迹库**（`trajectory_ui.enabled` 开启时）：`<root>/.trace/sessions/` 下每 session 一个 SQLite（+WAL/SHM，文件名 = 会话 ID 哈希；SQLite WAL 不上共享卷 → 留在数据根 Pod 本地存储，不迁移），路径解析见 `jiuwenswarm/observability/config.py`。
 
 快速定位一个 session 的全部落点：
 
 ```bash
-grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_state" "<root>/logs/agent"
+grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_state" "<root>/logs"
 ```
 
 ## 配置与智能体协作
@@ -114,12 +116,13 @@ grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_
 
 - `jw-coding-flow`：需求、设计、开发、检视与交付的流程入口。
 - `jw-design`：需求分析、架构/特性方案、日期评审及设计生命周期。
+- `jw-diagnose`：本地默认 `jiuwenswarm-start` 单实例多进程的观测准备、运行异常定位、证据分析及中英文报告。
 - `jw-dev`：实现、行为测试、契约同步及 feature / bugfix 开发记忆。
 - `jw-review`：统一代码检视入口，按 JiuwenSwarm 技术方向、模块 AGENTS/spec 与协议依据，重点审视工作区、提交或分支的行为差异及跨端影响，执行证据核对与复查交接，不限定 PR 场景。
 - `jw-testing`：独立撰写转测资料，本地输出 `designs/testing/`，不进入设计索引。
 - `project-maintainer`：按需维护项目知识库。
 
-实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`features/`、`bugfix/`。
+实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`feature-impl/`、`bugfix/`（历史 F 仍可位于 `features/`）。
 新设计使用 `D-YYYYMMDD-HHMM-<slug>`，feature / bugfix 使用 `F_` / `B_` 加 `YYYYMMDD_HHMM` 和主题。
 时间采用 Asia/Singapore、精确到分钟，历史编号不调整。新模块关联使用已登记的逻辑模块 ID，代码范围填 files；旧路径声明随对应类型批次迁移。
 流程、模板和索引工具见各技能；现有与迁入设计从 `.agents/agent-docs/designs/README.md` 进入。
@@ -133,7 +136,7 @@ core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本
 | 类型 | 用途 | 位置 |
 |---|---|---|
 | D | 开发前方案、取舍与真实评审/确认 | `designs/proposals/` → `active/` → `archive/`，保留 D/SDD 标识 |
-| F | 实际实施、开发决策、设计偏差、验证与遗留 | 新文件直接放 `features/F_YYYYMMDD_HHMM_<slug>.md`，不再分模块子目录 |
+| F | 实际实施、开发决策、设计偏差、验证与遗留 | 新文件直接放 `feature-impl/F_YYYYMMDD_HHMM_<slug>.md`，不再分模块子目录 |
 | B | 故障现象、根因、修复决策与回归证据 | `bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md` |
 | S | 当前有效契约、接口、状态与不变量 | `specs/<module>/S_NN_<slug>.md`，沿用已有编号 |
 
@@ -165,3 +168,5 @@ M 固定使用 `architecture/<模块父链>/overview.md` 和 `architecture.md`�
 architecture/INDEX.md 仅导航实际存在的模块概览与架构文档，不为无文档模块生成空页面。
 生成与只读校验复用 `sync_documents.py`，保留 develop 的作者与邮箱规则。
 未迁移类型继续通过现有路径查阅，跨仓 imports 仅在实际引用外仓模块时读取。
+
+F 路径渐进迁移：新记录平铺于 `feature-impl/`；`features/` 与业务目录中的存量 F 在对应迁移批次前保留原位置与入口。维护旧 F 不要求提前迁移，原 designs／modules／files 语义不因新目录而改变。

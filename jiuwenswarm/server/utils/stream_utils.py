@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import logging
 import math
-import re
 from typing import TYPE_CHECKING, Any
+
+from jiuwenswarm.common.model_error_messages import model_failure_summary
 
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import SubagentStreamEvent
@@ -224,6 +225,19 @@ def parse_stream_chunk(
     return SUBAGENT_PROJECTION.consume(parsed) if isinstance(parsed, SubagentStreamEvent) else parsed
 
 
+def decode_session_output_phase(chunk: Any) -> dict[str, Any] | None:
+    """Translate the SDK's ordered output phase marker for Web consumers."""
+    if getattr(chunk, "type", None) != "session_output_phase":
+        return None
+    payload = getattr(chunk, "payload", None)
+    if not isinstance(payload, dict):
+        return None
+    phase_id = payload.get("output_phase_id")
+    if not isinstance(phase_id, str) or not phase_id:
+        return None
+    return {"applied_input_ids": [], **payload, "event_type": "chat.output_phase"}
+
+
 def decode_stream_chunk(
     chunk: Any, *, _has_streamed_content: bool = False,
 ) -> dict[str, Any] | SubagentStreamEvent | None:
@@ -287,27 +301,6 @@ def task_failure_text(payload: Any) -> str | None:
     from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
 
     return t("task.failure", language=resolve_team_notice_language())
-
-
-def model_failure_summary(content: object) -> str | None:
-    """Keep the first diagnostic line, excluding headers and provider bodies."""
-    from jiuwenswarm.common.utils import mask_sensitive
-
-    if not isinstance(content, str):
-        return None
-    text = re.sub(r"^(?:\[Retry \d+/\d+\]\s*)+", "", content.strip(), flags=re.I)
-    text = re.sub(r"^\[\d+\]\s*", "", text)
-    text = re.sub(r"^model call failed,\s*reason:\s*", "", text, flags=re.I)
-    # Drop the sensitive tail before truncation so partial credentials cannot survive.
-    reason = re.split(
-        r"[\r\n{<\[]|https?://|\b(?:authorization|bearer|cookie|password|secret|sk-[\w-]+)\b|"
-        r"\b(?:[\w-]+[_-])?(?:api[_ -]?key|(?:access[_ -]?)?token)\s*[:=]",
-        text, maxsplit=1, flags=re.I,
-    )[0].strip(" \t:-,;")
-    if not reason:
-        return None
-    reason = mask_sensitive(reason)
-    return reason if len(reason) <= 160 else reason[:159] + "…"
 
 
 def is_model_retry_payload(payload: Any) -> bool:

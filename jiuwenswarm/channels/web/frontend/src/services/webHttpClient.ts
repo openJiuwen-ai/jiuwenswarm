@@ -209,6 +209,15 @@ const ROUTES: Record<string, RouteRow> = {
   'chat.swarmflow_reply': { verb: 'POST', path: '/chat/{session_id}/actions/swarmflow-reply', kind: 'unary' },
   // SwarmFlow 运行控制（详情面板任务进度的暂停/恢复/停止）：同上，缺行在客户端
   // 直接 METHOD_NOT_FOUND，请求到不了网关；网关侧 rest_map 已有对应三条路由。
+  // 企业 HTTP：命令目录与 /compact 提交＋状态轮询。缺行会在客户端
+  // 直接 METHOD_NOT_FOUND，请求到不了网关；command.mcp 随批次二登记。
+  'commands.list': { verb: 'GET', path: '/commands', kind: 'unary' },
+  'command.compact': { verb: 'POST', path: '/sessions/{session_id}/commands/compact', kind: 'unary' },
+  'command.compact.status': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/commands/compact/{operation_id}',
+    kind: 'unary',
+  },
   'swarmflow.pause': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/pause', kind: 'unary' },
   'swarmflow.resume': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/resume', kind: 'unary' },
   'swarmflow.stop': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/stop', kind: 'unary' },
@@ -265,11 +274,6 @@ const ROUTES: Record<string, RouteRow> = {
   'skills.retrieval.tree': { verb: 'GET', path: '/skills/retrieval/tree', kind: 'unary' },
   'skills.retrieval.index_build': { verb: 'POST', path: '/skills/retrieval/actions/index-build', kind: 'unary' },
   'skills.retrieval.index_cancel': { verb: 'POST', path: '/skills/retrieval/actions/index-cancel', kind: 'unary' },
-  'skills.enterprise.list': { verb: 'GET', path: '/skills/enterprise', kind: 'unary' },
-  'skills.enterprise.install': { verb: 'POST', path: '/skills/enterprise/actions/install', kind: 'unary' },
-  'skills.enterprise.uninstall': { verb: 'POST', path: '/skills/enterprise/actions/uninstall', kind: 'unary' },
-  'skills.enterprise.source.providers': { verb: 'GET', path: '/skills/enterprise/sources', kind: 'unary' },
-  'skills.enterprise.source.search': { verb: 'GET', path: '/skills/enterprise/sources/search', kind: 'unary' },
   // Connector marketplace (enterprise HTTP; paths align with gateway mapped + pod_rest_map).
   'mcp.list': { verb: 'POST', path: '/mcp/actions/list', kind: 'unary' },
   'mcp.sources.providers': { verb: 'POST', path: '/mcp/actions/sources-providers', kind: 'unary' },
@@ -730,7 +734,11 @@ export class WebHttpClient {
   private stateHandlers = new Set<StateHandler>();
   private inflight = new Map<string, AbortController>();
   /** 仍在泵的 ``chat.send`` SSE，按 session 隔离；pause/resume 不碰。 */
-  private sseInflight = new Map<string, { controller: AbortController; sessionId: string }>();
+  private sseInflight = new Map<string, {
+    controller: AbortController;
+    sessionId: string;
+    permissionId?: string;
+  }>();
   /** 被后续 chat.send 顶掉的 SSE，abort 后不得再发 interrupt / 不得当发送失败。 */
   private sseSuperseded = new Set<string>();
   /** Only a pending interrupt for the current turn may update its session. */
@@ -1000,7 +1008,10 @@ export class WebHttpClient {
             requestId,
             assembled.kind,
             controller,
-            chatSessionId
+            chatSessionId,
+            resumeSameReply && params?.source === 'permission_interrupt' && !isSteerSessionInputParams(params)
+              ? pickHeaderString(params.interrupt_id)
+              : undefined
           );
           if (runtimeAck) {
             return runtimeAck;
@@ -1178,7 +1189,8 @@ export class WebHttpClient {
     requestId: string,
     kind: 'sse' | 'history-stream',
     controller: AbortController,
-    sessionId?: string
+    sessionId?: string,
+    resumedPermissionId?: string
   ): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) {
@@ -1200,6 +1212,26 @@ export class WebHttpClient {
     const dispatchFrame = (frame: SseFrame): boolean => {
       const event = sseFrameToWsEvent(frame);
       if (!event) return false;
+      // 网关会在新 SSE 上重放旧请求的结束帧。和网关一致，只允许本流自己的
+      // 非 idle 结束帧关闭当前回复，否则下一轮审批的执行回执会被丢弃。
+      if (kind === 'sse' && isEnterprise() && event.event === 'chat.processing_status'
+        && event.payload.is_processing === false && event.payload.idle !== true) {
+        const owner = pickHeaderString(event.payload.request_id);
+        const streamId = pickHeaderString(frame.id);
+        if (owner && streamId && owner !== streamId) return false;
+      }
+      // 企业版审批会在新的 SSE 上继续同一轮。只在续接已实际执行后释放出卡的旧流，
+      // 否则每次批准都会多占一条 HTTP/1.1 连接。提交失败、子 Agent 和旁路流不受影响。
+      if (resumedPermissionId && (event.event === 'chat.tool_call' || event.event === 'chat.tool_result'
+        || event.event === 'chat.ask_user_question' || event.event === 'chat.final')) {
+        this.abortSseInflight({ exceptRequestId: requestId, sessionId, permissionId: resumedPermissionId });
+        resumedPermissionId = undefined;
+      }
+      if (kind === 'sse' && event.event === 'chat.ask_user_question'
+        && event.payload.source === 'permission_interrupt' && isEnterprise()) {
+        const stream = this.sseInflight.get(requestId);
+        if (stream) stream.permissionId = pickHeaderString(event.payload.interrupt_id);
+      }
       sawChatError ||= event.event === 'chat.error';
       // Dispatch before resolving awaitRuntimeAccepted so receipt handlers settle
       // synchronously ahead of the request() microtask (avoids delivery-less bubbles).
@@ -1700,14 +1732,15 @@ export class WebHttpClient {
     this.pendingInterrupts.clear();
   }
 
-  private abortSseInflight(opts: { exceptRequestId?: string; sessionId?: string } = {}): void {
-    const { exceptRequestId, sessionId } = opts;
+  private abortSseInflight(opts: { exceptRequestId?: string; sessionId?: string; permissionId?: string } = {}): void {
+    const { exceptRequestId, sessionId, permissionId } = opts;
     if (!sessionId) {
       return;
     }
     const toAbort: string[] = [];
     this.sseInflight.forEach((entry, id) => {
-      if (id === exceptRequestId || entry.sessionId !== sessionId) {
+      if (id === exceptRequestId || entry.sessionId !== sessionId
+        || (permissionId && entry.permissionId !== permissionId)) {
         return;
       }
       toAbort.push(id);

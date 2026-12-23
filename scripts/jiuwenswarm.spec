@@ -5,7 +5,7 @@ r"""JiuwenSwarm PyInstaller 打包配置。
 构建前请先：
 1. 安装依赖: uv sync --extra dev
 2. 构建前端: cd jiuwenswarm/channels/web/frontend && npm run build
-3. 执行平台 wrapper: .\scripts\build-exe.ps1 或 bash scripts/build-macos.sh
+3. 执行平台 wrapper: .\scripts\build-exe.ps1 或 bash scripts/build-macos.sh / scripts/build-electron-exe.sh
 """
 
 import glob
@@ -39,7 +39,7 @@ def is_ptc_packaging_enabled():
 
 
 ptc_packaging_requested = is_ptc_packaging_enabled()
-ptc_packaging_enabled = sys.platform == "win32" and ptc_packaging_requested
+ptc_packaging_enabled = sys.platform in {"win32", "darwin"} and ptc_packaging_requested
 
 SPEC_DIR = os.path.abspath(globals().get("SPECPATH", os.getcwd()))
 project_root = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))
@@ -59,6 +59,7 @@ if not runtime_config_path.is_file() or runtime_config_path.read_text(encoding="
 DATA_FILE_PATTERNS = ["**/*.yaml", "**/*.yml", "**/*.json", "**/*.md"]
 EXTENSION_DATA_FILE_PATTERNS = ["**/*.py", *DATA_FILE_PATTERNS]
 EXCLUDED_RESOURCE_DIRS = (
+    "builtin_extension_pks",  # Staged together with the build digests below.
     os.path.join("agent", "workspace", "skills", "project-maintainer"),
 )
 OPENJIUWEN_DATA_EXCLUDES = [
@@ -186,8 +187,12 @@ _identity_helper = runpy.run_path(os.path.join(project_root, "jiuwenswarm", "com
 _identity_helper["write_build_identity"](_identity_file, Path(project_root))
 datas.append((str(_identity_file), "jiuwenswarm"))
 _build_metadata_file = Path(_identity_directory.name, "build-metadata.json")
-build_config_module["write_build_metadata"](_build_metadata_file, build_config.version)
+build_config_module["write_build_metadata"](
+    _build_metadata_file, build_config.version,
+    builtin_dir=Path(project_root, "jiuwenswarm", "resources", "builtin_extension_pks"),
+)
 datas.append((str(_build_metadata_file), "jiuwenswarm/resources"))
+datas.append((str(_build_metadata_file.parent / "builtin_extension_pks"), "jiuwenswarm/resources/builtin_extension_pks"))
 _playwright_mcp_resource_dir = os.path.join(
     project_root,
     "jiuwenswarm",
@@ -268,16 +273,17 @@ if not memory_prompt_datas:
         raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
 datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
-# Local initialization reads this template from disk beside the frozen module.
-local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
-if not local_memory_datas:
-    raise SystemExit("PyInstaller could not collect the JiuwenMemory Local service template")
-datas += local_memory_datas
+# Newer Memory packages ship an optional onboarding skill; HTTP 0.2.2 does not require it.
+memory_skill_datas = collect_data_files(
+    "jiuwen_memory_adapter.continuity", includes=["skills/jiuwen-memory/SKILL.md"],
+)
+datas += memory_skill_datas
 # The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
 datas += copy_metadata("workswarm")
-datas += copy_metadata("agent-gateway", recursive=True)
+gateway_bundle = runpy.run_path(os.path.join(SPEC_DIR, "verify_gateway_adapter_bundle.py"))
+datas += copy_metadata(gateway_bundle["gateway_distribution_name"](), recursive=True)
 datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
@@ -501,27 +507,33 @@ _bundled_binaries = []
 _upx_exclude = []
 
 if ptc_packaging_enabled:
-    _ptc_spec = importlib.util.find_spec("jiuwenswarm_ptc_v8")
+    # A single-segment maturin module-name is installed as a wrapper package:
+    # ``jiuwenswarm_ptc_v8/__init__.py`` imports the actual extension from the
+    # same package. Resolve the submodule so PyInstaller receives the native
+    # binary rather than the wrapper's ``__init__.py``.
+    _ptc_native_module = "jiuwenswarm_ptc_v8"
+    _ptc_spec = importlib.util.find_spec(_ptc_native_module)
     if _ptc_spec is None or not _ptc_spec.origin or not os.path.isfile(_ptc_spec.origin):
         raise SystemExit(
-            "PTC packaging is enabled, but jiuwenswarm_ptc_v8 is not installed "
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native module is not installed "
             "in the PyInstaller environment."
         )
-    _ptc_package_dir = os.path.dirname(_ptc_spec.origin)
-    _ptc_binary_candidates = sorted(
-        glob.glob(os.path.join(_ptc_package_dir, "jiuwenswarm_ptc_v8*.pyd"))
-    )
-    if not _ptc_binary_candidates:
+    _ptc_submodule = f"{_ptc_native_module}.{_ptc_native_module}"
+    _ptc_binary_spec = importlib.util.find_spec(_ptc_submodule)
+    if _ptc_binary_spec is None or not _ptc_binary_spec.origin:
         raise SystemExit(
-            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 .pyd "
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native extension "
+            "could not be resolved from its wrapper package."
+        )
+    _ptc_binary = Path(_ptc_binary_spec.origin)
+    if not _ptc_binary.is_file():
+        raise SystemExit(
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native extension "
             "was not found in the PyInstaller environment."
         )
-    _ptc_binary = _ptc_binary_candidates[0]
-    hiddenimports.extend(
-        ["jiuwenswarm_ptc_v8", "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"]
-    )
-    _bundled_binaries.append((_ptc_binary, "jiuwenswarm_ptc_v8"))
-    _upx_exclude.append(os.path.basename(_ptc_binary))
+    hiddenimports.extend((_ptc_native_module, _ptc_submodule))
+    _bundled_binaries.append((str(_ptc_binary), "jiuwenswarm_ptc_v8"))
+    _upx_exclude.append(_ptc_binary.name)
 
 # Gateway discovers extension directories and loads extension.py from disk.
 # Keep physical Python sources as well as package data and hidden imports.
@@ -733,6 +745,11 @@ if os.name == "nt":
                     item for item in _analysis.binaries
                     if os.path.normcase(item[0]) != os.path.normcase(_ssl_dll)
                 ] + [(_ssl_dll, str(_ssl_source), "BINARY")]
+
+try:
+    build_config_module["sync_gateway_build_config"](a, mcp_a, runtime_config_path)
+except build_config_module["BuildConfigError"] as exc:
+    raise SystemExit(str(exc)) from exc
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 mcp_pyz = PYZ(mcp_a.pure, mcp_a.zipped_data, cipher=block_cipher)

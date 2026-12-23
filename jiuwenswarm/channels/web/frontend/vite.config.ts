@@ -1955,6 +1955,8 @@ function devFileContentApi(): Plugin {
   }
 }
 
+const serviceRequest = /^\/ws\/webui-service\/requests(?:\?|$)/;
+
 /** Start app_web for the routes delegated by Vite, or reuse the launcher's Web server. */
 function devWebAccess(): Plugin {
   let stop: (() => Promise<void>) | undefined
@@ -2035,8 +2037,9 @@ function devWebAccess(): Plugin {
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? ''
         const isRecovery = recovery.test(url)
-        if (isRecovery) {
-          // Vite listens on all interfaces. Keep backend restart control on the development machine.
+        const isServiceRequest = serviceRequest.test(url);
+        if (isRecovery || isServiceRequest) {
+          // Vite listens on all interfaces. Only the local browser may use these machine capabilities.
           const peer = req.socket.remoteAddress
           if (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') {
             res.writeHead(403, { 'Cache-Control': 'no-store' })
@@ -2044,13 +2047,16 @@ function devWebAccess(): Plugin {
           }
         }
         // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
-        if (!exited || !(isRecovery || url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
+        if (!exited || !(isRecovery || isServiceRequest || url.startsWith(webuiPrefix) || splashHint.test(url))) {
+          return next();
+        }
         res.writeHead(503, { 'Cache-Control': 'no-store' })
         res.end()
       })
       const resources = { target: `http://127.0.0.1:${port}` }
       const proxy = server.config.server.proxy ??= {}
       proxy[webuiPrefix] = resources
+      proxy[serviceRequest.source] = { ...resources, changeOrigin: false, xfwd: true };
       proxy[splashHint.source] = resources
       // Preserve the browser Host for Origin checks and mark the request as proxied to keep the token in Python.
       proxy[recovery.source] = { ...resources, changeOrigin: false, xfwd: true }
@@ -2075,10 +2081,20 @@ const webTarget = `http://127.0.0.1:${webPort}`
 const hubOAuthBroker = process.env.JIUWENSWARM_HUB_OAUTH_BROKER_URL
 // Reuse the production Portal proxy when the frontend runs separately under Vite.
 const portalWebTarget = process.env.JIUWENSWARM_PORTAL_WEB_TARGET
+const webuiResourcesDir = path.resolve(__dirname, '../../../resources/extensions_v2/webui')
 
 export default defineConfig({
   // Both Web editions use root URLs; Electron loads relative local assets.
   base: process.env.ELECTRON === 'true' ? './' : '/',
+  // Loopback OAuth callback base: the /mcp/oauth/callback route lives on the
+  // WebChannel HTTP server (webPort), not on the frontend origin. Baking the
+  // port in lets connectorApi.startOAuth pin the RFC 8252 loopback base even
+  // when the page origin is the Vite dev server (localhost:5173) or a desktop
+  // bundle, where window.location.origin would either fail the loopback
+  // check or swallow the redirect into the SPA fallback.
+  define: {
+    __WEB_CHANNEL_PORT__: JSON.stringify(webPort),
+  },
   plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr(), devWebAccess()],
   build: {
     rollupOptions: {
@@ -2096,6 +2112,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@webui-resources': webuiResourcesDir,
       'virtual:login-auth-simulate-provider': path.resolve(__dirname, './src/auth/simulate/available.ts'),
       'lucide-react': path.resolve(__dirname, './node_modules/lucide-react'),
       react: path.resolve(__dirname, './node_modules/react'),
@@ -2109,7 +2126,7 @@ export default defineConfig({
       allow: [
         searchForWorkspaceRoot(__dirname),
         __dirname,
-        path.resolve(__dirname, '../../../resources/webui'),
+        webuiResourcesDir,
         // Full-duplex audio worklets live outside the web frontend root.
         path.resolve(__dirname, '../../../extensions/video_duplex/frontend'),
       ],
@@ -2138,7 +2155,7 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
       },
-      '/ws': {
+      [`^(?!${serviceRequest.source})/ws`]: {
         target: webTarget, 
         ws: true,
         changeOrigin: true,

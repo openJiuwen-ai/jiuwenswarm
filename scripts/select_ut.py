@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 
+from ut_resources import dependency_metadata_only, same_image_format, same_model_presets
 from ut_imports import (
     SOURCE_ROOT, UNIT_ROOT, import_test_hits, include_worker_peers, is_unit_test,
     mirrored_tests, normalize_ut_paths, worker_groups,
@@ -15,16 +16,38 @@ from ut_imports import (
 
 RULES = Path(__file__).with_name('ut_selection.json')
 DOC_PREFIXES = ('docs/', '.agents/agent-docs/')
+DOCUMENT_TEST_ROOT = '.agents/skills/jw-design/tests'
 TEMPLATE_PREFIXES = ('.gitcode/ISSUE_TEMPLATE.zh/', '.gitcode/ISSUE_TEMPLATE.en/')
 LOGGER = logging.getLogger(__name__)
 
 
-def git(*args: str) -> str:
+def git_bytes(*args: str) -> bytes:
     executable = shutil.which('git')
     if not executable:
         raise FileNotFoundError('git not found')
     command = [str(Path(executable).absolute()), *args]
-    return subprocess.check_output(command, stderr=subprocess.PIPE).decode()
+    return subprocess.check_output(command, stderr=subprocess.PIPE)
+
+
+def git(*args: str) -> str:
+    return git_bytes(*args).decode()
+
+
+def blob_pair(base: str, head: str, path: str) -> tuple[bytes, bytes]:
+    return git_bytes('cat-file', 'blob', f'{base}:{path}'), git_bytes('cat-file', 'blob', f'{head}:{path}')
+
+
+def changed_files(base: str, head: str) -> dict[str, bool]:
+    """Only in-place edits to ordinary files qualify for narrow exceptions."""
+    raw = git('diff', '--raw', '-z', '--no-renames', base, head, '--')
+    fields = raw.split(chr(0))[:-1]
+    changes = {}
+    if len(fields) % 2:
+        raise ValueError('incomplete Git change record')
+    for record, path in zip(fields[::2], fields[1::2]):
+        old_mode, new_mode, _, _, status = record.split()
+        changes[path] = status == 'M' and old_mode == ':100644' and new_mode == '100644'
+    return changes
 
 
 def fallback(reason: str) -> list[str]:
@@ -63,14 +86,22 @@ def select(base_ref: str) -> list[str]:
         if exc.returncode == 1:
             return fallback('UT_BASE_SHA is not an ancestor of HEAD')
         raise
-    changed = git('diff', '--name-only', '-z', '--no-renames', base, head, '--').split(chr(0))[:-1]
+    changes = changed_files(base, head)
+    changed = list(changes)
     if not changed:
         return fallback('no committed diff against the supplied base')
+
+    def full(reason: str) -> list[str]:
+        paths = fallback(reason)
+        if any(path.startswith(('.agents/skills/jw-design/scripts/', f'{DOCUMENT_TEST_ROOT}/')) for path in changed):
+            # Full UT does not discover the hidden document regressions on its own.
+            paths.append(DOCUMENT_TEST_ROOT)
+        return paths
 
     rules = json.loads(RULES.read_text(encoding='utf-8'))
     baseline = set(rules['baseline'])
     if not baseline or not all(map(is_unit_test, baseline)):
-        return fallback('baseline test list is empty or invalid')
+        return full('baseline test list is empty or invalid')
 
     features = rules['features']
     metadata = rules.get('metadata', {})
@@ -81,13 +112,31 @@ def select(base_ref: str) -> list[str]:
     for path in changed:
         candidate = Path(path)
         if matches(path, rules['full_run']) or candidate.name == 'conftest.py':
-            return fallback(f'shared file changed: {path!r}')
+            return full(f'shared file changed: {path!r}')
         if is_metadata(path) or matches_metadata(path, metadata):
             continue
 
+        if path in metadata.get('images', []):
+            if not changes[path] or not same_image_format(path, *blob_pair(base, head, path)):
+                return full(f'image path, mode or format changed: {path!r}')
+            continue
+
+        if path in ('pyproject.toml', 'uv.lock'):
+            if not changes[path] or not dependency_metadata_only(path, *blob_pair(base, head, path)):
+                return full(f'dependency configuration changed: {path!r}')
+
+        if path == 'jiuwenswarm/resources/realtime_models.json':
+            if not changes[path] or not same_model_presets(*blob_pair(base, head, path)):
+                return full('realtime model presets changed')
+            continue
+
         if path.startswith('tests/'):
+            fixtures = [name for name, feature in features.items() if path in feature['sources']]
+            if fixtures and changes[path]:
+                groups.update(fixtures)
+                continue
             if not is_unit_test(path):
-                return fallback(f'test infrastructure, non-UT, or removed test changed: {path!r}')
+                return full(f'test infrastructure, non-UT, or removed test changed: {path!r}')
             direct.add(path)
             for name, feature in features.items():
                 if matches(path, feature['tests']):
@@ -101,9 +150,9 @@ def select(base_ref: str) -> list[str]:
         mirrors = mirrored_tests(path)
         if not hit_groups:
             if not path.startswith(SOURCE_ROOT) or candidate.suffix != '.py' or not candidate.is_file():
-                return fallback(f'no safe mapping for {path!r}')
+                return full(f'no safe mapping for {path!r}')
             if candidate.name == '__init__.py':
-                return fallback(f'unmapped package initializer: {path!r}')
+                return full(f'unmapped package initializer: {path!r}')
             if not mirrors:
                 needs_import_evidence.add(path)
         groups.update(hit_groups)
@@ -111,7 +160,7 @@ def select(base_ref: str) -> list[str]:
 
     for name in groups:
         if not features[name]['tests']:
-            return fallback(f'feature {name!r} has no regression tests')
+            return full(f'feature {name!r} has no regression tests')
         affected.update(path.rstrip('/') for path in features[name]['tests'])
 
     if any(path.startswith(SOURCE_ROOT) and path.endswith('.py') for path in changed):
@@ -119,14 +168,17 @@ def select(base_ref: str) -> list[str]:
         hits = import_test_hits(changed, tracked)
         for source in sorted(needs_import_evidence):
             if not any(hits[source]):
-                return fallback(f'no related UT found for {source!r}')
+                return full(f'no related UT found for {source!r}')
         import_direct = {test for first, _ in hits.values() for test in first}
         import_chained = {test for _, second in hits.values() for test in second} - import_direct
         LOGGER.info('UT import hits: direct=%d, chained=%d', len(import_direct), len(import_chained))
         direct.update(import_direct | import_chained)
     selected = baseline | direct | affected
     include_worker_peers(selected, worker_groups(rules))
-    paths = normalize_ut_paths(selected)
+    try:
+        paths = normalize_ut_paths(selected, extra_test_roots=(DOCUMENT_TEST_ROOT,))
+    except ValueError as exc:
+        return full(str(exc))
     LOGGER.info('UT %.12s..%.12s: %d changes, %d test paths', base, head, len(changed), len(paths))
     LOGGER.info('UT feature groups: %s', ', '.join(sorted(groups)) or 'none')
     return paths
@@ -143,6 +195,8 @@ if __name__ == '__main__':
         paths = select(sys.argv[1] if len(sys.argv) > 1 else '')
     except SyntaxError as exc:
         paths = fallback(f'Python parse failed: {exc.filename!r}')
-    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, ImportError, RecursionError, subprocess.CalledProcessError
+    ) as exc:
         paths = fallback(f'{type(exc).__name__}: {exc}')
     path_output.info('%s', '\n'.join(paths))

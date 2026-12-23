@@ -13,13 +13,13 @@ import type {
   WebUINormalizedRenderFrame,
   WebUINormalizedTarget,
 } from '../contracts/normalized.ts';
-import type { WebUIPreferenceBinding, WebUIWireTarget } from '../contracts/wire.ts';
+import type { WebUIPreferenceBinding } from '../contracts/wire.ts';
 import type { WebUILimits } from '../protocol/limits.ts';
 import type { WebUIProtocol } from '../protocol/process.ts';
 import type { WebUIConnectionState, WebUIDispatchReceipt, WebUITransport } from '../transport/types.ts';
 import type { WebUIComponentAction } from './createWebUIInstance.ts';
 
-/** Instances added under chosen keys, kept for one application scope or one conversation, hidden ones included. */
+/** Instances added under chosen keys per application, draft or session, including hidden ones. */
 export const WEBUI_PAGE_INSTANCE_LIMIT = 32;
 
 /**
@@ -50,11 +50,11 @@ export type WebUIPageMessage =
       readonly root: unknown;
       readonly visibleWhen?: WebUIPreferenceBinding;
     }
-  | { readonly kind: 'clear'; readonly target: WebUINormalizedTarget }
-  | { readonly kind: 'error'; readonly target: WebUINormalizedTarget; readonly code: string; readonly message: string };
+  | { readonly kind: 'clear'; readonly target: WebUINormalizedTarget };
 
 /** How the handlers of an instance rendered in this page are reached. */
 export interface WebUIPageBinding {
+  readonly styleScope?: string;
   /** The runtime removes the record when this aborts, for example when its package is deactivated. */
   readonly signal: AbortSignal;
   readonly deliver: (
@@ -118,8 +118,7 @@ export interface WebUIInstanceSnapshot {
    * mounted view, `chosen` to an address the package picked for an instance it added.
    */
   page?: 'declared' | 'chosen';
-  /** The package rendering this instance in the page failed to handle an event of the current frame. */
-  actionFailed?: boolean;
+  readonly styleScope?: string;
 }
 
 export interface WebUIScopeSnapshot {
@@ -133,7 +132,7 @@ export interface WebUIScopeSnapshot {
 }
 
 export interface WebUIMountOptions {
-  scope?: WebUIWireTarget['scope'];
+  scope?: WebUINormalizedTarget['scope'];
   /** Keep a consumer mounted without sending a ready notification. */
   notifyReady?: boolean;
   /** 指定实例级消费者；不传表示覆盖整个挂载区。 */
@@ -179,7 +178,7 @@ export interface WebUIRuntimeOptions {
   /** 默认按 catalog 组装协议处理链；可注入替身。 */
   protocol?: WebUIProtocol;
   limits?: WebUILimits;
-  /** Instances registered at a target per application scope or conversation; tests may lower it. */
+  /** Instances registered per application, draft or session. Tests may lower the limit. */
   pageInstanceLimit?: number;
 }
 
@@ -219,17 +218,12 @@ export interface WebUIRuntime {
    * packages added alike.
    */
   countOccupiedPlaces(sessionId: string, slotId: string): number;
-  /** The most instances a page package may add for each application scope or conversation. */
+  /** The most instances a page package may add per application, draft or session. */
   readonly pageInstanceLimit: number;
   /** Report that the host closed the page instance showing the given frame revision. */
   reportPageClosed(instanceKey: string, reason: string, revision: number, presentationId: number): void;
-  /**
-   * Report that the ready notification of the view at `target` failed. The frame the view drew until
-   * then leaves, and an error-only record takes its place until the view draws again.
-   */
-  reportPageStartupFailure(target: WebUINormalizedTarget, source: WebUIPageSource): void;
-  /** Report that the package of a page instance failed to handle a component event of its current frame. */
-  reportPageActionFailure(instanceKey: string): void;
+  /** Release any frame drawn by a page view whose ready handler failed. */
+  reportPageStartupFailure(target: WebUINormalizedTarget): void;
   /** React 提交后确认显示；revision 与 localFrameId 都必须匹配当前实例。返回 false 表示该帧已被替换或已失败。 */
   reportDisplayed(instanceKey: string, revision: number, localFrameId: number): boolean;
   /** 渲染失败反馈；revision 与 localFrameId 都必须匹配当前实例。返回 false 表示反馈未写入当前帧。 */
@@ -246,7 +240,16 @@ export interface WebUIRuntime {
   getLastClearReason?(instanceKey: string): string | undefined;
   /** Current appearance snapshot of the Gateway connection (S_08); null when none was received. */
   getAppearance(): WebUIAppearanceSnapshot | null;
-  setLocalAppearance(key: string, packageId: string, order: number, change: WebUIAppearanceChange | null): void;
+  setStaticAppearance(
+    packages: readonly import('../../webuiExtensionsV2/readInstalledExtensions').InstalledWebUIExtension[],
+  ): void;
+  setLocalAppearance(
+    key: string,
+    packageId: string,
+    order: number,
+    change: WebUIAppearanceChange | null,
+    source?: import('../appearance/appearance').AppearanceSource,
+  ): void;
   /**
    * Keep accepted snapshots back until the returned release is called, then publish the latest one.
    * Used while appearance providers answer a ready, so their submissions show at once.

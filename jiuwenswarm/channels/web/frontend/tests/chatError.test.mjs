@@ -116,6 +116,13 @@ test('only model output truncation gets the output limit guidance', () => {
   }
 });
 
+test('sse outbound overflow uses the reload guidance', () => {
+  assert.equal(
+    describeChatError({ code: 'SSE_OUTBOUND_OVERFLOW' }, 'SSE outbound queue overflow', t),
+    '<chat.sseOutboundOverflow>',
+  );
+});
+
 test('errors without a known code are shown as-is', () => {
   assert.equal(describeChatError({}, RAW, t), RAW);
   assert.equal(describeChatError({ code: 'something_else', upstream: true }, RAW, t), RAW);
@@ -246,4 +253,22 @@ test('worker lifecycle close while the same request is still running stays a tas
 test('JEV configuration errors point selected groups to the connection settings', () => {
   assert.equal(describeChatError({ code: 'JEV_CONFIGURATION_REQUIRED' }, 'configure JEV', t),
     '<chat.modelSelector.jevConfigurationRequired>');
+});
+
+test('a model failure can replace a placeholder without exposing provider credentials', () => {
+  const reason = '[181001] model call failed, reason: upstream busy';
+  const message = reason + ' Authorization: Bearer private';
+  assert.equal(describeChatError({ message }, 'Runtime execution failed', t), reason);
+  assert.equal(describeChatError({ detail: { message } }, '未知错误', t), reason);
+  assert.equal(describeChatError({ message }, 'Session expired', t), 'Session expired');
+});
+
+test('non-model diagnostics and missing reasons keep the original error', () => {
+  assert.equal(describeChatError({ detail: 'tool failed' }, 'Task failed', t), 'Task failed');
+  assert.equal(describeChatError({}, 'Model call failed', t), 'Model call failed');
+});
+
+test('model fallback text is capped at 160 characters', () => {
+  const detail = '[181001] ' + 'x'.repeat(200);
+  assert.equal(describeChatError({ detail }, 'Task failed', t), detail.slice(0, 159) + '…');
 });

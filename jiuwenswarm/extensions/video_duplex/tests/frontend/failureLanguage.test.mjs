@@ -38,6 +38,7 @@ test('known device, configuration and startup causes produce actionable bilingua
     ['screen','permission','getDisplayMedia',new DOMException('Permission denied','NotAllowedError'),/屏幕共享许可/,/Screen-sharing access/],
     ['playback','initializing','initialize_playback','browser audio unsupported',/浏览器缺少.*音频能力/,/browser lacks the audio capabilities/],
     ['screen','capturing','configure_image','image input unsupported',/模型不支持共享画面输入/,/model does not support shared-screen/],
+    ['screen','stopped','configure_image','image not configured',/当前实时模型未启用图像理解/,/Image understanding is not enabled/],
   ];
   for (const language of ['zh','en']) {
     await i18n.changeLanguage(language);
@@ -48,6 +49,19 @@ test('known device, configuration and startup causes produce actionable bilingua
       assert.match(summary,language==='zh'?zh:en);
       assert.doesNotMatch(summary,/State:|状态：|Reason:|原因：|videoLive\.|NotAllowedError|NotFoundError/);
     }
+  }
+  await i18n.changeLanguage('zh');
+});
+
+test('terminal connection errors show the cause and how to reconnect in both languages', async () => {
+  const state = new DuplexFailureState();
+  state.transition('connection','ready');
+  const failure = state.failure('connection','socket_closed',{status:429,message:'Private rate limit detail'});
+  for (const [language, expected] of [['zh', /断开.*重新开启语音对话/], ['en', /closed.*Start voice conversation again/]]) {
+    await i18n.changeLanguage(language);
+    const summary = formatDuplexFailure(failure,i18n.t.bind(i18n));
+    assert.match(summary,expected);
+    assert.doesNotMatch(summary,/Private rate limit detail/);
   }
   await i18n.changeLanguage('zh');
 });

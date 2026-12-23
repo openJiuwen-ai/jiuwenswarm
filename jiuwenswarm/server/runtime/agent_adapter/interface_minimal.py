@@ -2,70 +2,141 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing, asynccontextmanager
-from copy import deepcopy
-from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 
 from agent_gateway.common.model_selection import ModelSelection
-from openjiuwen.core.runner import Runner
-from openjiuwen.core.single_agent import AgentCard
-from openjiuwen.core.single_agent.skills.skill_manager import Skill
 from openjiuwen.core.foundation.llm import UserMessage
-from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.agent import create_agent_session
+from openjiuwen.core.session.checkpointer.noop import NoopCheckpointer
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
-from openjiuwen.harness.rails.context_engineer.context_processor_rail import ContextProcessorRail
+from openjiuwen.core.single_agent.skills.skill_manager import Skill
+from openjiuwen.harness.rails.context_engineer.context_processor_rail import (
+    ContextProcessorRail,
+)
 from openjiuwen.harness.schema.build_context import BuildContext
-from openjiuwen.harness.schema.deep_agent_spec import SysOperationSpec
-from openjiuwen.harness.tools import BashTool, ReadFileTool, SkillTool
+from openjiuwen.harness.schema.deep_agent_spec import ModelSpec, SysOperationSpec
+from openjiuwen.harness.tools import (
+    BashTool,
+    EditFileTool,
+    GlobTool,
+    GrepTool,
+    ReadFileTool,
+    SkillTool,
+    WriteFileTool,
+)
 
-from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import AgentsMdPromptRail
-from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
-from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import is_auto_permission_enabled
+from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+    AUTHORIZATION_EXECUTION_CONTEXTS,
+    build_authorization_execution_context,
+)
+from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import (
+    AgentsMdPromptRail,
+)
+from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+    build_permission_rail,
+)
+from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
+    is_auto_permission_enabled,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
-    setup_permission_context, cleanup_permission_context,
+    cleanup_permission_context,
+    setup_permission_context,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
-    RootDecisionContext, RootIntentTurnKind, build_root_intent_projection, put_root_decision_context_in_inputs,
+    RootDecisionContext,
+    RootIntentTurnKind,
+    build_root_intent_projection,
+    put_root_decision_context_in_inputs,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context_rail import (
-    RootContextRail, put_permission_owner_in_inputs,
+    RootContextRail,
+    put_permission_owner_in_inputs,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import RootPermissionQueue
+from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
+    RootPermissionQueue,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
-    RootPermissionQueueRail, RootPermissionCompletionRail,
-    bind_root_permission_request, reset_root_permission_request,
-)
-from jiuwenswarm.agents.harness.common.a4p.execution_context import (
-    AUTHORIZATION_EXECUTION_CONTEXTS, build_authorization_execution_context,
+    RootPermissionCompletionRail,
+    RootPermissionQueueRail,
+    bind_root_permission_request,
+    reset_root_permission_request,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
-    TOOL_PERMISSION_CHANNEL_ID, TOOL_PERMISSION_REQUEST_ID,
+    TOOL_PERMISSION_CHANNEL_ID,
+    TOOL_PERMISSION_REQUEST_ID,
 )
-from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
-from jiuwenswarm.agents.harness.minimal.attachments import MinimalAttachments, render_prompt_context, render_skill
+from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
+    JiuSwarmStreamEventRail,
+)
+from jiuwenswarm.agents.harness.minimal.attachments import (
+    MinimalAttachments,
+    render_prompt_context,
+    render_skill,
+)
 from jiuwenswarm.agents.harness.minimal.prompt import (
-    BASH_DESCRIPTION, READ_FILE_DESCRIPTION, READ_FILE_LIMIT_DESCRIPTION, SKILL_TOOL_DESCRIPTION,
+    BASH_DESCRIPTION,
+    EVAL_BASH_DESCRIPTION,
+    EVAL_READ_FILE_DESCRIPTION,
+    READ_FILE_DESCRIPTION,
+    READ_FILE_LIMIT_DESCRIPTION,
+    SKILL_TOOL_DESCRIPTION,
 )
-from jiuwenswarm.agents.harness.minimal.spec import RAILS_PROVIDER, TOOLS_PROVIDER, build_minimal_spec
-from jiuwenswarm.common.config import get_config, get_sandbox_endpoint, get_sandbox_runtime
+from jiuwenswarm.agents.harness.minimal.spec import (
+    RAILS_PROVIDER,
+    TOOLS_PROVIDER,
+    build_minimal_spec,
+    register_minimal_spec_providers,
+)
+from jiuwenswarm.common.config import (
+    get_config,
+    get_sandbox_endpoint,
+    get_sandbox_runtime,
+)
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_mode
 from jiuwenswarm.common.model_catalog import ModelCatalog
-from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
+from jiuwenswarm.common.model_routing_registry import (
+    ModelExecutionContext,
+    ModelSelectionResolver,
+)
 from jiuwenswarm.common.opencode_go import inject_session_into_selection, resolve_scope
-from jiuwenswarm.common.runtime_workspace import bind_session_runtime_workspace, resolve_bound_runtime_workspace_paths
-from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.paths import get_agent_workspace_dir
+from jiuwenswarm.common.runtime_workspace import (
+    bind_session_runtime_workspace,
+    resolve_bound_runtime_workspace_paths,
+)
+from jiuwenswarm.common.schema.agent import (
+    AgentRequest,
+    AgentResponse,
+    AgentResponseChunk,
+)
 from jiuwenswarm.runtime.checkpointer import ensure_persistent_checkpointer
-from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import create_local_sysop_card, create_sandbox_sysop_card
-from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import PERMISSION_RAIL_TYPES
-from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import discard_permission_continuation
-from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
+from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
+    discard_permission_continuation,
+)
+from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import (
+    PERMISSION_RAIL_TYPES,
+)
+from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
+    TurnOperationSpec,
+    create_local_sysop_card,
+    create_sandbox_sysop_card,
+)
+from jiuwenswarm.server.runtime.agent_adapter.user_turn import (
+    TEAM_USER_TURN_KEY,
+    UserTurn,
+)
 from jiuwenswarm.server.runtime.model_compiler_adapter import build_model_from_selection
 from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
@@ -76,11 +147,36 @@ def _normalize_session_id(session_id: str | None) -> str:
     return str(session_id or "").strip()
 
 
+def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
+    """Keep evaluation tool declarations independent of project and skill discovery."""
+    if is_eval_mode():
+        tools = [BashTool(operation, language="en"),
+                 ReadFileTool(operation, language="en", enable_image_multimodal=True)]
+        tools[0].card.description = EVAL_BASH_DESCRIPTION
+        tools[1].card.description = EVAL_READ_FILE_DESCRIPTION
+        tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
+        return tools
+    tools = [BashTool(operation, language="en"),
+             ReadFileTool(operation, language="en", enable_image_multimodal=True),
+             SkillTool(operation, get_skills=get_skills, language="en")]
+    # Keep the Windows shell-search fallback used by the release branch.
+    search_tool = "bash" if os.name == "nt" else "grep"
+    tools[0].card.description = BASH_DESCRIPTION.format(search_tool=search_tool)
+    tools[1].card.description = READ_FILE_DESCRIPTION.format(search_tool=search_tool)
+    tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
+    tools[2].card.description = SKILL_TOOL_DESCRIPTION
+    tools.append(EditFileTool(operation, language="en"))
+    if search_tool == "grep":
+        tools.append(GrepTool(operation, language="en"))
+    tools.extend([GlobTool(operation, language="en"), WriteFileTool(operation, language="en")])
+    return tools
+
+
 @dataclass
 class _MinimalSession:
     agent: Any
     paths: Any
-    operation_id: str
+    operation_id: str | None
     attachments: MinimalAttachments
     model_identity: str
     operation: Any
@@ -88,6 +184,7 @@ class _MinimalSession:
     permission_queue: RootPermissionQueue
     permission: Any
     agents_md: AgentsMdPromptRail
+    prewarm_sandbox: tuple[dict[str, Any], dict[str, Any]] | None = None
     trusted_history: list[Any] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task | None = None
@@ -101,6 +198,8 @@ class MinimalAdapter:
         self._sessions: dict[str, _MinimalSession] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._config_cache: dict[str, Any] = {}
+        self._catalog: ModelCatalog | None = None
+        self._model_template: tuple[Any, ModelSpec] | None = None
         self._overrides: dict[str, Any] = {}
         self._skill_manager: Any = None
         self._permissions_changed_notifier: Any = None
@@ -114,16 +213,37 @@ class MinimalAdapter:
         self._permissions_changed_notifier = notifier
 
     async def create_instance(
-        self, config: dict[str, Any] | None = None, *, mode: str = "minimal",
+        self, config: dict[str, Any] | None = None, *, mode: str = NORMAL_MODE,
         sub_mode: str | None = None, agent_definition: dict[str, Any] | None = None,
     ) -> None:
-        if mode != "minimal" or sub_mode:
-            raise ValueError("MinimalAdapter only supports minimal")
+        if not is_normal_mode(mode) or sub_mode:
+            raise ValueError("MinimalAdapter only supports normal")
         if agent_definition is not None:
-            raise ValueError("minimal does not accept custom Agent definitions")
+            raise ValueError("normal does not accept custom Agent definitions")
         self._overrides = deepcopy(config or {})
         self._config_cache = get_config()
-        await ensure_persistent_checkpointer()
+        self._catalog = None
+        self._model_template = None
+        register_minimal_spec_providers()
+        if not is_eval_mode():
+            await ensure_persistent_checkpointer()
+
+    async def prepare_session(
+        self,
+        *,
+        session_id: str,
+        channel_id: str,
+        mode: str,
+        project_dir: str | None = None,
+        speculative_prewarm: bool = False,
+    ) -> None:
+        """Prepare a new Normal conversation with an already known project root."""
+        if not is_normal_mode(mode) or not speculative_prewarm or not project_dir:
+            raise ValueError("Normal prewarming requires a new session with a project directory")
+        await self._session(AgentRequest(
+            request_id="", session_id=session_id, channel_id=channel_id,
+            params={"mode": NORMAL_MODE, "project_dir": project_dir},
+        ), restore_history=False)
 
     def get_session_workspace_paths(self, session_id: str) -> Any:
         state = self._sessions.get(_normalize_session_id(session_id))
@@ -142,16 +262,26 @@ class MinimalAdapter:
         request = replace(request, session_id=_normalize_session_id(request.session_id))
         # An idle cleanup can win after _session() returns. Retry admission
         # rather than dispatching onto that retired Agent and system operation.
+        resolved = self._resolve_model_selection(request) if is_eval_mode() else None
         while True:
-            state = await self._session(request, inputs)
+            if resolved is None:
+                state = await self._session(request, inputs)
+            else:
+                try:
+                    state = await self._session(request, inputs, resolved=resolved)
+                except BaseException:
+                    await self.cleanup_session_adapter(request.session_id)
+                    raise
             await state.lock.acquire()
             if self._sessions.get(request.session_id) is state:
                 break
             state.lock.release()
         try:
-            yield state
+            yield state, resolved
         finally:
             state.lock.release()
+            if is_eval_mode():
+                await self.cleanup_session_adapter(request.session_id)
 
     async def _discard_pending(self, session_id: str, state: _MinimalSession) -> None:
         keys = state.permission_queue.snapshot_scope(root_session_id=session_id)
@@ -200,26 +330,7 @@ class MinimalAdapter:
                 if state is None or state.lock.locked():
                     return False
                 async with state.lock:
-                    try:
-                        await self._discard_pending(sid, state)
-                    except Exception:
-                        logger.warning(
-                            "Minimal approval discard failed during cleanup: session=%s", sid, exc_info=True,
-                        )
-                        raise
-                    finally:
-                        # A failed discard must not retain the runtime. Keep its
-                        # checkpoint intact and report the failure to the caller.
-                        await state.agent.stop()
-                        keys = state.permission_queue.snapshot_scope(root_session_id=sid)
-                        state.permission_queue.cancel_snapshot(keys)
-                        state.pending.clear()
-                        from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
-                        unregister_preflight_rail(sid)
-                        Runner.resource_mgr.remove_sys_operation(state.operation_id)
-                        self._sessions.pop(sid)
-                        if self._instance is state.agent:
-                            self._instance = next((item.agent for item in self._sessions.values()), None)
+                    await self._stop_session(sid, state)
         finally:
             # A waiter already owns this lock; do not split session admission.
             waiters = getattr(lock, "_waiters", None) or ()
@@ -231,15 +342,47 @@ class MinimalAdapter:
                 self._locks.pop(sid, None)
         return True
 
+    async def _stop_session(self, sid: str, state: _MinimalSession) -> None:
+        try:
+            await self._discard_pending(sid, state)
+        except Exception:
+            logger.warning(
+                "Minimal approval discard failed during cleanup: session=%s", sid, exc_info=True,
+            )
+            raise
+        finally:
+            # A failed discard must not retain the runtime. Keep its
+            # checkpoint intact and report the failure to the caller.
+            await state.agent.stop()
+            keys = state.permission_queue.snapshot_scope(root_session_id=sid)
+            state.permission_queue.cancel_snapshot(keys)
+            state.pending.clear()
+            from jiuwenswarm.agents.harness.common.a4p.preflight import (
+                unregister_preflight_rail,
+            )
+            unregister_preflight_rail(sid)
+            if state.operation_id is not None:
+                Runner.resource_mgr.remove_sys_operation(state.operation_id)
+            self._sessions.pop(sid)
+            if self._instance is state.agent:
+                self._instance = next((item.agent for item in self._sessions.values()), None)
+
     def _resolve_model_selection(self, request: AgentRequest) -> tuple[Any, str]:
-        from jiuwenswarm.server.runtime.session.model_selection_store import get_session_model_selection
+        from jiuwenswarm.server.runtime.session.model_selection_store import (
+            get_session_model_selection,
+        )
 
         params = request.params or {}
         raw = params.get("model_selection")
         selection = ModelSelection.model_validate(raw) if isinstance(raw, dict) else None
         sid = _normalize_session_id(request.session_id)
         stored = get_session_model_selection(sid) if sid else None
-        resolver = ModelSelectionResolver(ModelCatalog(self._config_cache))
+        if is_eval_mode():
+            if self._catalog is None:
+                self._catalog = ModelCatalog(self._config_cache)
+            resolver = ModelSelectionResolver(self._catalog)
+        else:
+            resolver = ModelSelectionResolver(ModelCatalog(self._config_cache))
         resolved = resolver.resolve(selection, ModelExecutionContext(
             session_selection=stored,
             legacy_model_name=str(params.get("model_name") or "").strip() or None,
@@ -250,14 +393,28 @@ class MinimalAdapter:
         scope = resolve_scope(sid)
         return inject_session_into_selection(resolved, scope), identity
 
+    def _build_model(self, selection: Any) -> Any:
+        """Reuse compilation only for equal resolved settings, including session headers."""
+        if not is_eval_mode():
+            return build_model_from_selection(selection)
+        if self._model_template is not None and self._model_template[0] == selection:
+            return self._model_template[1].model_copy(deep=True).build()
+        model = build_model_from_selection(selection)
+        spec = ModelSpec(model_client_config=model.model_client_config, model_request_config=model.model_config)
+        self._model_template = (selection, spec.model_copy(deep=True))
+        return model
+
     def _affinity_config(self, model: Any) -> Any:
-        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _deep_agent_kv_cache_affinity_config
+        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+            _deep_agent_kv_cache_affinity_config,
+        )
         return _deep_agent_kv_cache_affinity_config(self._config_cache, model)
 
     def _context_config(self, model: Any) -> Any:
         # These are shared configuration functions, not a Work adapter build.
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
-            _ContextEngineModelState, _deep_agent_context_engine_config_for_model,
+            _ContextEngineModelState,
+            _deep_agent_context_engine_config_for_model,
         )
         config = _deep_agent_context_engine_config_for_model(
             self._config_cache.get("react") or {},
@@ -266,8 +423,10 @@ class MinimalAdapter:
                 model_name=model.model_config.model_name, config_base=self._config_cache,
             ),
         )
+        if is_eval_mode() and hasattr(config, "enable_iteration_checkpoint"):
+            config = config.model_copy(update={"enable_iteration_checkpoint": False})
         # Compression remains active; optional recall tools/instructions would
-        # exceed this profile's three tools and one-sentence system prompt.
+        # exceed this profile's file tools and one-sentence system prompt.
         return config.model_copy(update={
             "enable_reload": False,
             "compression_recall_config": config.compression_recall_config.model_copy(update={"enabled": False}),
@@ -298,6 +457,8 @@ class MinimalAdapter:
         return skills
 
     def _permission_rail(self, *, model: Any, sid: str, paths: Any, operation: Any, channel: str) -> Any:
+        if is_eval_mode():
+            return None
         rail = build_permission_rail(
             self._config_cache, llm=model, model_name=model.model_config.model_name,
             session_id=sid, workspace_root=paths.runtime_workspace_root,
@@ -325,17 +486,29 @@ class MinimalAdapter:
             blocks.append(render_skill(name, str(path), body))
         return "\n\n".join(blocks)
 
-    async def _session(self, request: AgentRequest, inputs: dict[str, Any] | None = None) -> _MinimalSession:
+    async def _session(
+        self, request: AgentRequest, inputs: dict[str, Any] | None = None, *, restore_history: bool = True,
+        resolved: tuple[Any, str] | None = None,
+    ) -> _MinimalSession:
         sid = _normalize_session_id(request.session_id)
         if not sid:
-            raise ValueError("minimal requires a session_id")
+            raise ValueError("normal requires a session_id")
         lock = self._locks.setdefault(sid, asyncio.Lock())
         async with lock:
             state = self._sessions.get(sid)
-            if state is not None:
+            if state is not None and (state.prewarm_sandbox is None or not restore_history):
                 return state
-            selection, identity = self._resolve_model_selection(request)
-            model = build_model_from_selection(selection)
+            sandbox_config = get_config()
+            endpoint = get_sandbox_endpoint(config=sandbox_config)
+            runtime = get_sandbox_runtime(config=sandbox_config)
+            if state is not None:
+                if state.prewarm_sandbox == (endpoint, runtime):
+                    state.prewarm_sandbox = None
+                    return state
+                async with state.lock:
+                    await self._stop_session(sid, state)
+            selection, identity = resolved or self._resolve_model_selection(request)
+            model = self._build_model(selection)
             params = request.params or {}
             metadata = request.metadata or {}
             effective = inputs or {}
@@ -352,7 +525,6 @@ class MinimalAdapter:
             paths = bind_session_runtime_workspace(
                 internal_workspace_dir=get_agent_workspace_dir(), project_dir=project, session_id=sid,
             )
-            endpoint, runtime = get_sandbox_endpoint(), get_sandbox_runtime()
             if runtime.get("enabled"):
                 if not endpoint.get("url") or not endpoint.get("type"):
                     raise RuntimeError("Enabled sandbox requires an endpoint and type")
@@ -366,8 +538,10 @@ class MinimalAdapter:
             if card is None:
                 raise RuntimeError("Minimal system operation could not be initialized")
             card.id = "minimal.sysop." + hashlib.sha256(sid.encode()).hexdigest()[:24]
-            op_spec = SysOperationSpec(id=card.id, mode=card.mode,
-                                      work_config=card.work_config, gateway_config=card.gateway_config)
+            spec_type = TurnOperationSpec if is_eval_mode() else SysOperationSpec
+            op_spec = spec_type(id=card.id, mode=card.mode, work_config=card.work_config,
+                                gateway_config=card.gateway_config)
+            operation_id = None if isinstance(op_spec, TurnOperationSpec) else card.id
             operation = op_spec.resolve()
             cwd = str(paths.cwd)
             sandboxed = bool(runtime.get("enabled"))
@@ -376,28 +550,28 @@ class MinimalAdapter:
                 else "auto (PowerShell or Git Bash on Windows)" if os.name == "nt"
                 else "auto (POSIX shell; use bash.shell_type for Bash)"
             ), platform_name="sandbox" if sandboxed else None)
-            tools = [BashTool(operation, language="en"),
-                     ReadFileTool(operation, language="en", enable_image_multimodal=True),
-                     SkillTool(operation, get_skills=self._skills, language="en")]
-            tools[0].card.description = BASH_DESCRIPTION
-            tools[1].card.description = READ_FILE_DESCRIPTION
-            tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
-            tools[2].card.description = SKILL_TOOL_DESCRIPTION
+            tools = _build_session_tools(operation, self._skills)
             try:
                 permission = self._permission_rail(model=model, sid=sid, paths=paths, operation=operation,
                                                    channel=request.channel_id or "web")
             except BaseException:
-                Runner.resource_mgr.remove_sys_operation(card.id)
+                if operation_id is not None:
+                    Runner.resource_mgr.remove_sys_operation(operation_id)
                 raise
             queue = RootPermissionQueue()
             agents_md = AgentsMdPromptRail()
-            rails = [attachments, agents_md, self._compression_rail(),
-                     RootPermissionQueueRail(queue),
-                     RootContextRail(root_permission_queue=queue, sys_operation=operation, sandboxed=sandboxed),
-                     RootPermissionCompletionRail(queue),
-                     JiuSwarmStreamEventRail(root_permission_queue=queue, project_interruption_snapshots=True)]
-            if permission is not None:
-                rails.append(permission)
+            if is_eval_mode():
+                rails = [attachments, self._compression_rail(),
+                         JiuSwarmStreamEventRail(root_permission_queue=queue,
+                                                 project_interruption_snapshots=True)]
+            else:
+                rails = [attachments, agents_md, self._compression_rail(),
+                         RootPermissionQueueRail(queue),
+                         RootContextRail(root_permission_queue=queue, sys_operation=operation, sandboxed=sandboxed),
+                         RootPermissionCompletionRail(queue),
+                         JiuSwarmStreamEventRail(root_permission_queue=queue, project_interruption_snapshots=True)]
+                if permission is not None:
+                    rails.append(permission)
             spec = build_minimal_spec(
                 model=model, card=AgentCard(id="jiuwenswarm.minimal", name="JiuwenSwarm"),
                 sys_operation=op_spec, cwd=cwd, context_engine_config=self._context_config(model),
@@ -410,43 +584,68 @@ class MinimalAdapter:
             agent = None
             try:
                 agent = spec.build(context)
-                from jiuwenswarm.agents.harness.common.session_ops_service import warmup_session_context
                 await agent.ensure_initialized()
-                checkpoint = create_agent_session(session_id=sid, card=agent.card)
-                await checkpoint.pre_run(inputs={"conversation_id": sid})
-                try:
-                    # A new runtime has no approval queue capable of owning a
-                    # saved interrupt. Never resume an old tool as a fresh task.
-                    if checkpoint.get_state(INTERRUPTION_KEY) is not None:
-                        raise RuntimeError("minimal_unanswered_permission_requires_new_session")
-                finally:
-                    await checkpoint.post_run()
-                await warmup_session_context(deep_agent=agent, session_id=sid,
-                                             history_before_request_id=request.request_id)
+                if restore_history and not is_eval_mode():
+                    from jiuwenswarm.agents.harness.common.session_ops_service import (
+                        warmup_session_context,
+                    )
+                    checkpoint = create_agent_session(session_id=sid, card=agent.card)
+                    await checkpoint.pre_run(inputs={"conversation_id": sid})
+                    try:
+                        # A new runtime has no approval queue capable of owning a
+                        # saved interrupt. Never resume an old tool as a fresh task.
+                        if checkpoint.get_state(INTERRUPTION_KEY) is not None:
+                            raise RuntimeError("minimal_unanswered_permission_requires_new_session")
+                    finally:
+                        await checkpoint.post_run()
+                    await warmup_session_context(deep_agent=agent, session_id=sid,
+                                                 history_before_request_id=request.request_id)
             except BaseException:
                 try:
                     if agent is not None:
                         await agent.stop()
                 finally:
-                    from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
+                    from jiuwenswarm.agents.harness.common.a4p.preflight import (
+                        unregister_preflight_rail,
+                    )
                     unregister_preflight_rail(sid)
-                    Runner.resource_mgr.remove_sys_operation(card.id)
+                    if operation_id is not None:
+                        Runner.resource_mgr.remove_sys_operation(operation_id)
                 raise
             state = _MinimalSession(
-                agent, paths, card.id, attachments, identity, operation, sandboxed, queue, permission, agents_md,
+                agent, paths, operation_id, attachments, identity, operation, sandboxed, queue, permission, agents_md,
             )
+            if not restore_history:
+                state.prewarm_sandbox = deepcopy((endpoint, runtime))
             self._sessions[sid] = state
             self._instance = agent
             return state
+
+    @staticmethod
+    async def _stream_turn(state: _MinimalSession, sid: str, inputs: dict[str, Any]) -> AsyncIterator[Any]:
+        """Own the injected Session without changing the process-wide checkpointer."""
+        session = None
+        if is_eval_mode():
+            session = create_agent_session(session_id=sid, card=state.agent.card, checkpointer=NoopCheckpointer())
+        try:
+            if session is not None:
+                await session.pre_run(inputs=inputs)
+            stream = state.agent.stream(inputs, session=session) if session is not None else state.agent.stream(inputs)
+            async with aclosing(stream):
+                async for chunk in stream:
+                    yield chunk
+        finally:
+            if session is not None:
+                await session.post_run()
 
     async def process_message_stream_impl(
         self, request: AgentRequest, inputs: dict[str, Any],
     ) -> AsyncIterator[AgentResponseChunk]:
         request = replace(request, session_id=_normalize_session_id(request.session_id))
-        async with self._request_session(request, inputs) as state:
-            selection, identity = self._resolve_model_selection(request)
+        async with self._request_session(request, inputs) as (state, resolved):
+            selection, identity = resolved or self._resolve_model_selection(request)
             if identity != state.model_identity:
-                model = build_model_from_selection(selection)
+                model = self._build_model(selection)
                 permission = self._permission_rail(model=model, sid=request.session_id, paths=state.paths,
                                                    operation=state.operation, channel=request.channel_id or "web")
                 state.agent.strip_rails_by_type(PERMISSION_RAIL_TYPES)
@@ -469,7 +668,7 @@ class MinimalAdapter:
             root_token = bind_root_permission_request(root_session_id=request.session_id,
                 request_id=request.request_id, enabled=True, queue=state.permission_queue)
             authorization = build_authorization_execution_context(
-                request, agent_id="jiuwenswarm.minimal", mode="minimal",
+                request, agent_id="jiuwenswarm.minimal", mode=NORMAL_MODE,
             )
             AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization)
             answer = None
@@ -537,11 +736,13 @@ class MinimalAdapter:
                         state.trusted_history.append(UserMessage(content=turn.text))
                         state.trusted_history[:] = state.trusted_history[-20:]
                 sdk_inputs = put_root_decision_context_in_inputs(sdk_inputs, decision)
-                from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import TOOL_PERMISSION_CONTEXT
+                from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
+                    TOOL_PERMISSION_CONTEXT,
+                )
                 sdk_inputs = put_permission_owner_in_inputs(sdk_inputs, TOOL_PERMISSION_CONTEXT.get())
                 completed = False
                 interruptions = []
-                stream = state.agent.stream(sdk_inputs)
+                stream = self._stream_turn(state, request.session_id, sdk_inputs)
                 async with aclosing(stream):
                     async for chunk in stream:
                         chunk_type = chunk.get("type") if isinstance(chunk, dict) else getattr(chunk, "type", None)
@@ -606,7 +807,7 @@ class MinimalAdapter:
         state = self._sessions.get(request.session_id)
         intent = (request.params or {}).get("intent", "cancel")
         if intent != "cancel":
-            return self._unsupported(request, "Only cancel is supported by minimal")
+            return self._unsupported(request, "Only cancel is supported by normal")
         if state is not None:
             await self.cancel_session_tasks(request.session_id)
             try:
@@ -638,10 +839,10 @@ class MinimalAdapter:
         return deepcopy(state.pending) if state is not None else []
 
     async def handle_heartbeat(self, request: AgentRequest) -> AgentResponse:
-        return self._unsupported(request, "minimal has no heartbeat execution")
+        return self._unsupported(request, "normal has no heartbeat execution")
 
     async def handle_swarmflow_reply(self, request: AgentRequest) -> AgentResponse:
-        return self._unsupported(request, "minimal has no swarmflow execution")
+        return self._unsupported(request, "normal has no swarmflow execution")
 
     @staticmethod
     def _unsupported(request: AgentRequest, message: str) -> AgentResponse:
@@ -658,6 +859,8 @@ class MinimalAdapter:
         target_session_id: str | None = None, reload_scopes: set[str] | None = None,
     ) -> None:
         self._config_cache = deepcopy(config_base) if config_base is not None else get_config()
+        self._catalog = None
+        self._model_template = None
         target_session_id = _normalize_session_id(target_session_id)
         # Keep live histories and permissions. The next request resolves its
         # model again; replacing the adapter cannot silently select Code tools.

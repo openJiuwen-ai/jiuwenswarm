@@ -8,16 +8,16 @@
 | 目录 | 用途 | 关联触发 |
 |---|---|---|
 | `specs/` | 模块设计规约：跨子模块的契约、协议、边界、不变量。**长期有效**，描述"系统是什么样"。 | 任何**模块设计规约变动**都必须同步更新对应 spec 文档；新规约 = 新 spec 文件 |
-| `features/` | 特性变更归档：一次完整的设计/重构/新功能落地的来龙去脉。**只增不删**，描述"为什么这样改"。 | 每次特性更新提交代码前都必须归档；归档日期写进文档元信息 |
+| `feature-impl/` | 特性变更归档：一次完整的设计/重构/新功能落地的来龙去脉。**只增不删**，描述"为什么这样改"。 | 每次特性更新提交代码前都必须归档；归档日期写进文档元信息 |
 | `bugfix/` | 缺陷修复归档：一次线上/测试问题的现象、定位证据、根因与修复决策。**只增不删**，描述"为什么会坏、为什么这样修"。 | 根因涉及契约/不变量、或定位过程值得复用的缺陷修复必须归档；契约变了同步修订 spec |
 
-`specs/` 是状态快照（描述当前），`features/` 是变更日志（描述过程），`bugfix/` 是故障档案
+`specs/` 是状态快照（描述当前），`feature-impl/` 是变更日志（描述过程），`bugfix/` 是故障档案
 （描述失效）。当 spec 改了，通常对应一份 feature 或 bugfix 文档解释"为什么改成这样"。
 
 ## 命名与位置
 
 - spec：`.agents/agent-docs/specs/<module>/S_NN_<slug>.md`，沿用现有编号。
-- feature：`.agents/agent-docs/features/F_YYYYMMDD_HHMM_<slug>.md`。
+- feature：`.agents/agent-docs/feature-impl/F_YYYYMMDD_HHMM_<slug>.md`。
 - bugfix：`.agents/agent-docs/bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md`。
 - 时间为 Asia/Singapore、精确到分钟，slug 使用小写英文和短横线。完整名称重名先确认是否为同一记录；否则细化主题，不覆盖。
 - 已有编号和文件名不调整，不为 feature / bugfix 分配递增号；修订不改创建标识。
@@ -69,7 +69,7 @@
 ## 与其它 spec 的关系
 ```
 
-### features/ 文档结构（简要骨架）
+### feature-impl/ 文档结构（简要骨架）
 
 ```markdown
 # <Feature 名称>
@@ -154,3 +154,5 @@
 - **不更新 specs**：如果模块契约改了但对应 spec 没改，下次重构时读 spec 的人会被误导。提交前自查
 - **N 多个小 feature 文档**：一次连贯的设计变动归档为**一份** feature 文档，不要拆碎；多 commit 落地的特性也归档为一份，不按 commit 拆
 - **在元信息里写 commit hash**：spec / feature / bugfix 元信息只写日期（`YYYY-MM-DD`），不写 commit hash——hash 需要"提交后回填"，来回反复且容易过时
+
+路径过渡：以上为新 F 的建档位置；存量 `features/` 及业务目录 F 在分批迁移前仍从原位置维护，原稿、编号、署名、时间精度和既有关系声明保持。

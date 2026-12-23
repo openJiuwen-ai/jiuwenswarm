@@ -11,7 +11,11 @@ import traceback
 from pathlib import Path
 
 from jiuwenswarm.common._build_config import DISPLAY_NAME, ERROR_LOG_NAME
-from jiuwenswarm.common.windows_upgrade_config import RESTORE_CONFIG_FLAG, is_windows_installer_restore
+from jiuwenswarm.common.windows_upgrade_config import (
+    RESTORE_CONFIG_FLAG,
+    is_windows_installer_restore,
+    is_windows_uninstall_helper,
+)
 
 _DESKTOP_STOP_BUNDLED_EMAIL_MCP = "--desktop-stop-bundled-email-mcp"
 
@@ -103,6 +107,22 @@ def _dispatch_core_posix_command() -> str | None:
 
 _CORE_POSIX_HELPER_ERROR = _dispatch_core_posix_command() if __name__ == "__main__" else None
 
+
+def _apply_packaged_ptc_environment(executable: Path | None = None) -> None:
+    """Enable PTC for a frozen package that contains the native runtime marker."""
+    if not getattr(sys, "frozen", False) and executable is None:
+        return
+    frozen_executable = executable or Path(sys.executable).resolve()
+    if not (frozen_executable.parent / ".ptc-enabled").is_file():
+        return
+    for variable in ("JIUWENSWARM_PTC_ENABLED", "JIUWENSWARM_PTC_STORE_ENABLED"):
+        if not os.environ.get(variable, "").strip():
+            os.environ[variable] = "true"
+
+
+if _CORE_POSIX_HELPER_ERROR is None and not _IS_EMAIL_MCP_CLEANUP and not is_windows_installer_restore():
+    _apply_packaged_ptc_environment()
+
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
 # 在任何业务 import 之前，将 cwd 切换到用户数据目录 ~/.jiuwenswarm，
@@ -113,6 +133,10 @@ _CONFIGURE_FROZEN_RUNTIME = (
     and not _IS_EMAIL_MCP_CLEANUP
 )
 if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
+    from jiuwenswarm.common.ptc_config import apply_ptc_bundle_marker
+
+    apply_ptc_bundle_marker(sys.executable)
+
     # Skills may need to run bundled Python scripts on machines without an
     # external Python installation.  The frozen executable already supports
     # `jiuwenswarm.exe script.py ...` via the runpy branch below.
@@ -271,7 +295,7 @@ _CHILD_FLAGS = {
     _DESKTOP_INSTALL_UPDATE,
 }
 
-# Inno Setup checks these named mutexes before install/uninstall. The legacy
+# Setup and shared-settings cleanup check these named mutexes. The legacy
 # names are a stable upgrade protocol: installers using the existing AppId must
 # still detect a running JiuwenSwarm process after the product rename. Every
 # new frozen process holds both legacy and current names for its entire lifetime.
@@ -289,6 +313,28 @@ _WINDOWS_APP_MUTEX_NAMES = (
 _WINDOWS_APP_MUTEX_HANDLES: list[int] = []
 
 
+def _windows_app_running() -> bool:
+    """Protect shared user settings when another frozen instance is still active."""
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_mutex = kernel32.OpenMutexW
+    open_mutex.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    open_mutex.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    for name in _WINDOWS_APP_MUTEX_NAMES:
+        handle = open_mutex(0x00100000, False, name)  # SYNCHRONIZE
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        error = ctypes.get_last_error()
+        if error == 5:  # ERROR_ACCESS_DENIED: preserve shared settings across sessions.
+            return True
+        if error != 2:  # ERROR_FILE_NOT_FOUND
+            raise ctypes.WinError(error)
+    return False
+
+
 def _should_hold_windows_app_mutex() -> bool:
     return (
         os.name == "nt"
@@ -301,7 +347,7 @@ def _should_hold_windows_app_mutex() -> bool:
 
 
 def _acquire_windows_app_mutexes() -> None:
-    """Advertise frozen Windows processes to Setup/Uninstall via AppMutex."""
+    """Advertise frozen Windows processes to installers and cleanup helpers."""
     if _WINDOWS_APP_MUTEX_HANDLES or not _should_hold_windows_app_mutex():
         return
 
@@ -462,11 +508,15 @@ def _write_child_error(failure: BaseException | int) -> None:
         pass
 
     try:
+        # The desktop error log belongs to the desktop logs: <data dir>/logs/channel/desktop. The desktop
+        # shell passes where it keeps them (the location can be changed in config.yaml); without that, the
+        # default location is used.
         log_dir = Path(
-            os.environ.get(
-                "JIUWENSWARM_DATA_DIR", Path.home() / ".jiuwenswarm"
+            os.environ.get("JIUWENSWARM_DESKTOP_LOG_DIR")
+            or os.path.join(
+                os.environ.get("JIUWENSWARM_DATA_DIR", Path.home() / ".jiuwenswarm"), "logs", "channel", "desktop",
             )
-        ) / "logs"
+        )
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / ERROR_LOG_NAME
         with open(log_file, "a", encoding="utf-8", errors="replace") as f:
@@ -657,6 +707,9 @@ def _dispatch() -> int | None:
     # to skip the data layout migration, and it inspects sys.argv. Popping
     # the flag first hid it, so uninstaller steps migrated anyway and aborted
     # on Win11 24H2 untrusted mount points (WinError 448).
+    # Inno records UninstallRun checks at install time. Check live holders here.
+    if len(sys.argv) == 2 and is_windows_uninstall_helper() and _windows_app_running():
+        return 0
     if _DESKTOP_RESET_EXTERNAL_CLI_CONFIG in sys.argv:
         if len(sys.argv) != 2:
             raise ValueError("external CLI configuration reset does not accept arguments")
@@ -705,8 +758,11 @@ def _dispatch() -> int | None:
             prepare_runtime_workspace,
         )
 
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
         prepare_runtime_workspace(cleanup_stale_descs=False)
         ensure_gateway_config()
+        prepare_for_launch()
         return None
     if _pop_flag("--desktop-run-app"):
         from jiuwenswarm.app import main as app_main

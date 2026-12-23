@@ -2,6 +2,8 @@
 
 """Expose the skill gate's scope resolution to the permission rail."""
 
+import logging
+
 import portalocker
 from openjiuwen.core.foundation.tool.base import ToolCard
 from openjiuwen.core.foundation.tool import ToolExposure
@@ -11,6 +13,30 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.skills.skill_authorization_rail import (
     SkillAuthorizationRail as CoreSkillAuthorizationRail,
 )
+
+from .permissions.skill_authorization.model_scope import (
+    bind_skill_history, ends_skill_step_batch, mark_step_tools, unscoped_call,
+)
+
+logger = logging.getLogger(__name__)
+_MODEL_SCOPE = "_swarm_skill_model_scope"
+
+
+def _audit_skill_authorize(event: str, skill_name: str) -> None:
+    """EVT only. Auto-approve, reuse, and a missing confirmation card do not call this."""
+    try:
+        from jiuwenswarm.telemetry.audit import audit_claw_log
+
+        audit_claw_log(
+            submdl="agent",
+            proc="skill_authorize",
+            success=False,
+            desc=event,
+            message=event,
+            extra={"skill_name": skill_name},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("skill_authorize audit skipped", exc_info=True)
 
 
 class SkillAuthorizationRail(CoreSkillAuthorizationRail):
@@ -27,7 +53,10 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         card = ToolCard(
             id="skill_complete", name="skill_complete",
             exposure=ToolExposure.DIRECT,
-            description="Call when the active skill finishes to release its temporary permissions.",
+            description=(
+                "Required immediately after the final skill step, including on failure or cancellation. "
+                "Call separately before any independent user request, another skill or the final answer."
+            ),
             input_params={"type": "object", "properties": {"skill_name": {"type": "string"}},
                           "required": ["skill_name"]},
             parallel_safe=False,
@@ -135,9 +164,71 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
                         "Skill authorization storage unavailable; retry the request"
                     ) from exc
 
+    async def _run_approval_flow(self, call) -> None:
+        """Log the confirmation card and the later selection. No card means no log."""
+        try:
+            user_input = self._get_user_input(call.ctx, call.tool_call_id)
+            skill_name = str(getattr(getattr(call, "manifest", None), "skill_name", "") or "")
+            if user_input is None:
+                from openjiuwen.harness.security.skill_authorization.grant_store import (
+                    get_skill_authorization_generation,
+                )
+
+                shown = (
+                    call.authorization_generation == get_skill_authorization_generation()
+                    and self._feature_enabled()
+                )
+                if shown:
+                    _audit_skill_authorize("skill_authorize_check", skill_name)
+            else:
+                _audit_skill_authorize("skill_authorize_decision", skill_name)
+        except Exception:  # noqa: BLE001
+            logger.warning("skill_authorize audit skipped", exc_info=True)
+        await super()._run_approval_flow(call)
+
+    async def before_model_call(self, ctx):
+        ctx.extra.pop(_MODEL_SCOPE, None)
+        bind_skill_history(ctx, {})
+        if not self._feature_enabled() or self._preserve_legacy_scene():
+            return
+        self._bind_session_files(ctx, sync_policy=False)
+        scope = self.resolve_scope(ctx)
+        active = self.store.get_active(*scope) if scope else None
+        if active is not None:
+            original_tools = ctx.inputs.tools
+            aliases = mark_step_tools(ctx.inputs, active.skill_name)
+            bind_skill_history(ctx, aliases)
+            ctx.extra[_MODEL_SCOPE] = (scope, active, aliases, original_tools)
+
+    async def after_model_call(self, ctx):
+        state = ctx.extra.pop(_MODEL_SCOPE, None)
+        # Core also sends AFTER_MODEL_CALL for failed attempts before a retry.
+        # Only a completed model response can end the current execution.
+        if state is None:
+            return
+        bind_skill_history(ctx, {})
+        scope, active, aliases, original_tools = state
+        ctx.inputs.tools = original_tools
+        if getattr(ctx, "exception", None) is not None or ctx.inputs.response is None:
+            return
+        try:
+            calls = getattr(ctx.inputs.response, "tool_calls", None)
+            if ends_skill_step_batch(calls, aliases, ctx.extra):
+                self._bind_session_files(ctx, sync_policy=False)
+                self.store.finish_active(*scope, active)
+        except Exception as exc:
+            raise AbortError("Unable to verify skill step scope") from exc
+
     async def before_tool_call(self, ctx):
         self._approval_stream_session = ctx.session
         self._bind_session_files(ctx)
+        if unscoped_call(ctx):
+            message = (
+                "Tool was not executed. For independent work, call skill_complete first. "
+                f"Only for a prescribed step of this skill, use skill_step__{ctx.inputs.tool_name}."
+            )
+            self._apply_decision(ctx, ctx.inputs.tool_call, ctx.inputs.tool_name, self.reject(tool_result=message))
+            return
         # The engine may still contain the last tool's overlay. Gate DENY checks
         # must always evaluate the freshly installed baseline, not that overlay.
         if self._engine is not None:

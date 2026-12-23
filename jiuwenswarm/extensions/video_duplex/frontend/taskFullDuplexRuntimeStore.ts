@@ -212,6 +212,16 @@ export async function startTaskFullDuplex(
   pendingConversation = undefined;
   publish({ state: "starting", sessionId: sessionId ?? null, failure: null });
   try {
+    // An existing Designer session must save its graph before voice input can
+    // bind to it. Keep creation of a new conversation lazy until first speech.
+    if (sessionId && sessionId !== "new" && ensureSession) {
+      const readyId = await ensureSession('');
+      if (generation !== startGeneration) return;
+      if (readyId !== sessionId) {
+        publish(IDLE_RUN);
+        return;
+      }
+    }
     const searchSessionId = sessionId && sessionId !== "new" ? await bindSession?.(sessionId) : undefined;
     if (generation !== startGeneration) return;
     const started = await controller.startScreenDuplex(

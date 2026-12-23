@@ -309,7 +309,7 @@ class PluginRuntimeManager:
     def transition_lock(self) -> asyncio.Lock:
         return self._lock
 
-    def _candidate(self, name: str, path: Path, version: str, params: dict, session_id: str) -> PluginCandidate | None:
+    def _candidate(self, name: str, path: Path, params: dict, session_id: str) -> PluginCandidate | None:
         from openjiuwen.harness.resources.extension_loader import load_plugin_package
         from openjiuwen.harness.manifest.meta_elements import _load_class_from_file
 
@@ -317,6 +317,8 @@ class PluginRuntimeManager:
         if not manifest_path.is_file():
             return None
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        raw_version = manifest.get("version")
+        version = raw_version.strip() if isinstance(raw_version, str) else ""
         metadata = manifest.get("metadata") or {}
         if not isinstance(metadata, dict):
             raise ValueError("Plugin metadata must be a mapping")
@@ -491,7 +493,7 @@ class PluginRuntimeManager:
 
     @asynccontextmanager
     async def transition(self, params: dict, session_id: str, *, keep_memory_binding: bool = False):
-        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID, ExternalMemoryUnavailable
         from jiuwenswarm.server.runtime import extension_package_manager as equipment
         async with self._lock:
             if self._disposed:
@@ -505,9 +507,15 @@ class PluginRuntimeManager:
                     candidate = self.bindings[name].candidate
                 else:
                     path = equipment.resolve_plugin_runtime_dir(name)
-                    version = equipment.read_manifest_version(path)
                     try:
-                        candidate = await asyncio.to_thread(self._candidate, name, path, version, params, session_id)
+                        candidate = await asyncio.to_thread(self._candidate, name, path, params, session_id)
+                    except ExternalMemoryUnavailable:
+                        if name != MEMORY_PLUGIN_ID:
+                            raise
+                        # A credential may disappear after the availability check. Keep the saved selection intact.
+                        params["plugin_names"] = [item for item in names if item != MEMORY_PLUGIN_ID]
+                        logger.warning("External memory connection unavailable, continuing this turn without memory")
+                        continue
                     except Exception as exc:
                         raise ValueError(f"Invalid runtime plugin {name}: {exc}") from exc
                 if candidate is None:
@@ -534,6 +542,23 @@ class PluginRuntimeManager:
             host = self.host
             if changed and (host.has_conflicting_turn(session_id) or host.wants_attach_goal(params)):
                 raise RuntimeError("Plugin runtime change rejected at non-fresh turn")
+            # Legacy plugins still need their version/reload checks. Only skip
+            # adapter mount work when every requested plugin has an active,
+            # preflighted runtime binding and matches its adapter handle.
+            loaded = (
+                host.loaded_plugins
+                if not changed and len(targets) == len(names) else None
+            )
+            if loaded is not None and set(loaded) == set(targets) and all(
+                self.slots[name].binding.state == "active"
+                and loaded[name][1] == candidate.version
+                for name, candidate in targets.items()
+            ):
+                try:
+                    yield True
+                finally:
+                    await self.release_observer()
+                return
             try:
                 async with AsyncExitStack() as stack:
                     for name in dict.fromkeys([*self.slots, *targets]):

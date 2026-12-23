@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 from collections.abc import Callable
 import logging
 import os
@@ -117,6 +118,23 @@ def main() -> None:
         raise SystemExit(exit_code)
 
 
+def _tune_worker_gc() -> Callable[[], None] | None:
+    """Space out full-heap scans after the dedicated worker loads the SDK."""
+    # CPython 3.14 changed generation semantics. Respect custom settings and
+    # keep young collection, explicit collections and the reclaimer intact.
+    if sys.implementation.name == "cpython" and sys.version_info < (3, 14):
+        if gc.isenabled() and gc.get_threshold() == (700, 10, 10):
+            gc.set_threshold(700, 10, 100)
+            return _collect_idle_cycles
+    return None
+
+
+def _collect_idle_cycles() -> None:
+    """Use a quiet gap for a full scan after sustained generation promotion."""
+    if gc.isenabled() and gc.get_threshold() == (700, 10, 100) and gc.get_count()[2] >= 30:
+        gc.collect(2)
+
+
 def _run_worker() -> int:
     from jiuwenswarm.common.utils import (
         configure_openjiuwen_core_logging,
@@ -169,6 +187,10 @@ def _run_worker() -> int:
         payload = read_launch_payload()
         code_identity_value = payload["code_identity"]
     if not args.stub:
+        from jiuwenswarm.common.model_client_extensions import load_extra_model_clients
+
+        # Load customer model clients before runtime modules resolve client_provider.
+        load_extra_model_clients()
         from jiuwenswarm.server.worker.early_import import start_early_import
 
         start_early_import()
@@ -234,6 +256,7 @@ def _run_worker() -> int:
     task = loop.create_task(serve_worker(args.socket or "", host=args.host, port=args.port,
                                        code_identity_value=code_identity_value,
                                        session_source=session_source,
+                                       before_admission=_tune_worker_gc,
                                        trace_state=trace_state))
     restore_handlers: Callable[[], None] | None = None
     exit_code = 1

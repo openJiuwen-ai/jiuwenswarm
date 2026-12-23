@@ -114,9 +114,9 @@ def _upgrade_pending_for(pid: int) -> bool:
 
 
 def _breadcrumb_path():
-    from jiuwenswarm.common.paths import get_logs_dir
+    from jiuwenswarm.common.paths import get_launcher_logs_dir
 
-    return get_logs_dir() / "service_exits.jsonl"
+    return get_launcher_logs_dir() / "service_exits.jsonl"
 
 
 def _record_exit_breadcrumb(

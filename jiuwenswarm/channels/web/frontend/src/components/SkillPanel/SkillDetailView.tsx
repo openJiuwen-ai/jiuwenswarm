@@ -28,7 +28,7 @@ import {
   type FilePreviewTreeNode,
 } from '../ui';
 import { Switch } from '../Switch';
-import { resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
+import { builtinCapabilityForMarketplaceSkill, resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
 import { isEnterprise } from '../../edition';
 import {
   formatSkillVersionLabel,
@@ -39,6 +39,7 @@ import {
   shouldShowSkillPublish,
 } from './skillPanelUtils';
 import { buildSkillVersionOptions } from './skillVersionOptions';
+import { SynthesizeNewVersionButton } from './SkillPanelWidgets';
 import type {
   EvolutionEntry,
   HubSkillDetail,
@@ -173,7 +174,6 @@ export interface InstalledSkillDetailViewProps extends SkillDetailCommonProps {
   onEvolutionDeleteEntry: (entryId: string) => void;
   rebuildLoading: boolean;
   onRebuild: (skillName: string, version: string | null) => void;
-  setSynthesizeTooltip: (tooltip: { left: number; top: number } | null) => void;
   onBack: () => void;
   onEditSkill: (skillName: string, skillType?: string) => void;
   onUninstall: (pluginName: string) => void;
@@ -192,14 +192,14 @@ export interface HubSkillDetailViewProps extends SkillDetailCommonProps {
   hubSkill: MarketplacePluginItem;
   hubDetail: HubSkillDetail | null;
   /** 本地技能列表：按 origin 判定广场条目是否已安装（SKILL.md name 可能 ≠ slug） */
-  localSkills: Array<{ name: string; origin?: string | null }>;
+  localSkills: Array<{ name: string; origin?: string | null; catalog_capabilities?: readonly string[] }>;
   installedSkillNames: ReadonlySet<string>;
   /** 广场详情页签（内容详情 / 包含技能，仅技能包显示"包含技能"） */
   hubDetailTab: 'content' | 'members';
   setHubDetailTab: (tab: 'content' | 'members') => void;
   actionTarget: string | null;
   onInstallHubSkill: (skill: MarketplacePluginItem) => void;
-  onGoToChat: (skillName: string, skillType?: string) => void;
+  onGoToChat: (skillName: string, skillType?: string, resetAttachmentDrafts?: boolean, capability?: string) => void;
   onBackToHubDetail: () => void;
 }
 
@@ -288,6 +288,7 @@ export function SkillDetailView(props: SkillDetailViewProps) {
       setHubDetailTab,
     } = props;
     const localName = resolveMarketplaceInstalledLocalName(hubSkill, localSkills, installedSkillNames);
+    const capability = builtinCapabilityForMarketplaceSkill(hubSkill, localName);
     const isInstalled = Boolean(localName);
     const installing = actionTarget === `install:${hubSkill.identifier || hubSkill.asset_id}`;
     // 当前广场条目是否为技能包（用于显示"包含技能"页签）
@@ -305,7 +306,12 @@ export function SkillDetailView(props: SkillDetailViewProps) {
       <div className="flex items-center gap-2 flex-shrink-0">
         {isInstalled && localName ? (
           <button
-            onClick={() => onGoToChat(localName, hubSkill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined)}
+            onClick={() => onGoToChat(
+              localName,
+              hubSkill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined,
+              false,
+              capability,
+            )}
             className="flex items-center justify-center rounded-[16px] text-sm text-control-emphasis bg-card border border-control-emphasis hover:bg-secondary/30 whitespace-nowrap"
             style={{ height: '32px', padding: '0 24px' }}
             data-testid={`${tid}-go-try-btn`}
@@ -390,7 +396,6 @@ export function SkillDetailView(props: SkillDetailViewProps) {
     onEvolutionDeleteEntry,
     rebuildLoading,
     onRebuild,
-    setSynthesizeTooltip,
     onEditSkill,
     onUninstall,
     onExportSkill,
@@ -705,21 +710,12 @@ export function SkillDetailView(props: SkillDetailViewProps) {
             ]}
           />
 
-          {/* 合成新版本按钮（仅技能经验页签时显示） */}
+          {/* 合成新版本按钮（仅技能经验页签时显示；tooltip 状态随组件卸载自动消失） */}
           {detailTab === 'experience' && selectedSkill.has_evolutions ? (
-            <button
-              onClick={() => onRebuild(selectedSkill.name, selectedSkill.version || null)}
-              disabled={rebuildLoading}
-              onMouseEnter={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setSynthesizeTooltip({ left: rect.left + rect.width / 2, top: rect.top });
-              }}
-              onMouseLeave={() => setSynthesizeTooltip(null)}
-              className="mb-1 flex items-center justify-center rounded-[16px] font-semibold text-chat-accent bg-card hover:bg-secondary/30 whitespace-nowrap disabled:opacity-50"
-              style={{ width: '118px', lineHeight: '22px', fontSize: '14px' }}
-            >
-              {rebuildLoading ? t('common.processing') : t('skills.actions.synthesizeNewVersion')}
-            </button>
+            <SynthesizeNewVersionButton
+              rebuildLoading={rebuildLoading}
+              onRebuild={() => onRebuild(selectedSkill.name, selectedSkill.version || null)}
+            />
           ) : null}
         </PageToolbar>
 

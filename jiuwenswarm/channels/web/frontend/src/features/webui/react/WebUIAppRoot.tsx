@@ -23,6 +23,7 @@ import { WebUIUploadContext } from '../renderer/adapters/webuiFileImport/uploadC
 import { createUploadService, putWithFetch } from '../transfers/uploads.ts';
 import { DOWNLOAD_EVENT, readDownloadOffer } from '../transfers/downloads.ts';
 import { executeBrowserOperation } from '../host/browserOperations.ts';
+import { BeforeWorkspace } from '../../webuiExtensionsV2/BeforeWorkspace';
 import { useWebUIExtensionContext } from '../../webuiExtensionsV2/WebUIExtensionRoot.tsx';
 
 export interface WebUIAppRootProps {
@@ -45,8 +46,20 @@ export function WebUIAppRoot({ children }: WebUIAppRootProps) {
 function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
   client?: Exclude<typeof webClient, WebHttpClient>;
 }) {
+  const extensions = useWebUIExtensionContext();
+  const { entry, indexUrl, descriptor: startup, registry } = extensions ?? {};
+  const before = !!entry && !!indexUrl;
+  // The slots that dress the workbench do not wait for its configuration: they are prepared as soon as
+  // the workspace may open, next to the services. The other page views keep their own conditions.
+  const look = before ? undefined : startup;
+  useLayoutEffect(() => {
+    if (!look) return undefined;
+    const request = new AbortController();
+    void registry?.loadWorkspaceLook(look, request.signal).catch((error) => console.error('WebUI look failed', error));
+    return () => request.abort();
+  }, [registry, look]);
   const workMode = useWorkspaceStore((state) => state.workMode);
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [startedApp, setStartedApp] = useState<ReturnType<typeof createWebUIAppRuntime> | null>(null);
   const error = useSyncExternalStore(browserClientCapabilities.subscribeErrors, browserClientCapabilities.getError);
   const app = useMemo(
@@ -60,11 +73,13 @@ function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
     [client],
   );
 
-  // Children may report readiness in layout effects, so subscribe before mounting them.
+  useLayoutEffect(() => () => app.dispose(), [app]);
+  // Only local page instances run during the optional entry.
   useLayoutEffect(() => {
+    if (before) return;
     app.start();
     setStartedApp(app);
-    if (!client) return () => app.dispose();
+    if (!client) return;
     const releaseConnection = client.retainConnection();
     const onStorage = (event: StorageEvent) => browserClientCapabilities.storageChanged(event);
     const onVisible = () => { if (document.visibilityState === 'visible') browserClientCapabilities.refresh(); };
@@ -76,10 +91,9 @@ function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
-      app.dispose();
       releaseConnection();
     };
-  }, [app, client]);
+  }, [app, client, before]);
 
   // Imports and exports go through the host (Gateway S_10); adapters never reach the client directly.
   const uploads = useMemo(() => client ? createUploadService({
@@ -87,28 +101,44 @@ function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
     request: (method, params) => client.request(method, params),
     put: putWithFetch,
   }) : null, [app, client]);
-  useEffect(() => client?.on(DOWNLOAD_EVENT, (event) => {
+  useEffect(() => before ? undefined : client?.on(DOWNLOAD_EVENT, (event) => {
     const offer = readDownloadOffer(event.payload);
     if (!offer) return;
     const desktop = window.jiuwenDesktop?.downloadFile;
     void executeBrowserOperation('download', offer, { desktopDownload: desktop, document }).catch(() => undefined);
-  }), [client]);
+  }), [client, before]);
 
-  const launch = useMemo(() => {
-    const entry = resolveLaunch(window.jiuwenDesktop?.launchId);
-    return entry;
-  }, []);
+  const [launch] = useState(() => extensions?.launch ?? resolveLaunch(window.jiuwenDesktop?.launchId));
   const requestProviders = useMemo(() => client && (() => client.request('webui.splash.providers', {})), [client]);
   const subscribePreview = useMemo(() => client && ((listener: (payload: unknown) => void) =>
     client.on(SPLASH_PLAY_EVENT, (event) => listener(event.payload))), [client]);
 
+  if (before && extensions)
+    return (
+      <WebUIProvider runtime={app.runtime} registry={app.registry}>
+        <WebUISplashGate launch={launch} localOnly workMode={workMode}>
+          <WebUIAppearanceHost />
+          <BeforeWorkspace key={i18n.language} entry={entry} indexUrl={indexUrl} publication={extensions} />
+        </WebUISplashGate>
+      </WebUIProvider>
+    );
   if (startedApp !== app) return null;
 
   return (
-    <WebUIProvider runtime={app.runtime} registry={app.registry} presentationCommands={app.presentationCommands}>
+    <WebUIProvider
+      runtime={app.runtime}
+      registry={app.registry}
+      presentationCommands={app.presentationCommands}
+      events={client}
+    >
       <WebUIUploadContext.Provider value={uploads}>
-      <WebUISplashGate launch={launch} hint={fetchStartupHint} requestProviders={requestProviders}
-        workMode={workMode} subscribePreview={subscribePreview}>
+      <WebUISplashGate
+        launch={launch}
+        hint={fetchStartupHint}
+        requestProviders={requestProviders}
+        workMode={workMode}
+        subscribePreview={subscribePreview}
+      >
         <WebUIBackgroundHost />
         <WebUIAppearanceHost />
         <WebUIEntryHost notice={client && error ? <div role="alert" className="webui-entry-notice" data-testid="webui-client-error">

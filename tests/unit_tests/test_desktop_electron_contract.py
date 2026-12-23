@@ -21,6 +21,7 @@ import agent_gateway
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GATEWAY_ROOT = Path(agent_gateway.__file__).resolve().parent
+GATEWAY_ATTACHMENT_SAFETY_PY = GATEWAY_ROOT / "common" / "attachment_safety.py"
 DESKTOP_APP_PY = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "desktop_app.py"
 MAIN_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "main.cjs"
 PRELOAD_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "preload.cjs"
@@ -504,21 +505,11 @@ def test_file_picker_whitelists_match() -> None:
     assert electron_forbidden == python_forbidden
     python_max_image = _py_literal(_desktop_app_assignments()["MAX_IMAGE_BYTES"])
     assert _js_number_const(main_source, "MAX_IMAGE_PICK_BYTES") == python_max_image
-    # desktop_app 与 file_picker 的同形常量也互相钉住, 防止 Python 内部漂移。
-    for name in (
-        "ATTACHMENT_DIALOG_EXTENSIONS",
-        "IMAGE_EXTENSIONS",
-        "FORBIDDEN_DOCUMENT_EXTENSIONS",
-        "MAX_IMAGE_BYTES",
-    ):
-        if name == "ATTACHMENT_DIALOG_EXTENSIONS":
-            assert list(_py_assignment_value(FILE_PICKER_PY, name)) == list(python_attachments)
-        elif name == "IMAGE_EXTENSIONS":
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_images
-        elif name == "FORBIDDEN_DOCUMENT_EXTENSIONS":
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_forbidden
-        else:
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_max_image
+    desktop_attachments = _py_literal(_desktop_app_assignments()["ATTACHMENT_DIALOG_EXTENSIONS"])
+    assert list(desktop_attachments) == electron_attachments
+    assert _py_assignment_value(FILE_PICKER_PY, "IMAGE_EXTENSIONS") == python_images
+    assert _py_assignment_value(FILE_PICKER_PY, "MAX_IMAGE_BYTES") == python_max_image
+    assert _py_assignment_value(GATEWAY_ATTACHMENT_SAFETY_PY, "FORBIDDEN_DOCUMENT_EXTENSIONS") == python_forbidden
 
 
 def test_desktop_env_flag_matches() -> None:
@@ -639,6 +630,16 @@ def test_electron_build_bundles_runtime_into_backend_dir() -> None:
         r"Copy-NodeRuntime\s+-SourceDir\s+\$NodeSource\s+-DistDir\s+\$FrozenDir",
         _read(BUILD_EXE_PS1),
     ), "build-exe.ps1 的 node-runtime 落地目录漂移(应为 dist 根目录=后端 exe 目录)"
+
+
+def test_electron_builds_ship_ptc_runtime_helper_on_windows_and_macos() -> None:
+    """Both Electron builders must ship the helper required by main.cjs."""
+    windows_source = _read(BUILD_ELECTRON_PS1)
+    macos_source = _read(BUILD_ELECTRON_SH)
+    assert 'Copy-Item -Path (Join-Path $DesktopDir "ptc_runtime.cjs") -Destination $AppDir -Force' in windows_source
+    assert 'Join-Path $AppDir "ptc_runtime.cjs"' in windows_source
+    assert 'cp "$DESKTOP_DIR/ptc_runtime.cjs" "$APP_DIR/"' in macos_source
+    assert "REQUIRED_FILES=(main.cjs ptc_runtime.cjs" in macos_source
 
 
 def test_windows_electron_installs_runtime_before_validating_executable() -> None:

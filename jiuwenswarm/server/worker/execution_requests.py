@@ -40,6 +40,7 @@ from jiuwenswarm.server.interrupt_intent import (
 )
 
 from jiuwenswarm.common.request_ext import lift_from_metadata
+from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
 from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
@@ -313,6 +314,31 @@ class ExecutionRequests:
         except Exception:  # noqa: BLE001 - an unknown backend retains its barrier
             return True
 
+    async def _dispatch_table_request(
+        self,
+        ws: Any,
+        request: AgentRequest,
+        send_lock: asyncio.Lock,
+    ) -> None:
+        """Dispatch through the shared table; answer a table miss explicitly.
+
+        Methods routed here are known protocol RPCs, not chat input. When no
+        handler is registered for the current edition they must fail with
+        METHOD_NOT_FOUND instead of falling through to the chat tail.
+        """
+        from jiuwenswarm.server.context import build_ws_request_context
+        from jiuwenswarm.server.dispatch import try_dispatch
+
+        if await try_dispatch(build_ws_request_context(self, ws, request, send_lock)):
+            return
+        wire = self.services.error_payload(
+            request,
+            f"unknown method: {request.req_method.value}",
+            "METHOD_NOT_FOUND",
+        )
+        async with send_lock:
+            await self.services.send(ws, wire)
+
     async def dispatch_parsed_request(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
@@ -419,7 +445,8 @@ class ExecutionRequests:
                 request.request_id,
                 request.session_id,
                 request.channel_id,
-                preview_text(_request_query_text(request)),
+                "<evaluation>" if is_single_use_evaluation((request.params or {}).get("mode"))
+                else preview_text(_request_query_text(request)),
             )
 
         if request.req_method in {ReqMethod.CHAT_SEND, ReqMethod.CHAT_ANSWER}:
@@ -563,6 +590,8 @@ class ExecutionRequests:
                 # A released view only cleans up its existing association;
                 # its exact identity is checked even if the Session archived.
                 "session.detach",
+                # Identity-only quota read; carries no session-scoped state.
+                "team.quota.get",
             }
             # 仅广场/目录只读 RPC 跳过会话存活校验（#5886）。不要复用
             # _is_stateless_method_request：其前缀含 skills.toggle / rebuild 等写操作。
@@ -570,11 +599,20 @@ class ExecutionRequests:
                 guarded_method not in unguarded_methods
                 and not self._skips_session_lifecycle_guard(request)
             ):
+                guard_session_id = str(
+                    guarded_params.get("session_id") or request.session_id or ""
+                )
+                if guarded_method == "team.list":
+                    guard_session_id = self._team_list_guard_session_id(request)
+                elif guarded_method in self._TEAM_CONTROL_PLANE_GUARD_METHODS:
+                    # 控制面只认显式业务 session_id；网关附带的信封
+                    # 亲和号不得把请求拦成已删除会话。
+                    guard_session_id = str(
+                        guarded_params.get("session_id") or ""
+                    ).strip()
                 try:
                     guard(
-                        str(
-                            guarded_params.get("session_id") or request.session_id or ""
-                        ),
+                        guard_session_id,
                         str(guarded_params.get("project_id") or ""),
                     )
                 except LifecycleError as exc:
@@ -716,6 +754,27 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.TEAM_SESSION_BIND:
                 await self._handle_team_session_bind(ws, request, send_lock)
                 return
+            if request.req_method in {
+                ReqMethod.TEAM_LIST,
+                ReqMethod.TEAM_QUOTA_GET,
+                ReqMethod.TEAM_CREATE,
+                ReqMethod.TEAM_GET,
+                ReqMethod.TEAM_STOP,
+                ReqMethod.TEAM_MEMBER_JOIN,
+                ReqMethod.TEAM_MEMBER_LEAVE,
+                ReqMethod.TEAM_MEMBERS_LIST,
+                ReqMethod.ORG_EXPERT_TEAMS_ADD,
+            }:
+                # 团队目录/控制面 RPC（含专家团队批量添加）的 handler 位于
+                # dispatch.HANDLERS，统一经 try_dispatch 分发，避免落入聊天兜底产生副作用。
+                if request.req_method == ReqMethod.TEAM_LIST:
+                    if self._team_list_uses_legacy_handler(request):
+                        # 会话态保留旧处理器，维持 expert_requests /
+                        # organization_requests / organization_owner_stopped 契约。
+                        await self._handle_team_list(ws, request, send_lock)
+                        return
+                await self._dispatch_table_request(ws, request, send_lock)
+                return
             if request.req_method == ReqMethod.TEAM_DELETE:
                 await self._handle_team_delete(ws, request, send_lock)
                 return
@@ -764,17 +823,8 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.TEAM_MEMBERS_GET:
                 await self._handle_team_members_get(ws, request, send_lock)
                 return
-            if request.req_method == ReqMethod.TEAM_LIST:
-                await self._handle_team_list(ws, request, send_lock)
-                return
             if request.req_method == ReqMethod.ORG_SNAPSHOT:
                 await self._handle_org_snapshot(ws, request, send_lock)
-                return
-            if request.req_method == ReqMethod.ORG_EXPERT_TEAMS_ADD:
-                from jiuwenswarm.server.context import build_ws_request_context
-                from jiuwenswarm.server.dispatch import try_dispatch
-
-                await try_dispatch(build_ws_request_context(self, ws, request, send_lock))
                 return
             if request.req_method == ReqMethod.COMMAND_ADD_DIR:
                 await self._handle_command_add_dir(ws, request, send_lock)
@@ -787,6 +837,12 @@ class ExecutionRequests:
                 return
             if request.req_method == ReqMethod.COMMAND_COMPACT_PARTIAL:
                 await self._handle_command_compact_partial(ws, request, send_lock)
+                return
+            if request.req_method == ReqMethod.COMMAND_COMPACT_STATUS:
+                from jiuwenswarm.server.context import build_ws_request_context
+                from jiuwenswarm.server.dispatch import try_dispatch
+
+                await try_dispatch(build_ws_request_context(self, ws, request, send_lock))
                 return
             if request.req_method == ReqMethod.COMMAND_CONTEXT:
                 await self._handle_command_context(ws, request, send_lock)
@@ -808,6 +864,15 @@ class ExecutionRequests:
                 return
             if request.req_method == ReqMethod.COMMAND_MCP:
                 await self._handle_command_mcp(ws, request, send_lock)
+                return
+            if self._enterprise_mcp_plaza_uses_facade(request):
+                # Enterprise marketplace and connection RPCs need the
+                # facade-owned ConnectorSourceManager. Local handlers look
+                # that manager up on AgentManager, which does not own it.
+                if request.is_stream:
+                    await self._handle_stream(ws, request, send_lock)
+                else:
+                    await self._handle_unary(ws, request, send_lock)
                 return
             if request.req_method == ReqMethod.MCP_LIST:
                 await self._handle_mcp_list(ws, request, send_lock)
@@ -1517,6 +1582,17 @@ class ExecutionRequests:
         return is_stateless_method_request(request)
 
     @staticmethod
+    def _enterprise_mcp_plaza_uses_facade(request: AgentRequest) -> bool:
+        """Enterprise marketplace and connection RPCs use the JiuWenSwarm facade."""
+        from jiuwenswarm.enterprise import is_enterprise
+        from jiuwenswarm.server.runtime.mcp.ops_dispatch import MCP_PLAZA_METHODS
+
+        return bool(
+            is_enterprise()
+            and request.req_method in MCP_PLAZA_METHODS
+        )
+
+    @staticmethod
     def _is_readonly_goal_get_request(request: AgentRequest) -> bool:
         """``command.goal`` + ``action=get``：只读查询，不得兜底新建 session metadata.
 
@@ -1929,6 +2005,189 @@ class ExecutionRequests:
         )
         async with send_lock:
             await self.services.send(ws, wire)
+
+    async def execute_internal_background_notification(
+        self, driver: Any, instance: Any, parent_request: AgentRequest,
+    ) -> None:
+        """Offer a low-priority, attach-only turn on the originating Web SDK session."""
+        from dataclasses import replace
+        from functools import partial
+
+        from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION, BackgroundOutputAttachError
+        from jiuwenswarm.runtime.session.model import RuntimeSessionState
+
+        sid = parent_request.session_id
+        if not sid:
+            return
+        runtime = self._execution_runtime()
+        snapshot = runtime.get_session_snapshot(sid)
+        if snapshot is None:
+            return
+        generation = snapshot.generation
+        request_id = "bg-turn-" + uuid.uuid4().hex
+        retried_attach = False
+        while instance.interaction_started and instance.has_pending_background_notices():
+            snapshot = runtime.get_session_snapshot(sid)
+            if (
+                snapshot is None or snapshot.generation != generation
+                or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}
+            ):
+                return
+            if not runtime.can_admit_background_notification(sid, generation, request_id):
+                await asyncio.sleep(0.25)
+                continue
+            try:
+                await asyncio.wait_for(driver.wait_background_output_released(instance), timeout=0.5)
+            except TimeoutError:
+                continue
+
+            params = parent_request.params if isinstance(parent_request.params, dict) else {}
+            system_params = {
+                key: params[key] for key in ("mode", "work_mode", "project_id", "project_dir") if key in params
+            }
+            system_params.update(source="system", type=BACKGROUND_NOTIFICATION)
+            request = replace(
+                parent_request, request_id=request_id, params=system_params,
+                timestamp=_dt.datetime.now(_dt.timezone.utc).timestamp(),
+            )
+
+            try:
+                consumed = await runtime.run_background_notification(
+                    sid, generation, request_id, driver.background_owner,
+                    partial(self._forward_background_notification, runtime, driver, instance, request),
+                )
+            except BackgroundOutputAttachError:
+                if retried_attach:
+                    logger.exception(
+                        "Background output attach retry failed: session_id=%s request_id=%s", sid, request_id,
+                    )
+                    return
+                retried_attach = True
+                consumed = False
+            except Exception:
+                logger.exception("Background notification stream failed: session_id=%s request_id=%s", sid, request_id)
+                return
+            if consumed:
+                retried_attach = False
+                request_id = "bg-turn-" + uuid.uuid4().hex
+            elif instance.has_pending_background_notices():
+                await asyncio.sleep(0.25)  # Retry reader races with the same request identity.
+
+    async def _forward_background_notification(
+        self, runtime: AgentRuntime, driver: Any, instance: Any, request: AgentRequest,
+    ) -> bool:
+        """Use a dedicated lease and the ordinary Web event/history protocol, without user input."""
+        import time
+
+        from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION
+        from jiuwenswarm.server.runtime.session.session_history import append_history_record
+
+        rid, sid = request.request_id, request.session_id
+        origin = {"message_origin": BACKGROUND_NOTIFICATION, "source": "system", "turn_request_id": rid}
+        phase = f"background:{rid}"
+        phase_marker: dict[str, Any] = {"event_type": "chat.output_phase", "applied_input_ids": []}
+        emitted = False
+        final_seen = False
+        failed = False
+        waiting_for_input = False
+        cancelled = False
+        sequence = 0
+        deltas: list[str] = []
+
+        async def push(payload: dict[str, Any]) -> None:
+            await self.send_push(build_server_push_message(
+                session_id=sid, request_id=rid, fallback_channel_id="web",
+                payload={**payload, **origin, "request_id": payload.get("request_id") or rid, "session_id": sid},
+            ))
+
+        async def save(payload: dict[str, Any], event_type: str) -> None:
+            await asyncio.to_thread(
+                append_history_record, session_id=sid, request_id=rid, channel_id="web",
+                role="assistant", content=payload.get("content") or "", event_type=event_type,
+                timestamp=time.time(), extra={**payload, **origin, "id": f"{rid}:background:{sequence}"},
+                mode=(request.params or {}).get("mode") or "agent", wait_for_write=True,
+            )
+
+        async def emit(payload: dict[str, Any]) -> None:
+            nonlocal sequence
+            sequence += 1
+            payload = {
+                **payload, "output_phase_id": phase,
+                "output_order": {"request_id": rid, "sequence": sequence}, "timestamp": time.time() * 1000,
+            }
+            kind = payload.get("event_type")
+            if kind in {"chat.final", "chat.tool_call", "chat.tool_result", "chat.error"}:
+                await save(payload, kind)
+            await push(payload)
+
+        async with driver.background_output(instance, request) as reader:
+            if reader is None:
+                return False
+            try:
+                async for chunk in reader:
+                    payload = driver.parse_background_output(chunk)
+                    if not isinstance(payload, dict):
+                        continue
+                    event_type = payload.get("event_type")
+                    if event_type == "chat.output_phase":
+                        phase_id = payload.get("output_phase_id")
+                        if isinstance(phase_id, str) and phase_id:
+                            phase = phase_id
+                            phase_marker = payload
+                            if emitted:
+                                await emit(phase_marker)
+                        continue
+                    if event_type in ("execution.error", "chat.error"):
+                        failed = True
+                        payload = {**payload, "event_type": "chat.error",
+                                   "error": payload.get("error") or payload.get("message")}
+                    elif event_type in USER_INTERACTION_EVENTS or event_type == "harness.activate_interaction":
+                        event = RuntimeEvent(rid, "web", sid, payload)
+                        if await runtime.record_background_interaction(event):
+                            waiting_for_input = True
+                    elif event_type not in {
+                        "chat.delta", "chat.final", "chat.reasoning", "chat.tool_call", "chat.tool_result",
+                    }:
+                        continue
+                    if event_type == "chat.final" and not payload.get("content"):
+                        continue
+                    if not emitted:
+                        emitted = True
+                        await push({
+                            "event_type": "chat.processing_status", "is_processing": True, "is_complete": False,
+                        })
+                        # Announce the phase before any phase-scoped output.
+                        await emit(phase_marker)
+                    content = payload.get("content")
+                    if event_type == "chat.delta" and isinstance(content, str):
+                        deltas.append(content)
+                    if event_type == "chat.final":
+                        final_seen = True
+                    await emit(payload)
+                can_finalize = not final_seen and not failed and not waiting_for_input
+                if deltas and can_finalize:
+                    await emit({"event_type": "chat.final", "content": "".join(deltas)})
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except Exception:
+                failed = True
+                raise
+            finally:
+                if emitted:
+                    if cancelled:
+                        status = "cancelled"
+                    elif failed:
+                        status = "error"
+                    else:
+                        status = "waiting_user" if waiting_for_input else "success"
+                    receipt = enqueue_history_request_completion(sid, rid, terminal_status=status)
+                    if receipt is not None:
+                        await asyncio.wrap_future(receipt)
+                    await push({"event_type": "chat.processing_status", "is_processing": False, "is_complete": True})
+        if failed:
+            raise RuntimeError("Background notification turn failed")
+        return emitted
 
     async def execute_internal_heartbeat(self, request: AgentRequest) -> None:
         """Execute an AgentServer-owned Heartbeat through the shared Runtime."""
@@ -2979,8 +3238,10 @@ class ExecutionRequests:
         if not session_id:
             return None
 
-        metadata = get_session_metadata(session_id, cache_bust=True)
         raw_mode = params.get("mode")
+        if is_single_use_evaluation(raw_mode):
+            return None
+        metadata = get_session_metadata(session_id, cache_bust=True)
         effective_mode = (
             raw_mode
             if isinstance(raw_mode, str) and raw_mode.strip()
@@ -3232,6 +3493,9 @@ class ExecutionRequests:
                     code="BAD_REQUEST",
                 )
 
+            if "moa_model_enabled" in params and not isinstance(params["moa_model_enabled"], bool):
+                raise SessionProvisionError("moa_model_enabled must be a boolean", code="BAD_REQUEST")
+
             if "moa_enabled" in params and not isinstance(params["moa_enabled"], bool):
                 raise SessionProvisionError("moa_enabled must be a boolean", code="BAD_REQUEST")
 
@@ -3283,6 +3547,7 @@ class ExecutionRequests:
                     model_selection=params.get("model_selection"),
                     model_mode=params.get("model_mode"),
                     moa_enabled=params.get("moa_enabled"),
+                    moa_model_enabled=params.get("moa_model_enabled"),
                     cron_id=str(params.get("cron_id") or "").strip(),
                     client_app=str(params.get("client_app") or "").strip(),
                     execution_profile=params.get("execution_profile", "default"),
@@ -3309,6 +3574,7 @@ class ExecutionRequests:
                 "workMode": result.work_mode,
                 "persist_session": result.persist_session,
                 "moa_enabled": result.moa_enabled,
+                "moa_model_enabled": result.moa_model_enabled,
                 "prewarm_hit": result.prewarm_hit,
                 "prewarm_status": result.prewarm_status,
             }
@@ -3652,6 +3918,11 @@ class ExecutionRequests:
                 payload = await service.delete_cron_sessions(
                     params.get("cron_id"), request.channel_id or ""
                 )
+                from jiuwenswarm.server.handlers.session import (
+                    purge_team_occupancy_for_delete_results,
+                )
+
+                await purge_team_occupancy_for_delete_results(payload.get("results"))
             elif method.startswith("project.sessions."):
                 payload = await service.project_batch(
                     params.get("project_id"),
@@ -3991,6 +4262,65 @@ class ExecutionRequests:
     _SESSION_LIFECYCLE_GUARD_SKIP_METHODS = frozenset({
         "skills.list",
         "plugins.list",
+    })
+
+    # 企业网关共享路由亲和号前缀（见 agent-gateway web/outbound.py），
+    # 不是业务会话号。
+    _GATEWAY_AFFINITY_SESSION_PREFIXES = ("shared_user_", "webhttp_")
+
+    @classmethod
+    def _is_gateway_affinity_session(cls, session_id: str) -> bool:
+        return session_id.startswith(cls._GATEWAY_AFFINITY_SESSION_PREFIXES)
+
+    @classmethod
+    def _team_list_uses_legacy_handler(cls, request: AgentRequest) -> bool:
+        """Return whether team.list must use the session-scoped legacy handler.
+
+        Explicit params.session_id always selects the legacy handler. Outside
+        the enterprise gateway (personal edition, desktop, direct WS) the
+        envelope session_id is a real business session and must not be
+        downgraded to catalog. In enterprise, the gateway may attach a shared
+        route affinity session or strip the session entirely for catalog reads;
+        both select catalog dispatch.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        if str(params.get("session_id") or "").strip():
+            return True
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return True
+        envelope = str(request.session_id or "").strip()
+        return bool(envelope) and not cls._is_gateway_affinity_session(envelope)
+
+    @classmethod
+    def _team_list_guard_session_id(cls, request: AgentRequest) -> str:
+        """Pick the session ID team.list liveness guard must validate."""
+        params = request.params if isinstance(request.params, dict) else {}
+        explicit = str(params.get("session_id") or "").strip()
+        if explicit:
+            return explicit
+        if cls._team_list_uses_legacy_handler(request):
+            return str(request.session_id or "").strip()
+        return ""
+
+    # 企业团队目录/绑定/控制面：目标由 params.team_id / team_name 决定，
+    # 网关信封亲和号不参与语义；guard 只认 params 显式业务 session_id
+    # （带显式会话号的绑定操作仍按目标会话存活校验，属正确行为）。
+    # team.delete 走专属处理器（拥有本地运行时清理职责），同一口径放行。
+    _TEAM_CONTROL_PLANE_GUARD_METHODS = frozenset({
+        "team.create",
+        "team.get",
+        "team.stop",
+        "team.member.join",
+        "team.member.leave",
+        "team.members.list",
+        "team.delete",
+        "team.templates.list",
+        "team.bindings.list",
+        "team.binding.create",
+        "team.binding.generate",
+        "team.session.bind",
     })
 
     _SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES = (

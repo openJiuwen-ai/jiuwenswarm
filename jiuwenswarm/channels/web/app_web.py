@@ -8,6 +8,7 @@ Supports ``--dotenv <path>`` for multi-instance isolation.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import codecs
 import errno
@@ -27,7 +28,7 @@ import ssl
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from dataclasses import asdict
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -96,13 +97,45 @@ def _get_share_image_export_manager() -> ShareImageExportManager:
     return get_share_image_export_manager()
 
 
+def _canonicalized(path: Path) -> Path:
+    """Resolve ``path``, degrading to lexical normalization on failure.
+
+    ``Path.resolve(strict=False)`` needs no existing target but can still
+    raise ``OSError`` (unreachable network/mapped drives, broken junctions on
+    Windows) or ``RuntimeError`` (symlink loops). Startup must survive those:
+    fall back to ``os.path.abspath`` — it still collapses ``..`` segments (one
+    trigger of the allowlist asymmetry) — and log a warning; the remaining
+    non-canonical forms (symlinks, drive-letter case) merely restore the old
+    fail-closed behavior instead of breaking channel initialization.
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning(
+            "Workspace path %s could not be resolved (%s); "
+            "falling back to lexical normalization",
+            path,
+            exc,
+        )
+        return Path(os.path.abspath(path))
+
+
 def _get_user_workspace_dir() -> Path:
-    """Resolve the Web process workspace without importing the agent runtime."""
+    """Resolve the Web process workspace without importing the agent runtime.
+
+    The returned path should be canonical (symlink/junction segments, ``..``
+    segments and Windows drive-letter case are normalized): the file-api
+    allowlist derives its roots (``auto-harness``, ``.organizations``) from
+    this directory and compares them against ``Path.resolve()`` targets, so a
+    non-canonical root would fail the lexical containment check and turn
+    otherwise-readable workspace files into fail-closed 403s. Canonicalization
+    never raises: see ``_canonicalized`` for the failure fallback.
+    """
     configured = os.getenv("JIUWENSWARM_DATA_DIR", "").strip()
     if configured:
-        return Path(configured)
+        return _canonicalized(Path(configured))
     user_home = os.getenv("JIUWENSWARM_HOME", "").strip()
-    return (Path(user_home) if user_home else Path.home()) / ".jiuwenswarm"
+    return _canonicalized((Path(user_home) if user_home else Path.home()) / ".jiuwenswarm")
 
 
 def _profile_data_root() -> Path:
@@ -113,6 +146,7 @@ def _profile_data_root() -> Path:
 #: Startup gate hint: splash candidates and appearance providers (Gateway S_09 section 4);
 #: answered locally because the page may load before the Gateway is up.
 SPLASH_HINT_PATH = "/extension-splash/hint"
+SERVICE_REQUESTS_PATH = "/ws/webui-service/requests"
 
 
 def _splash_candidates() -> bool:
@@ -156,7 +190,36 @@ def _get_agent_sessions_dir() -> Path:
 
 
 def _get_logs_dir() -> Path:
-    return _get_agent_root_dir() / ".logs"
+    # The web process keeps its logs under the channel directory of the data root.
+    from jiuwenswarm.common.paths import get_channel_logs_dir
+
+    return get_channel_logs_dir() / "web"
+
+
+# The logs panel of the web interface asks for its file by this path under the data directory.
+# The place itself can be set in config.yaml (the ``dir`` of the channel log directory).
+_LOGS_PANEL_PATH_PREFIX = "logs/channel/web/"
+
+
+_agentcore_logging_lock = threading.Lock()
+_agentcore_logging_configured = False
+
+
+def _ensure_agentcore_logging() -> None:
+    """Point openjiuwen's logs at ``logs/channel/web`` before this process first uses openjiuwen.
+
+    Left alone, openjiuwen writes its first lines relative to the working
+    directory of the process. The configuration is applied once per process.
+    """
+    global _agentcore_logging_configured
+    with _agentcore_logging_lock:
+        if _agentcore_logging_configured:
+            return
+        from jiuwenswarm.common.paths import get_channel_logs_dir
+        from jiuwenswarm.common.utils import configure_openjiuwen_logging
+
+        configure_openjiuwen_logging(get_channel_logs_dir() / "web")
+        _agentcore_logging_configured = True
 
 
 def _get_ssl_verify() -> bool:
@@ -543,6 +606,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     """Static file handler with SPA fallback to index.html."""
 
     _TOP_LEVEL_DOCUMENT_CSP = "frame-ancestors 'none'"
+    builtin_conflicts: tuple[dict[str, str], ...] = ()
     _EMBEDDABLE_DOCUMENT_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
     _RECOVERY_DOCUMENT_CSP = (
         "sandbox allow-scripts allow-same-origin allow-modals; default-src 'none'; "
@@ -929,7 +993,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def _proxy_http(
         self, *, target: str | None = None, path: str | None = None,
-        stream_sse: bool = False, login_surface: str | None = None,
+        stream_sse: bool = False,
         stream_body: bool = False, upstream_host: str | None = None,
         omit_request_headers: frozenset[str] = frozenset(),
         stream_response: bool = False,
@@ -972,14 +1036,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     continue
                 if normalized_key in omit_request_headers:
                     continue
-                if login_surface and normalized_key == "x-jiuwen-web-surface":
-                    continue
                 if normalized_key in self._UNTRUSTED_FORWARDED_HOST_HEADERS:
                     continue
                 forward_headers[key] = value
             forward_headers["Host"] = upstream_host or outer_host
-            if login_surface:
-                forward_headers["X-Jiuwen-Web-Surface"] = login_surface
 
             if stream_body:
                 # Large imports go through in chunks instead of being held in memory.
@@ -1528,6 +1588,13 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return None
         return http_target, ws_target
 
+    def _dispatch_web_access(self) -> bool:
+        """Reserve page service requests before either edition's general /ws dispatch."""
+        if self._is_service_request():
+            self._serve_service_request()
+            return True
+        return self._dispatch_enterprise()
+
     def _dispatch_enterprise(self) -> bool:
         if self.vite_managed:
             # User routing stays with Vite's existing backend proxies.
@@ -1558,7 +1625,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if path.startswith("/idp/"):
             target = os.getenv("USER_WEB_IDP_TARGET", "")
             if target:
-                self._proxy_http(target=target, path=self.path.removeprefix("/idp"), login_surface="user")
+                self._proxy_http(target=target, path=self.path.removeprefix("/idp"))
             else:
                 self._write_proxy_error(503, "identity service is unavailable")
             return True
@@ -1604,6 +1671,52 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def portal_access_denied(self) -> bool:
         """Apply the desktop access policy before forwarding a Portal request."""
         return self._check_desktop_access()
+
+    def _is_service_request(self) -> bool:
+        """Resolve only the reserved request endpoint, including a configured deployment prefix."""
+        path = urlparse(self.path).path
+        if not path.endswith(SERVICE_REQUESTS_PATH):
+            return False
+        from jiuwenswarm.channels.web.webui_startup import webui_deployment_path
+
+        return path in (SERVICE_REQUESTS_PATH, webui_deployment_path() + SERVICE_REQUESTS_PATH)
+
+    def _serve_service_request(self) -> None:
+        """Serve a single declared HTTP operation independently of the Gateway connection."""
+        from jiuwenswarm.enterprise import is_enterprise
+
+        self.close_connection = True
+        if is_enterprise() or self.command != "POST" or self._is_websocket_upgrade():
+            self.send_error(404)
+            return
+        trusted_https = _is_loopback_address(self.client_address[0]) and (
+            self.headers.get_all("X-Forwarded-Proto", []) == ["https"]
+        )
+        if (not self._is_same_origin_request("https" if trusted_https else "http")
+                or not self._is_this_machines_page()):
+            self.send_error(403)
+            return
+        from jiuwenswarm.channels.web.service_requests import forward_request
+
+        error = None
+        try:
+            status, data = forward_request(self, _get_user_workspace_dir() / "webui")
+        except (ValueError, RecursionError):
+            status, data, error = 403, b"", "NATIVE_SERVICE_DENIED"
+        except (OSError, http.client.HTTPException):
+            status, data, error = 502, b"", "NATIVE_SERVICE_UNAVAILABLE"
+        # Fetch may retry a POST on 421 or reject 407 before the plugin sees the device response.
+        self.send_response(status if error else 200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        if error:
+            self.send_header("X-WebUI-Service-Error", error)
+        else:
+            self.send_header("X-WebUI-Service-Response", str(status))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _dispatch_proxy(self) -> bool:
         from jiuwenswarm.channels.web.memory_portal_proxy import dispatch_portal_proxy
@@ -1900,6 +2013,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _resolve_project_path(self, rel_path: str) -> Path:
         """Resolve ``rel_path`` under ``project_root``.
 
+        ``logs/channel/web/`` is the one place under ``project_root`` that config.yaml can move elsewhere
+        (the ``dir`` of the channel log directory). The logs panel of the web interface asks for its file by
+        this path, so the request names the file in the place it has now.
+
         NUL is rejected explicitly instead of relying on ``Path.resolve()``
         raising: only POSIX raises ``ValueError`` for an embedded NUL byte,
         while Windows behaves differently across Python versions (3.11
@@ -1911,6 +2028,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if "\x00" in rel_path:
             raise _BadRequestError("invalid_path")
         try:
+            normalized = rel_path.replace("\\", "/")
+            if normalized.startswith(_LOGS_PANEL_PATH_PREFIX):
+                return (Path(self.logs_root) / normalized[len(_LOGS_PANEL_PATH_PREFIX):]).resolve()
             return (self.project_root / rel_path).resolve()
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
@@ -2980,6 +3100,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _handle_skill_sync_post(self, parsed) -> None:
         """POST /skill-sync/{diff,package,apply}：Server/Client 分离部署技能同步."""
         try:
+            _ensure_agentcore_logging()
             from jiuwenswarm.server.runtime.skill import skill_sync_http
             from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
         except ImportError as exc:
@@ -3107,6 +3228,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/file-api/assets/upload-temp":
             self._handle_assets_upload_temp()
+            return
+        if parsed.path == "/file-api/assets/upload-discard":
+            self._handle_assets_upload_discard()
             return
         if parsed.path == "/file-api/skills/upload-discard":
             self._handle_skills_upload_discard()
@@ -3276,6 +3400,27 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         )
         self._write_json(status, payload)
 
+    def _handle_assets_upload_discard(self) -> None:
+        from jiuwenswarm.server.runtime.assets.upload_http import (
+            MAX_ASSETS_DISCARD_BYTES,
+            AssetErrorCode,
+            asset_http_error_body,
+            handle_assets_upload_discard_http,
+        )
+
+        length = self._parse_content_length()
+        if length > MAX_ASSETS_DISCARD_BYTES:
+            # 先消费请求体再应答：未读完就回包会复位连接，浏览器收不到 413 JSON
+            # （与 _handle_skills_upload_discard 同一处理）。
+            self._discard_request_body(length)
+            self._write_json(
+                413,
+                asset_http_error_body(AssetErrorCode.LIMIT_EXCEEDED, "请求体超过限制"),
+            )
+            return
+        status, payload = handle_assets_upload_discard_http(body=self._read_request_body())
+        self._write_json(status, payload)
+
     def _handle_skills_upload_discard(self) -> None:
         from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
             SKILL_UPLOAD_DISCARD_MAX_REQUEST_BYTES,
@@ -3440,6 +3585,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def parse_request(self) -> bool:
         if not super().parse_request():
             return False
+        if self._is_service_request():
+            return True
         if not self.vite_managed:
             return True
         # Keep the internal listener scoped to the routes delegated by Vite.
@@ -3456,7 +3603,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         return False
 
     def do_GET(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3507,7 +3654,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3558,35 +3705,35 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self.send_error(405, "method not allowed")
 
     def do_PUT(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_PATCH(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_DELETE(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_HEAD(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3663,6 +3810,23 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 return candidate
         return None
 
+    def _package_document_policy(self, url: str) -> str:
+        """Limit an embedded HTML surface to resources from this published activation."""
+        from jiuwenswarm.channels.web.webui_startup import resolve_release_path, webui_deployment_path
+
+        host = self._clean_outer_host()
+        relative = resolve_release_path(url)
+        if not host or not relative or len(relative.parts) < 7:
+            return "sandbox; default-src 'none'; frame-ancestors 'none'"
+        directory = "/".join(relative.parts[:6])
+        assets = f"{host}{webui_deployment_path()}/webui/{directory}/"
+        return (
+            "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; base-uri 'none'; "
+            "form-action 'none'; connect-src 'none'; worker-src 'none'; "
+            f"script-src 'unsafe-inline' {assets}; style-src 'unsafe-inline' {assets}; "
+            f"img-src data: {assets}; font-src {assets}; media-src {assets}"
+        )
+
     def _host_document_policy(self) -> str | None:
         from jiuwenswarm.enterprise import is_enterprise
 
@@ -3670,6 +3834,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return None
         from jiuwenswarm.channels.web.memory_portal_proxy import PORTAL_DOCUMENT_CSP, is_portal_page
 
+        resource = urlparse(self.path).path
+        if resource.startswith("/webui/releases/") and unquote(resource).lower().endswith((".html", ".htm")):
+            return self._package_document_policy(resource)
         if is_portal_page(urlparse(self.path).path):
             return PORTAL_DOCUMENT_CSP
         recovery_route = self._system_plugin_recovery_route(urlparse(self.path).path)
@@ -3810,6 +3977,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         document = _inject_user_web_runtime_config(file_path.read_text(encoding="utf-8"))
         body = inject_webui_startup(
             document, _get_user_workspace_dir(), locale, deployment_path=webui_deployment_path(),
+            builtin_conflicts=self.builtin_conflicts,
         ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -3828,7 +3996,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
         try:
             root = _get_user_workspace_dir()
-            if self.command == "GET" and self.headers.get("Prefer") == "wait=15":
+            if self.builtin_conflicts:
+                startup = {"schemaVersion": 1, "indexUrl": None, "builtin_conflicts": self.builtin_conflicts}
+            elif self.command == "GET" and self.headers.get("Prefer") == "wait=15":
                 startup = wait_for_webui_startup(root, timeout=15)
             else:
                 startup = read_webui_startup(root)
@@ -3883,10 +4053,20 @@ def _normalize_ws_target(value: str) -> str:
     return value.rstrip("/")
 
 
-def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
+def _setup_logger(logs_root: Path, log_level: str | None) -> logging.Logger:
     logs_root.mkdir(parents=True, exist_ok=True)
     lg = logging.getLogger(__name__)
-    lg.setLevel(getattr(logging, log_level.upper(), logging.INFO))
+    if log_level:
+        # The startup argument sets the level of the logger and of the file, as before.
+        file_level = getattr(logging, log_level.upper(), logging.INFO)
+        lg.setLevel(file_level)
+    else:
+        # Without the argument the file takes the level configured for ws-dev.log in config.yaml; the
+        # console keeps INFO.
+        from jiuwenswarm.common.paths import configured_log_levels
+
+        lg.setLevel(logging.INFO)
+        file_level = configured_log_levels().of("channel", "ws-dev")
     lg.propagate = True
     for h in lg.handlers[:]:
         h.close()
@@ -3906,6 +4086,7 @@ def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
     privacy_filter = SensitiveDataFilter()
 
     file_handler = logging.FileHandler(logs_root / "ws-dev.log", mode="w", encoding="utf-8")
+    file_handler.setLevel(file_level)
     file_handler.setFormatter(formatter)
     file_handler.addFilter(privacy_filter)
     lg.addHandler(file_handler)
@@ -3974,6 +4155,20 @@ def _serve_for_vite(server: ThreadingHTTPServer) -> None:
             thread.join()
 
 
+async def _prepare_webui_packages() -> tuple[dict[str, str], ...]:
+    """Publish WebUI resources independently of both backend registries."""
+    from jiuwenswarm.extensions_v2.installation import prepare_packages
+    from jiuwenswarm.extensions_v2.webui_loading import publish_webui_packages
+
+    data = await prepare_packages()
+    issues = [{"zh": item["zh"], "en": item["en"]} for item in data.get("builtin_conflicts", ())]
+    try:
+        await publish_webui_packages(data)
+    except Exception:
+        logging.exception("Could not publish the WebUI package selection")
+    return tuple(issues)
+
+
 def main() -> None:
     from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
@@ -4014,8 +4209,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--log-level",
-        default="INFO",
-        help="Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR",
+        default=None,
+        help=(
+            "Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR; "
+            "default: the level of ws-dev.log in config.yaml"
+        ),
     )
     parser.add_argument(
         "--ws-disable-compress",
@@ -4043,6 +4241,10 @@ def main() -> None:
 
     class _ConfiguredHandler(_SpaStaticHandler):
         pass
+
+    # Vite reads the bound port from stdout. Keep startup diagnostics on stderr.
+    with redirect_stdout(sys.stderr if args.vite else sys.stdout):
+        _ConfiguredHandler.builtin_conflicts = asyncio.run(_prepare_webui_packages())
 
     desktop_token = (
         args.desktop_token
@@ -4101,6 +4303,8 @@ def main() -> None:
 
     def _cleanup_stale_skill_uploads() -> None:
         try:
+            # Importing the skill modules loads openjiuwen; say where its logs go first.
+            _ensure_agentcore_logging()
             from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
                 cleanup_stale_skill_uploads,
             )

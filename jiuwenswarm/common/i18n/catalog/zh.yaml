@@ -82,3 +82,25 @@ runtime.dll_guard.approval_question: "是否允许此操作？\n\n```json\n{reso
 
 model_retry.notice: "模型调用失败，正在重试{counter}。原因：{reason}"
 task.failure: "任务执行失败"
+
+symphony.pack.automatic: "Symphony 已选择 compose_experience，使用技能包 {pack}。"
+symphony.pack.manual: "用户已选择技能包 {pack}，本次请求使用 direct_skillpack。"
+symphony.pack.execute: >-
+  无需询问用户是否复用技能包。不要生成或刷新 Symphony 编排图。
+  先调用 skill_tool 读取技能包根说明，随后只使用声明的成员技能 {members}。
+  遵循根说明中的 Execution Process 和 Failure handling。成员失败后禁止重新编排或重复有副作用的操作。
+  原有权限审批仍然生效。选择技能包不会授予网络访问或文件修改权限。
+symphony.pack.execution_failed: "技能包执行失败，已停止后续步骤，保留已有结果，不重复执行（skillpack_execution_failed）。"
+symphony.pack.state_changed: "技能包状态已变化或校验失败，本次执行已停止（skillpack_state_changed）。请检查技能包及成员状态，并在新消息中重新选择。"
+symphony.pack.stopped_at: "停止位置为 {step}。"
+symphony.pack.failure_code: "失败原因为 {reason}。"
+symphony.pack.completed_calls: "最近完成的调用包括 {calls}。"
+symphony.pack.written_files: "已写入文件 {files}。"
+symphony.pack.replan: "选中的技能包在执行前已失效。请继续普通编排。"
+symphony.pack.keep_scope: "遵守所选技能包的执行范围，不要重新编排或重复有副作用的操作。"
+symphony.route.selected: "Symphony 已选择执行策略 {route}"
+symphony.route.graph: "执行前，请调用 symphony_compose_graph 生成编排图，传入 type=auto 和完整的用户任务原文，按需补充具名输入。"
+symphony.route.direct: "直接使用选中的能力处理任务。除非用户明确要求编排或任务已变化，否则无需构图。"
+symphony.route.prepared: >-
+  继续使用本次路由时，除非用户明确限定候选范围或任务已变化，否则省略 `candidate_ids`。
+  之前选中的 ID 表示路由结果，不能用来缩小候选范围。请通过 `inputs` 补充其他资料。

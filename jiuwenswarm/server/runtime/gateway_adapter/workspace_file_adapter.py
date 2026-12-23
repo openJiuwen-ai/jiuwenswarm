@@ -35,6 +35,7 @@ from typing import Any, Final
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.paths import (
+    get_agent_sessions_dir,
     get_agent_workspace_dir,
     get_user_workspace_dir,
 )
@@ -54,6 +55,7 @@ from jiuwenswarm.server.runtime.attachments.remote_fetch import (
 )
 from jiuwenswarm.server.runtime.attachments.upload_storage import (
     atomic_write_unique,
+    safe_session_dirname,
 )
 from jiuwenswarm.server.runtime.gateway_adapter.base import (
     GatewayAdapter,
@@ -211,6 +213,53 @@ def _resolve_within_workspace(raw: str | None, base: Path) -> Path | None:
     return (base / candidate).resolve(strict=False)
 
 
+def _attachment_allowed_roots(session_id: str | None) -> list[Path]:
+    """Return business-only roots whose files may back persisted attachments.
+
+    The data root itself is deliberately excluded: it contains config/, logs/,
+    credentials and other sessions' state. Only the agent workspace, the
+    current session's uploads directory and registered project directories are
+    allowed attachment sources.
+    """
+    roots: list[Path] = []
+    try:
+        roots.append(get_agent_workspace_dir().resolve(strict=False))
+    except OSError:
+        logger.debug("cannot resolve agent workspace for attachment guard", exc_info=True)
+    if session_id:
+        try:
+            safe_session_id = safe_session_dirname(session_id)
+            if safe_session_id:
+                roots.append(
+                    (get_agent_sessions_dir() / safe_session_id / "uploads").resolve(
+                        strict=False
+                    )
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug("cannot resolve session uploads for attachment guard", exc_info=True)
+    roots.extend(_list_registered_project_dirs())
+    return roots
+
+
+def _list_registered_project_dirs() -> list[Path]:
+    """Resolve explicitly registered project directories for attachment reads."""
+    roots: list[Path] = []
+    try:
+        from jiuwenswarm.server.runtime.session import project_store
+
+        for project in project_store.list_projects(include_hidden=True):
+            project_dir = str(getattr(project, "project_dir", "") or "").strip()
+            if not project_dir:
+                continue
+            try:
+                roots.append(Path(project_dir).resolve(strict=False))
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001
+        logger.debug("project store unavailable for attachment guard", exc_info=True)
+    return roots
+
+
 class WorkspaceFileAdapter(GatewayAdapter):
     """工作区与文件域适配器：media/document/path/upload/file_import/im_file_persist。"""
 
@@ -241,29 +290,61 @@ class WorkspaceFileAdapter(GatewayAdapter):
             return await self._handle_workspace(request)
         from jiuwenswarm.enterprise import is_enterprise
 
-        if is_enterprise() and method in {ReqMethod.MEDIA_PERSIST, ReqMethod.DOCUMENT_PERSIST}:
-            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+        if method in {ReqMethod.MEDIA_PERSIST, ReqMethod.DOCUMENT_PERSIST}:
+            params = request.params if isinstance(request.params, dict) else {}
+            enterprise = is_enterprise()
+            tenant_root_resolved: Path | None = None
+            allowed_roots: list[Path] | None = None
+            if enterprise:
+                from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
-            root = TenantContext.current_tenant_root()
-            params = request.params or {}
+                tenant_root = TenantContext.current_tenant_root()
+                if tenant_root is not None:
+                    try:
+                        tenant_root_resolved = tenant_root.resolve(strict=False)
+                    except OSError:
+                        tenant_root_resolved = None
             for field in ("media_items", "documents"):
                 for item in params.get(field) or []:
                     if not isinstance(item, dict):
                         continue
-                    for key in ("path", "original_path"):
+                    for key in ("path", "original_path", "originalPath"):
                         raw_path = item.get(key)
                         if not raw_path:
                             continue
-                        outside = (
-                            root is None
-                            or not Path(raw_path).resolve().is_relative_to(
-                                root.resolve()
+                        try:
+                            candidate = Path(raw_path).expanduser()
+                            resolved = candidate.resolve(strict=False)
+                        except (OSError, ValueError, TypeError):
+                            return build_error_response(
+                                request,
+                                "attachment path is invalid",
+                                code="FORBIDDEN",
                             )
-                        )
+                        if not candidate.is_absolute():
+                            return build_error_response(
+                                request,
+                                "attachment path must be absolute",
+                                code="FORBIDDEN",
+                            )
+                        if enterprise:
+                            outside = (
+                                tenant_root_resolved is None
+                                or not resolved.is_relative_to(tenant_root_resolved)
+                            )
+                        else:
+                            if allowed_roots is None:
+                                allowed_roots = _attachment_allowed_roots(request.session_id)
+                            outside = not any(
+                                resolved == root or root in resolved.parents
+                                for root in allowed_roots
+                            )
                         if outside:
                             return build_error_response(
                                 request,
-                                "attachment outside tenant workspace",
+                                "attachment outside tenant workspace"
+                                if enterprise
+                                else "attachment outside workspace",
                                 code="FORBIDDEN",
                             )
         if method == ReqMethod.MEDIA_PERSIST:

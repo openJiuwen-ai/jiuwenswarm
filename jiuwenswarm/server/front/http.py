@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 from e2a.wire_codec import parse_agent_server_wire_chunk, parse_agent_server_wire_unary
@@ -14,8 +14,12 @@ from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.front.router import MethodRouter
 from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
+from jiuwenswarm.server.gateway_push.wire import is_cron_command
 from jiuwenswarm.server.http_chat import is_http_chat_method
 from jiuwenswarm.server.transports.http_sink import SSESink, UnaryHTTPSink
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
 
 
 class HTTPReply:
@@ -25,6 +29,7 @@ class HTTPReply:
         self.request = request
         self.sink = sink
         self.response: AgentResponse | None = None
+        self.headers: dict[str, str] | None = None
 
     @staticmethod
     def _is_committed_web_status(wire: dict[str, Any], metadata: dict[str, Any]) -> bool:
@@ -39,6 +44,9 @@ class HTTPReply:
     async def send_e2a_frame(self, wire: dict[str, Any]) -> bool:
         metadata = wire.get("metadata") or {}
         if metadata.get(E2A_WIRE_SERVER_PUSH_KEY):
+            # Cron commands target Gateway even when they share the live chat's request ID.
+            if is_cron_command(wire):
+                return get_http_push_hub().publish(wire) > 0
             matches_stream = self.request.is_stream and wire.get("request_id") == self.request.request_id
             if self._is_committed_web_status(wire, metadata):
                 # A refreshed page subscribes to session live. Relay only the
@@ -67,9 +75,14 @@ class FrontHTTPServices(AppServices):
         self.router = router
         self.asset_publish = self._publish
 
-    async def _publish(self, request: AgentRequest, transport: Any) -> AgentResponse:
-        # HTTP ingress already validated the owner before crossing trusted IPC.
+    async def _publish(self, request: AgentRequest, transport: Request) -> AgentResponse:
         reply = HTTPReply(request, UnaryHTTPSink())
+        # Preserve only the internal header for the supervisor's second check.
+        # WebSocket request_headers would also forward the secret over IPC.
+        name = "X-Jiuwen-Gateway-Internal"
+        values = transport.headers.getlist(name)
+        if len(values) == 1:
+            reply.headers = {name: values[0]}
         await self.router.dispatch(reply, request, asyncio.Lock())
         if reply.response is None:
             raise RuntimeError("Missing asset publish response")

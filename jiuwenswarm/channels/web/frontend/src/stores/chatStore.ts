@@ -278,6 +278,9 @@ export interface ChatRuntime {
    */
   pendingGoalObjectiveBubble: { content: string; timestamp: string } | null;
   inputValue: string;
+  designerAttachments?: import('../features/designer/designerReferences').DesignerDraftAttachment[];
+  designerSending?: boolean;
+  designerSendInterrupted?: boolean;
   inputSkillPositions: { name: string; offset: number }[];
   /** evolutionStatus 自动清除定时器，按 session 隔离 */
   evolutionStatusClearTimer: ReturnType<typeof setTimeout> | null;
@@ -394,7 +397,7 @@ interface ChatState {
   setGlobalTaskRunning: (running: boolean) => void;
   removeRuntime: (sessionId: string) => void;
 
-  addMessage: (sessionId: string, message: Message) => void;
+  addMessage: (sessionId: string, message: Message, options?: { restore?: boolean }) => void;
   replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
   setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
@@ -615,7 +618,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  addMessage: (sessionId, message) => {
+  addMessage: (sessionId, message, options) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -627,7 +630,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
             ...runtime,
             messages: [...runtime.messages, ...messages],
             messageRenderKeySeq,
-            ...(message.role === 'user'
+            ...(message.role === 'user' && !options?.restore
               ? {
                   assistantStreamSplit: false,
                   // 上一轮被中断（暂停/停止）时思考段可能永远等不到 closeReasoning；
@@ -724,7 +727,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
               toolCallDedupDropped: 0,
               toolResultDedupDropped: 0,
             },
-            taskQueue: [],
+            // 本地待发任务不属于历史消息，停止后的历史刷新也应保留暂停队列。
             // pendingQuestions 是后端通过 chat.ask_user_question 实时推送的交互状态，
             // 不属于历史消息范畴。历史恢复只重建消息列表，不应清空 pendingQuestions——
             // 否则切到/切回一个正在等待 ask_user/权限确认的会话时，吸附条会永久消失

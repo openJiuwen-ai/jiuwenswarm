@@ -13,7 +13,12 @@ import {
   type EnterpriseContextSnapshot,
   type EnterpriseContextValue,
 } from './services/enterpriseContext';
-import { parseRuntimeScope, setRuntimeScope } from './services/runtimeScope';
+import {
+  parseRuntimeScope,
+  requestExtEntries,
+  setRuntimeScope,
+  type RuntimeScope,
+} from './services/runtimeScope';
 import { chatRoutePath } from './multi-session/routing/route';
 
 const CLUSTER_KEY = 'jiuwenclaw_active_cluster';
@@ -30,7 +35,6 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
     cluster_id: String(raw?.cluster_id || '').trim(),
     cluster_name: String(raw?.cluster_name || '').trim(),
     agent_name: String(raw?.agent_name || '').trim(),
-    agent_id: String(raw?.agent_id || '').trim() || undefined,
     runtime_template_id: String(raw?.runtime_template_id || '').trim() || undefined,
     agent_template_id: String(raw?.agent_template_id || '').trim() || undefined,
     allow_local_skill_upload: raw?.allow_local_skill_upload === true,
@@ -62,25 +66,33 @@ function chooseAgentContext(
   return contexts.find((item) => item.bot_id === preferred.botId) ?? contexts[0] ?? null;
 }
 
-function contextUrl(selected: EnterpriseAgentContext, debugContext: boolean, pathname = window.location.pathname): string {
+function contextUrl(
+  selected: EnterpriseAgentContext,
+  debugContext: boolean,
+  pathname = window.location.pathname,
+  launchScope?: RuntimeScope,
+): string {
   const query = new URLSearchParams({
     user_id: selected.user_id,
     group_id: selected.group_id,
     bot_id: selected.bot_id,
   });
+  for (const [key, value] of requestExtEntries(launchScope)) {
+    query.set(key, value);
+  }
   if (selected.cluster_id) query.set('cluster_id', selected.cluster_id);
   if (debugContext) query.set('debug_context', '1');
   return `${pathname}?${query.toString()}${window.location.hash}`;
 }
 
-function applyScope(selected: EnterpriseAgentContext): void {
+function applyScope(selected: EnterpriseAgentContext, launchScope?: RuntimeScope): void {
   setRuntimeScope({
     userId: selected.user_id,
     groupId: selected.group_id,
     botId: selected.bot_id,
-    agentId: selected.agent_id ?? selected.agent_name,
     runtimeTemplateId: selected.runtime_template_id,
     agentTemplateId: selected.agent_template_id,
+    ext: launchScope?.ext ?? {},
   });
 }
 
@@ -155,13 +167,33 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
           setPhase('empty');
           return;
         }
+        // 入口 URL 带的透传字段只在路由三元组与选中上下文一致时随整页跳转恢复；
+        // URL 未带三元组（身份来自登录态，如仅注入 orgCode 的接入方式）时
+        // 原样保留 preferred，不视为换上下文；URL 带三元组但与选中上下文
+        // 不一致才视为换上下文：ext 清空（与 setRuntimeScope 的 ext 语义一致）。
+        const urlHasIdentity =
+          preferred.userId !== undefined ||
+          preferred.groupId !== undefined ||
+          preferred.botId !== undefined;
+        const launchScope =
+          !urlHasIdentity ||
+          (preferred.userId === selected.user_id &&
+            preferred.groupId === selected.group_id &&
+            preferred.botId === selected.bot_id)
+            ? preferred
+            : undefined;
         await ensureActiveCluster(provider, selected.cluster_id);
         if (cancelled) return;
-        applyScope(selected);
+        applyScope(selected, launchScope);
         window.history.replaceState(
           {},
           '',
-          contextUrl(selected, debug && !contexts.some((item) => agentContextKey(item) === agentContextKey(selected!))),
+          contextUrl(
+            selected,
+            debug && !contexts.some((item) => agentContextKey(item) === agentContextKey(selected!)),
+            window.location.pathname,
+            launchScope,
+          ),
         );
         setContext({ user, contexts, selected });
         setPhase('ready');

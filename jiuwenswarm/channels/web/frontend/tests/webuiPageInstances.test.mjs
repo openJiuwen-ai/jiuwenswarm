@@ -267,6 +267,35 @@ test('an instance hidden by its preference frees a display place and keeps its r
   assert.equal(runtime.countOccupiedPlaces('', FOOTER), 3, 'the slot shows three; the fourth is kept behind them');
 });
 
+test('only page frames can address draft slots and their registration limit is independent', (t) => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog, pageInstanceLimit: 1 });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const slot = 'conversation.input.footer.actions';
+  const pipeline = createProtocolPipeline(componentCatalog);
+  for (const target of [
+    { ...serviceTarget(BELOW, 'bad'), scope: 'draft' },
+    serviceTarget(slot, 'bad'),
+    { ...serviceTarget(slot, 'bad', 'new'), scope: 'draft' },
+  ]) {
+    assert.equal(pipeline.processRenderFrame(serviceFrame(target)).ok, false);
+    assert.equal(pipeline.processClearFrame({ target, revision: 2, reason: 'closed' }).ok, false);
+    assert.equal(pipeline.processErrorFrame({ target, code: 'FAILED', message: 'error' }).ok, false);
+  }
+  assert.throws(() => runtime.mountSlot('s1', slot, { scope: 'draft' }));
+  runtime.mountSlot('', FOOTER);
+  runtime.mountSlot('', slot, { scope: 'draft' });
+  targeted(runtime, address(FOOTER, 'app'));
+  const draft = { ...address(slot, 'draft'), scope: 'draft' };
+  targeted(runtime, draft);
+  assert.throws(() => targeted(runtime, { ...draft, instanceKey: 'second' }), { code: 'INSTANCE_LIMIT' });
+  assert.equal(runtime.listPageInstances('').length, 1);
+  clear(runtime, draft);
+  assert.deepEqual(keys(runtime, '', slot), []);
+  assert.equal(keys(runtime, '', FOOTER).length, 1);
+});
+
 test('each conversation and the application scope keep their own limit of registered instances', (t) => {
   const runtime = createWebUIRuntime({ catalog: componentCatalog, pageInstanceLimit: 2 });
   runtime.start();
@@ -376,7 +405,7 @@ test('a package release, a deleted conversation and the page end page instances;
   assert.equal(keys(runtime, '', 'application.menu').length, 1);
   // A conversation that was deleted has no position left to show anything in.
   assert.throws(() => targeted(runtime, note('s1', 'again')), { code: 'TARGET_UNMOUNTED' });
-  runtime.reportPageStartupFailure(note('s1', 'late'), { declared: true, catalog: componentCatalog, attach: sent });
+  runtime.reportPageStartupFailure(note('s1', 'late'));
   assert.deepEqual(keys(runtime, 's1', NOTES), [], 'a late ready failure cannot recreate a deleted view');
 });
 
@@ -436,7 +465,7 @@ export function register(registrar) {
 
 let serial = 0;
 /** Publish test packages whose browser modules are sources; the registry imports them as a page would. */
-async function loadPage(t, packages, { refused = false } = {}) {
+async function loadPage(t, packages, { refused = false, registry = new WebUIRegistry() } = {}) {
   const release = '/webui/releases/' + (serial++).toString(16).padStart(64, '0') + '/';
   const publication = { schemaVersion: 1, indexUrl: release + 'index.json' };
   const entries = new Map(packages.map((pkg) => [release + 'packages/' + pkg.id + '/' + pkg.version + '/' + pkg.entry,
@@ -451,7 +480,6 @@ async function loadPage(t, packages, { refused = false } = {}) {
     const entry = ${table}.find(([candidate]) => candidate === path);
     return entry ? { url: entry[1], shortCircuit: true } : next(path, context);
   }`), import.meta.url);
-  const registry = new WebUIRegistry();
   t.after(() => registry.dispose());
   await registry.loadInstalled(publication);
   const errors = registry.getSnapshot().errors;
@@ -494,7 +522,7 @@ function mountView(runtime, registry, registered, sessionId = '', selection = {}
   };
 }
 
-test('every declared view answers a ready notification, and a view declaration takes no options', async (t) => {
+test('every declared view answers a ready notification, and view declarations accept only CSS text', async (t) => {
   // The registry reports each refused registration; the assertions below name the reason.
   t.mock.method(console, 'error', () => undefined);
   const page = await loadPage(t, [{ ...descriptor('pkg.lab', LAB_VIEWS), source: LAB_SOURCE }]);
@@ -504,7 +532,15 @@ test('every declared view answers a ready notification, and a view declaration t
     export function register(registrar) { registrar.view('probe', {}); }` }], { refused: true });
   assert.equal(silent.registry.getSnapshot().errors.get('pkg.silent'), 'REGISTRATION_FAILED');
   // The earlier mount option made a view that waits for a targeted render instead of a ready notification.
-  for (const [id, declaration] of [['pkg.demand', "{ mount: 'onDemand' }"], ['pkg.lazy', "{ mount: 'lazy' }"]]) {
+  for (const [id, declaration] of [
+    ['pkg.demand', "{ mount: 'onDemand' }"],
+    ['pkg.lazy', "{ mount: 'lazy' }"],
+    ['pkg.fonts', '{ fonts: [] }'],
+    ['pkg.object', '{ styleSheet: {} }'],
+    ['pkg.import', `{ styleSheet: '@import "other.css";' }`],
+    ['pkg.font', `{ styleSheet: '@font-face { font-family: custom; }' }`],
+    ['pkg.asset', `{ styleSheet: '.x { background: url(assets/missing.png); }' }`],
+  ]) {
     const refused = await loadPage(t, [{ ...descriptor(id, [view('probe', BELOW, 'session')]), source: `
       export function register(registrar) {
         registrar.view('probe', ${declaration});
@@ -915,6 +951,145 @@ function installDom(t) {
   return { window: dom.window, defer: (cleanup) => cleanups.push(cleanup) };
 }
 
+test('scoped animations distinguish shorthand keywords from names when variables defer CSS parsing', async (t) => {
+  installDom(t);
+  const runtime = createWebUIRuntime({ catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.motion', [view('motion', BELOW, 'session')]),
+      source: `
+        export function register(registrar) {
+          registrar.view('motion', {styleSheet: \`
+            @keyframes linear { from { opacity: 0; } }
+            @keyframes infinite { from { opacity: 0; } }
+            @keyframes fade { from { opacity: 0; } }
+            .idle { animation: var(--duration) linear 1s; }
+            .loop { animation: fade var(--duration, 1s) linear infinite; }
+            .pair { animation: var(--duration) linear linear, fade 2s linear; }
+            .timing { animation: fade 1s var(--timing, linear); }
+            .steps { animation: steps(3) var(--duration) linear; }
+            .count { animation: 2 var(--duration) infinite; }
+            .named { animation-name: var(--name, linear), infinite; }
+          \`});
+          registrar.registerEventHandler('ui.ready', () => {}, {viewId:'motion'});
+        }`,
+    },
+  ]);
+  const mount = mountView(runtime, page.registry, page.view('motion'), 's1');
+  t.after(() => mount.unmount());
+  renderPage({ root: text('Motion') }, mount.caller);
+  const scope = runtime.getInstance(webUIInstanceKey(mount.target)).styleScope.split(' ')[0];
+  const css = document.head.querySelector('style').textContent;
+  const linear = scope + '-animation-0';
+  const infinite = scope + '-animation-1';
+  const fade = scope + '-animation-2';
+  assert.ok(css.includes('animation: var(--duration) linear 1s;'));
+  assert.ok(css.includes(`animation: ${fade} var(--duration, 1s) linear infinite;`));
+  assert.ok(css.includes(`animation: var(--duration) linear ${linear}, ${fade} 2s linear;`));
+  assert.ok(css.includes(`animation: ${fade} 1s var(--timing, linear);`));
+  assert.ok(css.includes(`animation: steps(3) var(--duration) ${linear};`));
+  assert.ok(css.includes(`animation: 2 var(--duration) ${infinite};`));
+  assert.ok(css.includes(`animation-name: var(--name, ${linear}), ${infinite};`));
+});
+
+test('styles belong to the target activation and view until its last instance leaves', async (t) => {
+  installDom(t);
+  const runtime = createWebUIRuntime({ catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const source = `
+    export function register(registrar) {
+      registrar.view('source', {styleSheet: '.source { padding: 12px; }'});
+      registrar.view('target', {styleSheet: \`
+        @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+        @media (min-width: 1px) {
+          .box { & .item, &:hover::after { animation: appear 1s; background: url(./assets/icon.png); } }
+        }
+        .first , .last { padding: 1px; }
+        .set { background-image: image-set("assets/low.png" 1x, url("assets/icon.png") type("image/png") 2x); }
+        .fallback { animation: var(--animation-name, appear) 1s; }
+        :scope + button { position: fixed !important; }
+      \`});
+      for(const viewId of ['source','target']) registrar.registerEventHandler('ui.ready', () => {}, {viewId});
+    }`;
+  const page = await loadPage(
+    t,
+    ['pkg.one', 'pkg.two'].map((id) => ({
+      ...descriptor(id, [
+        view('source', BELOW, 'session'),
+        view('target', 'conversation.input.above', 'session'),
+      ]),
+      resources: ['assets/index.js', 'assets/icon.png', 'assets/low.png'],
+      source,
+    })),
+  );
+  const mount = (pkg, id) => mountView(runtime, page.registry, page.view(id, pkg), 's1');
+  const owner = mount('pkg.one', 'source');
+  const a = mount('pkg.one', 'target');
+  const b = mount('pkg.two', 'target');
+  const root = {
+    component: 'Button',
+    props: { className: 'item', style: { position: 'fixed' }, styles: { icon: { zIndex: 2 } } },
+  };
+  const styles = () => [...document.head.querySelectorAll('style')].map((s) => s.textContent);
+  const scope = (instance) => runtime.getInstance(webUIInstanceKey(instance.target)).styleScope.split(' ')[0];
+  assert.equal(styles().length, 0);
+  renderPage({ root }, a.caller);
+  renderPage({ root }, b.caller);
+  const other = { viewId: 'target', instanceKey: 'another' };
+  renderPage({ root, target: other }, owner.caller);
+  assert.equal(styles().length, 2);
+  assert.notEqual(scope(a), scope(b));
+  for (const instance of [a, b]) {
+    const css = styles().find((text) => text.includes(scope(instance) + '-animation-0'));
+    assert.ok(css.includes('animation: ' + scope(instance) + '-animation-0'));
+    assert.ok(css.includes('/packages/' + instance.target.packageId + '/1.0.0/assets/icon.png'));
+    assert.ok(css.includes('.box .item:where('));
+    assert.ok(css.includes('::after'));
+    assert.ok(css.includes('button:where('));
+    assert.ok(css.includes('.first:where('));
+    assert.ok(css.includes('/packages/' + instance.target.packageId + '/1.0.0/assets/low.png'));
+    assert.ok(css.includes('type("image/png")'));
+    assert.ok(css.includes('var(--animation-name, ' + scope(instance) + '-animation-0)'));
+  }
+  assert.throws(() =>
+    renderPage({ root: { component: 'Button', props: { styles: { body: { color: 'red' } } } } }, a.caller),
+  );
+  assert.throws(() => renderPage({ root: { component: 'Button', part: 'item' } }, a.caller));
+  for (const props of [{ className: 'item ' + scope(b) }, { classNames: { content: scope(b) } }]) {
+    assert.throws(() => renderPage({ root: { component: 'Button', props } }, a.caller));
+  }
+  renderPage({ mode: 'clear' }, a.caller);
+  assert.equal(styles().length, 2);
+  renderPage({ mode: 'clear', target: other }, owner.caller);
+  assert.equal(styles().length, 1);
+  const previous = scope(b);
+  await loadPage(
+    t,
+    [
+      {
+        ...descriptor('pkg.two', [view('target', 'conversation.input.above', 'session')]),
+        version: '1.0.1',
+        source: `export function register(registrar) {
+          registrar.view('target', { styleSheet: '.next { display: block; }' });
+          registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'target' });
+        }`,
+      },
+    ],
+    { registry: page.registry },
+  );
+  assert.equal(styles().length, 0);
+  const replacement = mount('pkg.two', 'target');
+  renderPage({ root }, replacement.caller);
+  assert.notEqual(scope(replacement), previous);
+  assert.equal(styles().length, 1);
+  assert.ok(styles()[0].includes('.next'));
+  page.registry.dispose();
+  assert.equal(styles().length, 0);
+});
+
 async function until(predicate, message) {
   for (let round = 0; round < 400 && !predicate(); round++) {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
@@ -936,6 +1111,199 @@ async function pageI18n() {
 }
 
 const buttonIn = (scope, label) => [...scope.querySelectorAll('button')].find((node) => node.textContent === label);
+
+test('decorating the session list does not subscribe a package to inactive conversations', async (t) => {
+  await loadPage(
+    t,
+    [
+      {
+        ...descriptor('pkg.list', [view('badge', 'conversation.list.item.prefix', 'session')]),
+        source: `export function register(registrar){
+      registrar.view('badge',{});
+      registrar.registerEventHandler('ui.ready',()=>{},{viewId:'badge'});
+      registrar.registerWsEventHandler('chat.delta',()=>{},{viewId:'badge'});
+    }`,
+      },
+    ],
+    { refused: true },
+  ).then((page) => assert.ok(page.registry.getSnapshot().errors.has('pkg.list')));
+});
+
+test('conversation rows own the two page decorations and never notify a service', async (t) => {
+  const dom = installDom(t);
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const slots = ['prefix', 'suffix'].map((id) => view(id, 'conversation.list.item.' + id, 'session'));
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.rows', slots),
+      source: `
+    export const seen=[];
+    export function register(registrar) {
+      for (const viewId of ['prefix','suffix']){
+        registrar.view(viewId,{});
+        registrar.registerEventHandler('ui.ready',({input},ops)=>{
+          const row=input.session;
+          seen.push([viewId,ops.page.sessionId,row]);
+          if(!row.pinned && !row.processing) return;
+          return ops.ui.render({root:{component:'Icon',props:{name:viewId==='prefix'?'plus':'check','aria-label':row.sessionId}}});
+        },{viewId});
+      }
+    }`,
+    },
+  ]);
+  const i18n = await pageI18n();
+  let update;
+  function Rows() {
+    const [busy, setBusy] = useState(false);
+    update = setBusy;
+    return ['s1', 's2'].map((id) =>
+      createElement(
+        'section',
+        { key: id, id },
+        ...['prefix', 'suffix'].map((position) =>
+          createElement(host.ConversationDecoration, {
+            position,
+            key: position,
+            session: {
+              session_id: id,
+              mode: 'team',
+              project_id: 'project',
+              work_mode: 'code',
+              pinned: id === 's1',
+              user_id: 'private',
+              project_dir: '/secret',
+            },
+            processing: id === 's2' && busy,
+          }),
+        ),
+      ),
+    );
+  }
+  const tree = createElement(
+    WebUIExtensionRoot,
+    { startup: page.startup, subscribePublicationChanged: () => () => {} },
+    createElement(
+      I18nextProvider,
+      { i18n },
+      createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, createElement(Rows)),
+    ),
+  );
+  const { container } = await mountTree(dom, tree);
+  const icons = (id) =>
+    [...container.querySelectorAll('#' + id + ' [data-testid="webui-icon"]')].map((icon) => [
+      icon.dataset.variant,
+      icon.getAttribute('aria-label'),
+    ]);
+  await until(() => icons('s1').length === 2 && page.plugins['pkg.rows'].seen.length === 4, 'initial row decorations');
+  assert.deepEqual(icons('s1'), [
+    ['plus', 's1'],
+    ['check', 's1'],
+  ]);
+  assert.deepEqual(icons('s2'), []);
+  for (const [, id, row] of page.plugins['pkg.rows'].seen) {
+    assert.equal(id, row.sessionId);
+    assert.equal(row.workMode, 'code');
+    assert.deepEqual(Object.keys(row).sort(), [
+      'mode',
+      'pinned',
+      'processing',
+      'projectId',
+      'scheduled',
+      'sessionId',
+      'type',
+      'workMode',
+    ]);
+  }
+  await act(async () => update(true));
+  await until(() => icons('s2').length === 2, 'processing row draws both icons');
+  assert.deepEqual(icons('s2'), [
+    ['plus', 's2'],
+    ['check', 's2'],
+  ]);
+  await act(async () => update(false));
+  assert.deepEqual(icons('s2'), []);
+  assert.equal(icons('s1').length, 2);
+  assert.equal(transport.dispatches.length, 0);
+  const local = createProtocolPipeline(componentCatalog, undefined, 'page');
+  const remote = createProtocolPipeline(componentCatalog);
+  for (const item of slots) {
+    const frame = serviceFrame(serviceTarget(item.slot, item.id, 's1'));
+    const root = { component: 'Image', props: { src: '/picture.png', preview: false } };
+    assert.equal(local.processRenderFrame({ ...frame, root }).ok, true);
+    assert.equal(remote.processRenderFrame({ ...frame, root }).ok, false);
+    for (const bad of [
+      text('title'),
+      { component: 'Button' },
+      { component: 'Image', props: { src: '/picture.png' } },
+      { ...root, events: { 'ui.click': { id: 'bad' } } },
+    ]) {
+      assert.equal(local.processRenderFrame({ ...frame, root: bad }).ok, false);
+    }
+  }
+});
+
+test('page appearances verify every asset before replacing parts and withdraw on unmount', async (t) => {
+  const dom = installDom(t);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.appearance', [view('theme', 'application.appearance', 'application')]),
+      resources: ['assets/index.js', 'assets/picture.svg'],
+      source: `
+    export const rejected=[];
+    export function register(registrar){
+      registrar.view('theme',{});
+      registrar.registerEventHandler('ui.ready',async(_,ops)=>{
+        const src=ops.assets.url('assets/picture.svg');
+        await ops.appearance.apply({
+          colors:{surfaces:{sidebar:{backgroundImage:'url("'+src+'")'},newConversation:{backgroundColor:'red'}}},
+          identity:{name:''},welcome:{default:{zh:'你好',en:'Hello'}},mascot:{src,hoverSrc:src,hoverMs:30000,playOn:'enter'},
+          replyAvatar:{done:src},subagentAvatar:{default:src},teamMemberAvatars:[{role:'leader',default:src}]
+        });
+        const other='/extension-assets/another/pkg/icon.svg';
+        for(const change of [{colors:{surfaces:{sidebar:{backgroundImage:'url('+other+')'}}}},{replyAvatar:{default:other}},
+          {teamMemberAvatars:[{memberId:'worker',default:other}]},{subagentAvatar:{running:other}}]){
+          try{await ops.appearance.apply(change);}catch{rejected.push(true);}
+        }
+      },{viewId:'theme'});
+    }`,
+    },
+  ]);
+  let remove;
+  function Theme() {
+    const [active, setActive] = useState(true);
+    remove = () => setActive(false);
+    return active
+      ? createElement(WebUIExtensionSlot, { slot: 'application.appearance', scope: 'application', mountOnly: true })
+      : null;
+  }
+  await mountTree(
+    dom,
+    createElement(
+      WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(
+        I18nextProvider,
+        { i18n: await pageI18n() },
+        createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, createElement(Theme)),
+      ),
+    ),
+  );
+  await until(() => page.plugins['pkg.appearance'].rejected.length === 4, 'foreign assets refused');
+  const parts = runtime.getAppearance().parts;
+  assert.equal(parts.identity.value.name, '', 'an empty brand name is kept as declared');
+  assert.equal(parts.welcome.value.default.en, 'Hello');
+  assert.equal(parts.mascot.value.hoverMs, 30000);
+  assert.equal(parts.teamMemberAvatars.value[0].role, 'leader');
+  assert.ok(parts.colors.value.surfaces.sidebar.backgroundImage.includes(parts.replyAvatar.value.done));
+  await act(async () => remove());
+  assert.equal(runtime.getAppearance(), null);
+});
 
 const CARDS_SOURCE = `
 export const log = [];
@@ -1069,6 +1437,135 @@ export function register(registrar) {
     assert.deepEqual(shown(), ['detail', 'weather 2']);
     assert.deepEqual(page.plugins['pkg.weather'].log, ['ready', 'ready']);
   });
+
+test('draft views write only to the mounted editor and never notify the server', async (t) => {
+  const dom = installDom(t);
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const actions = 'conversation.input.footer.actions';
+  const views = [
+    view('tasks', BELOW, 'draft'),
+    view('tools', actions, 'draft'),
+    view('chat', BELOW, 'session'),
+    view('app', FOOTER, 'application'),
+  ];
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.draft', views),
+      source: `
+export const calls = [];
+export const errors = [];
+export let resume;
+const button = value => ({ component: 'Button', props: { value }, events: { 'ui.click': { id: 'write' } } });
+export function register(registrar) {
+  for (const id of ['tasks', 'tools', 'chat', 'app']) {
+    registrar.view(id, {});
+    registrar.registerEventHandler('ui.ready', async (_, ops) => {
+      calls.push([id, ops.page.scope, ops.page.sessionId, ops.page.workMode]);
+      if (id === 'app') return;
+      if (id === 'tools') {
+        await ops.ui.render({ target: { viewId: 'tasks', instanceKey: 'filled' }, root: button('prefill') });
+      }
+      await ops.ui.render({ root: button(id) });
+      if (id === 'tasks') {
+        await ops.ui.render({ target: { viewId: 'app', instanceKey: 'external' }, root: button('external') });
+        await ops.ui.render({ target: { viewId: 'tools', instanceKey: 'other' }, root: button('other') });
+      }
+      if (id !== 'tools') {
+        const viewId = id === 'tasks' ? 'chat' : 'tasks';
+        try { await ops.ui.render({ target: { viewId, instanceKey: 'other' }, root: button('bad') }); }
+        catch (error) { errors.push(error.code); }
+      }
+    }, { viewId: id });
+  }
+  registrar.registerEventHandler('ui.click', async (_, ops) => {
+    if (ops.page.viewId === 'tasks' && ops.page.workMode === 'code') await new Promise(resolve => { resume = resolve; });
+    if (ops.page.viewId === 'tasks' && ops.page.instanceKey === 'tasks' && ops.page.workMode === 'work') {
+      await ops.ui.render({ target: { viewId: 'tasks', instanceKey: 'filled' }, root: button('redrawn') });
+    }
+    if (ops.page.viewId === 'tools' && ops.page.instanceKey === 'tools') {
+      await ops.ui.render({ target: { viewId: 'tasks', instanceKey: 'tasks' }, root: button('updated') });
+    }
+    try { await ops.conversationInput.setDraft('write ' + ops.page.workMode); }
+    catch { errors.push('unavailable'); }
+  }, { actionId: 'write' });
+}`,
+    },
+  ]);
+  const plugin = page.plugins['pkg.draft'];
+  const edits = [];
+  let navigate;
+  function Page() {
+    const [mode, setMode] = useState('work');
+    navigate = setMode;
+    const props = { scope: 'draft', workMode: mode };
+    return createElement(
+      Fragment,
+      null,
+      createElement(WebUIHost, { slotId: FOOTER }),
+      mode === 'session'
+        ? createElement(WebUIHost, { slotId: BELOW, sessionId: 's1' })
+        : createElement(
+            Fragment,
+            { key: mode },
+            createElement(WebUIHost, { slotId: BELOW, ...props, setDraft: (text) => edits.push(text) }),
+            createElement(WebUIHost, { slotId: actions, ...props }),
+          ),
+    );
+  }
+  const mounted = await mountTree(
+    dom,
+    createElement(
+      WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(
+        I18nextProvider,
+        { i18n: await pageI18n() },
+        createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, createElement(Page)),
+      ),
+    ),
+  );
+  const click = (label) => act(async () => buttonIn(mounted.container, label).click());
+  await until(() => buttonIn(mounted.container, 'external'), 'the draft also renders an application instance');
+  assert.deepEqual(
+    plugin.calls.filter(([id]) => id !== 'app'),
+    [
+      ['tasks', 'draft', undefined, 'work'],
+      ['tools', 'draft', undefined, 'work'],
+    ],
+  );
+  await click('prefill');
+  await click('tasks');
+  await click('redrawn');
+  await click('external');
+  await click('tools');
+  await click('updated');
+  await click('other');
+  assert.deepEqual(edits, Array(4).fill('write work'));
+  assert.deepEqual(plugin.errors, ['SESSION_REQUIRED', 'unavailable', 'unavailable', 'unavailable']);
+  await act(async () => {
+    transport.setConnectionState('disconnected');
+    transport.setConnectionState('connected');
+    transport.injectPackagesChanged(['pkg.draft']);
+  });
+  assert.ok(transport.dispatches.every(({ target }) => target.slotId === FOOTER));
+  await act(async () => navigate('code'));
+  await click('tasks');
+  await until(() => plugin.resume, 'the draft action is pending');
+  await act(async () => navigate('session'));
+  assert.deepEqual(keys(runtime, '', BELOW), []);
+  assert.deepEqual(keys(runtime, '', actions), []);
+  assert.ok(transport.dispatches.some(({ target }) => target.slotId === BELOW && target.sessionId === 's1'));
+  assert.ok(plugin.calls.some(([id, scope, session]) => id === 'chat' && scope === 'session' && session === 's1'));
+  assert.equal(plugin.errors.filter((error) => error === 'SESSION_REQUIRED').length, 3);
+  await click('chat');
+  await act(async () => navigate('work'));
+  await act(async () => plugin.resume());
+  assert.deepEqual(edits, Array(4).fill('write work'));
+  assert.equal(plugin.errors.filter((error) => error === 'unavailable').length, 5);
+});
 
 test('a view of a slot can fill the slot again from its ready, although the last submission ends its offer', async (t) => {
   const dom = installDom(t);
@@ -1881,38 +2378,134 @@ export function register(registrar) {
     await until(() => dialog().textContent.includes('visible welcome'), 'without the service entry the page entry shows');
   });
 
-test('a view whose ready notification fails leaves a failure in its place, as a failed service frame does', async (t) => {
+test('a failed page ready leaves no placeholder and other packages still render', async (t) => {
   const dom = installDom(t);
-  t.mock.method(console, 'error', () => undefined);
-  const transport = createMockTransport();
-  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  const reported = t.mock.method(console, 'error', () => undefined);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
   runtime.start();
   t.after(() => runtime.dispose());
   const page = await loadPage(t, [
-    { ...descriptor('pkg.broken', [view('menu', FOOTER, 'application')]), source: `
+    {
+      ...descriptor('pkg.broken', [view('menu', FOOTER, 'application')]),
+      source: `
 export function register(registrar) {
   registrar.registerEventHandler('ui.ready', () => { throw new Error('broken package'); }, { viewId: 'menu' });
-}` },
-    { ...descriptor('pkg.fine', [view('menu', FOOTER, 'application')]), source: `
+}`,
+    },
+    {
+      ...descriptor('pkg.fine', [view('menu', FOOTER, 'application')]),
+      source: `
 export function register(registrar) {
   registrar.registerEventHandler('ui.ready', (_event, ops) =>
     ops.ui.render({ root: { component: 'Text', props: { value: 'fine' } } }), { viewId: 'menu' });
-}` },
+}`,
+    },
   ]);
-  const mounted = await mountTree(dom, createElement(WebUIExtensionRoot,
-    { startup: page.startup, subscribePublicationChanged: () => () => {} },
-    createElement(I18nextProvider, { i18n: await pageI18n() },
-      createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
-        createElement(WebUIHost, { slotId: FOOTER, sessionId: '' })))));
-  const failures = () => [...mounted.container.querySelectorAll('[data-testid="web-extensions-view-error"]')];
-  await until(() => failures().length === 1, 'the failure of the view is shown in its place');
-  const failed = instances(runtime, '', FOOTER).find((instance) => instance.target.packageId === 'pkg.broken');
-  assert.equal(failed.page, 'declared');
-  assert.equal(failed.frame, null, 'the failed view has no frame');
-  assert.equal(failed.actionFailed, true);
-  assert.ok(instances(runtime, '', FOOTER).some((instance) => instance.frame?.tree.props.value === 'fine'),
-    'a package that answers its notification is not held back by another one that fails');
+  const mounted = await mountTree(
+    dom,
+    createElement(
+      WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(
+        I18nextProvider,
+        { i18n: await pageI18n() },
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WebUIHost, { slotId: FOOTER, sessionId: '' }),
+        ),
+      ),
+    ),
+  );
+  await until(() => mounted.container.textContent === 'fine', 'the healthy view renders');
+  assert.deepEqual(
+    instances(runtime, '', FOOTER).map((instance) => instance.target.packageId),
+    ['pkg.fine'],
+  );
+  assert.equal(mounted.container.querySelector('[role="alert"]'), null);
+  assert.deepEqual(
+    reported.mock.calls
+      .map((call) => call.arguments)
+      .filter(([message]) => message === 'WebUI extension handler failed'),
+    [['WebUI extension handler failed', 'pkg.broken', 'ui.ready', 'Error']],
+  );
 });
+
+for (const failure of ['Error', 'AbortError']) {
+  test(`a failed click keeps the entry and a ready ${failure} prevents late writes`, async (t) => {
+    const dom = installDom(t);
+    const reported = t.mock.method(console, 'error', () => undefined);
+    const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+    runtime.start();
+    t.after(() => runtime.dispose());
+    const page = await loadPage(t, [
+      {
+        ...descriptor('pkg.entry', [view('welcome', 'application.entry', 'application')]),
+        source: `
+export let failReady;
+export let finishOtherTask;
+export let lateResult;
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', async (_, ops) => {
+    await ops.ui.render({ root: { component: 'Button', props: { value: 'Try' }, events: { 'ui.click': { id: 'try' } } } });
+    const first = new Promise((_, reject) => { failReady = reject; });
+    const second = new Promise(resolve => { finishOtherTask = resolve; }).then(async () => {
+      try {
+        await ops.ui.render({ root: { component: 'Text', props: { value: 'late' } } });
+        lateResult = 'drawn';
+      } catch (error) { lateResult = error.name; }
+    });
+    await Promise.all([first, second]);
+  }, { viewId: 'welcome' });
+  registrar.registerEventHandler('ui.click', () => { throw new Error('click'); }, { actionId: 'try' });
+}`,
+      },
+    ]);
+    const mounted = await mountTree(
+      dom,
+      createElement(
+        WebUIExtensionRoot,
+        { startup: page.startup, subscribePublicationChanged: () => () => {} },
+        createElement(
+          I18nextProvider,
+          { i18n: await pageI18n() },
+          createElement(
+            WebUIProvider,
+            { runtime, registry: componentRendererRegistry },
+            createElement(WebUIEntryHost, null, createElement('main', null, 'Workspace')),
+          ),
+        ),
+      ),
+    );
+    const dialog = () => mounted.container.querySelector('dialog');
+    const workspace = () => mounted.container.querySelector('[data-testid="webui-entry-content"]');
+    await until(() => dialog()?.open && buttonIn(dialog(), 'Try'), 'ready draws the entry before finishing');
+    assert.ok(workspace().hasAttribute('inert'));
+    const button = buttonIn(dialog(), 'Try');
+    await act(async () => button.click());
+    assert.equal(buttonIn(dialog(), 'Try'), button);
+    assert.equal(dialog().querySelector('[role="alert"]'), null);
+    const plugin = page.plugins['pkg.entry'];
+    const error = failure === 'AbortError' ? new DOMException('cancelled request', 'AbortError') : new Error('startup');
+    await act(async () => plugin.failReady(error));
+    assert.equal(dialog().open, false, 'failed ready releases the modal dialog');
+    assert.equal(workspace().hasAttribute('inert'), false);
+    assert.deepEqual(keys(runtime, '', 'application.entry'), []);
+    await act(async () => plugin.finishOtherTask());
+    assert.equal(plugin.lateResult, 'AbortError');
+    assert.equal(dialog().open, false);
+    assert.equal(workspace().hasAttribute('inert'), false);
+    assert.deepEqual(keys(runtime, '', 'application.entry'), []);
+    const expected = [['WebUI extension handler failed', 'pkg.entry', 'ui.click', 'Error']];
+    if (failure === 'Error') expected.push(['WebUI extension handler failed', 'pkg.entry', 'ui.ready', 'Error']);
+    assert.deepEqual(
+      reported.mock.calls
+        .map((call) => call.arguments)
+        .filter(([message]) => message === 'WebUI extension handler failed'),
+      expected,
+    );
+  });
+}
 
 test('two panels of one package registered under the same key are two tabs, and a saved service tab keeps its place',
   async (t) => {

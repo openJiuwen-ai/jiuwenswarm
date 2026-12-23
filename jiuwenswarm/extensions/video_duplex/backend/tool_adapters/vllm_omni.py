@@ -66,8 +66,10 @@ class VllmOmniToolAdapter:
         self._continuation_changed = asyncio.Condition()
         self._camera_item = ""
         self._camera_sequence = 0
+        self.result_timeout_s = 120.0
 
     async def configure(self, tools: tuple[dict, ...], config: VllmOmniConfig, instructions: str = "") -> None:
+        self.result_timeout_s = config.timeout_s
         await self.send({
             "type": "session.update",
             "event_id": "configure-" + self.generation,
@@ -241,7 +243,8 @@ class VllmOmniToolAdapter:
                 "item": {"id": item_id, "type": "function_call_output", "call_id": call.call_id,
                          "output": result.content},
             })
-            return await future
+            async with asyncio.timeout(self.result_timeout_s):
+                return await future
         finally:
             self.pending.pop(call.call_id, None)
 
@@ -251,6 +254,10 @@ class VllmOmniToolAdapter:
             return
         self.abandoned.add(call.call_id)
         await self.send({"type": "function_call.cancel", "call_id": call.call_id, "reason": reason})
+
+    async def request_response(self) -> None:
+        self.continuations.add("notice-" + uuid.uuid4().hex)
+        await self.flush_continuations()
 
     async def continue_after_result(self, call: ToolCall) -> None:
         if (call.call_id in self.accepted and call.call_id not in self.continued

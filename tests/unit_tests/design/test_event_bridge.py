@@ -94,6 +94,45 @@ def test_success_clears_stale_error():
     assert "error" not in state
 
 
+def test_node_warning_is_lifted_to_the_run_record():
+    bridge, store, _pushed = _bridge()
+    warning = "BGM generation failed: HTTP 429 - using a silent track"
+
+    bridge.on_node_result("n_music", {"text": "silent", "warning": warning})
+
+    saved = store.saved[-1]
+    assert saved["warning"] == warning
+    assert saved["warnings"] == [warning]
+    assert saved["node_states"]["n_music"]["status"] == "completed"
+
+    # A plain successful result must not erase the recorded fallback.
+    bridge.on_node_result("n_compose", {"text": "composed"})
+    saved = store.saved[-1]
+    assert saved["warning"] == warning
+
+
+def test_node_result_without_warning_leaves_no_run_warning():
+    bridge, store, _pushed = _bridge()
+
+    bridge.on_node_result("n_brief", {"text": "v2"})
+
+    saved = store.saved[-1]
+    assert "warning" not in saved
+    assert "warnings" not in saved
+
+
+def test_warnings_are_deduped_after_truncation():
+    bridge, store, _pushed = _bridge()
+    head = "BGM generation failed: " + "x" * 480
+
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " one"})
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " two"})
+
+    saved = store.saved[-1]
+    assert len(saved["warnings"]) == 1
+    assert len(saved["warnings"][0]) == 500
+
+
 def test_restart_clears_stale_error():
     bridge, store, _pushed = _bridge()
 
@@ -161,3 +200,38 @@ def test_text_only_rerun_over_media_node_archives_old_ref():
     assert state["output_ref"] == ref_a
     assert state["history"][-1]["text"] == "v1"
     assert state["history"][-1]["output_ref"] == ref_a
+
+
+def test_worker_fallback_preserves_warning_and_accepts_plain_text():
+    bridge, store, _ = _bridge()
+    bridge.on_workflow_output("n_music", {"text": "silent", "warning": "worker warning"})
+    assert store.saved[-1]["warnings"] == ["worker warning"]
+    bridge.on_workflow_output("n_music", "final text")
+    assert bridge.produced_for("n_music") == {"text": "final text", "warning": "worker warning"}
+    assert store.saved[-1]["warnings"] == ["worker warning"]
+    bridge.on_workflow_output("n_brief", "ordinary text")
+    assert bridge.produced_for("n_brief") == {"text": "ordinary text"}
+    bridge.on_workflow_output("n_brief", {"text": "", "warning": "ignored"})
+    assert store.saved[-1]["warnings"] == ["worker warning"]
+
+
+@pytest.mark.parametrize("warning", [{"code": 429}, "   ", None])
+def test_invalid_worker_warning_keeps_same_trigger_warning(warning):
+    bridge, store, _ = _bridge()
+    bridge.on_node_result("n_music", {"warning": "fallback"})
+    bridge.on_workflow_output("n_music", {"text": "done", "warning": warning})
+    assert bridge.produced_for("n_music") == {"text": "done", "warning": "fallback"}
+    assert store.saved[-1]["warnings"] == ["fallback"]
+    bridge.on_workflow_output("n_music", {"text": "done", "warning": "new"})
+    assert bridge.produced_for("n_music")["warning"] == "new"
+
+
+@pytest.mark.parametrize("output", [{}, {"text": "  "}, {"text": 123}, {"warning": "no audio"}])
+def test_empty_worker_result_requires_a_submitted_product(output):
+    bridge, _, _ = _bridge()
+    assert bridge.workflow_output_failed("n_music", output)
+    assert bridge.workflow_output_failed("n_music", None)
+    assert not bridge.workflow_output_failed("n_music", {"text": "ready"})
+    assert not bridge.workflow_output_failed("n_music", "ready")
+    bridge.on_node_result("n_music", {"output_ref": {"uri": "music.wav"}})
+    assert not bridge.workflow_output_failed("n_music", output)

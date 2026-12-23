@@ -1,6 +1,17 @@
 # 前端显示语言：zh（中文）/ en（英文），与 Web 界面语言切换同步
 preferred_language: zh
 
+# Agent 模式与集群模式（Leader / Teammate）是否启用渐进式工具暴露（tool_search + deferred 工具）
+# true：只向模型暴露 direct 工具和 tool_search，其他工具按需搜索；集群成员的
+#       团队协作工具（send_message / create_task / spawn_* 等）始终 direct；
+# false：不挂载 ProgressiveToolRail，未显式声明 exposure 的工具按 direct 暴露。
+# ToolCard 自己显式声明的 exposure 优先级更高。集群模式改后新建团队生效。
+progressive_tool_enabled: true
+# tool_search 渐进式披露优化开关：仅当 progressive_tool_enabled 与本开关同时为
+# true 时才挂载 tool_search（分类目录 + get_schema）检索层；
+# false 时 deferred 判定保留，但检索层关闭、工具全部直达。
+progressive_tool_optimize: false
+
 # auto-recap：用户空闲5分钟后自动生成会话摘要（TUI 端）
 auto_recap:
   enabled: true
@@ -86,17 +97,51 @@ symphony:
 # 存储路径：~/.jiuwenswarm/projects/{sanitized-project-path}/memory/
 auto_memory_enabled: false
 
-# 日志目录：~/.jiuwenswarm/agent/.logs/
-# gateway.log / channel.log / agent_server.log 按源码路径分流；full.log 为汇总（不含 gateway 日志）。
-# level：未单独指定时的默认级别。console_level：控制台；可省略则用 level。
-# 环境变量 LOG_LEVEL 仅覆盖控制台级别（不覆盖各日志文件）。
+# 日志级别和存放位置。修改后重启相关服务。
+# 按需取消注释。目录支持绝对路径，也支持相对于数据目录的路径。
 logging:
-  level: INFO
-  console_level: INFO
-  gateway: INFO
-  channel: INFO
-  agent_server: INFO
-  full: INFO
+  level: INFO          # 文件日志的默认级别
+  console_level: INFO  # 控制台日志级别，省略时继承 level，可由 LOG_LEVEL 覆盖
+  # unified_dir: ""    # 日志根目录，默认使用数据目录下的 logs/
+  # preview_user_content: false  # 关闭用户内容预览，默认开启
+  # full: INFO         # Gateway 组件的汇总日志 agent_gateway/full.log
+  # launcher:
+  #   dir: ""          # 启动器日志目录，默认为 <日志根>/launcher/
+  # gateway:
+  #   dir: ""          # 网关日志目录，默认为 <日志根>/gateway/
+  #   gateway: INFO    # 网关运行日志
+  # server:
+  #   dir: ""          # AgentServer 日志目录，默认为 <日志根>/server/
+  #   agent_server: INFO  # AgentServer 运行日志
+  #   permissions: INFO   # 权限检查日志，省略时继承 agent_server
+  # worker:
+  #   dir: ""          # Worker 日志目录，默认为 <日志根>/worker/
+  #   jiuwen: INFO     # OpenJiuwen 通用日志
+  #   llm: INFO        # 模型调用日志
+  #   session: INFO    # 会话管理日志
+  #   runner: INFO     # 任务执行日志
+  #   server: INFO     # OpenJiuwen 服务日志
+  #   team: INFO       # 团队协作日志
+  #   sys_operation: INFO       # 系统操作日志
+  #   tool: INFO                # 工具调用日志
+  #   memory: INFO              # 框架记忆日志
+  #   context_engine: INFO      # 上下文引擎日志
+  #   harness_providers: INFO   # 外部智能体框架日志
+  #   jiuwen_memory: INFO       # JiuwenMemory 组件日志
+  #   security: INFO            # 安全模块日志
+  #   moa_jev: INFO             # 多模型协作事件日志
+  #   moa_reference: INFO       # 多模型协作引用日志
+  # channel:
+  #   dir: ""          # 渠道日志目录，默认为 <日志根>/channel/
+  #   channel: INFO    # 渠道运行日志
+  #   jiuwen: INFO     # Web 框架通用日志
+  #   ws-dev: INFO     # 前端开发服务的 WebSocket 诊断
+  #   desktop: INFO    # 桌面端运行日志
+  # runtime:
+  #   dir: ""          # Runtime 日志目录，默认为 <日志根>/runtime/
+  #   openjiuwen_runtime: INFO  # Runtime 组件日志
+  # video:
+  #   dir: ""          # 音视频日志目录，默认为 <日志根>/video/
 
 memory:
   # ============================================================

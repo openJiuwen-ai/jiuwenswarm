@@ -79,16 +79,19 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   ├── config.yaml                     AgentServer 配置
     │   └── config-gateway.yaml             Gateway 专属配置（gateway 子进程读取，与
     │                                       AgentServer config.yaml 同目录不同名）
-    ├── logs/                           【通用】 系统日志区（企业版经 stdout 采集留存）
-    │   ├── agent/                              业务日志：channel / agent_server / full / permissions /
-    │   │                                                  service_exits / context_usage / runtime_diagnostics
-    │   ├── gateway/                            gateway.log（AGENTOS_GATEWAY_LOG_DIR 可独立指定）
-    │   ├── core/                               openjiwen 全家族：jiuwen / llm / server / session /
-    │   │                                                           runner / memory / context_engine / sys_operation +
-    │   │                                                           interface/ + performance/
-    │   ├── process_cli/                        CLI 按次诊断转储
-    │   ├── worker-logs/                        历史 Worker 输出日志集中目录（兼容路径）
-    │   └── video/                              视频扩展事件流 jsonl
+    ├── logs/                           【通用】 系统日志区（企业版经 stdout 采集留存），一个服务一个目录
+    │   ├── launcher/                           启动器：service_exits / jiuwen / recovery
+    │   ├── gateway/                            网关进程：gateway / jiuwen / context_usage / faulthandler-gateway，
+    │   │                                                  以及网关包自带 handler 的 agent_gateway/
+    │   ├── server/                             AgentServer：agent_server / permissions / faulthandler-agentserver
+    │   │                                                  此进程中的 OpenJiuwen 日志也写入 agent_server
+    │   ├── worker/                             Worker：openjiuwen 全家族（jiuwen / llm / session / runner / server /
+    │   │                                                  team / sys_operation / tool / memory / context_engine /
+    │   │                                                  harness_providers）、jiuwen_memory、Worker 崩溃栈文件
+    │   ├── channel/                            网页端、命令行、桌面端：channel，以及 web/ 与 desktop/
+    │   ├── runtime/                            openjiuwen_runtime 包：openjiuwen_runtime
+    │   ├── video/                              全双工扩展与语音诊断的 jsonl
+    │   └── async_dump/                         各服务共用的现场快照（文件名带服务名）
     ├── runtime/                        【通用】 本机安装的运行时资产（含安装锁）
     │   ├── custom-agents/                      自定义 agent runtime（wheel + site-packages/）
     │   ├── npm/                                npm CLI（preserved/、installed/）
@@ -105,6 +108,7 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   ├── system_plugin_install_state.json    插件安装状态机（marketplace 扩展安装记录）
     │   └── system_plugin_recovery.json         系统插件恢复台账（附 .lock，独立恢复进程读；
     │                                           报告与台账为带锁的进程间协调文件，须落机器本地）
+    ├── builtin_extension_pkgs/         Application-managed system plugins
     ├── extension_pkgs/                 【通用】 已安装插件包本体（extensions.install_dir 配置；
     │                                           随数据根按 Pod 生命周期留存）
     ├── tokenizers/                     【通用】 tokenizer 下载缓存
@@ -152,8 +156,6 @@ config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
     │   └── runtime_state -> ../profile/runtime_state
     ├── workspace -> profile
     ├── agent -> profile/agent
-    │   ├── .logs -> ../../logs/agent          （agent 链落点内，物理位置 profile/agent/.logs）
-    │   └── process_cli_logs -> ../../logs/process_cli
     ├── application_plugins -> profile/application_plugins
     ├── .agent_teams -> profile/.agent_teams
     ├── .agent_history -> profile/.agent_history
@@ -166,11 +168,10 @@ config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
     ├── app_market -> profile/app_market
     ├── tasks -> profile/tasks
     ├── jiuwenmate -> profile/jiuwenmate
-    ├── .personal_context -> profile/.personal_context
-    └── logs/
-        └── logs -> core
+    └── .personal_context -> profile/.personal_context
 
-日志统一收敛到数据根 ``logs/`` 桶
+旧版本为日志建的兼容链接（profile/agent/.logs、profile/agent/process_cli_logs、
+logs/logs）不再保留：启动时只删除链接本身，链接指向的旧文件留在原来的位置。
 """
 
 
@@ -185,11 +186,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from ctypes import wintypes
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import portalocker
 
@@ -269,6 +271,7 @@ def set_user_home(path: Path, initialized: bool = False) -> None:
     # 重定向 home 的测试仍会解析到开发者自己的工作区，强制初始化还会
     # 删除真实的 ~/.jiuwenswarm/config 子目录。
     _workspace_base_dir = None
+    _forget_log_dirs()
 
 
 def get_user_workspace_dir() -> Path:
@@ -305,6 +308,7 @@ def reset_path_caches() -> None:
     _config_dir = None
     _workspace_dir = None
     _root_dir = None
+    _forget_log_dirs()
 
 
 # --- 包资源定位 ---
@@ -509,6 +513,23 @@ def get_profile_data_dir() -> Path:
     return get_user_workspace_dir() / _PROFILE_DIR_NAME
 
 
+def iter_enterprise_tenant_profile_dirs() -> list[tuple[str, Path]]:
+    """
+    枚举已存在的企业版租户 profile 目录，返回 ``(tenant_key, 目录 Path)``。
+
+    仅统计真实目录：跳过仅前缀同名的目录项、符号链接与非目录项，
+    供启动期按租户遍历派生数据使用。
+    """
+    prefix = _ENTERPRISE_TENANT_DIR_PREFIX
+    tenants: list[tuple[str, Path]] = []
+    for directory in get_profile_data_dir().glob(f"{prefix}*"):
+        key = directory.name[len(prefix):]
+        if not key or directory.is_symlink() or not directory.is_dir():
+            continue
+        tenants.append((key, directory))
+    return tenants
+
+
 def get_application_plugins_dir() -> Path:
     """
     获取运维部署的应用插件目录（profile 下 ``application_plugins/``）。
@@ -584,6 +605,11 @@ def get_extension_data_dir() -> Path:
     可覆盖默认落位，解析逻辑见 ``common/extension_config.py``。
     """
     return get_user_workspace_dir() / "extension"
+
+
+def get_builtin_extension_pkgs_dir() -> Path:
+    """Return the local, application-managed plugin directory."""
+    return get_user_workspace_dir() / "builtin_extension_pkgs"
 
 
 def get_extension_pkgs_dir() -> Path:
@@ -773,6 +799,11 @@ def get_agent_sessions_dir() -> Path:
     return get_agent_root_dir() / "sessions"
 
 
+def get_agent_sessions_index_dir() -> Path:
+    """Return the tenant-local derived project query index."""
+    return get_agent_root_dir() / "sessions_index"
+
+
 def get_default_project_workspace_dir() -> Path:
     """
     获取未绑定项目时的默认任务工作区。
@@ -951,68 +982,242 @@ def get_heartbeat_jobs_path() -> Path:
     return get_agent_home_dir() / "heartbeat_jobs.json"
 
 
-def get_logs_dir() -> Path:
-    """
-    日志根目录（数据根 logs/，系统态不共享），各组件桶经此派生。
+# --- 日志的位置 ---
+# config.yaml 的 logging 段可以改日志的位置：unified_dir 是所有日志的目录；每个目录一段，
+# 段名就是目录名，段里的 dir 是这个目录的位置。位置只在进程里读一次，改了要重启才生效。
 
-    组件桶：agent/（应用运行日志）、gateway/、core/（openjiwen 家族）、
-    runtime/（openjiuwen_runtime foundation）、video/、process_cli/。
-    运行日志为程序自维护数据：企业版容器内直接打印 stdout 由客户采集，
-    文件副本随数据根（Pod 本地存储）按 Pod 生命周期留存；个人版本机持久。
-    """
+# ``logs/`` 下的七个服务目录，也是 logging 段里可以写 ``dir`` 的七段。
+LOG_DIRECTORIES = ("launcher", "gateway", "server", "worker", "channel", "runtime", "video")
 
+# ``dir`` 的值不是一个位置：没有值、注释、""、''、~、null。
+_NO_DIRECTORY = r"(?![ \t\r]*(?:$|#|[\"']{2}[ \t\r]*(?:$|#)|(?i:~|null)[ \t\r]*(?:$|#)))"
+
+# logging 段里和日志位置有关的写法：``unified_dir`` 或 ``dir`` 写了位置，或者这一段是别的段的别名。
+# 模板里这两个键的值都是空的，这样的配置不用解析 YAML。
+_LOG_DIR_SETTING = re.compile(
+    rf"(?m)(?<!\w)(?:unified_)?dir[\"']?\s*:\s*{_NO_DIRECTORY}\S|\*[A-Za-z0-9_]+"
+)
+
+_logging_section_lock = threading.RLock()
+# (数据目录, logging 段给各个目录写的位置)；None 表示还没有读。换了数据目录就重新读。
+_configured_dirs: tuple[Path, dict[str, Path | None]] | None = None
+# 目录名 -> (数据目录, 这个目录最后用的位置)。
+_log_dirs: dict[str, tuple[Path, Path]] = {}
+# (数据目录, config.yaml 里设置的日志级别)；None 表示还没有读。换了数据目录就重新读。
+_configured_levels: tuple[Path, ConfiguredLogLevels] | None = None
+
+
+def _forget_log_dirs() -> None:
+    """丢掉已经读到的日志位置和日志级别，下次取目录或取级别时重新读 config.yaml。"""
+    global _configured_dirs, _configured_levels
+    with _logging_section_lock:
+        _configured_dirs = None
+        _configured_levels = None
+        _log_dirs.clear()
+
+
+def _logging_section_text(content: str) -> str | None:
+    """``config.yaml`` 的内容里 logging 段那一段文字；logging 没有单独成段时返回 None。"""
+    section = re.search(r'(?m)^(?:logging|["\']logging["\'])\s*:', content)
+    if section is None:
+        # A valid flow mapping need not have a standalone logging section.
+        return None
+    boundary = re.search(r"(?m)^[^\s#]", content[section.end():])
+    end = section.end() + boundary.start() if boundary else len(content)
+    return content[section.start():end]
+
+
+def parse_logging_section(content: str) -> dict[str, Any]:
+    """``config.yaml`` 的内容里的 logging 段；没有这一段，或者它不是一个映射时，返回空字典。"""
+    from ruamel.yaml import YAML
+
+    section = _logging_section_text(content)
+    if section is None:
+        data = YAML(typ="safe").load(content) or {}
+    else:
+        try:
+            data = YAML(typ="safe").load(section) or {}
+        except Exception:
+            # A logging alias may reference an anchor from another section.
+            data = YAML(typ="safe").load(content) or {}
+    if not isinstance(data, dict):
+        return {}
+    raw = data.get("logging")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _warn_logging_config(message: str, *args: object) -> None:
+    """Report configuration errors without calling handlers that resolve log paths."""
+    config_logger = logging.Logger(f"{__name__}.logging_config", level=logging.WARNING)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("[jiuwenswarm] %(message)s"))
+    config_logger.addHandler(handler)
+    try:
+        config_logger.warning(message, *args)
+    finally:
+        handler.close()
+
+
+def _log_dir_path(value: Any, key: str) -> Path | None:
+    """logging 段里写的一个位置；没写，或者写的不是字符串时，返回 None。相对路径接在数据目录后面。"""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        _warn_logging_config("logging.%s in config.yaml must be a path; it is not used", key)
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    location = Path(value).expanduser()
+    return location if location.is_absolute() else get_user_workspace_dir() / location
+
+
+def _read_configured_log_dirs() -> dict[str, Path | None]:
+    """从 ``config/config.yaml`` 的 logging 段读出各个目录的位置，没写的是 None。"""
+    dirs: dict[str, Path | None] = {"logs": None, **dict.fromkeys(LOG_DIRECTORIES)}
+    config = get_user_workspace_dir() / "config" / "config.yaml"
+    try:
+        content = config.read_text(encoding="utf-8") if config.is_file() else ""
+    except OSError as exc:
+        _warn_logging_config("cannot read %s; logs go to the default directories (%s)", config, exc)
+        return dirs
+    section = _logging_section_text(content)
+    if not _LOG_DIR_SETTING.search(section if section is not None else content):
+        return dirs
+    try:
+        settings = parse_logging_section(content)
+    except Exception as exc:
+        _warn_logging_config(
+            "cannot read the logging section of %s; logs go to the default directories (%s)", config, exc,
+        )
+        return dirs
+    dirs["logs"] = _log_dir_path(settings.get("unified_dir"), "unified_dir")
+    for name in LOG_DIRECTORIES:
+        entry = settings.get(name)
+        if isinstance(entry, dict):
+            dirs[name] = _log_dir_path(entry.get("dir"), f"{name}.dir")
+    return dirs
+
+
+def _configured_log_dirs() -> dict[str, Path | None]:
+    """logging 段给各个目录写的位置。每个数据目录只读一次，换了数据目录就重新读。"""
+    global _configured_dirs
+    workspace = get_user_workspace_dir()
+    with _logging_section_lock:
+        if _configured_dirs is None or _configured_dirs[0] != workspace:
+            _configured_dirs = (workspace, _read_configured_log_dirs())
+        return _configured_dirs[1]
+
+
+def _directory_usable(directory: Path) -> bool:
+    """这个位置能不能建出目录、能不能在里面写文件。"""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / f".write_probe_{os.getpid()}"
+        probe.touch()
+        probe.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def _log_dir(name: str, default: Path) -> Path:
+    """这个日志目录在这个进程里用的位置。
+
+    config.yaml 给了位置、这个位置又能用，就用它；否则用默认位置，并在控制台提示一句。
+    """
+    workspace = get_user_workspace_dir()
+    with _logging_section_lock:
+        cached = _log_dirs.get(name)
+        if cached is None or cached[0] != workspace:
+            location = default
+            configured = _configured_log_dirs().get(name)
+            if configured is not None:
+                if _directory_usable(configured):
+                    location = configured
+                else:
+                    _warn_logging_config(
+                        "log directory %s cannot be used; logs go to %s instead", configured, default,
+                    )
+            _log_dirs[name] = cached = (workspace, location)
+        return cached[1]
+
+
+def get_default_logs_dir() -> Path:
+    """数据目录下的 ``logs/``，不看 config.yaml。"""
     return get_user_workspace_dir() / "logs"
 
 
-def get_core_logs_dir() -> Path:
+def get_logs_dir() -> Path:
     """
-    openjiwen 全家族日志桶（``logs/core/``：jiuwen/llm/server/session 等）。
+    日志的上级目录。
+
+    默认是数据目录下的 ``logs/``。config.yaml 的 logging 段写了 ``unified_dir`` 时，
+    是它指定的目录；一个服务一个目录，各目录由本模块的 ``get_*_logs_dir`` 函数给出。
+    直接放在这个目录下的只有 async_dump/。运行日志为程序自维护数据：企业版
+    容器内直接打印 stdout 由客户采集，文件副本放在这个目录（Pod 本地存储）按
+    Pod 生命周期留存；个人版本机持久。
     """
-    return get_logs_dir() / "core"
+
+    return _log_dir("logs", get_default_logs_dir())
 
 
-def get_agent_logs_dir() -> Path:
+def get_launcher_logs_dir() -> Path:
     """
-    应用运行日志桶（数据根 ``logs/agent/``）。
+    启动器的日志目录（``logs/launcher/``）。
 
-    channel / agent_server / full / permissions / service_exits /
-    context_usage / runtime_diagnostics / async_dump / faulthandler /
-    jiuwen_memory 等应用侧日志一律经本函数派生，不得自行拼接；
-    core/、gateway/、process_cli/、video/ 等其他桶经 :func:`get_logs_dir` 派生。
+    启动器 ``jiuwenswarm-app`` 写在这里。它拉起的系统插件还原页面和启动器一样，
+    自己的运行日志在 ``logs/gateway/gateway.log`` 里；这里只有 service_exits.jsonl。
+    config.yaml 的 logging 段里 ``launcher`` 一段的 ``dir`` 可以改它的位置。
     """
-    
-    return get_logs_dir() / "agent"
+    return _log_dir("launcher", get_logs_dir() / "launcher")
 
 
-def get_runtime_logs_dir() -> Path:
+def get_server_logs_dir() -> Path:
     """
-    openjiuwen_runtime foundation 日志桶（``logs/runtime/``）。
+    AgentServer 的日志目录（``logs/server/``）：agent_server、permissions、
+    faulthandler-agentserver。AgentServer 进程里 openjiuwen 自己的日志也写进 agent_server.log，
+    这个目录下没有单独的 jiuwen.log。
+    config.yaml 的 logging 段里 ``server`` 一段的 ``dir`` 可以改它的位置。
     """
-    return get_logs_dir() / "runtime"
+    return _log_dir("server", get_logs_dir() / "server")
 
 
 def get_worker_logs_dir() -> Path:
     """
-    历史 Worker 输出日志集中目录（数据根 ``logs/worker-logs/``，系统态，Pod 本地）。
+    Worker 的日志目录（``logs/worker/``）：openjiuwen 全家族日志、jiuwen.log、
+    jiuwen_memory.log 和 Worker 的崩溃栈文件。
 
-    保留供显式使用集中路径的调用方兼容；Worker 启动默认使用 socket 父目录下的
-    ``worker-logs``，也可通过 ``JIUWEN_WORKER_LOG_DIR`` 指定。
+    Worker 的 stderr 日志和卡死快照不在这里，在 :func:`get_run_dir` 下的
+    ``worker-logs``，可通过 ``JIUWEN_WORKER_LOG_DIR`` 指定。
+    config.yaml 的 logging 段里 ``worker`` 一段的 ``dir`` 可以改它的位置。
     """
-    return get_logs_dir() / "worker-logs"
+    return _log_dir("worker", get_logs_dir() / "worker")
 
 
-def get_process_cli_logs_dir() -> Path:
+def get_channel_logs_dir() -> Path:
     """
-    CLI 按次诊断转储桶（``logs/process_cli/``）。
+    网页端、命令行、桌面端的日志目录（``logs/channel/``）：channel.log，
+    网页端的在 ``web/`` 下，桌面端的在 ``desktop/`` 下。
+    config.yaml 的 logging 段里 ``channel`` 一段的 ``dir`` 可以改它的位置。
     """
-    return get_logs_dir() / "process_cli"
+    return _log_dir("channel", get_logs_dir() / "channel")
+
+
+def get_runtime_logs_dir() -> Path:
+    """
+    openjiuwen_runtime 包的日志目录（``logs/runtime/``）。
+    config.yaml 的 logging 段里 ``runtime`` 一段的 ``dir`` 可以改它的位置。
+    """
+    return _log_dir("runtime", get_logs_dir() / "runtime")
 
 
 def get_video_logs_dir() -> Path:
     """
-    视频扩展事件流 jsonl 桶（``logs/video/``）。
+    全双工扩展（video_duplex）和语音诊断日志的目录（``logs/video/``）。
+    config.yaml 的 logging 段里 ``video`` 一段的 ``dir`` 可以改它的位置。
     """
-    return get_logs_dir() / "video"
+    return _log_dir("video", get_logs_dir() / "video")
 
 
 def get_runtime_dir() -> Path:
@@ -1028,18 +1233,180 @@ def get_runtime_dir() -> Path:
     return get_user_workspace_dir() / "runtime"
 
 
+def get_async_dump_dir() -> Path:
+    """
+    现场快照目录（``logs/async_dump/``）：启动器、网关、AgentServer、网页服务
+    四个进程共用，靠文件名里的服务名区分。它不属于哪个服务，只跟着 ``unified_dir`` 走。
+    """
+    return get_logs_dir() / "async_dump"
+
+
+def get_gateway_logs_dir() -> Path:
+    """
+    ``gateway.log`` 所在的目录（``logs/gateway/``），不看环境变量。
+    config.yaml 的 logging 段里 ``gateway`` 一段的 ``dir`` 可以改它的位置。
+    """
+    return _log_dir("gateway", get_logs_dir() / "gateway")
+
+
 def get_gateway_log_dir() -> Path:
     """
     获取 gateway 日志目录（数据根 ``logs/gateway/`` 桶）。
 
     可通过环境变量 ``AGENTOS_GATEWAY_LOG_DIR`` 指定独立目录（如 Linux 部署的
-    ``/var/log/agentos``）；gateway.log 及其轮转归档都落在该目录。
+    ``/var/log/agentos``）；gateway.log 及其轮转归档都落在该目录。没设这个环境变量时，
+    依次看 config.yaml 的 logging 段里 ``gateway`` 一段的 ``dir``、``unified_dir``，都没写时
+    是 ``logs/gateway/``。
     """
-    
+
     env_dir = os.getenv("AGENTOS_GATEWAY_LOG_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
-    return get_logs_dir() / "gateway"
+    return get_gateway_logs_dir()
+
+
+# --- 日志的级别 ---
+# config.yaml 的 logging 段可以给单个日志设置级别：写在日志所在目录的那一段里，键是文件名去掉后缀，
+# 例如 worker 段里的 llm。下面这张表列出能单独设置级别的日志：目录名 -> 文件名去掉后缀。
+# 读配置和检查配置都从这张表来，不在别处再写一遍这些名字。以后新增一个能设置级别的日志，只加到这里。
+LOG_LEVEL_FILES: dict[str, tuple[str, ...]] = {
+    "gateway": ("gateway",),
+    "server": ("agent_server", "permissions"),
+    "worker": (
+        "jiuwen", "llm", "session", "runner", "server", "team", "sys_operation", "tool", "memory",
+        "context_engine", "harness_providers", "jiuwen_memory", "security", "moa_jev", "moa_reference",
+    ),
+    "channel": ("channel", "jiuwen", "ws-dev", "desktop"),
+    "runtime": ("openjiuwen_runtime",),
+}
+
+# 以前的写法：gateway、channel、agent_server 的级别直接写在 logging 段的最外面，等价于写在各自的目录那一段里。
+_LEGACY_LOG_LEVELS = {
+    "gateway": ("gateway", "gateway"),
+    "channel": ("channel", "channel"),
+    "agent_server": ("server", "agent_server"),
+}
+
+
+class ConfiguredLogLevels:
+    """config.yaml 的 logging 段里和级别有关的内容。
+
+    ``default`` 是 ``level`` 这一项，是没有单独写级别的日志用的级别。
+    ``console`` 是 ``console_level``，没写时和 ``default`` 相同。
+    ``levels`` 是单独写了级别的日志，键是 (目录名, 文件名去掉后缀)。
+    """
+
+    def __init__(
+        self,
+        default: int = logging.INFO,
+        console: int | None = None,
+        levels: Mapping[tuple[str, str], int] | None = None,
+    ) -> None:
+        self.default = default
+        self.console = default if console is None else console
+        self.levels: dict[tuple[str, str], int] = dict(levels or {})
+
+    def of(self, directory: str, name: str) -> int:
+        """一个日志的级别：单独写了就用它自己的，没写用 ``level``。"""
+        return self.levels.get((directory, name), self.default)
+
+
+def _log_level_of(value: Any) -> int | None:
+    """一个写成级别名的值对应的级别；不是一个级别名时返回 None。"""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    if isinstance(value, int):
+        return value
+    level = logging.getLevelName(value.strip().upper())
+    return level if isinstance(level, int) else None
+
+
+def resolve_log_levels(section: Mapping[str, Any]) -> ConfiguredLogLevels:
+    """从 logging 段的内容里读出级别设置。
+
+    日志的名字不认识，或者级别名写错了，这一项不采用，并在控制台提示一句。
+    """
+    written = section.get("level")
+    default = logging.INFO if written is None or written == "" else _log_level_of(written)
+    if default is None:
+        _warn_logging_config("logging.level in config.yaml is not a log level; INFO is used")
+        default = logging.INFO
+    console = _log_level_of(section.get("console_level")) if section.get("console_level") not in (None, "") else None
+    levels: dict[tuple[str, str], int] = {}
+
+    def take(directory: str, name: str, value: Any, key: str) -> None:
+        level = _log_level_of(value)
+        if level is None:
+            _warn_logging_config("logging.%s in config.yaml is not a log level; it is not used", key)
+        elif name not in LOG_LEVEL_FILES.get(directory, ()):
+            _warn_logging_config(
+                "logging.%s in config.yaml is not the name of a log whose level can be set; it is not used", key,
+            )
+        else:
+            levels[(directory, name)] = level
+
+    for directory in LOG_LEVEL_FILES:
+        entry = section.get(directory)
+        if isinstance(entry, Mapping):
+            for name, value in entry.items():
+                if name != "dir":
+                    take(directory, str(name), value, f"{directory}.{name}")
+    for key, (directory, name) in _LEGACY_LOG_LEVELS.items():
+        value = section.get(key)
+        if value is not None and not isinstance(value, Mapping):
+            take(directory, name, value, key)
+    return ConfiguredLogLevels(default, console, levels)
+
+
+def _read_configured_log_levels(workspace: Path) -> ConfiguredLogLevels:
+    config = workspace / "config" / "config.yaml"
+    try:
+        content = config.read_text(encoding="utf-8") if config.is_file() else ""
+    except OSError as exc:
+        _warn_logging_config("cannot read %s; logs use the default levels (%s)", config, exc)
+        return ConfiguredLogLevels()
+    try:
+        return resolve_log_levels(parse_logging_section(content))
+    except Exception as exc:
+        _warn_logging_config(
+            "cannot read the logging section of %s; logs use the default levels (%s)", config, exc,
+        )
+        return ConfiguredLogLevels()
+
+
+def configured_log_levels() -> ConfiguredLogLevels:
+    """数据目录的 config.yaml 里设置的日志级别。每个数据目录只读一次，换了数据目录就重新读。"""
+    global _configured_levels
+    workspace = get_user_workspace_dir()
+    with _logging_section_lock:
+        if _configured_levels is None or _configured_levels[0] != workspace:
+            _configured_levels = (workspace, _read_configured_log_levels(workspace))
+        return _configured_levels[1]
+
+
+_LOGS_DIR_FUNCTIONS = {
+    "launcher": get_launcher_logs_dir,
+    "gateway": get_gateway_logs_dir,
+    "server": get_server_logs_dir,
+    "worker": get_worker_logs_dir,
+    "channel": get_channel_logs_dir,
+    "runtime": get_runtime_logs_dir,
+    "video": get_video_logs_dir,
+}
+
+
+def log_level_for_file(path: str | Path) -> int | None:
+    """一个日志文件的级别：按它所在的目录和文件名，从 config.yaml 里查。
+
+    文件在哪个日志目录下（包括它的下级目录），就用那个目录那一段里的配置项；没写就用 ``level``。
+    不在七个日志目录下的文件返回 None。
+    """
+    target = os.path.normcase(os.path.abspath(os.fspath(path)))
+    for directory, function in _LOGS_DIR_FUNCTIONS.items():
+        root = os.path.normcase(os.path.abspath(os.fspath(function())))
+        if target.startswith(root.rstrip(os.sep) + os.sep):
+            return configured_log_levels().of(directory, Path(target).stem)
+    return None
 
 
 def get_run_dir() -> Path:
@@ -1247,7 +1614,9 @@ def _win32_kill_process_tree(pid: int, name: str = "") -> bool:
 
 _LEGACY_LAYOUT_MARKERS = (
     # 旧布局残留标志：任一项真实存在（非链接）说明仍有数据待迁移；
-    # 注意 logs/ 是新布局本体目录，不在标志内。
+    # 注意 logs/ 是新布局本体目录，不在标志内。旧日志目录（数据根下的
+    # .logs）不再迁移，也不算在内：算的话，留着它的机器每次启动都会先去
+    # 结束占用数据目录里文件的进程（见 _win32_release_workspace_locks）。
     "workspace",
     "agent",
     "application_plugins",
@@ -1256,7 +1625,6 @@ _LEGACY_LAYOUT_MARKERS = (
     "runtime_state",
     "config/runtime_state",
     ".checkpoint",
-    ".logs",
 )
 
 # 迁移单飞锁：并发入口（jiuwenswarm-start 的 app/web 兄弟子进程、双开的 exe）
@@ -1624,7 +1992,8 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 兼容链接为目录 Junction，创建无需符号链接特权，标准用户零提权可完成。
     _win32_release_workspace_locks(root)
 
-    # 旧平铺 .checkpoint/.logs 搬运（幂等）先于 profile 搬迁执行
+    _remove_stale_log_compat_links(root)
+    # 旧平铺 .checkpoint 搬运（幂等）先于 profile 搬迁执行
     _migrate_legacy_checkpoint_and_logs()
 
     profile = get_profile_data_dir()
@@ -1691,12 +2060,7 @@ def _do_migrate_profile_data_root_layout() -> None:
     _move(root / "rsi", profile / "rsi")
     _move(root / "tasks", profile / "tasks")
     _move(root / "jiuwenmate", profile / "jiuwenmate")
-    # 既有版本的 process_cli 诊断在 agent/process_cli_logs（agent 树内）：
-    # 随 agent 整树迁入后，吸收进 logs/process_cli 桶并在老位置留链接。
-    legacy_process_cli_logs = profile / "agent" / "process_cli_logs"
-    if legacy_process_cli_logs.is_dir() and not is_migration_link(legacy_process_cli_logs):
-        _absorb_tree(legacy_process_cli_logs, get_process_cli_logs_dir())
-        _prune_empty_tree(legacy_process_cli_logs)
+    _move(root / "cli_trusted_dirs_state.json", profile / "cli_trusted_dirs_state.json")
     _move(root / _PERSONAL_CONTEXT_DIR_NAME, get_personal_context_dir())
 
     # 2.3) 旧 symphony 子目录搬入新版 runtime/ 根（agent 树迁入后执行）：
@@ -1727,43 +2091,17 @@ def _do_migrate_profile_data_root_layout() -> None:
             _absorb_tree(entry, profile / entry.name)
         _prune_empty_tree(stray_workspace)
 
-    # 4) 散落日志归位 logs/ 桶：agent/.logs → logs/agent，logs/logs → logs/core
-    moved_agent_root = profile / "agent"
-    legacy_agent_logs = moved_agent_root / ".logs"
-    if legacy_agent_logs.is_dir() and not is_migration_link(legacy_agent_logs):
-        _absorb_tree(legacy_agent_logs, get_agent_logs_dir())
-        _prune_empty_tree(legacy_agent_logs)
-    stray_logs = root / "logs"
-    if stray_logs.is_dir() and not is_migration_link(stray_logs):
-        for entry in sorted(stray_logs.iterdir()):
-            if entry.name == "logs":
-                # openjiwen core 家族日志（run/、interface/、performance/）
-                _absorb_tree(entry, get_core_logs_dir())
-            elif entry.is_dir():
-                bucket = get_logs_dir() / entry.name
-                # 活跃桶自吸收守卫：entry 与目标桶解析为同一路径（如本次运行
-                # 刚创建的 logs/agent、logs/process_cli），说明该桶已是新规范
-                # 本体——沿树吸收会把正在写入的日志当作"内容一致的重复"
-                # unlink 掉，必须跳过。
-                if bucket.resolve() == entry.resolve():
-                    continue
-                _absorb_tree(entry, bucket)
-            else:
-                _migrate_absorb_file(entry, get_logs_dir() / entry.name)
-        # This is also the live log root. Other processes can be between
-        # mkdir and FileHandler.open, so never prune its prepared buckets.
-
     # 5) 老路径兼容目录链接（降级兼容，见 _ensure_legacy_compat_dir_links）
     _ensure_legacy_compat_dir_links(root)
 
 
 def _migrate_legacy_checkpoint_and_logs() -> None:
     """
-    迁移更早期平铺在数据根的 ``.checkpoint`` / ``.logs``。
+    迁移更早期平铺在数据根的 ``.checkpoint``。
 
     - ``.checkpoint``（业务态）→ ``profile/agent/``
-    - ``.logs``（系统日志）→ ``logs/agent/``
 
+    旧日志（数据根下的 ``.logs``、``agent\\.logs``）不搬迁，留在原来的位置。
     幂等：仅当旧路径存在且新路径不存在时搬迁；先于 profile 整体搬迁执行。
     """
 
@@ -1774,7 +2112,6 @@ def _migrate_legacy_checkpoint_and_logs() -> None:
 
     workspace = get_user_workspace_dir()
     _move_if_absent(workspace / ".checkpoint", get_checkpoint_dir())
-    _move_if_absent(workspace / ".logs", get_agent_logs_dir())
 
 
 def _migrate_legacy_symphony_layout() -> None:
@@ -1888,43 +2225,38 @@ def _ensure_legacy_compat_dir_links(workspace_dir: Path, *, require_target: bool
             tgt.mkdir(parents=True, exist_ok=True)
         _ensure_compat_dir_link(workspace_dir / old_name, target)
     ensure_config_runtime_state_compat_link(workspace_dir, require_target=require_target)
-    _ensure_log_compat_dir_links(workspace_dir, require_target=require_target)
 
 
-_LOG_COMPAT_LINKS = (
-    # (link 相对 workspace_dir, 挂载桶名)：
-    # 老版本（回滚后）的日志写入点 → 新收敛的 logs/ 桶，保证日志查询连续
-    (Path(_PROFILE_DIR_NAME) / "agent" / ".logs", "agent"),
-    (Path(_PROFILE_DIR_NAME) / "agent" / "process_cli_logs", "process_cli"),
+# 旧版本为日志建的三条兼容链接（相对数据根）。日志改按服务分目录后不再创建，
+# 启动时把还留着的链接删掉；旧日志文件留在原来的位置。
+_STALE_LOG_COMPAT_LINKS = (
+    Path(_PROFILE_DIR_NAME) / "agent" / ".logs",
+    Path(_PROFILE_DIR_NAME) / "agent" / "process_cli_logs",
+    Path("logs") / "logs",
 )
 
 
-def _ensure_log_compat_dir_links(workspace_dir: Path, *, require_target: bool = True) -> None:
+def _remove_stale_log_compat_links(root: Path) -> None:
     """
-    日志收敛的老路径兼容链接（回滚后老版本日志汇入新桶）。
+    删除旧版本留下的日志兼容链接。
 
-    既有版本的日志是分散的：主运行日志 agent/.logs、process_cli 诊断
-    agent/process_cli_logs、openjiwen core 家族（cwd=数据根时代）logs/logs。
-    新方案收敛到 logs/{agent,process_cli,core,…}；回滚后的老版本仍按老
-    位置写——在老位置放目录链接指入新桶，日志查询不断档。桶目录不存在
-    时先创建（否则悬挂链接会让老版本写日志直接失败）。
+    只删链接本身：这些位置上如果是真实的目录或文件，那是旧数据，不动。
+    Windows 上的目录联接必须用 ``os.rmdir`` 删，递归删除目录会把它指向的
+    目录里的文件一起删掉。
     """
-
-    logs_root = workspace_dir / "logs"
-    logs_root.mkdir(parents=True, exist_ok=True)
-    for link_rel, bucket in _LOG_COMPAT_LINKS:
-        bucket_dir = logs_root / bucket
-        bucket_dir.mkdir(parents=True, exist_ok=True)
-        # 老位置经 agent 兼容链接已落在 profile/agent/ 下：
-        # <root>/profile/agent/.logs → ../../logs/agent
-        # （悬挂链接会让老版本写日志直接失败，故目标桶先建、父目录先建）
-        link = workspace_dir / link_rel
-        link.parent.mkdir(parents=True, exist_ok=True)
-        _ensure_compat_dir_link(link, Path("..") / ".." / "logs" / bucket)
-    # 老版本 openjiwen core 家族按 cwd=数据根写 logs/logs → logs/core
-    core_dir = logs_root / "core"
-    core_dir.mkdir(parents=True, exist_ok=True)
-    _ensure_compat_dir_link(logs_root / "logs", Path("core"))
+    for relative in _STALE_LOG_COMPAT_LINKS:
+        link = root / relative
+        try:
+            if not is_migration_link(link):
+                continue
+            if stat.S_ISDIR(link.lstat().st_mode):
+                os.rmdir(link)
+            else:
+                os.unlink(link)
+        except OSError as exc:
+            logger.warning("[Compat] could not remove stale log link %s: %s", link, exc)
+            continue
+        logger.info("[Compat] removed stale log compat link: %s", link)
 
 
 def _is_win32_junction(path: Path) -> bool:
@@ -1948,6 +2280,63 @@ def _remove_dir_link(path: Path) -> None:
         os.rmdir(path)  # junction 是目录 reparse point：rmdir 仅删链接本身
     else:
         path.unlink()
+
+
+def _record_link_creation(link: Path, target_abs: Path, link_type: str) -> None:
+    """把链接创建信息追加到 ``logs/link_inventory.txt``（路径从数据根起记，含数据根锚段）.
+
+    背景：
+    - 客户/测试把 ``.jiuwenswarm`` 打成 Zip 包送开发重现问题时，Zip 归档会把
+      junction/symlink 展平成普通目录，链接拓扑随之丢失。
+    - 这份清单位于 ``logs/`` 下，会随包一起带回来，开发侧据此还原打包时的链接布局。
+
+    记录约定：
+    - 路径从数据根自身开始，保留数据根名字本身作为锚段（通常是 ``.jiuwenswarm``）；
+      锚段之前的客户目录一律不落盘，避免暴露客户目录信息。
+    - 链接目标约定始终在数据根内；解析到数据根之外（含 Windows 跨盘符）即属异常：
+      记作 ``(external)`` 并打 warning 日志。
+
+    失败处理：
+    - 记录失败一律吞掉，诊断绝不能破坏链接创建或迁移。
+    """
+    try:
+        from datetime import datetime, timezone
+
+        root = get_user_workspace_dir()
+        real_root = root.resolve()
+
+        def _rel(path: Path) -> str:
+            canonical = Path(os.path.realpath(path.parent)) / path.name
+            try:
+                rel = os.path.relpath(str(canonical), str(real_root))
+            except ValueError:
+                # Windows 上目标与数据根不同盘符时 relpath 会抛 ValueError，视为数据根之外
+                rel = None
+            if rel is None or rel == ".." or rel.startswith(".." + os.sep):
+                # 约定链接目标总在数据根内；外部即异常，warning 留痕并标记 (external)
+                logger.warning(
+                    "[Compat] link path resolves outside the data root: %s", path
+                )
+                return "(external)"
+            return f"{root.name}/{rel.replace(os.sep, '/')}"
+
+        line_format = "{0:<20} | {1:<8} | {2} -> {3}\n"
+        line = line_format.format(
+            datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
+            link_type,
+            _rel(link),
+            _rel(target_abs),
+        )
+        inventory = get_logs_dir() / "link_inventory.txt"
+        inventory.parent.mkdir(parents=True, exist_ok=True)
+        first = not inventory.exists()
+        with portalocker.Lock(str(inventory), mode="a", timeout=2) as stream:
+            if first:
+                # 列名行与数据行共用同一格式串：前两列固定 20/8 列宽，天然左对齐
+                stream.write(line_format.format("timestamp", "type", "link", "target"))
+            stream.write(line)
+    except Exception:  # noqa: BLE001 - diagnostics must never break migration
+        logger.debug("link inventory record failed", exc_info=True)
 
 
 def _ensure_compat_dir_link(link: Path, target: Path) -> None:
@@ -2000,6 +2389,7 @@ def _ensure_compat_dir_link(link: Path, target: Path) -> None:
         try:
             _winapi.CreateJunction(str(target_abs), str(link))
             logger.info("[Compat] linked legacy path: %s -> %s", link, target)
+            _record_link_creation(link, target_abs, "junction")
         except (OSError, ValueError) as exc:
             raise WorkspaceMigrationError(
                 f"failed to create compat junction {link} -> {target}: {exc}"
@@ -2041,6 +2431,7 @@ def _ensure_compat_dir_link(link: Path, target: Path) -> None:
             raise WorkspaceMigrationError(
                 f"failed to swap in staged compat link {link}: {exc}"
             ) from exc
+        _record_link_creation(link, target_abs, "symlink")
     elif link.exists():
         # 老位置仍是真实路径：迁移未完成，链接会遮蔽数据
         return
@@ -2048,6 +2439,7 @@ def _ensure_compat_dir_link(link: Path, target: Path) -> None:
         try:
             link.symlink_to(target, target_is_directory=True)
             logger.info("[Compat] linked legacy path: %s -> %s", link, target)
+            _record_link_creation(link, target_abs, "symlink")
         except (OSError, NotImplementedError) as exc:
             raise WorkspaceMigrationError(
                 f"failed to create compat link {link} -> {target}: {exc}"
@@ -2084,12 +2476,13 @@ __all__ = [
     "get_agent_home_dir",
     "get_app_market_dir",
     "get_application_plugins_dir",
-    "get_agent_logs_dir",
-    "get_core_logs_dir",
-    "get_process_cli_logs_dir",
     "get_worker_logs_dir",
     "get_runtime_logs_dir",
     "get_video_logs_dir",
+    "get_async_dump_dir",
+    "get_channel_logs_dir",
+    "get_launcher_logs_dir",
+    "get_server_logs_dir",
     "get_agent_memory_dir",
     "get_agent_root_dir",
     "get_agent_sessions_dir",
@@ -2121,6 +2514,7 @@ __all__ = [
     "get_jiuwenmate_dir",
     "get_designer_dir",
     "get_extension_data_dir",
+    "get_builtin_extension_pkgs_dir",
     "get_extension_pkgs_dir",
     "get_extensions_dir",
     "get_jiuwenmate_dir",

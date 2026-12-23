@@ -1,6 +1,6 @@
 # 会话查询事件公共协议
 
-最近修订 2026-12-07。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。
+最近修订 2026-12-22。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。session.metadata 沿用公共查询链，字段见 S_27。
 
 ## 1. 能力、粒度与调用位置
 
@@ -16,10 +16,11 @@
 | session.turns | {}（无参数） | int 或 None |
 | session.usage | 可选 breakdown/columns | dict |
 | session.state | {}（无参数） | SessionStateView 或 None；当前宿主运行快照 |
+| session.metadata | {}（无参数） | dict 或 None，当前会话已保存的公开资料 |
 
 ## 2. 事件参数与可信上下文
 
-除 usage 外的七个无参数事件输入必须为空 Mapping，不能添加 session_id/cwd/model/origin。usage 仅接受 breakdown/columns：breakdown 为 summary/full；columns 为正整数且不是 bool。初始参数为只读映射；USER 改写 usage 参数应复制成新对象并传 next，所有参数在 next 边界重新验证。Matcher 只在 trigger 初始匹配，参数改写不重新匹配。
+除 usage 外的无参数事件输入必须为空 Mapping，不能添加 session_id/cwd/model/origin。usage 仅接受 breakdown/columns：breakdown 为 summary/full；columns 为正整数且不是 bool。初始参数为只读映射；USER 改写 usage 参数应复制成新对象并传 next，所有参数在 next 边界重新验证。Matcher 只在 trigger 初始匹配，参数改写不重新匹配。
 
 | 字段 / 对象 | 类型 / 默认 | 谁提供 | 准确含义 | 怎么填写或消费 |
 | --- | --- | --- | --- | --- |
@@ -39,7 +40,9 @@ current_query_origin 是 Server 的辅助函数，返回冻结的 SessionQueryOr
 
 事件输出必须是只含 value 或只含 deny 的映射；不允许裸值、同时包含两键、None 整体返回或未知键。数据需为有限、可复制的 JSON 兼容结构；各查询按专项 spec 验证 value。比如 cwd 的成功未知是 {'value': None}，messages 的成功空数组是 {'value': []}。普通 Ops 调用者只收到 value。
 
-deny 转 SessionQueryDenied(code=DENIED, reason=原原因)。普通 USER/BUILTIN 抛错、无效输出按 Core 隔离规则处理，可能继续默认 CORE；不能用抛错代替有业务意义的拒绝。CORE/框架故障及取消传播，不把错误包装成成功空值。调用者若不捕获其 Ops 错误，外层 USER 也遵循原事件故障隔离，不能把外层继续当作查询成功。
+deny 转 SessionQueryDenied(code=DENIED, reason=原原因)。普通 USER/BUILTIN 抛错、无效输出按 Core 隔离规则处理，可能继续默认 CORE；不能用抛错代替有业务意义的拒绝。CORE/框架故障及取消传播，不把错误包装成成功空值。
+
+嵌套查询在事件分发中抛出的异常可能直接传出外层 Handler。显式 deny 则在查询事件返回后才由 Ops 转为 SessionQueryDenied。需要自行响应查询失败的命令应捕获 SessionQueryError（含 SessionQueryDenied），不能依赖外层 Handler 被跳过后自动回退。例如 `/session_state` 只返回错误码，不执行原生命令。
 
 ## 4. 结果视图、顺序与重入
 
@@ -57,6 +60,7 @@ USER 可在 next 前后增加操作、返回合法替代值或明确拒绝；BUI
 - messages：[S_06](S_06_session-history-ops.md)，无参数数组；产品分页服务保留在内部
 - turns/usage：[S_07](S_07_session-usage-ops.md)，usage 对齐 context/rateLimits/可选 cost
 - state：[S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md)，已有会话当前宿主运行快照；不是状态变更通知
+- metadata 见 [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md)，仅暴露公开字段的独立副本。
 
 Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，口径见 [S_07](S_07_session-usage-ops.md)。其他查询、`append` 和 `files/read_file` 沿用其现有宿主范围。
 
@@ -95,6 +99,7 @@ Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，
 | session.turns | [F_20](../features/F_20_session-turns.md) | [S_07](S_07_session-usage-ops.md) |
 | session.usage | [F_17](../features/F_17_session-usage.md) | [S_07](S_07_session-usage-ops.md) |
 | session.state | [F_20261207_1540_session-state](../../../../.agents/agent-docs/features/F_20261207_1540_session-state.md) | [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md) |
+| session.metadata | [F_20261214_1744_session-metadata](../../../../.agents/agent-docs/features/F_20261214_1744_session-metadata.md) | [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
 
 逐项字段、用户案例和独立验收在各 feature 维护；共享历史实施记录见[EXTV2-22 历史验证记录](../designs/extensions-v2-development-plan.md#extv2-22-七项查询事件化历史验证记录)，编号沿革见[文档编号映射](../designs/extensions-v2-development-plan.md#extv2-22-文档编号映射)。历史验证保留原日期和范围，本次文档整理不构成业务、模型或浏览器测试的新结果。
 

@@ -30,7 +30,11 @@ import { SourceManagerModal } from '../../features/SourceManagerModal';
 import { SkillNetSearchModal } from '../../features/SkillNetSearchModal';
 import { ClawHubSearchModal } from '../../features/ClawHubSearchModal';
 import { TeamSkillsHubModal } from '../../features/TeamSkillsHubModal';
-import { normalizeSkillNetUrl, resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
+import {
+  builtinCapabilityForMarketplaceSkill,
+  normalizeSkillNetUrl,
+  resolveMarketplaceInstalledLocalName,
+} from '../../utils/skillNetUrl';
 import { computeMySkills, filterEnabledMySkills } from '../../utils/mySkills';
 import { Switch } from '../Switch';
 import {
@@ -61,7 +65,7 @@ import {
   visibleBatchUninstallableSkills,
   type BatchUninstallResultItem,
 } from './skillBatchUninstall';
-import { FilterDropdown, MySkillGoTryButton, TopAnchorTooltip } from './SkillPanelWidgets';
+import { FilterDropdown, MySkillGoTryButton } from './SkillPanelWidgets';
 import { SkillToasts } from './SkillToasts';
 import { SkillGraphTab } from './SkillGraphTab';
 import { MarketplaceView } from './MarketplaceView';
@@ -308,7 +312,6 @@ export function SkillPanel({
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
   const [exportingSkill, setExportingSkill] = useState(false);
-  const [synthesizeTooltip, setSynthesizeTooltip] = useState<{ left: number; top: number } | null>(null);
 
   // 企业版：模板未开启「上传本地Skill」时关闭已打开的上传弹窗。
   useEffect(() => {
@@ -600,7 +603,11 @@ export function SkillPanel({
                   })
                 : `${data.detail || t('skills.errors.installFailed')}\n${t('skills.overwriteConfirm')}`;
             const overwrite = window.confirm(confirmText);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 同上：confirm 被浏览器拦截时静默返回 false，这里补可见反馈。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             force = true;
             continue;
           }
@@ -790,7 +797,12 @@ export function SkillPanel({
   }, []);
 
   // 新建会话并将技能选中到输入框：只有集群技能进集群模式，其余（普通技能、技能包等）固定单 agent
-  const handleGoToChat = useCallback((skillName: string, skillType?: string, resetAttachmentDrafts = false) => {
+  const handleGoToChat = useCallback((
+    skillName: string,
+    skillType?: string,
+    resetAttachmentDrafts = false,
+    capability?: string,
+  ) => {
     window.dispatchEvent(
       new CustomEvent('jiuwen:new-conversation', {
         detail: {
@@ -798,6 +810,9 @@ export function SkillPanel({
           mode: skillType === 'swarm_skill' ? ('team' as const) : ('agent' as const),
           preserveDraft: true,
           resetAttachmentDrafts,
+          ...(capability
+            ? { metadata: { scene: 'use_builtin_capability', capability } }
+            : {}),
         },
       }),
     );
@@ -807,9 +822,15 @@ export function SkillPanel({
     (skill: MarketplacePluginItem) => {
       const localName = resolveMarketplaceInstalledLocalName(skill, skills, installedSkillNames);
       if (localName) {
+        const capability = builtinCapabilityForMarketplaceSkill(skill, localName);
         return {
           icon: <NewConversationIcon aria-hidden />,
-          onClick: () => handleGoToChat(localName, skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined),
+          onClick: () => handleGoToChat(
+            localName,
+            skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined,
+            false,
+            capability,
+          ),
           tooltip: t('skills.actions.goTry'),
         };
       }
@@ -1023,7 +1044,12 @@ export function SkillPanel({
             const overwrite = confirmOverwrite
               ? await confirmOverwrite(confirmMessage)
               : window.confirm(confirmMessage);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 浏览器拦截重复 confirm 时会静默返回 false，必须给出可见反馈，
+              // 避免“无成功也无失败”的静默卡死（改自真实故障复盘）。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             data = await doImport(true);
           } else {
             throw error;
@@ -2181,7 +2207,6 @@ export function SkillPanel({
           onClose={() => setDocToSkillModalOpen(false)}
         />
       )}
-      {synthesizeTooltip && <TopAnchorTooltip pos={synthesizeTooltip} text={t('skills.actions.synthesizeTooltip')} />}
       {batchConfirmOpen ? (
         <ConfirmDialog
           title={t('skills.batchUninstall.confirmTitle')}
@@ -2324,7 +2349,6 @@ export function SkillPanel({
           onEvolutionDeleteEntry={handleEvolutionDeleteEntry}
           rebuildLoading={rebuildLoading}
           onRebuild={handleRebuild}
-          setSynthesizeTooltip={setSynthesizeTooltip}
           onBack={handleBackOneLevel}
           onEditSkill={handleEditSkill}
           onUninstall={handleUninstall}

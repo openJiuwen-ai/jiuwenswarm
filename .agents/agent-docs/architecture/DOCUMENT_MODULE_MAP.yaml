@@ -2294,13 +2294,17 @@ documents:
         - agent-plugin-runtime
         reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
   specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md:
-    source_sha256: a632641434178cb63a278699a286fc71741323d0d908b71d34d8f75d082737d4
+    source_sha256: f7e578db4e19f9c2b35c844298e11335f084319dc28bb736b26a92e767b9290d
     references:
       jiuwenswarm/server/runtime/agent_adapter:
         disposition: mapped
         targets:
         - agent-plugin-runtime
         reason: 复核：新增 TUI 管理和 IM 权限边界仍复用 agent-memory-plugin、plugin_runtime.py 与 Memory Rail 生命周期，适配器声明继续关联 agent-plugin-runtime，不归为应用扩展或 V2 包管理。
+    associations:
+    - targets:
+      - tenant-management
+      reason: 企业版外部 HTTP 记忆使用租户上下文确定身份，按租户工作区播种插件。
   bugfix/jiuwenswarm/server/B_20261031_1042_pr9317-review.md:
     source_sha256: e62211daae9c35e4023344fe83756f955c91e61d8518145645da91b4694ee964
     references:

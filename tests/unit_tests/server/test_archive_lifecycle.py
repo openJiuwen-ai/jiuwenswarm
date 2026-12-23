@@ -2731,3 +2731,126 @@ async def test_stuck_mailbox_consumers_release_finalizer_slots(
         await asyncio.gather(*consumers, return_exceptions=True)
         await service.close()
         await mailbox.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offline", [False, True], ids=["worker", "offline-gateway"])
+async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager(archive, tmp_path, monkeypatch, offline):
+    import hashlib
+    import shutil
+
+    from jiuwenswarm.server.runtime import offline_session_cleanup, tool_revert_runtime as revert
+
+    service, create, _, runtime = archive
+    session_id = "snapshots-a"
+    session_dir = create(session_id)
+    work = tmp_path / "orders"
+    work.mkdir()
+    (work / "order.txt").write_text("keep")
+    data = tmp_path / "tool-revert"
+    monkeypatch.setattr(revert, "storage_dir", lambda: data)
+    monkeypatch.setattr(revert, "_KV_STORE", None)
+    monkeypatch.setattr(revert, "_SESSIONS", {})
+    manager = revert._persisted_manager(session_id)
+    manager.bind_workspace(work, sandboxed=False)
+    inner = SimpleNamespace(get_session_id=lambda: "different-core-id")
+    await manager.begin_round(inner, None, "inventory")
+    await manager.end_round(inner)
+    await manager._baseline_task  # The first scan copies files in the background.
+    await manager._revert_store().add_note("different-core-id", "stored note")
+    assert manager.release_session("different-core-id")
+    assert await revert.has_stored_session(session_id)
+    objects = data / "objects" / hashlib.sha256(session_id.encode()).hexdigest()
+    assert any(p.is_file() for p in objects.rglob("*"))
+    await service.session(session_id, "archive", "web")
+    await service.session(session_id, "unarchive", "web")
+    assert objects.is_dir() and await revert.has_stored_session(session_id)
+
+    async def remove(*, session_id, channel_id):
+        shutil.rmtree(session_dir)
+        return SimpleNamespace(ok=True)
+
+    runtime.delete_session.side_effect = remove
+    runtime.close = AsyncMock()
+    monkeypatch.setattr(offline_session_cleanup, "AgentRuntime", lambda **kw: runtime)
+    monkeypatch.delenv(revert.ENV_FLAG, raising=False)
+    with monkeypatch.context() as m:
+        # Lose the worker between reclaiming files and committing the KV deletion.
+        m.setattr(type(manager._revert_store()), "delete_session", AsyncMock(side_effect=OSError("disk busy")))
+        if offline:
+            result = await offline_session_cleanup.delete_offline_session(channel_id="web", session_id=session_id)
+            assert not result.ok and result.recovery_required
+        else:
+            assert (await service.session(session_id, "delete", "web"))["accepted"]
+    op = lc.state("session", session_id)["operation"]
+    assert op["runtime_deleted"] and op["status"] == "failed" and op["phase"] == "cleanup_revert"
+    assert not session_dir.exists() and not objects.exists() and await revert.has_stored_session(session_id)
+
+    resumed = SessionArchiveService(runtime)
+    await resumed._finalize_session(session_id, "delete", "web", "default", None)
+    assert lc.state("session", session_id)["operation"]["status"] == "completed"
+    assert not await revert.has_stored_session(session_id)
+    assert not await manager.list_rounds("different-core-id")
+    assert (work / "order.txt").read_text() == "keep"
+    runtime.delete_session.assert_awaited_once()
+
+
+@pytest.fixture
+def eval_archive(archive, monkeypatch, tmp_path):
+    from jiuwenswarm.common import eval_sessions
+
+    registry = tmp_path / "registry"
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(registry))
+    monkeypatch.setattr(eval_sessions, "get_agent_sessions_dir", lambda: tmp_path / "agent" / "sessions")
+    monkeypatch.setattr(eval_sessions, "_recent", type(eval_sessions._recent)())
+    return registry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persisted, sid", [
+    (False, "web_eval"), (True, "web_eval"), (False, "web+eval"), (True, "a" * 60),
+])
+async def test_delete_evaluation_removes_only_its_workspace(archive, eval_archive, persisted, sid):
+    from jiuwenswarm.common import eval_sessions, projectless_workspace
+    from jiuwenswarm.runtime.service import AgentRuntime
+
+    service, create, _, runtime = archive
+    registry = eval_archive
+    binding = registry / (projectless_workspace.slugify(sid, fallback="default") + ".json")
+    if persisted:
+        create(sid)
+    eval_sessions.register(sid, {"channel_id": "web"})
+    folder = projectless_workspace.get_projectless_task_workspace(sid).root_dir
+    other = projectless_workspace.get_projectless_task_workspace("web_other").root_dir
+    await AgentRuntime._release_evaluation_turn(None, sid)
+    assert binding.is_file()
+
+    assert (await service.session(sid, "delete", "web"))["ok"]
+    assert not folder.exists() and not binding.exists()
+    assert other.exists() and (registry / "web_other.json").exists()
+    if not persisted:
+        assert (await service.session(sid, "delete", "web"))["ok"]
+        runtime.stop_session_for_archive.assert_awaited_once()
+    with pytest.raises(lc.LifecycleError, match="not found"):
+        await service.session("web_other", "delete", "web")
+
+
+@pytest.mark.asyncio
+async def test_eval_delete_retries_cleanup_after_stop(archive, eval_archive):
+    from jiuwenswarm.common import eval_sessions, projectless_workspace
+
+    service, _, _, runtime = archive
+    sid = "web_retry"
+    eval_sessions.register(sid, {"channel_id": "owner"})
+    folder = projectless_workspace.get_projectless_task_workspace(sid).root_dir
+    marker = folder / ".session_id"
+    marker.write_text("other")
+    with pytest.raises(lc.LifecycleError) as exc:
+        await service.session(sid, "delete", "web")
+    assert exc.value.code == "DELETE_FAILED" and folder.is_dir()
+    marker.write_text(sid)
+    assert (await service.session(sid, "delete", "web"))["ok"]
+    assert not folder.exists()
+    runtime.stop_session_for_archive.assert_awaited_once_with(session_id=sid, channel_id="owner")

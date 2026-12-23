@@ -51,13 +51,12 @@ from jiuwenswarm.common.startup_diagnostics import (
     select_startup_failure,
 )
 from jiuwenswarm.common.paths import (
+    configured_log_levels,
+    get_channel_logs_dir,
+    get_config_dir,
     get_gateway_config_dir,
     get_updates_dir,
-)
-from jiuwenswarm.common.paths import (
     get_user_workspace_dir,
-    get_config_dir,
-    get_logs_dir,
 )
 from jiuwenswarm.common.utils import (
     ensure_gateway_config,
@@ -293,6 +292,7 @@ DATA_URL_EXPORT_SPECS = {
 DesktopSaveResult = dict[str, bool]
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".jfif"})
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
 # Keep in sync with frontend/document_attachments forbidden list.
 FORBIDDEN_DOCUMENT_EXTENSIONS = frozenset(
     {
@@ -412,7 +412,7 @@ UPDATE_CLEANUP_PATTERNS = (
 
 
 def _setup_logger() -> logging.Logger:
-    logs_dir = get_logs_dir()
+    logs_dir = get_channel_logs_dir() / "desktop"
     logs_dir.mkdir(parents=True, exist_ok=True)
 
     desktop_logger = logging.getLogger("jiuwenswarm.channels.desktop")
@@ -437,6 +437,8 @@ def _setup_logger() -> logging.Logger:
         backupCount=10,
         encoding="utf-8",
     )
+    # desktop.log takes the level configured for it in config.yaml; the console keeps INFO.
+    file_handler.setLevel(configured_log_levels().of("channel", "desktop"))
     file_handler.setFormatter(formatter)
 
     desktop_logger.addHandler(stream_handler)
@@ -633,7 +635,7 @@ def _child_log_file(
     log_dirs: list[Path] = []
     last_error: OSError | None = None
     try:
-        log_dirs.append(get_logs_dir())
+        log_dirs.append(get_channel_logs_dir() / "desktop")
     except OSError as exc:
         last_error = exc
 
@@ -1355,7 +1357,7 @@ class DesktopRuntime:
             "frontend_url": self.frontend_url,
         }
         startup_id = uuid.uuid4().hex
-        preferred_dir = get_logs_dir() / "startup" / startup_id
+        preferred_dir = get_channel_logs_dir() / "desktop" / "startup" / startup_id
         try:
             preferred_dir.mkdir(parents=True, exist_ok=True)
             self._startup_diagnostics_dir = preferred_dir
@@ -1610,6 +1612,11 @@ class DesktopRuntime:
         # in-flight upgrade restart (old gateway shutting down) can release
         # the lock before we fail.
         self._preflight_gateway_singleton()
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+        prepare_runtime_workspace()
+        ensure_gateway_config()
+        prepare_for_launch()
         os.environ["JIUWENSWARM_RECOVERY_SESSION_ID"] = self.recovery_session_id
         try:
             from jiuwenswarm.common.system_plugin_recovery import begin_system_plugin_recovery_session
@@ -1622,9 +1629,7 @@ class DesktopRuntime:
             )
         # 先起后台预读, 与后续子进程拉起/端口等待并行, 不阻塞 start_services.
         _warmup_page_cache_background()
-        # web 只需打包内的静态资源；先拉起它，使其冻结 EXE 导入与 Desktop
-        # 工作区准备重叠。Gateway 未就绪前 web 自身会保持代理重试，前端则按
-        # 既有逻辑重连，故无需等待后端再启动 web。
+        # Web can publish its own packages before either backend is ready.
         web_command = _build_child_command(
             "web",
             [
@@ -1643,10 +1648,6 @@ class DesktopRuntime:
         gateway_process: subprocess.Popen[bytes] | None = None
         recovery_process: subprocess.Popen[bytes] | None = None
         try:
-            # 在 Desktop 进程中只做一次工作区迁移/补齐，随后直接拉起
-            # AgentServer 与 Gateway。跳过 app supervisor 可省去一个冻结 EXE。
-            prepare_runtime_workspace()
-            ensure_gateway_config()
             recovery_process = self._start_managed_process(
                 "recovery", _build_child_command("recovery")
             )
@@ -2684,12 +2685,34 @@ class DesktopRuntime:
                 "error": "forbidden",
             }
 
+        if size > MAX_DOCUMENT_BYTES:
+            return {
+                "path": absolute,
+                "filename": filename,
+                "size": size,
+                "mime_type": mime_type,
+                "kind": "document",
+                "error": "too_large",
+            }
+        try:
+            payload = base64.b64encode(path.read_bytes()).decode("ascii")
+        except OSError as exc:
+            logger.warning("[desktop] failed to read document %s: %s", path, exc)
+            return {
+                "path": absolute,
+                "filename": filename,
+                "size": size,
+                "mime_type": mime_type,
+                "kind": "document",
+                "error": "read_failed",
+            }
         return {
             "path": absolute,
             "filename": filename,
             "size": size,
             "mime_type": mime_type,
             "kind": "document",
+            "base64": payload,
         }
 
     def describe_local_files(self, paths: list[str] | Any) -> list[dict[str, Any]]:
@@ -3248,7 +3271,7 @@ class DesktopRuntime:
         else:
             install_target = f"/Applications/{APP_BUNDLE_NAME}"
 
-        log_file = get_logs_dir() / "update_helper.log"
+        log_file = get_channel_logs_dir() / "desktop" / "update_helper.log"
         backend_port = self.backend_port
         frontend_port = self.frontend_port
 

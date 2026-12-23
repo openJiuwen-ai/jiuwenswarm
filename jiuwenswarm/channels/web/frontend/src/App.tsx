@@ -119,6 +119,7 @@ import {
   type FetchHistoryCursorBatchResult,
   type HistoryRestoreFailure,
 } from './features/historyRestore';
+import { restoreCompactOperationFromHistory } from './components/ChatPanel/slashCommands/registry';
 import {
   canApplyHistoryCursorBatch,
   prefetchHistoryBatches,
@@ -154,6 +155,7 @@ import {
 import { useDesktopBrowserAutoOpen } from './features/desktopBrowserFile';
 import { useBrowserAgentActivity } from './features/browserAgentActivity';
 import {
+  useAppearancePart,
   WebUISlotProvider,
   WebUIPageHost,
   useWebUIPanels,
@@ -168,6 +170,7 @@ import {
 import {
   AgentMode,
   MediaItem,
+  type Permission,
   type ChatInputProvenance,
   type ChatSendOptions,
   UserAnswer,
@@ -238,6 +241,7 @@ import {
   resetNewConversationRuntime,
 } from './multi-session/state/newConversationLifecycle';
 import { resolveNewConversationProjectDir } from './multi-session/state/newConversationProject';
+import { isModelGroupMoaToggleVisible } from './multi-session/state/conversationModelSelection';
 import { clearAttachmentDrafts } from './features/sessionAssets/attachmentDraftRegistry';
 import { clearQueuedDesktopLocalFiles } from './features/workspace/localFilePicker';
 import { toDisplaySessionTitle } from './utils/documentMessage';
@@ -750,7 +754,13 @@ function AppContent({
     }
   }, [isJiuwenMate]);
   const openInstalledExpertRef = useRef<(packageName: string) => void>(() => {});
+  const newConversationStyle = useAppearancePart('colors')?.surfaces?.newConversation;
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
+  const [webUIPageRefreshKey, setWebUIPageRefreshKey] = useState(0);
+  const closeWebUIPage = useCallback(() => {
+    setWebUIPage(null);
+    setActiveNav((nav) => (nav === 'webui' ? 'chat' : nav));
+  }, []);
   const memoryEnabled = useMemoryEnabled();
   const masterEnabled = usePersonalContextStore(
     (s) => s.config.collection_enabled || s.config.agent_use_enabled,
@@ -857,7 +867,8 @@ function AppContent({
   const isRsiNarrowViewport = useMediaQuery('(max-width: 1250px)');
   const rsiHasExperiments = useRsiStore((s) => s.list.length > 0);
   const rsiListKnownEmpty = useRsiStore((s) => s.listLoadedOnce && s.list.length === 0);
-  const webUITaskPageVisible = activeNav === 'webui' && webUIPage?.slotId === 'task.function.main';
+  const webUITaskPageVisible = activeNav === 'webui'
+    && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main');
 
   const [modelSetupGuideStep, setModelSetupGuideStep] = useState<ModelSetupGuideStep | null>(null);
   // peek 内点击“新建实验”时递增：跳转实验页后自动打开创建对话框；handleNavigate 统一归零防重挂载误触发
@@ -2764,7 +2775,9 @@ function AppContent({
       const config = await request<Record<string, unknown>>('config.get');
       if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
       applyMemorySnapshot(config.memory_portal_enabled, memoryRevision);
-      setA2UIFeatureEnabled(normalizeA2UIEnabled(config.a2ui_enabled));
+      // 企业版设置页没有 A2UI 开关，config.get 又只在进页时拉一次。展示侧恒开，
+      // 避免管理面已开但页面仍按旧的 false 把 <a2ui-json> 当纯文本。个人版仍跟配置。
+      setA2UIFeatureEnabled(isEnterprise() ? true : normalizeA2UIEnabled(config.a2ui_enabled));
       setRSIFeatureEnabled(normalizeRSIEnabled(config.rsi_enabled));
       setREAFeatureEnabled(normalizeREAEnabled(config.rea_enabled));
       setTrajectoryDiagnosisEnabled(
@@ -3106,12 +3119,15 @@ function AppContent({
       await previous;
       const draft = permissionDraftsRef.current[targetId];
       if (!draft) return true;
+      // 仅确定未生效才回滚 draft；请求已发出但结果未知（补偿读取失败或响应不可解析）时
+      // 保留 draft 并提示 uncertain，避免 UI 显示比实际执行更严格的档位。
+      let outcomeUnknown = false;
       try {
         const state = await request<{ permission_selection: import('./types').PermissionSelection; read_only: boolean }>(
           'session.permission.get', { session_id: targetId },
         );
         const currentMode = useSessionStore.getState().getRuntime(targetId)?.mode;
-        if (state.read_only || (currentMode !== 'agent' && currentMode !== 'team')) {
+        if (state.read_only || (currentMode !== 'agent' && currentMode !== 'team' && currentMode !== 'ptc')) {
           throw new Error(t('chat.sessionModeSwitch.busy'));
         }
         const confirmed = readSessionPermissionSelection(state.permission_selection);
@@ -3125,15 +3141,29 @@ function AppContent({
             session_id: targetId, profile: draft.profile, revision: state.permission_selection?.revision ?? null,
           },
         ).catch(async (error) => {
-          const recovered = await request<{ permission_selection: import('./types').PermissionSelection }>(
-            'session.permission.get', { session_id: targetId },
-          );
-          if (recovered.permission_selection?.profile !== draft.profile
-            || recovered.permission_selection.revision <= (state.permission_selection?.revision ?? -1)) throw error;
+          let recovered: { permission_selection: import('./types').PermissionSelection };
+          try {
+            recovered = await request<{ permission_selection: import('./types').PermissionSelection }>(
+              'session.permission.get', { session_id: targetId },
+            );
+          } catch {
+            outcomeUnknown = true;
+            throw error;
+          }
+          const recoveredSelection = readSessionPermissionSelection(recovered.permission_selection);
+          if (!recoveredSelection) {
+            outcomeUnknown = true;
+            throw error;
+          }
+          if (recoveredSelection.profile !== draft.profile
+            || recoveredSelection.revision <= (state.permission_selection?.revision ?? -1)) throw error;
           return recovered;
         });
         const selection = readSessionPermissionSelection(result.permission_selection);
-        if (!selection) throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        if (!selection) {
+          outcomeUnknown = true;
+          throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        }
         useSessionStore.getState().updateSession(targetId, { permission_selection: selection });
         useWorkspaceStore.getState().patchSession(targetId, { permission_selection: selection });
         setPermissionDrafts((drafts) => {
@@ -3143,9 +3173,24 @@ function AppContent({
         });
         return true;
       } catch (error) {
-        toast.open({ content: t('chat.sessionModeSwitch.failed', {
-          error: error instanceof Error ? error.message : String(error),
-        }), variant: 'error' });
+        // 确定失败才回滚乐观 draft：trigger 优先显示 draft，残留会把「从未生效的档位」
+        // 显示成已切换（UI 与运行时脱节）；结果未知时保留 draft，避免回落到更严格的旧
+        // 档位掩盖服务端实际已生效的档位（对齐 commitSessionMode 的 uncertain 约定）。
+        if (!outcomeUnknown) {
+          setPermissionDrafts((drafts) => {
+            if (drafts[targetId] !== draft) return drafts;
+            const { [targetId]: _rolledBack, ...remaining } = drafts;
+            return remaining;
+          });
+        }
+        toast.open({
+          content: outcomeUnknown
+            ? t('chat.sessionModeSwitch.uncertain')
+            : t('chat.sessionModeSwitch.failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          variant: 'error',
+        });
         return false;
       }
     })();
@@ -3163,7 +3208,17 @@ function AppContent({
 
   const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
     const profile = updates.permissions_profile;
-    if (sessionIdRef.current !== sessionId || (sessionId !== NEW_CONVERSATION_ID && !canControlPermission)) return;
+    // 路由会话与当前视图不一致时禁止把档位写到别的会话上；必须显式反馈——
+    // 静默 return 会让「点击档位无任何效果」不可观测（2026-11-21 安全开关未生效同类问题）。
+    if (sessionIdRef.current !== sessionId) {
+      toast.open({ content: t('chat.sessionModeSwitch.staleSession'), variant: 'error' });
+      return;
+    }
+    // HTTP 通道 / 企业版没有 session.permission.* 路由，档位控制不可用；同样显式反馈。
+    if (sessionId !== NEW_CONVERSATION_ID && !canControlPermission) {
+      toast.open({ content: t('chat.sessionModeSwitch.unsupportedTransport'), variant: 'error' });
+      return;
+    }
     if (permissionRequestsRef.current.has(sessionId)) {
       toast.open({ content: t('chat.sessionModeSwitch.uncertain'), variant: 'error' });
       return;
@@ -3191,6 +3246,46 @@ function AppContent({
     }).catch(() => undefined);
     return () => { disposed = true; };
   }, [canControlPermission, isConnected, isProcessing, mode, request, sessionId]);
+
+  const ensurePtcPermissionForModeSwitch = useCallback(async (
+    targetSessionId: string,
+    currentMode: AgentMode | undefined,
+    targetMode: AgentMode,
+  ): Promise<boolean> => {
+    if (currentMode !== 'ptc' && targetMode !== 'ptc') return true;
+
+    const warnAboutPtcPermission = () => {
+      toast.open({ content: t('chat.ptc.requiresFullAccessNotice'), variant: 'warning' });
+    };
+
+    const pendingRequest = permissionRequestsRef.current.get(targetSessionId);
+    if (pendingRequest && !(await pendingRequest)) return false;
+
+    let draft = permissionDraftsRef.current[targetSessionId];
+    if (draft && targetSessionId !== NEW_CONVERSATION_ID) {
+      if (draft.profile === 'full_access' && !(await commitPermissionDraft(targetSessionId))) return false;
+      draft = permissionDraftsRef.current[targetSessionId];
+    }
+
+    let runtimeSelection = useSessionStore.getState().getRuntime(targetSessionId)?.permissionSelection;
+    let profile: Permission | undefined = draft?.profile
+      ?? runtimeSelection?.profile
+      ?? (targetSessionId === NEW_CONVERSATION_ID || targetSessionId === sessionIdRef.current
+        ? composerPermissionProfile ?? resolveComposerPermissionProfile(serverConfig)
+        : undefined);
+    if (profile === 'full_access') return true;
+
+    await savePermissionSilent({ permissions_profile: 'full_access' });
+    runtimeSelection = useSessionStore.getState().getRuntime(targetSessionId)?.permissionSelection;
+    draft = permissionDraftsRef.current[targetSessionId];
+    profile = targetSessionId === NEW_CONVERSATION_ID
+      ? draft?.profile
+      : runtimeSelection?.profile;
+    if (profile === 'full_access') return true;
+
+    warnAboutPtcPermission();
+    return false;
+  }, [composerPermissionProfile, savePermissionSilent, serverConfig, t]);
 
   const applyConfigSaveUiState = useCallback((appliedWithoutRestart: boolean) => {
     setConfigError(null);
@@ -3829,6 +3924,10 @@ function AppContent({
           summaries: info.summaries,
         });
       },
+      onCompactTaskReplay: (task) => {
+        // 刷新后恢复 /compact 任务：进行中继续轮询，终态直接显示结果。
+        void restoreCompactOperationFromHistory(sessionId, task, useChatStore.getState().addMessage);
+      },
       onPendingQuestionReplay: (items) => {
         const chatStore = useChatStore.getState();
         chatStore.ensureRuntime(sessionId);
@@ -4090,7 +4189,7 @@ function AppContent({
     // 模式，无论当前会话是什么模式、也无论有没有未发送的集群模式草稿，跳转会话都要回到单
     // agent 模式（bug003）。
     const nextMode = options.forceMode ?? resolvedEntrySettings.mode;
-    const { selectedModelName, selectedModelSelection } = resolvedEntrySettings;
+    const { selectedModelName, selectedModelSelection, moaModelEnabled } = resolvedEntrySettings;
     setChatWelcomeVariant(options.welcomeVariant ?? null);
     const selectedProject = options.project ?? useWorkspaceStore.getState().selectedProject;
     const projectDir = resolveNewConversationProjectDir(
@@ -4112,7 +4211,13 @@ function AppContent({
       && pendingNewRuntime?.agentGroupSelectionIntent.kind === 'select'
       ? pendingNewRuntime.agentGroupSelectionIntent
       : null;
-    resetNewConversationRuntime({ mode: nextMode, selectedModelName, selectedModelSelection, projectDir });
+    resetNewConversationRuntime({
+      mode: nextMode,
+      selectedModelName,
+      selectedModelSelection,
+      ...(moaModelEnabled !== undefined ? { moaModelEnabled } : {}),
+      projectDir,
+    });
     if (pendingAgentSelection) {
       useSessionStore.getState().setAgentSelectionIntent(NEW_CONVERSATION_ID, pendingAgentSelection);
     }
@@ -4275,12 +4380,13 @@ function AppContent({
     // A prompt already sent (including one still being prepared) keeps the mode it was sent in.
     if (chatRuntime?.isProcessing || chatRuntime?.modeSwitchPending || isPromptSubmitInFlight(currentId)) return false;
     const currentSessionRuntime = useSessionStore.getState().getRuntime(currentId);
+    const currentMode = currentSessionRuntime?.mode;
     if ((currentSessionRuntime?.agentGroupBinding || currentSessionRuntime?.agentGroupBindingPending) && targetMode !== 'team') return false;
+    if (!(await ensurePtcPermissionForModeSwitch(currentId, currentMode, targetMode))) return false;
     if (currentId === NEW_CONVERSATION_ID) {
       setMode(NEW_CONVERSATION_ID, targetMode);
       return true;
     }
-    const currentMode = currentSessionRuntime?.mode;
     const inPlace = canSwitchSessionModeInPlace(
       { enterprise: isEnterprise(), transport: getWebTransport() },
       currentMode,
@@ -4291,7 +4397,7 @@ function AppContent({
     }
     enterNewConversation(targetMode);
     return false;
-  }, [enterNewConversation, setMode, switchSessionModeInPlace]);
+  }, [ensurePtcPermissionForModeSwitch, enterNewConversation, setMode, switchSessionModeInPlace]);
 
   const handleSessionInputIntent = useCallback((targetSessionId: string) => {
     if (!targetSessionId || targetSessionId === NEW_CONVERSATION_ID) return;
@@ -4351,6 +4457,7 @@ function AppContent({
       mode: pendingRuntime?.mode ?? mode,
       selectedModelName: sessionStore.getEffectiveModelName(NEW_CONVERSATION_ID),
       selectedModelSelection: pendingRuntime?.selectedModelSelection ?? null,
+      moaModelEnabled: pendingRuntime?.moaModelEnabled ?? true,
       projectDir: pendingRuntime?.projectDirectory ?? null,
       persistSession: false,
     };
@@ -4388,6 +4495,12 @@ function AppContent({
       }
       if (runtimeSettings.selectedModelName) createParams.model_name = runtimeSettings.selectedModelName;
       if (pendingRuntime?.selectedModelSelection) createParams.model_selection = pendingRuntime.selectedModelSelection;
+      if (isModelGroupMoaToggleVisible({
+        mode: runtimeSettings.mode,
+        selectedModelSelection: runtimeSettings.selectedModelSelection,
+      })) {
+        createParams.moa_model_enabled = runtimeSettings.moaModelEnabled !== false;
+      }
       if (workContext.project_id) createParams.project_id = workContext.project_id;
       if (workContext.project_dir) createParams.project_dir = workContext.project_dir;
 
@@ -4424,6 +4537,10 @@ function AppContent({
         void request('session.selection.set', {
           session_id: newSid,
           model_selection: pendingRuntime.selectedModelSelection,
+          ...(isModelGroupMoaToggleVisible({
+            mode: runtimeSettings.mode,
+            selectedModelSelection: runtimeSettings.selectedModelSelection,
+          }) ? { moa_model_enabled: runtimeSettings.moaModelEnabled !== false } : {}),
         }).catch((error) => {
           console.warn('Failed to persist model selection for new session:', error);
         });
@@ -4587,6 +4704,7 @@ function AppContent({
         mode: newRuntime?.mode ?? mode,
         selectedModelName: useSessionStore.getState().getEffectiveModelName(NEW_CONVERSATION_ID),
         selectedModelSelection: newRuntime?.selectedModelSelection ?? null,
+        moaModelEnabled: newRuntime?.moaModelEnabled ?? true,
         projectDir: newRuntime?.projectDirectory ?? null,
         persistSession: persistCommand.persistSession,
       };
@@ -4625,6 +4743,12 @@ function AppContent({
         }
         if (runtimeSettings.selectedModelSelection?.type === 'model_group') {
           createParams.model_selection = runtimeSettings.selectedModelSelection;
+          if (isModelGroupMoaToggleVisible({
+            mode: runtimeSettings.mode,
+            selectedModelSelection: runtimeSettings.selectedModelSelection,
+          })) {
+            createParams.moa_model_enabled = runtimeSettings.moaModelEnabled !== false;
+          }
         } else if (runtimeSettings.selectedModelName) {
           createParams.model_name = runtimeSettings.selectedModelName;
         }
@@ -4670,6 +4794,10 @@ function AppContent({
           void request('session.selection.set', {
             session_id: newSid,
             model_selection: newRuntime.selectedModelSelection,
+            ...(isModelGroupMoaToggleVisible({
+              mode: runtimeSettings.mode,
+              selectedModelSelection: runtimeSettings.selectedModelSelection,
+            }) ? { moa_model_enabled: runtimeSettings.moaModelEnabled !== false } : {}),
           }).catch((error) => {
             console.warn('Failed to persist model selection for new session:', error);
           });
@@ -5871,7 +5999,11 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   });
   const promptSuggestionBox = usePromptSuggestionBox(promptSuggestionSessionId, hasSuggestionConversation, activeNav === 'chat');
   useEffect(() => {
-    promptSuggestionBox.setEnabled(normalizeConfigBoolean(serverConfig?.prompt_suggestion_enabled));
+    // 企业版不跟 config.get 的 prompt_suggestion_enabled。芯片是否出现仍由
+    // prompt_suggestion.get 的后端开关决定，关着时静默收起。
+    promptSuggestionBox.setEnabled(
+      isEnterprise() || normalizeConfigBoolean(serverConfig?.prompt_suggestion_enabled),
+    );
   }, [promptSuggestionBox.setEnabled, serverConfig?.prompt_suggestion_enabled]);
   const renderJiuwenMateExistingPage = (nav: JiuwenMateExistingPage, settingsNavigation?: SettingsNavigationTarget) => {
     if (nav === 'memory') {
@@ -6008,6 +6140,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   const webUIPageSection =
     webUIPage && (webUIPage.scope === 'application' || (activeNav === 'webui' && webUIPage.sessionId === sessionId)) ? (
       <div
+        key={webUIPageRefreshKey}
         className={`app-section flex min-h-0 min-w-0 flex-col overflow-y-auto${activeNav === 'webui' ? '' : ' is-hidden'}`}
         data-testid="app-webui-page"
       >
@@ -6022,6 +6155,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       onOpenPage={(target) => {
         if (handleNavigate('webui')) setWebUIPage(target);
       }}
+      onClosePage={closeWebUIPage}
     >
     {webUIPanels.localViews}
     <div
@@ -6118,6 +6252,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 revealSessionId={activeNav === 'chat' ? appEditSessionToReveal : null}
                 onSessionRevealed={handleAppEditSessionRevealed}
                 onNew={(options) => requestSessionNavigation('new', options)}
+                onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}
                 onSelectDesignSession={handleSelectDesignSession}
                 activeDesignSessionId={route.kind === 'design-project' ? route.sessionId : undefined}
@@ -6208,6 +6343,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 <div
                   className={`${showConversationNotFound || shouldFullscreen ? 'hidden' : 'flex'} chat-layout__surface  pt-0 flex-col ${effectiveTeamAreaExpanded ? '' : 'min-w-0'} min-h-0 ${effectiveTeamAreaExpanded ? '' : 'flex-1'}`}
                   style={{
+                    ...(sessionId === NEW_CONVERSATION_ID ? newConversationStyle : undefined),
                     ...(effectiveTeamAreaExpanded ? { width: `${chatPanelWidthPct}%` } : {}),
                     '--trajectory-composer-clearance': `${trajectoryComposerClearance(
                       composerDocked,
@@ -6222,9 +6358,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     chat={(
                       <ChatPanel
                         promptSuggestionBox={promptSuggestionBox}
-                        topicRecommendationEnabled={normalizeConfigBoolean(
-                          serverConfig?.topic_recommendation_enabled,
-                        )}
+                        topicRecommendationEnabled={
+                          isEnterprise()
+                            || normalizeConfigBoolean(serverConfig?.topic_recommendation_enabled)
+                        }
                         onOpenGeneralSettings={() => requestSettingsModule('general')}
                         onSendMessage={handleSendMessage}
                         onEnsureSession={ensureApplicationPluginSession}
@@ -6497,7 +6634,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <SettingsPage
               definition={settingsPageDefinition}
               appVersion={typeof serverConfig?.app_version === 'string' ? serverConfig.app_version : undefined}
-              onRecommendationEnabledChange={promptSuggestionBox.setEnabled}
+              onRecommendationEnabledChange={(enabled) => {
+                promptSuggestionBox.setEnabled(isEnterprise() || enabled);
+              }}
               isConnected={isConnected}
               connectionState={connectionState}
               request={settingsRequest}
@@ -6532,8 +6671,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <ApplicationPluginOutlet contribution={activeApplicationPlugin} />
           </div>
         )}
-        {/* 任务功能区的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
-        {webUIPageSection && webUIPage?.slotId === 'task.function.main' ? (
+        {/* 任务功能区与自定义模式的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
+        {webUIPageSection && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main') ? (
           <div
             className="chat-layout flex-1 flex min-h-0 overflow-hidden"
             style={{ display: activeNav === 'webui' ? undefined : 'none' }}
@@ -6541,8 +6680,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           >
             {activeNav === 'webui' && (
               <ConversationSidebar
-                activeSessionId={sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                activeSessionId={null}
                 onNew={(options) => requestSessionNavigation('new', options)}
+                onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}
                 onSelectDesignSession={handleSelectDesignSession}
                 activeDesignSessionId={route.kind === 'design-project' ? route.sessionId : undefined}

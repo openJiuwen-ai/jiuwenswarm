@@ -97,6 +97,7 @@ def configure() -> None:
                 self.runtime._started = True
                 self.runtime._session_coordinator = RuntimeSessionCoordinator()
                 self.runtime._team_recovery_consumers = set()
+                self.runtime._pending_session_registrations = set()
                 self.runtime._session_runtime_locks = {}
                 self.runtime._session_run_end_tasks = {}
                 async def resolve_manager():

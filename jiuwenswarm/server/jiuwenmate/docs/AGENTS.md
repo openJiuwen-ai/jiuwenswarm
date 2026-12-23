@@ -1,5 +1,10 @@
 # jiuwenmate/docs
 
+新 F 直接平铺于仓库根 `.agents/agent-docs/feature-impl/`，使用 `F_YYYYMMDD_HHMM_<topic>.md`（Asia/Singapore 创建分钟）；存量 F 在对应迁移批次前保留原位置、编号和入口。现行建档遵循根 `AGENTS.md`，原有关系声明保持。
+
+现有 `features/` 及业务目录中的 F 在对应迁移批次前保留原稿、旧路径和阅读入口，维护旧稿不强制迁移或重编号。迁移时保持稳定 ID、署名／邮箱、原时间精度和原 designs／modules／files，固定原 Git 路径、revision／blob／SHA256 并建立直接迁移映射。本文现有历史 F 链接仍指向实际旧位置；新目录不推断 D 所属、双链或模块关系。
+
+
 本目录记录 `jiuwenswarm.server.jiuwenmate` 的服务端设计、接口契约与特性变更。
 本文规定文档组织、内容分工、开发中的设计确认与同步，以及特性计划和进度维护；
 具体设计写入对应文档，不写入本 `AGENTS.md`。

@@ -8,7 +8,14 @@ import type { ApplicationFailure } from '../applicationPlugins/applicationFailur
 import { create } from 'zustand';
 import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
-import { mergeRestoredExecutionEvents, upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
+import {
+  createExecutionEventStore,
+  executionEventStoreFromList,
+  executionEventStoreToList,
+  upsertExecutionEventStore,
+  type ExecutionEventStore,
+} from '../features/teamMemberExecutionMerge';
+import type { TeamAgentState } from '../features/teamAgentActivity';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { findModelBySelectionName } from '../features/free-models/loginModelName';
@@ -556,10 +563,66 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
-function dedupeTeamMemberExecutionEvents(
-  events: TeamMemberExecutionEvent[]
-): TeamMemberExecutionEvent[] {
-  return mergeRestoredExecutionEvents(events, []);
+const executionEventsListCache = new WeakMap<ExecutionEventStore, TeamMemberExecutionEvent[]>();
+
+function materializeExecutionEvents(executionStore: ExecutionEventStore): TeamMemberExecutionEvent[] {
+  const cached = executionEventsListCache.get(executionStore);
+  if (cached !== undefined) return cached;
+  const list = executionEventStoreToList(executionStore);
+  executionEventsListCache.set(executionStore, list);
+  return list;
+}
+
+const sessionRuntimePrototype: Record<string, unknown> = Object.defineProperty(
+  {},
+  'teamMemberExecutionEvents',
+  {
+    enumerable: false,
+    configurable: true,
+    get(this: SessionRuntime): TeamMemberExecutionEvent[] {
+      return materializeExecutionEvents(this.teamMemberExecutionStore);
+    },
+  },
+);
+
+function attachExecutionEventsPrototype(runtime: SessionRuntime): SessionRuntime {
+  Object.setPrototypeOf(runtime, sessionRuntimePrototype);
+  return runtime;
+}
+
+function cloneRuntimeWithExecutionStore(
+  runtime: SessionRuntime,
+  executionStore: ExecutionEventStore,
+): SessionRuntime {
+  // `teamMemberExecutionEvents` is inherited from `sessionRuntimePrototype`
+  // (non-enumerable), so object spreads (`{ ...runtime, X }`) across runtime
+  // updates never trigger the getter or materialize the full list.
+  const nextRuntime: SessionRuntime = {
+    ...runtime,
+    teamMemberExecutionStore: executionStore,
+  };
+  delete (nextRuntime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+  return attachExecutionEventsPrototype(nextRuntime);
+}
+
+function normalizeRuntimesExecutionPrototype(
+  runtimes: Record<string, SessionRuntime>,
+): Record<string, SessionRuntime> {
+  for (const runtime of Object.values(runtimes)) {
+    if (!runtime || !runtime.teamMemberExecutionStore) continue;
+    if (Object.getPrototypeOf(runtime) !== sessionRuntimePrototype) {
+      delete (runtime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+      Object.setPrototypeOf(runtime, sessionRuntimePrototype);
+    }
+  }
+  return runtimes;
+}
+
+function resolveRuntimeExecutionStore(runtime: SessionRuntime): ExecutionEventStore {
+  if (runtime.teamMemberExecutionStore) {
+    return runtime.teamMemberExecutionStore;
+  }
+  return executionEventStoreFromList(runtime.teamMemberExecutionEvents ?? []);
 }
 
 interface MemoryUsage {
@@ -741,6 +804,11 @@ export interface SessionRuntime {
   selectedModelName: string | null;
   /** Stable `{type,id}` selection; preferred over model_name for runtime/session APIs. */
   selectedModelSelection: ModelSelection | null;
+  /**
+   * 单 Agent 模型组会话的用户意图开关：true 走 MoA，false 走模型组 failover。
+   * 缺省会话按 true（MoA）处理；仅当模式与选择满足模型组执行条件时生效。
+   */
+  moaModelEnabled: boolean;
   projectDirectory: string | null;
   /** 新会话草稿值；真实 Session 创建后由后端 metadata 的权威值覆盖。 */
   persistSession: boolean;
@@ -751,11 +819,14 @@ export interface SessionRuntime {
   teamTaskTimeline: TeamTaskTimelineEntry[];
   teamTasks: TeamTask[];
   teamMembers: TeamMember[];
+  /** leader 自身的状态。名册不含 leader，判断团队是否仍在执行时需要它。 */
+  teamLeader: TeamAgentState | null;
   /** 已离队（shut_down）成员目录：不在名册上，只供任务卡片等按 member_id 查名字 / 头像。 */
   teamDepartedMembers: TeamMember[];
   teamConnectionPresentation: TeamConnectionPresentation | null;
   teamLeaderMemberIds: string[];
   teamHumanShareCommands: HumanShareCommand[];
+  teamMemberExecutionStore: ExecutionEventStore;
   teamMemberExecutionEvents: TeamMemberExecutionEvent[];
   teamMemberContextCompression: Record<string, TeamMemberContextCompressionState>;
   teamHistoryMessages: Message[];
@@ -862,7 +933,7 @@ function createEmptyRuntime(
   const restoredModel = restoredSelection?.type === 'model'
     ? availableModels.find((model) => model.model_id === restoredSelection.id)
     : null;
-  return {
+  const runtime: SessionRuntime = {
     // Only the new-conversation draft inherits the last selected mode.
     // Existing Sessions restore their own mode from backend metadata.
     mode: sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadModeFromStorage() : DEFAULT_MODE,
@@ -872,6 +943,7 @@ function createEmptyRuntime(
     selectedModelSelection: restoreLegacyName
       ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
       : restoredSelection,
+    moaModelEnabled: true,
     projectDirectory: null,
     persistSession: false,
     contextUsageSnapshot: null,
@@ -880,10 +952,12 @@ function createEmptyRuntime(
     teamTaskTimeline: [],
     teamTasks: [],
     teamMembers: [],
+    teamLeader: null,
     teamDepartedMembers: [],
     teamConnectionPresentation: sessionId ? loadTeamConnectionPresentation(sessionId) : null,
     teamLeaderMemberIds: [],
     teamHumanShareCommands: [],
+    teamMemberExecutionStore: createExecutionEventStore(),
     teamMemberExecutionEvents: [],
     teamMemberContextCompression: {},
     teamHistoryMessages: [],
@@ -907,6 +981,8 @@ function createEmptyRuntime(
     workflowRuns: [],
     taskProgressEstimates: {},
   };
+  delete (runtime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+  return attachExecutionEventsPrototype(runtime);
 }
 
 interface SessionState {
@@ -967,6 +1043,7 @@ interface SessionState {
   setAvailableModelGroups: (groups: ModelGroup[]) => void;
   setSelectedModelName: (sessionId: string, name: string | null) => void;
   setSelectedModelSelection: (sessionId: string, selection: ModelSelection | null) => void;
+  setMoaModelEnabled: (sessionId: string, enabled: boolean) => void;
   /** Prefer stable selection; fall back to model_name only when no selection is set. */
   getOutgoingModelParams: (sessionId: string) => Record<string, unknown>;
 
@@ -987,6 +1064,7 @@ interface SessionState {
   /** Team resume / 新一轮 processing：解冻此前因 pause 冻结的任务板行。 */
   thawRunningTeamTasks: (sessionId: string) => void;
   setTeamMembers: (sessionId: string, members: TeamMember[]) => void;
+  setTeamLeader: (sessionId: string, leader: TeamAgentState | null) => void;
   setTeamDepartedMembers: (sessionId: string, members: TeamMember[]) => void;
   /** 成员离队时把它的身份记进离队目录（同 member_id 覆盖）。 */
   rememberDepartedTeamMember: (sessionId: string, member: TeamMember) => void;
@@ -1104,7 +1182,23 @@ interface SessionState {
   ) => Promise<void>;
 }
 
-export const useSessionStore = create<SessionState>((set, get) => ({
+export const useSessionStore = create<SessionState>((rawSet, get) => {
+  const set: typeof rawSet = (partial, replace) => {
+    if (typeof partial === 'function') {
+      return rawSet((state) => {
+        const next = partial(state);
+        if (next && next !== state && next.runtimes) {
+          normalizeRuntimesExecutionPrototype(next.runtimes);
+        }
+        return next;
+      }, replace as never);
+    }
+    if (partial && 'runtimes' in partial && partial.runtimes) {
+      normalizeRuntimesExecutionPrototype(partial.runtimes);
+    }
+    return rawSet(partial, replace as never);
+  };
+  return {
   currentSession: null,
   sessions: [],
   isConnected: false,
@@ -1230,6 +1324,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       selectedModelSelection,
       cronId: session?.cron_id,
       selectedModelName: effectiveModelName,
+      moaModelEnabled: runtime?.moaModelEnabled,
     });
   },
 
@@ -1258,6 +1353,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
           : baseRuntime.selectedModelSelection,
+        moaModelEnabled: Object.prototype.hasOwnProperty.call(normalizedSession, 'moa_model_enabled')
+          ? normalizedSession.moa_model_enabled !== false
+          : baseRuntime.moaModelEnabled,
         persistSession: normalizedSession.persist_session === true,
         teamHistoryMessages: baseRuntime.teamHistoryMessages,
         agentGroupBinding: hasGroupBinding ? nextAgentGroupBinding : baseRuntime.agentGroupBinding,
@@ -1767,6 +1865,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             teamMembers: members,
             teamMemberContextCompression: nextCompression,
           },
+        },
+      };
+    });
+  },
+
+  setTeamLeader: (sessionId, leader) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime || runtime.teamLeader === leader) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamLeader: leader },
         },
       };
     });
@@ -2533,10 +2644,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
+      const nextStore = executionEventStoreFromList(events);
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamMemberExecutionEvents: dedupeTeamMemberExecutionEvents(events).slice(0, 300) },
+          [sessionId]: cloneRuntimeWithExecutionStore(runtime, nextStore),
         },
       };
     });
@@ -2546,13 +2658,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
+      const currentStore = resolveRuntimeExecutionStore(runtime);
+      const nextStore = upsertExecutionEventStore(currentStore, event);
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: {
-            ...runtime,
-            teamMemberExecutionEvents: upsertTeamMemberExecutionEvent(runtime.teamMemberExecutionEvents, event),
-          },
+          [sessionId]: cloneRuntimeWithExecutionStore(runtime, nextStore),
         },
       };
     });
@@ -2919,6 +3030,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
 
+  setMoaModelEnabled: (sessionId, enabled) => {
+    if (!get().runtimes[sessionId]) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, moaModelEnabled: enabled },
+        },
+      };
+    });
+  },
+
   setSelectedModelSelection: (sessionId, selection) => {
     if (!get().runtimes[sessionId]) return;
     set((state) => {
@@ -2945,4 +3070,5 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
     if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && selection) cacheLastModelSelection(selection);
   },
-}));
+  };
+});

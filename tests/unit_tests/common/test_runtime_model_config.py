@@ -8,6 +8,7 @@ import asyncio
 from copy import deepcopy
 
 import pytest
+import yaml
 
 from jiuwenswarm.common import config
 from jiuwenswarm.common.runtime_model_config import (
@@ -71,7 +72,7 @@ def test_nested_scope_restores_on_exception():
     "modality", ["video", "audio", "vision", "image_gen", "video_gen"]
 )
 def test_chat_override_preserves_independent_models_without_mutating_config(
-    monkeypatch, modality
+    monkeypatch, modality, tmp_path
 ):
     multimodal = {
         "enabled": True,
@@ -91,8 +92,9 @@ def test_chat_override_preserves_independent_models_without_mutating_config(
         }
     }
     before = deepcopy(base)
-    monkeypatch.setattr(config, "get_config_file", lambda: "unused-model-config.yaml")
-    monkeypatch.setattr(config, "_read_with_retry", lambda path: base)
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(base), encoding="utf-8")
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
     with runtime_model_config(_entry("temporary")):
         models = config.get_config()["models"]
         assert models["defaults"][0] == _entry("temporary")
@@ -101,7 +103,7 @@ def test_chat_override_preserves_independent_models_without_mutating_config(
         assert models["future_model_setting"] == {"enabled": True}
         models[modality]["model_client_config"]["api_key"] = "changed"
         assert config.get_config()["models"][modality] == multimodal
-    assert base == before
+    assert config._read_with_retry(path) == before
     assert config.get_config()["models"][modality] == multimodal
 
 

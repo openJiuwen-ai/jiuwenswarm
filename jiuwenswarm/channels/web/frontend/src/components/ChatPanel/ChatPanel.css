@@ -2633,7 +2633,8 @@
   gap: 8px;
   padding: 0 4px;
   border-radius: 0 0 24px 24px;
-  background: var(--color-action-secondary);
+  /* 与输入框外层同一表面：默认即次要操作区底色，主题背景下随外层一起透明 */
+  background: var(--color-chat-composer-context-surface);
 }
 
 .chat-work-select {
@@ -2652,7 +2653,7 @@
   padding: 0 12px;
   border: 0;
   border-radius: 8px;
-  background: var(--color-action-secondary);
+  background: var(--color-chat-composer-context-surface);
   color: var(--color-text-primary);
   font-size: 12px;
   line-height: 18px;
@@ -4299,6 +4300,84 @@
   min-width: 0;
 }
 
+.chat-input-actions__plugin-slot {
+  min-width: 0;
+  max-width: 240px;
+  max-height: 32px;
+  flex: 0 1 auto;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-slot--hidden {
+  display: none;
+}
+
+.chat-input-actions__plugin-slot > .webui-host-instance {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.chat-input-actions__plugin-btn.ant-btn {
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chat-input-actions__plugin-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.chat-input-actions__plugin-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-btn.ant-btn-icon-only {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.chat-input-actions__plugin-dropdown {
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chat-input-actions__plugin-dropdown .webui-box {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chat-input-actions__plugin-dropdown .ant-typography {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-dropdown.webui-dropdown__trigger--icon {
+  width: 28px;
+  padding: 0;
+}
+
 .chat-input-btn {
   /* Keep the action hit targets intact when the model label needs to shrink. */
   flex: 0 0 auto;
@@ -4406,11 +4485,74 @@
   height: 16px;
 }
 
+@container (max-width: 440px) {
+  .chat-input-toolbar {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .chat-input-toolbar-left {
+    gap: 8px;
+  }
+
+  .chat-input-actions {
+    gap: 4px;
+  }
+
+  /* Collapse plugin slot controls with an icon/media element to icon-only before
+     the toolbar runs out of horizontal space alongside the left pickers and model selector. */
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) {
+    width: 28px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) .chat-input-actions__plugin-btn-label {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-dropdown:has(.chat-input-actions__plugin-media) {
+    width: 28px;
+    padding: 0;
+  }
+
+  .chat-input-actions__plugin-dropdown:has(.chat-input-actions__plugin-media) .chat-input-actions__plugin-text {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-slot .ant-select {
+    max-width: 120px;
+  }
+}
+
+@container (max-width: 360px) {
+  .chat-mode-select__trigger {
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .chat-mode-select__trigger .chat-mode-select__label,
+  .chat-mode-select__trigger .chat-mode-select__chevron {
+    display: none;
+  }
+
+  .chat-work-select__trigger {
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .chat-work-select__trigger span {
+    display: none;
+  }
+}
+
 @container (max-width: 300px) {
   .chat-input-toolbar {
     flex-wrap: wrap;
-    gap: 8px;
-    padding-inline: 12px;
+    gap: 6px;
+    padding-inline: 10px;
   }
 
   .chat-input-attachment-grid {
@@ -4425,19 +4567,21 @@
   .chat-input-toolbar-left {
     flex: 0 1 auto;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
   }
 
   .chat-input-actions {
     flex-shrink: 0;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    gap: 4px;
     max-width: 100%;
     margin-inline-start: auto;
   }
 
   .chat-mode-select__trigger {
-    width: 34px;
-    padding-inline: 10px;
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
   }
 
   .chat-mode-select__trigger .chat-mode-select__label,
@@ -4446,8 +4590,9 @@
   }
 
   .chat-work-select__trigger {
-    width: 30px;
-    padding-inline: 8px;
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
   }
 
   .chat-work-select__trigger span {
@@ -4520,6 +4665,7 @@
 
 /* Welcome screen */
 .chat-welcome {
+  --chat-welcome-content-width: min(100%, 768px);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4532,8 +4678,12 @@
 
 .chat-welcome__composer {
   position: relative;
-  width: min(100%, 768px);
+  width: var(--chat-welcome-content-width);
   margin-bottom: 24px;
+}
+
+.chat-welcome__suggestions {
+  width: var(--chat-welcome-content-width);
 }
 
 :where(.chat-welcome__composer .chat-input-container--enterprise) {
@@ -4694,6 +4844,11 @@
   gap: 8px;
 }
 
+/* 页内插件把品牌名和欢迎语都留空时，标题行不占位置 */
+.chat-welcome__heading:empty {
+  display: none;
+}
+
 /* 视口 ≤930px 时缩小欢迎标题字号（原为 JS 断点 isMdDown/900px 控制，2026-09-03 改为 CSS 媒体查询并上调阈值） */
 @media (max-width: 930px) {
   .chat-welcome__heading {
@@ -4715,11 +4870,6 @@
   max-width: 432px;
   line-height: 24px;
   margin-bottom: 1.5rem;
-}
-
-.chat-welcome__composer {
-  width: min(100%, 768px);
-  margin-bottom: 24px;
 }
 
 /* 4.9 专家团「通过聊天创建」欢迎态：只由专家团入口挂载，普通新会话保留原首页。 */
@@ -4815,112 +4965,6 @@
     gap: 12px;
   }
 }
-
-/* Suggestion cards */
-.chat-suggestions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  width: min(100%, 768px);
-  /* Below the composer, which already keeps its own bottom margin. */
-  margin-top: 0;
-  margin-bottom: 0;
-}
-
-/* Scope changes clear the slate before its replacement arrives. Keep room for
-   the heading (26px), four single-line cards (32px each), and four gaps (10px)
-   so the vertically centered heading and composer do not jump during the read.
-   Longer cards can still grow naturally instead of being clipped. */
-.chat-welcome:not(.chat-welcome--group-create) > .chat-suggestions {
-  min-height: 194px;
-  flex-shrink: 0;
-}
-
-.chat-suggestions__title {
-  margin: 0 0 0.25rem 0.875rem;
-  color: var(--color-text-secondary);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 22px;
-}
-
-.chat-suggestion-card {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  gap: 0.25rem;
-  width: 100%;
-  max-width: 100%;
-  padding: 0;
-  border-radius: 10px;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--color-text-primary);
-  transition: background-color 160ms ease;
-}
-
-.chat-suggestion-card__main {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-width: 0;
-  flex: 1;
-  min-height: 30px;
-  padding: 5px 0.875rem;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.chat-suggestion-card:hover,
-.chat-suggestion-card:focus-within {
-  background: var(--color-surface-hover);
-}
-
-.chat-suggestion-card__main:focus-visible {
-  outline: 2px solid var(--color-action-primary);
-  outline-offset: -2px;
-  border-radius: 10px;
-}
-
-.chat-suggestion-card__text {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 22px;
-}
-
-.chat-suggestion-card__arrow {
-  flex: 0 0 auto;
-  color: var(--color-text-secondary);
-  transition:
-    color 160ms ease,
-    transform 160ms ease;
-}
-
-.chat-suggestion-card:hover .chat-suggestion-card__arrow,
-.chat-suggestion-card:focus-within .chat-suggestion-card__arrow {
-  color: var(--color-action-primary);
-  transform: translateX(2px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-suggestion-card,
-  .chat-suggestion-card__arrow {
-    transition: none;
-  }
-}
-
-/* ===========================
-   HarnessProgressBar
-   =========================== */
 
 .harness-progress-bar {
   padding: 8px 12px;
@@ -5488,74 +5532,35 @@
   justify-content: flex-end;
 }
 
-.chat-suggestion-card--sourced .chat-suggestion-card__main {
-  padding-top: 2.125rem;
+/* ── Req3: collapsible long message (#5242) ──────────────────────────── */
+.chat-collapsible {
+  position: relative;
 }
-
-.chat-suggestion-card__sources {
-  position: absolute;
-  top: 0.625rem;
-  left: 0.875rem;
-  right: 2.625rem;
-  display: flex;
-  gap: 0.375rem;
-}
-
-.chat-suggestion-card__source {
-  min-width: 0;
+.chat-collapsible__body--clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--color-chat-accent);
-  background: var(--color-chat-accent-subtle);
-  text-decoration: none;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-
-.chat-suggestion-card__date-source {
-  flex-shrink: 0;
-}
-
-.chat-suggestion-card__source:hover {
-  text-decoration: underline;
-}
-
-.chat-suggestion-card__source:focus-visible {
-  outline: 2px solid var(--color-action-primary);
-  outline-offset: 1px;
-}
-
-.chat-suggestion-card--hot-list .chat-suggestion-card__sources {
-  position: static;
-  grid-column: 1;
-  grid-row: 1;
-  display: block;
-  margin: 0.625rem 0 0 0.875rem;
-}
-
-.chat-suggestion-card--hot-list .chat-suggestion-card__main {
-  grid-column: 1;
-  grid-row: 2;
-  min-height: 0;
-  padding-top: 0.125rem;
-}
-
-.chat-suggestion-card--hot-list summary {
+.chat-collapsible__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  /* Offset the button padding and the chevron glyph inset so the icon aligns
+     with the message text left edge while keeping the hover pill padding. */
+  margin-left: calc(-0.4rem - 1px);
+  margin-top: 0.35rem;
+  padding: 0.1rem 0.4rem;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted, inherit);
+  font-size: 0.75rem;
   cursor: pointer;
+  border-radius: 4px;
+  transition: background 0.15s ease, color 0.15s ease;
 }
-
-.chat-suggestion-card__source-preview {
-  margin-top: 0.5rem;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--color-text-secondary);
-}
-
-.chat-suggestion-card__source-preview p {
-  margin: 0.25rem 0 0.5rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.chat-collapsible__toggle:hover {
+  background: var(--color-surface-hover, rgba(0, 0, 0, 0.04));
+  color: var(--color-text-primary, inherit);
 }

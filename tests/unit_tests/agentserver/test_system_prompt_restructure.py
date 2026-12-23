@@ -1594,6 +1594,45 @@ async def test_a4p_guidance_is_cleared_without_interactive_authorizer(monkeypatc
         assert "A4P Intent Authorization" in restored
 
 
+@pytest.mark.asyncio
+async def test_a4p_web_update_refreshes_existing_code_adapter(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.a4p import rpc, runtime
+    from jiuwenswarm.common import config
+    from jiuwenswarm.common.schema.agent import AgentRequest, ReqMethod
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    path = tmp_path / "config.yaml"
+    path.write_text("a4p: {enabled: false}\n", encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_YAML_PATH", path)
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    monkeypatch.setattr(rpc, "is_enterprise", lambda: False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(runtime, "_runtime", None)
+    adapter = object.__new__(JiuwenSwarmCodeAdapter)
+    adapter._config_base_cache = config.get_config()
+
+    for enabled in (True, False):
+        response = await rpc.dispatch_a4p_request(
+            AgentRequest(
+                request_id="settings",
+                channel_id="web",
+                req_method=ReqMethod.A4P_CONFIG_UPDATE,
+                params={"enabled": enabled},
+            )
+        )
+        assert response.ok, response.payload
+        assert response.payload == {"enabled": enabled}
+        assert adapter._a4p_runtime_config()["a4p"]["enabled"] is enabled
+
+
+def test_a4p_runtime_config_keeps_enterprise_switch(monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(interface_module, "get_config", lambda: {"a4p": {"enabled": False}})
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._config_base_cache = {"a4p": {"enabled": True}}
+    assert adapter._a4p_runtime_config()["a4p"]["enabled"] is True
+
+
 @pytest.mark.parametrize("channel,permissions", [
     ("tui", {}),
     ("web", "cron"),
@@ -1632,11 +1671,21 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
         )
     )
     try:
-        adapter._sync_a4p_tools_for_runtime(
-            {"a4p": {"enabled": True}},
-            "web",
-            "session-1",
-        )
+        from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+
+        monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+        adapter._config_base_cache = {"a4p": {"enabled": True}, "permissions": {"enabled": True}}
+        live = {"permissions": {"enabled": False}}
+        monkeypatch.setattr(interface_module, "get_config", lambda: live)
+        for enabled in (True, False, True):
+            live["a4p"] = {"enabled": enabled}
+            config = adapter._a4p_runtime_config()
+            adapter._sync_a4p_tools_for_runtime(config, "web", "session-1")
+            assert is_a4p_preauthorization_active(config) is enabled
+            assert is_a4p_preauthorization_active(session_id="session-1") is enabled
+            assert adapter._a4p_tools_registered is enabled
+            assert bool(adapter._tool_cards) is enabled
+            assert adapter._config_base_cache["a4p"]["enabled"] is True
         assert adapter._a4p_tools_registered is True
         assert [card.name for card in adapter._tool_cards] == [
             "request_a4p_intent_authorization"
@@ -1671,7 +1720,7 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
 async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, channel):
     class _Runtime:
         @staticmethod
-        def cron_intent_authorization_summary(job_id):
+        async def cron_intent_authorization_summary(job_id):
             assert job_id == "job-1"
             return {
                 "cronJobId": job_id,
@@ -2565,7 +2614,7 @@ async def test_runtime_prompt_language_output_prefers_rail_language_over_runtime
     assert "Always respond in English." not in prompt
     # Runtime context is attached separately and rendered by the attachment
     # manager, rather than being part of the main system-prompt sections.
-    assert "当前语言：cn" in rendered
+    assert "框架语言（仅界面与文案；回复语言以 preferred_response_language 和本轮指令为准）：cn" in rendered
 
 
 @pytest.mark.parametrize("language", ["cn", "en"])
@@ -3290,3 +3339,66 @@ async def test_normal_root_agent_sends_only_current_system_sections(
         assert len(system_messages) == 1
         headings = re.findall(r"^[ ]{0,3}#[ \t]+(.+)$", system_messages[0], flags=re.MULTILINE)
         assert headings == expected_headings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sub_mode", ["normal", "plan"])
+@pytest.mark.parametrize("reload_count", [0, 1, 2])
+@pytest.mark.parametrize("reload_timing", ["before-first-request", "between-requests"])
+async def test_code_reload_keeps_initial_tool_catalogue_in_attachment(
+    sub_mode, reload_count, reload_timing, local_agent_config, tmp_path, monkeypatch,
+):
+    local_agent_config.update(progressive_tool_enabled=True, progressive_tool_optimize=False)
+    adapter = interface_code.JiuwenSwarmCodeAdapter()
+    session_id = f"catalogue-reload-{tmp_path.name}"
+    adapter.mark_as_session_scoped(session_id)
+    monkeypatch.setattr(adapter, "set_checkpoint", AsyncMock())
+    monkeypatch.setattr(adapter, "_register_mcp_servers_from_config", AsyncMock())
+    model_requests = []
+
+    async def capture_model_request(_model, messages, **_kwargs):
+        model_requests.append(messages)
+        return AssistantMessage(content="Done")
+
+    monkeypatch.setattr(Model, "invoke", capture_model_request)
+    try:
+        await adapter.create_instance({"channel_id": "web"}, mode=f"agent.code.{sub_mode}")
+        live_session = reload_timing == "between-requests"
+        if live_session:
+            await adapter._instance.invoke({"query": "Hello", "conversation_id": session_id})
+        # Cover both a fresh instance and one with an existing attachment
+        # snapshot. Reload must not duplicate or move the reusable prefix.
+        for _ in range(reload_count):
+            await adapter.reload_agent_config(local_agent_config, {})
+        query = "Thanks" if live_session else "Hello"
+        result = await adapter._instance.invoke({"query": query, "conversation_id": session_id})
+        assert result["result_type"] == "answer"
+        assert len(model_requests) == (2 if live_session else 1)
+        prefixes = []
+        for messages in model_requests:
+            systems = [message.content for message in messages if message.role == "system"]
+            assert len(systems) == 1
+            assert all("## Deferred tools available through tool_search" not in text for text in systems)
+            catalogues = [message for message in messages if message.role != "system"
+                          and isinstance(message.content, str)
+                          and "## Deferred tools available through tool_search" in message.content]
+            assert len(catalogues) == 1
+            first_user = next(i for i, message in enumerate(messages)
+                              if message.role == "user" and "Hello" in message.content)
+            if sub_mode == "normal":
+                # Only ordinary Code uses the grouped prefix layout. Plan
+                # mode keeps its existing ungrouped attachment behavior.
+                assert messages.index(catalogues[0]) < first_user
+                assert "# Runtime Environment Facts" in catalogues[0].content
+                assert sum("# Runtime Environment Facts" in message.content for message in messages) == 1
+                runtime_messages = [i for i, message in enumerate(messages)
+                                    if "# Runtime State" in message.content]
+                assert runtime_messages and all(i > first_user for i in runtime_messages)
+            prefixes.append(catalogues[0].content)
+        if live_session and sub_mode == "normal":
+            assert prefixes[1] == prefixes[0]
+        tool_names = [card.name for card in adapter._instance.ability_manager.list()]
+        assert tool_names.count("tool_search") == 1
+        assert tool_names.count("tool_call") == 1
+    finally:
+        await adapter.cleanup()

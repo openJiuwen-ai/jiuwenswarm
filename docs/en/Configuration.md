@@ -140,6 +140,68 @@ api_key: exec:pass show openai/api-key                       # pass
 - **Supported scope**: only `models.*.model_client_config.api_key` and `custom_headers` values in `config.yaml` support references; enterprise templates and `${VAR}` env placeholders do not. The dict form of `custom_headers` is supported (the JSON-string form is not).
 - **Gateway forwarding constraint (transitional)**: the Gateway process does not yet resolve `exec:` references (copy sync is planned as a separate change). During the transition, some Gateway-forwarded paths cannot use reference-style keys — verify with an actual Worker session call after configuring a reference `api_key`.
 
+#### security-gateway reference keys (sg://)
+
+When enabled, new model `api_key` values are written to the `openjiuwen-security`
+encrypted store and `config.yaml` keeps only a reference:
+
+```
+api_key: sg://jiuwenswarm/config/models/<model_id>/api_key
+```
+
+The reference is resolved when the configuration is loaded, so readers still
+receive plaintext. The current scope is
+`models.defaults/default/agentos.*.model_client_config.api_key` plus
+`models.image_gen.model_client_config.api_key` (and its
+`model_config.api_key` alias). `image_gen` has no `model_id` and uses the fixed
+binding ID `image_gen`, e.g.
+`jiuwenswarm-secrets set-model-api-key --model-id image_gen`; migration
+encrypts its plaintext key as well. `models.video/audio/vision` are managed by
+the multimodal catalogue (`multimodal`), which persists their credentials in
+the catalogue and `.env`; this change does not migrate them. Migration warns
+and skips plaintext or `sg://` values in those sections, and
+`set-model-api-key` rejects those three IDs; use the multimodal catalogue's
+own credential handling for them. Other configuration fields keep their
+existing encryption behavior; migration warns (but does not rewrite) plaintext
+keys in unsupported sections.
+
+- **Enable**: off by default in regular deployments
+  (`JIUWENSWARM_SECURITY_GATEWAY_ENABLED` is not enabled in `.env.template`),
+  and on by default under the AgentOS runtime
+  (`JIUWENSWARM_RUNTIME_PROFILE=agentos`). Set it explicitly to `1` or `0` to
+  override the runtime default, or set `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR`
+  directly.
+- **Independent directory**: defaults to `<data-root>/security-gateway/vault`,
+  never inside the config directory. Override it with
+  `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR`.
+- **Cipher**: `JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE`, `aes` (default) or
+  `sm`; it is fixed once the vault is initialized.
+- **Set one model key**: run
+  `jiuwenswarm-secrets set-model-api-key --model-id <model_id>` and enter the
+  key at the prompt (or pass `--key`, though shell history may capture it).
+  The command writes the vault record and replaces that model's `api_key`
+  in `config.yaml` with the reference.
+- **Migrate existing plaintext**: run
+  `jiuwenswarm-secrets migrate-model-api-keys`; add `--dry-run` first to count
+  without writing. It encrypts plaintext and adds a missing `api_base` binding
+  to older `sg://` records; a record whose `api_base_hash` does not match the
+  current `api_base` is skipped unless `--rebind-api-base` is passed
+  explicitly. `${VAR}`, `exec:` and references pointing at another model are
+  skipped.
+- **Settings page**: the edit dialog echoes the reference itself (`sg://...`),
+  never the resolved plaintext; saving without edits preserves the reference.
+- **Model/endpoint binding**: the vault record stores `model_id` (`image_gen`
+  uses the fixed ID `image_gen`) and a hash of the normalized `api_base`.
+  Loading requires both to match; changing `api_base` or pointing another
+  model's reference at this entry degrades to an empty key instead of sending
+  the secret to a new endpoint. After a legitimate `api_base` change, run
+  `set-model-api-key` again to rebind.
+- **Gateway scope**: this phase resolves references in AgentServer and the
+  configuration panel; the Gateway configuration copy does not resolve
+  `sg://` yet, matching the existing `exec:` transition state.
+- **Failure behavior**: an unresolvable reference degrades to an empty key with
+  a warning; the `sg://` string is never sent upstream as a credential.
+
 ### 2.3 Multi-Model Management and Aliases
 
 The **Model List** section in the configuration panel supports maintaining multiple models simultaneously for quick switching between different models.
@@ -315,6 +377,7 @@ TTSE is independent of Skill-body evolution and is controlled by `react.ttse` (a
 |---------|------|---------|-------------|
 | **Enable TTSE** | `react.ttse.enabled` | `false` | Mount `TTSERail` (Host skips if agent-core lacks it); also auto-acquires the observability provider for trajectory capture |
 | **Induce** | `react.ttse.evolve_enabled` | `true` | Induce FACT/TIP from trajectories |
+| **Self-check interval** | `react.ttse.review_interval` | `5` | Ordinary task iterations between self-checks; values below 1 fall back to 5 |
 | **Inject** | `react.ttse.inject_enabled` | `true` | Inject system-prompt guidance |
 | **Auto-dream** | `react.ttse.dream_enabled` | `true` | Silent bank hygiene |
 | **Embedding** | `react.ttse.embedding.*` | `${EMBED_*}` | Optional; hybrid recall when all three resolve |
@@ -728,3 +791,23 @@ trajectory_ui:
 Restart services after editing. Session archival requires an explicit operation; there is no scheduled automatic archival. These settings leave manual archive/delete operations and ordinary log/OTel file-exporter rotation available. Disk usage grows as history accumulates.
 
 When the SQLite schema is incompatible, the SQLite backup API first saves the old database, including committed WAL contents, as a standalone database. Only a successful backup permits rebuilding the active store. Archives keep the original filename and schema inside a sibling directory named `<database-filename>.schema-<old-version>.<UTC-timestamp>.<unique-id>.archive/`. They are never automatically expired or overwritten by later upgrades. Archive failure stops initialization and preserves the original database. Read archived history offline with tools compatible with its old schema; the current trajectory UI reads only the new database.
+
+
+## Remote ADX tools
+
+AgentOS uses `sandbox.type: adx-environment`. Deployment prepares the runtime, rootfs template, mounts and network policy; AgentServer binds the current node endpoint and credentials. Tool user/group names are resolved to numeric IDs in AgentServer before ADX dispatch. Existing files and workspace ownership are preserved.
+
+### Dataset evaluation
+
+Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to enter evaluation mode. The switch controls both history writes and capability assembly:
+
+Server evaluation clients select the standalone mode with `mode="normal"` when creating a session and sending requests. All channels (including Web) accept the mode; the Web UI offers no mode entry yet, so callers must pass the parameter explicitly. The server resolves the legacy `minimal` value to `normal`. The evaluation switch applies independently to Work, Code, and Normal.
+
+- Each single-agent Normal, Work or Code evaluation uses a fresh session ID. Send `session.create` and `chat.send` to the same Worker. Evaluation clients with a unique session ID can also send `chat.send` directly with explicit mode and project parameters.
+- A turn can include multiple model and tool calls. Collect the answer and usage from live responses. The Worker keeps metadata and prompt state in memory until the turn ends. It saves no transcript, checkpoint, context snapshot or usage ledger for recovery. Tool changes to the workspace persist. Evaluation reduces routine logging while retaining warnings and errors.
+- In evaluation mode, new single-agent sessions retain base prompts, file and shell tools, streaming, and context compression. Work and Code use the built-in filesystem tools and `todo_write`, with their existing image-read settings. Code also loads its existing project instruction files (`agent.md` and `claude.md`). Normal exposes `bash` and `read_file`, including its existing image-read capability.
+- Work and Code honor `progressive_tool_enabled` and `progressive_tool_optimize`. When progressive disclosure is enabled, `tool_search` and `tool_call` operate on registered deferred tools within the evaluation allowlist. Normal exposes its tools directly.
+- The first request skips optional plugins, MCP, user Rails, subagents, long-term memory, review, and approval. Set up the evaluation workspace and its execution boundary before starting the agent.
+- Evaluation disables next-input suggestions. Single-agent Work and Code text requests skip interactive A2UI instructions. Explicit A2UI client events still follow the configured A2UI settings.
+
+The option is disabled by default. Evaluation results apply to the reduced set of prompts and tools.

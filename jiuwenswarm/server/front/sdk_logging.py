@@ -12,21 +12,6 @@ _lock = threading.Lock()
 _configured = False
 
 
-def _harness_root_level() -> str | None:
-    """Return a valid enterprise harness level, or None to keep YAML / INFO.
-
-    A missing column, an empty value, an invalid value, and a failed cold load
-    all return None. Standalone never records a level.
-    """
-    try:
-        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import (
-            explicit_harness_log_level,
-        )
-    except Exception:  # noqa: BLE001 - logging setup must not block Front
-        return None
-    return explicit_harness_log_level()
-
-
 def ensure_configured() -> None:
     global _configured
     with _lock:
@@ -53,48 +38,35 @@ def _configure_openjiuwen_logging() -> None:
     loggers here, or control-plane failures (``history.get`` included) would
     disappear from Front's logs.
 
+    OpenJiuwen's own logs of this process go into the AgentServer's own log,
+    ``logs/server/agent_server.log``: the Front logs little through OpenJiuwen,
+    so it gets no file of its own. Only the ``common`` category follows that
+    file name; every other category keeps its own ``<category>.log``.
+
     When enterprise cold load stored a valid ``logging_config.harness`` value,
     that value is the root level and ``logging.yaml`` is not read. The log
     directory stays the Front workspace path. An empty or invalid column keeps
     the branches below.
     """
-    from jiuwenswarm.common.paths import (
-        get_config_dir,
-        get_logs_dir,
-    )
-
-    core_level = _harness_root_level()
-    logging_yaml = get_config_dir() / "logging.yaml"
-    if core_level is None and logging_yaml.exists():
-        try:
-            from openjiuwen.core.common.logging.log_config import configure_log
-
-            configure_log(str(logging_yaml))
-            return
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "[AgentServer] openjiuwen logging.yaml config failed; "
-                "trying workspace fallback",
-                exc_info=True,
-            )
+    from jiuwenswarm.common.paths import get_server_logs_dir
+    from jiuwenswarm.common.utils import configure_openjiuwen_logging
 
     try:
-        from openjiuwen.core.common.logging.log_config import configure_log_config
+        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import explicit_harness_log_level
 
-        configure_log_config({
-            "backend": "default",
-            "level": core_level or "INFO",
-            "log_path": f"{get_logs_dir() / 'core'}/",
-            "log_file": "run/jiuwen.log",
-            "output": ["file"],
-            "structured_output_format": "json",
-            "interface_log_file": "interface/jiuwen_interface.log",
-            "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
-            "performance_log_file": "performance/jiuwen_performance.log",
-        })
+        harness_level = explicit_harness_log_level()
+    except Exception:  # noqa: BLE001 - use workspace logging if the policy is unavailable
+        harness_level = None
+
+    try:
+        configure_openjiuwen_logging(
+            get_server_logs_dir(),
+            log_file="agent_server.log",
+            output=("file",),
+            harness_level=harness_level,
+        )
     except Exception:  # noqa: BLE001
         logger.warning(
             "[AgentServer] openjiuwen log config failed; Front keeps default logging",
             exc_info=True,
         )
-

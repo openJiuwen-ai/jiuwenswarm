@@ -228,6 +228,64 @@ async def test_cleanup_session_adapter_removes_idle_child_adapter() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cleanup_session_adapter_keeps_session_with_active_team_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B_20261219_1800：审批挂起期 run 无 adapter 侧活跃计数，淘汰必须看 team_manager。"""
+    import jiuwenswarm.agents.harness.team.team_manager as team_manager_module
+
+    child = _IdleChildAdapter()
+    parent = _make_adapter(
+        _is_session_scoped_adapter=False,
+        _session_adapters={"sess-human": child},
+        _session_adapter_locks={"sess-human": asyncio.Lock()},
+        _session_adapter_last_used={"sess-human": 1.0},
+        _session_adapter_versions={"sess-human": 1},
+        _session_adapter_reload_failures={},
+    )
+    monkeypatch.setattr(
+        team_manager_module,
+        "active_team_runtime_session_ids",
+        lambda: {"sess-human"},
+    )
+
+    removed = await parent.cleanup_session_adapter("sess-human")
+
+    assert removed is False
+    assert child.cleaned is False
+    assert parent._session_adapters == {"sess-human": child}
+
+
+@pytest.mark.asyncio
+async def test_cleanup_session_adapter_evicts_when_team_run_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """run 已收口（不在活跃集合）时，空闲淘汰行为不变。"""
+    import jiuwenswarm.agents.harness.team.team_manager as team_manager_module
+
+    child = _IdleChildAdapter()
+    parent = _make_adapter(
+        _is_session_scoped_adapter=False,
+        _session_adapters={"sess-done": child},
+        _session_adapter_locks={"sess-done": asyncio.Lock()},
+        _session_adapter_last_used={"sess-done": 1.0},
+        _session_adapter_versions={"sess-done": 1},
+        _session_adapter_reload_failures={},
+    )
+    monkeypatch.setattr(
+        team_manager_module,
+        "active_team_runtime_session_ids",
+        lambda: {"sess-other"},
+    )
+
+    removed = await parent.cleanup_session_adapter("sess-done")
+
+    assert removed is True
+    assert child.cleaned is True
+    assert parent._session_adapters == {}
+
+
+@pytest.mark.asyncio
 async def test_cleanup_session_adapter_keeps_pending_permission_owner() -> None:
     child = _IdleChildAdapter()
     card = child._root_permission_queue.begin(

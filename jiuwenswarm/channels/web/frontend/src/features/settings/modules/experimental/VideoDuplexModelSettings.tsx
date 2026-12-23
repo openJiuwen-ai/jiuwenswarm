@@ -12,7 +12,7 @@ import { MultimodalModelDialog } from '../models/MultimodalModelDialog';
 import { settingsActionIcons } from '../../../../assets/settings';
 import { CheckCircle2, LoaderCircle } from 'lucide-react';
 
-const REALTIME_FIELDS = { realtime_model_id: 'realtime_model_id', realtime_reply_language: 'reply_language' };
+const REALTIME_FIELDS = { realtime_model_id: 'realtime_model_id' };
 
 const DuplexModelContext = createContext<{ select: (id: string) => Promise<void>; test: () => void; disabled: boolean; testing: boolean; connected: boolean; connectionError: string; error: string } | null>(null);
 function AddRealtimeModel({ onClose }: { onClose: () => void }) {
@@ -90,11 +90,6 @@ export function VideoDuplexModelSettings({ disabled = false, enabled, onEnabledC
           { id: 'duplex-model', component: 'select', key: 'realtime_model_id', options: [], optionsFromSource: true,
             placeholderKey: 'settingsPanel.realtimeModel.select', configure: AddRealtimeModel, controlSuffix: TestRealtimeConnection },
           { id: 'duplex-connection-error', component: 'custom', render: DuplexConnectionError },
-          { id: 'duplex-reply-language', component: 'select', key: 'realtime_reply_language', options: [
-            { value: 'match', labelKey: 'settingsPanel.videoDuplex.replyLanguageMatch' },
-            { value: 'zh-CN', labelKey: 'settingsPanel.videoDuplex.replyLanguageZhCN' },
-            { value: 'en', labelKey: 'settingsPanel.videoDuplex.replyLanguageEn' },
-          ] },
           { id: 'screen-sharing', component: 'custom', render: ScreenSharingSetting },
           { id: 'duplex-settings-error', component: 'custom', render: DuplexSettingsError },
         ] },

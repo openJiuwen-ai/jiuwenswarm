@@ -13,7 +13,8 @@ import sqlite3
 import time
 import uuid
 import zlib
-from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,8 +22,10 @@ from typing import Any
 import aiosqlite
 from openjiuwen.extensions.observability.content_addressing import (
     build_sequence,
+    content_hash,
     parse_sequence_reference,
     rebuild_value,
+    sequence_reference,
 )
 
 from agent_gateway.common.mode_matrix import (
@@ -36,6 +39,7 @@ from jiuwenswarm.observability.config import (
     session_database_path,
 )
 from jiuwenswarm.observability.models import (
+    AddressedSequenceData,
     CommittedTraceUpdate,
     StreamFrameData,
     TraceRecordData,
@@ -46,6 +50,7 @@ from jiuwenswarm.observability.otlp_payload import (
     int64_attribute_value,
     parse_otlp_payload,
     strict_otlp_payload,
+    validate_json_nesting,
 )
 from jiuwenswarm.observability.retention import (
     RetentionCheckpoint,
@@ -54,6 +59,7 @@ from jiuwenswarm.observability.retention import (
     checkpoint_sequence_heads,
     plan_session_retention,
     record_view_facts,
+    sole_span,
 )
 
 logger = logging.getLogger(__name__)
@@ -378,6 +384,16 @@ _CHECKPOINT_OWNER_KIND = "checkpoint"
 # Attribute key a checkpoint's message lists are addressed under. The key names
 # no attribute; it only labels the sequence while it is being built.
 _CHECKPOINT_MESSAGES_KEY = "openjiuwen.retention.messages"
+_WINDOW_RECORD_V1 = b"trajectory-window-v1\x00"
+_WINDOW_EVENT_KIND = "openjiuwen.trajectory.event_kind"
+_WINDOW_EVENT_PAYLOAD = "openjiuwen.trajectory.payload"
+_WINDOW_COMMIT = "context.window.commit"
+_WINDOW_JSON_LAYOUTS = (
+    (False, (",", ":")),
+    (False, (", ", ": ")),
+    (True, (",", ":")),
+    (True, (", ", ": ")),
+)
 
 
 def _encode_payload(raw_json: bytes) -> bytes:
@@ -394,6 +410,187 @@ def _decode_payload(stored: bytes | None) -> bytes:
     if not stored:
         return b""
     return zlib.decompress(bytes(stored))
+
+
+def _window_json(value: Any, layout: int) -> str:
+    ensure_ascii, separators = _WINDOW_JSON_LAYOUTS[layout]
+    return json.dumps(value, ensure_ascii=ensure_ascii, separators=separators, allow_nan=False)
+
+
+def _window_layout(value: Any, original: bytes) -> int | None:
+    for layout in range(len(_WINDOW_JSON_LAYOUTS)):
+        if _window_json(value, layout).encode() == original:
+            return layout
+    return None
+
+
+def _message_key_orders(value: Any, orders: list[list[int] | None]) -> None:
+    """Record object key permutations in canonical traversal order."""
+    if isinstance(value, dict):
+        keys = sorted(value)
+        if len(keys) > 1:
+            indexes = {key: index for index, key in enumerate(keys)}
+            orders.append(None if list(value) == keys else [indexes[key] for key in value])
+        for key in keys:
+            _message_key_orders(value[key], orders)
+    elif isinstance(value, list):
+        for element in value:
+            _message_key_orders(element, orders)
+
+
+def _restore_message_key_orders(value: Any, orders: Iterator[list[int] | None]) -> Any:
+    if isinstance(value, dict):
+        keys = sorted(value)
+        order = next(orders) if len(keys) > 1 else None
+        canonical = {key: _restore_message_key_orders(value[key], orders) for key in keys}
+        if order is not None:
+            if sorted(order) != list(range(len(keys))):
+                raise ValueError("Invalid stored trajectory window key order")
+            return {keys[index]: canonical[keys[index]] for index in order}
+        return canonical
+    if isinstance(value, list):
+        return [_restore_message_key_orders(element, orders) for element in value]
+    return value
+
+
+def _replace_window_field(owner: dict[str, Any], old: str, new: str, value: Any) -> None:
+    fields = list(owner.items())
+    owner.clear()
+    owner.update((new, value) if key == old else (key, current) for key, current in fields)
+
+
+@dataclass(slots=True)
+class _WindowRecord:
+    """A window commit whose nested message fields can be stored as references."""
+
+    otlp: dict[str, Any]
+    attribute: dict[str, Any]
+    payload: dict[str, Any]
+    outer_layout: int
+    payload_layout: int
+
+    @classmethod
+    def parse(cls, raw_json: bytes, layouts: tuple[int, int] | None = None) -> _WindowRecord | None:
+        otlp = strict_otlp_payload(raw_json)
+        span = sole_span(otlp)
+        if span is None:
+            return None
+        attributes: dict[str, dict[str, Any]] = {}
+        for attribute in span.get("attributes") or ():
+            if isinstance(attribute, dict) and isinstance(attribute.get("value"), dict):
+                attributes[str(attribute.get("key"))] = attribute["value"]
+        if attributes.get(_WINDOW_EVENT_KIND, {}).get("stringValue") != _WINDOW_COMMIT:
+            return None
+        value = attributes.get(_WINDOW_EVENT_PAYLOAD)
+        if value is None or not isinstance(value.get("stringValue"), str):
+            return None
+        encoded = value["stringValue"]
+        validate_json_nesting(encoded.encode())
+        payload = json.loads(encoded)
+        if not isinstance(payload, dict):
+            return None
+        if layouts is None:
+            outer_layout = _window_layout(otlp, raw_json)
+            payload_layout = _window_layout(payload, encoded.encode())
+            if outer_layout is None or payload_layout is None:
+                return None
+        else:
+            outer_layout, payload_layout = layouts
+        return cls(otlp, value, payload, outer_layout, payload_layout)
+
+    def fields(self) -> Iterator[tuple[dict[str, Any], str, str]]:
+        yield self.payload, "messages", "messages_ref"
+        delta = self.payload.get("delta")
+        if isinstance(delta, list):
+            for operation in delta:
+                if isinstance(operation, dict):
+                    yield operation, "message", "message_ref"
+
+    def encode(self) -> bytes:
+        self.attribute["stringValue"] = _window_json(self.payload, self.payload_layout)
+        return _window_json(self.otlp, self.outer_layout).encode()
+
+    def references(self) -> Iterator[tuple[dict[str, Any], str, str, str, int]]:
+        for owner, field, reference_field in self.fields():
+            if reference_field not in owner:
+                continue
+            reference = owner[reference_field]
+            parsed = parse_sequence_reference(reference.get("sequence")) if isinstance(reference, dict) else None
+            if parsed is None or field in owner:
+                raise ValueError("Invalid stored trajectory window message reference")
+            if field == "message" and parsed[1] != 1:
+                raise ValueError("Invalid stored trajectory window message reference")
+            yield owner, field, reference_field, *parsed
+
+    def restore(self, resolve: Callable[[str], str | None]) -> bytes:
+        for owner, field, reference_field, head, depth in self.references():
+            value = resolve(head)
+            messages = json.loads(value) if value is not None else None
+            if not isinstance(messages, list) or len(messages) != depth or not all(
+                isinstance(message, dict) for message in messages
+            ):
+                raise ValueError(f"Missing or damaged trajectory window message sequence {head}")
+            orders = owner[reference_field].get("key_orders")
+            if orders is not None:
+                pending = iter(orders)
+                try:
+                    messages = _restore_message_key_orders(messages, pending)
+                except (StopIteration, TypeError) as exc:
+                    raise ValueError("Invalid stored trajectory window key order") from exc
+                if next(pending, ()) != ():
+                    raise ValueError("Invalid stored trajectory window key order")
+            _replace_window_field(owner, reference_field, field, messages if field == "messages" else messages[0])
+        return self.encode()
+
+
+def _address_window_record(raw_json: bytes) -> tuple[bytes, tuple[AddressedSequenceData, ...]]:
+    """Convert final window message objects into references, leaving other records inline."""
+    if b'"context.window.commit"' not in raw_json:
+        return raw_json, ()
+    try:
+        window = _WindowRecord.parse(raw_json)
+        if window is None:
+            return raw_json, ()
+        fields = list(window.fields())
+        if any(reference_field in owner for owner, _, reference_field in fields):
+            return raw_json, ()
+        sequences: list[AddressedSequenceData] = []
+        for owner, field, reference_field in fields:
+            value = owner.get(field)
+            messages = value if field == "messages" else [value]
+            if not isinstance(messages, list) or not messages or not all(isinstance(item, dict) for item in messages):
+                continue
+            sequence = build_sequence(
+                _CHECKPOINT_MESSAGES_KEY,
+                json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False),
+            )
+            if sequence is not None:
+                sequences.append(AddressedSequenceData.from_core_sequence(sequence))
+                reference: dict[str, Any] = {"sequence": sequence_reference(sequence.seq_hash, sequence.depth)}
+                orders: list[list[int] | None] = []
+                _message_key_orders(messages, orders)
+                if any(order is not None for order in orders):
+                    reference["key_orders"] = orders
+                _replace_window_field(owner, field, reference_field, reference)
+        if sequences:
+            layouts = bytes((window.outer_layout, window.payload_layout))
+            return _WINDOW_RECORD_V1 + layouts + window.encode(), tuple(sequences)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        # Nonstandard producer data still follows the original raw record path.
+        pass
+    return raw_json, ()
+
+
+def _stored_window(raw_json: bytes) -> _WindowRecord | None:
+    if not raw_json.startswith(_WINDOW_RECORD_V1):
+        return None
+    encoded = raw_json[len(_WINDOW_RECORD_V1):]
+    if len(encoded) < 2 or max(encoded[:2]) >= len(_WINDOW_JSON_LAYOUTS):
+        raise ValueError("Invalid stored trajectory window JSON layout")
+    window = _WindowRecord.parse(encoded[2:], (encoded[0], encoded[1]))
+    if window is None:
+        raise ValueError("Invalid stored trajectory window record")
+    return window
 
 
 class TrajectoryStore:
@@ -519,6 +716,7 @@ class TrajectoryStore:
         inserted = 0
         conflicts = 0
         changed_trace_ids: set[str] = set()
+        window_references: list[TraceRecordData] = []
         incoming_trace_ids = sorted({record.trace_id for record in records})
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -529,6 +727,7 @@ class TrajectoryStore:
                         inserted += 1
                         changed_trace_ids.add(record.trace_id)
                     continue
+                stored_json, window_sequences = _address_window_record(record.raw_json)
                 cursor = connection.execute(
                     """
                     INSERT INTO otlp_span_records (
@@ -574,13 +773,15 @@ class TrajectoryStore:
                         0,
                         # raw_sha256 stays the digest of the uncompressed bytes,
                         # so conflict detection is unaffected by the encoding.
-                        sqlite3.Binary(_encode_payload(record.raw_json)),
+                        sqlite3.Binary(_encode_payload(stored_json)),
                         record.raw_sha256,
                     ),
                 )
                 if cursor.rowcount == 1:
                     inserted += 1
                     changed_trace_ids.add(record.trace_id)
+                    if window_sequences:
+                        window_references.append(replace(record, sequences=window_sequences))
                     has_error = _record_has_error(record.raw_json)
                     if has_error:
                         connection.execute(
@@ -632,7 +833,7 @@ class TrajectoryStore:
                     record.span_id,
                 )
 
-            self._store_addressed_sequences(connection, records)
+            self._store_addressed_sequences(connection, [*records, *window_references])
             frame_watermarks = self._append_stream_frames(connection, frames)
             # Append first, then discard: one flush window can carry both the
             # last frames of a span and the record that ends it.
@@ -1153,7 +1354,7 @@ class TrajectoryStore:
             # Only a session that loses pages pays for reading its checkpoints
             # back, message lists and all.
             checkpoints = self._load_checkpoints(connection, session_id, resolver)
-            payloads = _retired_payloads(connection, plan.deleted_rows)
+            payloads = _retired_payloads(connection, plan.deleted_rows, resolver)
             updated: dict[str, RetentionCheckpoint] = {}
             for subject_id, retention in plan.groups.items():
                 updated[subject_id] = advance_checkpoint(
@@ -1363,7 +1564,7 @@ class TrajectoryStore:
         connection.execute("DELETE FROM temp.retention_reachable")
 
     def fetch_raw(self, trace_id: str, span_id: str) -> bytes | None:
-        """Return exact stored bytes for writer-side diagnostics and tests."""
+        """Return the span with any storage-only window references restored."""
         connection = self._require_connection()
         row = connection.execute(
             f"""
@@ -1376,7 +1577,9 @@ class TrajectoryStore:
         ).fetchone()
         if row is None or row["raw_json"] is None:
             return None
-        return _decode_payload(row["raw_json"])
+        raw_json = _decode_payload(row["raw_json"])
+        window = _stored_window(raw_json)
+        return raw_json if window is None else window.restore(_SequenceValueResolver(connection).value)
 
     def fetch_raw_sha256(self, trace_id: str, span_id: str) -> str | None:
         """Return the hash persisted beside one raw record."""
@@ -1910,8 +2113,19 @@ class AsyncTrajectoryReader:
                     if not rows:
                         break
                     decoded: list[tuple[aiosqlite.Row, bytes, dict[str, Any] | None]] = []
-                    for row in rows:
-                        raw_json = _decode_payload(row["raw_json"])
+                    raw_payloads = await _restore_window_records(
+                        connection,
+                        [_decode_payload(row["raw_json"]) for row in rows],
+                        tolerate_damaged=True,
+                    )
+                    for row, raw_json in zip(rows, raw_payloads, strict=True):
+                        if raw_json is None:
+                            logger.warning(
+                                "Skipping damaged trajectory window in archive: trace_id=%s span_id=%s",
+                                row["trace_id"],
+                                row["span_id"],
+                            )
+                            continue
                         try:
                             otlp: dict[str, Any] | None = strict_otlp_payload(raw_json)
                         except (RecursionError, TypeError, ValueError, OverflowError):
@@ -2122,6 +2336,7 @@ class AsyncTrajectoryReader:
                 projected_raw_bytes += raw_size
 
             raw_rows: list[aiosqlite.Row] = []
+            raw_payloads: list[bytes] = []
             fetchable_metadata = [
                 row for row, projection_omitted in selected_metadata if not projection_omitted
             ]
@@ -2158,17 +2373,25 @@ class AsyncTrajectoryReader:
                     ),
                 ) as statement:
                     raw_rows = await statement.fetchall()
+                raw_payloads = await _restore_window_records(
+                    connection,
+                    [_decode_payload(row["raw_json"]) for row in raw_rows],
+                    tolerate_damaged=True,
+                )
         finally:
             await connection.rollback()
             await connection.close()
-        raw_by_revision = {int(row["ingest_seq"]): row for row in raw_rows}
+        raw_by_revision = {
+            int(row["ingest_seq"]): _detail_record_from_row(row, raw_json)
+            for row, raw_json in zip(raw_rows, raw_payloads, strict=True)
+        }
         records: list[dict[str, Any]] = []
         for row, projection_omitted in selected_metadata:
             ingest_seq = int(row["ingest_seq"])
             if projection_omitted:
                 records.append(_omitted_detail_record_from_row(row))
             else:
-                records.append(_detail_record_from_row(raw_by_revision[ingest_seq]))
+                records.append(raw_by_revision[ingest_seq])
         has_more = len(metadata_rows) > len(selected_metadata)
         next_since_revision = effective_since
         if selected_metadata:
@@ -2360,11 +2583,12 @@ class AsyncTrajectoryReader:
         trace_id: str,
         span_id: str,
     ) -> bytes | None:
-        """Return exact raw bytes when the identity belongs to the session."""
+        """Return the span with storage-only references restored for this session."""
         connection = await self._connect(session_id)
         if connection is None:
             return None
         try:
+            await connection.execute("BEGIN")
             row = await _fetch_one(
                 connection,
                 f"""
@@ -2384,9 +2608,12 @@ class AsyncTrajectoryReader:
                     span_id,
                 ),
             )
+            if row is None:
+                return None
+            raw_json = _decode_payload(row["raw_json"])
+            return (await _restore_window_records(connection, [raw_json]))[0]
         finally:
             await connection.close()
-        return _decode_payload(row["raw_json"]) if row is not None else None
 
     async def _connect(self, session_id: str) -> aiosqlite.Connection | None:
         database_path = self.database_path
@@ -2490,14 +2717,64 @@ def _chain_elements(
     """Return the element hashes of one chain, root first, from fetched nodes."""
     elements: list[str] = []
     cursor: str | None = head
+    seen: set[str] = set()
     # Walking in memory costs one dictionary lookup per element, and a chain
     # that lost an ancestor simply stops early rather than looping.
     while cursor is not None and cursor in nodes:
+        if cursor in seen:
+            return []
+        seen.add(cursor)
         previous, blob_hash, _depth = nodes[cursor]
         elements.append(blob_hash)
         cursor = previous
     elements.reverse()
     return elements
+
+
+async def _restore_window_records(
+    connection: aiosqlite.Connection,
+    records: list[bytes],
+    *,
+    tolerate_damaged: bool = False,
+) -> list[bytes | None]:
+    """Restore a page of windows, marking individual damaged windows if requested."""
+    restored: list[bytes | None] = list(records)
+    windows: dict[int, _WindowRecord] = {}
+    heads: set[str] = set()
+    for index, raw_json in enumerate(records):
+        try:
+            window = _stored_window(raw_json)
+            if window is None:
+                continue
+            window_heads = {head for _, _, _, head, _ in window.references()}
+        except (RecursionError, TypeError, ValueError, OverflowError):
+            if not tolerate_damaged:
+                raise
+            restored[index] = None
+        else:
+            windows[index] = window
+            heads.update(window_heads)
+    if not windows:
+        return restored
+    nodes = await _fetch_sequence_nodes(connection, sorted(heads))
+    needed = sorted({blob_hash for _, blob_hash, _ in nodes.values()})
+    blobs = await _fetch_blob_texts(connection, needed, skip_damaged=True)
+    verified = {key: content for key, content in blobs.items() if content_hash(content.encode()) == key}
+    values: dict[str, str | None] = {}
+    for head in heads:
+        elements = _chain_elements(head, nodes)
+        values[head] = (
+            rebuild_value([verified[element] for element in elements])
+            if elements and all(element in verified for element in elements) else None
+        )
+    for index, window in windows.items():
+        try:
+            restored[index] = window.restore(values.get)
+        except (RecursionError, TypeError, ValueError, OverflowError):
+            if not tolerate_damaged:
+                raise
+            restored[index] = None
+    return restored
 
 
 async def _read_checkpoint_rows(
@@ -2542,6 +2819,7 @@ async def _fetch_blob_texts(
     blob_hashes: Sequence[str],
     *,
     since_revision: int = 0,
+    skip_damaged: bool = False,
 ) -> dict[str, str]:
     """Fetch element content by hash, in chunks the bound-variable limit allows.
 
@@ -2550,6 +2828,7 @@ async def _fetch_blob_texts(
         blob_hashes: Distinct element hashes to fetch.
         since_revision: Content first seen at or before this revision is
             assumed held by the reader and is skipped.
+        skip_damaged: Omit unreadable blobs so their window references fail validation.
 
     Returns:
         Decoded content by hash for every element found.
@@ -2567,9 +2846,13 @@ async def _fetch_blob_texts(
             (*chunk, max(0, int(since_revision))),
         ) as statement:
             for row in await statement.fetchall():
-                blobs[str(row["blob_hash"])] = _decode_payload(
-                    row["content"]
-                ).decode("utf-8", "replace")
+                try:
+                    content = _decode_payload(row["content"])
+                except (TypeError, zlib.error):
+                    if not skip_damaged:
+                        raise
+                    continue
+                blobs[str(row["blob_hash"])] = content.decode("utf-8", "replace")
     return blobs
 
 
@@ -2699,6 +2982,7 @@ def _retention_row(row: sqlite3.Row) -> RetentionRow:
 def _retired_payloads(
     connection: sqlite3.Connection,
     rows: Sequence[RetentionRow],
+    resolver: _SequenceValueResolver,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Read the stored OTLP payload of each record about to be retired."""
     payloads: dict[tuple[str, str], dict[str, Any]] = {}
@@ -2719,7 +3003,11 @@ def _retired_payloads(
         ):
             if stored["raw_json"] is None:
                 continue
-            payload = parse_otlp_payload(_decode_payload(stored["raw_json"]))
+            raw_json = _decode_payload(stored["raw_json"])
+            window = _stored_window(raw_json)
+            if window is not None:
+                raw_json = window.restore(resolver.value)
+            payload = parse_otlp_payload(raw_json)
             if payload is not None:
                 payloads[(str(stored["trace_id"]), str(stored["span_id"]))] = payload
     return payloads
@@ -2811,16 +3099,10 @@ class _SequenceValueResolver:
         """Return the value a chain states, or None when it cannot be rebuilt."""
         if seq_hash in self._values:
             return self._values[seq_hash]
-        nodes: dict[str, tuple[str | None, str]] = {}
+        nodes: dict[str, tuple[str | None, str, int]] = {}
         for row in self._connection.execute(_REACHABLE_NODES_SQL.format(placeholders="?"), (seq_hash,)):
-            nodes[str(row["seq_hash"])] = (row["prev_hash"], str(row["blob_hash"]))
-        elements: list[str] = []
-        cursor: str | None = seq_hash
-        while cursor is not None and cursor in nodes:
-            previous, blob_hash = nodes[cursor]
-            elements.append(blob_hash)
-            cursor = previous
-        elements.reverse()
+            nodes[str(row["seq_hash"])] = (row["prev_hash"], str(row["blob_hash"]), int(row["depth"]))
+        elements = _chain_elements(seq_hash, nodes)
         contents: dict[str, str] = {}
         distinct = list(dict.fromkeys(elements))
         for start in range(0, len(distinct), _SEQUENCE_FETCH_CHUNK):
@@ -2830,7 +3112,10 @@ class _SequenceValueResolver:
                 f"SELECT blob_hash, content FROM trajectory_blobs WHERE blob_hash IN ({marks})",
                 chunk,
             ):
-                contents[str(row["blob_hash"])] = _decode_payload(row["content"]).decode("utf-8", "replace")
+                content = _decode_payload(row["content"])
+                blob_hash = str(row["blob_hash"])
+                if content_hash(content) == blob_hash:
+                    contents[blob_hash] = content.decode("utf-8")
         resolved = None
         if elements and all(element in contents for element in elements):
             resolved = rebuild_value([contents[element] for element in elements])
@@ -3102,10 +3387,9 @@ def _record_sequence_references(otlp: Any) -> dict[str, dict[str, Any]]:
     return references
 
 
-def _detail_record_from_row(row: aiosqlite.Row) -> dict[str, Any]:
-    raw_json = _decode_payload(row["raw_json"])
+def _detail_record_from_row(row: aiosqlite.Row, raw_json: bytes | None) -> dict[str, Any]:
     try:
-        otlp = strict_otlp_payload(raw_json)
+        otlp = strict_otlp_payload(raw_json) if raw_json is not None else None
     except (RecursionError, TypeError, ValueError, OverflowError):
         otlp = None
     references = _record_sequence_references(otlp)

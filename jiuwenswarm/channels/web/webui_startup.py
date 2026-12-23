@@ -11,10 +11,11 @@ import stat
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from html import escape
 from pathlib import Path
 from threading import Event
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from filelock import FileLock
 
@@ -109,6 +110,23 @@ def _resource_hash(entry: dict, path: str) -> str | None:
     return None
 
 
+def _asset_location(install_dir: Path, package_id: str, version: str) -> tuple[Path, Path] | None:
+    """A reserved ID must never fall back to a same-named ordinary asset."""
+    from agent_gateway.common.extension_packages import PreparedPackages
+    from jiuwenswarm.common.paths import get_builtin_extension_pkgs_dir
+
+    selection = PreparedPackages(install_dir)
+    if package_id not in selection.reserved:
+        return install_dir, Path(package_id, version)
+    store = get_builtin_extension_pkgs_dir().absolute()
+    for root, member in selection.roots:
+        if (member["package_id"], member["version"], member["domain"]) != (package_id, version, "webui"):
+            continue
+        if root.resolve() == root and root.is_relative_to(store):
+            return store, root.relative_to(store)
+    return None
+
+
 def _read_package_asset(publication: Path, relative: Path) -> bytes | None:
     index = Path(*relative.parts[:2], "index.json")
     package_id, version = relative.parts[3:5]
@@ -131,7 +149,11 @@ def _read_package_asset(publication: Path, relative: Path) -> bytes | None:
         digest = _resource_hash(requested, key)
         if not digest or digest != _resource_hash(active, key):
             return None
-        data = _read_scoped_file(install_dir, Path(package_id, version) / resource)
+        location = _asset_location(install_dir, package_id, version)
+        if location is None:
+            return None
+        store, root = location
+        data = _read_scoped_file(store, root / resource)
         return data if hashlib.sha256(data).hexdigest() == digest else None
 
 
@@ -185,6 +207,7 @@ def read_webui_startup(root: Path) -> dict:
     if session and published_session != session:
         raise FileNotFoundError("WebUI publication pending for this desktop launch")
     value.pop("_appearanceOrder", None)
+    value.pop("_desktopRoots", None)
     return value
 
 
@@ -248,33 +271,55 @@ def wait_for_webui_startup(root: Path, timeout: float) -> dict | None:
 
 
 def _installed_splash_candidate(install_dir: Path) -> bool:
-    """Read only manifests. Core and the publisher validate assets and dependencies at activation."""
+    """Select splash providers from scoped manifests without opening package assets."""
     from types import SimpleNamespace
 
+    from agent_gateway.common.extension_packages import PreparedPackages
     from agent_gateway.extensions_v2.webui.bridge import BrowserBridge
     from openjiuwen.core.extension import ExtensionFailure, PackageManager
     from openjiuwen.core.extension.manifest import parse_manifest_mapping
 
-    from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI, WebUIStartupCandidates
-    from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallState
+    from jiuwenswarm.common.version import get_runtime_version
+    from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI, legacy_webui_enabled
+    from jiuwenswarm.extensions_v2.webui_loading import select_webui_roots, webui_startup_plan
 
-    choices = WebUIStartupCandidates(ExtensionInstallState.for_install_dir(install_dir).packages())
-    for root in PackageManager(install_dir).list_installed():
-        if root.parent.parent != install_dir:
-            continue
+    selection = PreparedPackages(install_dir)
+    legacy_enabled = None
+    if selection.prepared:
+        roots = select_webui_roots(selection, selection.state.read())
+    else:
+        from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallState
+
+        legacy_enabled = legacy_webui_enabled(ExtensionInstallState.for_install_dir(install_dir).packages())
+        roots = tuple(PackageManager(install_dir).list_installed())
+    manifests = []
+    providers = set()
+    for root in roots:
         try:
-            raw = json.loads(_read_scoped_file(install_dir, root.relative_to(install_dir) / "manifest.json"))
+            raw = json.loads(_read_scoped_file(root, Path("manifest.json")))
             package = raw.get("package") if isinstance(raw, dict) else None
             if not isinstance(package, dict) or package.get("domain") != DOMAIN_WEBUI or raw.get("extensions"):
                 continue
             manifest = parse_manifest_mapping(raw, root, require_domain=True)
-            if root != install_dir / manifest.package_id / manifest.version or not choices.eligible(manifest):
+            if manifest.package_id in selection.reserved:
+                enabled = True
+            else:
+                if root != install_dir / manifest.package_id / manifest.version:
+                    continue
+                enabled = legacy_enabled(manifest) if legacy_enabled else selection.enabled(root, manifest)
+                if not isinstance(enabled, bool):
+                    continue
+            if legacy_enabled and not enabled:
                 continue
+            manifests.append(replace(manifest, enable=enabled))
             if BrowserBridge.splash_declaration(SimpleNamespace(ui=raw.get("ui"))) is not None:
-                return True
-        except (ExtensionFailure, ValueError):
+                providers.add((manifest.package_id, manifest.version))
+        except (ExtensionFailure, FileNotFoundError, ValueError):
             continue
-    return False
+    if not providers:
+        return False
+    plan = webui_startup_plan(manifests, get_runtime_version())
+    return any((item.package_id, item.version) in providers for item in plan.ordered)
 
 
 def webui_splash_candidates(root: Path) -> bool | None:
@@ -292,8 +337,6 @@ def webui_splash_candidates(root: Path) -> bool | None:
         from jiuwenswarm.common.config import get_config_without_symphony
 
         install_dir = resolve_install_dir(get_config_without_symphony())
-        if not install_dir.is_dir():
-            return False
         return _installed_splash_candidate(install_dir)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -317,8 +360,38 @@ def public_webui_startup(value: dict, deployment_path: str) -> dict:
     return result
 
 
+def _startup_identities(root: Path, value: dict, deployment_path: str) -> list[dict]:
+    """Expose only static display fields from the release referenced by this HTML."""
+    index_url = value["indexUrl"]
+    if not value.get("staticAppearance") or not is_release_index(index_url):
+        return []
+    index = Path(index_url.removeprefix("/webui/"))
+    packages = read_publication_entries(root.resolve() / "webui", index)
+    identities = []
+    for package in packages:
+        identity = package.get("appearance", {}).get("identity")
+        if not identity:
+            continue
+        base = f'{deployment_path}{index_url.removesuffix("index.json")}packages/'
+        base += f'{package["id"]}/{quote(package["version"], safe="")}/'
+        fields = {"name": identity["name"]} if "name" in identity else {}
+        for key in ("logo", "sidebarLogo", "favicon"):
+            if key in identity and _resource_hash(package, identity[key]):
+                fields[key] = base + identity[key]
+        if "splash" in identity and _resource_hash(package, identity["splash"].get("src", "")):
+            media = identity["splash"]
+            fields["splash"] = {**media, "src": base + media["src"]}
+            if media.get("poster"):
+                fields["splash"]["poster"] = base + media["poster"]
+        if fields:
+            order = next((v["order"] for v in package["views"] if v["slot"] == "application.appearance"), 0)
+            identities.append({"id": package["id"], "order": order, "identity": fields})
+    return identities
+
+
 def inject_webui_startup(
     document: str, root: Path, locale: str = "zh", *, deployment_path: str = "",
+    builtin_conflicts: tuple[dict[str, str], ...] = (),
 ) -> str:
     """Insert the same descriptor used by the browser Registry into the first HTML."""
     if _STARTUP_MARKER not in document:
@@ -329,9 +402,18 @@ def inject_webui_startup(
         value = {}
     # A missing pointer on first startup is not an authoritative empty publication.
     if value.get("indexUrl"):
-        value = public_webui_startup(value, deployment_path)
+        if not builtin_conflicts and value.get("staticAppearance"):
+            try:
+                value["identities"] = _startup_identities(root, value, deployment_path)
+            except (OSError, ValueError, TypeError, KeyError):
+                # The page loader still owns release discovery and failure handling.
+                pass
     else:
+        # Pending publication still needs the site prefix for discovery.
         value = {}
+    value = public_webui_startup(value, deployment_path)
+    if builtin_conflicts:
+        value = {"schemaVersion": 1, "indexUrl": None, **value, "builtin_conflicts": builtin_conflicts}
     safe_json = json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     script = f'<script id="{_STARTUP_ELEMENT}" type="application/json">{safe_json}</script>'
     return document.replace(_STARTUP_MARKER, script, 1)

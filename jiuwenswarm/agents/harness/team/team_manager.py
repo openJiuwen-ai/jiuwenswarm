@@ -35,14 +35,10 @@ from openjiuwen.harness.rails import (
 )
 from openjiuwen.harness_protocol.state import HarnessState
 
-from agent_gateway.common.cron_team_completion import (
-    apply_cron_team_round_event,
-    cron_team_round_should_end,
-    new_cron_team_round_state,
-)
 from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
+
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
-from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
+from jiuwenswarm.agents.harness.team.round_completion import TeamRoundCompletion
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
 from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
@@ -133,6 +129,7 @@ TEAM_EVENT_QUEUE_MAXSIZE = 64
 _WAITER_PUT_RECHECK_TIMEOUT_SEC = 0.1
 _WAITER_PUT_TIMEOUT_LOG_INTERVAL_SEC = 5.0
 _TEAM_ROUND_FINAL_GRACE_SECONDS = 2.0
+
 # Short TTL for live paused-runner lookups (session.get_metadata burst).
 _PAUSED_RUNNER_CACHE_TTL_SEC = 1.5
 _paused_runner_cache: dict[str, tuple[float, str | None]] = {}
@@ -391,6 +388,21 @@ class TeamRailMountContext:
         return self._agent_ref()
 
 
+@dataclass(slots=True)
+class _StreamActivityEpochState:
+    """Per-stream causal watermark pairing accepted follow-ups with team.idle."""
+
+    stream_id: str
+    last_accepted_epoch: int = -1
+    last_idle_epoch: int = -1
+
+    def has_unsettled_activity(self) -> bool:
+        return (
+            self.last_accepted_epoch >= 0
+            and self.last_accepted_epoch > self.last_idle_epoch
+        )
+
+
 @dataclass
 class _ActiveTeamRound:
     """Process-local ownership for one submitted Team interaction round."""
@@ -400,6 +412,7 @@ class _ActiveTeamRound:
     release_admission: Callable[[], Awaitable[None]] | None = None
     defer_terminal_release: bool = False
     terminal_armed: bool = False
+    allow_reattributed_idle: bool = False
     mcp_turn: TeamMcpTurn | None = field(default=None, repr=False)
     # 本回合见证过 swarmflow 终态事件（workflow.updated 转入 completed/failed/
     # stopped）。收尾探测据此区分「本回合正在汇报 flow 结果」与「上一回合遗留
@@ -407,16 +420,8 @@ class _ActiveTeamRound:
     saw_flow_terminal: bool = False
     # Terminal replays must not hide execution that continued after the flow.
     continued_after_flow: bool = False
-    # HITL rounds (e.g. plan approval, leader ask_user) settle via
-    # chat.ask_user_question + team.idle without emitting chat.final or team
-    # tasks; tracking this per round lets the #7303 close-up guard recognize
-    # their team.idle close-up as this round's own terminal when no team tasks
-    # are open (#7920).
-    awaiting_user_input: bool = False
     open_archive_tasks: set[str] = field(default_factory=set)
-    completion_state: dict[str, Any] = field(
-        default_factory=new_cron_team_round_state
-    )
+    completion: TeamRoundCompletion = field(default_factory=TeamRoundCompletion)
     completion_task: asyncio.Task | None = None
 
 
@@ -596,6 +601,9 @@ class TeamManager:
         # close-up producer attributes its terminal via the getter
         # (issue #7303).
         self._last_terminal_broadcast: dict[str, str] = {}
+        # session_id → causal watermark between Core interact acceptance and
+        # debounced team.idle frames on the same leader stream.
+        self._stream_activity_epochs: dict[str, _StreamActivityEpochState] = {}
 
     def bind_generation(self, session_id: str, generation: int) -> None:
         """Bind future process-local Team handles to one Session generation."""
@@ -759,6 +767,7 @@ class TeamManager:
         # Stream end releases every handler parked on it; their ended-round
         # markers die with the stream instead of accumulating per round.
         self._round_ended_requests.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
         self._stream_task_generations.pop(session_id, None)
         return self._stream_tasks.pop(session_id, None)
 
@@ -1023,63 +1032,30 @@ class TeamManager:
             #     late and would truncate the new round's event stream
             #     (issue #7303, variant 2);
             #   - while a round is active and HAS produced work — its final
-            #     seen, or tasks it dispatched finished — the frame is that
-            #     round's own close-up whose attribution was polluted by the
-            #     previous round's broadcast record (the core idle marker
-            #     carries no round identity, and a task.created after an
-            #     interim final resets the completion latch, so the close-up
-            #     may well be the round's only terminal). Re-attribute it to
-            #     the active round so delivery keeps the legacy behavior:
-            #     the round closes and releases instead of hanging with its
-            #     only terminal frame dropped;
+            #     seen, or tasks it dispatched finished, or a direct @member
+            #     round whose member already replied to the user (#8510) —
+            #     the frame is that round's own close-up whose attribution
+            #     was polluted by the previous round's broadcast record (the
+            #     core idle marker carries no round identity, and a
+            #     task.created after an interim final resets the completion
+            #     latch, so the close-up may well be the round's only
+            #     terminal). Re-attribute it to the active round so delivery
+            #     keeps the legacy behavior: the round closes and releases
+            #     instead of hanging with its only terminal frame dropped;
             #   - in the inter-round window the unarmed guard above is blind,
             #     so a terminal repeating the last finalized round is a
             #     duplicate close-up and is dropped (issue #7303, variant 1).
             # Frames without a request_id keep the legacy behavior (e.g. a
             # mailbox round's only terminal).
             if current_round is not None and frame_request_id != current_round.request_id:
-                # The frame carries another round's request_id. Whether it is
-                # THIS round's own close-up (whose attribution was polluted by
-                # the previous round's broadcast record) or the previous
-                # round's late quiescence is told by the round's own state of
-                # rest, never by work in flight: a round with tasks still
-                # open is running, so the quiescence the frame describes
-                # cannot be its own — drop it rather than deliver an early
-                # terminal (review: the round must not be cut short while its
-                # tasks are unfinished, even if a teammate raised a permission
-                # card). An interactive HITL wait (awaiting_user_input) counts
-                # as rest only when no open_team_tasks remain (#7920). A
-                # deferred round (cron / heartbeat) never feeds the completion
-                # state — the observer skips deferred rounds — so its
-                # latch-based signals are unusable and its close-up is dropped
-                # too; bounded rounds own a separate completion chain (the
-                # grace finisher emits their terminal), so dropping costs a
-                # short delay instead of a truncated round. Prefer dropping
-                # over mis-attribution.
-                no_open_tasks = not current_round.completion_state.get("open_team_tasks")
-                has_work = (
-                    current_round.completion_state.get("leader_final_seen")
-                    or (
-                        no_open_tasks
-                        and (
-                            current_round.awaiting_user_input
-                            or current_round.completion_state.get("tasks_ever_created")
-                        )
-                    )
-                )
-                if not has_work:
-                    # Dropped frame note (self-healing paths): a round that
-                    # reached this branch without any recorded work is a
-                    # freshly admitted round whose own closing chain is still
-                    # ahead — the grace finisher synthesizes its terminal on
-                    # the leader's final, the stream finally emits a terminal
-                    # when the runtime ends without one, and rounds broken by
-                    # steering/interrupt release through the abort chain. The
-                    # core idle marker only fires once every member is at
-                    # rest, and a leader at rest has settled its round — so a
-                    # genuinely workless round seeing a close-up here is the
-                    # previous round's late quiescence, not this round's only
-                    # terminal.
+                # Native idle has no round identity. Only a settled interactive
+                # round — or a round re-opened after Core accepted a follow-up
+                # whose fast output may have raced ahead of round creation — can
+                # claim a close-up labelled with the prior owner.
+                if current_round.defer_terminal_release or (
+                    not current_round.allow_reattributed_idle
+                    and not current_round.completion.can_claim_idle()
+                ):
                     logger.warning(
                         "[TeamManager] ignored terminal attributed to a released round: "
                         "session_id=%s request_id=%s active_round=%s",
@@ -1252,8 +1228,8 @@ class TeamManager:
         # Deliver the terminal frame before releasing admission.  This keeps a
         # new user/Heartbeat round from installing a waiter in the middle of
         # the previous round's final broadcast.
-        if terminal:
-            await self.finish_round(session_id)
+        if terminal and current_round is not None:
+            await self.finish_round(session_id, expected_round=current_round)
         elif current_round is not None and not current_round.defer_terminal_release:
             self._observe_interactive_round_event(
                 session_id,
@@ -1381,33 +1357,9 @@ class TeamManager:
         """Synthesize a terminal for supported final-only Team runtimes."""
         from jiuwenswarm.enterprise.edition import is_enterprise
 
-        apply_cron_team_round_event(current_round.completion_state, event)
-        kind = str(event.get("event_type") or "")
-        role = str(event.get("role") or "").strip().lower()
-        if kind == "chat.ask_user_question":
-            current_round.awaiting_user_input = True
-        elif kind == "chat.ask_user_question_expired" or (
-            role != "teammate"
-            and kind in {
-                "chat.delta",
-                "chat.reasoning",
-                "chat.tool_call",
-                "chat.final",
-            }
-        ):
-            current_round.awaiting_user_input = False
-        if is_enterprise():
-            if kind == "chat.ask_user_question" or "permission" in kind:
-                current_round.completion_state["waiting_user"] = True
-            elif kind in {
-                "chat.delta",
-                "chat.reasoning",
-                "chat.tool_call",
-                "chat.tool_result",
-                "chat.final",
-            }:
-                current_round.completion_state["waiting_user"] = False
-        should_end = cron_team_round_should_end(current_round.completion_state)
+        enterprise = is_enterprise()
+        current_round.completion.observe_interactive(event, track_permissions=enterprise)
+        should_end = current_round.completion.can_complete()
         pending_task = current_round.completion_task
         if not should_end:
             if pending_task is not None and not pending_task.done():
@@ -1419,8 +1371,8 @@ class TeamManager:
         grace_seconds = (
             _TEAM_ROUND_FINAL_GRACE_SECONDS
             if (
-                cron_solo_harness_end_pending(current_round.completion_state)
-                or is_enterprise()
+                current_round.completion.should_wait_for_delegation()
+                or enterprise
             )
             else 0.0
         )
@@ -1448,7 +1400,7 @@ class TeamManager:
         current.completion_task = None
         if current.defer_terminal_release:
             return
-        if not cron_team_round_should_end(current.completion_state):
+        if not current.completion.can_complete():
             return
         from jiuwenswarm.enterprise.edition import is_enterprise
 
@@ -1489,9 +1441,7 @@ class TeamManager:
         current = self._active_rounds.get(session_id)
         if current is None:
             return
-        current.awaiting_user_input = False
-        current.completion_state["waiting_user"] = False
-        current.completion_state["leader_final_seen"] = False
+        current.completion.on_new_user_input()
         pending_task = current.completion_task
         if pending_task is not None and not pending_task.done():
             pending_task.cancel()
@@ -1512,6 +1462,7 @@ class TeamManager:
         release_admission: Callable[[], Awaitable[None]] | None = None,
         defer_terminal_release: bool = False,
         terminal_armed: bool = False,
+        allow_reattributed_idle: bool = False,
         generation: int | None = None,
     ) -> None:
         """Bind the one admitted interaction round to its request."""
@@ -1536,6 +1487,7 @@ class TeamManager:
             mcp_turn=current_team_mcp_turn(),
             defer_terminal_release=defer_terminal_release,
             terminal_armed=terminal_armed,
+            allow_reattributed_idle=allow_reattributed_idle,
         )
         if self._round_state_reporter is not None:
             self._round_state_reporter(
@@ -1554,12 +1506,87 @@ class TeamManager:
         turn = current.mcp_turn
         return turn if turn is not None and turn.tenant == tenant else None
 
-    async def finish_round(self, session_id: str) -> None:
+    def _get_or_reset_stream_activity_state(
+        self,
+        session_id: str,
+        stream_id: str,
+    ) -> _StreamActivityEpochState:
+        state = self._stream_activity_epochs.get(session_id)
+        if state is None or state.stream_id != stream_id:
+            state = _StreamActivityEpochState(stream_id=stream_id)
+            self._stream_activity_epochs[session_id] = state
+        return state
+
+    def record_accepted_activity_epoch(
+        self,
+        session_id: str,
+        stream_id: str,
+        epoch: int,
+    ) -> None:
+        """Record the stream activity epoch stamped on an accepted interact."""
+        state = self._get_or_reset_stream_activity_state(session_id, stream_id)
+        if epoch > state.last_accepted_epoch:
+            state.last_accepted_epoch = epoch
+
+    def is_stale_idle_epoch(
+        self,
+        session_id: str,
+        stream_id: str | None,
+        epoch: int | None,
+    ) -> bool:
+        """Return whether a ``team.idle`` frame predates an accepted interact."""
+        if not stream_id or epoch is None:
+            return False
+        state = self._stream_activity_epochs.get(session_id)
+        if state is None:
+            return False
+        if state.stream_id != stream_id:
+            # A late team.idle from a previous/foreign stream must not close out
+            # unsettled accepted activity on the current stream.
+            return state.has_unsettled_activity()
+        return epoch < state.last_accepted_epoch
+
+    def record_idle_epoch(
+        self,
+        session_id: str,
+        stream_id: str | None,
+        epoch: int | None,
+    ) -> None:
+        """Record that a ``team.idle`` frame for ``(stream_id, epoch)`` settled."""
+        if not stream_id or epoch is None:
+            return
+        state = self._stream_activity_epochs.get(session_id)
+        if state is not None and state.stream_id != stream_id:
+            if state.has_unsettled_activity():
+                # Do not overwrite an unsettled accepted watermark on the current
+                # stream with an idle frame carrying a different stream_id.
+                return
+        state = self._get_or_reset_stream_activity_state(session_id, stream_id)
+        if epoch > state.last_idle_epoch:
+            state.last_idle_epoch = epoch
+
+    def has_unsettled_accepted_activity(self, session_id: str) -> bool:
+        """Return whether accepted Core work has not yet been closed by idle."""
+        state = self._stream_activity_epochs.get(session_id)
+        return state is not None and state.has_unsettled_activity()
+
+    async def finish_round(
+        self,
+        session_id: str,
+        *,
+        expected_round: _ActiveTeamRound | None = None,
+    ) -> None:
         """Finish the current round on a runtime terminal event."""
         current = self._active_rounds.get(session_id)
         if current is None or current.defer_terminal_release:
             return
-        await self.release_round(session_id, current.request_id)
+        if expected_round is not None and current is not expected_round:
+            return
+        await self.release_round(
+            session_id,
+            current.request_id,
+            expected_round=current,
+        )
 
     async def release_round(
         self,
@@ -1567,18 +1594,41 @@ class TeamManager:
         request_id: str,
         *,
         generation: int | None = None,
+        expected_round: _ActiveTeamRound | None = None,
     ) -> bool:
         """Idempotently release one round and its admission lease."""
         current = self._active_rounds.get(session_id)
         generation_matches = (
             generation is None or current is None or current.generation == generation
         )
-        if (
-            current is None
-            or current.request_id != request_id
-            or not generation_matches
-        ):
+        if current is None or current.request_id != request_id:
             return False
+        if not generation_matches:
+            return False
+        if expected_round is not None and current is not expected_round:
+            return False
+        # Commit the parked round state synchronously before removing the
+        # active round or awaiting release_admission, so a new round that
+        # begins while release_admission awaits cannot be parked by this
+        # stale release. Persistence failures must be logged rather than
+        # aborting release, otherwise _active_rounds and the admission lease
+        # would leak permanently.
+        if self._round_state_reporter is not None:
+            try:
+                self._round_state_reporter(
+                    session_id,
+                    current.generation,
+                    False,
+                )
+            except Exception:
+                logger.warning(
+                    "[TeamManager] round state reporter failed during release_round: "
+                    "session_id=%s request_id=%s generation=%s",
+                    session_id,
+                    request_id,
+                    current.generation,
+                    exc_info=True,
+                )
         self._active_rounds.pop(session_id, None)
         # Mark the round as the session's last ended one even when it never
         # delivered a terminal frame (interrupt / abort releases): a stale
@@ -1608,12 +1658,6 @@ class TeamManager:
             completion_task.cancel()
         if current.release_admission is not None:
             await current.release_admission()
-        if self._round_state_reporter is not None:
-            self._round_state_reporter(
-                session_id,
-                current.generation,
-                False,
-            )
         return True
 
     async def release_current_round(self, session_id: str) -> bool:
@@ -1882,6 +1926,16 @@ class TeamManager:
     def is_runtime_active(self, session_id: str) -> bool:
         """Return whether a Runner-owned runtime is active for the session."""
         return session_id in self._active_team_names
+
+    def active_runtime_session_ids(self) -> set[str]:
+        """Return sessions with a live stream task or an active runtime.
+
+        Covers the whole run lifetime, including the human-approval wait
+        (B_20261219_1800): the stream task stays registered until the
+        round's finally block pops it, while ``_active_team_names`` spans
+        runtime activation up to the round teardown.
+        """
+        return set(self._stream_tasks) | set(self._active_team_names)
 
     def is_runtime_pending(self, session_id: str) -> bool:
         """Return whether runtime activation is pending for the session."""
@@ -3042,6 +3096,26 @@ class TeamManager:
     def clear_pending_runtime(self, session_id: str) -> None:
         self._pending_team_names.pop(session_id, None)
 
+    def workflow_session_ids(self) -> set[str]:
+        """Sessions with live swarmflow runs (active or parked) on this manager.
+
+        The workflow controller's handle registries are the precise run-level
+        liveness signal: handles live in ``_active`` while the run executes
+        and in ``_paused`` while it parks (human approval of any duration) —
+        and they are removed when the run unwinds for good. Unlike
+        ``_active_team_names`` (which spans the pooled runtime's whole
+        session lifetime and outlives the workflow), this set tracks runs,
+        so the run keepalive can protect a workflow without pinning its pod
+        after the workflow finishes (B_20261221_2120 follow-up, ghost-session
+        pod pinning).
+        """
+        sessions: set[str] = set()
+        for controller in self._background_task_controllers.values():
+            live = getattr(controller, "live_run_session_ids", None)
+            if callable(live):
+                sessions |= live()
+        return sessions
+
     def clear_active_runtime(self, session_id: str) -> None:
         removed = self._active_team_names.pop(session_id, None)
         if removed is not None:
@@ -3252,7 +3326,7 @@ class TeamManager:
         token = set_session_id(session_id)
         try:
             logger.info("[TeamManager] creating TeamAgent from spec")
-            team_agent = spec.build()
+            team_agent = await spec.build_async()
             team_agent.channel_id = channel_id  # 记录 channel，供 _destroy_other_sessions 按 channel 隔离
             self._team_agents[session_id] = team_agent
             # The team-level Skill visibility document is seeded by
@@ -3406,6 +3480,10 @@ class TeamManager:
                         reason,
                     )
                 return False, reason
+            stream_id = getattr(result, "stream_id", None)
+            activity_epoch = getattr(result, "activity_epoch", None)
+            if isinstance(stream_id, str) and stream_id and isinstance(activity_epoch, int):
+                self.record_accepted_activity_epoch(session_id, stream_id, activity_epoch)
             # Successful delivery after a pause means the session is running again.
             _persist_session_paused_flag(session_id, is_paused=False)
             return True, None
@@ -3550,6 +3628,7 @@ class TeamManager:
         self.pop_cron_completion(session_id)
         self._pending_team_evolution_watcher_sessions.discard(session_id)
         self._last_terminal_broadcast.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
 
     def _assert_session_not_deleting(self, session_id: str) -> None:
         """Reject execution admission after permanent-delete quiesce starts."""
@@ -4091,6 +4170,7 @@ class TeamManager:
         # Direct pop (stop_session_runtime path): mirror pop_stream_task's
         # marker cleanup so parked handlers draining now read as busy again.
         self._round_ended_requests.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
         self._held_idle.pop(session_id, None)
         # finalize_workflows=False is the pause path: the team comes back in
         # this process and resumes against the same tickets, so the controller
@@ -5382,6 +5462,7 @@ class TeamManager:
                 # stream released are gone, so their markers must not survive
                 # into the next stream generation for the same session.
                 self._round_ended_requests.pop(session_id, None)
+                self._stream_activity_epochs.pop(session_id, None)
 
     async def cancel_all_stream_tasks(
         self,
@@ -5411,6 +5492,7 @@ class TeamManager:
 # routed through interact() instead of being misidentified as a first request
 # and colliding with the Runner team pool.
 _team_manager: TeamManager | None = None
+_RUN_PROBE_PATCHED = False
 
 
 async def is_team_session_paused(session_id: str) -> bool:
@@ -5568,8 +5650,63 @@ def get_team_manager(channel_id: str | None = None) -> TeamManager:
 
             apply_task_reassign_patch()
             apply_stop_team_settle_patch()
+            _apply_workflow_run_probe_patch()
         _team_manager = TeamManager()
     return _team_manager
+
+
+def _apply_workflow_run_probe_patch() -> None:
+    """Install ``live_run_session_ids`` on the workflow controller class.
+
+    The run keepalive needs a run-scoped liveness signal: handles live in
+    ``_active`` while a swarmflow run executes and in ``_paused`` while it
+    parks (human approval), and leave both registries when the run unwinds
+    for good. The controller class is agent-core's; patching it here follows
+    the same pattern as the stop-time settle patch. Repeat calls do nothing.
+    """
+    global _RUN_PROBE_PATCHED
+    if _RUN_PROBE_PATCHED:
+        return
+
+    def live_run_session_ids(self: Any) -> set[str]:
+        # _active/_paused 是 agent-core 控制器的内部登记簿（本 patch 是既定的
+        # 跨模块桥接点）；动态访问以避免对外部类受保护成员的静态引用。
+        sessions: set[str] = set()
+        for registry_name in ("_active", "_paused"):
+            registry = getattr(self, registry_name, None) or {}
+            for handle in registry.values():
+                session_id = getattr(handle, "session_id", None)
+                if session_id:
+                    sessions.add(str(session_id))
+        return sessions
+
+    BackgroundTaskController.live_run_session_ids = (  # type: ignore[method-assign]
+        live_run_session_ids
+    )
+    _RUN_PROBE_PATCHED = True
+    logger.info("[RunProbe] patch applied (workflow run liveness probe)")
+
+
+def active_team_runtime_session_ids() -> set[str]:
+    """Union of sessions with a live team run on the singleton manager.
+
+    Unlike :func:`get_team_manager` this never creates the singleton —
+    callers probe on hot paths (idle eviction, keepalive scans) and an
+    absent manager simply means no team run is alive.
+    """
+    manager = _team_manager
+    return manager.active_runtime_session_ids() if manager is not None else set()
+
+
+def workflow_session_ids() -> set[str]:
+    """Sessions with live swarmflow runs (active or parked) on the singleton manager.
+
+    Same no-construction contract as :func:`active_team_runtime_session_ids`.
+    The probe patch (applied at manager creation) supplies
+    ``BackgroundTaskController.live_run_session_ids``.
+    """
+    manager = _team_manager
+    return manager.workflow_session_ids() if manager is not None else set()
 
 
 def find_team_skill_rail_across_managers(request_id: str) -> Any | None:

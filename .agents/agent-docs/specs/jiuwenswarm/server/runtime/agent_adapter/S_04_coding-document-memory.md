@@ -7,34 +7,36 @@ id: S_04_coding-document-memory
 title: Coding 文档记忆接入契约
 type: S
 modules: [jiuwenswarm/server/runtime/agent_adapter, jiuwenswarm/agents/harness/common/memory]
-files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/server/runtime/agent_adapter/interface_code.py, jiuwenswarm/agents/harness/common/memory/jiuwen_rail_builder.py, jiuwenswarm/server/runtime/agent_adapter/interface.py, jiuwenswarm/agents/harness/common/memory/plugin.py, jiuwenswarm/server/runtime/agent_adapter/plugin_runtime.py]
+files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/server/runtime/agent_adapter/interface_code.py, jiuwenswarm/agents/harness/common/memory/jiuwen_rail_builder.py, jiuwenswarm/server/runtime/agent_adapter/interface.py, jiuwenswarm/agents/harness/common/memory/plugin.py, jiuwenswarm/common/memory_config.py, jiuwenswarm/server/runtime/agent_adapter/plugin_runtime.py, jiuwenswarm/enterprise/tenant/memory.py, jiuwenswarm/enterprise/tenant/tenant_agent_pool.py, jiuwenswarm/server/runtime/managed_memory_http.py]
 ---
 
 # Coding 文档记忆接入
 
-本文同时覆盖共用同一内置记忆服务的 Work 主 Agent。
+本文同时覆盖单人 Work 主 Agent 和两种版本的外部 HTTP 连接。
 
-最近一次修订日期：2026-12-14。
+最近一次修订于 2026-12-18。
 
 ## 单人 Work / Code 插件
 
 - `agent-memory-plugin` 是 Work/Code 主 Agent 的唯一自动长期记忆入口。首次启动时从发行资源播种一次，并在 `plugin_packages/.builtin_seeded` 记录；此后启动不再自动安装，用户从插件市场卸载后保持未安装，与内置 AgentGroup 的播种契约一致。会话创建时按 `memory.plugin.default_enabled` 决定默认选择，旧会话沿用 `session_equipment.plugin_names`（已卸载的记忆插件除外）。显式空列表表示关闭。创建响应携带已保存的 `session_equipment`（存在时），Web 会话据此同步插件开关。创建前的 Work/Code 单 Agent 草稿读取已安装插件列表中的 `default_enabled`，手动关闭优先于默认值。
 - 插件契约声明主 Agent 的 Work/Code profile、`memory_context` 服务和 `automatic_memory` 能力。主 Agent 旧 Rail、云记忆钩子、AutoMemory 抽取和 Dreaming 启动路径不再接管，也不启用第二套回写。Team 保留原入口；会话历史、项目说明 `ProjectMemoryRail` 及用户启用的 MCP 连接器独立。
-- `rails/memory_rail.py` 按 profile 调用 `build_jiuwen_memory_rail`，只使用 WorkSwarm 内置 HTTP 服务。包配置、`memory.builtin.jiuwen` 和 `plugins.agent-memory-plugin` 仍按顺序合并模型和路由参数；客户端模式、URL 和密钥不再由配置决定。
-- 新会话默认开启，不受旧记忆开关影响。监听器不可用时，Work/Code 本轮跳过记忆装配且继续对话，保留已选插件；目标续接和有并行回合时沿用当前挂载状态，下一次允许切换装备时再根据服务状态调整，不回退到旧记忆入口。
+- `rails/memory_rail.py` 按 profile 调用 `build_jiuwen_memory_rail`，复用宿主选定的连接。未开启外置服务时，个人版固定使用内置 HTTP 监听器，依赖为发行包 `JiuwenMemory==0.2.2`，不使用本地源码依赖。个人版内置 HTTP 的包配置、`memory.builtin.jiuwen` 和 `plugins.agent-memory-plugin` 仍按顺序合并模型和路由参数；客户端模式、URL 和密钥不再由配置决定。
+- 个人版新会话默认开启，不受旧记忆开关影响。监听器不可用时，Work/Code 本轮跳过记忆装配且继续对话，保留已选插件；目标续接和有并行回合时沿用当前挂载状态，下一次允许切换装备时再根据服务状态调整，不回退到旧记忆入口。
 - 内置监听器最多并行处理 32 个连接，连接 I/O 超时为 5 秒。停止时断开监听端口和现有连接，不再准入宿主成员操作，宿主最多等待 5 秒；如有 HTTP 请求或宿主成员操作仍在执行，后台继续清理，在处理结束前不释放或重新打开同一记忆库。
-- 个人版在 AgentServer 启动时拉起监听器，在会话 Runtime 关闭后停止。仅监听回环地址，使用进程内生成并传递的密钥；插件详情只显示状态和本地地址。企业版不启用此单一身份的服务。
+- 个人版选择内置 HTTP 时在 AgentServer 启动时拉起监听器，在会话 Runtime 关闭后停止。仅监听回环地址，使用进程内生成并传递的密钥；插件详情只显示状态和本地地址。企业版不启用此单一身份的服务。
 - 装配复用现有 Rail 和 Provider；Work 使用 `JiuwenMemoryRail`，Code 使用 `JiuwenMemoryCodingRail` 和 Code 专用工具。单次挂载只有一个写入者。有效回合结束排队回写，卸载收束已有写入并移除工具、回调和临时上下文。超时不把任务假定为已结束。加载失败对该请求报告原因，不回退旧路线。
 - 会话插件按预检得到的生效选项、项目、宿主 Agent 和插件清单决定是否重新挂载。Portal 开关和其他不影响当前挂载的配置变化会复用插件。Work 卸载时，后台回写和可选的会话结束提取共用 10 秒预算。预算用尽时，取消未完成的本地任务并等待取消结束，再关闭 Provider。插件管理器仍等待资源关闭，整个关闭窗口为 15 秒。
-- HTTP 使用服务侧的身份映射、模型和存储，复用 `agent/memory/managed-http`，不自动迁移或删除 SDK、外部服务的旧记忆；卸载插件不删除存量数据。
+- 个人版内置 HTTP 使用服务侧的身份映射、模型和存储，复用 `agent/memory/managed-http`，不自动迁移或删除 SDK、外部服务的旧记忆；卸载插件不删除存量数据。
 - `modes.code.memory.enabled` 单独控制 `ProjectMemoryRail`；Code 工具不能覆盖宿主绑定的项目键。
 
 `memory.builtin.jiuwen.portal.enabled` 仅控制管理页和链接签发，不决定插件是否挂载。管理页的 Provider 选择、默认 SDK 配置和连接生命周期见 [S_03_memory-portal](../S_03_memory-portal.md)。
 
 ## Local 首次连接与配置修复
 
-个人版 Local 启动由 `start_bundled_memory_http` 在线程中准备连接；插件预检复用
-`ensure_local_memory_connection`。下列约束补充并替代上文仅使用旧内置 HTTP 的连接描述，
+当前 HTTP 回退版本不进入下列保留的 Local 实现。遗留 `mode: local`、`connection: local` 和安装 ID 不启用 Local；插件仍解析托管 HTTP 地址及凭据。
+
+保留实现中，个人版 Local 启动由 `start_bundled_memory_http` 在线程中准备连接；插件预检复用
+`ensure_local_memory_connection`。下列约束适用于个人版 Local 连接，
 旧 SDK／HTTP 模式及会话插件选择契约继续有效。
 
 - LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.allow_capture_all`
@@ -62,11 +64,19 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 `server/runtime/managed_memory_http.py`；验证入口为
 `tests/unit_tests/agentserver/memory/test_local_connection.py` 及既有记忆、模型重载测试。
 
+## 单人 Work / Code 外置 HTTP 服务
+
+- `JIUWEN_MEMORY_EXTERNAL_ENABLED=true` 显式选择外置服务，两种版本默认均关闭。开关只在部署环境中设置，独立于 `memory.engine` 和会话默认选择。开启后跳过 Local 初始化、内置 HTTP 启动和预热，Team 不使用此连接。凭据无效时不回退其他连接。
+- 个人版从 `JIUWEN_MEMORY_BASE_URL` 和 `JIUWEN_MEMORY_API_KEY` 读取连接，按宿主 `memory.builtin.jiuwen` 中的 `identity_org`、`identity_user` 和 `agent_id` 绑定，缺省为 `local`、`developer` 和 `main_agent`。企业版只读取当前租户的凭据，禁止使用个人密钥。
+- 企业版开启外置服务后，每个业务集群的 AgentServer Pod 由部署方注入同一独立 Agent Memory 的 `JIUWEN_MEMORY_BASE_URL` 和只读凭据目录 `JIUWEN_MEMORY_EE_KEY_DIR`。目录须为绝对路径，每个文件以 `build_tenant_key(group_id, bot_id, user_id)` 命名，内容为该租户独有的 Bearer 凭据。服务端须将此凭据绑定到 `org=group_id`、`user=tenant_key`，限制为该主体自己的数据。连接配置不从会话或插件参数接收。
+- 企业版开启外置服务且租户连接配置有效时，租户池首次创建 Manager 时在共享租户目录获取文件锁。持锁期间检查播种标记、安装插件并登记安装记录，最后写入标记。获取锁失败时跳过本次播种，保留显式卸载状态。默认选择遵循 `memory.plugin.default_enabled` 和会话装备快照，显式空列表保持关闭。Team 不走此分支。地址或凭据缺失、租户三元组不完整、有占位值或与绑定键不符时跳过装配，不启动个人服务。三元组各字段禁止包含 `::` 或在首尾使用 `:`，以免与键分隔符混淆。若凭据在可用性检查通过后、Rail 装配时失效，本轮跳过记忆，保留会话插件选择，其他插件错误仍按原规则处理。装配检查只确认本地配置，连通性和鉴权由真实请求验证。
+- 企业 HTTP 的 `agent_id` 取 bot，`user_id` 取 tenant_key。HTTP 适配器以稳定用户键作为远端 session，业务会话和 Pod 切换均不改变记忆归属。不同集群的隔离依赖部署方分配独立服务和持久化目录。项目键仍遵循现有规则。只保证回写成功后可检索，切换会话不会同步等待异步回写。
+
 ## 身份和存储
 
-单人 Work/Code 以 memory.builtin.jiuwen.agent_id 绑定记忆，未配置或空值时使用 main_agent。配置身份改变会重建记忆 Rail，仅运行名称变化不会。session_id 如实传入，默认空字符串。公共 builder 的 agent_name 参数保留调用兼容。Team 按下文的稳定成员归属绑定。
+个人版单人 Work/Code 以 memory.builtin.jiuwen.agent_id 绑定记忆，未配置或空值时使用 main_agent。配置身份改变会重建记忆 Rail，仅运行名称变化不会。session_id 如实传入，默认空字符串。公共 builder 的 agent_name 参数保留调用兼容。Team 按下文的稳定成员归属绑定。
 
-单人 Work/Code 共用内置 HTTP 记忆库；不同运行名称的自定义助手使用相同配置身份时共享画像。普通聊天的新建、刷新和成员替换不改变配置身份。HTTP 请求由服务端映射身份和 Scope。
+个人版使用内置 HTTP 时，单人 Work/Code 共用该记忆库；不同运行名称的自定义助手使用相同配置身份时共享画像。普通聊天的新建、刷新和成员替换不改变配置身份。HTTP 请求由服务端映射身份和 Scope。
 
 旧 SDK 调用方独立使用自己的 Markdown 根，缺省由 `get_agent_workspace_dir()` 解析，显式根目录优先；内置 HTTP 插件不复用该目录。
 
@@ -143,6 +153,10 @@ flowchart LR
 
 ### TUI Local 文档管理边界
 
-TUI 的五个 `memory.*` RPC 同时支持 Local 和原托管服务。Local 从当前 `JIUWEN_MEMORY_HOME` 对应的 `service.yaml` 读取 `memory_api.markdown_store.default` 的绝对文档根，使用记忆插件的有效安装绑定认证服务并解析 Agent 身份；项目与团队键继续按已保存会话和现有业务装配规则生成。配置缺失、绑定失效、非本地文档存储或相对目录均不回退到旧托管目录。修改服务配置中的目录后须先 reload 服务，再管理文档；不新增服务端目录查询接口。
+当前 HTTP 0.2.2 回退版本的 TUI 五个 `memory.*` RPC 使用原托管服务；下列 Local 文档路径保留但停用。Local 从当前 `JIUWEN_MEMORY_HOME` 对应的 `service.yaml` 读取 `memory_api.markdown_store.default` 的绝对文档根，使用记忆插件的有效安装绑定认证服务并解析 Agent 身份；项目与团队键继续按已保存会话和现有业务装配规则生成。配置缺失、绑定失效、非本地文档存储或相对目录均不回退到旧托管目录。修改服务配置中的目录后须先 reload 服务，再管理文档；不新增服务端目录查询接口。
 
 插件与内容过滤开关不依赖文档服务可用性。`memory.status(selection_only=true)` 仅返回开关状态；完整状态在文档不可用时返回 `document_error` 并保留开关状态，TUI 明确展示原因，不将失败伪装为空目录。列表、编辑和打开仍在范围解析失败时拒绝。当前适配不改变 Local 初始化、连接、模型配置、生命周期或 IM 行为。
+
+### HTTP 0.2.2 文档管理目录
+
+TUI 文档管理调用 0.2.2 的 `collective_document_path(kind, key)`，不传入 Local 新增的 `project` 参数。团队文档使用 `memory/team_memory/teams/<team>/MEMORY.md`，团队键不变时切换项目仍访问同一团队文档；项目文档继续按项目键隔离。Local 的项目父目录布局不在本版本启用。

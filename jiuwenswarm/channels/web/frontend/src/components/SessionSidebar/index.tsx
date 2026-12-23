@@ -4,8 +4,9 @@
  * Redesigned sidebar with logo and navigation.
  */
 
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Ellipsis } from 'lucide-react';
 import './SessionSidebar.css';
 import PlusIcon from '../../assets/sidebar/plus.svg?react';
 import SettingsIcon from '../../assets/settings/app-navigation/settings.svg?react';
@@ -23,7 +24,13 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
-import { WebUIHost, WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import {
+  AnchoredMenu,
+  WebUIHost,
+  WebUINavigationHost,
+  useAppearancePart,
+  type WebUIStyleOverrides,
+} from '../../features/webui';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
 const pluginNavigationStyles: WebUIStyleOverrides = {
@@ -59,7 +66,10 @@ interface NavItem {
   labelKey?: string;
   label?: string;
   icon: React.ReactNode;
+  position?: number;
 }
+
+const MAX_VISIBLE_NAV_ITEMS = 8;
 
 // "扩展"（连接器市场：插件+MCP）导航图标——和 plugin.svg（Harness 插件管理，纯命名撞车、
 // 业务无关）故意区分开，用网格/市场的视觉隐喻而不是拼图块。
@@ -176,7 +186,13 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const footerMountOptions = useMemo(() => ({ notifyReady: webUIReady }), [webUIReady]);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
+  // Plugin entries (application.menu) that do not fit are rendered into this element of the menu.
+  const [webUIOverflowContainer, setWebUIOverflowContainer] = useState<HTMLElement | null>(null);
+  const [webUIOverflowCount, setWebUIOverflowCount] = useState(0);
 
   const handleNewSession = useCallback(() => {
     onNavigate('chat');
@@ -192,21 +208,81 @@ export function SessionSidebar({
   const getNavItemLabel = (item: NavItem) => (item.labelKey ? t(item.labelKey) : item.label || item.key);
   const applicationPluginItems: NavItem[] = applicationPlugins
     .filter((plugin) => plugin.enabled !== false)
-    .map((plugin) => ({
+    .map((plugin, index) => ({
       key: plugin.nav_key as MainNavKey,
       labelKey: plugin.title_i18n_key,
       label: plugin.title,
       icon: <PluginIcon aria-hidden />,
+      position: plugin.position ?? mainNavItems.length + index,
     }));
-  const visibleMainNavItems = [...mainNavItems, ...applicationPluginItems].filter(
-    (item) => !hiddenNavItems.includes(item.key),
-  );
+  const allNavItems: NavItem[] = [
+    ...mainNavItems.map((item, index) => ({ ...item, position: index })),
+    ...applicationPluginItems,
+    {
+      key: 'approvals',
+      labelKey: 'nav.approvals',
+      icon: approvalsNavIcon,
+      position: mainNavItems.length + applicationPluginItems.length,
+    },
+  ];
+  const availableNavItems = allNavItems
+    .filter((item) => !hiddenNavItems.includes(item.key))
+    .sort((left, right) => (left.position ?? 0) - (right.position ?? 0));
+  const visibleMainNavItems = availableNavItems.slice(0, MAX_VISIBLE_NAV_ITEMS);
+  const overflowNavItems = availableNavItems.slice(MAX_VISIBLE_NAV_ITEMS);
+  // Built-in and plugin entries share one budget and one "more" menu.
+  const webUIVisibleBudget = Math.max(0, MAX_VISIBLE_NAV_ITEMS - visibleMainNavItems.length);
+  const overflowTotal = overflowNavItems.length + webUIOverflowCount;
   // 定时任务（cron）是"任务"区内与会话同级的视图，没有独立的导航图标，
   // 因此进入定时任务时"任务"导航项也应保持选中态
   const isNavItemActive = (item: NavItem) => activeNav === item.key || (item.key === 'chat' && activeNav === 'cron');
 
+  const closeOverflow = useCallback(() => setOverflowOpen(false), []);
+
+  const webUIOverflow = useMemo(
+    () => ({
+      container: webUIOverflowContainer,
+      onCountChange: setWebUIOverflowCount,
+      onActivate: closeOverflow,
+    }),
+    [webUIOverflowContainer, closeOverflow],
+  );
+
+  useEffect(() => {
+    if (overflowTotal === 0) setOverflowOpen(false);
+  }, [overflowTotal]);
+
+  const renderNavItem = (item: NavItem, inOverflow = false) => {
+    const label = getNavItemLabel(item);
+    return (
+      <button
+        key={item.key}
+        type="button"
+        role={inOverflow ? 'menuitem' : undefined}
+        className={`icon-rail-nav-item${isNavItemActive(item) ? ' icon-rail-nav-item--active' : ''}`}
+        onClick={() => {
+          handleNavClick(item.key);
+          if (inOverflow) setOverflowOpen(false);
+        }}
+        onPointerDownCapture={() => onNavItemPointerDownCapture?.(item.key)}
+        onMouseEnter={() => onNavItemHover?.(item.key)}
+        onMouseLeave={() => onNavItemHover?.(null)}
+        aria-label={label}
+        title={label}
+        data-testid="session-sidebar-nav-item"
+        data-variant={item.key}
+        data-model-setup-guide-target={item.key === 'settings' ? 'settings' : undefined}
+      >
+        <span className="icon-rail-nav-item__icon">{item.icon}</span>
+        <span className={`icon-rail-nav-item__label${item.key === 'personalContext' ? ' icon-rail-nav-item__label--multiline' : ''}`}>
+          {label}
+        </span>
+      </button>
+    );
+  };
+
   return (
-    <aside className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
+    <aside style={sidebarStyle} className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
       <div className="icon-rail-logo" data-testid="session-sidebar-logo">
         <SidebarBrandLogo />
       </div>
@@ -224,26 +300,7 @@ export function SessionSidebar({
           </button>
         )}
 
-        {visibleMainNavItems.map((item) => (
-          <button
-            key={item.key}
-            className={`icon-rail-nav-item${isNavItemActive(item) ? ' icon-rail-nav-item--active' : ''}`}
-            onClick={() => handleNavClick(item.key)}
-            onPointerDownCapture={() => onNavItemPointerDownCapture?.(item.key)}
-            onMouseEnter={() => onNavItemHover?.(item.key)}
-            onMouseLeave={() => onNavItemHover?.(null)}
-            data-testid="session-sidebar-nav-item"
-            data-variant={item.key}
-            data-model-setup-guide-target={item.key === 'settings' ? 'settings' : undefined}
-          >
-            <span className="icon-rail-nav-item__icon">{item.icon}</span>
-            <span
-              className={`icon-rail-nav-item__label${item.key === 'personalContext' ? ' icon-rail-nav-item__label--multiline' : ''}`}
-            >
-              {getNavItemLabel(item)}
-            </span>
-          </button>
-        ))}
+        {visibleMainNavItems.map((item) => renderNavItem(item))}
 
         <WebUINavigationHost
           slotId="application.menu"
@@ -251,27 +308,45 @@ export function SessionSidebar({
           style={{ gap: 0 }}
           instanceClassName="flex min-w-0 w-full flex-col items-center"
           styles={pluginNavigationStyles}
+          maxVisible={webUIVisibleBudget}
+          overflow={webUIOverflow}
         />
-        <div className="icon-rail-spacer" />
 
-        {/* 与 7519 一致：申请入口在底部，文档图标，与上方主导航/工作空间分离 */}
-        {!hiddenNavItems.includes('approvals') && (
-          <button
-            type="button"
-            className={`icon-rail-nav-item${activeNav === 'approvals' ? ' icon-rail-nav-item--active' : ''}`}
-            onClick={() => handleNavClick('approvals')}
-            onPointerDownCapture={() => onNavItemPointerDownCapture?.('approvals')}
-            onMouseEnter={() => onNavItemHover?.('approvals')}
-            onMouseLeave={() => onNavItemHover?.(null)}
-            aria-label={t('nav.approvals')}
-            title={t('nav.approvals')}
-            data-testid="session-sidebar-nav-item"
-            data-variant="approvals"
-          >
-            <span className="icon-rail-nav-item__icon">{approvalsNavIcon}</span>
-            <span className="icon-rail-nav-item__label">{t('nav.approvals')}</span>
-          </button>
+        {overflowTotal > 0 && (
+          <div className="icon-rail-overflow">
+            <button
+              ref={overflowTriggerRef}
+              type="button"
+              className={`icon-rail-nav-item icon-rail-overflow-trigger${overflowNavItems.some(isNavItemActive) ? ' icon-rail-nav-item--active' : ''}`}
+              onClick={() => setOverflowOpen((open) => !open)}
+              aria-label={t('nav.more')}
+              title={t('nav.more')}
+              aria-expanded={overflowOpen}
+              aria-haspopup="menu"
+              data-testid="session-sidebar-overflow-button"
+            >
+              <span className="icon-rail-nav-item__icon"><Ellipsis size={16} aria-hidden="true" /></span>
+              <span className="icon-rail-nav-item__label">{t('nav.more')}</span>
+            </button>
+            {overflowOpen && (
+              <AnchoredMenu
+                anchorRef={overflowTriggerRef}
+                onClose={closeOverflow}
+                className="icon-rail-overflow-menu"
+                style={sidebarStyle}
+                testId="session-sidebar-overflow-menu"
+              >
+                {overflowNavItems.map((item) => renderNavItem(item, true))}
+                <div
+                  ref={setWebUIOverflowContainer}
+                  className="icon-rail-overflow-webui"
+                  data-testid="session-sidebar-overflow-webui"
+                />
+              </AnchoredMenu>
+            )}
+          </div>
         )}
+        <div className="icon-rail-spacer" />
 
       </div>
       {onToggleJiuwenMate ? (

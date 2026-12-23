@@ -29,7 +29,7 @@ description: 在 JiuwenSwarm 项目中落实已确认方案，编写实现与测
 3. 契约变化及时维护 `.agents/agent-docs/specs/<module>/`；写法见
    [spec-template.md](references/spec-template.md)。spec 描述当前有效约束，不积累进度日志。
 4. 设计是开发前资产；features 是开发落地后的实施与决策归档。一次连贯特性在
-   `.agents/agent-docs/features/` 记录实际实现、实际决策及 why / why-not、设计偏差、验证和遗留；
+   `.agents/agent-docs/feature-impl/` 记录实际实现、实际决策及 why / why-not、设计偏差、验证和遗留；
    引用稳定设计标识与相关 spec，不复制整篇设计，不向设计回填实际结果。
    根因涉及契约或定位过程值得复用的修复，在 `.agents/agent-docs/bugfix/<module>/` 留存现象、根因和证据。
    可复制 [feature.md](assets/templates/feature.md)；详细结构及开发文档记忆规则见 [development-memory.md](references/development-memory.md)。
@@ -77,6 +77,6 @@ feature 的写法还可参考 [feature-design-template.md](../jw-design/referenc
 
 ## 文档元数据与索引
 
-遵循 [作者、设计关联与索引规则](../jw-design/references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 features/，F/B 显式声明 designs。
+遵循 [作者、设计关联与索引规则](../jw-design/references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 feature-impl/，F/B 显式声明 designs。
 文档收尾遵循 [只读检查与必要同步](../jw-design/references/document-metadata.md#同步与索引)：只读任务使用 `--check`；仅改既有正文或链接，检查退出 0 即可收尾，不执行无变化的写入同步。新建、改名、迁移、元数据或实际过期索引仍在既有授权范围内同步；失败先定位，不扩大写入范围。技能维护本身不以资产同步为收尾前置条件。
 新故障记录可复制 [bugfix.md](assets/templates/bugfix.md)。

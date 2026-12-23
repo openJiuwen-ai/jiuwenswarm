@@ -622,6 +622,18 @@ class FileSkillGrantStore(SkillGrantStore):
             ),
         )
 
+    def finish_active(self, session_id: str, agent_scope_id: str, expected: SkillGrant) -> None:
+        """A late model response must never close a newer activation of the same skill."""
+        def finish(store, doc):
+            if store.get_active(session_id, agent_scope_id) != expected:
+                raise RuntimeError("Skill grant changed during model call")
+            store.revoke_grants(
+                session_id, agent_scope_id, skill_name=expected.skill_name, reason="skill_step_boundary",
+            )
+            store.exit_skill_execution(session_id, agent_scope_id)
+
+        self.operate(session_id, finish)
+
     def clear_scope(self, session_id: str, agent_scope_id: str) -> None:
         def clear(store, doc):
             store.clear_scope(session_id, agent_scope_id)
@@ -721,10 +733,21 @@ class FileSkillGrantStore(SkillGrantStore):
         update: Callable[[dict], dict | None],
         *,
         revive_main: bool = False,
+        new_task: bool = False,
     ) -> dict | None:
         """Persist activation and remove stale invalidation in one transaction."""
 
         def action(store, doc):
+            # A grant may already be active when the worker is interrupted
+            # before saving active_skill. Inspect both under the same lock.
+            if new_task:
+                active = store.get_active(session_id, "main")
+                if active is not None:
+                    store.revoke_grants(
+                        session_id, "main", skill_name=active.skill_name, reason="new_task",
+                    )
+                    store.exit_skill_execution(session_id, "main")
+                    doc.pop("active_skill", None)
             previous = dict(doc.get("active_skill") or {})
             updated = update(previous.copy())
             previous_name = previous.get("active_skill")

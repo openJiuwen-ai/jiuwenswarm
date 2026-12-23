@@ -24,6 +24,7 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (
 )
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
+from jiuwenswarm.enterprise.tenant.memory import seed_tenant_memory_plugin
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
@@ -178,6 +179,35 @@ class TenantAgentPool:
         """若池中仍是同一 Manager，则续约 LRU 访问时间."""
         return await self._agent_wrappers.touch_if_same(tenant_key, manager)
 
+    async def touch_managers_hosting_team_runs(self, live_sessions: set[str]) -> int:
+        """续约宿主 ``live_sessions`` 会话的 Manager 槽位，返回续约数量.
+
+        后台 team run（swarmflow 执行 / 人工审批挂起）不经过
+        ``tenant_scope``，其 Manager 的滑动 TTL 会一直老化；下一个前台
+        请求的缓存探测命中过期槽后重建 Manager，淘汰回调随即清空旗下
+        全部 agent——挂起中的 run 执行上下文被进程内杀死
+        （B_20261221_2120 缺陷 B）。run 存活期由 run keepalive 扫描周期
+        传入存活会话集（流任务新鲜度过滤后的 targets，防止已完成工作流
+        的泄漏注册把 Manager 槽位永久钉住），只续约实际宿主；空闲
+        Manager 照常老化淘汰。
+        """
+        touched = 0
+        for cache_key in await self._agent_wrappers.keys():
+            manager = self._agent_wrappers.get_nowait(cache_key)
+            if manager is None:
+                continue
+            getter = getattr(manager, "managed_session_ids", None)
+            if not callable(getter) or not (getter() & live_sessions):
+                continue
+            if await self._agent_wrappers.touch_if_same(cache_key, manager):
+                touched += 1
+        if touched:
+            logger.debug(
+                "[TenantAgentPool] touched %d manager(s) hosting live team runs",
+                touched,
+            )
+        return touched
+
     @classmethod
     def reset_instance(cls) -> None:
         """重置单例（仅用于测试）."""
@@ -322,6 +352,7 @@ class TenantAgentPool:
             if is_enterprise():
                 tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
                 seed_tenant_agent_workspace(tenant_root)
+                await seed_tenant_memory_plugin(tenant_key)
 
             manager = AgentManager()
             await self._agent_wrappers.put(cache_key, manager)
@@ -392,50 +423,21 @@ class TenantAgentPool:
     @asynccontextmanager
     async def tenant_scope(self, request: Any):
         """绑定 TenantContext（含明文三元组），yield Manager；退出时 reset 并续约 LRU."""
-        from jiuwenswarm.enterprise.tenant.tenant_identity import (
-            extract_agent_id,
-            extract_triple,
-        )
+        from jiuwenswarm.enterprise.tenant.tenant_identity import extract_triple
 
         tenant_key = self.extract_tenant_key(request)
         group_id, bot_id, user_id = extract_triple(request)
-        agent_id = extract_agent_id(request)
         ctx = TenantContext.bind(
-            tenant_key,
-            group_id=group_id,
-            bot_id=bot_id,
-            user_id=user_id,
-            agent_id=agent_id,
+            tenant_key, group_id=group_id, bot_id=bot_id, user_id=user_id
         )
         try:
             manager = await self._ensure_agent_manager(tenant_key)
-            self.persist_agent_identity(tenant_key, request)
             try:
                 yield manager
             finally:
                 await self._agent_wrappers.touch_if_same(tenant_key, manager)
         finally:
             ctx.reset()
-
-    @staticmethod
-    def persist_agent_identity(tenant_key: str, request: Any) -> None:
-        """把本次请求携带的展示身份写入租户工作区（缺失则跳过）."""
-        from agent_gateway.common.request_identity import read_agent_identity
-        from jiuwenswarm.enterprise.tenant.agent_identity_store import (
-            persist_agent_identity,
-        )
-
-        identity = read_agent_identity(getattr(request, "metadata", None))
-        if not identity:
-            return
-        try:
-            persist_agent_identity(tenant_key, identity)
-        except Exception:  # noqa: BLE001 - 身份落盘不得影响对话主流程
-            logger.warning(
-                "[TenantAgentPool] persist agent identity failed: tenant_key=%s",
-                tenant_key,
-                exc_info=True,
-            )
 
     async def process_message(self, request: AgentRequest) -> AgentResponse:
         """处理非流式请求：进租户作用域后分发到对应 AgentManager.

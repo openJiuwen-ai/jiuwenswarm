@@ -1,5 +1,6 @@
 """Host-side composition and lifecycle for the bundled memory plugin."""
 
+import os
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -16,7 +17,12 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     supports_local_memory,
 )
 from jiuwenswarm.common.config import _merge_config_dict, get_config
-from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
+from jiuwenswarm.common.memory_config import (
+    external_memory_connection,
+    external_memory_enabled,
+    uses_personal_memory_service,
+)
+from jiuwenswarm.common.team_memory_binding import supports_team_memory_binding, uses_jiuwen_team_memory
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
@@ -99,14 +105,16 @@ def supported_memory_session(params: dict[str, Any]) -> bool:
 
 def supported_team_memory_session(params: dict[str, Any]) -> bool:
     mode = resolve_request_mode(params, resolve_agent_request_mode)
-    return uses_jiuwen_team_memory(get_config(), mode.canonical_mode)
+    return supports_team_memory_binding(mode.canonical_mode) and uses_jiuwen_team_memory(
+        get_config(), mode.canonical_mode,
+    )
 
 
 def team_memory_plugin_enabled(session_id: str, config: dict[str, Any]) -> bool:
     from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
 
-    if is_enterprise() or not is_plugin_allowed(MEMORY_PLUGIN_ID):
+    if not uses_personal_memory_service() or not is_plugin_allowed(MEMORY_PLUGIN_ID):
         return False
     saved = get_session_equipment(session_id, cache_bust=True)
     if "plugin_names" in saved:
@@ -140,12 +148,13 @@ def persist_team_memory_selection(session_id: str, params: dict[str, Any]) -> No
 
 def default_memory_plugins(
     session_id: str | None, params: dict[str, Any], mounted: list[str],
+    *, saved_equipment: dict[str, Any] | None = None,
 ) -> list[str]:
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
 
     if not session_id or not supported_memory_session(params):
         return mounted
-    saved = get_session_equipment(session_id)
+    saved = get_session_equipment(session_id) if saved_equipment is None else saved_equipment
     if "plugin_names" in saved:
         names = saved["plugin_names"]
         if isinstance(names, list) and MEMORY_PLUGIN_ID in names:
@@ -161,19 +170,46 @@ def default_memory_plugins(
     return [name for name in mounted if name != MEMORY_PLUGIN_ID]
 
 
+def external_memory_options(host_config: Mapping[str, Any]) -> dict[str, str] | None:
+    """Bind one deployment-controlled HTTP connection to the current principal."""
+    if is_enterprise():
+        from jiuwenswarm.enterprise.tenant.memory import tenant_memory_options
+
+        return tenant_memory_options()
+    connection = external_memory_connection(os.getenv("JIUWEN_MEMORY_API_KEY", "").strip())
+    if connection is None:
+        return None
+    url, key = connection
+    settings = get_jiuwen_builtin_config(mutable_config(host_config))
+    org = str(settings.get("identity_org") or "local")
+    user = str(settings.get("identity_user") or "developer")
+    return {
+        "mode": "http", "base_url": url, "api_key": key,
+        "identity_org": org, "identity_user": user,
+        "scope_id": org, "user_id": user, "agent_id": str(settings.get("agent_id") or "main_agent"),
+    }
+
+
 def memory_plugin_default_enabled() -> bool:
-    config = get_config().get("memory", {}).get("plugin", {})
-    return not is_enterprise() and config.get("default_enabled", True) is True
+    host = get_config()
+    if host.get("memory", {}).get("plugin", {}).get("default_enabled", True) is not True:
+        return False
+    if external_memory_enabled():
+        return external_memory_options(host) is not None
+    return uses_personal_memory_service()
 
 
 def memory_plugin_selected_by_default(params: dict[str, Any]) -> bool:
     from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
 
-    return (
-        (supported_memory_session(params) or supported_team_memory_session(params))
-        and memory_plugin_default_enabled()
-        and is_plugin_allowed(MEMORY_PLUGIN_ID)
+    supported = supported_memory_session(params) or (
+        uses_personal_memory_service() and supported_team_memory_session(params)
     )
+    return supported and memory_plugin_default_enabled() and is_plugin_allowed(MEMORY_PLUGIN_ID)
+
+
+class ExternalMemoryUnavailable(ValueError):
+    """The current principal has no usable external HTTP memory connection."""
 
 
 def resolve_memory_plugin_options(
@@ -182,7 +218,12 @@ def resolve_memory_plugin_options(
     """Resolve the live listener for both shipped and previously installed Rails."""
     from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
-    if is_enterprise():
+    if external_memory_enabled():
+        options = external_memory_options(host_config)
+        if options is None:
+            raise ExternalMemoryUnavailable("No valid external HTTP memory configuration")
+        return options
+    if not uses_personal_memory_service():
         raise ValueError("Built-in memory HTTP is unavailable in multi-tenant deployments")
     settings = merge_memory_plugin_config(host_config, package_config, overrides)
     routing = {
@@ -199,7 +240,7 @@ def resolve_memory_plugin_options(
 
 
 def plugin_uses_local_memory(settings: Mapping[str, Any]) -> bool:
-    """A connected Local installation takes precedence over legacy transport settings."""
+    """Local settings are inactive while the bundled plugin uses HTTP 0.2.2."""
     return resolve_jiuwen_memory_mode(settings) == "local"
 
 

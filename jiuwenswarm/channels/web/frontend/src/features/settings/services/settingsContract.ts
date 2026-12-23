@@ -32,6 +32,8 @@ export type ModelValidationPayload = {
   model: string;
   model_provider: string;
   reasoning_level: string | undefined;
+  /** Stable persisted model ID so sg:// references can be binding-checked. */
+  model_id?: string;
   /** Output limit from the unsaved draft; null explicitly tests the unlimited setting. */
   max_tokens?: number | null;
   endpoint_profile?: string;
@@ -276,6 +278,12 @@ export const SETTINGS_CONFIG_FIELD_BY_KEY = new Map(SETTINGS_CONFIG_FIELDS.map((
 export const SETTINGS_OTHER_PERSISTENCE = [
   // 个人版：写 config.yaml；企业版：Gateway 写 user_preference[user_id]（不写 yaml）。
   { id: 'language', method: 'locale.set_conf', persistence: 'config.yaml | gateway.user_preference', path: 'preferred_language' },
+  {
+    id: 'model-response-language',
+    method: 'locale.set_conf',
+    persistence: 'gateway.model_response_language_preference',
+    path: 'model_response_language',
+  },
   { id: 'models', method: 'models.replace_all', persistence: 'config.yaml', path: 'models.defaults' },
   {
     id: 'browser',
@@ -403,6 +411,7 @@ export function buildModelValidationPayload(model: ModelEntry): ModelValidationP
     model_provider: model.model_provider,
     reasoning_level: model.reasoning_level,
   };
+  if (model.model_id) payload.model_id = model.model_id;
   if (model.max_tokens !== undefined) payload.max_tokens = model.max_tokens;
   if (model.endpoint_profile) payload.endpoint_profile = model.endpoint_profile;
   if (model.vendor_key) payload.vendor_key = model.vendor_key;

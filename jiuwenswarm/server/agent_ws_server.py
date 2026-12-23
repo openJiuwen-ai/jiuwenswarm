@@ -41,6 +41,7 @@ from e2a.models import E2AEnvelope
 from e2a.wire_codec import encode_json_parse_error_wire
 
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.plan import PlanModeController
@@ -58,6 +59,34 @@ _SERVER_PLAN_CONTROLLER = PlanModeController()
 _session_mode_sync_locks = _SERVER_PLAN_CONTROLLER.sync_locks
 _plan_exited_sessions = _SERVER_PLAN_CONTROLLER.exited_sessions
 _plan_active_sessions = _SERVER_PLAN_CONTROLLER.active_sessions
+
+# Legacy ``websockets`` servers route pings through ``WebSocketServerProtocol.pong()``,
+# which writes the Pong frame and then awaits ``drain()``. A saturated outbound buffer
+# parks the read loop inside ``pong()``, so later pings stay unread and the gateway
+# eventually drops the connection on pong misses. Control frames must not queue behind
+# data frames, so the compatibility server binds a protocol that writes pongs
+# synchronously, matching how ``websockets`` closes and broadcasts control frames.
+_FastPongServerProtocol: type[Any] | None = None
+try:
+    from websockets.frames import OP_PONG
+    from websockets.legacy.protocol import prepare_ctrl
+    from websockets.legacy.server import WebSocketServerProtocol as _LegacyServerProtocol
+    from websockets.protocol import State as _WebSocketState
+except ImportError:  # pragma: no cover - websockets >= 16 drops the legacy API
+    logger.warning(
+        "[AgentWebSocketServer] websockets legacy protocol unavailable; "
+        "keeping the default pong handler"
+    )
+else:
+
+    class _FastPongServerProtocol(_LegacyServerProtocol):  # type: ignore[misc]
+        """Answer pings without waiting for the outbound buffer to drain."""
+
+        async def pong(self, data: bytes | str = b"") -> None:
+            """Write the Pong frame synchronously and never await the drain."""
+            if self.state is not _WebSocketState.OPEN:
+                return
+            self.write_frame_sync(True, OP_PONG, prepare_ctrl(data))
 
 
 def _renew_server_plan_controller() -> PlanModeController:
@@ -241,6 +270,9 @@ class AgentWebSocketServer(WorkerExecutionHost):
             from websockets.legacy.server import serve
         except ImportError:
             from websockets import serve
+        serve_kwargs: dict[str, Any] = {}
+        if _FastPongServerProtocol is not None:
+            serve_kwargs["create_protocol"] = _FastPongServerProtocol
         self._server = await serve(
             self._connection_handler,
             self._host,
@@ -250,6 +282,7 @@ class AgentWebSocketServer(WorkerExecutionHost):
             ping_interval=self._ping_interval,
             ping_timeout=self._ping_timeout,
             max_size=AGENT_WS_MAX_MESSAGE_BYTES,
+            **serve_kwargs,
         )
 
     async def stop(self) -> None:
@@ -496,21 +529,24 @@ class AgentWebSocketServer(WorkerExecutionHost):
                     return
                 request = _payload_to_request(legacy)
             else:
-                logger.info(
-                    "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
-                    env.request_id,
-                    env.channel,
-                    env.method,
-                    env.is_stream,
-                )
+                # Logs written from here on belong to the request being received.
+                with log_request_scope(env.session_id, env.request_id):
+                    logger.info(
+                        "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
+                        env.request_id,
+                        env.channel,
+                        env.method,
+                        env.is_stream,
+                    )
                 request = e2a_to_agent_request(env)
         _strip_untrusted_session_message_context(request)
-        logger.info(
-            "[AgentWebSocketServer] 收到请求: request_id=%s channel_id=%s is_stream=%s",
-            request.request_id,
-            request.channel_id,
-            request.is_stream,
-        )
+        with log_request_scope(request.session_id, request.request_id):
+            logger.info(
+                "[AgentWebSocketServer] 收到请求: request_id=%s channel_id=%s is_stream=%s",
+                request.request_id,
+                request.channel_id,
+                request.is_stream,
+            )
         await self.dispatch_parsed_request(ws, request, send_lock)
 
 

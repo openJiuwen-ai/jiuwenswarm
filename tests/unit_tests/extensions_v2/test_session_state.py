@@ -517,7 +517,7 @@ async def test_real_example_zip_and_command_use_host_context(state_host, tmp_pat
 
 @pytest.mark.parametrize("entry", ["process_message", "execute_message", "process_message_stream"])
 @pytest.mark.parametrize("user_id", ["alice", "bob"])
-async def test_native_request_command_builds_its_own_usable_context(state_host, tmp_path, caplog, entry, user_id):
+async def test_native_request_command_builds_its_own_usable_context(state_host, tmp_path, entry, user_id):
     from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
     from jiuwenswarm.server.runtime.session.history_context import bound_history_context
@@ -559,16 +559,14 @@ async def test_native_request_command_builds_its_own_usable_context(state_host, 
         payload = chunks[-1].payload
     else:
         payload = (await getattr(facade, entry)(request)).payload
+    assert payload.get("source") == "extension", payload
+    view = json.loads(payload["output"])
     if user_id == "alice":
-        assert payload.get("source") == "extension", payload
-        view = json.loads(payload["output"])
         assert view == {"session_id": "session-a", "loaded": True, "generation": 1,
                         "state": "ready", "executions": []}
-        native.assert_not_awaited()
     else:
-        assert payload.get("source") != "extension"
-        assert "STATE_ACCESS_DENIED" in caplog.text
-        native.assert_awaited_once()
+        assert view == {"error": "STATE_ACCESS_DENIED"}
+    native.assert_not_awaited()
     assert bound_history_context("session-a") is None
     (tmp_path / "command-receipt.json").write_text(json.dumps({
         "entry": entry, "request_user": user_id, "request_channel": "web", "payload": payload,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import copy
 import datetime
 import hashlib
@@ -10,29 +11,33 @@ import logging
 import math
 import os
 import queue
-import contextvars
-from contextlib import contextmanager, nullcontext
 import re
 import tempfile
 import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, InvalidStateError
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any
 
 from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
-from jiuwenswarm.common.schema.message import SESSION_REQUEST_COMPLETED_EVENT
+
 from jiuwenswarm.common.paths import get_agent_sessions_dir
+from jiuwenswarm.common.schema.message import SESSION_REQUEST_COMPLETED_EVENT
 
 logger = logging.getLogger(__name__)
 FILE_LOCK = threading.Lock()
 WRITE_QUEUE: queue.Queue[
-    tuple[str, dict[str, Any] | QueuedHistoryCommit, str | None, Future[None] | None, int, contextvars.Context | None]
+    tuple[
+        str, dict[str, Any] | QueuedHistoryCommit | _PlatformHistoryCommit,
+        str | None, Future[Any] | None, int, contextvars.Context | None,
+    ]
 ] = queue.Queue(maxsize=20000)
 _QUEUE_ENQUEUE_LOCK = threading.Lock()
 _WORKER_STARTED = False
@@ -139,7 +144,7 @@ def is_agent_initiated_record(record: dict[str, Any]) -> bool:
 
     metadata = record.get("metadata")
     automation = metadata.get("automation") if isinstance(metadata, dict) else None
-    return record.get("message_origin") == SESSION_MESSAGE_ORIGIN or (
+    return record.get("message_origin") in (SESSION_MESSAGE_ORIGIN, "background_tool_notification") or (
         isinstance(automation, dict) and automation.get("kind") == "heartbeat"
     )
 
@@ -334,6 +339,14 @@ class QueuedHistoryCommit:
     receipt: Future[None]
 
 
+@dataclass(frozen=True)
+class _PlatformHistoryCommit:
+    prepared: PreparedHistoryRecord
+    append_key: str
+    fingerprint: str
+    update_metadata: bool
+
+
 _ACCEPTED_HISTORY: OrderedDict[tuple[Path, int, str], QueuedHistoryCommit] = OrderedDict()
 _ACCEPTED_HISTORY_LOCK = threading.Lock()
 
@@ -439,7 +452,10 @@ def read_session_history_replay(session_id: str, **kwargs):
     """Overlay accepted records on a bounded replay without advancing its disk cursor."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     from jiuwenswarm.server.runtime.session.history_replay import (
-        HistoryReplayError, HistoryReplayLimits, is_context_record, read_history_replay,
+        HistoryReplayError,
+        HistoryReplayLimits,
+        is_context_record,
+        read_history_replay,
     )
 
     with lc.resource_lock("session", session_id):
@@ -1094,12 +1110,16 @@ def _write_records_unfenced(path: Path, records: list[dict[str, Any]]) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(temporary_path, path)
-    from jiuwenswarm.server.runtime.session.history_replay import invalidate_history_head
+    from jiuwenswarm.server.runtime.session.history_replay import (
+        invalidate_history_head,
+    )
 
     invalidate_history_head(path)
     sid = _managed_history_session_id(path)
     if sid is not None:
-        from jiuwenswarm.server.runtime.session.context_snapshot import invalidate_snapshot_hint
+        from jiuwenswarm.server.runtime.session.context_snapshot import (
+            invalidate_snapshot_hint,
+        )
 
         invalidate_snapshot_hint(sid)
 
@@ -1118,13 +1138,15 @@ def _append_record_unfenced(path: Path, record: dict[str, Any], *, durable: bool
     path.parent.mkdir(parents=True, exist_ok=True)
     sid = _managed_history_session_id(path)
     if sid is not None:
-        from jiuwenswarm.server.runtime.session.history_artifacts import externalize_history_record
+        from jiuwenswarm.server.runtime.session.history_artifacts import (
+            externalize_history_record,
+        )
 
         record = externalize_history_record(sid, record)
     before = path.stat() if path.exists() else None
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False))
-        fh.write("\n")
+    payload = (json.dumps(record, ensure_ascii=False) + os.linesep).encode("utf-8")
+    with path.open("ab") as fh:
+        fh.write(payload)
         if durable:
             # A confirmed success-promise record must survive power loss, not
             # merely process exit; match the execution projection's durability.
@@ -1132,7 +1154,7 @@ def _append_record_unfenced(path: Path, record: dict[str, Any], *, durable: bool
             os.fsync(fh.fileno())
     from jiuwenswarm.server.runtime.session.history_replay import note_history_append
 
-    note_history_append(path, record, before)
+    note_history_append(path, record, before, written_bytes=len(payload))
 
 
 def _ensure_jsonl_bootstrap(session_id: str) -> Path:
@@ -1142,8 +1164,13 @@ def _ensure_jsonl_bootstrap(session_id: str) -> Path:
 
     legacy_path = _history_file(session_id)
     if legacy_path.exists():
-        from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError, _identity
-        from jiuwenswarm.server.runtime.session.history_stream import convert_legacy_jsonl
+        from jiuwenswarm.server.runtime.session.history_replay import (
+            HistoryReplayError,
+            _identity,
+        )
+        from jiuwenswarm.server.runtime.session.history_stream import (
+            convert_legacy_jsonl,
+        )
 
         identity = _identity(legacy_path.stat())
         with _BOOTSTRAP_ERROR_LOCK:
@@ -1315,7 +1342,10 @@ def read_history_cursor_page(
     if read_block_bytes <= 0:
         raise InvalidHistoryCursor("history read block size must be positive")
 
-    from jiuwenswarm.server.runtime.session.history_artifacts import ARTIFACT_CURSOR_PREFIX, read_artifact_cursor
+    from jiuwenswarm.server.runtime.session.history_artifacts import (
+        ARTIFACT_CURSOR_PREFIX,
+        read_artifact_cursor,
+    )
 
     if isinstance(cursor, str) and cursor.startswith(ARTIFACT_CURSOR_PREFIX):
         return read_artifact_cursor(normalized_session_id, cursor)
@@ -1448,7 +1478,9 @@ def _ensure_legacy_json_bootstrap(session_id: str) -> Path:
 
     jsonl_path = _history_jsonl_file(session_id)
     if jsonl_path.exists():
-        from jiuwenswarm.server.runtime.session.history_stream import rewrite_legacy_json
+        from jiuwenswarm.server.runtime.session.history_stream import (
+            rewrite_legacy_json,
+        )
 
         rewrite_legacy_json(session_id, jsonl_path, legacy_path)
     else:
@@ -1488,7 +1520,9 @@ def get_history_revision(session_id: str) -> int:
 def _replace_main_history_locked(session_id: str, path: Path, records: list[dict[str, Any]]) -> None:
     """Replace main history while holding project, session and history locks."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
-    from jiuwenswarm.server.runtime.session.session_metadata import reconcile_session_history_error
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        reconcile_session_history_error,
+    )
 
     state = lc.state("session", session_id)
     state["history_revision"] = int(state.get("history_revision", 0)) + 1
@@ -1687,19 +1721,67 @@ def _write_item(
 
         if use_legacy_history_json():
             target_path = _ensure_legacy_json_bootstrap(session_id)
-            from jiuwenswarm.server.runtime.session.history_artifacts import externalize_history_record
-            from jiuwenswarm.server.runtime.session.history_stream import rewrite_legacy_json
+            from jiuwenswarm.server.runtime.session.history_artifacts import (
+                externalize_history_record,
+            )
+            from jiuwenswarm.server.runtime.session.history_stream import (
+                rewrite_legacy_json,
+            )
 
             item = externalize_history_record(session_id, item)
-            skip_append = (lambda record: _has_request_error([record], item)) if _is_error_record(item) else None
             rewrite_legacy_json(session_id, target_path, target_path, append_record=item,
-                                skip_append=skip_append)
+                                skip_append=_legacy_duplicate_predicate(item))
             return
 
         target_path = _ensure_jsonl_bootstrap(session_id)
         if _is_error_record(item) and _has_request_error(_iter_error_records(target_path), item):
             return
+        if _is_failure_completion(item) and _has_request_failure_completion(
+            _iter_error_records(target_path, include_completions=True), item,
+        ):
+            return
         _append_record_jsonl(target_path, item, durable=require_write)
+
+
+_FAILURE_COMPLETION_STATUSES = frozenset({"error", "failed"})
+
+
+def _is_failure_completion(item: dict[str, Any]) -> bool:
+    """A failure terminal row for a request that may already have closed."""
+    return (
+        item.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT
+        and bool(item.get("request_id"))
+        and str(item.get("status") or "").strip().lower() in _FAILURE_COMPLETION_STATUSES
+    )
+
+
+def _is_request_failure_completion(record: Any, item: dict[str, Any]) -> bool:
+    return (
+        isinstance(record, dict)
+        and record.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT
+        and record.get("request_id") == item.get("request_id")
+        and str(record.get("status") or "").strip().lower() in _FAILURE_COMPLETION_STATUSES
+    )
+
+
+def _has_request_failure_completion(
+    records: Iterator[dict[str, Any]] | list[dict[str, Any]],
+    item: dict[str, Any],
+) -> bool:
+    return any(_is_request_failure_completion(record, item) for record in records)
+
+
+def _legacy_duplicate_predicate(item: dict[str, Any]) -> Callable[[Any], bool] | None:
+    """Skip a row already persisted when rewriting legacy JSON history."""
+    if _is_error_record(item):
+        def skip_error(record: Any) -> bool:
+            return _has_request_error([record], item)
+        return skip_error
+    if _is_failure_completion(item):
+        def skip_failure_completion(record: Any) -> bool:
+            return _is_request_failure_completion(record, item)
+        return skip_failure_completion
+    return None
 
 
 def _is_error_record(item: dict[str, Any]) -> bool:
@@ -1752,6 +1834,25 @@ def _has_request_error(records: Iterator[dict[str, Any]] | list[dict[str, Any]],
     )
 
 
+def _find_committed_request_error(
+    path: Path,
+    item: dict[str, Any],
+    *,
+    legacy_records: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Return a persisted duplicate error for the same request, if any."""
+    if not _is_error_record(item):
+        return None
+    if path.suffix == ".jsonl":
+        records: Iterable[dict[str, Any]] = _iter_error_records(path)
+    else:
+        records = legacy_records if legacy_records is not None else _read_history(path)
+    for record in records:
+        if isinstance(record, dict) and _has_request_error([record], item):
+            return record
+    return None
+
+
 def _ensure_worker_started() -> None:
     global _WORKER_STARTED
     if _WORKER_STARTED:
@@ -1768,8 +1869,15 @@ def _ensure_worker_started() -> None:
                         item.set()
                         continue
 
-                    def write() -> None:
+                    def write(
+                        item=item, sid=sid, subagent_id=subagent_id, receipt=receipt,
+                    ) -> tuple[dict[str, Any], bool] | None:
                         from jiuwenswarm.server.runtime.session import lifecycle as lc
+                        if isinstance(item, _PlatformHistoryCommit):
+                            return commit_history_record(
+                                item.prepared, append_key=item.append_key, fingerprint=item.fingerprint,
+                                update_metadata=item.update_metadata, from_writer=True,
+                            )
                         with lc.resource_lock("session", sid):
                             lc.write_guard(sid, generation)
                             if isinstance(item, QueuedHistoryCommit):
@@ -1780,12 +1888,13 @@ def _ensure_worker_started() -> None:
                                 )
                             else:
                                 _write_item(sid, item, subagent_id=subagent_id, require_write=receipt is not None)
-                    context.run(write)
+                        return None
+                    result = context.run(write)
                 except Exception as exc:  # noqa: BLE001
                     _settle_history_receipt(receipt, error=exc)
                     logger.warning("history 异步写入失败: %s", exc)
                 else:
-                    _settle_history_receipt(receipt)
+                    _settle_history_receipt(receipt, result=result)
                 finally:
                     WRITE_QUEUE.task_done()
 
@@ -1806,9 +1915,10 @@ def flush_pending_writes(timeout: float = 10) -> bool:
 
 
 def _settle_history_receipt(
-    receipt: Future[None] | None,
+    receipt: Future[Any] | None,
     *,
     error: BaseException | None = None,
+    result: Any = None,
 ) -> None:
     """Complete a writer receipt without letting caller cancellation kill the worker."""
 
@@ -1816,7 +1926,7 @@ def _settle_history_receipt(
         return
     try:
         if error is None:
-            receipt.set_result(None)
+            receipt.set_result(result)
         else:
             receipt.set_exception(error)
     except InvalidStateError:
@@ -1838,10 +1948,10 @@ async def wait_for_history_receipt(
 
 def _enqueue_history_item(
     session_id: str,
-    item: dict[str, Any] | QueuedHistoryCommit,
+    item: dict[str, Any] | QueuedHistoryCommit | _PlatformHistoryCommit,
     *,
     subagent_id: str | None = None,
-    receipt: Future[None] | None = None,
+    receipt: Future[Any] | None = None,
 ) -> None:
     """Keep all history records on one FIFO path, including under pressure."""
 
@@ -1913,7 +2023,9 @@ def prepare_history_record(
     subagent_id: str | None = None,
 ) -> PreparedHistoryRecord | None:
     """Build a canonical history record without performing persistence."""
-    from jiuwenswarm.enterprise.config.preferred_language import session_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        persistable_session_language,
+    )
 
     sid = (session_id or "default").strip() or "default"
     if _is_ephemeral_heartbeat_session(sid):
@@ -1975,7 +2087,7 @@ def prepare_history_record(
         "request_id": rid, "channel_id": cid, "role": role_norm,
         "content": content_text, "timestamp": float(timestamp), "extra": extra,
         "channel_metadata": channel_metadata, "mode": mode, "subagent_id": subagent_id,
-        "session_language": session_turn_language(),
+        "session_language": persistable_session_language(),
     })
 
 
@@ -1984,7 +2096,7 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
     sid, rid, cid = prepared.session_id, facts["request_id"], facts["channel_id"]
     role_norm, content_text = facts["role"], facts["content"]
     timestamp, extra = facts["timestamp"], facts["extra"]
-    channel_metadata, mode, subagent_id = facts["channel_metadata"], facts["mode"], facts["subagent_id"]
+    channel_metadata, subagent_id = facts["channel_metadata"], facts["subagent_id"]
     session_language = facts.get("session_language")
     is_cross_session_user = bool(
         role_norm == "user"
@@ -1995,7 +2107,6 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
     # 更新会话元数据
     try:
         from jiuwenswarm.server.runtime.session.session_metadata import (
-            set_session_delivery_context,
             update_session_metadata,
         )
 
@@ -2012,6 +2123,11 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
             ),
             # 传入渠道元数据,首次写入时持久化
             channel_metadata=channel_metadata,
+            # A child transcript or cross-session message must not reroute
+            # the parent conversation's server push.
+            delivery_request_id=(
+                rid if role_norm == "user" and not subagent_id and not is_cross_session_user else None
+            ),
             # ``mode`` only labels this record (``_is_team_relevant`` filters team history by it); it is
             # not the route. A late team or subagent record writing it back would revive a route that
             # mode.set replaced, past the revision guard. Only mode.set and session create set the route.
@@ -2023,17 +2139,6 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
                 else None
             ),
         )
-        # Child transcript entries are stored under the parent Session only as
-        # an ownership relationship.  Their internal ``subagent`` channel is
-        # not an external return route and must not replace the parent's
-        # delivery context.
-        if role_norm == "user" and not subagent_id and not is_cross_session_user:
-            set_session_delivery_context(
-                session_id=sid,
-                channel_id=cid,
-                source_request_id=rid,
-                route_metadata=channel_metadata,
-            )
     except Exception as exc:
         logger.warning("更新会话元数据失败: %s", exc)
 
@@ -2217,6 +2322,22 @@ def _find_committed_append(path: Path, append_key: str) -> dict[str, Any] | None
     return None
 
 
+def enqueue_platform_history_commit(
+    prepared: PreparedHistoryRecord,
+    *,
+    append_key: str,
+    fingerprint: str,
+    update_metadata: bool,
+) -> Future[tuple[dict[str, Any], bool]]:
+    """Queue a platform append and return its individual durable result."""
+    if prepared.metadata.get("subagent_id"):
+        raise ValueError("committed appends only support main session history")
+    receipt: Future[tuple[dict[str, Any], bool]] = Future()
+    item = _PlatformHistoryCommit(prepared, append_key, fingerprint, update_metadata)
+    _enqueue_history_item(prepared.session_id, item, receipt=receipt)
+    return receipt
+
+
 def commit_history_record(
     prepared: PreparedHistoryRecord,
     *,
@@ -2251,6 +2372,18 @@ def commit_history_record(
                 if conflict:
                     raise HistoryAppendConflict("append identity already has different content")
                 return copy.deepcopy(previous), True
+            legacy_records = (
+                _read_history(path)
+                if path.suffix != ".jsonl" and _is_error_record(prepared.record)
+                else None
+            )
+            duplicate = _find_committed_request_error(
+                path, prepared.record, legacy_records=legacy_records,
+            )
+            if duplicate is not None:
+                duplicate = copy.deepcopy(duplicate)
+                duplicate.setdefault("id", prepared.record.get("id"))
+                return duplicate, True
             record = copy.deepcopy(prepared.record)
             record["_session_append"] = {"key": append_key, "fingerprint": fingerprint}
             if path.suffix == ".jsonl":
@@ -2266,7 +2399,7 @@ def commit_history_record(
                         raise HistoryAppendOutcomeUnknown("history append rollback failed") from rollback_error
                     raise
             else:
-                records = _read_history(path)
+                records = legacy_records if legacy_records is not None else _read_history(path)
                 records.append(record)
                 _write_records_unfenced(path, records)
     if update_metadata:
@@ -2300,7 +2433,9 @@ def persist_worker_failure(
     request or an already recorded error must not acquire a second failure.
     """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
-    from jiuwenswarm.server.runtime.session.session_metadata import record_session_turn_error
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        record_session_turn_error,
+    )
 
     lc.validate_id(session_id)
     request_id = str(request_id or "").strip()
@@ -2325,7 +2460,10 @@ def persist_worker_failure(
             return None
         revision = get_history_revision(session_id)
         if revision != history_revision:
-            from jiuwenswarm.server.runtime.session.history_stream import history_request_id, iter_history_rows
+            from jiuwenswarm.server.runtime.session.history_stream import (
+                history_request_id,
+                iter_history_rows,
+            )
 
             retained_path = get_read_history_path(session_id)
             retained_request = retained_path.exists() and any(
@@ -2361,7 +2499,9 @@ def persist_worker_failure(
                         raise HistoryAppendOutcomeUnknown("history append rollback failed") from rollback_error
                     raise
             else:
-                from jiuwenswarm.server.runtime.session.history_stream import rewrite_legacy_json
+                from jiuwenswarm.server.runtime.session.history_stream import (
+                    rewrite_legacy_json,
+                )
 
                 rewrite_legacy_json(session_id, path, path, append_record=record)
     # Metadata owns project -> session lock order; update after releasing the

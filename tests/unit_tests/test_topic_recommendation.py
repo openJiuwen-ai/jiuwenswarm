@@ -3206,6 +3206,46 @@ async def test_design_and_code_welcome_skip_packaged_presets(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_enterprise_disabled_welcome_hides_packaged_presets(tmp_path, monkeypatch):
+    """Enterprise manager-off must not serve the personal packaged stand-in."""
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.edition.is_enterprise",
+        lambda: True,
+    )
+    clock = [1_700_000_000.0]
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    service = TopicService(
+        store,
+        generate=None,
+        search_provider_id="test",
+        config_loader=lambda: ArkBackgroundConfig(
+            api_key="test", model="test", context_window_tokens=131072,
+        ),
+        enabled=False,
+        now=lambda: clock[0],
+    )
+    try:
+        work = service.serve(
+            "session-work",
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+            project_id=None,
+            work_mode="work",
+        )
+        assert work["available"] is False
+        assert work["reason"] == "disabled"
+        assert work["preparation_state"] == "disabled"
+        assert "topics" not in work
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_design_welcome_serves_personalized_pool(tmp_path):
     """design/code skip packaged presets and serve a personalized pool only while on."""
 
@@ -5154,6 +5194,100 @@ def test_legacy_negative_preferences_are_scrubbed_once(tmp_path):
 
     # The marker keeps later starts idle.
     assert history.scrub_legacy_negative_preferences(store, now=12.0) is False
+
+def test_session_file_cache_drops_superseded_versions(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    history.clear_session_window_cache()
+    path = tmp_path / "s1.jsonl"
+    path.write_text("x" * 20, encoding="utf-8")
+    reads: list[str] = []
+    monkeypatch.setattr(
+        history, "get_all_sessions_metadata",
+        lambda **_kwargs: ([{"session_id": "s1"}], 1),
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+
+    def fake_load(session_id):
+        reads.append(session_id)
+        return [{"id": session_id}]
+
+    monkeypatch.setattr(history, "load_session_records", fake_load)
+    try:
+        history.load_all_session_records(limit=1)
+        path.write_text("x" * 30, encoding="utf-8")
+        history.load_all_session_records(limit=2)
+
+        assert reads == ["s1", "s1"]
+        assert len(history._SESSION_FILE_CACHE) == 1
+        assert next(iter(history._SESSION_FILE_CACHE))[0] == str(path)
+        assert history._SESSION_FILE_CACHE_BYTES == 30
+    finally:
+        history.clear_session_window_cache()
+
+
+def test_session_file_cache_evicts_oldest_past_byte_budget(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    history.clear_session_window_cache()
+    paths = {}
+    for session_id in ("s1", "s2"):
+        path = tmp_path / f"{session_id}.jsonl"
+        path.write_text("x" * 20, encoding="utf-8")
+        paths[session_id] = path
+    monkeypatch.setattr(
+        history, "get_all_sessions_metadata",
+        lambda **_kwargs: ([{"session_id": "s1"}, {"session_id": "s2"}], 2),
+    )
+    monkeypatch.setattr(
+        history, "get_read_history_path", lambda sid: paths[sid],
+    )
+    monkeypatch.setattr(
+        history, "load_session_records", lambda sid: [{"id": sid}],
+    )
+    monkeypatch.setattr(history, "_SESSION_FILE_CACHE_BYTE_LIMIT", 25)
+    try:
+        history.load_all_session_records()
+
+        assert len(history._SESSION_FILE_CACHE) == 1
+        assert next(iter(history._SESSION_FILE_CACHE))[0] == str(paths["s2"])
+        assert history._SESSION_FILE_CACHE_BYTES == 20
+    finally:
+        history.clear_session_window_cache()
+
+
+def test_load_history_state_at_does_not_classify_bounded_row(tmp_path) -> None:
+    import json
+    import sqlite3
+
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    store = TopicStarterStore(tmp_path / "state-at.db")
+    older = {"schema_version": history._V4_SCHEMA_VERSION, "marker": "older"}
+    newer = {"schema_version": history._V4_SCHEMA_VERSION, "marker": "newer"}
+    with sqlite3.connect(store.path) as connection:
+        for version, created_at, state in ((1, 10.0, older), (2, 20.0, newer)):
+            connection.execute(
+                "INSERT INTO profile_snapshot("
+                "version, created_at, evidence_until, snapshot_json"
+                ") VALUES (?, ?, ?, ?)",
+                (version, created_at, 0.0, json.dumps(state)),
+            )
+
+    historical = history.load_history_state_at(store, 15.0)
+    assert historical["marker"] == "older"
+    with sqlite3.connect(store.path) as connection:
+        classified = [
+            int(row[0])
+            for row in connection.execute(
+                "SELECT version FROM profile_snapshot WHERE schema_version IS NOT NULL"
+            )
+        ]
+    assert classified == []
+
+    latest = history.load_latest_history_state(store)
+    assert latest["marker"] == "newer"
+
 
 def test_selection_candidates_no_longer_need_dismissal_flags():
     from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (

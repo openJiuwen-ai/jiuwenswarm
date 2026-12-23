@@ -9,10 +9,13 @@ import { protocolOk, protocolReject, type WebUIProtocolResult } from '../contrac
 import type { WebUILimits } from './limits.ts';
 import { checkPropValue } from './checkPropValue.ts';
 import { isRecord, jsonByteLength, readNonEmptyString, utf8ByteLength } from './utils.ts';
-import { validateFormStructure } from './formStructure.ts';
+import { fieldBinding } from '../catalog/components/form.ts';
+import { resolveFormStructure } from './formStructure.ts';
 
 /** 只能作为整棵渲染树根、不能嵌套的组件。 */
-export const ROOT_ONLY_COMPONENTS: readonly string[] = ['Panel', 'Iframe', 'MediaSurface', 'ApplicationSurface'];
+export const ROOT_ONLY_COMPONENTS: readonly string[] = [
+  'Panel', 'Iframe', 'MediaSurface', 'ApplicationSurface', 'ModeItem',
+];
 
 /** Explain why a normalized tree cannot be rendered at this slot. */
 export function slotRootError(slot: WebUISlotRule | undefined, component: string): string | undefined {
@@ -58,6 +61,7 @@ interface WalkContext {
   catalog: WebUICatalog;
   limits: WebUILimits;
   nodes: number;
+  formProps?: Readonly<Record<string, unknown>>;
 }
 
 export function normalizeTree(
@@ -70,7 +74,7 @@ export function normalizeTree(
   if (!result.ok) {
     return result;
   }
-  const structureError = validateFormStructure(result.value);
+  const structureError = resolveFormStructure(result.value, catalog, limits);
   if (structureError) return protocolReject('SCHEMA_ERROR', structureError);
   return protocolOk({ tree: result.value, nodeCount: context.nodes });
 }
@@ -108,11 +112,14 @@ function normalizeNode(
     return protocolReject('SCHEMA_ERROR', `${component} is only allowed at the tree root`);
   }
 
-  const props = normalizeProps(raw.props, rule, limits);
+  const props = normalizeProps(raw.props, rule, context);
   if (!props.ok) {
     return props;
   }
+  const parentForm = context.formProps;
+  if (component === 'Form') context.formProps = props.value;
   const children = normalizeChildren(raw.children, rule, key, depth, context);
+  context.formProps = parentForm;
   if (!children.ok) {
     return children;
   }
@@ -149,6 +156,13 @@ function normalizeNode(
     if (!binding.ok) return binding;
     events[event] = binding.value;
   }
+  for (const [name, value] of Object.entries(props.value)) {
+    if (!Array.isArray(value) || !isNodeListProp(rule.props[name])) continue;
+    const group = normalizeNodeList(value, `${key}.${name}`, depth, context);
+    if (!group.ok) return group;
+    contentGroups[name] = group.value;
+    delete props.value[name];
+  }
   if (rule.content) {
     const { prop, children: field } = rule.content;
     const items = props.value[prop] as Record<string, unknown>[];
@@ -184,7 +198,7 @@ function normalizeNode(
 function normalizeProps(
   raw: unknown,
   rule: WebUIComponentRule,
-  limits: WebUILimits,
+  { limits, formProps }: WalkContext,
 ): WebUIProtocolResult<Record<string, unknown>> {
   if (raw === undefined) raw = {};
   if (!isRecord(raw)) {
@@ -192,6 +206,12 @@ function normalizeProps(
   }
 
   const normalized: Record<string, unknown> = { ...(rule.defaults ?? {}) };
+  if (formProps && (fieldBinding(rule.name) || rule.name === 'Button')) {
+    // Let AntD resolve presentation context. Keep effective disabled state visible to dispatch.
+    delete normalized.size;
+    delete normalized.variant;
+    if (formProps.disabled === true) normalized.disabled = true;
+  }
   for (const [name, value] of Object.entries(raw)) {
     if (value === undefined || (name === 'permissions' && rule.name === 'Iframe' && raw.src === undefined)) {
       continue;
@@ -234,6 +254,19 @@ function normalizeChildren(
     return protocolReject('SCHEMA_ERROR', 'too many children');
   }
 
+  return normalizeNodeList(raw, parentKey, depth, context);
+}
+
+function isNodeListProp(rule: WebUIPropRule): boolean {
+  return rule.kind === 'nodes' || (rule.kind === 'union' && rule.choices.some((choice) => choice.kind === 'nodes'));
+}
+
+function normalizeNodeList(
+  raw: readonly unknown[],
+  parentKey: string,
+  depth: number,
+  context: WalkContext,
+): WebUIProtocolResult<readonly WebUINormalizedNode[]> {
   const children: WebUINormalizedNode[] = [];
   for (let index = 0; index < raw.length; index += 1) {
     const child = normalizeNode(raw[index], `${parentKey}.${index}`, depth + 1, context);

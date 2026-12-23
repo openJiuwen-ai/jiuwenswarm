@@ -32,6 +32,8 @@ from agent_gateway.common.mode_matrix import (
     is_team_plan_mode,
 )
 
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation, is_normal_mode
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
 from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
@@ -62,6 +64,7 @@ class _MetadataWriteOptions:
     rebind_gen_at_enqueue: int | None = None
     merge_fields: frozenset[str] | None = None
     owns_moa_enabled: bool = False
+    owns_moa_model_enabled: bool = False
     lifecycle_generation: int | None = None
     # Inference owns only fields that have not changed since the read snapshot.
     permission_selection_initialize: bool = False
@@ -129,15 +132,11 @@ def _evict_metadata_cache_locked() -> None:
     _PENDING_FIELDS.pop(victim, None)
 
 
-def _read_model_selection_snapshot(session_id: str) -> str | None:
-    """Expose a strict byte snapshot under the metadata writer's process lock."""
+def _model_selection_read_lock(session_id: str):
+    """Protect both cache validation and the byte snapshot against concurrent writers."""
     from jiuwenswarm.server.runtime.session.lifecycle import resource_lock
 
-    with resource_lock("session", session_id):
-        try:
-            return (get_agent_sessions_dir() / session_id / "metadata.json").read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
+    return resource_lock("session", session_id)
 
 
 def _disk_stamp(session_id: str) -> tuple[int, ...] | None:
@@ -292,7 +291,13 @@ def switch_session_to_legacy_model(session_id: str, model_name: str) -> dict[str
 
     try:
         return patch_session_metadata(
-            session_id, {"model_selection": None, "model": model_name, "moa_enabled": False},
+            session_id,
+            {
+                "model_selection": None,
+                "model": model_name,
+                "moa_enabled": False,
+                "moa_model_enabled": True,
+            },
         )
     except FileNotFoundError as exc:
         # Preserve the protocol error for concurrent archive or deletion.
@@ -315,7 +320,7 @@ MODE_SWITCH_CHANNELS = frozenset({"web"})
 
 def normalize_switchable_session_mode(mode: Any) -> str | None:
     """Resolve supported switchable routes without inventing a missing route."""
-    if not isinstance(mode, str):
+    if not isinstance(mode, str) or is_normal_mode(mode):
         return None
     resolved = deprecate_mode(mode)
     return resolved if resolved in NEW_CANONICAL_MODES and resolved != "team.design" else None
@@ -462,6 +467,8 @@ def _request_mode_keeps_committed_route(metadata: dict[str, Any], requested_mode
     stored_mode = metadata.get("mode")
     if not isinstance(stored_mode, str) or not stored_mode.strip():
         return True
+    if is_normal_mode(stored_mode):
+        return is_normal_mode(requested_mode)
     return base_mode_without_plan(requested_mode) == base_mode_without_plan(deprecate_mode(stored_mode))
 
 # 会话级 project 重绑版本号: 每次 rebind_session_project 自增。
@@ -513,6 +520,16 @@ def _atomic_replace(src: Path, dst: Path, max_attempts: int = 100) -> None:
                 raise
             time.sleep(min(0.001 * (attempt + 1), 0.01))
 
+
+def is_non_listable_session_id(sid: str) -> bool:
+    """True for internal directories (including .prewarm) and transient probe sessions.
+
+    Public form of the ``_NON_LISTABLE_SESSION_PREFIXES`` check for cross-module
+    projection readers (project_index).
+    """
+    return sid.startswith(_NON_LISTABLE_SESSION_PREFIXES)
+
+
 # 匹配所有小写 XML 块:
 # 如 <system-reminder>、<file-content>、<command-name> 等系统/工具注入内容
 _INJECTED_TAG_RE = re.compile(
@@ -546,6 +563,11 @@ _AT_PATH_RE = re.compile(r'@(?:"([^"]+)"|(\S+))')
 
 def _has_valid_work_mode(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() in SUPPORTED_WORK_MODES
+
+
+def has_valid_work_mode(value: Any) -> bool:
+    """Public work-mode validity check for cross-module projection readers."""
+    return _has_valid_work_mode(value)
 
 
 # ── 惰性迁移:读取时推断缺失字段并回写磁盘 ──────────────────────────────────
@@ -591,10 +613,19 @@ def _build_project_lookup() -> tuple[
         return {}, {}
 
 
+def build_project_lookup() -> tuple[dict[str, list[tuple[str, str]]], dict[str, str]]:
+    """Public project lookup for cross-module projection readers.
+
+    Returns the same ``(dir_to_projects, id_to_work_mode)`` mapping pair as
+    ``_build_project_lookup``; see that function for the contract.
+    """
+    return _build_project_lookup()
+
+
 def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
     """Keep an explicitly bound session's directory consistent with its project ID."""
     from agent_gateway.common.work_mode import is_default_project_id
-    from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+    from jiuwenswarm.server.runtime.session.project_store import get_binding_project
 
     project_id = str(metadata.get("project_id") or "").strip()
     if not project_id or "project_dir" not in metadata:
@@ -609,7 +640,7 @@ def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
             return
     project_dir = ""
     if not is_default_project_id(project_id):
-        project = get_project_by_id(project_id, cache_bust=True)
+        project = get_binding_project(project_id)
         if project is None:
             return
         project_dir = project.project_dir
@@ -625,6 +656,7 @@ def _apply_metadata_defaults_with_inference(
     id_to_work_mode: dict[str, str] | None = None,
     enable_writeback: bool = True,
     background_writeback: bool = False,
+    projection_only: bool = False,
 ) -> dict[str, Any]:
     """统一兜底 + 推断缺失字段,并在确定性推断时异步写盘。
 
@@ -689,7 +721,7 @@ def _apply_metadata_defaults_with_inference(
     changed_fields: set[str] = set()
 
     conversation_type = session_type_from_metadata(metadata)
-    if conversation_type == "chat":
+    if conversation_type == "chat" and not projection_only:
         directory = session_dir if session_dir is not None else get_agent_sessions_dir() / session_id
         if (directory / "group.json").is_file():
             conversation_type = "group_chat"
@@ -747,8 +779,13 @@ def _apply_metadata_defaults_with_inference(
     # 静默映射到新三段命名 canonical（agent.work.normal 等）。仅迁移非空且非新
     # canonical 的 mode 字段；映射后写盘以避免后续读路径重复迁移。
     existing_mode = metadata.get("mode")
-    if isinstance(existing_mode, str) and existing_mode and not is_new_canonical_mode(existing_mode):
-        new_mode = deprecate_mode(existing_mode)
+    mode_needs_migration = False
+    if isinstance(existing_mode, str) and existing_mode:
+        mode_needs_migration = (
+            is_normal_mode(existing_mode) or not is_new_canonical_mode(existing_mode)
+        ) and existing_mode != NORMAL_MODE
+    if mode_needs_migration:
+        new_mode = NORMAL_MODE if is_normal_mode(existing_mode) else deprecate_mode(existing_mode)
         if new_mode != existing_mode:
             logger.log(logging.INFO if enable_writeback else logging.DEBUG,
                 "session_metadata 惰性迁移: session=%s mode '%s' -> '%s'",
@@ -862,6 +899,30 @@ def _apply_metadata_defaults_with_inference(
     return metadata
 
 
+def apply_metadata_defaults_with_inference(
+    session_id: str,
+    metadata: dict[str, Any],
+    session_dir: Path | None = None,
+    *,
+    dir_to_projects: dict[str, list[tuple[str, str]]] | None = None,
+    id_to_work_mode: dict[str, str] | None = None,
+    enable_writeback: bool = True,
+    background_writeback: bool = False,
+    projection_only: bool = False,
+) -> dict[str, Any]:
+    """Public defaults-plus-inference pass for cross-module projection readers.
+
+    Delegates to ``_apply_metadata_defaults_with_inference``; see that function
+    for the inference and writeback contract.
+    """
+    return _apply_metadata_defaults_with_inference(
+        session_id, metadata, session_dir,
+        dir_to_projects=dir_to_projects, id_to_work_mode=id_to_work_mode,
+        enable_writeback=enable_writeback, background_writeback=background_writeback,
+        projection_only=projection_only,
+    )
+
+
 def _normalize_path_for_match_safe(path: str) -> str:
     """规范化路径用于跨平台匹配(容忍尾部分隔符/大小写差异)。
 
@@ -944,6 +1005,9 @@ def _read_metadata_with_status(
         cache_bust: 强制跳过缓存，直接从磁盘读取（用于跨进程同步场景，如 session.list）
     """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
+    transient = eval_sessions.read(session_id)
+    if transient is not None:
+        return transient, False
     if lifecycle_state is None:
         lifecycle_state = lc.state("session", session_id)
     generation = lifecycle_state.get("generation", 0)
@@ -1034,6 +1098,20 @@ def _read_metadata_with_status(
     return data, False
 
 
+def read_metadata_with_status(
+    session_id: str, cache_bust: bool = False, *,
+    lifecycle_state: dict | None = None, archived: bool | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Public metadata read for cross-module projection readers.
+
+    Delegates to ``_read_metadata_with_status``; returns ``(metadata, read_failed)``
+    so callers can distinguish a corrupt file from a legitimate empty session.
+    """
+    return _read_metadata_with_status(
+        session_id, cache_bust, lifecycle_state=lifecycle_state, archived=archived
+    )
+
+
 def _read_metadata_file_in(session_dir: Path) -> dict[str, Any]:
     """直接读指定会话目录下的 metadata.json,不走全局 sessions 目录单例。
 
@@ -1057,6 +1135,13 @@ def _write_metadata_sync(
     session_id: str, metadata: dict[str, Any], options: _MetadataWriteOptions | None = None
 ) -> dict[str, Any]:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
+    transient = eval_sessions.update(
+        session_id, metadata, options.merge_fields if options else None,
+        expected=options.expected_fields if options else None,
+        permission_write=bool(options and options.permission_selection_write),
+    )
+    if transient is not None:
+        return transient
     project_id = lc.project_id_for(metadata)
     unfenced_error: Exception | None = None
     try:
@@ -1103,6 +1188,9 @@ def _atomic_write_metadata(fpath: Path, metadata: dict[str, Any]) -> None:
     tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(payload, encoding="utf-8")
+        from jiuwenswarm.server.runtime.session.project_index import mark_dirty
+
+        mark_dirty(fpath.parent.name)
         _atomic_replace(tmp, fpath)
     except Exception:
         tmp.unlink(missing_ok=True)
@@ -1340,6 +1428,15 @@ def _write_metadata_unfenced(
                 to_write["moa_enabled"] = current["moa_enabled"]
             else:
                 to_write.pop("moa_enabled", None)
+        owns_moa_model = options.owns_moa_model_enabled or (
+            options.merge_fields is not None and "moa_model_enabled" in options.merge_fields
+        )
+        if current is not None and not owns_moa_model:
+            to_write = dict(to_write)
+            if "moa_model_enabled" in current:
+                to_write["moa_model_enabled"] = current["moa_model_enabled"]
+            else:
+                to_write.pop("moa_model_enabled", None)
         if options.preserve_equipment and current is not None:
             to_write = _merge_session_equipment(current, to_write)
         # 权威 rebind 版本检查: 持锁后重比 gen, 判定调用方传入的快照是否已陈旧。
@@ -1417,17 +1514,21 @@ def commit_session_permission_selection(
 
 def update_session_model_selection(
     session_id: str, selection: dict[str, Any] | None, *, expected_selection: tuple[bool, Any] | None = None,
-    model_mode: str | None = None,
+    model_mode: str | None = None, moa_model_enabled: bool | None = None,
 ) -> None:
-    """Atomically update selection and an explicitly supplied client policy."""
+    """Atomically update selection, intent and an explicitly supplied client policy."""
     from jiuwenswarm.common.model_selection_store import validate_model_mode
 
+    if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+        raise ValueError("moa_model_enabled must be a boolean")
     validate_model_mode(model_mode, selection.get("type") if selection is not None else None)
-    fields = {"model_selection": selection}
+    fields: dict[str, Any] = {"model_selection": selection}
     if model_mode is not None:
         if expected_selection is not None:
             raise ValueError("model_mode cannot be combined with a selection migration")
         fields["model_mode"] = model_mode
+    if moa_model_enabled is not None:
+        fields["moa_model_enabled"] = moa_model_enabled
     _write_metadata_sync(
         session_id, fields,
         _MetadataWriteOptions(
@@ -1626,6 +1727,7 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
     preserve_pin_fields: bool = False,
     merge_fields: frozenset[str] | None = None,
     owns_moa_enabled: bool = False,
+    owns_moa_model_enabled: bool = False,
     replace_harness_checkpoint: bool = False,
     preserve_equipment: bool = True,
 ) -> None:
@@ -1639,6 +1741,8 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
     顶部完成,与异步路径行为一致,避免 ``init_session_metadata`` 污染缓存。
     """
     global _WRITE_REVISION
+    if eval_sessions.update(session_id, metadata, merge_fields) is not None:
+        return
     _repair_session_project_dir(metadata)
     # 立即更新缓存,确保后续读取能看到最新状态
     # 入队前捕获 rebind 版本号: worker 处理时据此判断本快照是否早于一次重绑
@@ -1677,6 +1781,7 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         merge_fields=merge_fields,
         write_revision=revision,
         owns_moa_enabled=owns_moa_enabled,
+        owns_moa_model_enabled=owns_moa_model_enabled,
         replace_harness_checkpoint=replace_harness_checkpoint,
     )
     caller = sys._getframe(1)  # pylint: disable=protected-access
@@ -1773,6 +1878,15 @@ def _auto_title(content: str) -> str:
     return _title_from_upload_at_path(cleaned)
 
 
+def _register_evaluation_session(session_id: str, metadata: dict[str, Any]) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    lc.validate_id(session_id)
+    lc.guard(project_id=lc.project_id_for(metadata))
+    lc.write_guard(session_id)
+    eval_sessions.register(session_id, metadata)
+
+
 def init_session_metadata(
     *,
     session_id: str,
@@ -1789,6 +1903,7 @@ def init_session_metadata(
     model_mode: str | None = None,
     model_selection: dict[str, Any] | None = None,
     moa_enabled: bool = False,
+    moa_model_enabled: bool | None = None,
     cron_id: str = "",
     work_mode: str = "",
     channel_metadata: dict[str, Any] | None = None,
@@ -1845,11 +1960,14 @@ def init_session_metadata(
     }
     from jiuwenswarm.common.model_selection_store import validate_model_mode
 
+    if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+        raise ValueError("moa_model_enabled must be a boolean")
     validate_model_mode(model_mode, model_selection.get("type") if model_selection is not None else None)
     if model_mode is not None:
         metadata["model_mode"] = model_mode
     if model_selection is not None:
         metadata["model_selection"] = model_selection
+    metadata["moa_model_enabled"] = moa_model_enabled is not False
     if agent_group_name:
         metadata["agent_group_name"] = agent_group_name
     if client_app:
@@ -1907,6 +2025,9 @@ def init_session_metadata(
             )
     if permission_selection is not None:
         metadata["permission_selection"] = permission_selection
+    if is_single_use_evaluation(mode):
+        _register_evaluation_session(session_id, metadata)
+        return
     if model_mode is None:
         _write_metadata_sync(
             session_id, metadata,
@@ -1919,7 +2040,10 @@ def init_session_metadata(
         _write_metadata_sync(
             session_id, metadata,
             _MetadataWriteOptions(
-                merge_fields=frozenset({"model_mode", "model_selection", "permission_selection"}),
+                merge_fields=frozenset({
+                    "model_mode", "model_selection", "permission_selection",
+                    *({"moa_model_enabled"} if moa_model_enabled is not None else set()),
+                }),
                 permission_selection_initialize=True,
                 permission_selection_write=permission_selection is not None,
             ),
@@ -1937,6 +2061,7 @@ def update_session_metadata(
     set_message_count: int | None = None,
     user_content: str | None = None,
     channel_metadata: dict[str, Any] | None = None,
+    delivery_request_id: str | None = None,
     mode: str | None = None,
     team_name: str | None = None,
     team_template_id: str | None = None,
@@ -1948,6 +2073,7 @@ def update_session_metadata(
     project_id: str | None = None,
     model: str | None = None,
     moa_enabled: bool | None = None,
+    moa_model_enabled: bool | None = None,
     last_user_message_at: float | None = None,
     pinned: bool | None = None,
     pin_order: int | None = None,
@@ -1995,6 +2121,8 @@ def update_session_metadata(
     """
     if moa_enabled is not None and not isinstance(moa_enabled, bool):
         raise ValueError("moa_enabled must be a boolean")
+    if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+        raise ValueError("moa_model_enabled must be a boolean")
     if conversation_type is not None:
         if not isinstance(conversation_type, str) or conversation_type not in {"chat", "group_chat"}:
             raise ValueError("conversation_type must be chat or group_chat")
@@ -2047,6 +2175,7 @@ def update_session_metadata(
             "persist_session": False,
             "model": model or "",
             "moa_enabled": moa_enabled is True,
+            "moa_model_enabled": moa_model_enabled is not False,
             "cron_id": "",
             "last_user_message_at": last_user_message_at if last_user_message_at is not None else _current_timestamp(),
             "pinned": bool(pinned),
@@ -2114,6 +2243,10 @@ def update_session_metadata(
             if not isinstance(moa_enabled, bool):
                 raise ValueError("moa_enabled must be a boolean")
             metadata["moa_enabled"] = moa_enabled
+        if moa_model_enabled is not None:
+            if not isinstance(moa_model_enabled, bool):
+                raise ValueError("moa_model_enabled must be a boolean")
+            metadata["moa_model_enabled"] = moa_model_enabled
         # last_user_message_at：覆盖式——仅在用户消息时由调用方传入
         if last_user_message_at is not None:
             metadata["last_user_message_at"] = last_user_message_at
@@ -2185,10 +2318,16 @@ def update_session_metadata(
     if organization_owner_stopped is not None:
         metadata["organization_owner_stopped"] = organization_owner_stopped
 
+    if delivery_request_id is not None:
+        metadata["delivery_context"] = _build_session_delivery_context(
+            session_id, metadata, channel_id, delivery_request_id, channel_metadata,
+        )
+
     explicit_fields = (
         ("organization_owner_stopped", organization_owner_stopped),
         ("accent_color", accent_color), ("pinned", pinned), ("pin_order", pin_order),
-        ("moa_enabled", moa_enabled), ("session_harness_checkpoint", session_harness_checkpoint),
+        ("moa_enabled", moa_enabled), ("moa_model_enabled", moa_model_enabled),
+        ("session_harness_checkpoint", session_harness_checkpoint),
         ("group_members", group_members), ("is_paused", is_paused),
         ("session_language", session_language),
     )
@@ -2202,6 +2341,7 @@ def update_session_metadata(
         preserve_pin_fields=pinned is None and pin_order is None,
         merge_fields=changed,
         owns_moa_enabled=moa_enabled is not None,
+        owns_moa_model_enabled=moa_model_enabled is not None,
         replace_harness_checkpoint=session_harness_checkpoint is not None,
         preserve_equipment=session_equipment is None,
     )
@@ -2303,6 +2443,9 @@ def sync_session_request_metadata(
             if not (isinstance(work_mode, str) and work_mode.strip())
             else normalize_work_mode(work_mode)
         )
+        # Runtime resolves the default route even when chat.send omits mode.
+        # Keep the historical "unknown" sentinel for persistent sessions.
+        single_use = is_single_use_evaluation(mode) and (explicit_mode_provided or is_chat_turn)
         metadata = {
             "session_id": session_id,
             "channel_id": channel_id or "",
@@ -2311,7 +2454,7 @@ def sync_session_request_metadata(
             "last_message_at": now,
             "title": "",
             "message_count": 0,
-            "mode": mode if (mode is not None and explicit_mode_provided) else "unknown",
+            "mode": mode if mode is not None and (explicit_mode_provided or single_use) else "unknown",
             "team_name": "",
             "team_template_id": "",
             "round_id": 0,
@@ -2327,6 +2470,8 @@ def sync_session_request_metadata(
             "work_mode": resolved_work_mode,
         }
         effective_project_dir = project_dir or None
+        if single_use:
+            _register_evaluation_session(session_id, metadata)
     else:
         # persist_session：Session 创建期锁定。历史 metadata 没有该字段时允许
         # 旧式 chat.send 的 eternal_conversation_enabled 做一次迁移；字段一旦存在，
@@ -2407,7 +2552,7 @@ def sync_session_request_metadata(
         # 未显式携带（如只读 RPC 默认推断）则保持磁盘原值，不腐蚀已锁定的会话 mode。
         # 同时经 deprecate_mode 归一为新三段命名 canonical，旧串静默映射。
         if mode is not None and explicit_mode_provided:
-            new_mode = deprecate_mode(mode)
+            new_mode = NORMAL_MODE if is_normal_mode(mode) else deprecate_mode(mode)
             old_mode = metadata.get("mode")
             if not _request_mode_keeps_committed_route(metadata, new_mode):
                 # mode_revision guards only queued snapshots; a fresh request
@@ -2526,6 +2671,20 @@ async def get_session_metadata_async(
     )
 
 
+def get_attach_metadata(session_id: str) -> dict[str, Any]:
+    """Check lifecycle and project ownership against one current metadata read."""
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    with lifecycle.resource_lock("session", session_id):
+        path, version = lifecycle.checked_session_path(session_id)
+        if not path.is_dir():
+            return {}
+        metadata = _read_metadata(session_id, lifecycle_state=version, archived=False)
+        if metadata:
+            lifecycle.guard(project_id=lifecycle.project_id_for(metadata))
+        return metadata
+
+
 def get_session_metadata(
     session_id: str,
     cache_bust: bool = False,
@@ -2543,12 +2702,16 @@ def get_session_metadata(
             缺 ``project_id`` 时可从 ``project_dir`` 反查补全,避免误拒)。
     """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
-    if lc.state("session", session_id).get("write_blocked") or lc.session_paths(session_id)[1].exists():
+    transient = eval_sessions.read(session_id)
+    if transient is not None:
+        return transient
+    lifecycle_state = lc.state("session", session_id)
+    if lifecycle_state.get("write_blocked") or lc.session_paths(session_id)[1].exists():
         metadata = lc.raw_metadata(session_id)
         if isinstance(metadata, dict) and metadata and not metadata.get("session_id"):
             metadata = {**metadata, "session_id": session_id}
         return metadata
-    metadata = _read_metadata(session_id, cache_bust)
+    metadata = _read_metadata(session_id, cache_bust, lifecycle_state=lifecycle_state, archived=False)
     if isinstance(metadata, dict) and metadata:
         metadata = _apply_metadata_defaults_with_inference(
             session_id,
@@ -2642,6 +2805,11 @@ def get_session_equipment(
 ) -> dict[str, Any]:
     """Read a normalized chat equipment snapshot, or an empty mapping."""
     metadata = get_session_metadata(session_id, cache_bust=cache_bust)
+    return session_equipment_from_metadata(metadata)
+
+
+def session_equipment_from_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Normalize equipment from an already loaded session snapshot."""
     raw = metadata.get("session_equipment") if isinstance(metadata, dict) else None
     if not isinstance(raw, dict):
         return {}
@@ -2656,6 +2824,12 @@ def get_session_equipment(
         "mcp": _normalize_session_equipment_names(raw.get("mcp")),
         "preset_mcp_applied": _normalize_session_equipment_names(raw.get("preset_mcp_applied")),
     }
+
+
+class SessionPinReadError(RuntimeError):
+    """Pin ordering cannot be established safely before writing."""
+
+    detail_key = "multiSession.project.pinMetadataUnreadable"
 
 
 class SessionPinRejection(RuntimeError):
@@ -2704,7 +2878,7 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
 
     整个操作在进程内全局锁内完成:
       1. 读取目标会话状态;
-      2. 扫描全部会话,收集 ``pinned=True`` 的会话;
+      2. 核实索引候选，索引不可用时扫描全部会话，收集 ``pinned=True`` 的会话;
       3. 按 ``pin_order`` 升序稳定排序,重新分配 1..N(消除间隙);
       4. 仅同步写回状态或排序发生变化的会话。
 
@@ -2724,6 +2898,7 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
         取消置顶时 ``pin_order`` 恒为 0。
 
     Raises:
+        SessionPinReadError: A candidate could not be read before reordering.
         SessionPinRejection: 置顶(``pinned=True``)一个置顶区不会接纳的会话
         (``pinned_session_admitted`` 为 False:非 ``web`` 渠道且不带 cron job
         身份,含 ``channel_id`` 落空的执行会话)。这类会话置顶后三个侧边栏
@@ -2767,7 +2942,14 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
             pinned_list: list[tuple[str, int]] = []
             if sessions_dir.is_dir():
                 from jiuwenswarm.server.runtime.session import lifecycle as lc
-                for session_dir in sessions_dir.iterdir():
+                from jiuwenswarm.server.runtime.session.project_index import pin_candidates
+
+                candidates = pin_candidates(sessions_dir)
+                directories = (
+                    sessions_dir.iterdir() if candidates is None
+                    else (sessions_dir / sid for sid in candidates)
+                )
+                for session_dir in directories:
                     if not session_dir.is_dir():
                         continue
                     sid = session_dir.name
@@ -2779,8 +2961,14 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
                         # the active pin ordering.
                         continue
                     scanned += 1
-                    m = meta if sid == session_id else _read_metadata(sid)
-                    if sid != session_id and m.get("pinned"):
+                    if sid == session_id:
+                        continue
+                    m, failed = _read_metadata_with_status(sid, cache_bust=True, lifecycle_state=state)
+                    if failed:
+                        # A missing pin can cause a duplicate order. No writes have started yet.
+                        outcome = "unreadable_candidate"
+                        raise SessionPinReadError("Cannot read session metadata to determine pin order")
+                    if m.get("pinned"):
                         pinned_list.append((sid, int(m.get("pin_order", 0))))
             if pinned:
                 pinned_list.append((session_id, int(meta.get("pin_order", 0))))
@@ -2943,25 +3131,14 @@ def remove_session_metadata_cache(session_id: str) -> None:
         _SESSION_REBIND_GEN.pop(_metadata_cache_key(session_id), None)
 
 
-def set_session_delivery_context(
-    *,
+def _build_session_delivery_context(
     session_id: str,
+    metadata: dict[str, Any],
     channel_id: str | None,
     source_request_id: str | None,
     route_metadata: dict[str, Any] | None,
     delivery_kind: str = _DELIVERY_KIND_SERVER_PUSH,
-    record_activity: bool = True,
 ) -> dict[str, Any]:
-    """刷新 session 级 delivery context，供异步 server_push 恢复路由上下文。
-
-    ``record_activity=False`` only reroutes the pushes (a client that attaches to the
-    session, not a message): ``last_message_at`` and ``channel_id`` stay, and a
-    session without metadata gets none.
-    """
-    metadata = _read_metadata(session_id)
-    if not metadata and not record_activity:
-        return {}
-    before = copy.deepcopy(metadata)
     current_context_raw = metadata.get("delivery_context")
     current_context = (
         copy.deepcopy(current_context_raw)
@@ -2989,6 +3166,43 @@ def set_session_delivery_context(
         else previous_route_metadata
     )
 
+    delivery_context: dict[str, Any] = {
+        "delivery_kind": str(delivery_kind or _DELIVERY_KIND_SERVER_PUSH).strip()
+        or _DELIVERY_KIND_SERVER_PUSH,
+        "session_id": session_id,
+        "channel_id": normalized_channel_id,
+        "source_request_id": normalized_request_id,
+        "updated_at": _current_timestamp(),
+    }
+    if normalized_route_metadata:
+        delivery_context["route_metadata"] = normalized_route_metadata
+
+    return delivery_context
+
+
+def set_session_delivery_context(
+    *,
+    session_id: str,
+    channel_id: str | None,
+    source_request_id: str | None,
+    route_metadata: dict[str, Any] | None,
+    delivery_kind: str = _DELIVERY_KIND_SERVER_PUSH,
+    record_activity: bool = True,
+) -> dict[str, Any]:
+    """刷新 session 级 delivery context，供异步 server_push 恢复路由上下文。
+
+    ``record_activity=False`` only reroutes the pushes (a client that attaches to the
+    session, not a message): ``last_message_at`` and ``channel_id`` stay, and a
+    session without metadata gets none.
+    """
+    metadata = _read_metadata(session_id)
+    if not metadata and not record_activity:
+        return {}
+    before = copy.deepcopy(metadata)
+    delivery_context = _build_session_delivery_context(
+        session_id, metadata, channel_id, source_request_id, route_metadata, delivery_kind,
+    )
+    normalized_channel_id = delivery_context["channel_id"]
     if not metadata:
         metadata = {
             "session_id": session_id,
@@ -3019,17 +3233,6 @@ def set_session_delivery_context(
         ):
             metadata["channel_id"] = normalized_channel_id
         metadata["last_message_at"] = _current_timestamp()
-
-    delivery_context: dict[str, Any] = {
-        "delivery_kind": str(delivery_kind or _DELIVERY_KIND_SERVER_PUSH).strip()
-        or _DELIVERY_KIND_SERVER_PUSH,
-        "session_id": session_id,
-        "channel_id": normalized_channel_id,
-        "source_request_id": normalized_request_id,
-        "updated_at": _current_timestamp(),
-    }
-    if normalized_route_metadata:
-        delivery_context["route_metadata"] = normalized_route_metadata
 
     metadata["delivery_context"] = delivery_context
     _enqueue_write(session_id, metadata, preserve_pin_fields=True,
@@ -3349,6 +3552,7 @@ def _collect_all_sessions_metadata(
     user_id: str | None = None,
     *,
     enable_writeback: bool = True,
+    session_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """收集全部会话元数据(不分页、不排序),供项目统计与置顶会话聚合使用。
 
@@ -3376,7 +3580,8 @@ def _collect_all_sessions_metadata(
     dir_to_projects, id_to_work_mode = _build_project_lookup()
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     project_states: dict[str, dict] = {}
-    for session_dir in sessions_dir.iterdir():
+    directories = sessions_dir.iterdir() if session_ids is None else (sessions_dir / sid for sid in session_ids)
+    for session_dir in directories:
         if not session_dir.is_dir():
             continue
         sid = session_dir.name
@@ -3443,6 +3648,20 @@ def _collect_all_sessions_metadata(
                                 (dir_to_projects, id_to_work_mode))
         result.append(meta)
     return result
+
+
+def collect_sessions_metadata_by_ids(
+    session_ids: list[str], *, enable_writeback: bool = False,
+) -> list[dict[str, Any]]:
+    """Collect metadata for explicit session IDs without scanning the directory.
+
+    Targeted variant of ``_collect_all_sessions_metadata`` for cross-module
+    projection readers verifying an indexed page. Not shared through the
+    inflight-scan cache: its key does not cover the requested ID set.
+    """
+    return _collect_all_sessions_metadata(
+        session_ids=session_ids, enable_writeback=enable_writeback,
+    )
 
 
 # --------------------------------------------------------------------------- #

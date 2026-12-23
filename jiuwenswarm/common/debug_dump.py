@@ -32,7 +32,12 @@ from pathlib import Path
 from types import FrameType, TracebackType
 from typing import TextIO
 
-from jiuwenswarm.common.paths import get_logs_dir
+from jiuwenswarm.common.paths import (
+    get_async_dump_dir,
+    get_gateway_log_dir,
+    get_logs_dir,
+    get_server_logs_dir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +143,7 @@ def dump_async_state(service_name: str) -> Path | None:
     """
     log = _service_logger(service_name)
     try:
-        dump_dir = get_logs_dir() / "async_dump"
+        dump_dir = get_async_dump_dir()
         dump_dir.mkdir(parents=True, exist_ok=True)
         now = time.time()
         millis = int(now * 1000) % 1000
@@ -187,6 +192,15 @@ def _crash_exit(code: int) -> None:
     os._exit(code)  # pylint: disable=protected-access  # public API; underscore is historical
 
 
+# Each service's crash stack file is kept with that service's other logs.
+def _crash_log_dir(service_name: str) -> Path:
+    if service_name == "agentserver":
+        return get_server_logs_dir()
+    if service_name == "gateway":
+        return get_gateway_log_dir()
+    return get_logs_dir()
+
+
 # faulthandler dump targets: raw OS file descriptors, allocated with os.open
 # and released with os.close (atexit / reinstall). They must stay valid for
 # the process lifetime - the handler writes to them from the crash itself -
@@ -212,7 +226,10 @@ def _enable_faulthandler(service_name: str) -> None:
     if previous is not None:
         _release_crash_fd(previous)
     try:
-        path = get_logs_dir() / f"faulthandler-{service_name}.log"
+        log_dir = _crash_log_dir(service_name)
+        # os.open does not create missing directories: without the directory no crash file is written.
+        log_dir.mkdir(parents=True, exist_ok=True)
+        path = log_dir / f"faulthandler-{service_name}.log"
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     except OSError:
         faulthandler.enable()

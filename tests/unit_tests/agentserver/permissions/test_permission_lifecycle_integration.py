@@ -17,7 +17,8 @@ from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.core.single_agent.interrupt.state import ToolInterruptEntry, ToolInterruptionState
 from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
 from openjiuwen.harness import DeepAgent, DeepAgentConfig
-from openjiuwen.harness.rails import EvolutionInterruptRail, SkillEvolutionRail
+from openjiuwen.harness.rails import EvolutionInterruptRail
+from openjiuwen.harness.rails.evolution import UnifiedEvolutionRail
 from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, InterruptResult, RejectResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 
@@ -213,9 +214,15 @@ async def test_permission_profile_changes_evolution_approval_on_same_live_agent(
     monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
     adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
     await adapter._ensure_active_evolution_rails_registered()
-    evolution, = h.instance.find_rails_by_type((SkillEvolutionRail,))
+    unified, = h.instance.find_rails_by_type((UnifiedEvolutionRail,))
     interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
-    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    skill_module = adapter._skill_evolution_module
+    assert skill_module is not None
+    monkeypatch.setattr(
+        skill_module._experience_manager.experience_submission_service,
+        "prepare_evolve_submission",
+        Mock(return_value=None),
+    )
     read_config = Mock(wraps=interface_deep.get_config)
     monkeypatch.setattr(interface_deep, "get_config", read_config)
     # Permission group construction has a separate language-config lookup.
@@ -233,16 +240,19 @@ async def test_permission_profile_changes_evolution_approval_on_same_live_agent(
         h.desired["permissions"]["enabled"] = permission_enabled
         h.desired["react"] = {"evolution": {"skill_evolution": True, "auto_save": not permission_enabled}}
         await h.reload()
-        assert evolution.auto_save is interrupt.auto_save is (not permission_enabled)
+        assert skill_module.auto_save is interrupt.auto_save is (not permission_enabled)
         # Slash commands reuse the registered rail stack through the SDK configurator.
         await adapter._ensure_active_evolution_rails_registered()
-        assert h.instance.find_rails_by_type((SkillEvolutionRail,)) == [evolution]
+        assert h.instance.find_rails_by_type((UnifiedEvolutionRail,)) == [unified]
         assert h.instance.find_rails_by_type((EvolutionInterruptRail,)) == [interrupt]
         assert h.instance.is_registered_rail(interrupt)
-        context = SimpleNamespace(inputs=SimpleNamespace(
-            tool_name="evolve_skill_experiences",
-            tool_args={"subject": {"kind": "skill", "name": "demo"}},
-        ))
+        context = SimpleNamespace(
+            session=None,
+            inputs=SimpleNamespace(
+                tool_name="evolve_skill_experiences",
+                tool_args={"subject": {"kind": "skill", "name": "demo"}},
+            ),
+        )
         decision = await interrupt.resolve_interrupt(context, None, None)
         assert isinstance(decision, expected_decision)
 
@@ -258,13 +268,22 @@ async def test_full_access_preserves_rejection_of_pending_evolution_approval(lif
     adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
     await adapter._ensure_active_evolution_rails_registered()
     interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
-    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    skill_module = adapter._skill_evolution_module
+    assert skill_module is not None
+    monkeypatch.setattr(
+        skill_module._experience_manager.experience_submission_service,
+        "prepare_evolve_submission",
+        Mock(return_value=None),
+    )
     tool = ToolCall(id="call-evolution", name="evolve_skill_experiences", arguments="{}", type="function")
-    context = SimpleNamespace(inputs=SimpleNamespace(
-        tool_name=tool.name,
-        tool_call=tool,
-        tool_args={"subject": {"kind": "skill", "name": "demo"}},
-    ))
+    context = SimpleNamespace(
+        session=None,
+        inputs=SimpleNamespace(
+            tool_name=tool.name,
+            tool_call=tool,
+            tool_args={"subject": {"kind": "skill", "name": "demo"}},
+        ),
+    )
     question = await interrupt.resolve_interrupt(context, tool, None)
     assert isinstance(question, InterruptResult)
     interrupt.stamp_interrupt(question.request)
@@ -669,8 +688,58 @@ async def test_real_capture_overlay_changes_do_not_rebuild_graph(lifecycle, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("always_on", [False, True])
+async def test_idle_profile_round_trip_uses_installed_policy(lifecycle, monkeypatch, always_on):
+    adapter = lifecycle.adapter
+    if always_on:
+        lifecycle.desired["permissions"]["always_on_components"] = ["host_guard"]
+        adapter._update_permission_rail(lifecycle.desired)
+    metadata = {"channel_id": "web"}
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda _sid: metadata)
+    for turn, (profile, revision) in enumerate([
+        ("default", 0), ("full_access", 1), ("full_access", 1), ("default", 2),
+    ]):
+        metadata["permission_selection"] = {"profile": profile, "revision": revision}
+        previous = adapter._permission_rail
+        request = AgentRequest(
+            request_id=f"turn-{turn}", session_id="lifecycle", channel_id="web",
+            req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+        )
+        async with adapter._permission_request_admission(request, {"query": "inspect"}):
+            rail = adapter._permission_rail
+            assert (rail is previous) == (turn in (0, 2))
+            assert adapter.session_permission_status("lifecycle")["profile"] == profile
+            if profile == "full_access" and not always_on:
+                assert rail is None and not lifecycle.permissions()
+                continue
+            assert lifecycle.permissions() == [rail]
+            installed = rail.installed_permission_config()
+            assert installed["enabled"] is (profile == "default")
+            if always_on:
+                assert installed["always_on_components"] == ["host_guard"]
+            tool = ToolCall(id=f"bash-{turn}", type="function", name="bash",
+                            arguments=json.dumps({"command": f"echo probe-{turn}"}))
+            ctx = SimpleNamespace(session=None, extra={}, inputs=SimpleNamespace(tool_name="bash", tool_call=tool))
+            result = await rail.resolve_interrupt(ctx, tool, None)
+            assert isinstance(result, InterruptResult if profile == "default" else ApproveResult)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [None, {}, {"enabled": 0}, {"enabled": "false"}])
+async def test_invalid_installed_policy_blocks_admission(lifecycle, monkeypatch, snapshot):
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda _sid: {
+        "channel_id": "web", "permission_selection": {"profile": "default", "revision": 1},
+    })
+    monkeypatch.setattr(lifecycle.adapter._permission_rail, "installed_permission_config", lambda: snapshot)
+    with pytest.raises(RuntimeError, match="permission_rail_snapshot_invalid"):
+        await lifecycle.request()
+    assert not lifecycle.observed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("always_on", [False, True])
 @pytest.mark.parametrize("prewarmed, selected", [("default", "full_access"), ("full_access", "default")])
-async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monkeypatch, prewarmed, selected):
+async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monkeypatch, prewarmed, selected, always_on):
     adapter = lifecycle.adapter
     monkeypatch.setattr(
         session_lifecycle, "raw_metadata", lambda _sid: {
@@ -678,9 +747,10 @@ async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monk
         },
     )
 
-    if prewarmed == "full_access":
-        await lifecycle.instance.unregister_rail(adapter._permission_rail)
-        adapter._permission_rail = None
+    if always_on:
+        lifecycle.desired["permissions"]["always_on_components"] = ["host_guard"]
+    await adapter._replace_permission_group(lifecycle.desired, profile=prewarmed)
+    previous = adapter._permission_rail
 
     request = AgentRequest(
         request_id="first-input", session_id="lifecycle", channel_id="web",
@@ -688,7 +758,8 @@ async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monk
     )
     async with adapter._permission_request_admission(request, {"query": "inspect"}):
         assert adapter._installed_permission_profile() == selected
-        assert lifecycle.permissions() == ([adapter._permission_rail] if selected == "default" else [])
+        assert adapter._permission_rail is not previous
+        assert lifecycle.permissions() == ([adapter._permission_rail] if selected == "default" or always_on else [])
 
 
 @pytest.mark.asyncio

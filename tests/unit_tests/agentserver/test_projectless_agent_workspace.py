@@ -591,6 +591,26 @@ async def test_runtime_config_uses_projectless_task_workspace(
     if mode == "agent":
         await adapter.configure_session_runtime(session_id="runtime-session", channel_id="web", mode=mode)
         assert adapter._memory_media_workspace is None
+    elif mode == "code":
+        publishing = asyncio.Event()
+        rails_ready = asyncio.Event()
+        published = asyncio.Event()
+
+        async def publish(**kwargs):
+            publishing.set()
+            await asyncio.wait_for(rails_ready.wait(), 3)
+            published.set()
+
+        async def update_rails(*args, **kwargs):
+            await asyncio.wait_for(publishing.wait(), 3)
+            rails_ready.set()
+
+        def update_prompt(*args):
+            assert published.is_set()
+
+        monkeypatch.setattr(adapter, "_publish_runtime_state", publish)
+        monkeypatch.setattr(adapter, "_update_rails_for_mode", update_rails)
+        monkeypatch.setattr(adapter, "_update_prompt_for_mode", update_prompt)
 
     await adapter._update_runtime_config(
         adapter._RuntimeConfig(

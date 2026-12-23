@@ -1,0 +1,71 @@
+# OpenJiuwen（agent-core）框架日志的自定义配置示例，程序不会读取本文件。
+#
+# 用法：
+#   1. 拷贝为 <数据根>/config/logging.yaml（默认 ~/.jiuwenswarm/config/logging.yaml）
+#   2. 按需修改；设置过 JIUWENSWARM_DATA_DIR 时，同步修改下面的 target 路径
+#   3. 重启服务
+#
+# 出现未知字段时整份配置无效。完整说明见 references/logging-configuration.md。
+logging:
+  backend: loguru            # loguru（推荐，可按模块分流）或 default（标准库 logging）
+
+  defaults:                  # 模块级别与 sink 选项的缺省值
+    level: INFO              # 没有写进 loggers 的模块使用该级别
+    enqueue: true            # 由后台线程写日志，减少对业务线程的阻塞
+    catch: false
+    backtrace: false
+    diagnose: false          # true 会把变量值写进异常堆栈，可能泄露敏感信息
+
+  sinks:                     # 输出目标，名称自定，供 routes 引用
+    console:
+      target: stdout         # stdout / stderr / 文件路径
+      level: INFO
+      colorize: true
+      enqueue: false
+      format: >-
+        <green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> |
+        <level>{level: <8}</level> |
+        <cyan>{extra[log_type]}</cyan> |
+        <yellow>{extra[trace_id]}</yellow> |
+        <blue>{extra[short_path]}:{line}</blue> |
+        {message}
+
+    app:                     # 便于阅读的文本日志
+      target: ~/.jiuwenswarm/logs/framework/jiuwen.log   # 支持 ~，相对路径以进程工作目录为基准
+      level: DEBUG           # sink 放宽到 DEBUG，实际级别由 loggers 控制
+      rotation: 100 MB
+      retention: 14 days
+      compression: gz
+      encoding: utf-8
+      format: >-
+        {time:YYYY-MM-DD HH:mm:ss.SSS} |
+        {process.id} |
+        {level: <8} |
+        {extra[log_type]} |
+        {extra[trace_id]} |
+        {extra[member_id]} |
+        {extra[short_path]}:{line} |
+        {message}
+
+    perf:                    # 供程序解析的 JSON 日志，每行一条事件
+      target: ~/.jiuwenswarm/logs/framework/jiuwen_performance.jsonl
+      level: INFO
+      serialize: true
+      serialize_mode: event  # event：结构化事件；loguru：loguru 原生 JSON
+      rotation: 100 MB
+      retention: 7 days
+      encoding: utf-8
+
+  routes:                    # 模块 -> sink 列表；"*" 匹配没有单独列出的模块
+    performance: [perf]
+    "*": [console, app]
+
+  loggers:                   # 按模块调整级别，只支持 level
+    llm:
+      level: INFO            # 排查模型调用时改为 DEBUG
+    team:
+      level: INFO
+    runner:
+      level: WARNING
+    sys_operation:
+      level: WARNING

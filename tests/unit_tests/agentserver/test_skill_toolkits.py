@@ -335,7 +335,7 @@ def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path)
         installed_catalog = asyncio.run(
             toolkit.install_skill(fresh[0]["identifier"], source="builtin")
         )
-        rejected = asyncio.run(toolkit.install_skill("llm-wiki", source="builtin"))
+        reused = asyncio.run(toolkit.install_skill("llm-wiki", source="builtin"))
 
     assert hidden_catalog == []
     assert [item["identifier"] for item in catalog_hit] == ["workswarm-builtin"]
@@ -353,7 +353,9 @@ def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path)
     assert (
         tmp_path / "workspace" / "skills" / "workswarm-builtin" / "references" / "capabilities" / "llm-wiki" / "SKILL.md"
     ).is_file()
-    assert rejected["success"] is False
+    assert reused["success"] is True
+    assert reused["name"] == "workswarm-builtin"
+    assert not (tmp_path / "workspace" / "skills" / "llm-wiki").exists()
 
 
 def test_search_skill_with_builtin_source(tmp_path):

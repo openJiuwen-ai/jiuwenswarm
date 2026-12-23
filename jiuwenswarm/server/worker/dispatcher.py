@@ -5,20 +5,24 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import inspect
 import json
 import logging
 import os
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict
 from enum import Enum
 from typing import Any
 
-from opentelemetry import context as otel_context, trace
+from opentelemetry import context as otel_context
+from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from jiuwenswarm.common.external_cli_runtime import activate_external_cli_runtime_paths
+from jiuwenswarm.common.log_context import bind_log_request, log_request_scope, unbind_log_request
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import (
@@ -28,10 +32,12 @@ from jiuwenswarm.runtime.session.model import (
 )
 from jiuwenswarm.server.execution_state import (
     SessionExecutionStateStore,
+)
+from jiuwenswarm.server.execution_state import (
     is_session_work_request as _is_session_work_request,
 )
+from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.ipc.protocol import (
-    IpcError,
     KIND_CANCEL,
     KIND_DELIVERY_ACK,
     KIND_GATEWAY_ATTACH,
@@ -40,18 +46,17 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_REQUEST,
     KIND_REQUEST_DONE,
     KIND_REQUEST_DONE_ACK,
-    KIND_STREAM_RETENTION,
     KIND_SHUTDOWN,
-    KIND_SUBSCRIBE,
     KIND_SNAPSHOT,
+    KIND_STREAM_RETENTION,
+    KIND_SUBSCRIBE,
+    IpcError,
     cancel_request,
     load_agent_request,
     request_scope,
 )
 from jiuwenswarm.server.ipc.stream import IpcConnection
-from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
-from jiuwenswarm.server.worker.stall_context import request_metadata
 from jiuwenswarm.server.worker.event_store import DispatchRecord
 from jiuwenswarm.server.worker.gateway_bridge import (
     WorkerGatewayBridge,
@@ -62,6 +67,7 @@ from jiuwenswarm.server.worker.gateway_bridge import (
     end_request_dispatch,
     end_request_generation,
 )
+from jiuwenswarm.server.worker.stall_context import request_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +179,8 @@ class WorkerDispatcher:
         self._queued: list[tuple[int, AgentRequest, str]] = []
         self._tasks: dict[asyncio.Task[None], int] = {}
         self._request_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.idle_maintenance: Callable[[], None] | None = None
+        self._idle_timer: asyncio.TimerHandle | None = None
         self._state_lock = asyncio.Lock()
         self.shutdown_requested = False
         self._draining = False
@@ -233,6 +241,7 @@ class WorkerDispatcher:
                     owner_instance=owner_instance,
                     state=snapshot.state.value,
                     reason=snapshot.error or "",
+                    wait_kind=snapshot.wait_kind.value if snapshot.wait_kind else None,
                     channel_id=snapshot.channel_id,
                     owner_pid=owner_pid,
                     owner_identity=owner_identity,
@@ -492,20 +501,30 @@ class WorkerDispatcher:
             try:
                 request = load_agent_request(payload)
             except Exception as exc:
-                logger.warning(
-                    "[Worker] request_rejected reason=invalid_request "
-                    "request_id=%s dispatch_id=%s generation=%s error_type=%s",
-                    message.get("request_id"), message.get("dispatch_id"), generation, type(exc).__name__,
-                )
+                with log_request_scope(None, message.get("request_id")):
+                    logger.warning(
+                        "[Worker] request_rejected reason=invalid_request "
+                        "request_id=%s dispatch_id=%s generation=%s error_type=%s",
+                        message.get("request_id"), message.get("dispatch_id"), generation, type(exc).__name__,
+                    )
                 raise
             dispatch_id = str(message.get("dispatch_id") or uuid.uuid4().hex)
-            logger.info(
-                "[Worker] request_received source=supervisor request_id=%s session_id=%s channel_id=%s "
-                "method=%s dispatch_id=%s generation=%s worker_instance=%s pid=%s",
-                request.request_id, request.session_id, request.channel_id,
-                request.req_method.value if request.req_method else "", dispatch_id, generation,
-                self._bridge.events.instance, os.getpid(),
-            )
+            # Connection-level identity across the Front/Worker split (P1 gate):
+            # the supervisor copies X-Jiuwen-Gateway-Internal from the protocol
+            # connection's handshake headers into the IPC envelope; re-attach it
+            # here as a trusted process-local attribute for the management-side
+            # gate. Wire JSON cannot produce this attribute (load_agent_request
+            # maps fields explicitly), so the only forgery surface left is
+            # guessing the shared secret itself.
+            setattr(request, "_gateway_internal_ticket", str(message.get("gateway_internal") or ""))
+            with log_request_scope(request.session_id, request.request_id):
+                logger.info(
+                    "[Worker] request_received source=supervisor request_id=%s session_id=%s channel_id=%s "
+                    "method=%s dispatch_id=%s generation=%s worker_instance=%s pid=%s",
+                    request.request_id, request.session_id, request.channel_id,
+                    request.req_method.value if request.req_method else "", dispatch_id, generation,
+                    self._bridge.events.instance, os.getpid(),
+                )
             try:
                 record = self._bridge.events.register(request, dispatch_id)
                 if request.is_stream:
@@ -513,10 +532,12 @@ class WorkerDispatcher:
                     record.awaiting_completion_ack = True
                     record.admitted_generation = generation
             except ValueError as exc:
-                logger.warning(
-                    "[Worker] request_rejected reason=registration_failed request_id=%s dispatch_id=%s error_type=%s",
-                    request.request_id, dispatch_id, type(exc).__name__,
-                )
+                with log_request_scope(request.session_id, request.request_id):
+                    logger.warning(
+                        "[Worker] request_rejected reason=registration_failed "
+                        "request_id=%s dispatch_id=%s error_type=%s",
+                        request.request_id, dispatch_id, type(exc).__name__,
+                    )
                 await self._done(conn, str(request.request_id or ""), generation=generation,
                                  dispatch_id=dispatch_id, ok=False, error=str(exc))
                 return True
@@ -580,6 +601,7 @@ class WorkerDispatcher:
         deadline = asyncio.get_running_loop().time() + timeout
         async with self._state_lock:
             self._draining = True
+            self._cancel_idle_timer()
             self.shutdown_requested = True
             for dispatch_id in list(self._startup_priorities):
                 self._release_startup_priority(dispatch_id)
@@ -604,13 +626,33 @@ class WorkerDispatcher:
                 logger.warning("[Worker] dispatch ended during shutdown: %s", exc)
         return not pending
 
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _maintain_if_idle(self) -> None:
+        self._idle_timer = None
+        if not self._draining and not self._tasks and not self._queued:
+            if self.idle_maintenance is not None:
+                self.idle_maintenance()
+
     def _spawn(self, coro: Any, generation: int) -> None:
+        self._cancel_idle_timer()
         task = asyncio.create_task(coro)
         self._tasks[task] = generation
         task.add_done_callback(self._forget_task)
 
     def _forget_task(self, task: asyncio.Task) -> None:
         self._tasks.pop(task, None)
+        if self.idle_maintenance is not None and not self._draining and not self._tasks:
+            self._cancel_idle_timer()
+            # Short gaps between sequential sessions rarely last two seconds.
+            # Near the worker's full-scan threshold, use the next quiet gap
+            # while still letting a new dispatch cancel maintenance.
+            pressure = gc.isenabled() and gc.get_threshold() == (700, 10, 100) and gc.get_count()[2] >= 90
+            delay = 0.01 if pressure else 2.0
+            self._idle_timer = asyncio.get_running_loop().call_later(delay, self._maintain_if_idle)
         if not task.cancelled() and task.exception() is not None:
             logger.error("[Worker] background dispatch failed", exc_info=task.exception())
 
@@ -663,13 +705,23 @@ class WorkerDispatcher:
             )
             if trace.get_current_span(parent).get_span_context().is_valid:
                 trace_token = otel_context.attach(parent)
+        # Logs written while this request is handled carry its session id and request id.
+        log_context = bind_log_request(request.session_id, request.request_id)
         try:
             beat = getattr(self, "_beat", None)
-            if beat is None:
+            activity = beat.activity(request_metadata(request, dispatch_id)) if beat is not None else nullcontext()
+            scope = nullcontext()
+            projects = nullcontext()
+            if request.req_method in {ReqMethod.CHAT_SEND, ReqMethod.SESSION_CREATE} and self._ready:
+                from jiuwenswarm.common.config import turn_config_scope
+                from jiuwenswarm.server.runtime.session.project_store import (
+                    project_binding_scope,
+                )
+
+                scope = turn_config_scope()
+                projects = project_binding_scope()
+            with activity, scope, projects:
                 await self._dispatch_request(request, generation, dispatch_id)
-            else:
-                with beat.activity(request_metadata(request, dispatch_id)):
-                    await self._dispatch_request(request, generation, dispatch_id)
         except asyncio.CancelledError:
             logger.info("[Worker] request_task_cancelled request_id=%s dispatch_id=%s generation=%s",
                         request.request_id, dispatch_id, generation)
@@ -681,6 +733,7 @@ class WorkerDispatcher:
             )
             raise
         finally:
+            unbind_log_request(log_context)
             if trace_token is not None:
                 otel_context.detach(trace_token)
 
@@ -752,7 +805,10 @@ class WorkerDispatcher:
             )
         gen_token = begin_request_generation(generation)
         dispatch_token = begin_request_dispatch(dispatch_id)
-        from jiuwenswarm.runtime.execution_telemetry import execution_entry_sink, sdk_entry_sink
+        from jiuwenswarm.runtime.execution_telemetry import (
+            execution_entry_sink,
+            sdk_entry_sink,
+        )
         entry_token = execution_entry_sink.set(self._bridge.observe_execution_entry)
         minimum_token = sdk_entry_sink.set(getattr(runtime, "observe_execution_minimum_ready", None))
         token, box = begin_delivery_tracking()
@@ -1096,6 +1152,11 @@ class WorkerDispatcher:
             allowed = {item["request_id"] for item in snapshot["dispatches"]}
             executions = [asdict(item) for item in state.executions
                           if item.request_id in allowed or item.root_request_id in allowed]
+            heartbeat_start = getattr(self._runtime, "heartbeat_start", None)
+            if request.channel_id == "web" and callable(heartbeat_start):
+                for item in executions:
+                    if item["work_kind"] == "heartbeat" and item["state"] == "running":
+                        item["heartbeat_start"] = heartbeat_start(item["request_id"])
             snapshot["executions"] = json.loads(
                 json.dumps(
                     executions, default=lambda value: (
@@ -1135,19 +1196,20 @@ class WorkerDispatcher:
         frames = self._bridge.events.replay(request, after=0) if needs_questions else []
         include = self._question_recovery_filter(request, snapshot, frames)
         frames = [frame for frame in frames if frame["sequence"] > after] if message.get("subscribe") else []
-        logger.info(
-            "[Worker] session_snapshot worker_instance=%s pid=%s generation=%s query_id=%s "
-            "session_id=%s request_id=%s channel_id=%s is_processing=%s "
-            "runtime_available=%s after=%s cursor=%s history_required=%s replay_count=%s records=%s",
-            self._bridge.events.instance, os.getpid(), generation, message.get("query_id"),
-            request.session_id, request.request_id, request.channel_id, snapshot["is_processing"],
-            state is not None, after, snapshot.get("cursor"),
-            snapshot.get("history_required"), len(frames),
-            [{"request_id": record.request.request_id, "dispatch_id": record.dispatch_id,
-              "active": record.active, "is_processing": record.is_processing,
-              "terminal_settles_turn": record.terminal_settles_turn}
-             for record in self._bridge.events.records.values()][:32],
-        )
+        with log_request_scope(request.session_id, request.request_id):
+            logger.info(
+                "[Worker] session_snapshot worker_instance=%s pid=%s generation=%s query_id=%s "
+                "session_id=%s request_id=%s channel_id=%s is_processing=%s "
+                "runtime_available=%s after=%s cursor=%s history_required=%s replay_count=%s records=%s",
+                self._bridge.events.instance, os.getpid(), generation, message.get("query_id"),
+                request.session_id, request.request_id, request.channel_id, snapshot["is_processing"],
+                state is not None, after, snapshot.get("cursor"),
+                snapshot.get("history_required"), len(frames),
+                [{"request_id": record.request.request_id, "dispatch_id": record.dispatch_id,
+                  "active": record.active, "is_processing": record.is_processing,
+                  "terminal_settles_turn": record.terminal_settles_turn}
+                 for record in self._bridge.events.records.values()][:32],
+            )
         await conn.send({"kind": KIND_SNAPSHOT, "query_id": message.get("query_id"),
                          "generation": generation, "payload": snapshot})
         await self._bridge.replay(frames, generation, include=include)

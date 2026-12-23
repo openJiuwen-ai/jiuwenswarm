@@ -360,7 +360,7 @@ async def test_git_query_runs_off_event_loop(tmp_path: Path, monkeypatch) -> Non
 
 def test_all_git_commands_share_one_deadline(tmp_path: Path, monkeypatch) -> None:
     clock = iter([10.0, 10.0, 11.0, 15.1])
-    monkeypatch.setattr(session_repo.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(session_repo, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     timeouts = []
 
     def run(arguments, **kwargs):

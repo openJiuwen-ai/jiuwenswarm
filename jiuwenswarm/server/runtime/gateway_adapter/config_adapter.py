@@ -312,6 +312,14 @@ class ConfigAdapter(GatewayAdapter):
                     code="NOT_SUPPORTED",
                 )
 
+            if request.req_method == ReqMethod.LOCALE_SET_CONF and (
+                "model_response_language" in (request.params or {})
+            ):
+                return build_error_response(
+                    request,
+                    "model_response_language is not supported",
+                    code="BAD_REQUEST",
+                )
             if request.req_method == ReqMethod.LOCALE_GET_CONF:
                 from jiuwenswarm.common.i18n import normalize_preferred_language
 

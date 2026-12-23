@@ -324,7 +324,7 @@ class TopicService:
         async with self._control_lock:
             save_recommendation_controls(enabled=False, deleted=True, now=self._now())
             await self.shutdown()
-            self.store.delete_recommendation_data()
+            await asyncio.to_thread(self.store.delete_recommendation_data)
             self._runs.clear()
             return self.configuration_status()
 
@@ -1741,20 +1741,23 @@ class TopicService:
         # to the shared lifestyle corpus (or resurface an older cold-start write).
         allow_packaged_presets = normalized_work_mode == DEFAULT_TOPIC_WORK_MODE
         preset_only = not self._accepting_work or self._ark_config is None
-        if not self._accepting_work and not allow_packaged_presets:
-            # With the switch off only the default welcome page keeps a packaged
-            # stand-in. Design and code have no preset corpus, so a personalized
-            # pool written before the switch was turned off must not resurface.
-            return {
-                "available": False,
-                "reason": "disabled",
-                "preparation_state": "disabled",
-                "session_id": session_id,
-                "policy_id": POLICY_ID,
-                "context_scope": context_scope,
-                "project_id": project_id,
-                "work_mode": normalized_work_mode,
-            }
+        if not self._accepting_work:
+            from jiuwenswarm.common.edition import is_enterprise
+
+            # Personal work welcome keeps packaged cards while the switch is off.
+            # Enterprise topic recommendation is manager-owned: off means no cards.
+            # Design and code have no preset corpus either way.
+            if is_enterprise() or not allow_packaged_presets:
+                return {
+                    "available": False,
+                    "reason": "disabled",
+                    "preparation_state": "disabled",
+                    "session_id": session_id,
+                    "policy_id": POLICY_ID,
+                    "context_scope": context_scope,
+                    "project_id": project_id,
+                    "work_mode": normalized_work_mode,
+                }
         if allow_packaged_presets and preset_only:
             # Global and project welcome pages both stand on packaged cards while
             # recommendation is off or the background model is unset.
