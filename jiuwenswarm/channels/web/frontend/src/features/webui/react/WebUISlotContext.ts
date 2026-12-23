@@ -14,7 +14,9 @@ export interface WebUIModeSelection {
 
 export interface WebUISlotContextValue {
   sessionId: string | null;
-  onOpenPage?: (target: WebUIPageTarget) => void;
+  onOpenPage?: (target: WebUIPageTarget) => void | boolean;
+  /** Return false when the user cancels leaving the current page (e.g. unsaved settings). */
+  onOpenNativeChat?: () => boolean;
   onClosePage?: () => void;
   activePage?: WebUIPageTarget | null;
   selectedMode?: WebUIModeSelection | null;

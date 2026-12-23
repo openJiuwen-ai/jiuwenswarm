@@ -6276,12 +6276,16 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   return (
     <WebUISlotProvider
       sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
+      workMode={workspaceWorkMode}
       activePage={activeNav === 'webui' ? webUIPage : null}
       selectedMode={webUIModeSelection}
       onSelectMode={setWebUIModeSelection}
       onOpenPage={(target) => {
-        if (handleNavigate('webui')) setWebUIPage(target);
+        if (!handleNavigate('webui')) return false;
+        setWebUIPage(target);
+        return true;
       }}
+      onOpenNativeChat={() => activeNav === 'chat' || handleNavigate('chat')}
       onClosePage={closeWebUIPage}
     >
     {webUIPanels.localViews}
@@ -6371,6 +6375,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 activeSessionId={route.kind === 'group-chat'
                   ? route.groupId ?? null
                   : activeNav === 'cron' || sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                hideActiveSessionSelection={activeNav === 'webui'
+                  && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main')}
                 revealSessionId={activeNav === 'chat' ? appEditSessionToReveal : null}
                 onSessionRevealed={handleAppEditSessionRevealed}
                 onNew={(options) => requestSessionNavigation('new', options)}
@@ -6802,7 +6808,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           >
             {activeNav === 'webui' && (
               <ConversationSidebar
-                activeSessionId={null}
+                activeSessionId={route.kind === 'group-chat'
+                  ? route.groupId ?? null
+                  : sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                hideActiveSessionSelection
                 onNew={(options) => requestSessionNavigation('new', options)}
                 onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}

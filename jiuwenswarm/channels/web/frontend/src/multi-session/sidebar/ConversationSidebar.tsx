@@ -121,6 +121,8 @@ function isDefaultProject(project: ProjectInfo): boolean {
 
 interface ConversationSidebarProps {
   activeSessionId: string | null;
+  /** Keep activeSessionId for lifecycle actions but hide its selected style in the list. */
+  hideActiveSessionSelection?: boolean;
   revealSessionId?: string | null;
   onSessionRevealed?: (sessionId: string) => void;
   onNew: (options?: NewConversationOptions) => void;
@@ -728,6 +730,7 @@ function CronJobRow({
 
 export function ConversationSidebar({
   activeSessionId,
+  hideActiveSessionSelection = false,
   revealSessionId,
   onSessionRevealed,
   onNew,
@@ -815,6 +818,7 @@ export function ConversationSidebar({
   const {
     activePage,
     onOpenPage,
+    onOpenNativeChat,
     onClosePage,
     selectedMode: selectedPluginMode,
     onSelectMode,
@@ -822,8 +826,7 @@ export function ConversationSidebar({
   const {
     items: pluginModeItems,
     activateItem: activatePluginModeItem,
-    localViews: pluginModeLocalViews,
-  } = useWebUIModeItems({ enabled: !enterprise, workMode });
+  } = useWebUIModeItems({ enabled: !enterprise });
 
   const activePagePluginModeItem = useMemo(
     () => (
@@ -949,13 +952,17 @@ export function ConversationSidebar({
   const selectPluginMode = (item: WebUIModeMenuItem) => {
     if (item.disabled) return;
     setWorkModeMenuOpen(false);
-    if (acpViewActive) setAcpViewActive(false);
-    activatePluginModeItem(item);
     if (item.openPage) {
+      const opened = onOpenPage?.({ ...item.target, slotId: TASK_MODE_MAIN_SLOT });
+      if (opened === false) return;
+      if (acpViewActive) setAcpViewActive(false);
+      activatePluginModeItem(item);
       onSelectMode?.(null);
-      onOpenPage?.({ ...item.target, slotId: TASK_MODE_MAIN_SLOT });
       return;
     }
+    if (onOpenNativeChat?.() === false) return;
+    if (acpViewActive) setAcpViewActive(false);
+    activatePluginModeItem(item);
     onSelectMode?.({
       sessionId: item.target.sessionId,
       packageId: item.target.packageId,
@@ -1171,6 +1178,9 @@ export function ConversationSidebar({
     const nested = options.nested === true;
     const projectMenu = options.projectMenu === true;
     const designActive = workMode === 'design' && activeDesignSessionId === session.session_id;
+    const sessionActive = !hideActiveSessionSelection && (
+      workMode === 'design' && !acpView ? designActive : activeSessionId === session.session_id
+    );
     const shouldReveal = !collapsed && options.projectId === session.project_id
       && activeSessionId === session.session_id && revealSessionId === session.session_id;
     return (
@@ -1179,7 +1189,7 @@ export function ConversationSidebar({
         session={session}
         onReveal={shouldReveal ? onSessionRevealed : undefined}
         runtime={runtimes[session.session_id]}
-        active={workMode === 'design' && !acpView ? designActive : activeSessionId === session.session_id}
+        active={sessionActive}
         nested={nested}
         unread={unreadSessions.has(session.session_id)}
         now={relativeTimeNow}
@@ -1229,7 +1239,7 @@ export function ConversationSidebar({
                   key={ts.session_id}
                   session={ts}
                   runtime={runtimes[ts.session_id]}
-                  active={activeSessionId === ts.session_id}
+                  active={!hideActiveSessionSelection && activeSessionId === ts.session_id}
                   nested={false}
                   unread={unreadSessions.has(ts.session_id)}
                   now={relativeTimeNow}
@@ -1476,7 +1486,6 @@ export function ConversationSidebar({
               </span>
               {!enterprise && <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />}
             </button>
-            {pluginModeLocalViews}
             {!enterprise && workModeMenuOpen ? (
               <div className="conversation-sidebar__mode-menu" role="menu" data-testid="multi-session-work-mode-menu">
                 <button

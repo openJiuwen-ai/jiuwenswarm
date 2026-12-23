@@ -114,6 +114,7 @@ const modules = await Promise.all([
   vite.ssrLoadModule('/src/stores/sessionStore.ts'),
   vite.ssrLoadModule('/src/stores/workspaceStore.ts'),
   vite.ssrLoadModule('/src/stores/authStore.ts'),
+  vite.ssrLoadModule('/src/stores/acpSessionStore.ts'),
   vite.ssrLoadModule('/src/services/webClient.ts'),
 ]);
 
@@ -135,6 +136,7 @@ const [
   { useSessionStore },
   { useWorkspaceStore },
   { useAuthStore },
+  { useAcpSessionStore },
   { webClient },
 ] = modules;
 
@@ -1168,6 +1170,174 @@ test('ConversationSidebar keeps task.mode.main open while the mode menu slot rel
       assert.equal(closeCalls, 1, 'losing the ModeItem after reload should still close the plugin page');
     });
   } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar hides active selection without dropping the real active session id', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  const session = {
+    session_id: 'sess-active',
+    title: '会话 A',
+    created_at: '2026-12-01T00:00:00.000Z',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    pinned: true,
+  };
+  useWorkspaceStore.setState({
+    workMode: 'work',
+    projects: [],
+    pinnedSessions: [session],
+    loadProjects: async () => true,
+  });
+
+  try {
+    await withWebUI(async ({ runtime, registry, root }) => {
+      const renderSidebar = async (hideActiveSessionSelection) => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  { sessionId: 'sess-active' },
+                  createElement(ConversationSidebar, {
+                    activeSessionId: 'sess-active',
+                    hideActiveSessionSelection,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      await renderSidebar(true);
+      const hiddenItem = document.querySelector('[data-variant="sess-active"]');
+      assert.ok(hiddenItem, 'active session should still be listed');
+      assert.equal(hiddenItem.classList.contains('is-active'), false, 'plugin page must hide list selection');
+
+      await renderSidebar(false);
+      const activeItem = document.querySelector('[data-variant="sess-active"]');
+      assert.ok(activeItem.classList.contains('is-active'), 'normal chat page keeps list selection');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar waits for navigation confirmation before selecting a plugin mode', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  const previousAcpState = useAcpSessionStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+  useAcpSessionStore.setState({ active: true, enabled: false, load: async () => {} });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      let allowOpen = false;
+      let openPageCalls = 0;
+      let selectedMode = null;
+
+      const renderHost = async () => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  {
+                    sessionId: null,
+                    selectedMode,
+                    onSelectMode: (next) => {
+                      selectedMode = next;
+                    },
+                    onOpenPage: () => {
+                      openPageCalls += 1;
+                      return allowOpen;
+                    },
+                  },
+                  createElement(ConversationSidebar, {
+                    activeSessionId: null,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      await renderHost();
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'ModeItem',
+            props: { title: { zh: '数据分析', en: 'Data Analysis' } },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+
+      const clickPluginMode = async () => {
+        const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+        await act(async () => trigger.click());
+        const pluginBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+        await act(async () => pluginBtn.click());
+      };
+
+      await clickPluginMode();
+      assert.equal(openPageCalls, 1);
+      assert.equal(
+        transport.dispatches.filter((d) => d.event === 'ui.click' && d.target.slotId === 'task.mode.menu').length,
+        0,
+        'cancelled navigation must not dispatch ui.click',
+      );
+      assert.equal(useAcpSessionStore.getState().active, true, 'cancelled navigation must keep ACP selection');
+      assert.equal(selectedMode, null);
+
+      allowOpen = true;
+      await clickPluginMode();
+      assert.equal(openPageCalls, 2);
+      assert.equal(
+        transport.dispatches.filter((d) => d.event === 'ui.click' && d.target.slotId === 'task.mode.menu').length,
+        1,
+        'confirmed navigation dispatches ui.click once',
+      );
+      assert.equal(useAcpSessionStore.getState().active, false, 'confirmed navigation clears ACP selection');
+    });
+  } finally {
+    useAcpSessionStore.setState(previousAcpState, true);
     useWorkspaceStore.setState(previousWorkspace, true);
     delete window.__JIUWENSWARM_EDITION__;
     localStorage.clear();

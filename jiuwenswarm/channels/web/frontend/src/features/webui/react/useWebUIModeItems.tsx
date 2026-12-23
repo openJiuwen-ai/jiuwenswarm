@@ -6,8 +6,6 @@ import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
 import { resolveLocalizedText } from '../renderer/useLocalizedText.ts';
 import type { WebUIMountHandle, WebUIRuntime } from '../runtime/types.ts';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
-import type { ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
-import { WebUIExtensionSlot, useWebUIExtensionContext } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 
 export const TASK_MODE_MENU_SLOT = 'task.mode.menu';
 export const TASK_MODE_MAIN_SLOT = 'task.mode.main';
@@ -64,16 +62,9 @@ function releaseModeMenuOwner(runtime: WebUIRuntime, handle: WebUIMountHandle): 
  * Shares one application-scoped `task.mode.menu` mount per runtime and exposes structured
  * `ModeItem` declarations for the host mode switcher to render with native menu DOM and styles.
  */
-export function useWebUIModeItems({
-  enabled = true,
-  workMode,
-}: {
-  enabled?: boolean;
-  workMode?: ExtensionContext['workMode'];
-} = {}) {
+export function useWebUIModeItems({ enabled = true }: { enabled?: boolean } = {}) {
   const context = useOptionalWebUIAppContext();
   const runtime = context?.runtime;
-  const extensions = useWebUIExtensionContext()?.registry;
   const { i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language ?? 'zh';
   const [handle, setHandle] = useState<WebUIMountHandle | null>(null);
@@ -191,9 +182,5 @@ export function useWebUIModeItems({
     void binding.emit('ui.click', {}).finally(() => binding.release());
   }, [runtime, handle]);
 
-  const localViews = enabled && extensions
-    ? <WebUIExtensionSlot mountOnly slot={TASK_MODE_MENU_SLOT} scope="application" workMode={workMode} />
-    : null;
-
-  return { items, activateItem, localViews };
+  return { items, activateItem };
 }
