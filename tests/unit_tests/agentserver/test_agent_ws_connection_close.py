@@ -195,6 +195,22 @@ async def test_handle_message_reports_json_error_when_peer_is_open() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw", ["[]", "123", '"x"', "null"])
+async def test_handle_message_reports_parse_error_for_non_object_frame(raw: str) -> None:
+    """顶层非对象的帧必须回单帧解析错误，而不是在旧载荷分支抛 AttributeError。"""
+    ws = FakeWebSocket()
+    await _AgentWsTestHarness.__new__(_AgentWsTestHarness).handle_message_for_test(
+        ws,
+        raw,
+        asyncio.Lock(),
+    )
+
+    assert len(ws.sent) == 1
+    assert ws.sent[0]["status"] == "failed"
+    assert ws.sent[0]["response_kind"] == "e2a.error"
+
+
+@pytest.mark.asyncio
 async def test_handle_message_dispatches_registered_gateway_adapter() -> None:
     """Migrated project RPCs must not fall through to generic chat handling."""
     class ProjectListAdapter:

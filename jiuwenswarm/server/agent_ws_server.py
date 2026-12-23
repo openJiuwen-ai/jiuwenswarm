@@ -464,43 +464,56 @@ class AgentWebSocketServer(WorkerExecutionHost):
                 await self._stop_expert_streams()
                 self._session_stream_tasks.clear()
 
+    async def _send_json_parse_error(
+        self, ws: Any, send_lock: asyncio.Lock, detail: str
+    ) -> None:
+        """Answer an unparseable inbound frame with one E2A parse-error frame."""
+        wire = encode_json_parse_error_wire(
+            request_id="", channel_id="", message=f"JSON 解析失败: {detail}"
+        )
+        try:
+            async with send_lock:
+                await send_wire_payload(ws, wire)
+        except WebSocketConnectionClosed as send_exc:
+            logger.info(
+                "[AgentWebSocketServer] WebSocket 已关闭，JSON 解析错误未发送: %s",
+                format_ws_diagnostics(
+                    {"json_error": detail},
+                    describe_ws_peer(ws),
+                    describe_ws_exception(send_exc),
+                ),
+            )
+
     async def _handle_message(
         self, ws: Any, raw: str | bytes, send_lock: asyncio.Lock
     ) -> None:
         """解析一条 JSON 请求并分发到 IAgentServer 处理."""
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError as e:
-            wire = encode_json_parse_error_wire(
-                request_id="", channel_id="", message=f"JSON 解析失败: {e}"
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            await self._send_json_parse_error(ws, send_lock, str(e))
+            return
+        if not isinstance(data, dict):
+            # A frame whose top-level value is not an object carries no request id
+            # or method to route on; the legacy payload path would call ``data.get``
+            # and die with AttributeError, leaving the peer with no response.
+            await self._send_json_parse_error(
+                ws, send_lock, f"顶层必须是 JSON 对象，实际为 {type(data).__name__}"
             )
-            try:
-                async with send_lock:
-                    await send_wire_payload(ws, wire)
-            except WebSocketConnectionClosed as send_exc:
-                logger.info(
-                    "[AgentWebSocketServer] WebSocket 已关闭，JSON 解析错误未发送: %s",
-                    format_ws_diagnostics(
-                        {"json_error": str(e)},
-                        describe_ws_peer(ws),
-                        describe_ws_exception(send_exc),
-                    ),
-                )
             return
         from jiuwenswarm.server.front.protocol import rejected_method_wire
 
-        if isinstance(data, dict):
-            method = data.get("method")
-            if method is None:
-                method = data.get("req_method")
-            error_wire = rejected_method_wire(
-                method, request_id=data.get("request_id"),
-                channel_id=data.get("channel") or data.get("channel_id"),
-            )
-            if error_wire is not None:
-                async with send_lock:
-                    await send_wire_payload(ws, error_wire)
-                return
+        method = data.get("method")
+        if method is None:
+            method = data.get("req_method")
+        error_wire = rejected_method_wire(
+            method, request_id=data.get("request_id"),
+            channel_id=data.get("channel") or data.get("channel_id"),
+        )
+        if error_wire is not None:
+            async with send_lock:
+                await send_wire_payload(ws, error_wire)
+            return
         try:
             env = E2AEnvelope.from_dict(data)
         except Exception as parse_err:
