@@ -123,6 +123,7 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
 | ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
 | ModeItem | 不允许 | 只能作为 task.mode.menu 的树根；由宿主模式菜单直接渲染标题、副标题、图标与勾选态 |
+| MenuItem | 不允许 | 只能作为 application.menu 的树根；由宿主侧栏直接渲染标题、图标、排序、禁用态与可选主页面跳转（支持 `opensMainPage`、`menuPolicy` 与纯 JSON `extra` 透传） |
 | Tabs | 不允许 | 内容必须放在 items[].children |
 | 其余已实现组件 | 不允许 | 包括 Button、Text、Iframe、文件组件和媒体组件 |
 
@@ -132,8 +133,9 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 页内插件可在会话列表标题前后使用 `conversation.list.item.prefix` 和 `conversation.list.item.suffix`。
 每处显示一个 Icon 或关闭预览的 Image，禁止绑定交互。会话行上下文与布局见[页面组合](../../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md)。
 
-Panel / Iframe / ModeItem 只能作为允许其使用的槽位的树根。
+Panel / Iframe / ModeItem / MenuItem 只能作为允许其使用的槽位的树根。
 `conversation.panel.right` 的根白名单为 Panel / Iframe，二者的 title 同时作为右侧页签名称，可选的 icon 作为页签图标。
+`application.menu` 只接受 MenuItem 根（`strictRoot`），由 `SessionSidebar` 通过 `useApplicationMenu` 与原生导航项按 `order` 统一排序并折叠溢出；字段含必填 `title`（`LocalizedText`，UTF-8 ≤ 200 字节）与 `icon`（`WEBUI_ICON_NAMES` 白名单），可选 `order`（整数 `[-10000, 10000]`，默认 `1000`）、`disabled`（默认 `false`）、`opensMainPage`（默认 `true`）、`menuPolicy` 与纯 JSON `extra`，支持可选 `ui.click` 事件（无 data）。`menuPolicy` 可包含 `enableOverflow`（布尔值，默认取宿主 `false`，仅插件显式开启后折叠“更多”）、`maxVisible`（整数 `[1, 20]`，默认取宿主 `8`）、`orderOverrides`（`[{ builtin, order }]`，用于覆盖原生项排序，项内 `builtin` 唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`，`order` 为整数 `[-10000, 10000]`）和 `priority`（整数 `[-10000, 10000]`，默认 `0`，数值越大越优先）。多个 `MenuItem` 冲突时，`enableOverflow`、`maxVisible` 与 `orderOverrides` 同 `builtin` 键均按 `priority` 降序裁决，同优先级按 `(packageId, instanceKey, entry.key)` 字典升序取第一个声明该字段的有效 `MenuItem`。
 `task.mode.menu` 只接受 ModeItem 根，点击后按同包同 `instanceKey` 打开 `task.mode.main` 并派发可选的 `ui.click`。
 `application.menu.main`、`task.function.main` 和 `task.mode.main` 允许 Iframe 专用根，也允许普通组件树。
 `application.menu`、`application.menu.main`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
@@ -1018,7 +1020,7 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | 功能 / 槽位 | 页面与宿主入口 | props 变化时关注 |
 | --- | --- | --- |
 | 首次欢迎页：application.entry | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIEntryHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIEntryHost.tsx) | Avatar、Card、Button、首次显示与关闭 |
-| 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx) | 应用作用域、按钮、头像、Dropdown 触发区与菜单 |
+| 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx)、[useApplicationMenu.tsx](../../../channels/web/frontend/src/features/webui/react/useApplicationMenu.tsx)、[useWebUISlot.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUISlot.tsx) | MenuItem 标题/图标/排序/禁用态、`opensMainPage`、`menuPolicy` 优先级合并、溢出与高亮、主栏与展开溢出区分别确认展示、应用作用域 |
 | 任务功能与模式菜单入口：task.function、task.mode.menu | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx)、[useWebUIModeItems.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIModeItems.tsx) | ModeItem 标题/副标题/图标/禁用态、单选互斥、顶部标题联动、下拉菜单收起及应用作用域 |
 | 菜单 / 任务 / 模式主页面：application.menu.main、task.function.main、task.mode.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
 | 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
