@@ -50,6 +50,7 @@
   - 入口打开时，原生对话框与 `inert` 阻止用户操作工作台。入口拦截键盘事件，内层 Modal 无法通过 Esc 请求取消。
 - application.sidebar.footer 是应用级 list 槽位，不依赖聊天 session；最多显示 3 个实例，优先显示有效帧，在左侧图标栏底部排列，每个实例最大宽度与侧栏一致、最大高度为 48px，超出内容由实例自身裁剪，宿主为底部保留 12px 间距。侧栏导航区高度不足时独立滚动，footer 位于该滚动区之外，始终完整显示。
 - conversation.input.model.before 是会话级 list 槽位，位于输入框下方工具栏的模型选择器左侧；横向排列、最多显示 3 个实例，优先显示有效帧，超出宽度由槽位容器裁剪以避免挤压模型名与发送按钮。录音态通过 CSS 隐藏容器，不卸载槽位实例。
+- application.menu 是应用级 list 槽位，只接受 MenuItem 根（槽位规则 strictRoot），由 `SessionSidebar` 通过 `useApplicationMenu` 与原生导航项按 `order` 统一排序并计算可见与溢出区（“更多”菜单）。`MenuItem` 支持可选 `menuPolicy` 对象，含 `enableOverflow`（默认取宿主 `false`，仅插件显式开启后折叠“更多”）、`maxVisible`（整数 `[1, 20]`，默认取宿主 `8`）、`orderOverrides`（`[{ builtin, order }]`，覆盖原生项排序）和 `priority`（整数 `[-10000, 10000]`，默认 `0`，数值越大越优先）；多条目冲突时按 `priority` 降序裁决，同优先级按 `(packageId, instanceKey, entry.key)` 字典升序取第一个声明该字段的有效 `MenuItem`。主栏插件项在主栏提交后确认展示，溢出项仅在 `<AnchoredMenu>` 打开并提交后确认展示；点击启用项可派发 `ui.click`（若声明），并按 `opensMainPage`（默认 `true`）以同包同 `instanceKey` 打开 `application.menu.main`。
 - task.mode.menu 是应用级 list 槽位，只接受 ModeItem 根（槽位规则 strictRoot），位于任务侧边栏顶部模式切换下拉菜单的内置模式项（工作 / Code / 设计 / ACP）下方并与之平级，不设分割线。宿主直接复用内置模式项的 DOM 与样式渲染图标、标题、副标题与右侧勾选态，顶部触发器同步显示当前选中的模式标题；点击启用项后收起菜单、按标准 `webui.dispatch` 派发 `ui.click`（若节点声明），并以同包同 `instanceKey` 打开应用级 `task.mode.main` 主页面（保留左侧会话栏）。
 - task.mode.main 是应用级 single 槽位（`keep-mounted`），与 `task.function.main` 一致，允许 Iframe 专用根与普通组件树。主页面沿用左侧会话栏；在自定义模式主页面点击“新建任务”或“定时任务”时重载当前插件页面而不离开该模式。主侧栏与 peek 侧栏共享同一份 `task.mode.menu` 挂载和模式项；已匹配到当前目标后若对应 ModeItem 消失，主页面关闭并回到会话列表。Iframe 根在主页面中隐藏宿主工具栏以铺满工作区。
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
@@ -223,7 +224,7 @@ Select 与 TreeSelect 的 ui.change 用于承载整体选择值，ui.select 仍�
 事件 data 中的文本按单字段 UTF-8 字节数校验，默认上限为 16 KiB；
 包含 action_id、args、data、node_key 和 revision 的完整 payload 序列化后按 maxFrameBytes 校验，默认上限为 256 KiB。
 前后端校验完整组件树，包括 Tabs 页签、Modal 自定义底栏和 Popover 正文。隐藏的节点也计入整树的深度与节点数量限制。
-Panel、Iframe、MediaSurface、ApplicationSurface 和 ModeItem 只能作为允许它们的槽位根节点。
+Panel、Iframe、MediaSurface、ApplicationSurface、ModeItem 和 MenuItem 只能作为允许它们的槽位根节点。
 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用 application 范围，以当前 Web 连接为身份，不要求会话。
 `application.settings` 默认 session，允许按声明显式使用 application；两种范围的实例和挂载所有权隔离，
 清理会话不清理应用范围设置。其他槽位使用 session 范围。设置菜单、分类、位置及实例准入见

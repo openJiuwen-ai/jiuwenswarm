@@ -28,6 +28,7 @@ import { WebUIDropdown } from './webuiDropdown/WebUIDropdown.tsx';
 import { WebUIIcon } from './webuiIcon/WebUIIcon.tsx';
 import { WebUIMediaSurface } from './webuiMediaSurface/WebUIMediaSurface.tsx';
 import { WebUIModeItem } from './webuiModeItem/WebUIModeItem.tsx';
+import { WebUIMenuItem } from './webuiMenuItem/WebUIMenuItem.tsx';
 import { WebUIFileImport } from './webuiFileImport/WebUIFileImport.tsx';
 import { WebUIApplicationSurface } from './webuiApplicationSurface/WebUIApplicationSurface.tsx';
 
@@ -64,6 +65,7 @@ export function createComponentRendererRegistry() {
     Icon: WebUIIcon,
     MediaSurface: WebUIMediaSurface,
     ModeItem: WebUIModeItem,
+    MenuItem: WebUIMenuItem,
     FileImport: WebUIFileImport,
     ApplicationSurface: WebUIApplicationSurface,
   });
