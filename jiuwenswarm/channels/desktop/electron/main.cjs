@@ -1090,7 +1090,7 @@ function waitForServiceTreeExit(child, timeoutMs) {
 async function terminateService(child) {
   if (!child?.pid) return;
   if (!serviceTreeRunning(child)) {
-    await child.frontDetachPromise?.catch(() => {});
+    await child.frontDetachPromise;
     return;
   }
   const signaled = signalServiceTree(child, 'SIGTERM');
@@ -1101,7 +1101,7 @@ async function terminateService(child) {
     if (stopped || !serviceTreeRunning(child)) return;
   } catch (error) {
     console.warn('[electron] graceful Front detach incomplete', error);
-    if (!serviceTreeRunning(child)) return;
+    if (!serviceTreeRunning(child)) throw error;
   }
 
   console.warn(`[electron] service tree ${child.pid} did not stop after SIGTERM; forcing shutdown`);

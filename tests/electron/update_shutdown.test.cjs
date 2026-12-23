@@ -103,6 +103,7 @@ for (const packaged of [false, true]) {
     const budget = source.match(/^const RUNTIME_SHUTDOWN_TIMEOUT_MS = .+;$/m);
     assert.ok(budget, 'the production deadline must be declared');
     const command = source.slice(source.indexOf('function serviceCommand('), source.indexOf('function spawnService('));
+    const taskkill = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function signalServiceTree('));
     const signal = source.slice(source.indexOf('function signalServiceTree('), source.indexOf('function serviceTreeRunning('));
     const stop = source.slice(source.indexOf('async function shutdownResidentWorker('), source.indexOf('function forceStopServices()'));
     const child = { pid: 123, exitCode: null, spawnEnvironment: { JIUWENSWARM_DATA_DIR: 'this-deployment' } };
@@ -126,7 +127,7 @@ for (const packaged of [false, true]) {
         return helper;
       },
     });
-    vm.runInContext(budget[0] + '\n' + command + '\n' + signal + '\n' + stop, context);
+    vm.runInContext(budget[0] + '\n' + command + '\n' + taskkill + '\n' + signal + '\n' + stop, context);
     assert.equal(vm.runInContext('RUNTIME_SHUTDOWN_TIMEOUT_MS', context), 30_000);
     assert.equal(context.signalServiceTree(child, 'SIGTERM'), true);
     assert.equal(calls[0].args.includes('--detach-front'), true);
@@ -190,7 +191,7 @@ for (const failure of ['success', 'retry', 'nonzero', 'spawn', 'timeout']) {
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const receipt = await createShutdownReceipt(root);
     const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
-    const block = source.slice(source.indexOf('function signalServiceTree('), source.indexOf('function forceStopServices('));
+    const block = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function forceStopServices('));
     const child = { pid: 123, exitCode: null };
     let detachCalls = 0;
     const context = vm.createContext({
@@ -258,7 +259,7 @@ for (const exited of ['agent', 'gateway']) {
 
 test('Front helper gets time to finish its own deadline after process startup latency', async () => {
   const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
-  const signal = source.slice(source.indexOf('function signalServiceTree('), source.indexOf('function stopServices()'));
+  const signal = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function stopServices()'));
   const child = { pid: 123, exitCode: null };
   const helper = new EventEmitter();
   let killed = false;
