@@ -75,8 +75,25 @@ async def handle_assets_import(ctx: RequestContext) -> None:
     """assets.import：从受控上传暂存导入资产包。"""
     request = ctx.request
     try:
-        payload = await asyncio.to_thread(service.import_asset, request.params or {})
+        payload = await asyncio.to_thread(
+            service.import_asset,
+            request.params or {},
+            metadata=request.metadata if isinstance(request.metadata, dict) else None,
+        )
     except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
         await _finish(ctx, "assets.import", False, converge_error_payload(exc))
         return
     await _finish(ctx, "assets.import", True, payload)
+
+
+async def handle_assets_stage_url(ctx: RequestContext) -> None:
+    """assets.stage_url：从本租户 OBS URL 拉取资产包并写入暂存根。"""
+    request = ctx.request
+    try:
+        payload = await asyncio.to_thread(
+            service.stage_url_asset, request.params or {}, request
+        )
+    except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
+        await _finish(ctx, "assets.stage_url", False, converge_error_payload(exc))
+        return
+    await _finish(ctx, "assets.stage_url", True, payload)

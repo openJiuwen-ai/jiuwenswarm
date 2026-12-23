@@ -237,6 +237,8 @@ def _reraise_import_failure(exc: Exception) -> NoReturn:
     """
     if getattr(exc, "code", "") == _GROUP_TENANT_REQUIRED:
         raise exc
+    if getattr(exc, "code", "") == "ASSET_CODE_ENTRY_FORBIDDEN":
+        raise AssetError(AssetErrorCode.CODE_ENTRY_FORBIDDEN, str(exc) or exc.__class__.__name__) from exc
     message = str(exc) or exc.__class__.__name__
     if "already exists in built_in" in message or "already exists in resources" in message:
         raise AssetError(AssetErrorCode.BUILTIN_READ_ONLY, message) from exc

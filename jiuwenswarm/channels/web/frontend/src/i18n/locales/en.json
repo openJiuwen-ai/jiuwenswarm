@@ -2933,6 +2933,14 @@
       "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
       "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
+      "uploadDisabled": "Expert package upload is not enabled for this Agent template",
+      "uploadSkillDisabled": "The package contains Skills, but local Skill upload is not enabled",
+      "uploadUnauthorized": "Your session has expired. Sign in again before uploading",
+      "uploadForbidden": "You cannot access this Agent context",
+      "uploadPolicyUnavailable": "The upload policy could not be verified. Try again later",
+      "kindRequired": "Enterprise import requires an asset kind",
+      "kindNotAllowed": "Enterprise import only allows Experts or Expert Teams, and the kind must match the package",
+      "codeEntryForbidden": "Enterprise user-created Expert packages cannot include tools, rails, or subagents",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
       "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
@@ -5746,6 +5754,9 @@
     "selectEntryHint": "Click an entry to see path, zone, and size. Files can be previewed or downloaded."
   },
   "agentManagement": {
+    "errors": {
+      "codeEntryForbidden": "Enterprise user-created Expert packages cannot include tools, rails, or subagents."
+    },
     "title": "Expert Management",
     "subtitle": "Create and manage reusable Expert assets",
     "tabsLabel": "Expert management categories",

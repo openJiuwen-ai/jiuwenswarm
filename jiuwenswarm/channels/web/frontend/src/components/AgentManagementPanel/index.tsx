@@ -1,4 +1,6 @@
 import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
+import { canUploadLocalExpert } from '../SkillPanel/skillPanelUtils';
 import { InstallationFilterSelect, matchesInstallation, type InstallationFilter } from '../marketplace/InstallationFilterSelect';
 import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
 import { catalogAwaitingItems, scheduleCatalogRefresh, catalogScope, withCatalogCache, catalogCacheOf } from '../../features/catalogCache';
@@ -181,7 +183,9 @@ function getFriendlyErrorMessage(
       const pending = payload?.pending_connectors;
       if (Array.isArray(pending) && pending.length) return translate(key, { connectors: pending.join(', ') });
     }
+    if (payload?.detail_key) return translate(payload.detail_key);
   }
+  if (code === 'ASSET_CODE_ENTRY_FORBIDDEN') return translate('agentManagement.errors.codeEntryForbidden');
   if (code === 'AGENT_GROUP_MEMBER_NOT_FOUND' || code === 'AGENT_GROUP_TEMPLATE_INVALID' || code === 'AGENT_GROUP_MEMBER_INCOMPATIBLE' || code === 'AGENT_GROUP_MEMBER_AGENT_MD') {
     return translate('agentManagement.group.states.memberUnavailable');
   }
@@ -262,6 +266,9 @@ export function AgentManagementPanel({
   onViewChange,
 }: AgentManagementPanelProps) {
   const { t } = useTranslation();
+  const enterpriseContext = useEnterpriseContext();
+  const showUploadCreate = !isEnterprise()
+    || canUploadLocalExpert(true, enterpriseContext?.selected?.allow_local_expert_upload);
   const client = useMemo<AgentManagementClient>(() => createAgentManagementClient(), []);
   const groupClient = useMemo<AgentGroupManagementClient>(() => createAgentGroupManagementClient(), []);
   const [state, dispatch] = useReducer(agentManagementReducer, initialAgentManagementState);
@@ -1727,7 +1734,7 @@ export function AgentManagementPanel({
                 }}
                 placeholder={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView || isMine ? 'common.searchName' : 'agentManagement.searchCatalog')}
               />
-              {isMine && !isEnterprise() ? (
+              {isMine ? (
                 <div className="agent-management-create-menu" data-testid="agent-management-create-menu">
                   <button
                     type="button"
@@ -1752,22 +1759,26 @@ export function AgentManagementPanel({
                       >
                         {t(isGroupView ? 'agentManagement.group.actions.createFirst' : 'agentManagement.actions.createFirst')}
                       </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="dropdown-menu-item"
-                        data-testid="agent-management-create-menu-item"
-                        data-variant="create-by-chat"
-                        onClick={() => {
-                          setCreateMenuOpen(false);
-                          (isGroupView ? onCreateGroupViaChat : onCreateViaChat)?.();
-                        }}
-                      >
-                        {t(isGroupView ? 'agentManagement.group.actions.createByChat' : 'agentManagement.actions.createByChat')}
-                      </button>
-                      <button type="button" role="menuitem" className="dropdown-menu-item" data-testid="agent-management-create-menu-item" data-variant="create-by-upload" onClick={isGroupView ? openGroupUpload : openUpload}>
-                        {t(isGroupView ? 'agentManagement.group.actions.createByUpload' : 'agentManagement.actions.createByUpload')}
-                      </button>
+                      {!isEnterprise() ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dropdown-menu-item"
+                          data-testid="agent-management-create-menu-item"
+                          data-variant="create-by-chat"
+                          onClick={() => {
+                            setCreateMenuOpen(false);
+                            (isGroupView ? onCreateGroupViaChat : onCreateViaChat)?.();
+                          }}
+                        >
+                          {t(isGroupView ? 'agentManagement.group.actions.createByChat' : 'agentManagement.actions.createByChat')}
+                        </button>
+                      ) : null}
+                      {showUploadCreate ? (
+                        <button type="button" role="menuitem" className="dropdown-menu-item" data-testid="agent-management-create-menu-item" data-variant="create-by-upload" onClick={isGroupView ? openGroupUpload : openUpload}>
+                          {t(isGroupView ? 'agentManagement.group.actions.createByUpload' : 'agentManagement.actions.createByUpload')}
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

@@ -874,7 +874,33 @@ def validate_static(pkg: Path) -> list[Layer]:
 
     _check_quality(pkg, manifest, quality)
     _check_structure(pkg, manifest, static)
+    _check_enterprise_code_entries(pkg, manifest, static)
     return [quality, static]
+
+
+def _enterprise_edition() -> bool:
+    return os.environ.get("JIUWENSWARM_EDITION", "").strip().lower() == "enterprise"
+
+
+def _check_enterprise_code_entries(
+    pkg: Path, manifest: dict[str, Any], layer: Layer
+) -> None:
+    """企业版用户自建专家包禁止 tools / rails / subagents。"""
+    if not _enterprise_edition():
+        return
+    for field in ("tools", "rails", "subagents"):
+        if manifest.get(field):
+            layer.error(
+                f"manifest.json: 企业版不能声明 {field!r}",
+                f"删除 {field} 及对应目录；企业版自建专家只保留 persona、skills、mcps 等非代码条目",
+            )
+    for dirname in ("tools", "rails", "subagents"):
+        path = pkg / dirname
+        if path.exists():
+            layer.error(
+                f"企业版不能包含 {dirname}/ 目录",
+                f"删除 {dirname}/；企业版热装载会拒绝带代码条目的自建包",
+            )
 
 
 # ---------------------------------------------------------------------------

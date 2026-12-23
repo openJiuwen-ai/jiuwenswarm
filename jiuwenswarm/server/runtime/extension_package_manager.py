@@ -5547,6 +5547,13 @@ def _commit_imported_package(
         raise ValueError(
             f"{kind_label} package missing/corrupt manifest.json: {pkg_root.name}"
         )
+    from jiuwenswarm.enterprise.capabilities.experts.code_entries import (
+        assert_enterprise_import_has_no_code_entries,
+    )
+
+    assert_enterprise_import_has_no_code_entries(
+        kind=kind, pkg_root=pkg_root, manifest=manifest
+    )
     rewrite_manifest = False
     if kind == _AGENT_TEMPLATE_KIND:
         package_id = _agent_template_import_package_id(

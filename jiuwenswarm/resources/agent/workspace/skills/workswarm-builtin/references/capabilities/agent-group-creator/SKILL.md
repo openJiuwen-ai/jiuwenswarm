@@ -25,6 +25,8 @@ description: 从自然语言创建可被 JiuwenSwarm 加载和安装的专家团
 
 复用已有模板时复制其实际资源并检查相对路径；不使用符号链接，不凭名称声明并不存在的技能。只复用用户授权的能力，不自动生成 MCP、模型密钥或连接器配置。
 
+**企业版**：`JIUWENSWARM_EDITION=enterprise` 时，团包及成员专家不得声明 `tools`、`rails`、`subagents`。校验脚本会在注册前拒绝这些条目。
+
 ## 3. 校验
 
 使用当前 JiuwenSwarm 会话的运行时执行脚本，不判断源码、虚拟环境或 EXE 等启动形态，也不要凭 PATH 猜测 `python3`/`python`。宿主会提供可执行当前脚本的运行时（冻结应用通过 `JIUWENSWARM_EXECUTABLE` 提供；源码运行时使用当前会话已经使用的 Python）。如果运行时支持脚本参数，直接传入脚本路径；不要对冻结应用使用 `-c`。

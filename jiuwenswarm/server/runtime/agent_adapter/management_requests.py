@@ -946,6 +946,9 @@ class ManagementRequests:
                 error_code = "AGENT_GROUP_REQUEST_FAILED"
             if isinstance(error_code, str) and error_code:
                 error_payload["code"] = error_code
+            detail_key = getattr(exc, "detail_key", None)
+            if isinstance(detail_key, str) and detail_key.strip():
+                error_payload["detail_key"] = detail_key.strip()
             if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
                 if isinstance(exc, package_manager.PluginNotEditableError):
                     error_payload["code"] = "PLUGIN_NOT_EDITABLE"
@@ -1012,6 +1015,7 @@ class ManagementRequests:
             ReqMethod.ASSETS_EXPORT,
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
+            ReqMethod.ASSETS_STAGE_URL,
         ):
             return None
         from jiuwenswarm.server.runtime.assets import service
@@ -1031,7 +1035,13 @@ class ManagementRequests:
                     user_id=str(request.user_id or ""),
                 )
             elif request.req_method == ReqMethod.ASSETS_IMPORT:
-                payload = await asyncio.to_thread(service.import_asset, params)
+                payload = await asyncio.to_thread(
+                    service.import_asset,
+                    params,
+                    metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                )
+            elif request.req_method == ReqMethod.ASSETS_STAGE_URL:
+                payload = await asyncio.to_thread(service.stage_url_asset, params, request)
             else:
                 payload = await asyncio.to_thread(service.stage_local_asset, params)
         except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈

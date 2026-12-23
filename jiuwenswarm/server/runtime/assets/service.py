@@ -47,6 +47,7 @@ from jiuwenswarm.server.runtime.assets.contract import (
     parse_export_params,
     parse_import_params,
     parse_stage_local_params,
+    parse_stage_url_params,
     sanitize_export_stem,
     validate_asset_id,
 )
@@ -236,7 +237,10 @@ def export_asset(
     }
 
 
-def import_asset(params: Any) -> dict[str, Any]:
+_ENTERPRISE_IMPORT_KINDS = frozenset({AssetKind.AGENT_TEMPLATE, AssetKind.AGENT_GROUP})
+
+
+def import_asset(params: Any, *, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
     """执行 assets.import，返回 ``{kind, id, pending_connectors?}``。"""
     parsed = parse_import_params(params)
     staged_path = _resolve_upload_path(Path(parsed["path"]))
@@ -251,7 +255,7 @@ def import_asset(params: Any) -> dict[str, Any]:
                 "资产包必须为单层根目录结构（<id>/…）",
             )
         package_dir = work_dir / "unpacked" / extracted.root_name
-        kind = kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+        kind = _resolve_import_kind(kind_hint, package_dir, metadata)
         adapter = get_asset_adapter(kind)
         if adapter is None:
             # kind 显式给定但未注册（如预留的 plugin）：包本身合法，
@@ -282,6 +286,34 @@ def import_asset(params: Any) -> dict[str, Any]:
             discard_staged_package(str(staged_path))
         except OSError:
             logger.warning("[assets_import] staged package discard failed: %s", staged_path)
+
+
+def stage_url_asset(params: Any, request: Any, *, limits: ArchiveLimits = ArchiveLimits()) -> dict[str, Any]:
+    """执行 assets.stage_url：从本租户 OBS 预签名 URL 拉取资产包并写入暂存根。"""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "assets.stage_url is only available in enterprise edition",
+        )
+    parsed = parse_stage_url_params(params)
+    from jiuwenswarm.common.obs_files import AttachmentStore, object_prefix
+    from jiuwenswarm.enterprise.tenant.tenant_identity import extract_triple
+
+    try:
+        prefix = object_prefix(*extract_triple(request))
+        data = AttachmentStore.from_env().read(parsed["url"], prefix)
+    except ValueError as exc:
+        raise AssetError(AssetErrorCode.UNSAFE_PATH, str(exc) or "attachment URL rejected") from exc
+
+    def _write(dest: Path) -> None:
+        dest.write_bytes(data)
+
+    dest = store_staged_package(
+        filename=parsed["name"], size_bytes=len(data), write=_write, limits=limits
+    )
+    return {"path": dest.as_posix()}
 
 
 def stage_local_asset(params: Any, *, limits: ArchiveLimits = ArchiveLimits()) -> dict[str, Any]:
@@ -354,6 +386,49 @@ def _resolve_upload_path(raw_path: Path) -> Path:
             "上传文件不存在或已过期，请重新上传",
         )
     return resolved
+
+
+def _resolve_import_kind(
+    kind_hint: AssetKind | None,
+    package_dir: Path,
+    metadata: dict[str, Any] | None,
+) -> AssetKind:
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        return kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+    if kind_hint is None:
+        raise AssetError(AssetErrorCode.KIND_REQUIRED, "enterprise assets.import requires kind")
+    if kind_hint not in _ENTERPRISE_IMPORT_KINDS:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            f"enterprise assets.import does not allow kind {kind_hint.value}",
+            details={"kind": kind_hint.value},
+        )
+    try:
+        sniffed = _sniff_kind(package_dir)
+    except AssetError as exc:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "package content does not match the declared kind",
+            details={"kind": kind_hint.value},
+        ) from exc
+    if sniffed != kind_hint:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "package content does not match the declared kind",
+            details={"kind": kind_hint.value, "sniffed": sniffed.value},
+        )
+    from jiuwenswarm.enterprise.capabilities.experts.code_entries import package_declares_skills
+
+    if package_declares_skills(package_dir):
+        allowed = isinstance(metadata, dict) and metadata.get("allow_local_skill_upload") is True
+        if not allowed:
+            raise AssetError(
+                AssetErrorCode.UPLOAD_SKILL_DISABLED,
+                "package contains skills but local skill upload is not enabled",
+            )
+    return kind_hint
 
 
 def _sniff_kind(package_dir: Path) -> AssetKind:

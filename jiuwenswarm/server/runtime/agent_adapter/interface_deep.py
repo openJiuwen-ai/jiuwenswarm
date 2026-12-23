@@ -3964,13 +3964,18 @@ class JiuWenSwarmDeepAdapter:
     _SKIP_EXTENSION_MODES: "frozenset[str]" = frozenset({"auto_harness"})
 
     @staticmethod
-    def _equipment_error_response(request: AgentRequest, message: str) -> AgentResponse:
+    def _equipment_error_response(
+        request: AgentRequest, message: str, *, detail_key: str | None = None
+    ) -> AgentResponse:
         """Build a terminal chat.error AgentResponse for equipment failures."""
+        payload: dict[str, str] = {"event_type": "chat.error", "error": message}
+        if isinstance(detail_key, str) and detail_key.strip():
+            payload["detail_key"] = detail_key.strip()
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=False,
-            payload={"event_type": "chat.error", "error": message},
+            payload=payload,
             metadata=request.metadata,
         )
 
@@ -4145,7 +4150,12 @@ class JiuWenSwarmDeepAdapter:
             if app_package is not None:
                 await self._load_client_app_template(app_package)
         except (ValueError, RuntimeError, AgentError, OSError, RsiError) as exc:
-            return self._equipment_error_response(request, str(exc))
+            detail_key = getattr(exc, "detail_key", None)
+            return self._equipment_error_response(
+                request,
+                str(exc),
+                detail_key=detail_key if isinstance(detail_key, str) else None,
+            )
         from jiuwenswarm.server.runtime.session.session_metadata import (
             save_session_equipment,
         )
@@ -4377,6 +4387,11 @@ class JiuWenSwarmDeepAdapter:
         if v == "":
             return
         pkg_dir = equipment.resolve_agent_template_dir(v)
+        from jiuwenswarm.enterprise.capabilities.experts.code_entries import (
+            assert_user_owned_template_loadable,
+        )
+
+        assert_user_owned_template_loadable(v, pkg_dir)
         desired_version = await _agent_template_version(pkg_dir)
         current = self._loaded_agent_template
         if (
