@@ -301,6 +301,22 @@ bash scripts/build.sh
 `dist/ptc-v8-native/` 下的平台专用 wheel。部署时将它与主包一起安装到目标环境，
 并在启动时设置 `JIUWENSWARM_PTC_ENABLED=true`。默认构建跳过 Rust/V8。
 
+**在 Apple Silicon Mac 上生成四平台 PTC 全包**
+
+使用与主 WHL 匹配的源码。准备 Python 3.11、Xcode 命令行工具、Rust stable（rustup）、
+maturin 1.17.0、Zig 0.14.1（zig 命令可用），以及 Windows x64 CPython 3.11
+发行包中含 python3.lib 的 libs 目录。首次构建需要联网获取 V8、MSVC 和 Windows SDK，
+请确保有权使用这些工具。无需 Docker。
+
+```bash
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
+python3.11 scripts/build_ptc_bundle.py dist/workswarm-*-py3-none-any.whl --python-lib /path/to/windows/libs
+```
+
+脚本复用已构建的主包，交叉编译 macOS ARM64、Windows x64、Linux ARM64 和 x64
+（glibc 2.28+）的 V8 扩展。成功后替换 `dist/whl-bundle.zip`，可用 `--output`
+另指定路径。解压后按 README 安装匹配的一个副包。各平台运行验证须在目标环境完成。
+
 #### 6.1.2 单独构建 jiuwenbox 包
 
 `jiuwenbox` 是独立的沙箱系统包（配置文件 `jiuwenbox/pyproject.toml`），可通过 `scripts/build_python_packages.py` 跳过主包和 TUI sidecar，仅构建 jiuwenbox wheel：

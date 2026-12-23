@@ -317,6 +317,24 @@ This also builds and verifies a platform-specific wheel in `dist/ptc-v8-native/`
 Install it alongside the main wheel and set `JIUWENSWARM_PTC_ENABLED=true` at launch.
 The default build skips Rust/V8.
 
+**Bundle four PTC targets on an Apple Silicon Mac**
+
+Use the source matching the main wheel. Install Python 3.11, Xcode command line tools,
+stable Rust via rustup, maturin 1.17.0 and Zig 0.14.1 on PATH. Supply the libs directory
+containing python3.lib from Windows x64 CPython 3.11. The first build needs network
+access for V8, MSVC and the Windows SDK. Ensure you can use these tools under their
+licenses. Docker is not required.
+
+```bash
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
+python3.11 scripts/build_ptc_bundle.py dist/workswarm-*-py3-none-any.whl --python-lib /path/to/windows/libs
+```
+
+The script reuses the main wheel and builds V8 for macOS ARM64, Windows x64 and
+Linux ARM64/x64 (glibc 2.28+). It replaces `dist/whl-bundle.zip` on success.
+Use `--output` to choose another path. Follow the included README to install one
+matching extension. Verify runtime behavior on each target system.
+
 #### 6.1.2 Build the jiuwenbox Package Alone
 
 `jiuwenbox` is a standalone sandbox system package (config file: `jiuwenbox/pyproject.toml`). You can skip the main package and TUI sidecar via `scripts/build_python_packages.py` to build only the jiuwenbox wheel:
