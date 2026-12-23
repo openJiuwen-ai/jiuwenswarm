@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import BinaryIO, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
@@ -1496,6 +1496,9 @@ async def test_repository_pat_first_authorization_creates_minimal_stopped_config
     assert [name for name, _value in core.calls] == ["set_configuration"]
     saved = yaml.safe_load(host._config_path.read_text(encoding="utf-8"))
     expected = {
+        "maintenance_enabled": False,
+        "maintenance_max_directories": 5,
+        "maintenance_max_documents": 50,
         "vision_mode": "auto",
         "vision_model_ref": None,
         "master_enabled": False,
@@ -3383,6 +3386,7 @@ async def test_previous_stop_failure_preserves_old_configuration(
     old_yaml = (host._home / "personal_context.yaml").read_bytes()
     core.calls.clear()
     core.snapshot_result = SimpleNamespace(state="RUNNING")
+
     core.deactivate_error = RuntimeError("stop failed")
     with pytest.raises(Exception) as caught:
         await host.configure(_config(enabled=True, root_dir=tmp_path, interval=120.0))
@@ -3493,6 +3497,80 @@ async def test_set_failure_restores_old_configuration_and_active_runtime(
     assert caught.value.status.name == "CONTEXT_PROACTIVE_CONFIG_INVALID"
 
 
+def _maintenance_binding():
+    return SimpleNamespace(
+        set_access=Mock(),
+        automatic_due=AsyncMock(return_value=False),
+        start=AsyncMock(return_value={"status": "running"}),
+        stop=AsyncMock(return_value={"status": "stopping"}),
+        status=AsyncMock(return_value={"supported": True}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_optional_maintenance_binding_preserves_old_core_and_routes_new_core(
+    fake_host, tmp_path, monkeypatch,
+) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    assert not (await host.get_runtime_config())["maintenance_supported"]
+    assert await host.get_knowledge_maintenance_status() == {"supported": False}
+    assert await host.stop_knowledge_maintenance() == {"supported": False}
+
+    # An incomplete capability must not advertise controls or break ordinary config reads.
+    monkeypatch.setattr(
+        core, "knowledge_maintenance_for_host", lambda: SimpleNamespace(start=AsyncMock()), raising=False,
+    )
+    config = await host.get_runtime_config()
+    assert not config["maintenance_supported"] and not config["collection_enabled"]
+    with pytest.raises(PersonalContext.Error, match="no knowledge maintenance capability"):
+        await host.start_knowledge_maintenance()
+
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding)
+    assert (await host.get_runtime_config())["maintenance_supported"]
+    assert await host.start_knowledge_maintenance() == {"status": "running"}
+    assert await host.get_knowledge_maintenance_status() == {"supported": True}
+    assert await host.stop_knowledge_maintenance() == {"status": "stopping"}
+    binding.set_access.assert_called_once()
+    assert binding.set_access.call_args.args == (True,)
+    options = binding.start.await_args.kwargs
+    assert (options["max_directories"], options["max_documents"], options["automatic"]) == (5, 50, False)
+    assert not options["automation_enabled"]() and not options["foreground_busy"]()
+    binding.automatic_due.assert_not_awaited()
+    assert not (await host.get_runtime_config())["collection_enabled"]
+
+
+@pytest.mark.asyncio
+async def test_automatic_maintenance_rechecks_eligibility_after_due_probe(
+    fake_host, tmp_path, monkeypatch,
+) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
+    driver = {}
+
+    def capture_driver(**callbacks):
+        driver.update(callbacks)
+        return AsyncMock()()
+
+    monkeypatch.setattr(host_module.maintenance_control, "supervise", capture_driver)
+    await host.patch_runtime_config({"maintenance_enabled": True})
+    binding.automatic_due.return_value = True
+    await driver["check_for_work"]()
+    assert binding.start.await_args.kwargs["automatic"] is True
+
+    async def disable_during_probe():
+        await host.patch_runtime_config({"maintenance_enabled": False})
+        return True
+
+    binding.automatic_due.side_effect = disable_during_probe
+    await driver["check_for_work"]()
+    binding.start.assert_awaited_once()
+    assert not driver["is_enabled"]()
+
+
 @pytest.mark.asyncio
 async def test_replace_failure_restores_old_configuration_and_active_runtime(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
@@ -3507,6 +3585,9 @@ async def test_replace_failure_restores_old_configuration_and_active_runtime(
     old_yaml = (host._home / "personal_context.yaml").read_bytes()
     core.calls.clear()
     core.snapshot_result = SimpleNamespace(state="RUNNING")
+
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
 
     def fail_replace(_source: object, _target: object) -> None:
         raise OSError("replace failed")
@@ -3529,6 +3610,7 @@ async def test_replace_failure_restores_old_configuration_and_active_runtime(
     assert host._stored_config == old_stored_config
     assert (host._home / "personal_context.yaml").read_bytes() == old_yaml
     assert caught.value.status.name == "CONTEXT_PROACTIVE_FILE_EXECUTION_ERROR"
+    assert binding.set_access.call_args.args == (True,)
 
 
 @pytest.mark.asyncio

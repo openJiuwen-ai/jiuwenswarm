@@ -1720,7 +1720,7 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
 async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, channel):
     class _Runtime:
         @staticmethod
-        def cron_intent_authorization_summary(job_id):
+        async def cron_intent_authorization_summary(job_id):
             assert job_id == "job-1"
             return {
                 "cronJobId": job_id,

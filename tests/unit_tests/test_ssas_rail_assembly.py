@@ -30,7 +30,10 @@ def _reset_ssas_globals():
         m._SSAS_INIT_TASK_KEYS.clear()
         m._SSAS_CLOSE_TASKS.clear()
         m._SSAS_PENDING_INIT.clear()
-    yield
+    # 独立作用域避免用例中的 monkeypatch.undo() 提前恢复旧循环的缓存。
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(m, "_SSAS_BACKEND_CACHE", {})
+        yield
 
 
 def _cfg(tmp_path, **overrides):

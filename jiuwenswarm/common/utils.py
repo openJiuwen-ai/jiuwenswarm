@@ -21,13 +21,17 @@ Runtime layout:
 - <root>/agent/sessions
 - <root>/agent/workspace/agent-data.json
 - <root>/agent/.checkpoint
-- <root>/agent/.logs（channel.log / agent_server.log / full.log；gateway.log 默认同目录，
-  可通过环境变量 AGENTOS_GATEWAY_LOG_DIR 指定独立目录，如 Linux 部署的 /var/log/agentos）
+- <root>/logs（日志，一个服务一个目录，各目录由 ``common/paths.py`` 的 ``get_*_logs_dir`` 给出：
+  launcher/ 启动器、gateway/ 网关进程、server/ AgentServer、worker/ Worker、channel/ 网页端、
+  命令行和桌面端、runtime/ openjiuwen_runtime、video/ 全双工与语音、async_dump/ 现场快照。
+  gateway.log 默认在 logs/gateway/，可通过环境变量 AGENTOS_GATEWAY_LOG_DIR 指定独立目录，
+  如 Linux 部署的 /var/log/agentos）
 
 内置模板位于包内 ``jiuwenswarm/resources/``（含 ``agent/`` 下各技能模板以及 ``skills_state.json``）。
 """
 
 import ctypes
+import functools
 import hashlib
 import json
 import os
@@ -44,9 +48,9 @@ import zipfile
 from pathlib import Path
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Literal, Optional
+from typing import Any, Callable, Literal, Optional, Sequence
 import logging
-from logging.handlers import BaseRotatingHandler, RotatingFileHandler
+from logging.handlers import RotatingFileHandler
 
 from e2a.logging_config import (
     LOGGING_LEVEL_FIELDS,
@@ -54,6 +58,7 @@ from e2a.logging_config import (
     LOG_CONFIG_OP_FIELD,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+from jiuwenswarm.common.log_context import correlation_keys
 from jiuwenswarm.common.log_exception import format_log_exception
 from jiuwenswarm.common.runtime_log_filter import install_runtime_log_filter
 from jiuwenswarm.common.windows_upgrade_config import (
@@ -68,10 +73,9 @@ _LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
 _LOG_FILE_BACKUP_COUNT = 20
 _JSONL_LOG_LOCK = threading.Lock()
 
-
 # gateway 支持独立的日志目录（与其余组件日志分离），轮转归档文件同样落在该目录下。
-# 默认不启用（gateway.log 与其它日志同目录），由环境变量 AGENTOS_GATEWAY_LOG_DIR 指定，
-# Linux 部署脚本（deploy/yuanrong/gateway_handler.sh）注入 /var/log/agentos。
+# 默认 gateway.log 写在 logs/gateway/，由环境变量 AGENTOS_GATEWAY_LOG_DIR 可改到别处，
+# Linux 部署脚本（deploy/adx/gateway_handler.sh）注入 /var/log/agentos。
 _GATEWAY_LOG_DIR_ENV = "AGENTOS_GATEWAY_LOG_DIR"
 _GATEWAY_CONFIG_DIR_ENV = "JIUWENSWARM_GATEWAY_CONFIG_DIR"
 _STOCK_GATEWAY_EXTENSION_DIRS = "${EXTENSION_DIRS:-agent_gateway/extensions}"
@@ -194,99 +198,16 @@ class TrackCopyDiff:
 @dataclass
 class LoggingLevels:
     """Container for logging level configuration."""
+
     logger: int
     console: int
     gateway: int
     channel: int
     agent_server: int
     full: int
-
-
-class SafeRotatingFileHandler(BaseRotatingHandler):
-    """Safe rotating file handler"""
-
-    def __init__(self, filename, maxBytes=0, backupCount=0, encoding=None,
-                 delay=False, errors=None):
-        """Initialize the handler."""
-        super().__init__(filename, 'a', encoding, errors)
-        self.max_bytes = maxBytes
-        self.backup_count = backupCount
-        self._current_filename = filename
-
-        if delay:
-            self.stream = None
-
-    def shouldRollover(self, record):
-        """
-        Determine if rollover should occur.
-
-        Returns True if the log file size exceeds maxBytes.
-        """
-        if self.stream is None:
-            return False
-        if self.max_bytes > 0:
-            msg = "%s\n" % self.format(record)
-            self.stream.seek(0, 2)  # Seek to end of file
-            if self.stream.tell() + len(msg) >= self.max_bytes:
-                return True
-        return False
-
-    def doRollover(self):
-        """
-        Perform log rotation to keep app.log as the active log file.
-        """
-        base_path = Path(self.baseFilename)
-
-        timestamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
-        backup_filename = base_path.parent / f"{base_path.stem}_{timestamp}{base_path.suffix}"
-
-        try:
-            if base_path.exists():
-                shutil.copy2(base_path, backup_filename)
-        except OSError as e:
-            print(f"WARNING: Could not copy log file to backup: {e}", file=sys.stderr)
-
-        # Clean up old backup files
-        self._cleanup_old_backups()
-
-        try:
-            if self.stream:
-                self.stream.seek(0)  # Seek to beginning
-                self.stream.truncate(0)  # Truncate to 0 bytes
-        except OSError as e:
-            print(f"WARNING: Could not truncate log file: {e}", file=sys.stderr)
-
-    def _cleanup_old_backups(self):
-        """
-        Remove old backup files if they exceed backupCount.
-
-        Backup files are sorted by modification time (oldest first).
-        """
-        if self.backup_count <= 0:
-            return
-
-        try:
-            base_path = Path(self.baseFilename)
-            log_dir = base_path.parent
-
-            backup_files = []
-            for f in log_dir.glob(f"{base_path.stem}_*{base_path.suffix}"):
-                if f.is_file() and f != base_path:
-                    backup_files.append(f)
-
-            # Sort by modification time (oldest first)
-            backup_files.sort(key=lambda x: x.stat().st_mtime)
-
-            # Remove excess files
-            files_to_delete = len(backup_files) - self.backup_count
-            if files_to_delete > 0:
-                for f in backup_files[:files_to_delete]:
-                    try:
-                        f.unlink()
-                    except OSError as e:
-                        print(f"WARNING: Could not delete old log file {f}: {e}", file=sys.stderr)
-        except Exception as e:
-            print(f"WARNING: Error during backup cleanup: {e}", file=sys.stderr)
+    # permissions.log has a level of its own in config.yaml; it follows agent_server when none is written.
+    permissions: int
+    permissions_own: bool = False
 
 
 def _parse_log_level(name: str, default: int = logging.INFO) -> int:
@@ -296,81 +217,89 @@ def _parse_log_level(name: str, default: int = logging.INFO) -> int:
     return getattr(logging, name.strip().upper(), default)
 
 
-def _log_component_from_logger_name(name: str) -> str:
-    """按 ``logging.getLogger(__name__)`` 的 logger 名划分 gateway / channel / agent_server / permissions（含 security）。"""
+# jiuwenswarm 的四个日志（gateway / channel / agent_server / permissions）。
+# 它们的文件 handler 由 agentcore 的 LogManager 创建：四个日志登记为 LogManager 的类别，
+# 各自带自己的文件路径；``jiuwenswarm`` logger 上每个日志有一个自己的 handler，按记录的类别分流，
+# 写进 agentcore 建的文件 handler。
+# 类别的名字只在代码里用，不出现在日志文件里；不能直接叫 gateway 等类别名，
+# 因为同名的 logger 已经被别的代码占用，同名会让一行日志写两遍。
+_JIUWEN_LOG_SINKS: dict[str, str] = {
+    "gateway": "jiuwenswarm_log.gateway",
+    "channel": "jiuwenswarm_log.channel",
+    "agent_server": "jiuwenswarm_log.agent_server",
+    "permissions": "jiuwenswarm_log.permissions",
+}
+
+# agentcore 的权限检查结果用名为 common 的 logger 打出，每行以这段文字开头。
+_PERMISSION_ENGINE_PREFIX = "[PermissionEngine]"
+# openjiuwen 每次建它自己的 common logger 时，都会清空名为 common 的 logger 上的 handler，permissions 的
+# handler 不能挂在那个 logger 上：让名为 common 的 logger 把日志交给这个中转 logger，handler 挂在中转 logger 上。
+# 名字里没有点，所以它和原来的 common 一样，上级是根 logger。
+_OPENJIUWEN_COMMON_RELAY = "jiuwenswarm_openjiuwen_common"
+
+# 所有主要日志统一的每行格式：时间.毫秒 | 级别 | logger | 关联键 | 消息。
+# 关联键由 log_context.correlation_keys() 在创建日志记录时算好。
+_LOG_LINE_FORMAT = "%(asctime)s.%(msecs)03d | %(levelname)s | %(name)s | %(jiuwen_context)s | %(message)s"
+_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+_CONSOLE_LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s"
+
+
+def _log_categories_from_logger_name(name: str | None) -> tuple[str, ...]:
+    """按 logger 名（``logging.getLogger(__name__)``）判断一条日志属于哪几个 jiuwenswarm 日志。
+
+    名字不在 jiuwenswarm 名下的日志不属于任何一个，返回空元组。
+    """
+    if not name:
+        return ()
     if name.startswith("jiuwenswarm.channels"):
-        return "channel"
+        return ("channel",)
     if name.startswith("jiuwenswarm.agents.harness.common.rails.permissions"):
-        return "permissions"
+        return ("permissions", "agent_server")
     if name.startswith("openjiuwen.harness.security") or name.startswith("openjiuwen.harness.rails.security"):
-        return "permissions"
+        return ("permissions", "agent_server")
     if name.startswith("jiuwenswarm.agents") or name.startswith("jiuwenswarm.server"):
-        return "agent_server"
-    return "gateway"
+        return ("agent_server",)
+    in_jiuwenswarm = (
+        name == "jiuwenswarm" or name.startswith("jiuwenswarm.")
+        or name == "gateway" or name.startswith("gateway.")
+        or name == "agent_gateway" or name.startswith("agent_gateway.")
+    )
+    return ("gateway",) if in_jiuwenswarm else ()
 
 
-class _ComponentNameFilter(logging.Filter):
-    """仅放行指定组件（由 logger 名判定）的日志记录。"""
+def _stamp_log_categories(record: logging.LogRecord) -> None:
+    """在创建日志记录时记下它属于哪些 jiuwenswarm 日志，之后的 handler 按它分流。"""
+    categories = _log_categories_from_logger_name(record.name)
+    message = record.msg
+    if (
+        "permissions" not in categories
+        and isinstance(message, str)
+        and message.startswith(_PERMISSION_ENGINE_PREFIX)
+    ):
+        categories = (*categories, "permissions")
+    record.jiuwen_categories = frozenset(categories)
 
-    def __init__(self, component: str) -> None:
+
+class _LogCategoryFilter(logging.Filter):
+    """只放行属于指定 jiuwenswarm 日志的记录。"""
+
+    def __init__(self, category: str) -> None:
         super().__init__()
-        self.component = component
+        self.category = category
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return _log_component_from_logger_name(record.name) == self.component
-
-
-class _ExcludeComponentFilter(logging.Filter):
-    """仅拦截指定组件（由 logger 名判定）的日志记录，其余全部放行。"""
-
-    def __init__(self, component: str) -> None:
-        super().__init__()
-        self.component = component
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return _log_component_from_logger_name(record.name) != self.component
-
-
-class _CompositeFilter(logging.Filter):
-    """组合多个过滤器，任一通过即放行"""
-
-    def __init__(self, filters: list[logging.Filter]) -> None:
-        super().__init__()
-        self.filters = filters
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return any(f.filter(record) for f in self.filters)
+        return self.category in getattr(record, "jiuwen_categories", ())
 
 
 def _load_logging_config_from_yaml() -> dict[str, Any]:
     """读取 ~/.jiuwenswarm/config/config.yaml 中的 logging 段（无则空）。"""
-    from ruamel.yaml import YAML
-
     try:
         cf = _paths.get_config_file()
         if not cf.exists():
             return {}
         # Logging reads values only. Round-trip comment preservation makes
         # importing this module parse the entire config on the Front startup path.
-        rt = YAML(typ="safe")
-        content = cf.read_text(encoding="utf-8")
-        section = re.search(r'(?m)^(?:logging|[\"\']logging[\"\'])\s*:', content)
-        if section is None:
-            # A valid flow mapping need not have a standalone logging section.
-            data = rt.load(content) or {}
-        else:
-            boundary = re.search(r"(?m)^[^\s#]", content[section.end():])
-            end = section.end() + boundary.start() if boundary else len(content)
-            try:
-                data = rt.load(content[section.start():end]) or {}
-            except Exception:
-                # A logging alias may reference an anchor from another section.
-                data = YAML(typ="safe").load(content) or {}
-        if not isinstance(data, dict):
-            return {}
-        raw = data.get("logging")
-        if isinstance(raw, dict):
-            return raw
+        return _paths.parse_logging_section(cf.read_text(encoding="utf-8"))
     except Exception as e:
         logger.warning("load logging config failed, caused by=%s", e)
     return {}
@@ -379,33 +308,40 @@ def _load_logging_config_from_yaml() -> dict[str, Any]:
 def _resolve_logging_levels(
     log_level_override: Optional[str],
 ) -> LoggingLevels:
-    """返回日志级别配置。"""
-    cfg = _load_logging_config_from_yaml()
-    base = _parse_log_level(str(cfg.get("level", "INFO")))
+    """返回日志级别配置。
 
-    def _coerce(key: str) -> int:
-        if key in cfg and cfg[key] is not None:
-            return _parse_log_level(str(cfg[key]), base)
-        return base
+    每个日志的级别来自 config.yaml：单独写了用单独写的，没写用 ``level``；``permissions`` 没写时和
+    ``agent_server`` 一样。``logger`` 是 jiuwenswarm 根 logger 的级别。四个日志的 handler 和控制台
+    handler 都挂在它上面，所以它取这些级别里最低的：级别调高的日志只是不写进文件，控制台照常输出。
+    """
+    from jiuwenswarm.common.paths import resolve_log_levels
 
-    console = _coerce("console_level")
+    configured = resolve_log_levels(_load_logging_config_from_yaml())
+
+    def _level(directory: str, name: str, fallback: int) -> int:
+        return configured.levels.get((directory, name), fallback)
+
+    console = configured.console
     env_console = os.getenv("LOG_LEVEL")
     if env_console:
         console = _parse_log_level(env_console, console)
 
-    gateway = _coerce("gateway")
-    channel = _coerce("channel")
-    agent_server = _coerce("agent_server")
-    full = _coerce("full")
+    gateway = _level("gateway", "gateway", configured.default)
+    channel = _level("channel", "channel", configured.default)
+    agent_server = _level("server", "agent_server", configured.default)
+    permissions = _level("server", "permissions", agent_server)
+    permissions_own = ("server", "permissions") in configured.levels
+    full = configured.default
 
     if log_level_override is not None:
         v = _parse_log_level(log_level_override)
-        console = gateway = channel = agent_server = full = v
+        console = gateway = channel = agent_server = full = permissions = v
+        permissions_own = False
         logger_level = v
     else:
-        logger_level = min(gateway, channel, agent_server, full)
+        logger_level = min(gateway, channel, agent_server, full, console)
 
-    return LoggingLevels(logger_level, console, gateway, channel, agent_server, full)
+    return LoggingLevels(logger_level, console, gateway, channel, agent_server, full, permissions, permissions_own)
 
 
 
@@ -1129,16 +1065,42 @@ def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> N
     migrate_config_from_template(template_path, gateway_dest, prune=False)
 
 
+_UPDATER_EXTENSION_NAME = "Updater"
+_SWARM_EXTENSION_DIR = "jiuwenswarm/extensions"
+
+
+def _has_swarm_extension_dir(extension_dirs: str) -> bool:
+    for entry in extension_dirs.split(";"):
+        normalized = entry.strip().replace("\\", "/").rstrip("/")
+        if normalized == _SWARM_EXTENSION_DIR or normalized.endswith(f"/{_SWARM_EXTENSION_DIR}"):
+            return True
+    return False
+
+
 def _include_swarm_gateway_extensions(config: Any) -> bool:
+    """Ensure built-in Swarm extensions and the updater extension stay enabled."""
     extensions = config.get("extensions") if isinstance(config, dict) else None
-    extension_dirs = extensions.get("extension_dirs") if isinstance(extensions, dict) else None
-    if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
-        extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
-    elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
-        extensions["extension_dirs"] = f"{extension_dirs};jiuwenswarm/extensions"
-    else:
+    if not isinstance(extensions, dict):
         return False
-    return True
+    changed = False
+    extension_dirs = extensions.get("extension_dirs")
+    if isinstance(extension_dirs, str):
+        if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
+            extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+            changed = True
+        elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
+            extensions["extension_dirs"] = f"{extension_dirs};{_SWARM_EXTENSION_DIR}"
+            changed = True
+        elif not _has_swarm_extension_dir(extension_dirs):
+            extensions["extension_dirs"] = f"{extension_dirs};{_SWARM_EXTENSION_DIR}"
+            changed = True
+    enabled = extensions.get("enabled")
+    if isinstance(enabled, list) and _UPDATER_EXTENSION_NAME not in {
+        str(item).strip() for item in enabled
+    }:
+        enabled.append(_UPDATER_EXTENSION_NAME)
+        changed = True
+    return changed
 
 
 _LEGACY_UPDATER_MIGRATED_KEY = "_legacy_migrated"
@@ -1961,7 +1923,6 @@ def prepare_workspace(
     # ----- copy runtime dirs -----
     agent_sessions = agent_root / "sessions"
     (agent_root / ".checkpoint").mkdir(parents=True, exist_ok=True)
-    (agent_root / ".logs").mkdir(parents=True, exist_ok=True)
 
     # ----- DeepAgent workspace (standard DeepAgents schema) -----
     deepagent_workspace = agent_root / "workspace"
@@ -2403,6 +2364,13 @@ def prepare_runtime_workspace(
         prepare_workspace(overwrite=False, workspace_dir=workspace_dir, migrate_config=False)
         if config_missing and config_file.is_file():
             _paths.reset_path_caches()
+
+    # config/runtime_state 兼容链补建：迁移建链时刻 config/ 尚未由 prepare_workspace
+    # 播种（全新安装的唯一一次迁移先于本函数的播种步骤），而迁移进程内缓存与
+    # READY=1 子进程跳过使"播种后的下一次迁移"不存在——打包桌面流中该兼容链
+    # 会永久缺失。config 落地后在此显式补建（幂等：已指向正确时为 no-op），
+    # 降级 0.2.10 后老版本按 config/runtime_state 读写会话运行态才不分叉。
+    _paths.ensure_config_runtime_state_compat_link(workspace_dir)
 
     if migrate_config:
         ensure_config_migrated_from_template(workspace_dir)
@@ -3282,7 +3250,7 @@ def append_jsonl_log(
 
 
 def configure_openjiuwen_runtime_logging() -> None:
-    """Point openjiuwen_runtime file logs at the current log directory.
+    """Point openjiuwen_runtime file logs at ``logs/runtime``.
 
     The SDK resolves its file handler relative to the process cwd. Call this
     before the first ``get_logger()``. Failures are logged and swallowed.
@@ -3290,78 +3258,608 @@ def configure_openjiuwen_runtime_logging() -> None:
     try:
         from openjiuwen_runtime.foundation.log import setup_logging
 
-        setup_logging(
-            log_file=str(_paths.get_logs_dir() / "runtime" / "openjiuwen_runtime.log")
-        )
+        log_file = _paths.get_runtime_logs_dir() / "openjiuwen_runtime.log"
+        setup_logging(log_file=str(log_file))
+        # The package decides the level of its own log; the level configured for this file is set afterwards.
+        _set_file_handlers_level(log_file, _paths.configured_log_levels().of("runtime", "openjiuwen_runtime"))
     except Exception as exc:  # noqa: BLE001
         logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)
 
 
-def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> bool:
-    """Point openjiwen core logs at the current log directory.
+def _set_file_handlers_level(log_file: Path, level: int) -> None:
+    """Set the level of the file handlers on the root logger that write ``log_file``.
 
-    When ``config/logging.yaml`` exists it is loaded as-is. Otherwise a
-    built-in config writes under :func:`_paths.get_logs_dir`. Failures are logged
-    and swallowed.
+    A handler may sit inside the background queue of the Worker, so the handlers of a wrapper are looked at too.
+    """
+    target = os.path.normcase(os.path.abspath(os.fspath(log_file)))
+    for handler in logging.getLogger().handlers:
+        for candidate in getattr(handler, "handlers", (handler,)):
+            base = getattr(candidate, "baseFilename", None)
+            if base and os.path.normcase(os.path.abspath(base)) == target:
+                candidate.setLevel(level)
+
+
+def _jiuwen_log_files() -> dict[str, Path]:
+    """Return the file of each of the four jiuwenswarm logs.
+
+    ``gateway.log`` follows ``AGENTOS_GATEWAY_LOG_DIR``. When that directory
+    cannot be created or written, the file goes to ``logs/gateway/`` instead.
+    """
+    gateway_dir = _paths.get_gateway_log_dir()
+    if os.getenv(_GATEWAY_LOG_DIR_ENV, "").strip():
+        fallback = _paths.get_gateway_logs_dir()
+        try:
+            gateway_dir.mkdir(parents=True, exist_ok=True)
+            # The directory can exist and still not be writable.
+            probe = gateway_dir / ".write_probe"
+            probe.touch()
+            probe.unlink()
+        except OSError as exc:
+            print(
+                f"[jiuwenswarm] gateway log dir {gateway_dir} is not writable ({exc}); "
+                f"falling back to {fallback}",
+                file=sys.stderr,
+            )
+            gateway_dir = fallback
+    return {
+        "gateway": gateway_dir / "gateway.log",
+        "channel": _paths.get_channel_logs_dir() / "channel.log",
+        "agent_server": _paths.get_server_logs_dir() / "agent_server.log",
+        "permissions": _paths.get_server_logs_dir() / "permissions.log",
+    }
+
+
+def _jiuwen_log_sink_entries() -> dict[str, dict[str, Any]]:
+    """Return the four jiuwenswarm logs as openjiuwen logging categories, each with its own file."""
+    return {
+        _JIUWEN_LOG_SINKS[category]: {"log_file": str(path), "output": ["file"]}
+        for category, path in _jiuwen_log_files().items()
+    }
+
+
+def _openjiuwen_lock_dir() -> str:
+    """Return the directory of openjiuwen's log rotation lock files (``run/``)."""
+    return f"{_paths.get_run_dir()}/"
+
+
+def _packaged_core_logging_yaml() -> Path:
+    """Return the path of the packaged logging defaults."""
+    return _paths.find_package_root() / "resources" / "logging.yaml"
+
+
+def get_user_core_logging_yaml() -> Path | None:
+    """Return an existing user logging configuration, if any."""
+    logging_yaml = _paths.get_config_dir() / "logging.yaml"
+    if not logging_yaml.is_file() or logging_yaml.resolve() == _packaged_core_logging_yaml().resolve():
+        return None
+    return logging_yaml
+
+
+def load_default_core_logging_config(overrides: dict[str, Any]) -> dict[str, Any]:
+    """Load the packaged defaults and apply process-specific settings."""
+    from ruamel.yaml import YAML
+
+    content = _packaged_core_logging_yaml().read_text(encoding="utf-8")
+    defaults = YAML(typ="safe").load(content)["logging"]
+    return {**defaults, **overrides}
+
+
+def _build_openjiuwen_log_config(
+    log_dir: Path,
+    *,
+    log_file: str,
+    output: Sequence[str],
+    level: str | int,
+) -> dict[str, Any]:
+    """Return openjiuwen's logging configuration for this process.
+
+    Besides the settings of openjiuwen's own logs, it always carries the four
+    jiuwenswarm logs with their files, and the directory of the rotation lock
+    files.
+    """
+    return load_default_core_logging_config({
+        "level": level,
+        "log_path": f"{log_dir}/",
+        "log_file": log_file,
+        "output": list(output),
+        "loggers": _jiuwen_log_sink_entries(),
+        "lock_path": _openjiuwen_lock_dir(),
+    })
+
+
+def _apply_openjiuwen_log_config(config: dict[str, Any]) -> None:
+    """Apply a built-in openjiuwen logging configuration.
+
+    An older openjiuwen does not know the ``lock_path`` key, nor a file of a
+    category in ``loggers``. The configuration is then applied without these
+    two keys: the four jiuwenswarm logs get their file handlers built directly
+    instead (see :func:`_jiuwen_file_handler`).
+    """
+    from openjiuwen.core.common.logging.log_config import configure_log_config
+
+    try:
+        configure_log_config(config)
+    except Exception:  # noqa: BLE001 - retried without the keys an older openjiuwen rejects
+        configure_log_config({key: value for key, value in config.items() if key not in ("lock_path", "loggers")})
+
+
+def configure_openjiuwen_logging(
+    log_dir: Path,
+    *,
+    log_file: str = "jiuwen.log",
+    output: Sequence[str] = ("console", "file"),
+    harness_level: str | None = None,
+    suppress_level: int | None = None,
+) -> bool:
+    """Configure openjiuwen's logging for this process.
+
+    Every place that configures openjiuwen's logging calls this function, so
+    openjiuwen's own logs and the four jiuwenswarm logs are always configured
+    together. The level rule is unchanged: a level assigned by the enterprise
+    edition comes first, then ``config/logging.yaml`` when the user has one,
+    otherwise the built-in configuration.
 
     Args:
-        suppress_level: Level applied to every core logger when the user does
-            not manage ``logging.yaml``. ``None`` leaves the built-in level.
+        log_dir: Directory of openjiuwen's own logs in this process.
+        log_file: File name of openjiuwen's common category.
+        output: Where openjiuwen's own logs go: any of ``console`` and ``file``.
+        harness_level: Validated level from the service's enterprise logging policy.
+        suppress_level: Level applied to openjiuwen's own loggers when neither
+            the enterprise edition nor ``config/logging.yaml`` sets the level.
 
     Returns:
-        True when the user's ``logging.yaml`` was applied.
+        True when the user's ``config/logging.yaml`` was applied.
+
+    Only one thread runs this function at a time, and it does not interleave with
+    building the file handlers at the first log line of the process
+    (``_jiuwen_log_setup_lock``).
     """
-    user_managed = False
-    logging_yaml = _paths.get_config_dir() / "logging.yaml"
-    if logging_yaml.exists():
+    with _jiuwen_log_setup_lock:
         try:
-            from openjiuwen.core.common.logging.log_config import configure_log
+            # Every reconfiguration of openjiuwen's logging rebuilds the file handlers below.
+            _install_jiuwen_log_reset_guard()
+        except Exception as exc:  # noqa: BLE001 - logging setup must not block the process
+            logger.warning("openjiuwen logging is not available: %s", exc)
+            return False
+        logging_yaml = get_user_core_logging_yaml() if harness_level is None else None
+        user_managed = False
+        if logging_yaml is not None:
+            try:
+                from openjiuwen.core.common.logging.log_config import configure_log
 
-            configure_log(str(logging_yaml))
-            user_managed = True
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "openjiwen core logging: failed to load %s; using built-in config: %s",
-                logging_yaml,
-                exc,
-            )
-    if not user_managed:
-        try:
-            from openjiuwen.core.common.logging.log_config import configure_log_config
-
-            configure_log_config({
-                "backend": "default",
-                "level": "INFO",
-                "log_path": f"{_paths.get_logs_dir() / 'core'}/",
-                "log_file": "jiuwen.log",
-                "output": ["console", "file"],
-                "structured_output_format": "json",
-                "interface_log_file": "interface/jiuwen_interface.log",
-                "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
-                "performance_log_file": "performance/jiuwen_performance.log",
-            })
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("openjiwen core logging bootstrap failed: %s", exc)
-        if suppress_level is not None:
+                configure_log(str(logging_yaml))
+                user_managed = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "openjiuwen logging.yaml config failed (%s); using built-in config: %s",
+                    logging_yaml,
+                    exc,
+                )
+        if not user_managed:
+            try:
+                _apply_openjiuwen_log_config(_build_openjiuwen_log_config(
+                    log_dir, log_file=log_file, output=output, level=harness_level or "INFO",
+                ))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("openjiuwen core logging bootstrap failed: %s", exc)
+        if not user_managed and suppress_level is not None and harness_level is None:
             from openjiuwen.core.common.logging import LogManager
 
+            jiuwen_sinks = set(_JIUWEN_LOG_SINKS.values())
             for core_logger in LogManager.get_all_loggers().values():
-                core_logger.set_level(suppress_level)
-    return user_managed
+                if getattr(core_logger, "log_type", None) not in jiuwen_sinks:
+                    core_logger.set_level(suppress_level)
+        _set_openjiuwen_file_levels_of_existing_loggers()
+        return user_managed
 
 
-def get_gateway_log_dir() -> Optional[Path]:
-    """获取 gateway 独立日志目录；未配置时返回 ``None``（与其它日志同目录）。
+# Whether the file handlers of the four jiuwenswarm logs were built for the first line of the process.
+_jiuwen_log_files_bound = False
+# The thread that is building them right now, or None.
+_jiuwen_log_files_building: Optional[int] = None
 
-    gateway.log 及其轮转归档文件可独立存放于该目录，与其它组件日志
-    （channel.log / agent_server.log / full.log 位于 ``agent/.logs``）分离。
-    通过环境变量 ``AGENTOS_GATEWAY_LOG_DIR`` 指定（如 Linux 部署的
-    ``/var/log/agentos``）；服务可能运行于 Windows 等系统，代码中不设默认值。
+# The handler of each jiuwenswarm log on the ``jiuwenswarm`` logger, by category.
+_jiuwen_log_handlers: dict[str, logging.Handler] = {}
+
+
+class _JiuwenLogFileHandler(logging.Handler):
+    """The handler of one jiuwenswarm log on the ``jiuwenswarm`` logger.
+
+    Importing this module must not load openjiuwen: the AgentServer front and
+    several tools import it without using openjiuwen at all. The file handlers
+    are created by openjiuwen's LogManager, so the one of this log is built when
+    the first line is written, and again whenever openjiuwen's logging is
+    configured again. This handler is never taken off the logger, and the file
+    handlers are replaced as one set: writing a line takes no lock and does not
+    wait for a replacement, and the line is written exactly once also while the
+    file handlers are being replaced.
     """
-    env_dir = os.getenv(_GATEWAY_LOG_DIR_ENV, "").strip()
-    if env_dir:
-        return Path(env_dir)
+
+    def __init__(self, category: str) -> None:
+        super().__init__(level=_jiuwen_log_levels[category])
+        self.category = category
+        self.addFilter(_LogCategoryFilter(category))
+        self.addFilter(SensitiveDataFilter())
+
+    def handle(self, record: logging.LogRecord) -> bool:
+        if not self.filter(record):
+            return False
+        try:
+            if not _jiuwen_log_files_bound:
+                _wait_for_jiuwen_log_files()
+            # The file handlers of one moment: the whole set from before, or the whole
+            # set from after openjiuwen's logging was configured again.
+            file_handler = _jiuwen_file_handlers.get(self.category)
+            if file_handler is not None and record.levelno >= file_handler.level:
+                # A file handler openjiuwen closed in the meantime, because its logging
+                # was configured again, opens its file again for this line.
+                file_handler.handle(record)
+        except Exception:  # noqa: BLE001 - logging must not break the code that logs
+            self.handleError(record)
+        return True
+
+    def close(self) -> None:
+        """Keep this handler usable: it has nothing to close.
+
+        openjiuwen closes every handler of the logger named ``common`` whenever it builds its
+        own logger of that name. The handler of permissions.log is on that logger when the
+        common category does not propagate (see :func:`_attach_jiuwen_file_handlers`).
+        openjiuwen closes the file handlers.
+        """
+
+
+def _wait_for_jiuwen_log_files() -> None:
+    """Make sure the file handlers of the four jiuwenswarm logs exist before a line is written to them.
+
+    The first line written in the process builds them, which loads and configures
+    openjiuwen. The other threads wait for that once per process. A line the
+    building thread writes meanwhile goes on without waiting, so that building
+    them cannot call itself.
+    """
+    global _jiuwen_log_files_bound, _jiuwen_log_files_building
+    if threading.get_ident() == _jiuwen_log_files_building:
+        return
+    with _jiuwen_log_setup_lock:
+        if _jiuwen_log_files_bound:
+            return
+        _jiuwen_log_files_building = threading.get_ident()
+        try:
+            _install_jiuwen_log_reset_guard()
+            _configure_openjiuwen_at_startup()
+        except Exception as exc:  # noqa: BLE001 - the console keeps working without the log files
+            logger.warning(
+                "openjiuwen logging could not be configured; jiuwenswarm logs go to the console only: %s", exc
+            )
+            _detach_jiuwen_file_handlers()
+        finally:
+            _jiuwen_log_files_building = None
+            _jiuwen_log_files_bound = True
+
+
+def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> bool:
+    """Point openjiuwen's logs at the Worker's log directory when the Worker starts."""
+    return configure_openjiuwen_logging(_paths.get_worker_logs_dir(), suppress_level=suppress_level)
+
+
+# The file handler of each jiuwenswarm log, built by openjiuwen for that log, and the openjiuwen
+# logger that owns it. The handler of the log on the ``jiuwenswarm`` logger writes to it.
+_jiuwen_file_handlers: dict[str, logging.Handler] = {}
+_jiuwen_sink_loggers: dict[str, Any] = {}
+# Level of each jiuwenswarm log from config.yaml, applied to its handlers.
+_jiuwen_log_levels: dict[str, int] = dict.fromkeys(_JIUWEN_LOG_SINKS, logging.INFO)
+
+# Only one thread at a time sets up the four jiuwenswarm logs. A service can configure
+# openjiuwen's logging from one thread while another thread writes the first
+# log line of the process, and openjiuwen's logging is configured again while
+# lines are being written (services do so when they start). Left alone, two
+# threads each build their own file handlers and a line reaches its file twice.
+# Writing a line does not take this lock: a line only reads the file handlers
+# that are current, and they are replaced as one set.
+_jiuwen_log_setup_lock = threading.RLock()
+
+
+def _jiuwen_file_handler(sink: str) -> tuple[logging.Handler, Any]:
+    """Return the file handler openjiuwen's LogManager has for one jiuwenswarm log.
+
+    The handler comes from the logger openjiuwen built for the category, as long
+    as that logger writes to the file the log has now. Otherwise the logger is
+    built directly with that file.
+    """
+    from openjiuwen.core.common.logging import LogManager
+    from openjiuwen.core.common.logging.log_config import get_log_config_snapshot, log_config
+
+    log_file = str(_jiuwen_log_sink_entries()[sink]["log_file"])
+    sink_logger = None
+    handler = None
+    entry = (get_log_config_snapshot().get("loggers") or {}).get(sink)
+    if isinstance(entry, dict) and "log_file" in entry:
+        sink_logger = LogManager.get_logger(sink)
+        handler = _file_handler_of(sink_logger)
+    if handler is not None and os.path.normcase(os.path.abspath(handler.baseFilename)) == os.path.normcase(
+        os.path.abspath(log_file)
+    ):
+        return handler, sink_logger
+
+    # Build the logger directly: either the active configuration cannot hold this
+    # category (for example because it selects another logging backend or is an
+    # older openjiuwen), or the logger openjiuwen built earlier still writes to
+    # another file.
+    from openjiuwen.core.common.logging.default.default_impl import DefaultLogger
+
+    sink_logger = DefaultLogger(sink, log_config.get_logger_config(
+        sink,
+        backend="default",
+        log_file=log_file,
+        output=["file"],
+        lock_path=_openjiuwen_lock_dir(),
+    ))
+    LogManager.register_logger(sink, sink_logger)
+    handler = _file_handler_of(sink_logger)
+    if handler is None:
+        raise RuntimeError(f"openjiuwen built no file handler for '{sink}'")
+    return handler, sink_logger
+
+
+def _file_handler_of(sink_logger: Any) -> Optional[logging.Handler]:
+    """Return the file handler of an openjiuwen logger.
+
+    openjiuwen wraps a logger's handlers when the Worker writes them from its
+    background thread, so the file handler is also looked up inside that wrapper.
+    """
+    for handler in sink_logger.logger().handlers:
+        for target in getattr(handler, "handlers", (handler,)):
+            if isinstance(target, logging.FileHandler):
+                return target
     return None
+
+
+def _detach_jiuwen_file_handlers() -> None:
+    """Forget the file handlers built so far for the four jiuwenswarm logs.
+
+    The handlers of the four logs stay on the ``jiuwenswarm`` logger. Their
+    lines are not written to files until file handlers are built again.
+    """
+    global _jiuwen_file_handlers, _jiuwen_sink_loggers
+    _jiuwen_file_handlers = {}
+    _jiuwen_sink_loggers = {}
+
+
+def _attach_jiuwen_file_handlers() -> None:
+    """Build the file handlers openjiuwen has for the four jiuwenswarm logs.
+
+    From now on the handlers of the four logs on the ``jiuwenswarm`` logger
+    write to these file handlers. The level of each log chosen at runtime, for
+    example in the log panel, is applied to them.
+
+    Only one thread does this at a time (``_jiuwen_log_setup_lock``). The new
+    file handlers are built first and replace the previous ones in one step, so
+    writing a line does not wait for this: a line is written either by the file
+    handlers that were there before or by the new ones, never by both and never
+    by none. A line that took the previous ones is still written, because a
+    file handler openjiuwen closed in the meantime opens its file again.
+    """
+    global _jiuwen_file_handlers, _jiuwen_sink_loggers
+    with _jiuwen_log_setup_lock:
+        from jiuwenswarm.common.background_logging import unwrap_log_handlers, wrap_log_handlers
+
+        line_format = logging.Formatter(_LOG_LINE_FORMAT, datefmt=_LOG_DATE_FORMAT)
+        built: dict[str, logging.Handler] = {}
+        owners: dict[str, Any] = {}
+        for category, sink in _JIUWEN_LOG_SINKS.items():
+            try:
+                file_handler, sink_logger = _jiuwen_file_handler(sink)
+                file_handler.setFormatter(line_format)
+                file_handler.setLevel(_jiuwen_log_levels[category])
+                sink_logger.set_level(file_handler.level)
+                built[category] = file_handler
+                owners[category] = sink_logger
+            except Exception as exc:  # noqa: BLE001 - the other logs and the console keep working
+                logger.warning("the jiuwenswarm %s log is not written to a file: %s", category, exc)
+
+        # From now on lines go to the new file handlers. This one assignment replaces
+        # the whole set, so a line being written in another thread is not affected.
+        _jiuwen_file_handlers = built
+        _jiuwen_sink_loggers = owners
+
+        # openjiuwen 的权限检查结果打在名为 common 的 logger 上。openjiuwen 上面初始化时会重建这个 logger，
+        # 所以在这里再把它挂到中转 logger 下面；permissions 的 handler 在中转 logger 上。
+        common = logging.getLogger("common")
+        common.parent = logging.getLogger(_OPENJIUWEN_COMMON_RELAY)
+        permissions = _jiuwen_log_handlers.get("permissions")
+        if permissions is not None and not common.propagate:
+            # 只有配置了 common 类别不向上传递（propagate: false）时，它的日志才到不了中转 logger。
+            # 这时 handler 挂在它自己身上；openjiuwen 每次重建这个 logger 都会把它拿掉，所以在这里再挂上。
+            # Worker 里它要放进后台写日志的队列代理。
+            if not any(permissions in getattr(h, "handlers", (h,)) for h in common.handlers):
+                common.addHandler(permissions)
+                wrap_log_handlers(common)
+        elif permissions is not None:
+            unwrap_log_handlers(common, (permissions,))
+
+
+def _restore_jiuwen_log_sinks() -> None:
+    """Put the four jiuwenswarm logs back after openjiuwen rebuilt its loggers.
+
+    openjiuwen drops all of its loggers whenever its logging is configured again,
+    and not every configuration comes from :func:`configure_openjiuwen_logging`
+    (the gateway package has its own). The four categories are added back to
+    the active configuration, then new file handlers are built for them.
+    """
+    try:
+        from openjiuwen.core.common.logging.log_config import get_log_config_snapshot, log_config
+
+        config = get_log_config_snapshot()
+        if config.get("backend", "default") == "default":
+            loggers = dict(config.get("loggers") or {})
+            # The four logs always follow the directories of the current workspace.
+            loggers.update(_jiuwen_log_sink_entries())
+            lock_dir = _openjiuwen_lock_dir()
+            if loggers != config.get("loggers") or config.get("lock_path") != lock_dir:
+                try:
+                    log_config.load_from_dict({**config, "loggers": loggers, "lock_path": lock_dir})
+                except Exception:  # noqa: BLE001 - an older openjiuwen rejects these keys
+                    pass  # Its configuration stays as it is; the file handlers are built directly.
+        _attach_jiuwen_file_handlers()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("jiuwenswarm log files could not be reattached after openjiuwen logging changed: %s", exc)
+
+
+def _install_jiuwen_log_reset_guard() -> None:
+    """Make the four jiuwenswarm logs survive every reconfiguration of openjiuwen's logging."""
+    from openjiuwen.core.common.logging.manager import LogManager
+
+    _install_openjiuwen_file_level_guard()
+
+    original_reset = LogManager.reset
+    if getattr(original_reset, "jiuwen_log_sinks_guard", False):
+        return
+
+    @functools.wraps(original_reset)
+    def reset(cls: type) -> None:
+        # openjiuwen closes the file handlers of the four jiuwenswarm logs here.
+        # Nothing else sets up the four logs until the new file handlers are in place.
+        with _jiuwen_log_setup_lock:
+            original_reset()
+            _restore_jiuwen_log_sinks()
+
+    reset.jiuwen_log_sinks_guard = True
+    LogManager.reset = classmethod(reset)  # type: ignore[method-assign]
+
+
+# The Worker keeps the results of permission checks out of the file of openjiuwen's common category:
+# they belong to permissions.log only, as before the logs were split by service.
+_permission_results_only_in_their_log = False
+
+
+class _NotAPermissionResult(logging.Filter):
+    """Keep the results of permission checks (lines that start with ``[PermissionEngine]``) out of a handler."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.msg
+        return not (isinstance(message, str) and message.startswith(_PERMISSION_ENGINE_PREFIX))
+
+
+def _keep_permission_results_out_of(core_logger: Any) -> None:
+    """Put the filter on the file handler of openjiuwen's common logger, in a process that asked for it."""
+    if not _permission_results_only_in_their_log:
+        return
+    try:
+        handler = _file_handler_of(core_logger)
+        if handler is not None and not any(isinstance(item, _NotAPermissionResult) for item in handler.filters):
+            handler.addFilter(_NotAPermissionResult())
+    except Exception:  # noqa: BLE001 - logging must not break the code that logs
+        pass
+
+
+def keep_permission_results_out_of_the_common_file() -> None:
+    """The results of permission checks go to permissions.log only, not to the file of the common category.
+
+    openjiuwen writes them through its logger of the common category, whose file handler writes the file
+    of that category in this process (``worker\\jiuwen.log`` in the Worker). From now on that handler skips
+    these lines, also when openjiuwen builds the logger again. The lines reach permissions.log through
+    the jiuwenswarm log handlers (see ``_attach_jiuwen_file_handlers``).
+    """
+    global _permission_results_only_in_their_log
+    _permission_results_only_in_their_log = True
+    try:
+        from openjiuwen.core.common.logging import LogManager
+
+        if getattr(LogManager, "_initialized", False):
+            _keep_permission_results_out_of(LogManager.get_all_loggers().get("common"))
+    except Exception:  # noqa: BLE001
+        logger.warning("the results of permission checks could not be kept out of jiuwen.log", exc_info=True)
+
+
+def _set_openjiuwen_file_level(log_type: str, core_logger: Any) -> None:
+    """Give the file handler of one openjiuwen logger the level its log file has in config.yaml.
+
+    The level is looked up by the file the handler writes to, not by the name of the category: the same
+    category writes different files in different processes. It is set on the file handler only, so the
+    console output of the logger does not change. The four jiuwenswarm logs are left alone here; their
+    level is set by ``_attach_jiuwen_file_handlers``.
+    """
+    if log_type in _JIUWEN_LOG_SINKS.values():
+        return
+    try:
+        handler = _file_handler_of(core_logger)
+        if handler is None:
+            return
+        from jiuwenswarm.common.paths import log_level_for_file
+
+        level = log_level_for_file(handler.baseFilename)
+        if level is not None:
+            handler.setLevel(level)
+    except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
+        pass
+
+
+def _install_openjiuwen_file_level_guard() -> None:
+    """Give every openjiuwen logger its file level when the logger is built.
+
+    openjiuwen builds a logger the first time its category is used, so the levels cannot all be set when
+    its logging is configured. ``LogManager.get_logger()`` is wrapped instead: the file handler gets its
+    level right after it is built, also when openjiuwen's logging is configured again and the loggers are
+    built anew. The loggers that exist already are handled here.
+    """
+    from openjiuwen.core.common.logging.manager import LogManager
+
+    original = LogManager.get_logger.__func__
+    if getattr(original, "jiuwen_file_level_guard", False):
+        return
+
+    @functools.wraps(original)
+    def get_logger(cls: type, log_type: str) -> Any:
+        core_logger = original(cls, log_type)
+        _set_openjiuwen_file_level(log_type, core_logger)
+        if log_type == "common":
+            _keep_permission_results_out_of(core_logger)
+        return core_logger
+
+    get_logger.jiuwen_file_level_guard = True
+    LogManager.get_logger = classmethod(get_logger)  # type: ignore[method-assign]
+    _set_openjiuwen_file_levels_of_existing_loggers()
+
+
+def _set_openjiuwen_file_levels_of_existing_loggers() -> None:
+    """Give the file handlers of the openjiuwen loggers that exist now their level.
+
+    Loggers are usually built through ``LogManager.get_logger()``. The ones openjiuwen built itself when it was
+    initialized are handled here, so this runs after its logging was configured and when the guard is installed.
+
+    ``get_all_loggers()`` initializes openjiuwen with the configuration active at that moment. When none has
+    been applied yet that is its built-in default, whose files are created relative to the working directory.
+    Loggers only exist once openjiuwen was initialized, so there is nothing to do until then.
+    """
+    from openjiuwen.core.common.logging.manager import LogManager
+
+    if not getattr(LogManager, "_initialized", False):
+        return
+    try:
+        for log_type, core_logger in LogManager.get_all_loggers().items():
+            _set_openjiuwen_file_level(log_type, core_logger)
+    except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
+        pass
+
+
+def _configure_openjiuwen_at_startup() -> None:
+    """Configure openjiuwen's logging before openjiuwen is first used in this process.
+
+    Left alone, openjiuwen's default configuration writes its first lines
+    relative to the working directory of the process. A process that never
+    says where openjiuwen's logs belong gets them on the console only; the
+    entries that know call :func:`configure_openjiuwen_logging` with their
+    directory.
+    """
+    from openjiuwen.core.common.logging.log_config import LogConfig, get_log_config_snapshot
+
+    config = get_log_config_snapshot()
+    if config == LogConfig().get_snapshot():
+        _apply_openjiuwen_log_config(_build_openjiuwen_log_config(
+            _paths.get_logs_dir(), log_file="jiuwen.log", output=("console",), level="INFO",
+        ))
+    else:
+        # openjiuwen's logging was configured before this module was imported.
+        _restore_jiuwen_log_sinks()
 
 
 def get_xy_tmp_dir() -> Path:
@@ -3796,13 +4294,6 @@ class SensitiveDataFilter(logging.Filter):
         return True
 
 
-class JsonOnlyFormatter(logging.Formatter):
-    """只输出message内容，不添加任何前缀（时间戳、级别、logger名）"""
-
-    def format(self, record: logging.LogRecord) -> str:
-        return record.getMessage()
-
-
 # 源头脱敏是否已安装（全局，避免重复设置 LogRecordFactory）。
 _source_record_masking_installed = False
 # 源头脱敏失败计数（脱敏异常时递增；运维可通过此值监控脱敏失效，避免静默泄露）。
@@ -3844,6 +4335,10 @@ def install_source_record_masking() -> None:
             _source_masking_failures += 1
             # The record already carries fixed safe summaries. Do not retry
             # raw formatting or perform synchronous diagnostic IO here.
+        # 在创建记录时算好它属于哪个日志、带上哪些关联键。Worker 的日志由后台
+        # 线程写出，到那时已经取不到请求的上下文，所以不能等到写文件时再算。
+        _stamp_log_categories(record)
+        record.jiuwen_context = correlation_keys()
         return record
 
     logging.setLogRecordFactory(_sanitizing_record_factory)
@@ -3901,18 +4396,17 @@ def _reconfigure_stdio_utf8() -> None:
 
 
 def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
-    """配置 ``jiuwenswarm`` 根日志：控制台 + 分组件文件 + 汇总 full.log（不含 gateway）。
+    """配置 ``jiuwenswarm`` 根日志：控制台，加上四个按类别分的日志文件。
 
-    各模块应使用 ``logging.getLogger(__name__)``，分文件规则：
-    - ``jiuwenswarm.channel.*`` → channel.log
-    - ``jiuwenswarm.agents.*`` 或 ``jiuwenswarm.server.*`` → agent_server.log
-    - 其余 ``jiuwenswarm.*``（含 ``jiuwenswarm.app``、gateway、evolution、utils 等）→ gateway.log
+    各模块应使用 ``logging.getLogger(__name__)``，按 logger 名分文件：
+    - ``jiuwenswarm.channels.*`` → ``logs/channel/channel.log``
+    - ``jiuwenswarm.agents.*``、``jiuwenswarm.server.*`` → ``logs/server/agent_server.log``
+    - 权限相关的日志 → ``logs/server/permissions.log``，同时写进 ``agent_server.log``
+    - 其余 ``jiuwenswarm.*``（含 ``jiuwenswarm.app``、gateway、evolution、utils 等）→ ``gateway.log``
 
-    channel / agent_server（含 permissions）日志同时汇总写入 ``full.log``；
-    gateway 日志**不写入** full.log（无论 gateway.log 是否独立目录）。输出目录：
-    ``~/.jiuwenswarm/agent/.logs/``；gateway.log 默认同目录，可通过环境变量
-    ``AGENTOS_GATEWAY_LOG_DIR`` 指定独立目录（如 Linux 部署的 ``/var/log/agentos``；
-    目录不可写时降级回 ``agent/.logs``）。
+    这四个文件的 handler 由 agentcore 的 LogManager 创建，写入 ``数据目录/logs/`` 下各自的
+    目录；每个日志从空文件开始写，行格式和轮转规则与其他主要日志相同。
+    ``gateway.log`` 可以通过环境变量 ``AGENTOS_GATEWAY_LOG_DIR`` 指定独立目录。
 
     级别由 ``config.yaml`` 的 ``logging`` 段控制；环境变量 ``LOG_LEVEL`` 仅覆盖**控制台**级别
     （``log_level`` 参数为 ``None`` 时）。若传入 ``log_level``（如单测），则控制台与各文件级别均为该值。
@@ -3920,9 +4414,6 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
     install_runtime_log_filter()
     # 必须在创建 StreamHandler 之前完成：cp1252 → UTF-8，否则中文日志会触发 UnicodeEncodeError。
     _reconfigure_stdio_utf8()
-    logs_root = _paths.get_logs_dir()
-    logs_root.mkdir(parents=True, exist_ok=True)
-
     levels = _resolve_logging_levels(log_level)
 
     root = logging.getLogger("jiuwenswarm")
@@ -3939,9 +4430,17 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
         ):
             logging.getLogger(name).setLevel(max(logging.WARNING, levels.logger))
     root.propagate = False
+    _detach_jiuwen_file_handlers()
     for handler in root.handlers[:]:
         handler.close()
         root.removeHandler(handler)
+    from jiuwenswarm.common.background_logging import unwrap_log_handlers, wrap_log_handlers
+
+    # 上一次设置留下的 permissions handler 也去掉，否则权限相关的日志会写多遍。
+    previous = _jiuwen_log_handlers.get("permissions")
+    if previous is not None:
+        unwrap_log_handlers(logging.getLogger(_OPENJIUWEN_COMMON_RELAY), (previous,))
+        unwrap_log_handlers(logging.getLogger("common"), (previous,))
 
     # gateway 已拆为独立包 agent_gateway，其模块 logger（``agent_gateway.*``）
     # 不在 ``jiuwenswarm`` 命名空间之下——std logging 无 reparent 机制，显式挂回
@@ -3952,88 +4451,62 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
         gateway_logger.propagate = True
         gateway_logger.parent = root
 
-    formatter = logging.Formatter(
-        fmt="%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    privacy_filter = SensitiveDataFilter()
-
-    def _add_rotating(
-        filename: str,
-        level: int,
-        name_filter: Optional[logging.Filter] = None,
-        custom_formatter: Optional[logging.Formatter] = None,
-        target_dir: Optional[Path] = None,
-    ) -> None:
-        base_dir = target_dir if target_dir is not None else logs_root
-        h = SafeRotatingFileHandler(
-            filename=base_dir / filename,
-            maxBytes=_LOG_FILE_MAX_BYTES,
-            backupCount=_LOG_FILE_BACKUP_COUNT,
-            encoding="utf-8",
-        )
-        h.setLevel(level)
-        h.setFormatter(custom_formatter if custom_formatter is not None else formatter)
-        if name_filter is not None:
-            h.addFilter(name_filter)
-        h.addFilter(privacy_filter)
-        root.addHandler(h)
-
-    # gateway 日志独立目录（仅当环境变量 AGENTOS_GATEWAY_LOG_DIR 指定时启用），
-    # 轮转归档同样落在该目录。目录不可创建/不可写时降级回 logs_root，
-    # 避免日志目录权限问题导致服务无法启动。
-    gateway_log_dir = get_gateway_log_dir()
-    if gateway_log_dir is not None:
-        try:
-            gateway_log_dir.mkdir(parents=True, exist_ok=True)
-            # 探测可写性（部分场景目录存在但无写权限）
-            _probe = gateway_log_dir / ".write_probe"
-            _probe.touch()
-            _probe.unlink()
-        except OSError as exc:
-            print(
-                f"[jiuwenswarm] gateway log dir {gateway_log_dir} is not writable ({exc}); "
-                f"falling back to {logs_root}",
-                file=sys.stderr,
-            )
-            gateway_log_dir = None
-
-    _add_rotating("gateway.log", levels.gateway, _ComponentNameFilter("gateway"),
-        target_dir=gateway_log_dir)
-    _add_rotating("channel.log", levels.channel, _ComponentNameFilter("channel"))
-    _add_rotating("agent_server.log", levels.agent_server,
-        _CompositeFilter([_ComponentNameFilter("agent_server"), _ComponentNameFilter("permissions")]))
-    _add_rotating("full.log", levels.full, _ExcludeComponentFilter("gateway"))
-    json_formatter = JsonOnlyFormatter()
-    _add_rotating("permissions.log", levels.agent_server, _ComponentNameFilter("permissions"), json_formatter)
+    # openjiuwen 的权限日志同样不在 ``jiuwenswarm`` 名下，挂到它名下才能写进 permissions.log。
+    security_logger = logging.getLogger("openjiuwen.harness.security")
+    security_logger.propagate = True
+    security_logger.parent = root
 
     stream_handler = logging.StreamHandler()
     stream_handler.setLevel(levels.console)
-    stream_handler.setFormatter(formatter)
-    stream_handler.addFilter(privacy_filter)
+    stream_handler.setFormatter(logging.Formatter(_CONSOLE_LOG_FORMAT, datefmt=_LOG_DATE_FORMAT))
+    stream_handler.addFilter(SensitiveDataFilter())
     root.addHandler(stream_handler)
 
     # 源头脱敏：覆盖 jiuwenswarm 命名空间之外的第三方 logger（openjiuwen/openai/
     # httpx 等），在 LogRecord 创建时统一脱敏，保证任何来源的 api_key 都不明文落盘。
     install_source_record_masking()
-    from jiuwenswarm.common.background_logging import wrap_log_handlers
 
+    _jiuwen_log_levels.update(
+        gateway=levels.gateway,
+        channel=levels.channel,
+        agent_server=levels.agent_server,
+        permissions=levels.permissions,
+    )
+    # 四个日志文件的 handler 由 agentcore 的 LogManager 创建，导入本模块时不能加载 agentcore。
+    # 所以 logger 上每个日志放一个自己的 handler，进程写出第一条日志时才建写文件的那个；
+    # 之后 agentcore 每被配置一次，写文件的 handler 换成新的，logger 上的 handler 不动。
+    global _jiuwen_log_files_bound
+    _jiuwen_log_files_bound = False
+    _jiuwen_log_handlers.clear()
+    for category in _JIUWEN_LOG_SINKS:
+        handler = _JiuwenLogFileHandler(category)
+        _jiuwen_log_handlers[category] = handler
+        root.addHandler(handler)
+    # openjiuwen 的权限检查结果打在名为 common 的 logger 上，不在 jiuwenswarm 名下。permissions 的 handler
+    # 挂在中转 logger 上，再把 common 挂到它下面；这样 openjiuwen 清空 common 上的 handler 时不受影响。
+    relay = logging.getLogger(_OPENJIUWEN_COMMON_RELAY)
+    relay.addHandler(_jiuwen_log_handlers["permissions"])
+    logging.getLogger("common").parent = relay
+
+    # Worker 里日志文件由后台线程写。
     wrap_log_handlers(root)
+    wrap_log_handlers(relay)
     return root
 
 
-
-_FILE_HANDLER_LEVEL_MAP: dict[str, str] = {
-    "gateway.log": "gateway",
-    "gateway.json": "gateway",
-    "channel.log": "channel",
-    "channel.json": "channel",
-    "agent_server.log": "agent_server",
-    "agent_server.json": "agent_server",
-    "full.log": "full",
-    "full.json": "full",
-    "permissions.log": "agent_server",
-}
+def _apply_jiuwen_log_levels(level_by_category: dict[str, int]) -> None:
+    """Set the level of each jiuwenswarm log on its handler, its file handler and in openjiuwen's LogManager."""
+    for category, level in level_by_category.items():
+        _jiuwen_log_levels[category] = level
+        handler = _jiuwen_log_handlers.get(category)
+        if handler is not None:
+            handler.setLevel(level)
+        file_handler = _jiuwen_file_handlers.get(category)
+        if file_handler is not None:
+            file_handler.setLevel(level)
+        sink_logger = _jiuwen_sink_loggers.get(category)
+        if sink_logger is not None:
+            sink_logger.set_level(level)
 
 
 def update_log_levels(
@@ -4058,36 +4531,52 @@ def update_log_levels(
         levels = replace(levels, agent_server=_parse_log_level(agent_server, levels.agent_server))
     if full is not None:
         levels = replace(levels, full=_parse_log_level(full, levels.full))
+    if not levels.permissions_own:
+        # Without a level in config.yaml, permissions.log follows agent_server, including updates made here.
+        levels = replace(levels, permissions=levels.agent_server)
 
-    logger_level = min(levels.gateway, levels.channel, levels.agent_server, levels.full)
+    logger_level = min(levels.gateway, levels.channel, levels.agent_server, levels.full, levels.console)
     levels = replace(levels, logger=logger_level)
 
     root = logging.getLogger("jiuwenswarm")
     root.setLevel(levels.logger)
 
+    _apply_jiuwen_log_levels({
+        "gateway": levels.gateway,
+        "channel": levels.channel,
+        "agent_server": levels.agent_server,
+        "permissions": levels.permissions,
+    })
+
     from jiuwenswarm.common.background_logging import _QueuedHandler
 
-    def update_handler(h: logging.Handler) -> None:
-        if isinstance(h, _QueuedHandler):
-            for target in h.handlers:
-                update_handler(target)
-            h.setLevel(min(target.level for target in h.handlers))
-        elif isinstance(h, SafeRotatingFileHandler):
-            attr = _FILE_HANDLER_LEVEL_MAP.get(Path(h.baseFilename).name)
-            if attr is not None:
-                h.setLevel(getattr(levels, attr))
-        elif isinstance(h, logging.StreamHandler):
-            h.setLevel(levels.console)
+    def update_console_level(handler: logging.Handler) -> None:
+        # The Worker wraps the console handler in its background queue, so look inside.
+        if isinstance(handler, _QueuedHandler):
+            for sink in handler.handlers:
+                update_console_level(sink)
+            # 后台写队列按它包着的 handler 中最低的级别放行记录。
+            handler.setLevel(min(sink.level for sink in handler.handlers))
+        elif not isinstance(handler, logging.FileHandler) and isinstance(handler, logging.StreamHandler):
+            handler.setLevel(levels.console)
 
-    for h in root.handlers:
-        update_handler(h)
+    for handler in root.handlers:
+        update_console_level(handler)
     return root
+
+
+def _logging_level_value(value: Any, key: str) -> Any:
+    """The level a logging setting holds. When gateway or channel is written as its directory
+    section, the level is inside that section, under the same key."""
+    if isinstance(value, dict):
+        return value.get(key)
+    return value
 
 
 def _logging_config_row_to_dict(obj: dict[str, Any] | Any) -> dict[str, Any]:
     if isinstance(obj, dict):
         return {
-            key: obj.get(key, "INFO" if key == "level" else None)
+            key: _logging_level_value(obj.get(key, "INFO" if key == "level" else None), key)
             for key in LOGGING_LEVEL_FIELDS
         }
     return {

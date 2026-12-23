@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import logging
 import os
 
-from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_video_logs_dir
 from jiuwenswarm.common.utils import append_jsonl_log
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ def trace_task(event, **fields):
         **fields,
     }
     try:
-        path = get_user_workspace_dir() / "logs" / "duplex-task-trace.jsonl"
+        path = get_video_logs_dir() / "duplex-task-trace.jsonl"
         append_jsonl_log(path, record)
     except Exception:
         # Diagnostics must never change cancellation or dispatch semantics.

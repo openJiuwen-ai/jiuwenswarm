@@ -67,6 +67,7 @@ from jiuwenswarm.extensions_v2.manifest_io import (
     package_domain,
     read_manifest_document,
 )
+from jiuwenswarm.extensions_v2.webui_loading import selected_webui_versions
 from jiuwenswarm.server.runtime.extension_package_manager import (
     list_package_files,
     read_package_file,
@@ -811,7 +812,9 @@ def _encode_query_state(
     read is reported as ``requires: null`` in the response, while ``{}`` means
     the selected copy declares no dependency.
     """
-    blocked = masked_packages(store.shared.read())
+    store = containers.webui_snapshot(store)
+    data = store.shared.read()
+    blocked = masked_packages(data)
     records = []
     for record in store.packages():
         if package_id and record.package_id != package_id:
@@ -819,10 +822,13 @@ def _encode_query_state(
         if record.package_id in blocked or containers.matches_webui_copy(record, None):
             records.append(record)
     selected_ids = dict.fromkeys(record.package_id for record in records)
+    versions = {}
+    if records and data.get("schema_version") == STATE_VERSION:
+        versions = selected_webui_versions(resolve_install_dir(), data)
     packages = list(state.packages)
     unreadable: set[str] = set()
     for selected_id in selected_ids:
-        record = store.get(selected_id)
+        record = store.get(selected_id, versions.get(selected_id, ""))
         if record is None:
             continue
         if selected_id in blocked:
@@ -842,10 +848,11 @@ def _encode_query_state(
             requires = {}
             unreadable.add(selected_id)
             reason = {"message": f"{record.error}. {exc.message}" if record.error else exc.message}
+        active = containers.is_active_record(record)
         packages.append(PackageInstallState(
             package_id=record.package_id, domain=DOMAIN_WEBUI, process_id=None,
-            active_version=record.version if record.active else None, requires=requires,
-            status="success" if record.active else record.status, reason=reason,
+            active_version=record.version if active else None, requires=requires,
+            status="success" if active else record.status, reason=reason,
             pending={"version": record.version} if record.status == "pending" else None,
         ))
     # Derived fields must see the merged set, so encode once before replacing any value.

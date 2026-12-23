@@ -20,7 +20,6 @@ from jiuwenswarm.common.schema.designer_graph import (
     PIPELINE_CLIP,
     RUN_TRIGGER_SOURCE_LEADER,
     DesignerExecutionGraph,
-    apply_graph_patch,
     node_pipeline,
 )
 from jiuwenswarm.server.runtime.design.readiness import (
@@ -246,8 +245,11 @@ class StoreNodeSpawner:
             mark_clip_prompt_edits,
             mark_story_prompt_edits,
         )
+        from jiuwenswarm.server.runtime.designer.user_references import (
+            apply_reference_aware_patch,
+        )
 
-        updated = apply_graph_patch(graph, patch)
+        updated = apply_reference_aware_patch(graph, patch)
         # Compare resolved endpoints so node edits and reused edge IDs cannot add references.
         if _clip_links(updated) - _clip_links(graph):
             raise ValueError(

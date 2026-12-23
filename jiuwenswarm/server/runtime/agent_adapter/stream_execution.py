@@ -472,6 +472,8 @@ class StreamExecutionService:
                 reconcile_kwargs["model_selection"] = params["model_selection"]
             if "moa_enabled" in params:
                 reconcile_kwargs["moa_enabled"] = params["moa_enabled"]
+            if "moa_model_enabled" in params:
+                reconcile_kwargs["moa_model_enabled"] = params["moa_model_enabled"]
             moa_access = getattr(adapter, "moa_access_kwargs", None)
             if callable(moa_access):
                 reconcile_kwargs.update(moa_access(request))

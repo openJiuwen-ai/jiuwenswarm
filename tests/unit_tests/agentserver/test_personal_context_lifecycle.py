@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ast
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,11 @@ AGENT_WS_SERVER_PATH = (
 class _FakePersonalContextHost:
     instances: list["_FakePersonalContextHost"] = []
 
-    def __init__(self, *, home: str | Path) -> None:
+    def __init__(
+        self, *, home: str | Path, foreground_busy: Callable[[], bool] | None = None
+    ) -> None:
         self.home = Path(home)
+        self.foreground_busy = foreground_busy
         self.events: list[tuple[str, object]] = []
         self.runtime_enabled = False
         self.__class__.instances.append(self)
@@ -124,6 +128,18 @@ async def test_agentserver_constructs_one_host_at_deployment_data_home(
     assert (
         server._personal_context_host is host is _FakePersonalContextHost.instances[0]
     )  # pylint: disable=protected-access
+
+    assert host.foreground_busy is not None
+    assert not host.foreground_busy()
+    release = asyncio.Event()
+    stream = asyncio.create_task(release.wait())
+    monkeypatch.setitem(server._session_stream_tasks, "maintenance-probe", {stream: asyncio.Event()})
+    try:
+        assert host.foreground_busy()
+    finally:
+        release.set()
+        await stream
+    assert not host.foreground_busy()
 
 
 @pytest.mark.asyncio

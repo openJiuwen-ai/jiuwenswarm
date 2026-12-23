@@ -334,11 +334,11 @@ function resolveFileDownloadSecret(): string | null {
   const envSecret = process.env.JIUWENSWARM_FILE_DOWNLOAD_SECRET
   if (envSecret && envSecret.length >= 32) return envSecret
 
-  const workspace = process.env.JIUWENSWARM_WORKSPACE || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
+  const workspace = process.env.JIUWENSWARM_WORKSPACE || process.env.JIUWENSWARM_DATA_DIR || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
   const secretPath = path.join(workspace, 'config', '.file_download_secret')
   try {
     const secret = fs.readFileSync(secretPath, 'utf8').trim()
-    return secret.length >= 32 ? secret : null
+    return secret.length >= 32 && !secret.startsWith('sg://') ? secret : null
   } catch {
     return null
   }
@@ -1955,6 +1955,8 @@ function devFileContentApi(): Plugin {
   }
 }
 
+const serviceRequest = /^\/ws\/webui-service\/requests(?:\?|$)/;
+
 /** Start app_web for the routes delegated by Vite, or reuse the launcher's Web server. */
 function devWebAccess(): Plugin {
   let stop: (() => Promise<void>) | undefined
@@ -2035,8 +2037,9 @@ function devWebAccess(): Plugin {
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? ''
         const isRecovery = recovery.test(url)
-        if (isRecovery) {
-          // Vite listens on all interfaces. Keep backend restart control on the development machine.
+        const isServiceRequest = serviceRequest.test(url);
+        if (isRecovery || isServiceRequest) {
+          // Vite listens on all interfaces. Only the local browser may use these machine capabilities.
           const peer = req.socket.remoteAddress
           if (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') {
             res.writeHead(403, { 'Cache-Control': 'no-store' })
@@ -2044,13 +2047,16 @@ function devWebAccess(): Plugin {
           }
         }
         // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
-        if (!exited || !(isRecovery || url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
+        if (!exited || !(isRecovery || isServiceRequest || url.startsWith(webuiPrefix) || splashHint.test(url))) {
+          return next();
+        }
         res.writeHead(503, { 'Cache-Control': 'no-store' })
         res.end()
       })
       const resources = { target: `http://127.0.0.1:${port}` }
       const proxy = server.config.server.proxy ??= {}
       proxy[webuiPrefix] = resources
+      proxy[serviceRequest.source] = { ...resources, changeOrigin: false, xfwd: true };
       proxy[splashHint.source] = resources
       // Preserve the browser Host for Origin checks and mark the request as proxied to keep the token in Python.
       proxy[recovery.source] = { ...resources, changeOrigin: false, xfwd: true }
@@ -2149,7 +2155,7 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
       },
-      '/ws': {
+      [`^(?!${serviceRequest.source})/ws`]: {
         target: webTarget, 
         ws: true,
         changeOrigin: true,

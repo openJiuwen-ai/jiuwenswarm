@@ -233,6 +233,7 @@ class ExecutionAdmission:
             "session_id": session_id,
             "payload": {
                 "event_type": "chat.processing_status",
+                "request_id": str(request.request_id),
                 "is_processing": projection.is_processing,
                 "runtime_state_revision": projection.revision,
                 "is_complete": True,

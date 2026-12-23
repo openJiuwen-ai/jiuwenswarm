@@ -542,7 +542,7 @@ async def test_transcribe_handler_logs_rejected_input(monkeypatch) -> None:
 def test_speech_diagnostics_omit_text_but_keep_metadata(monkeypatch, tmp_path):
     from jiuwenswarm.gateway.channel_manager.web import speech_handlers
 
-    monkeypatch.setattr(speech_handlers, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(speech_handlers, "get_video_logs_dir", lambda: tmp_path / "logs" / "video")
     event = {
         "text_preview": "spoken reply",
         "transcript": "user instruction",
@@ -553,7 +553,7 @@ def test_speech_diagnostics_omit_text_but_keep_metadata(monkeypatch, tmp_path):
         "latency_ms": 30,
     }
     speech_handlers._log_speech(event)
-    logged = json.loads((tmp_path / "logs" / "speech.jsonl").read_text(encoding="utf-8"))
+    logged = json.loads((tmp_path / "logs" / "video" / "speech.jsonl").read_text(encoding="utf-8"))
     assert logged == {key: event[key] for key in (
         "outcome", "ignored_reason", "text_chars", "latency_ms",
     )}

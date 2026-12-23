@@ -13,6 +13,8 @@ design_note: null # Explain an explicit empty designs list or an unresolved lega
 
 # 〈特性名称〉实施与决策归档
 
+〈新建路径：`.agents/agent-docs/feature-impl/F_YYYYMMDD_HHMM_<topic>.md`；主题和创建分钟明确，显式 id 不随修订更换。历史记录按迁移批次保留原稿与原时间精度。〉
+
 ## 关联依据
 
 - 设计：〈稳定设计标识及链接；设计管理字段从该处查阅〉。

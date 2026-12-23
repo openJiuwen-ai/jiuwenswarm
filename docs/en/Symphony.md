@@ -98,12 +98,13 @@ After Skill Retrieval finds relevant skills, the agent narrows the candidate set
 
 The agent can call `symphony_compose_graph` directly when progressive tool loading is enabled.
 
-The main agent calls `symphony_compose_graph` when planning is needed and normally omits `type`. Automatic planning selects a suitable execution strategy for that invocation. Use explicit `skill` or `expert` only when the user requests a Skill workflow or expert task assignments. Ordinary conversation does not trigger planning ahead of every new task, and automatic plans are not cached.
+The main agent calls `symphony_compose_graph` when planning is needed and normally omits `type`. Use explicit `skill` or `expert` only when the user requests a Skill workflow or expert task assignments. With Discover SkillPack enabled, a single agent that finds eligible Packs compares strategies before its first model turn. It can reuse the decision within the request and supply additional inputs when the tool builds a graph. Changes to the task, visible candidates or constraints trigger a fresh decision.
 
 | strategy | Execution | Graph |
 | --- | --- | --- |
 | `direct_answer` | Answer from known context | None |
 | `single_capability` | One Skill or existing tool | None |
+| `compose_experience` | Automatically reuse one installed SkillPack that covers the entire task | None |
 | `capability_workflow` | Main agent coordinates Skills/tools | Skill graph for pure Skill workflows; main-agent execution for tool or mixed workflows |
 | `single_expert` | One installed expert or temporary role | One expert task node |
 | `multi_expert` | Complementary, dependent, isolated or parallel expert work | Expert task DAG |
@@ -503,7 +504,7 @@ A SkillPack is a composite Skill executed by one Agent. Its root `SKILL.md` desc
 
 ### Enable
 
-The existing Discover SkillPack setting under Settings → Experimental Features controls distillation, confirmed reuse, installation and publication. Its persisted key is `symphony.orchestration.experience.enabled`; no separate Symphony switch is required. Legacy `SKILLPACK_PRODUCTIZATION_ENABLED`, `SKILLPACK_DIRECT_ROUTE_MODE` and `skillpack.direct_route_mode` no longer override this setting.
+The Discover SkillPack setting under Settings → Experimental Features controls distillation, automatic reuse, installation and publication. Its persisted key is `symphony.orchestration.experience.enabled`. Legacy `SKILLPACK_PRODUCTIZATION_ENABLED`, `SKILLPACK_DIRECT_ROUTE_MODE` and `skillpack.direct_route_mode` no longer override this setting.
 
 Disabling discovery stops new automatic work, distillation, installation and publication. Installed Packs remain manageable and can still be selected explicitly for safe execution. Already-confirmed execution, installation and publication continue. Per-Pack enablement, member reference protection and existing permissions still apply.
 
@@ -517,15 +518,17 @@ Automatic discovery checks currently installed Packs. A Pack with the same compl
 
 If a Skill or SkillPack with the same name already exists when creating a Pack, the UI reports the failure and keeps the confirmation card. Existing content is not overwritten. Choose not to create it now, or resolve the name conflict and retry; retries still validate current members and execution evidence. WebSocket and HTTP confirmation both wait for the final result; an acceptance ACK alone does not complete creation. HTTP uses the Gateway’s opt-in final-answer response. Timeouts or a connection loss leave the card available and prompt you to check My Skills before retrying.
 
-Installed Packs appear in My Skills and the existing task Skill picker with a SkillPack label. Member changes affect Pack availability. A complete query match offers a confirmation or a choice of Packs before bypassing Symphony composition. Partial or uncertain matches continue through the existing path. Explicitly picking one Pack confirms the selection; mixed selections require a choice. Existing side-effect permissions remain in force. Failure after member execution does not automatically restart composition.
+Installed Packs appear in My Skills and the task Skill picker. With a compatible Core, Symphony considers up to 12 eligible Packs alongside the other strategies. It selects one Pack only when the entire task needs that combination and all required inputs are available. After validation the agent loads the root instructions and runs the declared members without a reuse prompt.
 
-Choosing normal composition, skipping or cancelling the reuse question declines the Pack for the current request and continues normal task handling without repeatedly asking. A new message in the same conversation is assessed independently; it does not inherit the previous task's confirmation or blocked state.
+You can reuse an installed Pack before publishing the first skill graph. If neither the plan nor the execution record carries a graph snapshot, Symphony skips the observation for that run. It does not build a graph just to record the observation.
 
-Automatic matching has a 60-second total deadline. A timeout means no decision was obtained, not a negative match. Ordinary task handling continues, but the ordinary `skill_tool` entry returns only a read-only summary for an unconfirmed Pack, not its execution instructions. Timeout details are logged by the backend and are not separately shown in the conversation UI.
+Explicitly selecting one Pack still works. Multiple or mixed selections require a choice. Skipping or cancelling that choice continues ordinary task handling. Each request is assessed independently. Existing tool permissions still apply to writes and other side effects.
 
-Unconfirmed reads identify the actual target directory in `skill_tool`'s current session view, including external Skills and restored sessions. They read only the target root document, without blocking ordinary Skills on unrelated inventory scans or locks, or granting access from stale type caches. An unreadable or unclassifiable target is rejected conservatively; confirmed Pack execution retains live inventory and member validation.
+Automatic routing has a 60-second deadline. With no eligible candidates, a timeout or an older Core, ordinary task handling continues. The `skill_tool` entry returns a read-only summary for an unselected Pack.
 
-If a confirmed Pack's state changes or validation fails during execution, the request returns a deterministic stop message. It does not ask the model to continue with an empty tool list or automatically restart composition.
+The agent identifies the actual directory in the current session, including external Skills and restored sessions. It rejects unreadable or unclassifiable targets and validates live inventory and member state during execution.
+
+If an automatically selected Pack becomes unavailable before execution, Symphony can reconsider once with all Packs excluded. A member failure, version change or failed validation during execution stops dependent work and preserves existing results without automatically replaying actions.
 
 ### Install and manage
 

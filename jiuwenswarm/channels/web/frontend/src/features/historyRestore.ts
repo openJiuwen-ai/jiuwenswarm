@@ -508,6 +508,7 @@ type HistoryTimelineEntry =
   | { kind: 'harness_message'; at: string; content: string; stage?: string }
   | { kind: 'harness_stage_result'; at: string; stage: string; status: string; error: string; messages: string[]; metrics: Record<string, unknown> }
   | { kind: 'compaction'; at: string; summary: string }
+  | { kind: 'compact_task'; at: string; task: HistoryCompactTaskReplay }
   | { kind: 'reasoning'; outputOrder?: OutputOrder; at: string; text: string; agentTemplateName?: string; updatedAt?: number }
   | { kind: 'subagent_update'; at: string; payload: Record<string, unknown> }
   | { kind: 'subagent_message'; at: string; payload: Record<string, unknown> }
@@ -521,6 +522,41 @@ type HistoryTimelineEntry =
 export interface HistoryCompactionReplay {
   count: number;
   summaries: string[];
+}
+
+/** 历史里最近一条 /compact 任务状态记录（context.compact_task），刷新后继续轮询或直接显示结果 */
+export interface HistoryCompactTaskReplay {
+  operation_id: string;
+  status: string;
+  result?: string;
+  stats?: Record<string, unknown> | null;
+  reason?: string;
+  error?: { code?: string; message?: string };
+}
+
+/** 解析 context.compact_task 记录，保留失败态的错误码/真实原因供恢复展示。 */
+export function parseHistoryCompactTaskReplay(
+  record: Record<string, unknown>
+): HistoryCompactTaskReplay | null {
+  const operationId = pickFirstString(record, ['operation_id']) ?? '';
+  const status = pickFirstString(record, ['status']) ?? '';
+  if (!operationId || !status) return null;
+  const result = pickFirstString(record, ['result']);
+  const reason = pickFirstString(record, ['reason']);
+  const rawError = isRecord(record.error) ? record.error : null;
+  const code = rawError ? pickFirstString(rawError, ['code']) : undefined;
+  const message = rawError ? pickFirstString(rawError, ['message']) : undefined;
+  const error = code || message
+    ? { ...(code ? { code } : {}), ...(message ? { message } : {}) }
+    : undefined;
+  return {
+    operation_id: operationId,
+    status,
+    ...(result ? { result } : {}),
+    ...(isRecord(record.stats) ? { stats: record.stats } : {}),
+    ...(reason ? { reason } : {}),
+    ...(error ? { error } : {}),
+  };
 }
 
 interface BeginHistoryRestoreOptions {
@@ -546,6 +582,8 @@ interface BeginHistoryRestoreOptions {
   onReasoningReplay?: (items: HistoryReasoningReplayItem[]) => void;
   /** 恢复上下文压缩汇总（context.compact_boundary），用于回显「本轮完成上下文压缩 N 次」 */
   onCompactionReplay?: (info: HistoryCompactionReplay) => void;
+  /** 恢复最近一条 /compact 任务状态记录（context.compact_task）：进行中继续轮询，终态直接显示结果 */
+  onCompactTaskReplay?: (task: HistoryCompactTaskReplay) => void;
   /** 恢复最新的完整 context.usage 快照，供刷新/续接后恢复上下文用量指示器 */
   onContextUsage?: (payload: Record<string, unknown>) => void;
   /** 恢复最新的累计输入/输出快照，供刷新/续接后恢复累计 Token 栏目 */
@@ -1230,6 +1268,17 @@ function parseSessionHistoryTimelineEntry(
     };
   }
 
+  // 任务状态记录只用于恢复压缩任务进度，不进对话展示。
+  if (eventType === 'context.compact_task') {
+    const task = parseHistoryCompactTaskReplay(record);
+    if (!task) return null;
+    return {
+      kind: 'compact_task',
+      at,
+      task,
+    };
+  }
+
   if (!ALLOWED_ASSISTANT_EVENT_TYPES.has(eventType)) {
     return null;
   }
@@ -1510,8 +1559,12 @@ function parseSessionHistoryTimelineEntry(
 
   // History stores the original question and its options for display or resume.
   if (eventType === 'chat.ask_user_question') {
-    // Permission approvals share this event but are not clarification questions.
-    if (payload.source === 'permission_interrupt') {
+    // Permission and evolution approvals share this event but are not clarification questions.
+    if (
+      payload.source === 'permission_interrupt' ||
+      payload.source === 'evolution_interrupt' ||
+      payload.source === 'skill_evolution_approval'
+    ) {
       return null;
     }
     const rawQuestions = payload.questions;
@@ -2105,6 +2158,10 @@ function materializeHistoryTimeline(
     }
     if (e.kind === 'compaction') {
       // 压缩边界不进 toolReplay，由 beginHistoryRestore 在循环结束后统一汇总回放
+      continue;
+    }
+    if (e.kind === 'compact_task') {
+      // 任务状态记录不进对话时间线，由 beginHistoryRestore 在循环结束后回放最近一条
       continue;
     }
     if (e.kind === 'ptc_activity') {
@@ -2801,6 +2858,16 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
           e.kind === 'compaction' && e.summary.trim() ? [e.summary] : []
         );
         options.onCompactionReplay?.({ count: compactionCount, summaries: compactionSummaries });
+      }
+      // 历史按批到达（新→旧），按时间戳取最近一条任务状态记录，而不是数组末尾。
+      const compactTaskEntries = entries.filter(
+        (e): e is Extract<HistoryTimelineEntry, { kind: 'compact_task' }> => e.kind === 'compact_task',
+      );
+      if (compactTaskEntries.length > 0) {
+        const latestCompactTask = compactTaskEntries.reduce((best, e) =>
+          (Date.parse(e.at) || 0) >= (Date.parse(best.at) || 0) ? e : best
+        );
+        options.onCompactTaskReplay?.(latestCompactTask.task);
       }
     } finally {
       releaseLiveEvents();

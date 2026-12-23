@@ -107,6 +107,22 @@ def _dispatch_core_posix_command() -> str | None:
 
 _CORE_POSIX_HELPER_ERROR = _dispatch_core_posix_command() if __name__ == "__main__" else None
 
+
+def _apply_packaged_ptc_environment(executable: Path | None = None) -> None:
+    """Enable PTC for a frozen package that contains the native runtime marker."""
+    if not getattr(sys, "frozen", False) and executable is None:
+        return
+    frozen_executable = executable or Path(sys.executable).resolve()
+    if not (frozen_executable.parent / ".ptc-enabled").is_file():
+        return
+    for variable in ("JIUWENSWARM_PTC_ENABLED", "JIUWENSWARM_PTC_STORE_ENABLED"):
+        if not os.environ.get(variable, "").strip():
+            os.environ[variable] = "true"
+
+
+if _CORE_POSIX_HELPER_ERROR is None and not _IS_EMAIL_MCP_CLEANUP and not is_windows_installer_restore():
+    _apply_packaged_ptc_environment()
+
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
 # 在任何业务 import 之前，将 cwd 切换到用户数据目录 ~/.jiuwenswarm，
@@ -117,6 +133,10 @@ _CONFIGURE_FROZEN_RUNTIME = (
     and not _IS_EMAIL_MCP_CLEANUP
 )
 if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
+    from jiuwenswarm.common.ptc_config import apply_ptc_bundle_marker
+
+    apply_ptc_bundle_marker(sys.executable)
+
     # Skills may need to run bundled Python scripts on machines without an
     # external Python installation.  The frozen executable already supports
     # `jiuwenswarm.exe script.py ...` via the runpy branch below.
@@ -488,11 +508,15 @@ def _write_child_error(failure: BaseException | int) -> None:
         pass
 
     try:
+        # The desktop error log belongs to the desktop logs: <data dir>/logs/channel/desktop. The desktop
+        # shell passes where it keeps them (the location can be changed in config.yaml); without that, the
+        # default location is used.
         log_dir = Path(
-            os.environ.get(
-                "JIUWENSWARM_DATA_DIR", Path.home() / ".jiuwenswarm"
+            os.environ.get("JIUWENSWARM_DESKTOP_LOG_DIR")
+            or os.path.join(
+                os.environ.get("JIUWENSWARM_DATA_DIR", Path.home() / ".jiuwenswarm"), "logs", "channel", "desktop",
             )
-        ) / "logs"
+        )
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / ERROR_LOG_NAME
         with open(log_file, "a", encoding="utf-8", errors="replace") as f:

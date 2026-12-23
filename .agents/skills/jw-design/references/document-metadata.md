@@ -44,7 +44,7 @@ Git 身份缺失时明确报告，不能猜测身份、使用模型名或替用�
 ## 文档分工与位置
 
 - D：开发前方案、取舍、评审与确认；继续使用 designs/proposals、active、archive 生命周期目录。
-- F：实际实施、决策、设计偏差、验证与遗留。新建文件直接位于 features/F_YYYYMMDD_HHMM_<slug>.md，不再按模块建子目录。
+- F：实际实施、决策、设计偏差、验证与遗留。新建文件直接位于 feature-impl/F_YYYYMMDD_HHMM_<slug>.md，不再按模块建子目录。
 - B：故障现象、根因、修复决策与回归；保留 bugfix 的既有模块布局。
 - S：当前有效契约、不变量、协议和接口；保留 specs 的模块布局与既有编号。
 - 转测资料：作者同样遵循 frontmatter 规则，由 jw-testing 独立管理，仍为本地忽略资料，不进入 D/F/B/S 正式索引。
@@ -114,7 +114,7 @@ python -B .agents/skills/jw-design/scripts/sync_documents.py --scope <实际文�
 只读检查可能报告当前 develop 既有的元数据、索引或链接缺口；不得为消除它们夹带其他类型迁移、关闭检查或广泛豁免。记录本候选的实际结果与基线差异，相关资产修订按授权类型批次处理。
 
 示例路径需要换成实际文件。仅重新生成索引时省略 --document/--scope；源资料批量维护使用显式 --scope；工具可以从其他 cwd 启动，默认根目录按脚本所在仓库解析。
-确需写入时维护 `.agents/agent-docs/INDEX.md`、`designs/INDEX.md`、`features/INDEX.md`、`bugfix/INDEX.md`、`specs/INDEX.md`。
+确需写入时维护 `.agents/agent-docs/INDEX.md`、`designs/INDEX.md`、`features/INDEX.md`（有旧 F 时）与 `feature-impl/INDEX.md`（新目录存在时）、`bugfix/INDEX.md`、`specs/INDEX.md`。
 登记存在时，总索引每篇文档只列一次，展示逻辑模块、代码路径及来源、文档、类型、标题、作者和关联 D。F/B/S 分类索引保留现有 modules 分组和导航；跨模块文档在各相关分类分组展示，未声明模块的放入未分类。所有索引不记录文档总数、各模块文档数量或全局生命周期数量汇总，避免新增文档时反复修改公共统计行。
 总索引的代码范围从源 frontmatter 的 files 读取，并明确标注来源。legacy_module_refs 及未映射的旧 modules 声明原样作为历史声明展示，不代表当前实现；没有代码声明时如实显示未声明。分类索引组内保留类型、作者和关联 D，不重复列代码范围或模块列。目录不再承担唯一检索功能；已有 D 索引继续按模块和生命周期展示。
 索引正文根据源 frontmatter 生成，以减少合并冲突：模块锚点由模块名派生（如 `#module-agent_teams-workflow`、`#module-unclassified`），新增模块不会重排已有锚点；不写生成时间；首次生成索引时记录创建者和邮箱，后续刷新保留原署名。旧索引中已有的工具署名和未知邮箱保持原状。
@@ -241,3 +241,14 @@ references 的 disposition: external 用于已确认的外仓业务引用：targ
 历史标准设计目录规范化时默认沿用原 slug 作为 topic，保留已核实原时间及其精度，仅调整目录格式。主题语义调整须有独立依据及已确认范围，不由格式统一自动授权；稳定 ID、原 slug 和原历史时间保持不变。
 
 D 的 modules 可不关联，仅告警；已声明关联必须有效。历史模块原声明、异常状态与未解决引用只在固定 Git 路径、blob、稳定 ID 及对应原字段可核实且一致时兼容告警，当前 legacy 字段不能自行证明历史例外。新改错的关联、状态与引用仍报错；检查历史兼容需要可读的来源 Git 对象，普通导出目录不自动获豁免。新建 D 的目录直接使用其分钟级稳定 ID 的创建时间，不接受 path_date/path_time 等历史迁移覆盖。
+
+
+## F 路径、命名与渐进迁移
+
+新 F 平铺于 `feature-impl/F_YYYYMMDD_HHMM_<topic>.md`，topic 为明确的实施主题，使用小写英文、数字及短横线或下划线；时间采用 Asia/Singapore，精确到分钟。源文件必须显式声明稳定 id（--document 与 --scope 一致，不从文件名补造）；新目录中的 F 不得与旧／新目录的另一现行 F 共用同一 id。既有历史简称不视为全仓唯一身份。显式稳定 id 保持不变，不从 D 推导文件名或新增关联约束。新模板仍遵循本规范原有 designs／modules／files 规则。
+
+`features/` 与 `feature-impl/` 可同时存在：旧记录及其分类索引在仍有源文档时保留，新目录未建立时不生成空入口。维护已署名旧 F 不强制迁移；双目录存在时，带 author_pending 的新模板必须创建在 feature-impl。新 F 不使用历史 path_date/path_time 覆盖创建分钟。附件置于 `feature-impl/assets/`，只作来源或资源，不作为正式 F 收录或补元信息；其他 reference 导航不冒充 F。
+
+迁移批次须保留完整正文、稳定 ID、原作者／邮箱、原 designs／modules／files 和可靠的原时间精度。固定 `migration_source`（仓库相对原路径）、`migration_revision`／`migration_blob`（40 位 Git SHA）及 `migration_sha256`（原始 Git blob 字节的 SHA-256），保留已有 migration_previous_sources；旧来源不得被新来源覆盖。历史展示名用有原文依据的 path_date、path_time、path_topic 与必要说明，不补造分钟；无可靠日期时保留未定日期格式。
+
+`feature-impl/assets/**/migration-map.json` 使用原仓库相对路径到现行仓库相对路径的直接映射。实际迁移的每份 F 须有唯一原路径键、可用目标和可读的固定 Git 原稿，旧正文仅在该份承接完成后退役；不能把尚未迁移的旧 F 一并删除。原稿保全按上文内存保护 API 与逐份正文／来源核验执行，不提交全文快照。路径检查不推断或补齐 D 所属、双向关系或业务模块，这些另按相应批次处理。

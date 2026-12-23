@@ -233,6 +233,11 @@ async def _execute(
     method = request.req_method
     params = request.params
     if method == ReqMethod.PERSONAL_CONTEXT_RUNTIME_STATUS:
+        maintenance_only = params.get("maintenance_only", False)
+        if not isinstance(maintenance_only, bool):
+            raise ValueError("maintenance_only must be a boolean")
+        if maintenance_only:
+            return await host.get_knowledge_maintenance_status()
         return _payload(await host.get_status())
     if method == ReqMethod.PERSONAL_CONTEXT_RUNTIME_START_COLLECTION:
         return _payload(await host.set_collection_enabled(True))
@@ -256,6 +261,15 @@ async def _execute(
     if method == ReqMethod.PERSONAL_CONTEXT_RUNTIME_GET_CONFIG:
         return await host.get_runtime_config()
     if method == ReqMethod.PERSONAL_CONTEXT_RUNTIME_PATCH_CONFIG:
+        # A command cannot be mixed with a settings write.
+        if "maintenance_action" in params:
+            if set(params) != {"maintenance_action"}:
+                raise ValueError("maintenance_action must be a separate request")
+            if params["maintenance_action"] == "start":
+                return await host.start_knowledge_maintenance()
+            if params["maintenance_action"] == "stop":
+                return await host.stop_knowledge_maintenance()
+            raise ValueError("unknown maintenance_action")
         return await host.patch_runtime_config(
             cast(dict[str, object], params.get("patch"))
         )

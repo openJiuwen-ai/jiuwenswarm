@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -106,7 +107,7 @@ def test_openjiuwen_config_uses_harness_level(
     monkeypatch.setattr(policy_reload, "_harness_log_level", "DEBUG")
     root = tmp_path / "root"
     (root / "config").mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: root / "config")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
@@ -153,7 +154,7 @@ def test_openjiuwen_config_defaults_to_info_without_harness(
     monkeypatch.setattr(policy_reload, "_harness_log_level", None)
     root = tmp_path / "root"
     (root / "config").mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: root / "config")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
@@ -199,7 +200,7 @@ def test_logging_yaml_used_only_without_harness_column(
     config_dir.mkdir(parents=True)
     yaml_path = config_dir / "logging.yaml"
     yaml_path.write_text("logging:\n  level: WARNING\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: root / "config")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
@@ -242,7 +243,7 @@ def test_harness_column_overrides_logging_yaml(
     config_dir = root / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "logging.yaml").write_text("logging:\n  level: WARNING\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: root / "config")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
@@ -296,7 +297,7 @@ def test_empty_harness_column_keeps_logging_yaml(
     config_dir.mkdir(parents=True)
     yaml_path = config_dir / "logging.yaml"
     yaml_path.write_text("logging:\n  level: WARNING\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: root / "config")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
@@ -337,7 +338,7 @@ class _LevelProbe:
 def _stub_worker_openjiuwen_config(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     root = tmp_path / "root"
     (root / "config").mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: root / "config")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
@@ -406,3 +407,97 @@ def test_builtin_fallback_still_pins_core_loggers(
     finally:
         common.setLevel(previous_level)
         common.handlers[:] = previous_handlers
+
+
+def test_permission_results_reach_permissions_log_after_the_worker_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """The Worker entry keeps ``common`` from propagating after the log handlers were built.
+
+    Permission checks write their results through ``common`` with the prefix ``[PermissionEngine]``.
+    The entry switches that propagation off only after the handlers were built, so the handler of
+    permissions.log has to be put on ``common`` afterwards; otherwise these results are not logged.
+    They go to permissions.log only: the file of the common category skips them.
+    """
+    from openjiuwen.core.common.logging import LogManager
+
+    from jiuwenswarm.common import paths, utils
+    from jiuwenswarm.enterprise.capabilities.logging import policy_reload
+    from jiuwenswarm.server.worker import runtime_backend
+
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(paths, "_workspace_base_dir", None)
+    monkeypatch.setattr(policy_reload, "_harness_column_present", False)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr("jiuwenswarm.common.utils.apply_free_search_runtime_defaults", lambda: None)
+    openjiuwen_common = logging.getLogger("common")
+    previous_propagate = openjiuwen_common.propagate
+    utils.setup_logger("INFO")
+    try:
+        runtime_backend._configure_openjiuwen_logging()
+        common = LogManager.get_logger("common")
+        common.info("[PermissionEngine] permission.rail.init verify=worker-entry")
+        common.info("verify: another line of the common category")
+        for handler in utils._jiuwen_file_handlers.values():
+            handler.flush()
+
+        permissions = paths.get_server_logs_dir() / "permissions.log"
+        written = permissions.read_text(encoding="utf-8") if permissions.exists() else ""
+        jiuwen_log = paths.get_worker_logs_dir() / "jiuwen.log"
+        common_file = jiuwen_log.read_text(encoding="utf-8") if jiuwen_log.exists() else ""
+    finally:
+        openjiuwen_common.propagate = previous_propagate
+        utils.update_log_levels()
+        utils._attach_jiuwen_file_handlers()
+
+    # The results of permission checks go to permissions.log only; the other lines of the common
+    # category go to the file of that category.
+    assert written.count("[PermissionEngine] permission.rail.init verify=worker-entry") == 1
+    assert "[PermissionEngine] permission.rail.init verify=worker-entry" not in common_file
+    assert "verify: another line of the common category" in common_file
+
+
+def test_broken_logging_yaml_falls_back_to_builtin_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A malformed logging.yaml warns and applies the built-in worker defaults."""
+    from jiuwenswarm.enterprise.capabilities.logging import policy_reload
+    from jiuwenswarm.server.worker import runtime_backend
+
+    monkeypatch.setattr(policy_reload, "_harness_column_present", False)
+    monkeypatch.setattr(policy_reload, "_harness_log_level", None)
+    _stub_worker_openjiuwen_config(monkeypatch, tmp_path)
+    from jiuwenswarm.common import paths, utils
+
+    config_dir = paths.get_config_dir()
+    # The real loader rejects the unknown key.
+    (config_dir / "logging.yaml").write_text(
+        "logging:\n  backend: default\n  unknown_key: 1\n", encoding="utf-8",
+    )
+    captured: dict = {}
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log_config",
+        captured.update,
+    )
+    probe = _LevelProbe()
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.manager.LogManager.get_all_loggers",
+        classmethod(lambda cls: {"interface": probe}),
+    )
+    common = logging.getLogger("common")
+    previous_level = common.level
+    previous_handlers = list(common.handlers)
+    try:
+        with caplog.at_level(logging.WARNING, logger=utils.logger.name):
+            runtime_backend._configure_openjiuwen_logging()
+    finally:
+        common.setLevel(previous_level)
+        common.handlers[:] = previous_handlers
+
+    assert "logging.yaml config failed" in caplog.text
+    assert captured["level"] == "INFO"
+    assert captured["log_file"] == "jiuwen.log"
+    assert probe.level == logging.CRITICAL

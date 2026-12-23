@@ -1146,6 +1146,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         self._instance_overrides = dict(config or {}) if isinstance(config, dict) else {}
         if "moa_enabled" in self._instance_overrides and not isinstance(self._instance_overrides["moa_enabled"], bool):
             raise ValueError("moa_enabled must be a boolean")
+        if "moa_model_enabled" in self._instance_overrides and not isinstance(
+            self._instance_overrides["moa_model_enabled"], bool,
+        ):
+            raise ValueError("moa_model_enabled must be a boolean")
         eval_mode = is_eval_mode()
         config_base = get_config()
         config_base = self._session_permission_config(config_base)
@@ -1217,14 +1221,16 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             return
 
         model: Model | None = None
-        from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled
+        from jiuwenswarm.server.runtime.model_group_failover import resolve_model_group_mode
 
-        if effective_moa_enabled(
+        group_mode = resolve_model_group_mode(
             self._instance_overrides.get("moa_config_snapshot") or config_base,
             self._instance_overrides.get("moa_model_selection"),
             mode=self._session_instance_mode,
             is_cron=self._is_cron_execution_session(self._parent_session_id),
-        ):
+            moa_model_enabled=self._instance_overrides.get("moa_model_enabled"),
+        )
+        if group_mode != "none":
             model = await self._prepare_moa_for_build(config_base)
         else:
             self._moa_enabled = False
@@ -1275,9 +1281,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 build_context=self._code_build_context,
             )
         self._code_build_context.moa = self._moa_runtime.config if self._moa_runtime is not None else None
-        if self._moa_runtime is not None:
+        fixed_group_model = self._fixed_model_group_model() is not None
+        if fixed_group_model:
             # A custom Spec remains serializable; its model must use the
-            # selected aggregator for this session's enhanced execution.
+            # selected aggregator or failover router for this session.
             self._code_agent_spec = self._code_agent_spec.model_copy(update={"model": ModelSpec(
                 model_client_config=model.model_client_config,
                 model_request_config=model.model_config,
@@ -1290,9 +1297,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         await self._prepare_skill_retrieval_toolkit(config_base)
         self._instance = composed_spec.build(self._code_build_context)
         code_agent_spec.prepare_code_subagent_environment(self._code_build_context)
-        if self._moa_runtime is not None:
+        if fixed_group_model:
             self._apply_model_to_react_agent(model, session_id=self._parent_session_id)
-        if spec is not None and self._moa_runtime is None:
+        if spec is not None and not fixed_group_model:
             built_model = getattr(self._instance.deep_config, "model", None)
             if built_model is not None:
                 self._adopt_code_spec_model(built_model)

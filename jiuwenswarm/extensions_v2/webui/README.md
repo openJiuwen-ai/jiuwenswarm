@@ -293,7 +293,7 @@ RenderNode(
 Handler 从 `payload["data"]` 读取事件数据；单个节点不再支持 action 声明。
 下行帧的 schema_version 为 1。
 
-`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域编写的 `application.menu` 插件如强依赖 `ops.session_context` 或显式 `scope="session"` 需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
+`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。`application.menu` 仅接受无 UI 声明根 `MenuItem`（`title`、`icon`，可选 `order`、`disabled`、`opensMainPage`、`menuPolicy`、`extra` 与 `ui.click`），由宿主侧栏按 `order` 与原生导航项统一排序并管理溢出折叠；`menuPolicy` 支持 `enableOverflow`、`maxVisible`、`orderOverrides`（`[{ builtin, order }]`，其中 `builtin` 须唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`）与 `priority`，无插件或未显式声明时默认关闭“更多”溢出（`enableOverflow=false`），仅插件主动开启后折叠，冲突时按 `priority` 降序裁决，同优先级各自按 `(packageId, instanceKey, entry.key)` 字典升序取第一个声明该字段的有效 `MenuItem`。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域或 `Button` 树编写的 `application.menu` 插件需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
 [F_07](../docs/features/F_07_ui-contributions.md)。
 
 ## 在弹窗里保存草稿和提交表单
@@ -556,7 +556,7 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 | `package_type must be 'extension'`、`schemaVersion must be 1` | 示例使用 `package_type: "extension"` 和数字 `schemaVersion: 1`。 |
 | `package.domain must be a nonempty string` | 将 `package.domain` 设置为 `webui`。 |
 | `WebUI packages may contain browser modules only` | 清单省略 `extensions`，浏览器入口通过 `frontend.entry` 声明。 |
-| `Unknown WebUI frontend field` | `frontend` 中只写 `entry`。 |
+| `Unknown WebUI frontend field` | `frontend` 中只写 `entry` 和可选的 `services`。 |
 | `WebUI asset is missing or has an unsupported format` | 入口确实存在于 `assets/`，后缀是 `.js` 或 `.mjs`，路径与大小写一致。 |
 | `Unsupported WebUI contributions` | 使用数字 `ui.apiVersion: 1`，`ui.items` 为数组。 |
 | `Invalid WebUI slot contribution`、`Invalid WebUI slot scope` | 核对 `type: "web.slot.contribution"`、槽位 ID 及 `scope`。 |
@@ -707,11 +707,67 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 
 页内插件应自行展示业务错误。除取消操作外，未捕获的处理器异常由事件总线记录到浏览器控制台。组件操作失败时保留当前画面，宿主不追加通用错误提示。`ui.ready` 失败时，宿主移除该视图在当前挂载位置绘制的内容，不保留错误占位。
 
+### 单次 HTTP 服务请求
+
+个人版桌面窗口和本机浏览器中的页内插件可在 `frontend.services` 声明服务。插件决定设备地址、凭据和调用时机，宿主只按本包当前发布的声明发送请求。
+
+以下是 `manifest.json` 的 `frontend` 部分。旧清单请将 `nativeServices` 改名为 `services` 后重新打包，不要同时填写两个字段。只支持 HTTP 服务声明。
+
+```json
+{
+  "entry": "assets/index.js",
+  "services": {
+    "device": {
+      "http": { "transport": "https", "port": 443, "routes": ["/health", "/api/"] },
+      "requestBindings": [
+        { "phase": "http", "in": "header", "name": "Authorization", "auth": "token", "path": "/api/" }
+      ]
+    }
+  }
+}
+```
+
+```js
+const probe = await ops.services.request('device', { host, method: 'GET', path: '/health', auth: {} });
+const result = await ops.services.request('device', {
+  host, method: 'POST', path: '/api/action', auth: { token }, body: { action }, signal,
+});
+```
+
+- 声明需要 ESM 入口，每包最多 16 个服务。协议为 `http` 或 `https`，端口为 1–65535，`routes` 为 1–32 个路径前缀。每个服务最多 32 条绑定。每个服务只接受 `http` 和可选的 `requestBindings`，绑定的 `phase` 必须为 `"http"`。
+- `host` 只传主机名或 IP。`method` 支持 GET、HEAD、POST、PUT、PATCH、DELETE。`path` 可含查询串，按解码后的路径前缀匹配。请求体可选，按 JSON 编码。`auth` 必须恰好包含本次命中绑定的键，无绑定时传 `{}`。宿主将非空字符串写入指定的 `header`、`query` 或 JSON 对象的顶层 `body` 字段，覆盖同名值。同一位置的同名字段不得绑定到重叠路径，请求头名称不区分大小写。不可绑定 Host、Cookie、传输控制或代理请求头。凭据不得写入日志或错误文案。
+- 在已挂载视图的处理器内等待结果，包括工作台前入口。公共消息不继承此权限。可传 `AbortSignal` 取消等待。处理器返回、视图卸载、进入工作台导致入口失效或发布代次失效时，旧结果不再交付。已送达服务的操作无法撤回，宿主不重试。
+- 返回 `{status, body}`，包括上游的 401、404 等状态。正文按 JSON 解析，非 JSON 返回文本，空正文返回 `null`。宿主不跟随重定向，不转发浏览器 Cookie 或上游响应头。Web 接入层拒绝声明外的请求时抛出 `NATIVE_SERVICE_DENIED`，服务不可达时抛出 `NATIVE_SERVICE_UNAVAILABLE`。同源插件共享页面的信任边界，包身份和激活代次用于校验发布状态。
+
+### 启动、身份与进入工作台
+
+纯资源包可省略 `frontend`，在清单根部声明非空 `appearance`，资源路径从 `assets/` 开始。带有交互项的包仍需提供 ESM 入口。外观按部件选择，同一包的动态部件覆盖静态默认值，撤回动态部件后恢复默认值。设置视图可以在本包的 `application.appearance` 挂载期间调用 `ops.appearance.apply`。
+
+`application.appearance` 与 `application.background` 在允许进入工作台时开始准备，不等工作台配置。入口核验过的发布也用于完整加载，除非此后有更新。独立包并行准备，依赖注册成功后才执行使用它的模块。同一发布内的各阶段复用同一激活代次的导入及注册结果，包括失败。注册失败或依赖不可用的包不再提供静态外观；纯资源包和仍在加载的声明不因此失效。
+
+本地首屏准备与开场并行，最多等待 3 秒。无外观和背景的空发布或普通菜单不额外等待服务外观回执。首屏图片预热和放行共用当前图片的解码，不等已替换的图片。背景按视图顺序开放，不以下载快慢选择；服务端帧优先，页内实例仍按首次登记顺序显示。只等当前选中媒体的第一张画面、海报或确定无图的结果，不等隐藏背景的回执。清空或换源后重新判断。超时不取消仍有效的贡献，迟到结果不得抢占已显示的页内背景。
+
+静态 `appearance.identity.name` 使用 `{zh, en}`，兼容字符串。空字符串表示隐藏名称。动态 `ops.appearance.apply` 的名称仍是单条字符串。每种语言最多 32 个 Unicode 码点。身份还支持 `logo`、`favicon`、`sidebarLogo` 和静音等待画面 `splash`。等待画面声明 `kind`（`image` 或 `html`）、`src`，可选 `poster`、`layout`（`center` 或 `viewport`）及 `label: {zh, en}`。缺省展示值取自宿主默认值，资源始终从实际提供它的包读取。等待画面保留到下一页或媒体的画面、封面可见。
+
+静态 `identity.appIcon` 可声明 `macos`、`windows` 和 `linux` 平台的 ICNS、ICO 和 PNG 资源。WorkSwarm 校验这些资源，桌面安装包仍使用自带的应用名称和系统图标。产品发行方负责自定义安装标识、系统图标、数据目录及首次启动的原生画面。内置 WebUI 插件的交付方式见[随应用交付系统插件](../../../docs/zh/extension/内置系统插件.md)。
+
+`application.entry` 默认使用欢迎弹层。WebUI 贡献项可声明 `entryMode: "beforeWorkspace"`。只有唯一候选生效。首次 `ui.ready` 结束后既无画面、又未申请进入且未清空视图，按初始化失败处理，打开原生工作台。等待入口首帧期间保留等待画面。主动 `clear`、首次初始化未响应、当前挂载的进入请求被取消或无法核对发布时显示重试界面。已正常显示的登录页不限制业务等待时间。
+
+仅当前入口挂载的 `ui.ready` 或定向交互可以调用 `await ops.workspace.enter()`。核验当前发布、入口及依赖代次成功时立即放行，入口 Ops 随即失效。后续回调异常或不返回都不会逆转结果。需要记住业务选择时，插件在本次激活中持有决定，并在已进入工作台的视图 `ui.ready` 落盘。退出时先清除插件保存的状态，再由仍有效的定向 `ui.click` 或 `ui.select` 回调调用 `ops.page.reload({path: "/chat/new"})`。路径必须为站内路由，宿主添加部署前缀。公共消息、后台回调、失效挂载均无刷新权限。
+
+在 `application.splash` 贡献项的 `splash` 同级声明 `startup: [{id: "intro", src: "assets/boot/index.html", policy: "daily"}]`，可附同包 `audio`、`poster`。播放设置由插件管理。用户定向选择调用 `await ops.splash.select({intent: "select", id: "intro", enabled: true, sound: false, volume: 0.6})`。初始化时使用 `intent: "restore"`，不得替换仍有效的用户选择。音量取 0 至 1，默认 1；可选策略 `policy` 取 `session`、`daily` 或 `version`。返回 `true` 表示已接受，`false` 表示选择冲突，持久化或校验失败会抛错。插件应保留上次有效设置，处理失败并提供重试。`id: null` 撤销本包的开场，`enabled: false` 保留选中项并关闭自动播放。浏览器宿主按源保存提供者、激活代次、选项 ID 和开关。插件在本包保存主题、声音、音量和频率设置，并在开场视图的 `ui.ready` 中决定是否播放、提交哪项媒体。桌面主进程另存离线播放所需的参数。停用、卸载及换代撤销旧代次。重新启用后插件可按当前声明重新申请恢复。
+
+入口和开场共用的依赖只加载一次，优先供入口使用。入口模块加载成功后，独立开场模块另有 1.5 秒加载时间，不占用入口的 15 秒加载时限。开场模块超时不会使已就绪的入口失效，本次也不补播。完整加载沿用同一激活代次的模块导入，独立插件先行可用。迟到模块在仍有效时注册普通视图和依赖它的插件。停用或换代后，旧模块返回不会恢复旧激活。
+
+桌面离线 HTML 通过 MediaSurface 的 `start` 消息读取 `context.role`（`splash` 或 `background`）、`context.muted`、`context.volume`、界面语和减少动态效果偏好。不要重复播放由宿主管理的独立音轨。纯浏览器通过现有 `ui.ready` 提交媒体视图。桌面首次读取插件偏好时可迁入当前浏览器源仍可见的旧值。提交成功后才移除旧键，删除标记阻止旧键再次生效。
+
+包内的 HTML 页面（等待画面、`startup` 开场和 `kind: "html"` 的媒体页面）可以运行脚本，但不能发起网络请求；脚本、样式、图片、字体和音视频只能引用同一个包目录里的文件，图片还可以用 `data:` 地址；不能使用内嵌框架、Worker 和 `blob:` 地址。
+
 ### 页内插件的生效时机
 
 工作台首次取得服务配置后加载普通页内插件。若读取失败，用户可以只重试加载插件，当前页面和草稿会保留。插件应在收到 `ui.ready` 后绘制视图。
 
-每次启动最多自动尝试一个 `application.splash`。宿主按本轮 WebUI 声明的 `order`、包 ID、视图 ID 升序选择第一项，提前注册该包和依赖。普通阶段复用同一批已注册实例，同包的其他视图和设置项也要等配置就绪才开放。没有 WebUI 开场时，才按 Gateway 的停用和排序设置选择第一项。选定后即使加载失败、跳过或超时，也不再尝试其他开场。手动预览和主题叠加规则不变。
+每次启动最多自动尝试一个 `application.splash`。宿主优先使用已选的提供者，否则按本轮 WebUI 声明的 `order`、包 ID、视图 ID 升序选择第一项，提前注册该包和依赖。普通阶段复用同一批已注册实例，同包的其他视图和设置项也要等配置就绪才开放。没有 WebUI 开场时，才按 Gateway 的停用和排序设置选择第一项。选定后即使加载失败、跳过或超时，也不再尝试其他开场。手动预览和主题叠加规则不变。
 
 在“我的扩展”中安装、启停、重载或卸载插件后，当前窗口会重新检查已发布的清单，并在当前页面应用变化。发布版本相同时，已挂载的视图继续使用。
 
@@ -729,6 +785,6 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 
 ### 页内插件的本地存储
 
-页内 Handler 通过 `ops.localStorage.get(key)`、`set(key, value)` 和 `delete(key)` 异步访问当前浏览器内本包的数据。入口、设置页和其他槽位共享本包的键；无需 Gateway 连接。未写入的键返回 `undefined`，已保存的 JSON `null` 原样返回。写入采用最后一次成功保存的值，失败时 Promise 拒绝。键须为非空白字符串，最多 128 个 UTF-8 字节；JSON 值最多 64 KiB，嵌套深度最多 8 层。数据归属由宿主从活动包确定。Gateway 插件继续使用其独立的包与网关实例范围，通过 `ops.client.local_storage.set/delete` 投递命令。
+页内 Handler 通过 `ops.localStorage.get(key)`、`set(key, value)` 和 `delete(key)` 异步访问本包的数据。浏览器按源隔离，桌面应用按数据根隔离，切换端口后仍可读取。请勿在此保存凭据。入口、设置页和其他槽位共享本包的键；无需 Gateway 连接。未写入的键返回 `undefined`，已保存的 JSON `null` 原样返回。写入采用最后一次成功保存的值，失败时 Promise 拒绝。键须为非空白字符串，最多 128 个 UTF-8 字节；JSON 值最多 64 KiB，嵌套深度最多 8 层。数据归属由宿主从活动包确定。Gateway 插件继续使用其独立的包与网关实例范围，通过 `ops.client.local_storage.set/delete` 投递命令。
 
 页内插件可通过清单声明 `application.settings` 菜单、分组和设置项。宿主合并目录并挂载所属插件；处理控件事件及保存值由插件决定，参见 [S_18 设置位置](../docs/specs/S_18_settings-location.md)。

@@ -1,6 +1,6 @@
 # 会话查询事件公共协议
 
-最近修订 2026-12-21。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。session.metadata 沿用公共查询链，字段见 S_27。
+最近修订 2026-12-22。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。session.metadata 沿用公共查询链，字段见 S_27。
 
 ## 1. 能力、粒度与调用位置
 
@@ -40,7 +40,9 @@ current_query_origin 是 Server 的辅助函数，返回冻结的 SessionQueryOr
 
 事件输出必须是只含 value 或只含 deny 的映射；不允许裸值、同时包含两键、None 整体返回或未知键。数据需为有限、可复制的 JSON 兼容结构；各查询按专项 spec 验证 value。比如 cwd 的成功未知是 {'value': None}，messages 的成功空数组是 {'value': []}。普通 Ops 调用者只收到 value。
 
-deny 转 SessionQueryDenied(code=DENIED, reason=原原因)。普通 USER/BUILTIN 抛错、无效输出按 Core 隔离规则处理，可能继续默认 CORE；不能用抛错代替有业务意义的拒绝。CORE/框架故障及取消传播，不把错误包装成成功空值。调用者若不捕获其 Ops 错误，外层 USER 也遵循原事件故障隔离，不能把外层继续当作查询成功。
+deny 转 SessionQueryDenied(code=DENIED, reason=原原因)。普通 USER/BUILTIN 抛错、无效输出按 Core 隔离规则处理，可能继续默认 CORE；不能用抛错代替有业务意义的拒绝。CORE/框架故障及取消传播，不把错误包装成成功空值。
+
+嵌套查询在事件分发中抛出的异常可能直接传出外层 Handler。显式 deny 则在查询事件返回后才由 Ops 转为 SessionQueryDenied。需要自行响应查询失败的命令应捕获 SessionQueryError（含 SessionQueryDenied），不能依赖外层 Handler 被跳过后自动回退。例如 `/session_state` 只返回错误码，不执行原生命令。
 
 ## 4. 结果视图、顺序与重入
 

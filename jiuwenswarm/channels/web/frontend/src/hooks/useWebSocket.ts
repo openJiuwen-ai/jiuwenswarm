@@ -191,6 +191,7 @@ import { readAgentTemplateName } from '../features/agentIdentity';
 import { isTeamPanelTeammate, normalizeTeamLeaderIdentity } from '../features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from '../features/teamGroupIdentity';
 import { readSnapshotRoster, reconcileSnapshotRoster, type TeamRosterSnapshot } from '../features/teamMemberDeparture';
+import { applyAgentStateEvent, readSnapshotLeader } from '../features/teamAgentActivity';
 import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
 import { toTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import { getMcpAppContexts } from '../features/mcpApps/mcpAppContext';
@@ -1539,10 +1540,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       if (response?.runtime_available === false) {
         freezeTeamExecutionPresentation(sessionId, 'runtime_unavailable');
+        // Without a runtime no agent is executing.
+        useSessionStore.getState().setTeamLeader(sessionId, null);
         return;
       }
       const runtime = useSessionStore.getState().getRuntime(sessionId);
       if (!response || runtime?.mode !== 'team') return;
+      // The leader's state is part of the snapshot itself. It is kept even when
+      // the roster is empty or has nothing to reconcile, as for a leader that
+      // works alone.
+      useSessionStore.getState().setTeamLeader(sessionId, readSnapshotLeader(response));
       const roster = readSnapshotRoster(response, runtime.teamMembers, runtime.teamDepartedMembers ?? []);
       if (!roster) return;
       const changedMemberIds = requestState.changedMemberIds;
@@ -2052,11 +2059,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           documents: mediaItems.map((item) => ({
             filename: item.filename,
             mime_type: getMediaMimeType(item),
-            // 桌面端传本机路径；浏览器端（Docker/远程）传 base64 内容由服务器落盘。
-            ...(item.path ? { path: item.path, original_path: item.path } : {}),
+            // 有 base64 内容时优先由服务端落盘到当前会话 uploads；仅在旧客户端
+            // / 已落盘路径场景下才传 path（服务端会校验其位于允许目录）。
             ...(item.base64Data || item.base64_data
               ? { base64_data: item.base64Data || item.base64_data }
-              : {}),
+              : item.path
+                ? { path: item.path, original_path: item.path }
+                : {}),
             size_bytes: item.size_bytes ?? item.sizeBytes,
           })),
         },
@@ -6888,6 +6897,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             target_status?: string;
           };
           const timestamp = eventTimestampMs({ timestamp: e.timestamp ?? payload.timestamp });
+          // The roster never lists the leader. Keep its state separately, so the
+          // page can tell whether the team is still executing.
+          if (e.member_id) {
+            const leader = useSessionStore.getState().getRuntime(sessionId)?.teamLeader;
+            if (leader?.member_id === e.member_id) {
+              useSessionStore.getState().setTeamLeader(sessionId, applyAgentStateEvent(leader, e));
+            }
+          }
           const existingMember = e.member_id && useSessionStore.getState().getRuntime(sessionId)?.teamMembers.some(
             member => member.member_id === e.member_id
           );

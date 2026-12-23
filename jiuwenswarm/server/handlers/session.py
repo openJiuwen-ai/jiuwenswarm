@@ -884,6 +884,7 @@ async def handle_session_switch(ctx: RequestContext) -> None:
                     "mode": result.mode,
                     "switched": result.switched,
                     "moa_enabled": result.moa_enabled,
+                    "moa_model_enabled": result.moa_model_enabled,
                 },
                 metadata=request.metadata,
             )
