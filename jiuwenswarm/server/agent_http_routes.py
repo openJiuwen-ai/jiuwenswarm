@@ -601,7 +601,9 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     ``X-Cron-Targets`` → ``metadata["targets"]``，``X-Cron-Meta`` →
     ``metadata["cron"]``（个人版 WS 路径由整份 ``channel_context`` 直接作为
     metadata，HTTP 用头补齐同一字段）。企业版的专家包名单在
-    ``X-Jiuwenswarm-Expert-Packages``。没有 ``X-User-Id`` 时 ``user_id`` 为空，
+    ``X-Jiuwenswarm-Expert-Packages``；企业版本地技能上传开关在
+    ``X-Jiuwenswarm-Allow-Local-Skill-Upload``（``1`` → ``True``，其他值 → ``False``，
+    缺头不写键）。没有 ``X-User-Id`` 时 ``user_id`` 为空，
     表示这次请求按匿名处理，和 WebSocket 入口缺省身份时一样。
 
     模板引用（``runtime_template_id`` / ``agent_template_id``）由 Gateway 经
@@ -696,6 +698,11 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         metadata[GRANT_METADATA_KEY] = decode_expert_packages_header(
             request.headers.get(HEADER_NAME)
         )
+        from jiuwenswarm.common import skill_upload_flag
+
+        allow_skill = request.headers.get(skill_upload_flag.HEADER_NAME)
+        if allow_skill is not None:
+            metadata[skill_upload_flag.METADATA_KEY] = allow_skill.strip() == "1"
     user_id = str(identity.get("user_id") or "").strip()
     return user_id, metadata or None
 
@@ -713,6 +720,15 @@ def _context_from_runtime(
     if not session_id:
         session_id = str(body.get("session_id") or "").strip()
     user_id, metadata = _rebuild_identity_from_headers(request)
+    if req_method == ReqMethod.ASSETS_IMPORT and edition.is_enterprise():
+        from jiuwenswarm.common import skill_upload_flag
+
+        if skill_upload_flag.HEADER_NAME not in request.headers:
+            logger.warning(
+                "[AgentHTTPServer] assets.import without %s; "
+                "gateway may be outdated, local skill upload treated as disabled",
+                skill_upload_flag.HEADER_NAME,
+            )
     agent_request = AgentRequest(
         request_id=_header(request, "x-request-id", "") or _default_request_id(),
         channel_id=_header(request, "x-channel-id", "http"),

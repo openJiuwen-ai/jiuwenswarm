@@ -140,6 +140,57 @@ def test_enterprise_import_allows_skills_with_flag(
     assert payload["id"] == "expert"
 
 
+def _metadata_from_headers(headers: dict[str, str]) -> dict:
+    from starlette.requests import Request
+
+    from jiuwenswarm.server.agent_http_routes import _rebuild_identity_from_headers
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/assets/import",
+            "headers": [
+                (name.lower().encode("latin-1"), value.encode("latin-1"))
+                for name, value in headers.items()
+            ],
+        }
+    )
+    _user_id, metadata = _rebuild_identity_from_headers(request)
+    return metadata or {}
+
+
+@pytest.mark.parametrize(
+    ("headers", "allowed"),
+    [
+        ({"X-Jiuwenswarm-Allow-Local-Skill-Upload": "1"}, True),
+        ({"X-Jiuwenswarm-Allow-Local-Skill-Upload": "0"}, False),
+        ({}, False),
+    ],
+)
+def test_enterprise_import_skill_flag_from_rest_headers(
+    workspace, isolated_registry, monkeypatch, headers, allowed
+):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    zip_path = _stage_zip(
+        "expert.zip",
+        {
+            "manifest.json": '{"package_type": "agent_group", "skills": ["demo"]}',
+            "skills/demo/SKILL.md": "# demo\n",
+        },
+        "expert",
+    )
+    isolated_registry.register_asset_adapter(_FakeAdapter(AssetKind.AGENT_GROUP))
+    metadata = _metadata_from_headers({"X-User-Id": "u", **headers})
+    params = {"path": zip_path.as_posix(), "kind": "agent_group"}
+    if allowed:
+        assert service.import_asset(params, metadata=metadata)["id"] == "expert"
+        return
+    with pytest.raises(AssetError) as excinfo:
+        service.import_asset(params, metadata=metadata)
+    assert excinfo.value.code == AssetErrorCode.UPLOAD_SKILL_DISABLED
+
+
 def test_stage_url_rejects_foreign_prefix(workspace, monkeypatch):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
 

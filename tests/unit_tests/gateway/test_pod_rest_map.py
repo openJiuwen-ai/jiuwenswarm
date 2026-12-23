@@ -182,6 +182,55 @@ def test_identity_headers_personal_skips_template_references(
         assert name not in headers
 
 
+_SKILL_FLAG_HEADER = "X-Jiuwenswarm-Allow-Local-Skill-Upload"
+
+
+def _import_envelope(channel_context: dict) -> E2AEnvelope:
+    return E2AEnvelope(
+        request_id="req-1",
+        channel="web",
+        method="assets.import",
+        user_id="u",
+        params={"path": "/tmp/x.zip", "kind": "agent_group"},
+        channel_context=channel_context,
+    )
+
+
+@pytest.mark.parametrize(
+    ("channel_context", "expected"),
+    [
+        ({"allow_local_skill_upload": True}, "1"),
+        ({"allow_local_skill_upload": False}, "0"),
+        ({}, "0"),
+    ],
+)
+def test_enterprise_import_carries_skill_upload_flag_header(
+    monkeypatch: pytest.MonkeyPatch,
+    channel_context: dict,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    request = assemble_rest_request(
+        _import_envelope(channel_context), base_url="http://10.0.0.8:8766",
+    )
+    assert request.headers[_SKILL_FLAG_HEADER] == expected
+
+
+def test_skill_upload_flag_header_skipped_for_other_methods_and_personal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    chat = _envelope("chat.send", user_id="u", channel_context={"allow_local_skill_upload": True})
+    assert _SKILL_FLAG_HEADER not in assemble_rest_request(
+        chat, base_url="http://10.0.0.8:8766",
+    ).headers
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    personal = _import_envelope({"allow_local_skill_upload": True})
+    assert _SKILL_FLAG_HEADER not in assemble_rest_request(
+        personal, base_url="http://10.0.0.8:8766",
+    ).headers
+
+
 def test_forwarded_methods_with_handlers_get_dedicated_urls() -> None:
     expected = {
         "mcp.list": "/api/v1/mcp/actions/list",
