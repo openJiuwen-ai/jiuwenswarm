@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,7 @@ def test_sign_transcription_updates_only_bundled_wheel(tmp_path, monkeypatch):
     manifest.write_text(json.dumps({"runtimes": [other, artifact]}), encoding="utf-8")
 
     def codesign(args, check):
-        assert check and args[0] == "codesign"
+        assert check and args[0] == tmp_path / "codesign"
         binary = Path(args[-1])
         if args[1] == "--verify":
             assert binary.read_bytes().endswith(b"-signed")
@@ -34,6 +35,7 @@ def test_sign_transcription_updates_only_bundled_wheel(tmp_path, monkeypatch):
             assert args[1:-1] == ["--force", "--timestamp", "--sign", "Developer ID"]
             binary.write_bytes(binary.read_bytes() + b"-signed")
 
+    monkeypatch.setattr(shutil, "which", lambda name: str(tmp_path / name))
     monkeypatch.setattr(subprocess, "run", codesign)
     sign_transcription(tmp_path, "Developer ID")
     with WheelFile(wheel) as archive:
