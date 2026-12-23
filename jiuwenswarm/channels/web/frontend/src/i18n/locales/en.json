@@ -505,6 +505,7 @@
       "updating": "Updating the workflow from your request…",
       "updateError": "Could not update the workflow. Please try again later.",
       "bootstrapError": "Failed to build the workflow. Please try again later.",
+      "sendInterrupted": "You switched canvases before the message was sent. Your draft is still here.",
       "notImplemented": "Not implemented",
       "send": "Send",
       "running": "The design leader is working…",
