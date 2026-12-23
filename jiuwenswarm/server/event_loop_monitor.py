@@ -56,6 +56,12 @@ _MEM_TREND_INTERVAL_S = float(
 _MEM_WARN_PCT = float(
     os.environ.get("JIUWENSWARM_MEM_WARN_PCT", "0.85")
 )
+#: 系统可用内存占比告警阈值（0~1）。整机内存耗尽会拖垮同机所有进程
+#: （含宿主渲染进程与 sidecar 自身），此时进程 RSS 占比可能并不高，
+#: 只盯 RSS 会漏报；可用内存低于阈值是比 RSS 更早、更直接的死亡前兆。
+_MEM_AVAIL_WARN_PCT = float(
+    os.environ.get("JIUWENSWARM_MEM_AVAIL_WARN_PCT", "0.10")
+)
 #: 主循环 watchdog 阈值原始值（秒）：<=0 关闭。正数会在
 #: ``_resolve_watchdog_threshold`` 里钳到不少于 2 倍心跳间隔，避免配置
 #: 调小后把健康进程判死。
@@ -159,6 +165,18 @@ def set_stall_reporter(reporter: Optional[Callable[[float, float], None]]) -> No
     _stall_reporter = reporter
 
 
+#: 低内存告警上报回调，签名 ``(avail_mb: float, total_mb: float) -> None``。
+#: 约定与 ``_stall_reporter`` 相同：在内存趋势协程中被同步调用，
+#: 实现必须非阻塞（内部自行调度发送）。
+_memory_alert_reporter: Optional[Callable[[float, float], None]] = None
+
+
+def set_memory_alert_reporter(reporter: Optional[Callable[[float, float], None]]) -> None:
+    """注册/清除低内存告警上报回调；传 ``None`` 清除。幂等。"""
+    global _memory_alert_reporter
+    _memory_alert_reporter = reporter
+
+
 # ---------------------------------------------------------------------------
 # GC 治理（freeze + 后台线程定期 collect）
 #
@@ -253,11 +271,11 @@ def _format_full_stack(frame: Any) -> str:
     return "".join(traceback.format_stack(frame)).strip()
 
 
-def _mem_stats() -> tuple[float, float]:
-    """返回 (进程RSS MB, 系统总内存 MB)。
+def _mem_stats() -> tuple[float, float, float]:
+    """返回 (进程RSS MB, 系统总内存 MB, 系统可用内存 MB)。
 
     psutil 优先（项目已有依赖）；psutil 不可用或运行时受限（如容器/沙箱
-    权限不足）时回退读 /proc。失败返回 (0, 0)。
+    权限不足）时回退读 /proc。失败返回 (0, 0, 0)。
     """
     try:
         try:
@@ -265,8 +283,10 @@ def _mem_stats() -> tuple[float, float]:
 
             proc = psutil.Process()
             rss_mb = proc.memory_info().rss / (1024 * 1024)
-            total_mb = psutil.virtual_memory().total / (1024 * 1024)
-            return rss_mb, total_mb
+            sys_vm = psutil.virtual_memory()
+            total_mb = sys_vm.total / (1024 * 1024)
+            avail_mb = sys_vm.available / (1024 * 1024)
+            return rss_mb, total_mb, avail_mb
         except Exception:
             # psutil 不可用或运行时受限（容器/沙箱里 AccessDenied、
             # NoSuchProcess、virtual_memory() 失败等），一律回退 /proc 路径
@@ -277,15 +297,16 @@ def _mem_stats() -> tuple[float, float]:
                     if len(parts) >= 2:
                         info[parts[0].rstrip(":")] = int(parts[1])  # kB
             total_mb = info.get("MemTotal", 0) / 1024
+            avail_mb = info.get("MemAvailable", 0) / 1024
             rss_mb = 0.0
             with open("/proc/self/status", encoding="utf-8") as f:
                 for line in f:
                     if line.startswith("VmRSS:"):
                         rss_mb = int(line.split()[1]) / 1024  # kB → MB
                         break
-            return rss_mb, total_mb
+            return rss_mb, total_mb, avail_mb
     except Exception:
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
 
 
 def _logs_dir() -> Path:
@@ -388,7 +409,7 @@ def _dump_loop_stall(gap: float) -> None:
         frames = _all_thread_frames()
         frame = frames.get(main_id) if main_id is not None else None
         stack = _format_full_stack(frame) if frame is not None else ""
-        rss_mb, _total_mb = _mem_stats()
+        rss_mb, _total_mb, _avail_mb = _mem_stats()
         record = {
             "event": "loop_stall_watchdog",
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -398,6 +419,7 @@ def _dump_loop_stall(gap: float) -> None:
             "awake_stall_s": round(_stall_clock.stalled_s, 3),
             "threshold_s": round(_WATCHDOG_THRESHOLD_S, 3),
             "rss_mb": round(rss_mb, 1),
+            "avail_mb": round(_avail_mb, 1),
             "main_thread_stack": stack,
         }
         with open(logs_dir / "loop_stall.jsonl", "a", encoding="utf-8") as fh:
@@ -457,43 +479,67 @@ async def memory_trend_loop() -> None:
     """内存趋势日志：每 ``_MEM_TREND_INTERVAL_S`` 打一条 RSS 走势。
 
     正常时 info 一条，delta 供人工判断趋势（只涨不落多半是异常）；
-    占比超过 ``_MEM_WARN_PCT`` 时升级 warning（OOM 前兆）。
+    进程 RSS 占比超过 ``_MEM_WARN_PCT`` 时升级 warning（OOM 前兆）；
+    系统可用内存占比低于 ``_MEM_AVAIL_WARN_PCT`` 时升级 warning 并通过
+    ``_memory_alert_reporter`` 上报宿主——整机内存耗尽会拖垮同机所有进程，
+    是比进程 RSS 更早、更直接的死亡前兆。
     进程被 OOM-kill 时本日志永久停更，正好作为死后时间戳佐证。
     """
     last_rss = 0.0
     while True:
         await asyncio.sleep(_MEM_TREND_INTERVAL_S)
-        rss_mb, total_mb = _mem_stats()
+        rss_mb, total_mb, avail_mb = _mem_stats()
         if total_mb <= 0:
             logger.warning("[MemTrend] 内存信息读取失败（已忽略本轮）")
             continue
         pct = rss_mb / total_mb
+        avail_pct = avail_mb / total_mb
         delta_mb = rss_mb - last_rss if last_rss else 0.0
         last_rss = rss_mb
-        if pct >= _MEM_WARN_PCT:
+        extra = {
+            "mem_rss_mb": round(rss_mb, 1),
+            "mem_total_mb": round(total_mb, 1),
+            "mem_avail_mb": round(avail_mb, 1),
+        }
+        # avail 读取失败为 0，此时不判低内存，避免把采集失败误报成内存紧张
+        if 0 < avail_pct < _MEM_AVAIL_WARN_PCT:
             logger.warning(
-                "[MemTrend] rss=%.0fMB total=%.0fMB pct=%.1f%% delta=%.0fMB（占比超阈值，疑似OOM前兆）",
+                "[MemTrend] rss=%.0fMB total=%.0fMB avail=%.0fMB（可用占比%.1f%%，低于%.0f%%，整机内存紧张，疑似OOM前兆） delta=%.0fMB",
                 rss_mb,
                 total_mb,
+                avail_mb,
+                avail_pct * 100,
+                _MEM_AVAIL_WARN_PCT * 100,
+                delta_mb,
+                extra={**extra, "mem_pct": round(pct * 100, 1), "mem_avail_pct": round(avail_pct * 100, 1)},
+            )
+            # 通知宿主（如 AgentWebSocketServer → 网关推送）。
+            # 回调必须非阻塞；异常只记日志，绝不能影响趋势协程本身。
+            reporter = _memory_alert_reporter
+            if reporter is not None:
+                try:
+                    reporter(avail_mb, total_mb)
+                except Exception:
+                    logger.exception("[MemTrend] 低内存上报回调失败（已忽略）")
+        elif pct >= _MEM_WARN_PCT:
+            logger.warning(
+                "[MemTrend] rss=%.0fMB total=%.0fMB avail=%.0fMB pct=%.1f%% delta=%.0fMB（占比超阈值，疑似OOM前兆）",
+                rss_mb,
+                total_mb,
+                avail_mb,
                 pct * 100,
                 delta_mb,
-                extra={
-                    "mem_rss_mb": round(rss_mb, 1),
-                    "mem_total_mb": round(total_mb, 1),
-                    "mem_pct": round(pct * 100, 1),
-                },
+                extra={**extra, "mem_pct": round(pct * 100, 1)},
             )
         else:
             logger.info(
-                "[MemTrend] rss=%.0fMB total=%.0fMB pct=%.1f%% delta=%.0fMB",
+                "[MemTrend] rss=%.0fMB total=%.0fMB avail=%.0fMB pct=%.1f%% delta=%.0fMB",
                 rss_mb,
                 total_mb,
+                avail_mb,
                 pct * 100,
                 delta_mb,
-                extra={
-                    "mem_rss_mb": round(rss_mb, 1),
-                    "mem_total_mb": round(total_mb, 1),
-                },
+                extra=extra,
             )
 
 
