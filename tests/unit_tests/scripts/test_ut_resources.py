@@ -14,6 +14,7 @@ RULES = json.loads((ROOT / 'scripts/ut_selection.json').read_text(encoding='utf-
 BASELINE = set(RULES['baseline'])
 DOCUMENT_TESTS = set(RULES['features']['documentation-tools']['tests'])
 DOCUMENT_TEST_ROOT = '.agents/skills/jw-design/tests'
+DOCUMENT_MODULE_MAP = '.agents/agent-docs/architecture/DOCUMENT_MODULE_MAP.yaml'
 SELECTOR_TESTS = set(RULES['features']['ut-selection']['tests'])
 FULL = {'tests/unit_tests'}
 ICON = 'jiuwenswarm/channels/web/frontend/public/favicon.png'
@@ -144,6 +145,22 @@ def test_selector_changes_select_all_selector_regressions(select_changes, path):
     )
 
 
+def test_document_module_map_selects_document_regressions(select_changes):
+    assert select_changes({DOCUMENT_MODULE_MAP: b'documents: {}'}) == BASELINE | DOCUMENT_TESTS
+    assert select_changes({
+        DOCUMENT_MODULE_MAP: b'documents: {}\n',
+        '.agents/agent-docs/feature-impl/F_20261222_1000_example.md': b'# Example',
+        '.agents/agent-docs/feature-impl/assets/document-assets-20261105/migration-map.json': b'{}',
+    }) == BASELINE | DOCUMENT_TESTS
+
+
+def test_document_module_map_keeps_business_regressions(select_changes):
+    assert select_changes({
+        DOCUMENT_MODULE_MAP: b'documents: {}',
+        'jiuwenswarm/common/i18n/catalog/zh.yaml': b'key: value',
+    }) == BASELINE | DOCUMENT_TESTS | {'tests/unit_tests/common/test_i18n_translate.py'}
+
+
 def test_document_and_selector_changes_combine_regressions(select_changes):
     assert select_changes({
         '.agents/skills/jw-dev/SKILL.md': b'# Instructions',
@@ -163,6 +180,9 @@ def test_missing_document_regression_runs_full_suite(select_changes):
 
 
 @pytest.mark.parametrize('changes', [
+    {DOCUMENT_MODULE_MAP: b'documents: {}', 'jiuwenswarm/common/config.py': b'# Shared source'},
+    {DOCUMENT_MODULE_MAP: b'documents: {}', '.agents/agent-docs/architecture/AAA.yaml': b'unknown: true'},
+    {DOCUMENT_MODULE_MAP: b'documents: {}', '.agents/skills/jw-design/tests/test_module_indexes.py': None},
     {'.agents/skills/jw-design/scripts/new_tool.py': b'# Unregistered tool'},
     {'.agents/skills/jw-design/tests/test_unknown.py': b'# Unregistered regression'},
     {'.agents/skills/jw-design/tests/conftest.py': b'# Shared fixture'},
@@ -235,6 +255,7 @@ def test_missing_build_marker_runs_full(select_changes):
     {'tests/fixtures/unknown.json': b'{}'},
     {'.agents/skills/jw-design/config.json': b'{}'},
     {'.agents/unknown.md': b'# Unknown path'},
+    {'.agents/agent-docs/architecture/OTHER.yaml': b'unknown: true'},
     {'.agents/skills/jw-dev/SKILL.md': b'# Instructions',
      'jiuwenswarm/common/config.py': b'# Shared business source'},
     {'.agents/agent-docs/feature-impl/assets/unregistered/migration-map.json': b'{}'},

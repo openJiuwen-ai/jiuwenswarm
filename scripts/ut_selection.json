@@ -615,6 +615,7 @@
     },
     "documentation-tools": {
       "sources": [
+        ".agents/agent-docs/architecture/DOCUMENT_MODULE_MAP.yaml",
         ".agents/skills/jw-design/scripts/document_identity.py",
         ".agents/skills/jw-design/scripts/feature_records.py",
         ".agents/skills/jw-design/scripts/generate_index.py",

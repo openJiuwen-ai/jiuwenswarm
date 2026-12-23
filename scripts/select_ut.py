@@ -91,19 +91,25 @@ def select(base_ref: str) -> list[str]:
     if not changed:
         return fallback('no committed diff against the supplied base')
 
+    rules = json.loads(RULES.read_text(encoding='utf-8'))
+    features = rules['features']
+    document_sources = features.get('documentation-tools', {}).get('sources', [])
+
     def full(reason: str) -> list[str]:
         paths = fallback(reason)
-        if any(path.startswith(('.agents/skills/jw-design/scripts/', f'{DOCUMENT_TEST_ROOT}/')) for path in changed):
+        if any(
+            path in document_sources
+            or path.startswith(('.agents/skills/jw-design/scripts/', f'{DOCUMENT_TEST_ROOT}/'))
+            for path in changed
+        ):
             # Full UT does not discover the hidden document regressions on its own.
             paths.append(DOCUMENT_TEST_ROOT)
         return paths
 
-    rules = json.loads(RULES.read_text(encoding='utf-8'))
     baseline = set(rules['baseline'])
     if not baseline or not all(map(is_unit_test, baseline)):
         return full('baseline test list is empty or invalid')
 
-    features = rules['features']
     metadata = rules.get('metadata', {})
     direct = set()
     affected = set()
