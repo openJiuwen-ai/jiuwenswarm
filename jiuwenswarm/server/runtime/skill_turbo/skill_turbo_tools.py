@@ -136,8 +136,7 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
             ambiguous.add(name)
         sources[name] = item.manifest_source or item.turbo_codes_dir
         accelerators[name] = item.accelerators
-        # A disabled or empty declaration must not advertise the historical full-deck workflow.
-        if name == "pptx-craft" and item.manifest_source and not any(spec.enabled for spec in item.accelerators):
+        if item.manifest_source and not any(spec.enabled for spec in item.accelerators):
             entries_by_external.pop(name, None)
         validity[name] = item.manifest_valid
         errors[name] = item.manifest_errors
@@ -1322,7 +1321,8 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
         if resume_ctx is None:
             records = [s for s in instance.environment.skills.values() if s.external_name == skill]
             record = records[0] if len(records) == 1 else None
-            if record and record.manifest_valid and not record.manifest_source and not record.accelerators:
+            valid_record = record is not None and record.manifest_valid
+            if valid_record and not record.manifest_source and not record.accelerators:
                 hint = (
                     'This skill has no separate stages. To run the whole task, pass query only. '
                     'For individual steps, use skill_tool.'

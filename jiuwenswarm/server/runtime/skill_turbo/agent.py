@@ -171,6 +171,8 @@ class SkillTurbo:
         """
         record = next((item for item in self._env.skills.values()
                        if (item.external_name or item.name) == inputs.get("skill_name")), None)
+        if record is None and not self._env.external_scan_ok:
+            raise OSError("外部技能扫描失败，请重试恢复任务")
         if record is None or self._planner.build_plan_code(record) != plan_code:
             raise SkillTurboNotHandled("技能根入口已失效，无法恢复")
         self._env.set_skill_name(record)

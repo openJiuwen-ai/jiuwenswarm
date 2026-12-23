@@ -514,6 +514,26 @@ async def test_resume_uses_saved_skill(segment, legacy_skill, monkeypatch):
             pytest.fail('入口不一致时不得重放')
 
 
+async def test_root_resume_scan_failure_keeps_checkpoint_for_retry(segment, legacy_skill, invoke_segment, monkeypatch):
+    from jiuwenswarm.server.runtime.skill_turbo import turbo_package_loader
+    from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager
+
+    name, skill = legacy_skill
+    plan = segment.new()._planner.build_plan_code(name)
+    await ResumeContextManager(segment.storage.session()).save(
+        plan_code=plan, inputs={**segment.inputs, 'skill_name': skill.name}, pending_tool_call_id='tc',
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(turbo_package_loader, 'external_metadata_snapshot', Mock(side_effect=OSError('scan failed')))
+        result = await invoke_segment.invoke({'query': 'original'}, answers=[{}])
+    assert not result['success']
+    saved = await ResumeContextManager(segment.storage.session()).load()
+    assert saved and saved['pending_tool_call_id'] == 'tc' and not saved.get('resume_in_flight')
+    await invoke_segment.invoke({'query': 'original'}, answers=[{}])
+    assert invoke_segment.instances[-1].artifact_holder['export']['info']['name'] == skill.name
+    assert await ResumeContextManager(segment.storage.session()).load() is None
+
+
 async def test_segmented_ppt_cannot_resume_old_root(segment):
     from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
 

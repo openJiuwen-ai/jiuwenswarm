@@ -197,12 +197,16 @@ def test_io_failure_keeps_only_same_source_display_and_recovers(tmp_path, monkey
     assert recovered.ok and recovered.collected_at >= before.collected_at
 
 
-@pytest.mark.parametrize("mode", ["disabled", "invalid", "turbo_off"])
+@pytest.mark.parametrize("mode", ["disabled", "invalid", "turbo_off", "stages_off"])
 def test_reliable_shutdown_not_revived_by_last_good(tmp_path, isolated, mode):
     skill, meta, raw = make_skill(tmp_path)
     isolated.refresh_skill_acceleration_description()
     if mode == "disabled":
         raw["enabled"] = False
+        rewrite(skill, raw)
+    elif mode == "stages_off":
+        for stage in raw["accelerators"]:
+            stage["enabled"] = False
         rewrite(skill, raw)
     elif mode == "invalid":
         rewrite(skill, [])
@@ -211,7 +215,12 @@ def test_reliable_shutdown_not_revived_by_last_good(tmp_path, isolated, mode):
         (skill / "turbo/meta.json").write_text(json.dumps(meta), encoding="utf-8")
     snapshot = isolated.collect_accelerator_catalog()
     assert snapshot.ok
-    assert not snapshot.accelerators.get("demo-craft")
+    assert "demo-craft" not in snapshot.entries
+    assert "demo-craft" not in isolated.refresh_skill_acceleration_description(legacy_only=True)
+    if mode == "stages_off":
+        assert not any(spec.enabled for spec in snapshot.accelerators["demo-craft"])
+    else:
+        assert not snapshot.accelerators.get("demo-craft")
     if mode == "invalid":
         assert snapshot.manifest_valid["demo-craft"] is False
     if mode == "turbo_off":
