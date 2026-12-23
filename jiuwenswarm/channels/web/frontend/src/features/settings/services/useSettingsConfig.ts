@@ -40,7 +40,12 @@ export function useSettingsConfig() {
       const next = await request<Record<string, unknown>>('config.get');
       if (id === requestId.current) {
         configLoaded.current = true;
-        configRevision.current = typeof next?.config_revision === 'string' ? next.config_revision : undefined;
+        // A read that began before a completed save must not roll the revision
+        // pointer back, or the next save would look stale and get CONFLICT.
+        const readRevision = typeof next?.config_revision === 'string' ? next.config_revision : undefined;
+        const saveOutranRead = Array.from(confirmedUpdates.current.values())
+          .some((update) => update.revision > revisionAtLoad);
+        configRevision.current = saveOutranRead ? configRevision.current : readRevision;
         const visible: Record<string, unknown> = {
           moa_verifier_interval: DEFAULT_MOA_VERIFIER_INTERVAL,
           moa_execution_score_threshold: 0.5,
@@ -98,16 +103,21 @@ export function useSettingsConfig() {
         // defaults over models/.env; force a reload before any write.
         throw new Error(t('app.configError'));
       }
-      const payload = buildConfigSavePayload(updates, configRevision.current);
+      let sentPayload: ReturnType<typeof buildConfigSavePayload> | undefined;
       const result = await saveQueue.enqueue(operation, () => {
         for (const key of ['moa_execution_score_threshold', 'moa_proposal_score_threshold']) {
           if (key in updates && parseCollaborationScoreThreshold(updates[key]) === undefined) {
             throw new Error(t('settingsPanel.multiModelCollaboration.errors.scoreInvalid'));
           }
         }
+        // Build the payload after the queue admits this write: the previous
+        // save may have returned a newer revision while this one waited.
+        const payload = buildConfigSavePayload(updates, configRevision.current);
+        sentPayload = payload;
         return request<{ kv_cache_affinity_status?: unknown; config_revision?: unknown }>('config.save_all', payload, { timeoutMs: 600_000 });
       });
       if (typeof result?.config_revision === 'string') configRevision.current = result.config_revision;
+      const payload = sentPayload ?? buildConfigSavePayload(updates, configRevision.current);
       if ('memory_portal_enabled' in payload.config) setMemoryEnabled(payload.config.memory_portal_enabled);
       if ('team_organization_ui_enabled' in payload.config) {
         setTeamOrganizationUiEnabled(payload.config.team_organization_ui_enabled);
