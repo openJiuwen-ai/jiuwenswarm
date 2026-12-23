@@ -741,6 +741,12 @@
   flex-shrink: 0;
 }
 
+.pc-services__maintenance-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* 卡片开关(components/Switch):32×16,滑块 12px,左右留 2px,选中位移 18px */
 .pc-services__card-actions button[role='switch'] {
   width: 32px;

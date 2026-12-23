@@ -4763,6 +4763,11 @@
       "statusUnreadable": "暂时无法读取维护状态。连接恢复后会自动刷新。",
       "showingLastStatus": "暂时无法刷新，以下为上次读取的维护状态。",
       "recent": "最近记录",
+      "automaticLabel": "自动维护",
+      "enableAutomatic": "开启自动知识维护",
+      "disableAutomatic": "关闭自动知识维护",
+      "registeredAt": "登记",
+      "timeUnrecorded": "时间未记录",
       "contextRebuilt": "上下文已重建",
       "currentDirectory": "正在处理 {{path}}",
       "kinds": {

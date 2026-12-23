@@ -236,6 +236,8 @@ export type KnowledgeMaintenanceRun = {
   directory_count?: number;
   document_count?: number;
   current_directory?: string;
+  registered_at?: string;
+  started_at?: string;
   ended_at?: string;
   reason?: string;
   context_rebuilt?: boolean;

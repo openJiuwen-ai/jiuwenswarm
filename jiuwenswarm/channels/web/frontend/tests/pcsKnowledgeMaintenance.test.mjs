@@ -39,6 +39,9 @@ test('maintenance shows only the summary until expanded and uses independent act
   let poll;
   dom.window.setInterval = (callback) => { poll = callback; return 0; }; // Drive state without waiting on time.
   const actions = [];
+  const automaticWrites = [];
+  let writeAutomatic = async () => {};
+  const setAutomatic = (enabled) => { automaticWrites.push(enabled); return writeAutomatic(enabled); };
   let manualRunning = false;
   let override;
   let pendingRead;
@@ -89,7 +92,7 @@ test('maintenance shows only the summary until expanded and uses independent act
       ? document.querySelector('[data-variant="periodic-result"]') : document).querySelector(`[data-testid="personal-context-maintenance-${name}"]`);
     await act(async () => root.render(React.createElement(
       I18nextProvider, { i18n }, React.createElement(KnowledgeMaintenancePanel, {
-        isConnected: true, refreshKnowledge: async () => { refreshed += 1; return refreshed > 1; },
+        isConnected: true, onSetAutomatic: setAutomatic, refreshKnowledge: async () => { refreshed += 1; return refreshed > 1; },
       }),
     )));
     assert.ok(document.querySelector('[data-variant="periodic"] [data-variant="disabled"]'));
@@ -105,6 +108,10 @@ test('maintenance shows only the summary until expanded and uses independent act
       return start;
     };
     assert.equal(startOnPeriodicCard('periodic').disabled, false);
+    const automatic = () => document.querySelector('article[data-kind="periodic"] .pc-services__card-actions [role="switch"]');
+    assert.ok(automatic(), 'the actual periodic card needs an actionable switch when automatic maintenance is OFF');
+    assert.equal(automatic().getAttribute('aria-checked'), 'false');
+    assert.equal(automatic().disabled, false);
     assert.equal(refreshed, 1);
     await act(async () => { poll(); });
     assert.equal(refreshed, 2);
@@ -159,6 +166,8 @@ test('maintenance shows only the summary until expanded and uses independent act
     override = { supported: true, enabled: false, automatic: false };
     await act(async () => { poll(); });
     assert.equal(startOnPeriodicCard('periodic').disabled, true); // Master off, unlike just automatic off.
+    assert.ok(!automatic() || automatic().disabled);
+    assert.deepEqual(automaticWrites, []);
 
     override = { supported: true, enabled: true, automatic: false, history: [
       { id: 'error', kind: 'manual', status: 'failed', reason: 'maintenance_runtime_error' },
@@ -181,6 +190,7 @@ test('maintenance shows only the summary until expanded and uses independent act
     await act(async () => { poll(); });
     assert.equal(startOnPeriodicCard('periodic').disabled, false);
     assert.match(document.body.textContent, /自动维护状态未知/);
+    assert.equal(automatic(), null); // No fake OFF for missing capability state.
     assert.equal(document.querySelector('[data-variant="disabled"], [data-variant="idle"]'), null);
 
     override = { supported: false };
@@ -191,7 +201,7 @@ test('maintenance shows only the summary until expanded and uses independent act
     let rejectRead;
     pendingRead = new Promise((_, reject) => { rejectRead = reject; });
     await act(async () => root.render(React.createElement(I18nextProvider, { i18n }, React.createElement(
-      KnowledgeMaintenancePanel, { key: 'fresh', isConnected: true, refreshKnowledge: async () => true },
+      KnowledgeMaintenancePanel, { key: 'fresh', isConnected: true, onSetAutomatic: setAutomatic, refreshKnowledge: async () => true },
     ))));
     assert.match(document.querySelector('[role="status"]').textContent, /正在读取维护状态/);
     assert.equal(element('action'), null);
@@ -215,9 +225,9 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.ok(document.querySelector('[data-variant="idle"]'));
     assert.ok(element('action').disabled);
     assert.ok(element('stop').disabled);
-    const renderConnection = (connected) => act(async () => root.render(React.createElement(
+    const renderConnection = (connected, automaticWriteBlocked = false) => act(async () => root.render(React.createElement(
       I18nextProvider, { i18n }, React.createElement(KnowledgeMaintenancePanel,
-        { key: 'fresh', isConnected: connected, refreshKnowledge: async () => true }),
+        { key: 'fresh', isConnected: connected, automaticWriteBlocked, onSetAutomatic: setAutomatic, refreshKnowledge: async () => true }),
     )));
     pendingRead = undefined;
     await act(async () => { poll(); });
@@ -232,6 +242,78 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.equal(element('stop'), null);
     assert.equal(element('action').disabled, false);
     assert.equal(document.querySelector('[role="status"]'), null);
+
+    const view = (automaticEnabled) => ({ supported: true, enabled: true, automatic: automaticEnabled });
+    // A poll spanning the write, and a double click before React re-renders: neither may win.
+    let oldPoll;
+    pendingRead = new Promise((resolve) => { oldPoll = resolve; });
+    await act(async () => { poll(); });
+    pendingRead = undefined;
+    let writeDone;
+    writeAutomatic = (enabled) => new Promise((resolve) => { writeDone = () => { override = view(enabled); resolve(); }; });
+    await act(async () => { automatic().click(); automatic().click(); });
+    assert.deepEqual(automaticWrites, [true]);
+    assert.equal(automatic().disabled, true);
+    assert.equal(automatic().getAttribute('aria-checked'), 'false'); // No optimistic success.
+    await act(async () => { oldPoll(view(false)); poll(); writeDone(); });
+    assert.equal(automatic().getAttribute('aria-checked'), 'true');
+    assert.equal(automatic().disabled, false);
+    assert.deepEqual(actions, ['start', 'stop', 'start']); // Enabling automatic never starts a manual run.
+    writeAutomatic = async (enabled) => { override = view(enabled); };
+    await act(async () => automatic().click());
+    assert.equal(automatic().getAttribute('aria-checked'), 'false'); // Normal successful OFF.
+    assert.equal(element('action').disabled, false);
+    await renderConnection(true, true); // Another surface is writing or reconciling the configuration.
+    assert.equal(automatic().disabled, true);
+    assert.equal(element('action').disabled, false); // A configuration lock is not a manual maintenance request.
+    const writeCount = automaticWrites.length;
+    await act(async () => automatic().click());
+    assert.equal(automaticWrites.length, writeCount);
+    await renderConnection(true);
+    await act(async () => automatic().click());
+    assert.equal(automatic().getAttribute('aria-checked'), 'true');
+    writeAutomatic = async () => { throw Error('rejected'); };
+    await act(async () => automatic().click());
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(automatic().getAttribute('aria-checked'), 'true');
+    // Timeout after persistence: read the authoritative setting, don't mark the write as successful.
+    writeAutomatic = async (enabled) => { override = view(enabled); throw Error('lost reply'); };
+    await act(async () => automatic().click());
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(automatic().getAttribute('aria-checked'), 'false');
+    assert.equal(element('action').disabled, false);
+    writeAutomatic = async () => { pendingRead = Promise.reject(new Error('no live status')); };
+    await act(async () => automatic().click());
+    assert.equal(automatic().disabled, true);
+    assert.equal(element('action').disabled, true);
+    assert.match(document.querySelector('[role="status"]').textContent, /上次读取的维护状态/);
+    pendingRead = undefined;
+    const local = (day, hour, minute) => new Date(2026, 11, day, hour, minute).toISOString();
+    const ended = local(23, 0, 1), started = local(22, 23, 59), queued = local(21, 12, 7);
+    override = { ...view(false), history: [
+      { id: 'done', kind: 'periodic', status: 'completed', ended_at: ended, started_at: started },
+      { id: 'old', kind: 'manual', status: 'failed', ended_at: 'invalid', started_at: started },
+      { id: 'cancelled', kind: 'manual', status: 'interrupted', registered_at: queued },
+      { id: 'unknown-time', kind: 'manual', status: 'failed', ended_at: 'not a date' },
+    ] };
+    await act(async () => { poll(); });
+    assert.equal(automatic().disabled, false);
+    const history = document.querySelector('.pc-services__maintenance-history');
+    for (const [id, raw, label, expected] of [
+      ['done', ended, '结束', '2026-12-23 00:01'], ['old', started, '开始', '2026-12-22 23:59'],
+      ['cancelled', queued, '登记', '2026-12-21 12:07'],
+    ]) {
+      const row = history.querySelector('[data-variant="' + id + '"]');
+      const time = row.querySelector('time');
+      assert.equal(time.getAttribute('datetime'), raw);
+      assert.equal(time.textContent, expected); // Existing collection-card format in the user's local zone.
+      assert.ok(time.parentElement.textContent.includes(label));
+      assert.equal(row.querySelector('[role="switch"]'), null);
+    }
+    assert.deepEqual([...history.querySelectorAll('time')].map((e) => e.getAttribute('datetime')), [queued, started, ended]);
+    const undated = history.querySelector('[data-variant="unknown-time"]');
+    assert.equal(undated.querySelector('time'), null);
+    assert.match(undated.textContent, /时间未记录/);
   } finally {
     await act(async () => root.unmount());
     delete globalThis.__knowledgeMaintenanceTestApi;

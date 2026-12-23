@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CardDetailsToggle, CategoryHeader, MaintenanceIcon, ServiceCardFrame, StatusIcon } from './ServiceCardLayout';
+import { Switch } from '../Switch';
+import { formatRunTimestamp } from './formatRunTimestamp';
 import { pcApi, type KnowledgeMaintenanceRun, type KnowledgeMaintenanceStatus } from '../../services/personalContextApi';
 
 const POLL_MS = 5000;
@@ -8,16 +10,21 @@ const POLL_MS = 5000;
 interface KnowledgeMaintenancePanelProps {
   isConnected: boolean;
   refreshKnowledge: () => Promise<boolean>;
+  onSetAutomatic: (enabled: boolean) => Promise<void>;
+  automaticWriteBlocked?: boolean;
   collectionSettled?: (run: KnowledgeMaintenanceRun) => boolean;
 }
 
-export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, collectionSettled }: KnowledgeMaintenancePanelProps) {
+export function KnowledgeMaintenancePanel({
+  isConnected, refreshKnowledge, collectionSettled, onSetAutomatic, automaticWriteBlocked = false,
+}: KnowledgeMaintenancePanelProps) {
   const { t } = useTranslation();
   const [result, setResult] = useState<KnowledgeMaintenanceStatus | null>(null);
   const [writing, setWriting] = useState(false);
   const [error, setError] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
   const revision = useRef(0);
+  const writeInFlight = useRef(false);
   const lastCompletion = useRef('');
 
   useEffect(() => {
@@ -28,7 +35,7 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
     let disposed = false;
     let reading = false;
     const read = async () => {
-      if (reading) return;
+      if (reading || writeInFlight.current) return;
       reading = true;
       const current = revision.current;
       try {
@@ -48,19 +55,32 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
     };
     void read();
     const poll = window.setInterval(() => void read(), POLL_MS);
-    return () => { disposed = true; window.clearInterval(poll); };
+    return () => { disposed = true; revision.current += 1; window.clearInterval(poll); };
   }, [isConnected, refreshKnowledge]);
 
-  const act = async (stop: boolean) => {
-    revision.current += 1;
+  const writeThenRead = async (read: () => Promise<KnowledgeMaintenanceStatus>, save?: () => Promise<void>) => {
+    if (writeInFlight.current) return;
+    writeInFlight.current = true;
+    const current = ++revision.current;
     setWriting(true);
     setError(false);
     try {
-      setResult(await (stop ? pcApi.stopKnowledgeMaintenance() : pcApi.startKnowledgeMaintenance()));
+      // The write response may be lost even if the preference was saved. Always read back effective status.
+      if (save) {
+        try { await save(); } catch { if (revision.current === current) setError(true); }
+      }
+      const view = await read();
+      if (revision.current === current) {
+        setResult(view);
+        setReadFailed(false);
+      }
     } catch {
-      setError(true);
+      if (revision.current === current) {
+        setError(true);
+        if (save) setReadFailed(true);
+      }
     } finally {
-      revision.current += 1;
+      writeInFlight.current = false;
       setWriting(false);
     }
   };
@@ -86,14 +106,23 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
   const startAction = (
     <button type="button" className="pc-services__action-link" data-testid="personal-context-maintenance-action"
       disabled={!controlsReady || result?.enabled === false || !!manual}
-      onClick={() => void act(false)}>{t('personalContext.maintenance.start')}</button>
+      onClick={() => void writeThenRead(pcApi.startKnowledgeMaintenance)}>{t('personalContext.maintenance.start')}</button>
   );
   const stopAction = (canStop || stopping) && (
     <button type="button" className="pc-services__action-link" disabled={!controlsReady || stopping}
-      data-testid="personal-context-maintenance-stop" onClick={() => void act(true)}>
+      data-testid="personal-context-maintenance-stop" onClick={() => void writeThenRead(pcApi.stopKnowledgeMaintenance)}>
       {t('personalContext.maintenance.stop')}
     </button>
   );
+  const automaticToggle = result?.enabled === true && typeof result.automatic === 'boolean' && <>
+    <span className="pc-services__card-schedule-divider" aria-hidden="true" />
+    <span className="pc-services__maintenance-switch">
+      <span className="pc-services__card-freq" aria-hidden="true">{t('personalContext.maintenance.automaticLabel')}</span>
+      <Switch checked={result.automatic} disabled={!controlsReady || automaticWriteBlocked}
+        title={t(result.automatic ? 'personalContext.maintenance.disableAutomatic' : 'personalContext.maintenance.enableAutomatic')}
+        onChange={(enabled) => void writeThenRead(pcApi.getKnowledgeMaintenance, () => onSetAutomatic(enabled))} />
+    </span>
+  </>;
   const task = (run: KnowledgeMaintenanceRun) => (
     <MaintenanceTask key={run.id} run={run} action={run === current ? stopAction : undefined} />
   );
@@ -108,13 +137,13 @@ export function KnowledgeMaintenancePanel({ isConnected, refreshKnowledge, colle
           <p className="pc-services__empty-text">{t('personalContext.maintenance.unavailable')}</p>
         </div> : result && <>
           {periodic && <MaintenanceTask key={periodic.id} run={periodic}
-            action={<>{startAction}{periodic === current && stopAction}</>} />}
+            action={<>{startAction}{periodic === current && stopAction}{automaticToggle}</>} />}
           {local && task(local)}
           {activeManual && task(activeManual)}
           {manual && task(manual)}
           {!!history.length && <section className="pc-services__maintenance-history" aria-label={t('personalContext.maintenance.recent')}>
             <h4 className="pc-services__history-title">{t('personalContext.maintenance.recent')}</h4>
-            {[...history].reverse().map((run) => <MaintenanceTask key={run.id} run={run} />)}
+            {[...history].reverse().map((run) => <MaintenanceTask key={run.id} run={run} history />)}
           </section>}
         </>}
       </div>
@@ -136,7 +165,25 @@ function maintenanceIndicator(status: string) {
   }
 }
 
-function MaintenanceTask({ run, action }: { run: KnowledgeMaintenanceRun; action?: ReactNode }) {
+function RunTime({ run }: { run: KnowledgeMaintenanceRun }) {
+  const { t } = useTranslation();
+  // Older history can lack completion or start timestamps. A registration is not an execution.
+  for (const [raw, label] of [
+    [run.ended_at, 'personalContext.services.finishedAt'],
+    [run.started_at, 'personalContext.services.startedAt'],
+    [run.registered_at, 'personalContext.maintenance.registeredAt'],
+  ] as const) {
+    const formatted = formatRunTimestamp(raw);
+    if (raw && formatted) return <span className="pc-services__card-last-run">
+      <span>{t(label)}</span><time dateTime={raw}>{formatted}</time>
+    </span>;
+  }
+  return <span className="pc-services__card-last-run">{t('personalContext.maintenance.timeUnrecorded')}</span>;
+}
+
+function MaintenanceTask({ run, action, history = false }: {
+  run: KnowledgeMaintenanceRun; action?: ReactNode; history?: boolean;
+}) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
@@ -154,6 +201,10 @@ function MaintenanceTask({ run, action }: { run: KnowledgeMaintenanceRun; action
           <span className="pc-services__card-freq">{t('personalContext.maintenance.directories', { count: run.directory_count ?? 0 })}</span>
           <span className="pc-services__card-schedule-divider" aria-hidden="true" />
           <span className="pc-services__card-freq">{t('personalContext.maintenance.documents', { count: run.document_count ?? 0 })}</span>
+          {history && <>
+            <span className="pc-services__card-schedule-divider" aria-hidden="true" />
+            <RunTime run={run} />
+          </>}
         </div>
         <div className="pc-services__card-status">
           <StatusIcon statusKey={tone} />

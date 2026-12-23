@@ -41,6 +41,7 @@ import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import bilibiliIcon from '../../assets/pcs-bilibili.svg';
 import { CardDetailsToggle, CategoryButton, CategoryHeader, MaintenanceIcon, ServiceCardFrame, StatusIcon } from './ServiceCardLayout';
+import { formatRunTimestamp } from './formatRunTimestamp';
 import { KnowledgeMaintenancePanel } from './KnowledgeMaintenancePanel';
 import './ServicesPanel.css';
 
@@ -61,14 +62,6 @@ function latestFetchRun(runs?: FetchRunRecord[]): FetchRunRecord | null {
     (latest, run) => (runTimestampValue(run.started_at) > runTimestampValue(latest.started_at) ? run : latest),
     runs[0],
   );
-}
-
-function formatRunTimestamp(value: string | null | undefined): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (part: number) => String(part).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 const PROVIDER_ICON: Record<FetchProvider, string> = {
@@ -104,6 +97,8 @@ export function PersonalContextServicesPanel({
     status,
     runHistories,
     loadingServices,
+    loadingConfig,
+    setKnowledgeMaintenance,
     pendingWrites,
     configNeedsReconciliation,
     batchRefresh,
@@ -374,6 +369,9 @@ export function PersonalContextServicesPanel({
           {/* 右侧：当前分类内容 */}
           <section className="pc-services__list">
             {maintenanceSelected ? <KnowledgeMaintenancePanel isConnected={isConnected} refreshKnowledge={refreshAfterMaintenance}
+              onSetAutomatic={(enabled) => setKnowledgeMaintenance({ maintenance_enabled: enabled })}
+              automaticWriteBlocked={loadingConfig || configNeedsReconciliation || status?.state === 'STOPPING' ||
+                !!pendingWrites.collection_enabled || !!pendingWrites.maintenance_enabled}
               collectionSettled={(run) => !run.collection || !config?.fetch_services.some(
                 (service) => service.service_id === run.collection?.service_id,
               ) || (runHistories[run.collection.service_id] ?? []).some(

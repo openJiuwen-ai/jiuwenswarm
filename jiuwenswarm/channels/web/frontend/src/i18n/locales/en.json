@@ -4766,6 +4766,11 @@
       "statusUnreadable": "Maintenance status is unavailable. It will refresh when the connection is restored.",
       "showingLastStatus": "Cannot refresh right now. Showing the last known maintenance status.",
       "recent": "Recent runs",
+      "automaticLabel": "Auto maintenance",
+      "enableAutomatic": "Enable automatic knowledge maintenance",
+      "disableAutomatic": "Disable automatic knowledge maintenance",
+      "registeredAt": "Registered",
+      "timeUnrecorded": "Time not recorded",
       "contextRebuilt": "Context rebuilt",
       "currentDirectory": "Processing {{path}}",
       "kinds": {
