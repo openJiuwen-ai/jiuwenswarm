@@ -876,6 +876,28 @@ async def test_file_reminder_cleanup_keeps_steering_and_user_quotes():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("call_id, expected", [
+    ("todo-close-nudge-file-123", []),
+    ("todo-close-nudge-123", []),
+    ("real-todo", ["real-todo"]),
+])
+async def test_stop_only_collects_visible_todo_calls(call_id, expected):
+    from openjiuwen.core.foundation.llm import ToolCall
+
+    session = Session()
+    session.card = NS(id="test-agent")
+    rail = FlashStreamEventRail()
+    ctx = tool(session)
+    ctx.extra[rail._SID_KEY] = session.sid
+    ctx.inputs.tool_call = ToolCall(id=call_id, name="todo", type="function", arguments="{}")
+    await rail.before_tool_call(ctx)
+    # 模拟工具尚未进入 after_tool_call 时用户点击停止。
+    rail.collect_cancelled_tool_updates(session.sid)
+    results = rail.get_cancelled_tool_results(session.sid)
+    assert [item["tool_call_id"] for item in results] == expected
+
+
+@pytest.mark.asyncio
 async def test_file_reminder_budget_and_pending_id_are_request_scoped():
     s = Session()
     _, todo, _ = await build(s)
