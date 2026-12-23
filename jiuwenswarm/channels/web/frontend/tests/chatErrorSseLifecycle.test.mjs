@@ -784,3 +784,61 @@ test('enterprise ignores a replayed terminal status from the previous approval r
   const personal = await pump([stale, current, final], { edition: 'personal' });
   assert.equal(personal.events[0].payload.request_id, 'old');
 });
+
+test('enterprise parked approvals release the HTTP reader without settling or cancelling the task', async () => {
+  const payload = {
+    request_id: 'tool-1', interrupt_id: 'approval-1', source: 'permission_interrupt',
+    questions: [{ question: 'Allow?', options: [] }],
+  };
+  for (const skill of [true, false]) {
+    const cards = [];
+    const cancels = [];
+    const ask = frame('chat.ask_user_question', { ...payload, ...(skill && { skill_approval_card: {} }) });
+    const result = await pump([ask], {
+      prepare(client) {
+        client.on('chat.ask_user_question', (event) => cards.push(event.payload.interrupt_id));
+        client.interruptChat = (id) => cancels.push(id);
+      },
+    });
+    assert.deepEqual(cards, ['approval-1']);
+    assert.equal(result.cancelled, true);
+    assert.deepEqual(result.events, []);
+    assert.deepEqual(cancels, []);
+  }
+
+  for (const extra of [
+    { source: 'subagent_skill_load' }, { source: 'subagent_tool_permission' },
+    { questions: [{ card_id: 'smart' }] }, { session_id: 'other' }, { interrupt_id: '' },
+  ]) {
+    const { events } = await pump([frame('chat.ask_user_question', { ...payload, ...extra }), end]);
+    assert.equal(events.at(-1).event, 'chat.processing_status');
+  }
+  const { events } = await pump([frame('chat.ask_user_question', payload), final], { edition: 'personal' });
+  assert.equal(events.at(-1).event, 'chat.final');
+});
+
+test('an enterprise permission timeout does not cancel the task and the same answer can be retried', async () => {
+  const resume = { session_id: 's1', query: '', source: 'permission_interrupt', interrupt_id: 'q1' };
+  await withMockedChatSse(
+    () => new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(end)); } }),
+    async (client) => {
+      const cancels = [];
+      client.interruptChat = (id) => cancels.push(id);
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (_url, { signal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      try {
+        await assert.rejects(client.request('chat.send', resume, { timeoutMs: 5 }), { code: 'REQUEST_TIMEOUT' });
+        assert.deepEqual(cancels, []);
+        assert.equal(client.sseInflight.size, 0);
+        await assert.rejects(client.request('chat.send', { session_id: 's2', query: 'start' }, { timeoutMs: 5 }),
+          { code: 'REQUEST_TIMEOUT' });
+        assert.deepEqual(cancels, ['s2']);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+      assert.equal((await client.request('chat.send', resume)).accepted, true);
+    },
+  );
+});
