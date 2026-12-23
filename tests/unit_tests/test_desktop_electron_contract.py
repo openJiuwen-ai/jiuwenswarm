@@ -925,7 +925,7 @@ def test_macos_electron_build_has_distribution_signing_pipeline() -> None:
         'codesign --force --sign "$SIGN_IDENTITY" "$DMG_PATH"'
     )
     assert assemble_index < app_sign_index < dmg_create_index < dmg_sign_index
-    assert source.count("xcrun notarytool submit") == 2, (
+    assert source.count("submit_for_notarization ") == 2, (
         "Electron release must notarize both the assembled app and final DMG"
     )
     assert 'xcrun stapler validate "$APP_BUNDLE"' in source

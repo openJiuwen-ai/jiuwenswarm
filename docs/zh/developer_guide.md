@@ -351,6 +351,8 @@ scripts\build-exe.bat
 bash scripts/build-macos.sh
 ```
 
+使用 Developer ID 签名时，两个 macOS 入口都会为随包转写 wheel 内的原生库签名，并更新包内校验信息。设置 `NOTARIZE=1` 后，App 和 DMG 各自通过 Apple 公证（`Accepted`）后才会装订票据。
+
 该脚本会依次执行：
 1. 安装 Python 依赖（`uv sync --extra dev`）
 2. 编译 Web 前端（`npm run build`）

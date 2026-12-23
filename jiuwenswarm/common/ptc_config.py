@@ -89,10 +89,11 @@ def apply_ptc_bundle_marker(
     """
     marker_path = Path(executable).resolve().parent / ".ptc-enabled"
     try:
-        enabled = marker_path.read_text(encoding="utf-8").strip().lower() in _TRUE_STRINGS
+        marker = marker_path.read_text(encoding="utf-8").strip().lower()
     except (OSError, UnicodeError):
         return False
-    if not enabled:
+    # Windows installers also ship the original descriptive marker.
+    if marker not in _TRUE_STRINGS and marker != "ptc native runtime enabled":
         return False
 
     target = os.environ if environ is None else environ
