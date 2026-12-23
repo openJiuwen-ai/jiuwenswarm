@@ -229,6 +229,27 @@ test('discard posts the staged path to the discard endpoint, best-effort', async
   });
 });
 
+test('enterprise discard skips the request; personal still posts to the discard endpoint', async () => {
+  const previous = globalThis.window?.__JIUWENSWARM_EDITION__;
+  const captured = [];
+  const fetchImpl = async (url, init) => {
+    captured.push([url, init?.method]);
+    return fakeResponse();
+  };
+  globalThis.window = Object.assign(globalThis.window ?? {}, { __JIUWENSWARM_EDITION__: 'enterprise' });
+  try {
+    await discardAssetPackage('/data/uploads/assets/x.zip', { fetchImpl });
+    assert.deepEqual(captured, []);
+
+    globalThis.window.__JIUWENSWARM_EDITION__ = 'personal';
+    await discardAssetPackage('/data/uploads/assets/x.zip', { fetchImpl });
+    assert.deepEqual(captured, [['/file-api/assets/upload-discard', 'POST']]);
+  } finally {
+    if (previous === undefined) delete globalThis.window.__JIUWENSWARM_EDITION__;
+    else globalThis.window.__JIUWENSWARM_EDITION__ = previous;
+  }
+});
+
 test('importAssetFromPath calls assets.import directly with no upload fetch', async () => {
   const calls = [];
   const request = async (method, params) => {

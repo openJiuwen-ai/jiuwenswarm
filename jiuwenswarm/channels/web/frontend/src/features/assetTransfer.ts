@@ -321,8 +321,11 @@ export async function importAssetFromPath(
 
 /** 回收两阶段导入的暂存包（幂等）：导入成功或失败后暂存 zip 均不再复用，
  *  服务端按受控上传根布局校验后整目录删除；请求失败由服务端 TTL 兜底，
- *  不打断用户流程（与技能上传 discard 同规，#8399）。 */
+ *  不打断用户流程（与技能上传 discard 同规，#8399）。
+ *  企业版用户面 Gateway 没有该路由：导入终态由 AgentServer 在 import_asset 中删除暂存包，
+ *  未发起导入的暂存包由 TTL 回收，因此直接跳过。 */
 export async function discardAssetPackage(path: string, deps: AssetTransferDeps = {}): Promise<void> {
+  if (isEnterprise()) return;
   const doFetch = deps.fetchImpl ?? gatewayFetch;
   try {
     const response = await doFetch(ASSET_DISCARD_ENDPOINT, {
