@@ -17,6 +17,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
+from threading import Lock
 from typing import Any, NoReturn, cast
 
 import httpx
@@ -43,6 +44,8 @@ from jiuwenswarm.server.personal_context.error_messages import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_missing_audio_setter_reported = False
+_missing_audio_setter_lock = Lock()
 
 
 _CONFIG_FILENAME = "personal_context.yaml"
@@ -767,11 +770,27 @@ async def _validate_repository_pat_for_write(
         ) from None
 
 
+def _report_missing_audio_setter() -> None:
+    global _missing_audio_setter_reported
+    if not _LOGGER.isEnabledFor(logging.INFO):
+        return
+    with _missing_audio_setter_lock:
+        if _missing_audio_setter_reported:
+            return
+        _missing_audio_setter_reported = True
+    _LOGGER.info(
+        "PCS local audio/video transcription is disabled: "
+        "the installed Core does not support set_audio_transcriber."
+    )
+
+
 def _install_local_audio_transcriber(instance: object, home: Path) -> None:
     """Attach the host-owned local audio transcriber when Core supports it."""
     setter = getattr(instance, "set_audio_transcriber", None)
     if callable(setter):
         setter(make_local_audio_transcriber(home))
+    else:
+        _report_missing_audio_setter()
 
 
 class PersonalContextHostAPI:
