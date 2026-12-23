@@ -20,6 +20,7 @@ from jiuwenswarm.dotenv_early import parse_dotenv_early, get_parsed_dotenv, load
 parse_dotenv_early("jiuwenswarm-app")
 
 # --- Now safe to import jiuwenswarm modules ---
+from jiuwenswarm.common._build_config import DISPLAY_NAME
 from jiuwenswarm.common.debug_dump import install_async_dump_handler
 from jiuwenswarm.common.process_supervision import SUPERVISOR_PID_ENV, supervise
 from jiuwenswarm.common.python_process import (
@@ -173,8 +174,15 @@ def main() -> None:
         "JIUWENSWARM_RECOVERY_SESSION_ID": recovery_session_id,
     }
     gateway_env = child_env.copy()
+    try:
+        from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
+
+        inject_file_download_secret_env(gateway_env, create=True)
+    except Exception:  # noqa: BLE001 - download secret injection must not block startup
+        logger.debug("[SystemPluginRecovery] could not inject file download secret", exc_info=True)
     prepare_local_gateway_config(gateway_env)
     gateway_env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(gateway_config_dir))
+    gateway_env.setdefault("AGENT_GATEWAY_APP_DISPLAY_NAME", DISPLAY_NAME)
     agent_env = {
         key: value
         for key, value in child_env.items()

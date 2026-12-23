@@ -1065,16 +1065,42 @@ def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> N
     migrate_config_from_template(template_path, gateway_dest, prune=False)
 
 
+_UPDATER_EXTENSION_NAME = "Updater"
+_SWARM_EXTENSION_DIR = "jiuwenswarm/extensions"
+
+
+def _has_swarm_extension_dir(extension_dirs: str) -> bool:
+    for entry in extension_dirs.split(";"):
+        normalized = entry.strip().replace("\\", "/").rstrip("/")
+        if normalized == _SWARM_EXTENSION_DIR or normalized.endswith(f"/{_SWARM_EXTENSION_DIR}"):
+            return True
+    return False
+
+
 def _include_swarm_gateway_extensions(config: Any) -> bool:
+    """Ensure built-in Swarm extensions and the updater extension stay enabled."""
     extensions = config.get("extensions") if isinstance(config, dict) else None
-    extension_dirs = extensions.get("extension_dirs") if isinstance(extensions, dict) else None
-    if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
-        extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
-    elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
-        extensions["extension_dirs"] = f"{extension_dirs};jiuwenswarm/extensions"
-    else:
+    if not isinstance(extensions, dict):
         return False
-    return True
+    changed = False
+    extension_dirs = extensions.get("extension_dirs")
+    if isinstance(extension_dirs, str):
+        if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
+            extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+            changed = True
+        elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
+            extensions["extension_dirs"] = f"{extension_dirs};{_SWARM_EXTENSION_DIR}"
+            changed = True
+        elif not _has_swarm_extension_dir(extension_dirs):
+            extensions["extension_dirs"] = f"{extension_dirs};{_SWARM_EXTENSION_DIR}"
+            changed = True
+    enabled = extensions.get("enabled")
+    if isinstance(enabled, list) and _UPDATER_EXTENSION_NAME not in {
+        str(item).strip() for item in enabled
+    }:
+        enabled.append(_UPDATER_EXTENSION_NAME)
+        changed = True
+    return changed
 
 
 _LEGACY_UPDATER_MIGRATED_KEY = "_legacy_migrated"
@@ -2338,6 +2364,13 @@ def prepare_runtime_workspace(
         prepare_workspace(overwrite=False, workspace_dir=workspace_dir, migrate_config=False)
         if config_missing and config_file.is_file():
             _paths.reset_path_caches()
+
+    # config/runtime_state 兼容链补建：迁移建链时刻 config/ 尚未由 prepare_workspace
+    # 播种（全新安装的唯一一次迁移先于本函数的播种步骤），而迁移进程内缓存与
+    # READY=1 子进程跳过使"播种后的下一次迁移"不存在——打包桌面流中该兼容链
+    # 会永久缺失。config 落地后在此显式补建（幂等：已指向正确时为 no-op），
+    # 降级 0.2.10 后老版本按 config/runtime_state 读写会话运行态才不分叉。
+    _paths.ensure_config_runtime_state_compat_link(workspace_dir)
 
     if migrate_config:
         ensure_config_migrated_from_template(workspace_dir)
