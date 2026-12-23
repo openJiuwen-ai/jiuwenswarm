@@ -227,7 +227,7 @@ if [ "$FRONTEND_ONLY" = false ]; then
         pushd "$PROJECT_ROOT/jiuwenswarm/channels/tui/frontend" >/dev/null
         bun install
         popd >/dev/null
-        uv run python scripts/build_tui.py --target current
+        uv run --no-sync python scripts/build_tui.py --target current
         # build_tui.py logs progress, not a machine-readable stdout path.
         TUI_ARCH="$BUILD_ARCH"
         if [ "$TUI_ARCH" = "x86_64" ]; then TUI_ARCH=x64; fi
