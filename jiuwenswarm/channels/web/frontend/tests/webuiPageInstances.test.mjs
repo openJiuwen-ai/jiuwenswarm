@@ -302,7 +302,7 @@ test('each conversation and the application scope keep their own limit of regist
   t.after(() => runtime.dispose());
   runtime.mountSlot('s1', NOTES);
   runtime.mountSlot('s2', NOTES);
-  runtime.mountSlot('', 'application.menu');
+  runtime.mountSlot('', 'task.function');
   const note = (sessionId, instanceKey) => address(NOTES, instanceKey, sessionId);
   assert.equal(runtime.pageInstanceLimit, 2);
   targeted(runtime, note('s1', 'a'));
@@ -314,18 +314,18 @@ test('each conversation and the application scope keep their own limit of regist
   targeted(runtime, note('s2', 'a'));
   targeted(runtime, note('s2', 'b'));
   assert.throws(() => targeted(runtime, note('s2', 'c')), { code: 'INSTANCE_LIMIT' });
-  targeted(runtime, address('application.menu', 'one'));
-  targeted(runtime, address('application.menu', 'two'));
-  assert.throws(() => targeted(runtime, address('application.menu', 'three')), { code: 'INSTANCE_LIMIT' });
+  targeted(runtime, address('task.function', 'one'));
+  targeted(runtime, address('task.function', 'two'));
+  assert.throws(() => targeted(runtime, address('task.function', 'three')), { code: 'INSTANCE_LIMIT' });
 
   clear(runtime, note('s1', 'a'));
   targeted(runtime, note('s1', 'c'));
   assert.equal(runtime.listPageInstances('s1').length, 2);
 
   // An instance at the key its view declares is no registration: the limit does not hold it back.
-  submit(runtime, address('application.menu', 'menu'), text('frame of the view'), { declared: true });
+  submit(runtime, address('task.function', 'menu'), text('frame of the view'), { declared: true });
   assert.equal(runtime.listPageInstances('').length, 2, 'the frame of the view is not counted');
-  assert.throws(() => targeted(runtime, address('application.menu', 'third')), { code: 'INSTANCE_LIMIT' });
+  assert.throws(() => targeted(runtime, address('task.function', 'third')), { code: 'INSTANCE_LIMIT' });
 });
 
 test('removing a record leaves the table first, then revokes its callbacks, then wakes the page layer', async (t) => {
@@ -363,7 +363,7 @@ test('a package release, a deleted conversation and the page end page instances;
   runtime.mountSlot('s1', NOTES);
   runtime.mountSlot('s2', NOTES);
   runtime.mountSlot('', FOOTER);
-  runtime.mountSlot('', 'application.menu');
+  runtime.mountSlot('', 'task.function');
 
   // Deactivating a package ends its activation, and with it every instance the package registered.
   const activation = new AbortController();
@@ -375,7 +375,7 @@ test('a package release, a deleted conversation and the page end page instances;
   const note = (sessionId, instanceKey) => address(NOTES, instanceKey, sessionId);
   targeted(runtime, note('s1', 'page'));
   targeted(runtime, note('s2', 'page'));
-  targeted(runtime, address('application.menu', 'page'));
+  targeted(runtime, address('task.function', 'page'));
   transport.injectRenderFrame(serviceFrame(serviceTarget(NOTES, 'remote', 's1')));
   transport.injectRenderFrame(serviceFrame(serviceTarget(NOTES, 'remote', 's2')));
   const serviceKey = (sessionId) => keys(runtime, sessionId, NOTES)
@@ -386,7 +386,7 @@ test('a package release, a deleted conversation and the page end page instances;
   assert.equal(runtime.getInstance(serviceKey('s1')), undefined);
   assert.equal(keys(runtime, 's1', NOTES).length, 1);
   assert.equal(keys(runtime, 's2', NOTES).length, 1);
-  assert.equal(keys(runtime, '', 'application.menu').length, 1);
+  assert.equal(keys(runtime, '', 'task.function').length, 1);
 
   // A disconnect keeps every record; the service answers for its own frames after the reconnect.
   transport.setConnectionState('disconnected');
@@ -402,7 +402,7 @@ test('a package release, a deleted conversation and the page end page instances;
   assert.equal(runtime.getInstance(pageKey), undefined);
   assert.equal(keys(runtime, 's1', NOTES).length, 0);
   assert.equal(keys(runtime, 's2', NOTES).length, 1);
-  assert.equal(keys(runtime, '', 'application.menu').length, 1);
+  assert.equal(keys(runtime, '', 'task.function').length, 1);
   // A conversation that was deleted has no position left to show anything in.
   assert.throws(() => targeted(runtime, note('s1', 'again')), { code: 'TARGET_UNMOUNTED' });
   runtime.reportPageStartupFailure(note('s1', 'late'));
@@ -679,7 +679,7 @@ export function register(registrar) {
   }, { viewId: '${readyFor}' });
 }`;
   const page = await loadPage(t, [
-    { ...descriptor('pkg.one', [view('menu', 'application.menu', 'application'), view('probe', FOOTER, 'application'),
+    { ...descriptor('pkg.one', [view('menu', 'task.function', 'application'), view('probe', FOOTER, 'application'),
       view('sessionProbe', BELOW, 'session')]),
       source: labSource(['probe', 'sessionProbe'], 'menu') },
     { ...descriptor('pkg.two', [view('lab', 'conversation.header.actions', 'session'), view('probe', FOOTER, 'application')]),
@@ -725,7 +725,7 @@ export function register(registrar) {
   }, { viewId: 'menu' });
 }`;
   const page = await loadPage(t, [
-    { ...descriptor('pkg.one', [view('menu', 'application.menu', 'application'), item('density')]), source },
+    { ...descriptor('pkg.one', [view('menu', 'task.function', 'application'), item('density')]), source },
     { ...descriptor('pkg.two', [item('language')]), source: `export function register(registrar) {
   ${QUIET(['item'])}
 }` },
@@ -1802,7 +1802,7 @@ export function register(registrar) {
 const SINGLE = 'task.function.main';
 async function singleTree(dom, page, runtime) {
   const i18n = await pageI18n();
-  const lab = page.plugins['pkg.single'].menu ? createElement(WebUIHost, { slotId: 'application.menu', sessionId: '' }) : null;
+  const lab = page.plugins['pkg.single'].menu ? createElement(WebUIHost, { slotId: 'task.function', sessionId: '' }) : null;
   return mountTree(dom, createElement(WebUIExtensionRoot,
     { startup: page.startup, subscribePublicationChanged: () => () => {} },
     createElement(I18nextProvider, { i18n },
@@ -2075,7 +2075,7 @@ test('a host that shows one settings item does not show the other items of the s
   t.after(() => runtime.dispose());
   const item = (id) => view(id, 'application.settings', 'application', { instanceKey: id });
   // The menu view of the package offers a button that adds the control of the settings item B.
-  const page = await loadPage(t, [{ ...descriptor('pkg.items', [view('menu', 'application.menu', 'application'),
+  const page = await loadPage(t, [{ ...descriptor('pkg.items', [view('menu', 'task.function', 'application'),
     item('A'), item('B')]), source: `
 export const outcomes = [];
 export function register(registrar) {
@@ -2097,7 +2097,7 @@ export function register(registrar) {
     const [shown, setShown] = useState({ packageId: 'pkg.other', instanceKey: 'A' });
     showItem = setShown;
     return createElement(Fragment, null,
-      createElement('section', { 'data-testid': 'menu' }, createElement(WebUIHost, { slotId: 'application.menu', sessionId: '' })),
+      createElement('section', { 'data-testid': 'menu' }, createElement(WebUIHost, { slotId: 'task.function', sessionId: '' })),
       createElement('section', { 'data-testid': 'settings' }, createElement(WebUIHost, { slotId: 'application.settings', scope: 'application',
         packageId: shown.packageId, instanceKey: shown.instanceKey })));
   }
@@ -2270,7 +2270,7 @@ test('an instance a package added waits behind a service frame of a single slot,
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
   runtime.start();
   t.after(() => runtime.dispose());
-  const page = await loadPage(t, [{ ...descriptor('pkg.single', [view('menu', 'application.menu', 'application'),
+  const page = await loadPage(t, [{ ...descriptor('pkg.single', [view('menu', 'task.function', 'application'),
     view('extra', SINGLE, 'application')]), source: `
 export const menu = true;
 export function register(registrar) {
@@ -2311,7 +2311,7 @@ test('an entry hidden by its preference leaves the workspace usable; showing it 
     runtime.start();
     t.after(() => runtime.dispose());
     const show = { key: 'lab.show-welcome', default: false };
-    const page = await loadPage(t, [{ ...descriptor('pkg.entry', [view('menu', 'application.menu', 'application'),
+    const page = await loadPage(t, [{ ...descriptor('pkg.entry', [view('menu', 'task.function', 'application'),
       view('welcome', 'application.entry', 'application')]), source: `
 export const show = { key: 'lab.show-welcome', default: false };
 const page = (note) => ({ component: 'Card', props: { title: 'WebUI Playground' }, children: [
@@ -2340,7 +2340,7 @@ export function register(registrar) {
         createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
           createElement(WebUIEntryHost, null,
             createElement('main', null,
-              createElement(WebUIHost, { slotId: 'application.menu', sessionId: '' }),
+              createElement(WebUIHost, { slotId: 'task.function', sessionId: '' }),
               createElement('button', { 'data-testid': 'under', onClick: () => { workspaceClicks += 1; } }, 'Under')))))));
     const dialog = () => mounted.container.querySelector('[data-testid="webui-entry-host"]');
     const content = () => mounted.container.querySelector('[data-testid="webui-entry-content"]');

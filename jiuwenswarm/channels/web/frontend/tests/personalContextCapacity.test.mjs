@@ -24,6 +24,9 @@ await build({
       export { personalContextCapacitySetting } from './src/features/settings/modules/personalContext/capacitySetting';
       export { usePersonalContextStore } from './src/stores/personalContextStore';
       export { pcApi } from './src/services/personalContextApi';
+      export { PersonalContextAgentUseSwitch } from './src/components/PersonalContext/AgentUseSwitch';
+      export { personalContextAgentUseSetting } from './src/features/settings/modules/personalContext/agentUseSetting';
+      export { isSettingsSourceKey, isSettingsSourceComponent } from './src/features/settings/services/settingsSourceContract';
     `,
     resolveDir: process.cwd(), loader: 'ts',
   },
@@ -34,12 +37,99 @@ await build({
 });
 const { SettingItemRenderer, SettingsServicesProvider, personalContextCapacitySetting, usePersonalContextStore, pcApi } =
   await import('../node_modules/.cache/personal-context-capacity.mjs');
+const { PersonalContextAgentUseSwitch, personalContextAgentUseSetting, isSettingsSourceKey, isSettingsSourceComponent } =
+  await import('../node_modules/.cache/personal-context-capacity.mjs');
 const get = (id) => document.querySelector(`[data-testid="${id}"]`);
 const click = async (id) => act(async () => get(id).click());
 const input = async (text) => act(async () => {
   const field = get('settings-inline-input-field');
   field.value = text;
   Simulate.change(field);
+});
+
+test('chat, graph and declarative knowledge switches share pending state, persistence and rollback', async () => {
+  assert.equal(isSettingsSourceKey('personalContext', 'agent_use_enabled'), true);
+  assert.equal(isSettingsSourceComponent('personalContext', 'agent_use_enabled', 'switch'), true);
+  assert.equal(isSettingsSourceComponent('personalContext', 'agent_use_enabled', 'input'), false);
+  for (const [file, binding] of [
+    ['components/ChatPanel/InputArea.tsx', '<PersonalContextAgentUseSwitch'],
+    ['components/PersonalContext/GraphPanel.tsx', '<PersonalContextAgentUseSwitch'],
+    ['components/PersonalContext/SettingsPanel.tsx', 'item={personalContextAgentUseSetting}'],
+  ]) {
+    assert.ok((await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8')).includes(binding));
+  }
+  const previous = usePersonalContextStore.getState();
+  const apis = { startAgentUse: pcApi.startAgentUse, stopAgentUse: pcApi.stopAgentUse, getStatus: pcApi.getStatus };
+  const initialConfig = { ...previous.config, master_enabled: true, collection_enabled: false, agent_use_enabled: false };
+  const writes = [];
+  let finish;
+  let fail = false;
+  const persist = (enabled) => {
+    writes.push(enabled);
+    return new Promise((resolve, reject) => {
+      finish = () => fail ? reject(new Error('save failed')) : resolve({ ...initialConfig, agent_use_enabled: enabled });
+    });
+  };
+  pcApi.startAgentUse = () => persist(true);
+  pcApi.stopAgentUse = () => persist(false);
+  pcApi.getStatus = async () => ({ state: 'STOPPED' });
+  const root = createRoot(document.getElementById('root'));
+  const switches = () => [...document.querySelectorAll('button[role="switch"]')];
+  const assertState = (checked, disabled) => {
+    assert.equal(switches().length, 3);
+    for (const control of switches()) {
+      assert.equal(control.getAttribute('aria-checked'), String(checked));
+      assert.equal(control.disabled, disabled);
+    }
+  };
+  try {
+    for (const language of ['zh', 'en']) {
+      const locale = JSON.parse(await readFile(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
+      const i18n = createInstance();
+      await i18n.init({ lng: language, resources: { [language]: { translation: locale } } });
+      usePersonalContextStore.setState({ config: initialConfig, pendingWrites: {} });
+      const request = async () => ({ ...initialConfig });
+      const render = (connected) => act(async () => root.render(createElement(I18nextProvider, { i18n },
+        createElement(SettingsServicesProvider, { isConnected: connected, request },
+          createElement(PersonalContextAgentUseSwitch, { isConnected: connected, testId: 'chat-test' }),
+          createElement(PersonalContextAgentUseSwitch, { isConnected: connected, testId: 'graph-test' }),
+          createElement(SettingItemRenderer, { item: personalContextAgentUseSetting })))));
+      await render(true);
+      assertState(false, false);
+      for (const control of switches()) {
+        assert.equal(control.getAttribute('aria-label'), locale.settingsPanel.fields.agent_use_enabled.title);
+      }
+      for (const index of [0, 2, 1]) {
+        const next = !usePersonalContextStore.getState().config.agent_use_enabled;
+        const count = writes.length;
+        await act(async () => switches()[index].click());
+        assert.equal(writes.length, count + 1);
+        assert.equal(writes.at(-1), next);
+        assertState(next, true);
+        await act(async () => { switches()[(index + 1) % 3].click(); });
+        assert.equal(writes.length, count + 1, 'another entrance cannot submit while a save is pending');
+        await act(async () => finish());
+        assertState(next, false);
+        assert.equal(usePersonalContextStore.getState().config.collection_enabled, false);
+        assert.equal(usePersonalContextStore.getState().config.master_enabled, true);
+      }
+      fail = true;
+      await act(async () => switches()[2].click());
+      assertState(false, true);
+      await act(async () => finish());
+      assertState(true, false);
+      fail = false;
+      await act(async () => usePersonalContextStore.setState({ pendingWrites: { agent_use_enabled: true } }));
+      assertState(true, true);
+      await act(async () => usePersonalContextStore.setState({ pendingWrites: {} }));
+      await render(false);
+      assertState(true, true);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(pcApi, apis);
+    usePersonalContextStore.setState(previous, true);
+  }
 });
 
 for (const language of ['zh', 'en']) {

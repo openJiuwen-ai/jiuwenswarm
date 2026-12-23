@@ -367,7 +367,6 @@ for lazy_package in (
     "jiuwenswarm.agents.harness.common.tools",
     "jiuwenswarm.agents.harness.common.rails",
     "jiuwenswarm.common.auth",
-    "jiuwenswarm.common.version",
     # Management providers are selected by an explicit import_module registry.
     "jiuwenswarm.server.management",
     # Attachment exports resolve through __getattr__; Worker startup uses watch.
@@ -427,6 +426,7 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     *collect_submodules("jiuwenswarm.extensions.app_market"),
     "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
     "jiuwenswarm.gateway.channel_manager.web.speech_handlers",
+    "jiuwenswarm.gateway.channel_manager.web.updater_handlers",
     "jiuwenswarm.common.service_errors",
     "jiuwenswarm.common.speech",
     "jiuwenswarm.runtime.tool_calls",
@@ -746,11 +746,6 @@ if os.name == "nt":
                     item for item in _analysis.binaries
                     if os.path.normcase(item[0]) != os.path.normcase(_ssl_dll)
                 ] + [(_ssl_dll, str(_ssl_source), "BINARY")]
-
-try:
-    build_config_module["sync_gateway_build_config"](a, mcp_a, runtime_config_path)
-except build_config_module["BuildConfigError"] as exc:
-    raise SystemExit(str(exc)) from exc
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 mcp_pyz = PYZ(mcp_a.pure, mcp_a.zipped_data, cipher=block_cipher)

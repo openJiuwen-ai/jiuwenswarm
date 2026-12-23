@@ -27,7 +27,7 @@
   min-height: 0;
   border: 1px solid var(--color-settings-border);
   border-radius: var(--radius-xl);
-  background: var(--color-surface-card);
+  background: var(--color-surface-workspace);
 }
 
 @media (max-width: 640px) {

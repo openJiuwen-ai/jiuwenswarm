@@ -41,13 +41,14 @@ from jiuwenswarm.extensions_v2.webui.models import (
 
 _SLOT_ROOT_COMPONENTS: Mapping[str, tuple[str, ...]] = {
     "conversation.panel.right": ("Panel", "Iframe"),
+    "application.menu": ("MenuItem",),
     "application.menu.main": ("Iframe",),
     "task.function.main": ("Iframe",),
     "task.mode.menu": ("ModeItem",),
     "task.mode.main": ("Iframe",),
 }
-_STRICT_ROOT_SLOTS: frozenset[str] = frozenset({"conversation.panel.right", "task.mode.menu"})
-_ROOT_ONLY_COMPONENTS: frozenset[str] = frozenset({"Panel", "Iframe", "ModeItem"})
+_STRICT_ROOT_SLOTS: frozenset[str] = frozenset({"conversation.panel.right", "application.menu", "task.mode.menu"})
+_ROOT_ONLY_COMPONENTS: frozenset[str] = frozenset({"Panel", "Iframe", "ModeItem", "MenuItem"})
 _MAX_OPEN_WHEN_ITEMS = 16
 _OPEN_WHEN_TOKEN_RE = re.compile(
     r"^(?:file|(?:tool\.call|tool\.done|subagent):(?:\*|[A-Za-z0-9_.:/-]+\*?)|mode:[A-Za-z0-9_-]+)$"

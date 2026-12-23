@@ -505,6 +505,7 @@
       "updating": "正在根据你的要求改图…",
       "updateError": "改图失败，请稍后重试。",
       "bootstrapError": "搭建工作流失败，请稍后重试。",
+      "sendInterrupted": "消息发送前切换了画布，草稿已保留。",
       "notImplemented": "未实现",
       "send": "发送",
       "running": "设计团长正在执行…",
@@ -1777,11 +1778,29 @@
         "description": "未在单次发送中指定语言时，模型按此偏好回复。自动表示跟随本轮内容。",
         "auto": "自动"
       },
+      "agent_use_enabled": {
+        "title": "在会话中使用个人上下文",
+        "description": "允许会话中的 Agent 使用已入库的个人上下文知识，不影响资料采集。"
+      },
       "max_context_size_mb": {
         "title": "知识容量上限（MB）",
         "description": "采集后超限时，回收至上限的60%。",
         "placeholder": "10 至 10000，默认 50",
         "invalid": "请输入 10 至 10000 之间的整数 MB。"
+      },
+      "maintenance_enabled": {
+        "title": "自动知识维护",
+        "description": "有待办时自动安排定期维护和 Agent 采集后的局部维护。关闭后仍可手动维护。"
+      },
+      "maintenance_max_directories": {
+        "title": "每轮维护目录上限",
+        "description": "定期和手动维护每轮处理的目标目录数。局部维护单独最多处理 2 个目录。",
+        "placeholder": "1 至 50，默认 5"
+      },
+      "maintenance_max_documents": {
+        "title": "每轮维护文档上限",
+        "description": "定期和手动维护每轮审核或处理的文档数。局部维护单独最多处理 10 篇。",
+        "placeholder": "1 至 500，默认 50"
       },
       "chrome_path": {
         "title": "浏览器路径",
@@ -4346,9 +4365,6 @@
       "feature3Title": "任务联动·唤醒图谱上下文",
       "feature3Desc": "在执行复杂的 AI 任务或对话时，支持直接挂载与调取图谱知识，让输出更精准、上下文更丰富。"
     },
-    "chat": {
-      "toggleLabel": "个人上下文"
-    },
     "settings": {
       "subtitle": "选择个人上下文采用哪种方式采集、整理和生成。",
       "masterEnable": "启用个人上下文知识",
@@ -4486,7 +4502,8 @@
       "failureStage": {
         "scan": "失败阶段：目录扫描",
         "fetch": "失败阶段：数据抓取",
-        "pipeline": "失败阶段：内容处理（切分与向量化）",
+        "pipeline": "失败阶段：内容处理",
+        "validation": "失败阶段：内容校验",
         "publish": "失败阶段：写入索引",
         "config": "失败阶段：配置校验",
         "state": "失败阶段：状态检查",
@@ -4495,7 +4512,11 @@
       },
       "failureCode": "错误码 {{code}}",
       "failureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 失败 {{failed}} 项",
-      "failureFileUnknown": "本次内容处理失败，采集记录未指出具体文件。",
+      "validationFailureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 已确认错误 {{failed}} 项",
+      "failureFileUnknown": "导致本轮中止的问题未定位到具体文件。请重试；若仍失败，请查看运行日志。",
+      "failureCauseSeparateFromFile": "下列文件有读取或转换问题，但没有证据表明是这些问题导致了本轮中止。",
+      "currentFileFailures": "本轮确认的文件问题",
+      "failureUnpublished": "另有 {{count}} 项因本轮中止未发布",
       "quarantinedFiles": "待重试文件（含此前采集记录）",
       "failureOmitted": "服务端未返回另外 {{count}} 个失败项的明细",
       "stateWaiting": "等待采集",
@@ -4525,7 +4546,13 @@
       "statCollecting": "进行中的采集任务",
       "knowledgeSource": "上下文来源",
       "lastRun": "上次采集",
-      "fetchTaskRunning": "当前有采集任务正在运行或停止中，请等待结束后再修改配置"
+      "fetchTaskRunning": "当前有采集任务正在运行或停止中，请等待结束后再修改配置",
+      "phases": {
+        "reviewing": "正在审核本批资料",
+        "correcting": "正在修正审核意见",
+        "queued": "等待执行名额"
+      },
+      "auditIncomplete": "审核未完成，已按本轮验收结果保存"
     },
     "addContent": {
       "title": "添加内容",
@@ -4663,6 +4690,96 @@
       "STOPPING": "停止中",
       "STOPPED": "已停止",
       "FAILED": "失败"
+    },
+    "maintenance": {
+      "title": "知识维护",
+      "start": "立即维护",
+      "stop": "停止维护",
+      "directories": "整理目录 {{count}} 个",
+      "documents": "审核/处理文档 {{count}} 篇",
+      "remaining": "剩余 {{directories}} 个目录、{{documents}} 篇文档，留待后续。",
+      "limitReached": "已达本轮工作量上限。",
+      "unpublished": "本批未发布的文档",
+      "capacity": {
+        "pages": "直属文档 {{before}} → {{after}}（上限 {{limit}}）",
+        "subdirectories": "直属子目录 {{before}} → {{after}}（上限 {{limit}}）"
+      },
+      "tokensEstimated": "用量约 {{count}} Token",
+      "tokensIncomplete": "（部分请求未返回用量）",
+      "tokens": "使用 {{count}} Token",
+      "requestError": "操作未完成，请稍后重试。",
+      "invalidSettings": "请检查维护工作量设置。",
+      "validationDetails": "具体校验意见",
+      "issues": {
+        "capacity": "目录中的文档或子目录数量仍超出允许范围。",
+        "sources": "原有知识的来源信息未完整保留。",
+        "meaning": "原有事实或适用条件尚未确认完整保留。",
+        "length": "长文尚未安全拆分，也没有有效的长度例外。",
+        "checklist": "本批审核清单尚未完整填写。",
+        "scope": "改动或档位升级超出了本批已审核的范围。",
+        "integrity": "文件、引用或移动关系未通过完整性校验。"
+      },
+      "reasons": {
+        "maintenance_state_read_failed": "维护记录读不出，本轮没有开始处理。",
+        "maintenance_state_save_failed": "维护记录未保存。未开始的批次留待下轮，已发布的内容保持不变。",
+        "maintenance_runtime_error": "维护中断。已发布内容保持不变。",
+        "maintenance_yielded": "本批给采集或对话让行，留待下一轮。",
+        "maintenance_snapshot_changed": "正式知识在处理期间有更新。为避免覆盖新版本，本批未发布。",
+        "maintenance_model_request_failed": "整理模型没有完成本批请求，原文保留。",
+        "collection_has_priority": "正常采集优先，本批未保存",
+        "published_dependencies_changed": "正式知识已更新，本批未保存",
+        "snapshot_changed": "正式知识在准备期间更新，本批未保存",
+        "model_request_failed": "模型请求重试后仍未完成，本轮已结束",
+        "service_restarted": "服务重启，本轮已结束",
+        "validation_failed": "本批验收未通过，原内容和档位保留"
+      },
+      "root": "知识库根目录",
+      "changed": "更新",
+      "approved": "审核通过",
+      "skipped": "本批保留原样",
+      "moved": "从 {{original}} 移到 {{destination}}",
+      "states": {
+        "idle": "待维护",
+        "waiting": "等待空闲",
+        "checking": "正在检查整理模型",
+        "running": "正在维护",
+        "stopping": "正在停止，等待当前任务完成",
+        "stopped": "已停止",
+        "completed": "维护完成",
+        "partial": "部分完成",
+        "failed": "维护失败",
+        "no_work": "没有待维护内容",
+        "model_unavailable": "维护模型不可用",
+        "daily_limit": "今天已自动维护",
+        "rejected": "验收未通过",
+        "prepare_error": "准备候选失败",
+        "model_error": "整理模型处理失败",
+        "publish_error": "本批未发布",
+        "deferred": "与采集冲突，留待后续",
+        "queued": "排队中",
+        "not_saved": "本轮未保存",
+        "conflict": "本批未保存",
+        "interrupted": "维护已中断",
+        "automatic_unknown": "自动维护状态未知",
+        "disabled": "自动维护已关闭"
+      },
+      "unavailable": "当前版本暂不支持知识维护",
+      "statusLoading": "正在读取维护状态…",
+      "statusUnreadable": "暂时无法读取维护状态。连接恢复后会自动刷新。",
+      "showingLastStatus": "暂时无法刷新，以下为上次读取的维护状态。",
+      "recent": "最近记录",
+      "automaticLabel": "自动维护",
+      "enableAutomatic": "开启自动知识维护",
+      "disableAutomatic": "关闭自动知识维护",
+      "registeredAt": "登记",
+      "timeUnrecorded": "时间未记录",
+      "contextRebuilt": "上下文已重建",
+      "currentDirectory": "正在处理 {{path}}",
+      "kinds": {
+        "periodic": "定期维护",
+        "local": "局部维护",
+        "manual": "手动维护"
+      }
     }
   },
   "skills": {
@@ -6668,7 +6785,9 @@
       "create": "创建对话失败",
       "send": "发送消息失败",
       "quotaExceededTitle": "工作空间已满",
-      "quotaExceeded": "无法创建新对话。请先到「<space>空间</space>」清理可删除文件，或<expand>申请扩容</expand>后再试。"
+      "quotaExceeded": "无法创建新对话。请先到「<space>空间</space>」清理可删除文件，或<expand>申请扩容</expand>后再试。",
+      "capacityTitle": "并发已满",
+      "capacity": "无法创建新对话。当前 Agent 的并发已满，或暂时没有可用的运行实例，请稍后再试；如持续出现，请联系管理员调整并发配置。"
     }
   },
   "subagent": {

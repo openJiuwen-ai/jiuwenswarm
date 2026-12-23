@@ -43,6 +43,13 @@ export { ApplicationPresentationHost } from '../../src/features/webui/presentati
 export { SystemPluginRecoverySettings } from '../../src/features/settings/modules/systemPluginRecovery/SystemPluginRecoverySettings.tsx';
 export { WebUISlotProvider } from '../../src/features/webui/react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from '../../src/features/webui/react/WebUINavigation.tsx';
+export { acquireSlotOwner, serializeSlotMountOptions } from '../../src/features/webui/react/slotOwnerPool.ts';
+export { classifySlotInstances, classifyShownInstances, selectSlotInstances } from '../../src/features/webui/react/slotSelection.ts';
+export { useWebUISlot } from '../../src/features/webui/react/useWebUISlot.tsx';
+export { computeMenuLayout, DEFAULT_MENU_MAX_VISIBLE } from '../../src/features/webui/react/menuLayout.ts';
+export { useApplicationMenu, APPLICATION_MENU_SLOT, APPLICATION_MENU_MAIN_SLOT } from '../../src/features/webui/react/useApplicationMenu.tsx';
+export { SessionSidebar } from '../../src/components/SessionSidebar/index.tsx';
+export { WebUIExtensionRoot } from '../../src/features/webuiExtensionsV2/WebUIExtensionRoot';
 export { AnchoredMenu } from '../../src/features/webui/react/AnchoredMenu.tsx';
 export { WebUIThemeProvider, resolveWebUITheme } from '../../src/features/webui/react/WebUIThemeProvider.tsx';
 export { default as i18n } from '../../src/i18n/index.ts';

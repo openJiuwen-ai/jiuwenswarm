@@ -449,3 +449,16 @@ def test_launcher_rebinds_stdio_from_commit(tmp_path):
     assert proc.wait(timeout=5) == 0
     assert stdout_path.read_bytes() == b"OUT\n"
     assert stderr_path.read_bytes() == b"ERR\n"
+
+
+def test_lite_policy_skips_process_warm_pool(caplog, monkeypatch):
+    """Lite skips the process warm pool and uses the enclio cold path."""
+    runtime = ProcessRuntime()
+    lite_policy = SecurityPolicy(runtime="lite")
+    # Use a positive pool size to verify that Lite itself disables warmup.
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL", "4")
+    with caplog.at_level(logging.INFO):
+        runtime.start_warm_pool(lite_policy)
+    assert runtime._warm_pool is None
+    assert runtime._warm_pool_skip_reason == "disabled (lite runtime)"
+    assert "disabled (lite runtime)" in caplog.text
