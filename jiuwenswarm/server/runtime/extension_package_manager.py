@@ -4745,6 +4745,9 @@ def _require_agent_group_members(params: dict) -> tuple[str, list[str]]:
 def _agent_template_source(package_id: str, *, role: str) -> Path:
     """Resolve and validate one expert definition selected for an AgentGroup."""
     from openjiuwen.harness.resources import load_agent_template_package
+    from jiuwenswarm.enterprise.capabilities.experts.code_entries import (
+        assert_user_owned_template_loadable,
+    )
 
     resolved = _resolve_agent_template_definition_dir(package_id)
     if resolved is None:
@@ -4774,6 +4777,9 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
             f"member agent_template contains unsupported AGENT.md / AGENT.*.md: {package_id}",
             "AGENT_GROUP_MEMBER_AGENT_MD",
         )
+    # Enterprise user-owned experts must not declare tools/rails/subagents.
+    # Checked here at creation time; launch-time checks remain as a safety net.
+    assert_user_owned_template_loadable(package_id, package_dir)
     return package_dir
 
 

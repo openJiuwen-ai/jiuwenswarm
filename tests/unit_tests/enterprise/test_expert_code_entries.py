@@ -116,3 +116,65 @@ def test_package_declares_skills_from_manifest_and_dir(tmp_path: Path) -> None:
     (empty / "skills").mkdir()
     (empty / "skills" / "demo").mkdir()
     assert package_declares_skills(empty) is True
+
+
+def _stub_group_member_source(monkeypatch: pytest.MonkeyPatch, pkg: Path, *, user_owned: bool) -> None:
+    from jiuwenswarm.server.runtime import extension_package_manager as epm
+
+    monkeypatch.setattr(epm, "_resolve_agent_template_definition_dir", lambda package_id: (pkg, None))
+    monkeypatch.setattr("openjiuwen.harness.resources.load_agent_template_package", lambda path: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.capabilities.experts.request_packages._is_user_owned",
+        lambda kind, package_id: user_owned,
+    )
+
+
+def test_group_creation_rejects_user_owned_leader_code_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime import extension_package_manager as epm
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    pkg = tmp_path / "local-leader"
+    _write_manifest(pkg, tools=[{"name": "x"}])
+    _stub_group_member_source(monkeypatch, pkg, user_owned=True)
+    with pytest.raises(UserOwnedCodeEntryError) as excinfo:
+        epm._agent_template_source("local-leader", role="leader")
+    assert excinfo.value.code == "ASSET_CODE_ENTRY_FORBIDDEN"
+
+
+def test_group_creation_rejects_user_owned_member_code_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime import extension_package_manager as epm
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    pkg = tmp_path / "local-member"
+    _write_manifest(pkg, rails=[{"name": "r"}])
+    _stub_group_member_source(monkeypatch, pkg, user_owned=True)
+    with pytest.raises(UserOwnedCodeEntryError):
+        epm._agent_template_source("local-member", role="member")
+
+
+def test_group_creation_allows_code_entry_when_not_user_owned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime import extension_package_manager as epm
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    pkg = tmp_path / "hub-expert"
+    _write_manifest(pkg, tools=[{"name": "x"}])
+    _stub_group_member_source(monkeypatch, pkg, user_owned=False)
+    epm._agent_template_source("hub-expert", role="leader")
+
+
+def test_group_creation_personal_edition_allows_code_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime import extension_package_manager as epm
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    pkg = tmp_path / "local-expert"
+    _write_manifest(pkg, tools=[{"name": "x"}])
+    _stub_group_member_source(monkeypatch, pkg, user_owned=True)
+    epm._agent_template_source("local-expert", role="member")
