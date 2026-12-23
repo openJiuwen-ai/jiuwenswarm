@@ -718,6 +718,7 @@ export class RealtimeDuplexSession {
   }
 
   private finishRejectedResponse(): void {
+    this.finishCorrection(this.responseId || '', 'failed');
     this.responseActive = false;
     this.awaitingProviderResponse = false;
     this.pendingResponseInterrupt = false;
@@ -1061,6 +1062,7 @@ export class RealtimeDuplexSession {
       if (!event.responseId || event.responseId === this.responseId) this.clearNotificationSpeech();
       this.pendingResponseInterrupt = false;
       if (!this.responseId) {
+        this.finishCorrection('', 'cancelled');
         this.responseActive = false;
         this.failureState.transition('response', 'idle');
       }
@@ -1099,9 +1101,14 @@ export class RealtimeDuplexSession {
     // Local VAD and provider-confirmed speech use the same interruption path.
     // ASR can follow a tool-only reply for that same input, so it interrupts
     // playback/notifications only; explicit speech-start also stops generation.
+    if (event.kind === 'transcript_started' || (event.kind === 'speech_activity' && !event.active))
+      this.identifyTranscript(event.inputId);
+    const sameInput = type === 'transcript_started' && this.transcriptPending
+      && event.inputId === this.latestInputId && !!this.responseId
+      && this.responseInputs.get(this.responseId) === this.latestInputId;
     if ((event.kind === 'speech_activity' && event.active)
         || (type === 'transcript_started'
-          && (this.assistantPlaying || this.notificationSpeechResponseId))) {
+          && ((this.assistantPlaying && !sameInput) || this.notificationSpeechResponseId))) {
       this.interruptResponse(('inputId' in event && event.inputId) || this.newTurnId('provider-speech'),
         0, 0, 0, 'provider_speech');
     }
@@ -1267,6 +1274,7 @@ export class RealtimeDuplexSession {
       if (!eventResponseId || eventResponseId === this.responseId) {
         this.failureState.transition('response', 'idle', eventResponseId || this.responseId || undefined);
         this.responseActive = false;
+        this.finishCorrection(outputResponseId, 'cancelled');
         this.clearPlayback();
         this.callbacks.onState('listening');
         this.reissueStaleReply();
@@ -1516,6 +1524,24 @@ export class RealtimeDuplexSession {
     this.callbacks.onFunctionCall?.(call);
   }
 
+  private identifyTranscript(inputId: string): void {
+    const previous = this.latestInputId;
+    const pending = this.pendingTranscripts.get(previous);
+    if (!inputId || !pending?.anonymous || this.pendingTranscripts.has(inputId)) return;
+    // The provider assigned an ID to the same speech. Move all references together.
+    this.pendingTranscripts.delete(previous);
+    this.pendingTranscripts.set(inputId, { ...pending, anonymous: false });
+    this.latestInputId = inputId;
+    for (const [response, input] of this.responseInputs) {
+      if (input === previous) this.responseInputs.set(response, inputId);
+    }
+    const calls = this.pendingInputToolCalls.get(previous);
+    if (calls) {
+      this.pendingInputToolCalls.delete(previous);
+      this.pendingInputToolCalls.set(inputId, calls);
+    }
+  }
+
   private beginTranscript(inputId: string): void {
     this.latestInputId = inputId || this.newTurnId('audio');
     if (!this.transcriptPending) this.pendingTranscripts.set(this.latestInputId, { anonymous: !inputId, replies: new Map() });
@@ -1606,6 +1632,8 @@ export class RealtimeDuplexSession {
 
   private closeStreamedText(responseId: string): void {
     const pending = this.pendingTranscripts.get(this.responseInputs.get(responseId) ?? this.latestInputId);
+    // Playback may still be interrupted after generation has finished.
+    if (pending?.replies.get(responseId)?.final) return;
     if (pending?.replies.delete(responseId)) return;
     const text = this.heldOutput.get(responseId)?.streamedText;
     if (text) this.emitAssistantText(text, true, undefined, responseId || undefined);

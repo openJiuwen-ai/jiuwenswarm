@@ -584,7 +584,7 @@ test('delegate drops only invalid display titles and retains scheduling data', (
 
 for (const [name, transcript, parameters, outcomes] of [
   ['jiuwen_delegate', 'prepare slides', {task:'prepare slides'}, ['corrected','invalid','silent','sibling','interrupted']],
-  ['jiuwen_queue_manage', 'move the introduction first', {instruction:'move the introduction first'}, ['corrected','switched','invalid']],
+  ['jiuwen_queue_manage', 'move the introduction first', {instruction:'move the introduction first'}, ['corrected','switched','invalid','cancelled','rejected','preempted']],
   ['jiuwen_form_answer', 'two people', {answers:['two people']}, ['corrected','closed']],
   ['jiuwen_task_answer', 'Allow once', {answers:['Allow once']}, ['corrected','escalated','wrong-card']],
 ]) for (const outcome of outcomes) {
@@ -624,6 +624,23 @@ for (const [name, transcript, parameters, outcomes] of [
     assert.equal(count(),1);
     assert.equal(JSON.parse(sent[0].item.output).error,'invalid_json');
     assert.ok(JSON.parse(sent[0].item.output).instruction.includes(name));
+    if (['cancelled','rejected','preempted'].includes(outcome)) {
+      if (outcome === 'cancelled') {
+        start('retry');
+        session.handleEvent({type:'response.cancelled', response_id:'retry'});
+      } else if (outcome === 'rejected') {
+        session.handleEvent({kind:'operation_failed', operation:'reply', detail:'request rejected'});
+      } else {
+        session.handleEvent({kind:'reply_preempted', responseId:null});
+      }
+      assert.equal(session.responseActive, false);
+      assert.equal(session.correction?.phase, 'finished');
+      start('notice');
+      assert.notEqual(session.correction?.replyId, 'notice');
+      assert.equal(functionCalls.length, 0);
+      end('notice');
+      return;
+    }
     start('retry');
     if(outcome==='closed') session.enqueueQuestion('job', {...card,state:'accepted'});
     if(outcome==='switched') call('retry','switch','{"task":"cancel everything"}','jiuwen_delegate');
@@ -2020,21 +2037,50 @@ test('successful queue writes do not announce their bootstrap query', () => {
 function failedBrief(summary) { return { ...realtimeBrief(summary), status: "failed" }; }
 
 
-function earlyVoiceReply() {
+function earlyVoiceReply(inputId = 'u') {
   const order = [];
-  const { session, posted } = createSession(null, {
+  const { session, posted, functionCalls } = createSession(null, {
     onUserText: (text, final) => final && order.push(text),
     onAssistantText: (text, final) => order.push([text, final]),
   }, { provider: 'qwen_omni' });
   const event = frame => session.handleEvent(frame);
-  event({ type: 'input_audio_buffer.speech_started', item_id: 'u' });
-  event({ type: 'input_audio_buffer.speech_stopped', item_id: 'u' });
+  event({ type: 'input_audio_buffer.speech_started', item_id: inputId });
+  event({ type: 'input_audio_buffer.speech_stopped', item_id: inputId });
   event({ type: 'response.created', response: { id: 'r' } });
   event({ type: 'response.output_item.added', response_id: 'r', item: { type: 'message', id: 'm' } });
   event({ type: 'response.audio_transcript.delta', response_id: 'r', item_id: 'm', delta: 'yes' });
   assert.deepEqual(order, []);
-  return { session, event, posted, order };
+  return { session, event, posted, order, functionCalls };
 }
+
+test('interrupting playback preserves a completed reply until its own late transcript arrives', () => {
+  const { session, event, order } = earlyVoiceReply();
+  event({ type: 'response.done', response: { id: 'r', status: 'completed' } });
+  session.assistantPlaying = true;
+  event({ type: 'input_audio_buffer.speech_started', item_id: 'next' });
+  assert.equal(session.assistantPlaying, false);
+  assert.deepEqual(order, []);
+  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u', transcript: 'ready?' });
+  assert.deepEqual(order, ['ready?', ['yes', true]]);
+  assert.equal(session.transcriptPending, true);
+});
+
+test('a late transcription ID keeps anonymous speech text and deferred tools together', () => {
+  const { session, event, order, functionCalls } = earlyVoiceReply('');
+  event({ type: 'response.function_call_arguments.done', response_id: 'r', name: 'jiuwen_delegate',
+    call_id: 'call', arguments: '{"task":"prepare slides"}' });
+  assert.equal(functionCalls.length, 0);
+  session.assistantPlaying = true;
+  event({ type: 'conversation.item.input_audio_transcription.started', item_id: 'real' });
+  assert.equal(session.assistantPlaying, true);
+  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'real', transcript: 'prepare slides' });
+  event({ type: 'response.done', response: { id: 'r', status: 'completed' } });
+  assert.deepEqual(order, ['prepare slides', ['yes', false], ['yes', true]]);
+  assert.equal(functionCalls.length, 1);
+  assert.equal(functionCalls[0].inputId, 'real');
+  assert.equal(session.pendingTranscripts.size, 0);
+  assert.equal(session.pendingInputToolCalls.size, 0);
+});
 
 test('Qwen streams audio immediately and displays the question before the first reply delta', async () => {
   const { session, event, posted, order } = earlyVoiceReply();
