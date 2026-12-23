@@ -446,11 +446,10 @@ def test_liveness_check_failure_contract(tmp_path, monkeypatch, caplog, broken_m
         with caplog.at_level(logging.INFO, logger="jiuwenswarm.common.memory_portal_endpoint"):
             result = endpoints.read_portal_port()
         if broken_member == "create_time":
-            # psutil 确认 owner 已死：记录被清理，下次 Portal open 会重新发布
-            assert result is None
-            assert not path.exists()
-            assert "Removed stale" in caplog.text
-            assert "8137" in caplog.text
+            # psutil 谎报 owner 已死（状态损坏场景）：OS 仲裁发现存活且 started 匹配 → 恢复服务
+            assert result == 8137
+            assert path.exists()
+            assert "verified without psutil" in caplog.text
         elif broken_member == "status":
             # 异常发生在时间戳已匹配之后：OS 探测发现 started 不符，保守拒绝且保留记录
             assert result is None
@@ -489,6 +488,81 @@ def test_stale_record_is_removed_when_owner_is_gone_and_republish_recovers(tmp_p
     assert not path.exists()
     endpoints.publish_portal_endpoint(8237)
     assert endpoints.read_portal_port() == 8237
+
+
+def test_psutil_claims_dead_os_confirms_then_discards(tmp_path, monkeypatch, caplog):
+    """psutil 报 NoSuchProcess 且 OS 确认死亡：残留记录被清理。"""
+    import logging
+
+    import psutil
+
+    sleeper = subprocess.Popen(["sleep", "30"])
+    started = endpoints._process_started(psutil.Process(sleeper.pid))
+    sleeper.kill()
+    sleeper.wait()
+    path = endpoints._endpoint_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "port": 8137, "pid": sleeper.pid, "started": started, "generation": "g",
+    }))
+
+    def gone(pid):
+        raise psutil.NoSuchProcess(pid=pid)
+
+    monkeypatch.setattr(endpoints.psutil, "Process", gone)
+    with caplog.at_level(logging.INFO, logger="jiuwenswarm.common.memory_portal_endpoint"):
+        assert endpoints.read_portal_port() is None
+    assert not path.exists()
+    assert "Removed stale" in caplog.text
+
+
+def test_psutil_claims_dead_but_os_unavailable_keeps_record(tmp_path, monkeypatch):
+    """psutil 报 NoSuchProcess 但 OS 探测不可用：保守拒绝且保留记录，不误删。"""
+    import psutil
+
+    sleeper = subprocess.Popen(["sleep", "30"])
+    sleeper.kill()
+    sleeper.wait()
+    path = endpoints._endpoint_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "port": 8137, "pid": sleeper.pid, "started": "x", "generation": "g",
+    }))
+
+    def gone(pid):
+        raise psutil.NoSuchProcess(pid=pid)
+
+    monkeypatch.setattr(endpoints.psutil, "Process", gone)
+    monkeypatch.setattr(endpoints, "_os_owner_facts", lambda pid: None)
+    assert endpoints.read_portal_port() is None
+    assert path.exists()
+
+
+def test_zombie_owner_record_is_removed_after_os_confirmation(tmp_path):
+    """zombie owner（已死未收割）经 OS 确认后清理残留记录。"""
+    import psutil
+
+    sleeper = subprocess.Popen(["sleep", "30"])
+    started = endpoints._process_started(psutil.Process(sleeper.pid))
+    sleeper.kill()
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            if psutil.Process(sleeper.pid).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.Error:
+            break
+        time.sleep(0.05)
+    path = endpoints._endpoint_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "port": 8137, "pid": sleeper.pid, "started": started, "generation": "g",
+    }))
+    try:
+        assert endpoints.read_portal_port() is None
+        assert not path.exists()
+    finally:
+        sleeper.wait()
 
 
 def test_psutil_broken_live_owner_is_rescued_by_os_probe(tmp_path, monkeypatch, caplog):

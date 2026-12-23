@@ -66,6 +66,9 @@ def _process_started(process: psutil.Process) -> str:
     return str(process.create_time())
 
 
+_PS_BIN = "/bin/ps"
+
+
 def _darwin_owner_facts(pid: int) -> _OwnerFacts | None:
     """Probe a macOS process via ``ps``, avoiding psutil entirely.
 
@@ -74,7 +77,7 @@ def _darwin_owner_facts(pid: int) -> _OwnerFacts | None:
     """
     try:
         probe = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "lstart=", "-o", "state="],
+            [_PS_BIN, "-p", str(pid), "-o", "lstart=", "-o", "state="],
             capture_output=True, text=True, timeout=5, check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
@@ -194,6 +197,30 @@ def publish_portal_endpoint(port: int) -> PortalEndpoint:
     return endpoint
 
 
+def _verify_via_os(record: dict, pid: int, port: int) -> int | None:
+    """Verify the recorded owner without psutil after psutil failed on it.
+
+    psutil's in-process state has been observed to corrupt and misreport live
+    processes, so the OS is the tiebreaker: a provably live owner whose start
+    matches the record is rescued, a confirmed death drops the stale record
+    (guarded by generation), and anything unverifiable keeps the conservative
+    rejection with the record intact.
+    """
+    facts = _os_owner_facts(pid)
+    if facts is None:
+        return None
+    if facts.dead or facts.zombie:
+        _discard_stale_record(record, pid, port)
+        return None
+    if facts.started is not None and _started_matches(record, facts.started):
+        logger.info(
+            "Memory Portal endpoint owner verified without psutil (pid=%s, port=%s)",
+            pid, port,
+        )
+        return port
+    return None
+
+
 def read_portal_port() -> int | None:
     """Reject malformed records and stale/reused owner PIDs on every request.
 
@@ -216,13 +243,13 @@ def read_portal_port() -> int | None:
         if started_ok and not zombie:
             return port
         if zombie:
-            _discard_stale_record(record, pid, port)
+            # psutil may misreport a live process as a zombie; the OS decides.
+            return _verify_via_os(record, pid, port)
         return None
     except psutil.NoSuchProcess:
-        # The recorded owner can never come back; drop the record so the next
-        # Portal open republishes instead of keeping the discovery path broken.
-        _discard_stale_record(record, pid, port)
-        return None
+        # psutil may misreport a live process as gone (its in-process state has
+        # been observed to corrupt); the OS is the tiebreaker before discarding.
+        return _verify_via_os(record, pid, port)
     except (psutil.Error, OSError, IndexError) as exc:
         # A record exists but its owner cannot be verified via psutil. Without
         # this log the portal may be running while every proxy request reports
@@ -235,17 +262,4 @@ def read_portal_port() -> int | None:
             "Memory Portal endpoint owner check failed (pid=%s, port=%s): %s%s",
             pid, port, type(exc).__name__, errno_detail,
         )
-    facts = _os_owner_facts(pid)
-    if facts is None:
-        # No usable probe on this platform; keep the conservative rejection.
-        return None
-    if facts.dead or facts.zombie:
-        _discard_stale_record(record, pid, port)
-        return None
-    if facts.started is None or not _started_matches(record, facts.started):
-        return None
-    logger.info(
-        "Memory Portal endpoint owner verified without psutil (pid=%s, port=%s)",
-        pid, port,
-    )
-    return port
+    return _verify_via_os(record, pid, port)
