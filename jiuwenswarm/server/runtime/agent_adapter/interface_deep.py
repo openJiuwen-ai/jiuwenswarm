@@ -3221,6 +3221,8 @@ class JiuWenSwarmDeepAdapter:
         self._session_instance_agent_definition: dict[str, Any] | None = None
         self._is_session_scoped_adapter: bool = False
         self._parent_session_id: str | None = None
+        self._extension_skill_dirs: tuple[str, ...] = ()
+        self._extension_skill_dirs_resolved: bool = False
         self._cron_web_context_refreshed: bool = False
         # Trajectory turn identity for this session. A turn spans every trace
         # a HITL resume adds to the ReAct loop already running, so it cannot
@@ -11301,6 +11303,26 @@ class JiuWenSwarmDeepAdapter:
                     exc,
                 )
 
+    async def _prepare_extension_skill_dirs(self, *, mode: str = "work") -> None:
+        """Resolve ``skill.register`` contributions once per adapter instance."""
+        if getattr(self, "_extension_skill_dirs_resolved", False):
+            return
+        if self._leaves_out(Capability.SKILL_LIBRARY):
+            self._extension_skill_dirs = ()
+            self._extension_skill_dirs_resolved = True
+            return
+        from jiuwenswarm.agents.harness.common.skill_register import resolve_extension_skill_dirs
+
+        self._extension_skill_dirs = await resolve_extension_skill_dirs(
+            self._skill_scan_dirs(),
+            language=self._resolve_runtime_language(),
+            mode=mode,
+            role="single",
+            session_id=getattr(self, "_parent_session_id", None),
+        )
+        # Mark resolved only after awaiting so cancellation does not lock an empty cache.
+        self._extension_skill_dirs_resolved = True
+
     def _build_skill_rail(
         self, config: dict[str, Any], include_tools: bool = False, *, catalog_attachment: bool = False,
     ) -> SkillUseRail | None:
@@ -11311,6 +11333,8 @@ class JiuWenSwarmDeepAdapter:
         sees connected MCP skills immediately.
         """
         try:
+            from jiuwenswarm.agents.harness.common.skill_register import prepend_unique_skill_dirs
+
             config_base = self._skill_retrieval_config_snapshot()
             skill_mode = self._resolve_skill_mode(
                 config,
@@ -11318,7 +11342,10 @@ class JiuWenSwarmDeepAdapter:
                 retrieval_enabled=self._skill_retrieval_tools_enabled_for_runtime(config_base),
             )
             logger.debug("[JiuWenSwarmDeepAdapter] current skill_mode: %s", skill_mode)
-            skills_dirs = self._skill_scan_dirs()
+            skills_dirs = prepend_unique_skill_dirs(
+                getattr(self, "_extension_skill_dirs", ()),
+                self._skill_scan_dirs(),
+            )
             skill_rail = SkillUseRail(
                 skills_dir=skills_dirs,
                 skill_mode=skill_mode,
@@ -13179,7 +13206,12 @@ class JiuWenSwarmDeepAdapter:
         # remained visible to the agent. Rebuilding via _skill_scan_dirs makes
         # the roots reflect the live connection state — disconnected MCPs drop
         # out — and stays in sync with _build_skill_rail's init-time roots.
-        skills_dirs = self._skill_scan_dirs()
+        from jiuwenswarm.agents.harness.common.skill_register import prepend_unique_skill_dirs
+
+        skills_dirs = prepend_unique_skill_dirs(
+            getattr(self, "_extension_skill_dirs", ()),
+            self._skill_scan_dirs(),
+        )
         # Keep hot-bound plugin/template skill roots. _skill_scan_dirs() only
         # knows workspace + session MCP; package dirs live on deep_config.skills
         # after _bind_skill. Prepend them so MCP refresh does not drop them and
@@ -15741,6 +15773,9 @@ class JiuWenSwarmDeepAdapter:
         # Resolve immutable build policy before taking the shared registry lock.
         enable_images = self._resolve_enable_read_image_multimodal(config)
         completion_timeout = resolve_task_loop_completion_timeout(config)
+        from jiuwenswarm.agents.harness.common.skill_register import normalize_skill_register_mode
+
+        await self._prepare_extension_skill_dirs(mode=normalize_skill_register_mode(mode))
         build_loop = asyncio.get_running_loop()
         async with _agent_build_registry_guard():
             rails_list = await run_history_io(

@@ -1294,6 +1294,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         composed_spec = await self._compose_code_spec_subagents(
             self._code_agent_spec, self._code_build_context
         )
+        await self._prepare_extension_skill_dirs(mode="code")
         await self._prepare_skill_retrieval_toolkit(config_base)
         self._instance = composed_spec.build(self._code_build_context)
         code_agent_spec.prepare_code_subagent_environment(self._code_build_context)

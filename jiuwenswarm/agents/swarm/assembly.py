@@ -28,6 +28,7 @@ import hashlib
 import logging
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -598,6 +599,26 @@ def require_native_smart_team(spec: Any) -> None:
         raise ValueError("team_smart_permission_execution_shape_unsupported")
 
 
+async def resolve_team_extension_skill_dirs(
+    *,
+    mode: str,
+    session_id: str | None,
+    project_dir: str | None,
+    language: str,
+) -> tuple[str, ...]:
+    """Resolve ``skill.register`` contributions once for team-level assembly."""
+    from jiuwenswarm.agents.harness.common.skill_register import resolve_extension_skill_dirs
+
+    base_dirs = [str(get_agent_skills_dir()), *get_project_skills_dirs(project_dir)]
+    return await resolve_extension_skill_dirs(
+        base_dirs,
+        language=language,
+        mode=mode,
+        role=None,
+        session_id=session_id,
+    )
+
+
 def enrich_team_spec_for_swarm(
     spec: Any,
     *,
@@ -613,6 +634,7 @@ def enrich_team_spec_for_swarm(
     agent_group_package: LoadedAgentGroupPackage | None = None,
     config_base: dict[str, Any] | None = None,
     smart_permission_session: Any | None = None,
+    extension_skill_dirs: Sequence[str] | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -802,13 +824,18 @@ def enrich_team_spec_for_swarm(
             _apply_agent_group(spec, agent_group_name, agent_group_package)
             base.memory_experts = tuple(spec.metadata.pop("memory_experts", ()))
 
+    from jiuwenswarm.agents.harness.common.skill_register import prepend_unique_skill_dirs
+
     project_skills_dirs = get_project_skills_dirs(project_dir)
-    if project_skills_dirs:
-        skills_dirs = [global_skills_dir, *project_skills_dirs]
+    ext_skills_dirs = [str(item) for item in (extension_skill_dirs or ()) if str(item or "").strip()]
+    base_skills_dirs = [global_skills_dir, *project_skills_dirs]
+    if ext_skills_dirs or project_skills_dirs:
+        member_skills_dirs = prepend_unique_skill_dirs(ext_skills_dirs, base_skills_dirs)
         for name, member_spec in list(spec.agents.items()):
-            spec.agents[name] = _with_project_skill_dirs(member_spec, skills_dirs)
-        if getattr(spec, "reviewer_agent", None) is not None:
-            spec.reviewer_agent = _with_project_skill_dirs(spec.reviewer_agent, skills_dirs)
+            spec.agents[name] = _with_project_skill_dirs(member_spec, member_skills_dirs)
+    if project_skills_dirs and getattr(spec, "reviewer_agent", None) is not None:
+        # Team reviewers intentionally stay isolated from extension skill directories.
+        spec.reviewer_agent = _with_project_skill_dirs(spec.reviewer_agent, base_skills_dirs)
 
     spec.build_context = base
     # Carry a serializable seed alongside the live context so members rebuilt
