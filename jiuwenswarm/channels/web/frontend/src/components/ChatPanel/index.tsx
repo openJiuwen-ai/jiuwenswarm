@@ -1268,7 +1268,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   diagnosisActive = false,
   onToggleDiagnosis,
 }: ChatPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const workspaceQuotaEnabled = useWorkspaceQuotaEnabled();
   const workMode = useWorkspaceStore((state) => state.workMode);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
@@ -2059,6 +2059,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     recommendationRefresh,
     workMode,
     topicStartersEnabled,
+    i18n.language,
   ]);
 
 

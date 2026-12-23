@@ -162,6 +162,8 @@ class RecommendationHost:
         self.legacy_tasks: set[asyncio.Task] = set()
         self._services_built = False
         self._push: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+        # Enterprise AgentServer is shared; remember each tenant's last UI language.
+        self._ui_language_by_tenant: dict[str, str] = {}
 
     def bind_push(self, push: Callable[[str, dict[str, Any]], Awaitable[None]]) -> None:
         self._push = push
@@ -315,6 +317,64 @@ class RecommendationHost:
 
         del project_id, session_id
 
+    async def _refresh_pools_if_ui_language_changed(self) -> None:
+        """Rebuild this tenant's topic pools when the bound UI language changed."""
+
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if not is_enterprise():
+            return
+        from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
+            recommendation_language,
+        )
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+        language = recommendation_language()
+        tenant = str(TenantContext.current_tenant_key() or "")
+        previous = self._ui_language_by_tenant.get(tenant)
+        self._ui_language_by_tenant[tenant] = language
+        if previous is not None and previous != language:
+            await self.on_language_changed(language)
+
+    def _schedule_enterprise_pool_miss(
+        self,
+        *,
+        action: str,
+        params: dict[str, Any],
+        request_id: str,
+        result: Any,
+    ) -> None:
+        """Fill an enterprise welcome pool that the current UI language cannot serve."""
+
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if not is_enterprise() or action != "get" or not getattr(result, "ok", False):
+            return
+        payload = getattr(result, "payload", None)
+        if not isinstance(payload, dict) or payload.get("reason") != "v6_pool_miss":
+            return
+        if payload.get("preparation_state") not in {"preparing", "ready"}:
+            return
+        self.ensure_services()
+        service = self.topic_service
+        if service is None:
+            return
+        from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+            normalize_topic_work_mode,
+        )
+
+        context_scope = str(params.get("context_scope") or payload.get("context_scope") or "")
+        if not context_scope:
+            return
+        service.schedule_successor(
+            context_scope=context_scope,
+            project_id=params.get("project_id", payload.get("project_id")),
+            work_mode=normalize_topic_work_mode(
+                params.get("work_mode") or payload.get("work_mode"),
+            ),
+            visit_id=request_id or "topic-language-miss",
+        )
+
     async def handle(
         self,
         *,
@@ -325,10 +385,18 @@ class RecommendationHost:
     ) -> Any:
         from jiuwenswarm.server.runtime.recommendation_rpc import dispatch_recommendation
 
-        return await dispatch_recommendation(
+        await self._refresh_pools_if_ui_language_changed()
+        result = await dispatch_recommendation(
             self,
             action=action,
             params=params,
             session_id=session_id,
             request_id=request_id,
         )
+        self._schedule_enterprise_pool_miss(
+            action=action,
+            params=params,
+            request_id=request_id,
+            result=result,
+        )
+        return result
