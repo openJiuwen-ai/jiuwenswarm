@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-import json
 import logging
 import os
 import re
@@ -244,12 +243,6 @@ def register_video_live_handler(
                 continue
             if isinstance(value, (str, int, float, bool)):
                 allowed[key] = value
-        if event_name == "realtime_tool_call_invalid":
-            arguments = params.get("arguments")
-            if isinstance(arguments, dict):
-                arguments = json.dumps(arguments, ensure_ascii=False)
-            if isinstance(arguments, str):
-                allowed["arguments"] = arguments[:2_000]
         allowed["event"] = event_name
         for key in ("question", "query", "text", "transcript"):
             if isinstance(allowed.get(key), str):

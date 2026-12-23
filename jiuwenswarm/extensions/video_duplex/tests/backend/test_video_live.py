@@ -1377,17 +1377,18 @@ def test_core_progress_preserves_native_skill_metadata():
     assert core_agent_progress(result)["tool_payload"] == result
 
 
-async def test_invalid_qwen_call_telemetry_retains_bounded_arguments(monkeypatch):
+async def test_invalid_qwen_call_telemetry_drops_arguments(monkeypatch):
     channel = _video_channel()
     events = []
     monkeypatch.setattr(video_live, "_append_realtime_session_log", events.append)
     await channel.handlers["video.realtime.telemetry"](
         None, "invalid-arguments", {
             "event": "realtime_tool_call_invalid", "name": "jiuwen_delegate", "call_id": "invalid-call",
-            "arguments": "x" * 3000,
+            "arguments": "x" * 3000, "reason": "invalid_json",
         }, None,
     )
-    assert events[0]["arguments"] == "x" * 2000
+    assert "arguments" not in events[0]
+    assert events[0]["reason"] == "invalid_json"
     assert events[0]["call_id"] == "invalid-call"
 
 

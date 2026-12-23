@@ -348,3 +348,7 @@ version; the server reads the current value and checks it when applying the move
 An invalid model version is ignored, while a valid stale version still conflicts.
 Control diagnostics are saved in `~/.jiuwenswarm/logs/video/duplex-task-trace.jsonl` to
 correlate requests, cancellation settlement, queue versions and interface updates.
+
+When the transcript arrives late, audio plays immediately. The chat shows the question before the corresponding reply. If transcription fails, the chat displays the reply it has received.
+
+Models that support client-requested replies can correct malformed arguments once per turn before submission. The correction must use the same tool. The original card must still be pending, and an approval must match the user's explicit choice. Permissions that require a click still require manual confirmation.

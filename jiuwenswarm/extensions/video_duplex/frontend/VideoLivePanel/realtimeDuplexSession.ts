@@ -119,8 +119,11 @@ export class RealtimeDuplexSession {
   private notificationSpeechResponseId: string | null = null;
   private cardAnswers = new Map<string, unknown>();
   private cardAnswerKeys = new Map<string, string>();
-  private transcriptPending = false;
-  private pendingTranscriptText: Array<[string, boolean, string | undefined, string | undefined]> = [];
+  private pendingTranscripts = new Map<string, {
+    anonymous: boolean;
+    replies: Map<string, { text: string; final: boolean }>;
+  }>();
+  private get transcriptPending(): boolean { return this.pendingTranscripts.has(this.latestInputId); }
   private responseId: string | null = null;
   private pendingOperations: Array<{ callId: string; output: unknown; callEpoch: number | null }> = [];
   private pendingQuestions: Array<{ jobId: string; interaction: ApprovalInteraction }> = [];
@@ -153,6 +156,8 @@ export class RealtimeDuplexSession {
   private awaitingProviderResponse = false;
   private inputEpoch = 0;
   private toolAttempts = 0;
+  private correction?: { name: string; card: Record<string, unknown> | null; source: string; input: string; callId: string; detail: string; reason: string;
+    phase: 'pending' | 'requested' | 'finished'; replyId?: string };
   private toolFailures = new Map<string, number>();
   private toolCalls = new Map<string, { epoch: number; signature: string; target: string; responseId?: string }>();
   private rejectedToolCalls = new Set<string>();
@@ -415,8 +420,6 @@ export class RealtimeDuplexSession {
     this.pendingReplyReceiptId = undefined;
     this.responseToolJobIds.clear();
     this.sessionReady = false;
-    this.transcriptPending = false;
-    this.pendingTranscriptText = [];
     this.clearNotificationSpeech();
     this.responseActive = false;
     this.pendingResponseInterrupt = false;
@@ -426,7 +429,6 @@ export class RealtimeDuplexSession {
     this.pendingNotices = [];
     this.latestInputId = '';
     this.inputTexts.clear();
-    this.responseInputs.clear();
     this.pendingInputToolCalls.clear();
     this.toolCalls.clear();
     this.resetToolBudget();
@@ -437,6 +439,8 @@ export class RealtimeDuplexSession {
     this.turnHasUserActivity = false;
     this.interruptedResponseIds.clear();
     for (const responseId of this.heldOutput.keys()) this.closeStreamedText(responseId);
+    this.pendingTranscripts.clear();
+    this.responseInputs.clear();
     this.heldOutput.clear();
     this.messageOutputItems.clear();
     this.finishedOutputResponses.clear();
@@ -704,6 +708,7 @@ export class RealtimeDuplexSession {
     this.cardAnswers.clear();
     this.cardAnswerKeys.clear();
     this.toolAttempts = 0;
+    this.correction = undefined;
     this.toolFailures.clear();
     this.rejectedToolCalls.clear();
   }
@@ -728,6 +733,96 @@ export class RealtimeDuplexSession {
     queueMicrotask(() => {
       if (this.lifecycle === lifecycle) this.dispatchQueuedToolResult();
     });
+  }
+
+  // null means a non-card operation. undefined means there is no safe retry target.
+  private correctionTarget(name: string): Record<string, unknown> | null | undefined {
+    const cards = name === 'jiuwen_form_answer' ? this.pendingForms
+      : name === 'jiuwen_task_answer' ? this.pendingApprovals : null;
+    if (!cards) return this.hasVoiceCards ? undefined : null;
+    if (this.pendingForms.size + this.pendingApprovals.size !== 1 || !cards.size || this.cardAnswers.size) return;
+    const [key, card] = cards.entries().next().value!;
+    if (this.inputEpoch > (this.cardOpenedEpochs.get(key) ?? this.inputEpoch)) return card;
+  }
+
+  private matchesCorrection(call: RealtimeToolCall): boolean {
+    const fix = this.correction;
+    if (!fix || call.name !== fix.name || this.correctionTarget(call.name) !== fix.card) return false;
+    if (!fix.card) return true;
+    const { answers, job_id, interaction_id } = call.parameters;
+    if (!Array.isArray(answers) || !Array.isArray(fix.card.questions)
+        || answers.length !== fix.card.questions.length) return false;
+    if (call.name === 'jiuwen_form_answer') return true;
+    if ((job_id !== undefined || interaction_id !== undefined)
+        && (job_id !== fix.card.job_id || interaction_id !== fix.card.interaction_id)) return false;
+    // A regenerated approval must agree with the user's explicit choice.
+    const said = this.inputTexts.get(fix.input) || '';
+    const choice = spokenCardAnswer(said, [fix.card]);
+    const options = fix.card.questions[0]?.options;
+    return answers.length === 1 && (answers[0] === choice?.answers[0]
+      || (Array.isArray(options) && options.includes(answers[0]) && said === answers[0]));
+  }
+
+  private rejectTool(event: Extract<RealtimeEvent, {kind: 'invalid_tool'}>): void {
+    const { name, callId, reason, responseId, detail } = event;
+    this.emitDiagnostic('realtime_tool_call_invalid', { name, call_id: callId, reason, response_id: responseId });
+    if (callId && this.acceptedFunctionCallIds.has(callId)) return;
+    const input = responseId && this.responseInputs.get(responseId);
+    const card = this.correctionTarget(name);
+    if (event.correctable && this.protocol.policy.reply.clientRequested && !this.correction
+        && responseId && responseId === this.responseId && this.responseActive
+        && input && input === this.latestInputId && this.inputTexts.has(input)
+        && !this.toolAttempts && card !== undefined && !this.pendingInputToolCalls.size) {
+      // Wait for the whole response: a sibling call may still submit the task.
+      this.correction = { name, card, source: responseId, input, callId, detail, reason, phase: 'pending' };
+      return;
+    }
+    if (this.correction?.callId === callId) return;
+    if (this.correction && (this.correction.phase === 'requested' || this.correction.source === responseId)) {
+      this.correction.phase = 'finished';
+    }
+    if (callId) this.sendToolOutput(callId, { state: 'rejected', retryable: false, error: reason });
+    this.reportError(detail, 'task', 'execute_task', undefined, responseId || undefined);
+  }
+
+  private finishCorrection(responseId: string, status: string): void {
+    const fix = this.correction;
+    if (!fix || fix.phase === 'finished') return;
+    if (fix.phase === 'requested') {
+      if (responseId === fix.source || (fix.replyId && responseId !== fix.replyId)) return;
+      fix.phase = 'finished';
+      if (!this.toolAttempts && status === 'completed') this.reportError(fix.detail, 'task', 'execute_task');
+      return;
+    }
+    if (fix.source !== responseId) return;
+    fix.phase = 'finished';
+    if (this.interruptedResponseIds.has(responseId) || fix.input !== this.latestInputId) return;
+    const rejected = { state: 'rejected', error: fix.reason };
+    if (status !== 'completed' || this.toolAttempts || this.pendingTextTurns.length || this.correctionTarget(fix.name) !== fix.card
+        || this.providerSpeechActive || this.userActivityActive || this.pendingInputToolCalls.size) {
+      this.sendToolOutput(fix.callId, { ...rejected, retryable: false });
+      if (!this.toolAttempts && status === 'completed') this.reportError(fix.detail, 'task', 'execute_task');
+      return;
+    }
+    fix.phase = 'requested';
+    this.emitDiagnostic('realtime_tool_correction_requested', { name: fix.name, call_id: fix.callId, response_id: responseId, reason: fix.reason });
+    const zh = this.config.replyLanguage === 'zh-CN';
+    const format = fix.name === 'jiuwen_delegate'
+      ? (zh ? '仅提供非空的 task 字符串。' : 'Use only a non-empty task string.')
+      : fix.name === 'jiuwen_queue_manage'
+        ? (zh ? '仅用 instruction 保留完整原始指令和指代。' : 'Use only instruction with the complete request and references.')
+        : fix.card
+          ? (zh ? '仅用 answers 数组按顺序提交明确回答，不猜测或扩大授权。'
+            : 'Use only answers in question order as an array of explicit answers. Never guess or expand consent.')
+          : (zh ? '遵守原工具的参数定义。' : 'Follow the original tool schema exactly.');
+    const instruction = zh
+      ? '调用尚未提交。只纠正一次 ' + fix.name + '，使用新调用 ID 和有效 JSON。' + format
+        + '保留原意，不调用其他工具，收到回执之前不要声称成功。'
+      : 'This call was not submitted. Correct only ' + fix.name + ' once using a new call ID and valid JSON. '
+        + format + ' Preserve the original request. Do not call other tools or claim success before the receipt.';
+    const output = { ...rejected, retryable: true, instruction };
+    if (!this.sendResponse(() => this.protocol.sendReceipt({ callId: fix.callId, output,
+      delivery: 'output', reply: { kind: 'answer' } }), false, undefined, fix.callId)) fix.phase = 'finished';
   }
 
   private sendToolOutput(callId: string, output: unknown): void {
@@ -1057,6 +1152,18 @@ export class RealtimeDuplexSession {
           const oldest = this.acceptedFunctionCallIds.values().next().value;
           if (oldest) this.acceptedFunctionCallIds.delete(oldest);
         }
+        const fix = this.correction;
+        if (fix) {
+          const lateSource = fix.phase !== 'pending' && eventResponseId === fix.source;
+          const correcting = fix.phase === 'requested' || (fix.replyId && eventResponseId === fix.replyId);
+          const allowed = fix.phase === 'requested' && eventResponseId === fix.replyId
+            && !this.toolAttempts && this.matchesCorrection(functionCall)
+            && this.latestInputId === fix.input && !this.providerSpeechActive && !this.userActivityActive;
+          if (lateSource || functionCall.callId === fix.callId || (correcting && !allowed)) {
+            this.sendToolOutput(functionCall.callId, { state: 'rejected', retryable: false, error: 'Unexpected correction' });
+            return;
+          }
+        }
         if (event.kind==='tool_call' && !event.available) {
           this.sendToolOutput(functionCall.callId, { state: 'rejected', error: 'Tool unavailable' });
           return;
@@ -1101,15 +1208,14 @@ export class RealtimeDuplexSession {
           : functionCall);
       }
     } else if (event.kind === 'invalid_tool') {
-      this.emitDiagnostic('realtime_tool_call_invalid', {name:event.name,call_id:event.callId});
-      if(event.callId) this.sendToolOutput(event.callId,{state:'rejected',error:event.detail});
-      this.reportError(event.detail,'task','execute_task',undefined,eventResponseId || undefined);
+      this.rejectTool(event);
     } else if (type === 'session_created') {
       this.callbacks.onState('listening');
     } else if (type === 'reply_started') {
       this.pendingReplyReceiptId = undefined;
       this.awaitingProviderResponse = false;
       this.responseId = eventResponseId || this.newTurnId('response');
+      if (this.correction?.phase === 'requested') this.correction.replyId ??= this.responseId;
       this.responseInputs.set(this.responseId, this.latestInputId);
       if (this.responseInputs.size > 64) this.responseInputs.delete(this.responseInputs.keys().next().value!);
       if (this.pendingToolResponseJobId) {
@@ -1189,6 +1295,7 @@ export class RealtimeDuplexSession {
         this.failureState.transition('response', 'idle', eventResponseId || this.responseId || undefined);
         this.responseActive = false;
         this.pendingResponseInterrupt = false;
+        if (event.kind === 'reply_ended') this.finishCorrection(outputResponseId, event.status);
         this.emitDiagnostic('realtime_response_finished', { response_id: eventResponseId, reason: event.kind==='reply_ended' ? event.status : '' });
         this.reissueStaleReply();
       }
@@ -1197,50 +1304,57 @@ export class RealtimeDuplexSession {
       if ((responseEnd === 'response' || directSpeechDone) && affectsActive) this.dispatchQueuedToolResult();
     } else if (event.kind === 'speech_activity') {
       this.providerSpeechActive = event.active;
-      if (this.providerSpeechActive) this.latestInputId = event.inputId || this.newTurnId('audio');
+      if (event.active) this.beginTranscript(event.inputId);
       this.awaitingProviderResponse = true;
       // With a card open the provider leaves this speech unanswered; reply once its audio item exists.
       if (!event.active && this.hasVoiceCards) this.cardTurn = true;
       // Without one the provider answers by itself; a card that opens before that reply redirects it.
       else if (!event.active) this.speechReplyPendingAt = performance.now();
       this.emitDiagnostic('realtime_provider_vad', { source: type, event_kind: event.kind });
-    } else if (type === 'transcript_started' && this.protocol.policy.reply.verbatim) {
+    } else if (type === 'transcript_started') {
+      this.beginTranscript(event.inputId || (this.transcriptPending ? this.latestInputId : ''));
+      if (!this.protocol.policy.reply.verbatim) return;
       this.failureState.transition('input', 'transcribing');
-      this.latestInputId = event.inputId || this.newTurnId('audio');
       this.resetToolBudget();
-      this.transcriptPending = true;
       this.awaitingProviderResponse = true;
       this.cardTurn = this.hasVoiceCards;
     } else if (event.kind === 'transcript_delta') {
       this.callbacks.onUserText(event.text, false);
     } else if (event.kind === 'transcript_failed') {
+      const inputId = this.transcriptInputId(event.inputId);
+      this.dispatchPendingInputToolCalls(inputId, '');
+      if (inputId !== this.latestInputId && (this.transcriptPending || this.pendingTranscripts.has(inputId))) {
+        this.flushPendingTranscriptText(inputId);
+        if (!event.quiet) this.reportError(event.detail, 'input', 'transcribe');
+        return;
+      }
       if (event.quiet && this.sessionReady) {
-        this.dispatchPendingInputToolCalls(event.inputId || this.latestInputId, '');
-        this.quietInput(event, event.quiet, true);
+        this.quietInput({ ...event, inputId }, event.quiet, true);
         return;
       }
       this.providerSpeechActive = false;
       this.awaitingProviderResponse = false;
       this.cardTurn = false;
-      this.dispatchPendingInputToolCalls(event.inputId || this.latestInputId, '');
-      this.flushPendingTranscriptText();
+      this.flushPendingTranscriptText(inputId);
       this.reportError(event.detail, 'input', 'transcribe');
       this.failureState.transition('input', 'capturing');
       this.dispatchQueuedToolResult();
     } else if (event.kind === 'transcript_completed') {
-      this.failureState.transition('input', 'capturing');
       const transcript = event.text;
-      const inputId = event.inputId || this.latestInputId;
+      const inputId = this.transcriptInputId(event.inputId);
+      const stale = inputId !== this.latestInputId && (this.transcriptPending || this.pendingTranscripts.has(inputId));
+      if (!stale) this.failureState.transition('input', 'capturing');
       if (inputId && transcript.trim()) this.inputTexts.set(inputId, transcript.trim());
       if (this.inputTexts.size > 64) this.inputTexts.delete(this.inputTexts.keys().next().value!);
-      if (transcript.trim() && this.protocol.policy.reply.clientRequested) this.resetToolBudget();
+      if (!stale && transcript.trim() && this.protocol.policy.reply.clientRequested) this.resetToolBudget();
       this.emitDiagnostic('realtime_native_asr_completed', {
         transcript,
         has_transcript: Boolean(transcript.trim()),
       });
       this.callbacks.onUserText(transcript, true);
       this.dispatchPendingInputToolCalls(inputId, transcript.trim());
-      this.flushPendingTranscriptText();
+      this.flushPendingTranscriptText(inputId);
+      if (stale) return;
       // With a card open the provider left this speech unanswered; reply with its words in the card notice.
       this.replyForCardTurn(transcript.trim());
       if (!this.protocol.policy.reply.clientRequested) this.dispatchQueuedToolResult();
@@ -1402,9 +1516,24 @@ export class RealtimeDuplexSession {
     this.callbacks.onFunctionCall?.(call);
   }
 
-  private flushPendingTranscriptText(): void {
-    this.transcriptPending = false;
-    for (const args of this.pendingTranscriptText.splice(0)) this.callbacks.onAssistantText(...args);
+  private beginTranscript(inputId: string): void {
+    this.latestInputId = inputId || this.newTurnId('audio');
+    if (!this.transcriptPending) this.pendingTranscripts.set(this.latestInputId, { anonymous: !inputId, replies: new Map() });
+    if (this.pendingTranscripts.size > 64) this.flushPendingTranscriptText(this.pendingTranscripts.keys().next().value!);
+  }
+
+  private transcriptInputId(inputId: string): string {
+    // Some speech-start frames omit the item ID supplied on completion.
+    if (this.pendingTranscripts.has(inputId)) return inputId;
+    return this.pendingTranscripts.get(this.latestInputId)?.anonymous
+      ? this.latestInputId : inputId || this.latestInputId;
+  }
+
+  private flushPendingTranscriptText(inputId = this.latestInputId): void {
+    const pending = this.pendingTranscripts.get(inputId);
+    if (!pending) return;
+    this.pendingTranscripts.delete(inputId);
+    for (const [id, { text, final }] of pending.replies) this.callbacks.onAssistantText(text, final, undefined, id || undefined);
   }
 
   private sendContextNotice(text: string): void {
@@ -1412,12 +1541,11 @@ export class RealtimeDuplexSession {
   }
 
   private emitAssistantText(text: string, final: boolean, jobId?: string, responseId?: string): void {
-    if (this.protocol.policy.reply.verbatim && this.transcriptPending) {
-      // ASR may finish after the reply text. Keep display order without delaying audio.
-      const existing = this.pendingTranscriptText.findIndex(item => item[3] === responseId);
-      const value: [string, boolean, string | undefined, string | undefined] = [text, final, jobId, responseId];
-      if (existing >= 0) this.pendingTranscriptText[existing] = value;
-      else this.pendingTranscriptText.push(value);
+    // Only defer the matching voice reply. Playback and task announcements stay live.
+    const id = responseId || '';
+    const pending = this.pendingTranscripts.get(this.responseInputs.get(id) ?? this.latestInputId);
+    if (pending && !jobId && id !== this.notificationSpeechResponseId) {
+      pending.replies.set(id, { text, final });
       return;
     }
     this.callbacks.onAssistantText(text, final, jobId, responseId);
@@ -1477,6 +1605,8 @@ export class RealtimeDuplexSession {
   }
 
   private closeStreamedText(responseId: string): void {
+    const pending = this.pendingTranscripts.get(this.responseInputs.get(responseId) ?? this.latestInputId);
+    if (pending?.replies.delete(responseId)) return;
     const text = this.heldOutput.get(responseId)?.streamedText;
     if (text) this.emitAssistantText(text, true, undefined, responseId || undefined);
   }

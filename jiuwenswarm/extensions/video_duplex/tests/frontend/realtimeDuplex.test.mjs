@@ -572,6 +572,82 @@ test('delegation retains valid scheduling arguments and dispatches only once', (
   assert.deepEqual(errors, []);
 });
 
+
+test('delegate drops only invalid display titles and retains scheduling data', () => {
+  const {session,functionCalls} = createSession();
+  for (const [i,title] of ['', 'x\nx', 'x'.repeat(81), 12].entries()) {
+    session.handleEvent({type:'response.function_call_arguments.done', name:'jiuwen_delegate', call_id:'task-'+i,
+      arguments:JSON.stringify({task:'prepare slides',title,resources:['slides']})});
+    assert.deepEqual(functionCalls[i].parameters,{task:'prepare slides',resources:['slides']});
+  }
+});
+
+for (const [name, transcript, parameters, outcomes] of [
+  ['jiuwen_delegate', 'prepare slides', {task:'prepare slides'}, ['corrected','invalid','silent','sibling','interrupted']],
+  ['jiuwen_queue_manage', 'move the introduction first', {instruction:'move the introduction first'}, ['corrected','switched','invalid']],
+  ['jiuwen_form_answer', 'two people', {answers:['two people']}, ['corrected','closed']],
+  ['jiuwen_task_answer', 'Allow once', {answers:['Allow once']}, ['corrected','escalated','wrong-card']],
+]) for (const outcome of outcomes) {
+  test(name+' correction: '+outcome, () => {
+    const {session, sent, errors, diagnostics, functionCalls} = createSession();
+    const card = { id:'card', request_id:'req', state:'pending',
+      source: name === 'jiuwen_task_answer' ? 'confirm_interrupt' : 'ask_user_interrupt',
+      questions:[{question:'confirm?', options:[{label:'Allow once'}, {label:'Always allow'}]}] };
+    if (name.endsWith('_answer')) {
+      session.enqueueQuestion('job', card);
+      finishResponse(session, 'notice');
+    }
+    session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'speech'});
+    session.handleEvent({type:'input_audio_buffer.speech_stopped',item_id:'speech'});
+    session.handleEvent({type:'conversation.item.input_audio_transcription.completed',item_id:'speech',transcript});
+    const start = id => session.handleEvent({type:'response.created',response:{id}});
+    const end = id => session.handleEvent({type:'response.done',response:{id,status:'completed'}});
+    const call = (id,callId,args,tool=name) => session.handleEvent({type:'response.function_call_arguments.done',
+      response_id:id, name:tool,call_id:callId,arguments:args});
+    const valid = JSON.stringify(parameters);
+    start('first');
+    sent.length=0;
+    call('first','bad','{"task":"sensitive');
+    const diagnostic = diagnostics.find(d=>d.event==='realtime_tool_call_invalid');
+    assert.equal(diagnostic.reason,'invalid_json');
+    assert.doesNotMatch(JSON.stringify(diagnostic),/sensitive/);
+    assert.equal(sent.length,0);
+    if(outcome==='sibling') call('first','ok',valid);
+    if(outcome==='interrupted') session.interruptResponse('next',256,1000,80);
+    end('first');
+    const count = () => sent.filter(e=>e.type==='response.create').length;
+    if(outcome==='sibling' || outcome==='interrupted') {
+      assert.equal(count(),0);
+      assert.equal(functionCalls.length,Number(outcome==='sibling'));
+      return;
+    }
+    assert.equal(count(),1);
+    assert.equal(JSON.parse(sent[0].item.output).error,'invalid_json');
+    assert.ok(JSON.parse(sent[0].item.output).instruction.includes(name));
+    start('retry');
+    if(outcome==='closed') session.enqueueQuestion('job', {...card,state:'accepted'});
+    if(outcome==='switched') call('retry','switch','{"task":"cancel everything"}','jiuwen_delegate');
+    if(outcome==='escalated') call('retry','escalate','{"answers":["Always allow"]}');
+    if(outcome==='wrong-card') call('retry','wrong',JSON.stringify({...parameters,job_id:'other',interaction_id:'card'}));
+    if(outcome==='closed') call('retry','closed',valid);
+    if(outcome==='corrected') {
+      call('retry','fixed',valid);
+      call('retry','duplicate',valid);
+    }
+    if(outcome==='invalid') call('retry','second','{}');
+    end('retry');
+    call('retry','late',valid);
+    assert.equal(count(),1);
+    assert.equal(functionCalls.length,Number(outcome==='corrected'));
+    if (outcome==='corrected') {
+      assert.equal(functionCalls[0].name,name);
+      assert.equal(functionCalls[0].originalInstruction,transcript);
+    }
+    assert.equal(errors.length,Number(outcome!=='corrected'));
+    assert.equal(session.responseActive,false);
+  });
+}
+
 test('invalid scheduling and ambiguous task fields never dispatch work', () => {
   for (const args of [
     { task: 'weather', independent: 'true' },
@@ -1647,7 +1723,7 @@ for (const sample of contractCases) {
     session.handleEvent({ type: 'response.function_call_arguments.done', name: sample.name,
       call_id: sample.id, arguments: JSON.stringify(sample.arguments) });
     assert.equal(functionCalls.length, sample.client_accepts ? 1 : 0);
-    if (sample.client_accepts) assert.deepEqual(functionCalls[0].parameters, sample.arguments);
+    if (sample.client_accepts) assert.deepEqual(functionCalls[0].parameters, sample.client_output ?? sample.arguments);
     // The browser transports control arguments; the server owns their validation.
   });
 }
@@ -1943,6 +2019,59 @@ test('successful queue writes do not announce their bootstrap query', () => {
 
 function failedBrief(summary) { return { ...realtimeBrief(summary), status: "failed" }; }
 
+
+function earlyVoiceReply() {
+  const order = [];
+  const { session, posted } = createSession(null, {
+    onUserText: (text, final) => final && order.push(text),
+    onAssistantText: (text, final) => order.push([text, final]),
+  }, { provider: 'qwen_omni' });
+  const event = frame => session.handleEvent(frame);
+  event({ type: 'input_audio_buffer.speech_started', item_id: 'u' });
+  event({ type: 'input_audio_buffer.speech_stopped', item_id: 'u' });
+  event({ type: 'response.created', response: { id: 'r' } });
+  event({ type: 'response.output_item.added', response_id: 'r', item: { type: 'message', id: 'm' } });
+  event({ type: 'response.audio_transcript.delta', response_id: 'r', item_id: 'm', delta: 'yes' });
+  assert.deepEqual(order, []);
+  return { session, event, posted, order };
+}
+
+test('Qwen streams audio immediately and displays the question before the first reply delta', async () => {
+  const { session, event, posted, order } = earlyVoiceReply();
+  event({ type: 'response.audio.delta', response_id: 'r', item_id: 'm', delta: btoa('aa') });
+  await session.playbackOperation;
+  assert.ok(posted.some(message => message.type === 'audio'));
+  assert.deepEqual(order, []);
+  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u', transcript: 'ready?' });
+  event({ type: 'response.done', response: { id: 'r', status: 'completed' } });
+  assert.deepEqual(order, ['ready?', ['yes', false], ['yes', true]]);
+});
+
+test('completed speech waits for its own transcript without blocking task announcements', () => {
+  const { session, event, order } = earlyVoiceReply();
+  event({ type: 'response.done', response: { id: 'r', status: 'completed' } });
+  session.emitAssistantText('task result', true, 'job', 'notice');
+  assert.deepEqual(order, [['task result', true]]);
+  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u', transcript: 'ready?' });
+  assert.deepEqual(order, [['task result', true], 'ready?', ['yes', true]]);
+});
+
+test('speech interruption discards the unseen partial and late ASR only releases its own turn', () => {
+  const { session, event, order } = earlyVoiceReply();
+  event({ type: 'input_audio_buffer.speech_started', item_id: 'next' });
+  event({ type: 'response.done', response: { id: 'r', status: 'cancelled' } });
+  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u', transcript: 'ready?' });
+  assert.deepEqual(order, ['ready?']);
+  assert.equal(session.transcriptPending, true);
+});
+
+test('failed transcription releases a completed reply once', () => {
+  const { session, event, order } = earlyVoiceReply();
+  event({ type: 'response.done', response: { id: 'r', status: 'completed' } });
+  event({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'u', error: { message: 'ASR unavailable' } });
+  assert.deepEqual(order, [['yes', true]]);
+  assert.equal(session.transcriptPending, false);
+});
 
 test('Doubao preserves user-before-assistant display when final ASR arrives late', async () => {
   const order = [];
@@ -2419,8 +2548,7 @@ test('socket close confirms the existing connection error instead of creating a 
 
 test('no valid audio quietly releases input bookkeeping and dispatches a waiting result exactly once', () => {
   const {session,sent,diagnostics, failures}=createSession(null);
-  session.latestInputId='empty-turn';session.providerSpeechActive=true;
-  session.awaitingProviderResponse=true;session.transcriptPending=true;
+  session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'empty-turn'});
   session.speechReplyPendingAt=performance.now();
   session.enqueueOperationResult('pending-query',{state:'accepted',operation:'query'});
   assert.equal(sent.length,0);
@@ -2438,7 +2566,7 @@ test('no valid audio quietly releases input bookkeeping and dispatches a waiting
 test('a quiet empty-input event does not cancel a valid response or clear a newer input turn', () => {
   const {session,sent, failures}=createSession(null);
   session.handleEvent({type:'response.created',response:{id:'valid-answer'}});
-  session.latestInputId='new-input';session.transcriptPending=true;
+  session.beginTranscript('new-input');
   session.awaitingProviderResponse=true;
   session.handleEvent({type:'conversation.item.input_audio_transcription.failed',item_id:'old-input',error:{code:'empty_audio'}});
   assert.equal(session.transcriptPending,true);assert.equal(session.awaitingProviderResponse,true);
