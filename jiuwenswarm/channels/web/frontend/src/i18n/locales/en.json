@@ -1510,12 +1510,17 @@
       "fetchModelsFailedUsingPreset": "Failed to fetch the model list: {{error}}. Showing provider presets",
       "fetchModelsInvalidResponse": "The provider model-list response is invalid",
       "fetchModelsUnrecognizedResult": "The provider returned an unrecognized model-list source or reason",
+      "customModelsUnavailable": "Could not load the model list; enter the model ID manually",
+      "customModelsUnavailableWithReason": "Could not load the model list ({{reason}}); enter the model ID manually",
       "fetchReasons": {
         "noEndpoint": "This provider does not expose a model-list endpoint",
         "apiKeyRequired": "Enter an API key to fetch the latest models",
         "remoteFailed": "The remote request failed or returned no models",
         "remoteAuthFailed": "Invalid API key or auth mismatch (HTTP 401/403)",
-        "remoteRateLimited": "Rate limited (HTTP 429), retry later"
+        "remoteRateLimited": "Rate limited (HTTP 429), retry later",
+        "remoteHttpError": "The provider returned HTTP {{status}}",
+        "unexpectedBody": "The provider did not return a model list",
+        "empty": "The provider returned no models"
       },
       "vendorGroups": {
         "token_plan": "Token Plan",

@@ -11,6 +11,7 @@ import { ModelNameField } from '../models/ModelNameField';
 import { ModelProviderSelect } from '../models/ModelProviderSelect';
 import { ContextWindowField } from '../models/ContextWindowField';
 import { parseContextWindowTokens } from '../models/contextWindow';
+import { useCustomModelDiscovery } from '../models/useCustomModelDiscovery';
 import { type ModelConfigDialogExtension } from './modelConfigDialogExtension';
 import {
   CUSTOM_VENDOR_SELECTION,
@@ -143,6 +144,18 @@ export function MediaModelConfigDialog({
   const fetchedModelLists = useRef(new Set<string>());
   const preset = findVendorPreset(catalog, values.vendor_selection);
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
+  // The topic model keeps its stored key when the key field is left empty on the same connection.
+  const hasSavedTopicKey = modality === 'topic' && config.topic_has_api_key === true
+    && values.api_base === initialValues.api_base && values.vendor_selection === initialValues.vendor_selection;
+  // A saved entry reads as "custom" until the catalog maps it back to its vendor. A cleared key
+  // field still saves with the stored key, so the model list is asked for with that key as well.
+  const customDiscovery = useCustomModelDiscovery({
+    active: custom && !catalogLoading,
+    apiBase: values.api_base,
+    apiKey: hasSavedTopicKey && !values.api_key.trim() ? initialValues.api_key : values.api_key,
+    protocol: 'openai',
+    request,
+  });
   const closeBlocked = submitting || testing;
   // Topic is a chat LLM: probe with the same config.validate_model path as
   // ModelDialog. Vision/audio/video stay form-only (non-chat endpoints).
@@ -347,8 +360,6 @@ export function MediaModelConfigDialog({
   };
 
   const errors = validateMediaModelDraft(values, catalog, t);
-  const hasSavedTopicKey = modality === 'topic' && config.topic_has_api_key === true
-    && values.api_base === initialValues.api_base && values.vendor_selection === initialValues.vendor_selection;
   if (hasSavedTopicKey && !values.api_key.trim()) {
     delete errors.api_key;
   }
@@ -389,6 +400,7 @@ export function MediaModelConfigDialog({
       component: 'input',
       required: true,
       placeholder: t('settingsPanel.fields.api_base.placeholder'),
+      onBlur: customDiscovery.onConnectionFieldBlur,
     });
   }
 
@@ -411,6 +423,7 @@ export function MediaModelConfigDialog({
       const nextOptions = updateModelOptions(nextPreset.model_options);
       setFetchStatus(describePresetStatus(nextPreset, nextValues.api_key, nextOptions));
     },
+    onBlur: customDiscovery.onConnectionFieldBlur,
   });
 
   formItems.push({
@@ -424,20 +437,27 @@ export function MediaModelConfigDialog({
         id={id}
         value={String(value ?? '')}
         mode={values.model_input_mode}
-        options={modelOptions}
+        options={custom ? customDiscovery.options : modelOptions}
         disabled={fieldDisabled || !values.vendor_selection}
         invalid={Boolean(error)}
-        fetchStatus={fetchStatus}
-        fetching={fetching}
-        showRefresh={Boolean(preset)}
-        fetchDisabled={!isConnected || !preset?.models_endpoint || fetching || submitting || testing}
+        fetchStatus={custom ? customDiscovery.status : fetchStatus}
+        fetchStatusTone={custom ? customDiscovery.statusTone : 'neutral'}
+        fetching={custom ? customDiscovery.fetching : fetching}
+        showRefresh={Boolean(preset) || customDiscovery.supported}
+        fetchDisabled={
+          custom
+            ? !isConnected || customDiscovery.fetching || submitting || testing
+            : !isConnected || !preset?.models_endpoint || fetching || submitting || testing
+        }
         emptyText={t(
-          preset
-            ? (getPresetStatusKey(preset, values.api_key, []) ?? 'settingsPanel.models.noModelResults')
-            : 'settingsPanel.models.noModelResults',
+          custom
+            ? 'settingsPanel.models.customModelsUnavailable'
+            : preset
+              ? (getPresetStatusKey(preset, values.api_key, []) ?? 'settingsPanel.models.noModelResults')
+              : 'settingsPanel.models.noModelResults',
         )}
-        onOpen={openModelList}
-        onFetch={() => void fetchModels()}
+        onOpen={custom ? customDiscovery.ensureLoaded : openModelList}
+        onFetch={() => void (custom ? customDiscovery.refresh() : fetchModels())}
         onChange={onChange}
         onBlur={onBlur}
       />

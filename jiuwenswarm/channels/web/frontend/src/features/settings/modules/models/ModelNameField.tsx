@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -42,6 +42,7 @@ export function ModelNameField({
   fetchStatus: string;
   fetchStatusTone?: 'neutral' | 'warning' | 'error';
   fetching: boolean;
+  /** In manual mode this also turns the options into suggestions for the typed model name. */
   showRefresh: boolean;
   fetchDisabled: boolean;
   emptyText: string;
@@ -51,22 +52,34 @@ export function ModelNameField({
   onBlur: () => void;
 }) {
   const { t } = useTranslation();
+  // A manual field commits what is typed as it is typed. With showRefresh it also offers
+  // fetched models as suggestions, which replace the text only when one is chosen.
+  const manual = mode === 'manual';
   const listboxId = useId();
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [rootNode, setRootNode] = useState<HTMLDivElement | null>(null);
+  // The root is only mounted for the variants that can show a list, and a manual field gains
+  // that ability after mount once its model list arrives. Track the node itself so the list
+  // always renders into the modal dialog that owns the field.
+  const attachRoot = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    setRootNode(node);
+  }, []);
+  // The settings dialog is modal: a list rendered outside it sits behind the backdrop.
+  const portalHost = rootNode?.closest('dialog') ?? document.body;
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const wasFetching = useRef(fetching);
   const queryEditVersion = useRef(0);
   const fetchStartEditVersion = useRef(0);
   const [open, setOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [query, setQuery] = useState(value);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
+  // A manual field commits its text as typed, so Enter only takes a suggestion after the
+  // arrow keys moved the highlight to one. Enter on its own keeps what was typed.
+  const suggestionReached = useRef(false);
   const [menuPosition, setMenuPosition] = useState<ModelMenuPosition | null>(null);
-
-  useLayoutEffect(() => {
-    setPortalHost(rootRef.current?.closest('dialog') ?? document.body);
-  }, [mode]);
 
   const updateMenuPosition = useCallback(() => {
     const rect = inputRef.current?.getBoundingClientRect();
@@ -98,12 +111,22 @@ export function ModelNameField({
     if (fetching && !wasFetching.current) fetchStartEditVersion.current = queryEditVersion.current;
     const refreshCompleted = wasFetching.current && !fetching;
     wasFetching.current = fetching;
-    if (!refreshCompleted || mode === 'manual' || queryEditVersion.current !== fetchStartEditVersion.current) return;
-    setQuery('');
+    if (!refreshCompleted || queryEditVersion.current !== fetchStartEditVersion.current) return;
     setActiveIndex(Math.max(0, options.indexOf(value)));
+    suggestionReached.current = false;
+    if (manual) {
+      // Typing already saved the user's text, so offer the full list to replace it and only
+      // while the field is being used; an empty list has nothing to show.
+      if (options.length === 0 || document.activeElement !== inputRef.current) return;
+      setShowAll(true);
+      updateMenuPosition();
+      setOpen(true);
+      return;
+    }
+    setQuery('');
     updateMenuPosition();
     setOpen(true);
-  }, [fetching, mode, options, updateMenuPosition, value]);
+  }, [fetching, manual, options, updateMenuPosition, value]);
 
   useEffect(() => setQuery(value), [value]);
   useEffect(() => {
@@ -119,7 +142,8 @@ export function ModelNameField({
       if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) {
         setOpen(false);
         setQuery(value);
-        onBlur();
+        // The manual input reports its own blur; the combo input only leaves through here.
+        if (!manual) onBlur();
       }
     };
     const handleViewportChange = () => updateMenuPosition();
@@ -131,14 +155,19 @@ export function ModelNameField({
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange, true);
     };
-  }, [onBlur, open, updateMenuPosition, value]);
+  }, [manual, onBlur, open, updateMenuPosition, value]);
 
   const filteredOptions = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
+    if (manual) {
+      return showAll || !normalized
+        ? options
+        : options.filter((option) => option.toLocaleLowerCase().includes(normalized));
+    }
     const matches = normalized ? options.filter((option) => option.toLocaleLowerCase().includes(normalized)) : options;
     const customValue = query.trim();
     return allowCustomValue && customValue && !options.includes(customValue) ? [...matches, customValue] : matches;
-  }, [allowCustomValue, options, query]);
+  }, [allowCustomValue, manual, options, query, showAll]);
 
   const selectOption = (option: string) => {
     onChange(option);
@@ -148,13 +177,18 @@ export function ModelNameField({
     inputRef.current?.focus();
   };
 
-  const openMenu = () => {
+  const openMenu = (everything = false) => {
     if (disabled) return;
-    setQuery('');
+    onOpen();
+    // A manual field never shows an empty list: there is nothing to pick before models arrive.
+    if (manual && options.length === 0) return;
+    setShowAll(everything);
+    // Searching the combo list starts from an empty query; manual text is already the value.
+    if (!manual) setQuery('');
     setActiveIndex(Math.max(0, options.indexOf(value)));
+    suggestionReached.current = false;
     updateMenuPosition();
     setOpen(true);
-    onOpen();
   };
 
   const closeMenu = () => {
@@ -168,11 +202,11 @@ export function ModelNameField({
       inputRef.current?.focus();
       return;
     }
-    if (document.activeElement === inputRef.current) openMenu();
+    if (document.activeElement === inputRef.current) openMenu(manual);
     else inputRef.current?.focus();
   };
 
-  if (mode === 'manual') {
+  if (manual && !showRefresh) {
     return (
       <div className="settings-model-name-field" data-testid="settings-model-name-field" data-variant="manual">
         <Input
@@ -196,12 +230,12 @@ export function ModelNameField({
   }
 
   return (
-    <div className="settings-model-name-field" ref={rootRef} data-testid="settings-model-name-field" data-variant="combo">
+    <div ref={attachRoot} className="settings-model-name-field" data-testid="settings-model-name-field" data-variant={manual ? 'manual' : 'combo'}>
       <div className="settings-model-name-field__combo" data-has-refresh={showRefresh || undefined}>
         <input
           ref={inputRef}
           id={id}
-          type="search"
+          type={manual ? 'text' : 'search'}
           role="combobox"
           value={query}
           aria-expanded={open}
@@ -209,45 +243,79 @@ export function ModelNameField({
           aria-autocomplete="list"
           aria-invalid={invalid || undefined}
           disabled={disabled}
-          placeholder={t(allowCustomValue ? 'settingsPanel.models.modelIdPlaceholder' : 'settingsPanel.models.searchModel')}
+          placeholder={t(allowCustomValue || manual ? 'settingsPanel.models.modelIdPlaceholder' : 'settingsPanel.models.searchModel')}
           data-testid="settings-model-name-field-input"
-          data-variant="combo"
-          onFocus={openMenu}
+          data-variant={manual ? 'manual' : 'combo'}
+          onFocus={() => openMenu(manual)}
+          onBlur={manual ? onBlur : undefined}
           onChange={(event) => {
             queryEditVersion.current += 1;
-            setQuery(event.target.value);
-            setOpen(true);
+            const nextQuery = event.target.value;
+            setQuery(nextQuery);
             setActiveIndex(0);
+            suggestionReached.current = false;
+            if (manual) {
+              onChange(nextQuery);
+              // Suggestions narrow down what is being typed, so they no longer show everything.
+              setShowAll(false);
+              if (options.length > 0) setOpen(true);
+              return;
+            }
+            setOpen(true);
           }}
           onKeyDown={(event) => {
+            // An IME commits its composition with keys of its own; those are not list input.
+            if (event.nativeEvent.isComposing) return;
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault();
-              if (!open) openMenu();
-              if (filteredOptions.length > 0) {
+              // A manual list narrowed to nothing by the typed text offers every model again.
+              const narrowedToNothing = manual && open && filteredOptions.length === 0;
+              if (!open || narrowedToNothing) openMenu(manual);
+              // A manual list opens on every model; one that is already open shows the matches.
+              const shown = open && !narrowedToNothing ? filteredOptions : options;
+              if (shown.length > 0) {
                 const direction = event.key === 'ArrowDown' ? 1 : -1;
-                setActiveIndex((current) => (current + direction + filteredOptions.length) % filteredOptions.length);
+                // Read before the updater: React runs it later, after the flag below is set.
+                const firstMove = manual && !suggestionReached.current;
+                setActiveIndex((current) => {
+                  // The first arrow key settles the highlight where Enter picks, so the
+                  // suggestion shown as active is the one that gets chosen.
+                  const moved = firstMove ? current : current + direction;
+                  return (moved + shown.length) % shown.length;
+                });
+                if (manual) suggestionReached.current = true;
               }
-            } else if (event.key === 'Enter' && open && filteredOptions[activeIndex]) {
+            } else if (
+              event.key === 'Enter' &&
+              open &&
+              filteredOptions[activeIndex] &&
+              (!manual || suggestionReached.current)
+            ) {
               event.preventDefault();
               selectOption(filteredOptions[activeIndex]);
+            } else if (event.key === 'Enter' && manual && open) {
+              event.preventDefault();
+              closeMenu();
             } else if (event.key === 'Escape') {
               event.preventDefault();
               closeMenu();
             }
           }}
         />
-        <button
-          type="button"
-          className="settings-model-name-field__toggle"
-          aria-label={t('settingsPanel.models.openModelList')}
-          aria-expanded={open}
-          disabled={disabled}
-          data-testid="settings-model-name-field-toggle-btn"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={toggleMenu}
-        >
-          <ChevronDown aria-hidden />
-        </button>
+        {manual && options.length === 0 ? null : (
+          <button
+            type="button"
+            className="settings-model-name-field__toggle"
+            aria-label={t('settingsPanel.models.openModelList')}
+            aria-expanded={open}
+            disabled={disabled}
+            data-testid="settings-model-name-field-toggle-btn"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={toggleMenu}
+          >
+            <ChevronDown aria-hidden />
+          </button>
+        )}
         {showRefresh ? (
           <button
             type="button"
@@ -263,7 +331,7 @@ export function ModelNameField({
             <RefreshCw aria-hidden />
           </button>
         ) : null}
-        {open && portalHost && menuPosition
+        {open && menuPosition
           ? createPortal(
               <div
                 ref={menuRef}
@@ -303,7 +371,7 @@ export function ModelNameField({
           : null}
       </div>
       {fetchStatus ? (
-        <p className="settings-model-name-field__status" data-tone={fetchStatusTone} role="status" data-testid="settings-model-name-field-status" data-variant="combo">
+        <p className="settings-model-name-field__status" data-tone={fetchStatusTone} role="status" data-testid="settings-model-name-field-status" data-variant={manual ? 'manual' : 'combo'}>
           {fetchStatus}
         </p>
       ) : null}
