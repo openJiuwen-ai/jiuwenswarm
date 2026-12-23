@@ -118,6 +118,14 @@ _MESSAGES = {
         "无法读取或解析文件，请检查文件格式、大小和访问权限。",
         "Could not read or parse the file. Check its format, size and access permissions.",
     ),
+    "audio_error": (
+        "音频转写失败，请检查语音识别配置与音频文件后重试。",
+        "Audio transcription failed. Check the speech recognition configuration and the audio file, then retry.",
+    ),
+    "video_error": (
+        "视频转写失败，请检查语音识别配置与视频文件后重试。",
+        "Video transcription failed. Check the speech recognition configuration and the video file, then retry.",
+    ),
     "fetch_error": (
         "数据来源采集失败，请检查来源地址、网络和授权后重试。",
         "Could not collect from the source. Check its address, network and authorization, then retry.",
@@ -239,6 +247,8 @@ _STAGE_BY_REASON = {
     "parameter_invalid": "config",
     "state_invalid": "state",
     "file_error": "scan",
+    "audio_error": "scan",
+    "video_error": "scan",
     "fetch_error": "fetch",
     "pipeline_error": "pipeline",
     "publish_error": "publish",
@@ -288,6 +298,10 @@ def _resolve_error_key(error: object, reason: str | None = None) -> str:
     if isinstance(message, str) and message in _FILE_ITEM_REASONS and str(code) == "154002":
         return message
     key = reason or _CODE_REASONS.get(str(code)) or _STATUS_REASONS.get(str(status))
+    if isinstance(message, str) and message.startswith("音频转写失败"):
+        return "audio_error"
+    if isinstance(message, str) and message.startswith("视频转写失败"):
+        return "video_error"
     return key if key in _MESSAGES else "unknown"
 
 
