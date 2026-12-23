@@ -419,15 +419,6 @@ def _resolve_import_kind(
             "package content does not match the declared kind",
             details={"kind": kind_hint.value, "sniffed": sniffed.value},
         )
-    from jiuwenswarm.enterprise.capabilities.experts.code_entries import package_declares_skills
-
-    if package_declares_skills(package_dir):
-        allowed = isinstance(metadata, dict) and metadata.get("allow_local_skill_upload") is True
-        if not allowed:
-            raise AssetError(
-                AssetErrorCode.UPLOAD_SKILL_DISABLED,
-                "package contains skills but local skill upload is not enabled",
-            )
     return kind_hint
 
 

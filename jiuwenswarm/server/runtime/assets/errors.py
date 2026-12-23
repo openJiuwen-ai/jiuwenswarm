@@ -33,13 +33,11 @@ class AssetErrorCode:
     ALREADY_EXISTS = "ASSET_ALREADY_EXISTS"  # 目标 <id> 已存在（禁止覆盖）
     BUILTIN_READ_ONLY = "ASSET_BUILTIN_READ_ONLY"  # 目标 <id> 与系统内置资产冲突（禁止覆盖）
     UPLOAD_DISABLED = "ASSET_UPLOAD_DISABLED"  # 模板未开启专家包上传
-    UPLOAD_SKILL_DISABLED = "ASSET_UPLOAD_SKILL_DISABLED"  # 包内含技能但未开启本地技能上传
     UPLOAD_UNAUTHORIZED = "ASSET_UPLOAD_UNAUTHORIZED"  # 管理面拒绝凭据
     UPLOAD_FORBIDDEN = "ASSET_UPLOAD_FORBIDDEN"  # 无权访问该 Agent 上下文
     UPLOAD_POLICY_UNAVAILABLE = "ASSET_UPLOAD_POLICY_UNAVAILABLE"  # 管理面不可达或响应非法
     KIND_REQUIRED = "ASSET_KIND_REQUIRED"  # 企业版导入未带 kind
     KIND_NOT_ALLOWED = "ASSET_KIND_NOT_ALLOWED"  # kind 不是专家/专家团或与包内容不一致
-    CODE_ENTRY_FORBIDDEN = "ASSET_CODE_ENTRY_FORBIDDEN"  # 用户自建包含 tools/rails/subagents
 
     ALL = frozenset(
         {
@@ -52,13 +50,11 @@ class AssetErrorCode:
             ALREADY_EXISTS,
             BUILTIN_READ_ONLY,
             UPLOAD_DISABLED,
-            UPLOAD_SKILL_DISABLED,
             UPLOAD_UNAUTHORIZED,
             UPLOAD_FORBIDDEN,
             UPLOAD_POLICY_UNAVAILABLE,
             KIND_REQUIRED,
             KIND_NOT_ALLOWED,
-            CODE_ENTRY_FORBIDDEN,
         }
     )
 
@@ -118,13 +114,11 @@ _HTTP_STATUS: dict[str, int] = {
     AssetErrorCode.ALREADY_EXISTS: 409,
     AssetErrorCode.BUILTIN_READ_ONLY: 403,
     AssetErrorCode.UPLOAD_DISABLED: 403,
-    AssetErrorCode.UPLOAD_SKILL_DISABLED: 403,
     AssetErrorCode.UPLOAD_UNAUTHORIZED: 401,
     AssetErrorCode.UPLOAD_FORBIDDEN: 403,
     AssetErrorCode.UPLOAD_POLICY_UNAVAILABLE: 503,
     AssetErrorCode.KIND_REQUIRED: 400,
     AssetErrorCode.KIND_NOT_ALLOWED: 403,
-    AssetErrorCode.CODE_ENTRY_FORBIDDEN: 403,
     # 入口层内部故障码（全仓既有约定）：服务端故障显式 500，
     # 不得落未知码 400 兜底伪装成客户端错误。
     "INTERNAL_ERROR": 500,

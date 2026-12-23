@@ -1281,11 +1281,6 @@ class JiuwenExpertTeamLauncher:
                 group_name = await self._legacy_group_name(label)
             package_dir = await self._locate_group(group_name)
             package = await asyncio.to_thread(load_agent_group_package_bundle, package_dir)
-            from jiuwenswarm.enterprise.capabilities.experts.code_entries import (
-                assert_user_owned_group_members_loadable,
-            )
-
-            assert_user_owned_group_members_loadable(group_name, Path(package_dir))
             channel = _resolve_launch_channel_id(channel_id, session_id)
             spec = await self._build_enriched_spec(
                 team_id=team_id, session_id=session_id, agent_group_name=group_name,
@@ -1353,11 +1348,6 @@ class JiuwenExpertTeamLauncher:
         )
         package_dir = await self._locate_group(group_name)
         agent_group_package = await asyncio.to_thread(load_agent_group_package_bundle, package_dir)
-        from jiuwenswarm.enterprise.capabilities.experts.code_entries import (
-            assert_user_owned_group_members_loadable,
-        )
-
-        assert_user_owned_group_members_loadable(group_name, Path(package_dir))
         team_id = str(team_id or "").strip() or await self._allocate_team_id()
         runtime = self._get_runtime()
         resolved_channel = _resolve_launch_channel_id(channel_id, session_id)

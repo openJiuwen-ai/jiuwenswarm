@@ -75,13 +75,11 @@ const ASSET_ERROR_KEYS = {
   ASSET_ALREADY_EXISTS: 'assetTransfer.errors.alreadyExists',
   ASSET_BUILTIN_READ_ONLY: 'assetTransfer.errors.builtinReadOnly',
   ASSET_UPLOAD_DISABLED: 'assetTransfer.errors.uploadDisabled',
-  ASSET_UPLOAD_SKILL_DISABLED: 'assetTransfer.errors.uploadSkillDisabled',
   ASSET_UPLOAD_UNAUTHORIZED: 'assetTransfer.errors.uploadUnauthorized',
   ASSET_UPLOAD_FORBIDDEN: 'assetTransfer.errors.uploadForbidden',
   ASSET_UPLOAD_POLICY_UNAVAILABLE: 'assetTransfer.errors.uploadPolicyUnavailable',
   ASSET_KIND_REQUIRED: 'assetTransfer.errors.kindRequired',
   ASSET_KIND_NOT_ALLOWED: 'assetTransfer.errors.kindNotAllowed',
-  ASSET_CODE_ENTRY_FORBIDDEN: 'assetTransfer.errors.codeEntryForbidden',
   // 以下码仅由前端产生：上传/下载 HTTP 阶段失败（未拿到服务端契约码），
   // HTTP 传输下桌面暂存被前提校验拒绝（stage_local 无 REST 路由），
   // 以及下载内容与服务端 sha256 不一致的完整性校验失败。

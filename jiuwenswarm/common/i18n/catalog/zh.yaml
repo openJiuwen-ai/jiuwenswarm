@@ -102,8 +102,6 @@ symphony.pack.failure_code: "失败原因为 {reason}。"
 symphony.pack.completed_calls: "最近完成的调用包括 {calls}。"
 symphony.pack.written_files: "已写入文件 {files}。"
 symphony.pack.replan: "选中的技能包在执行前已失效。请继续普通编排。"
-experts.code_entry_forbidden: "企业版自建专家包不能包含 tools、rails 或 subagents。"
-
 symphony.pack.keep_scope: "遵守所选技能包的执行范围，不要重新编排或重复有副作用的操作。"
 symphony.route.selected: "Symphony 已选择执行策略 {route}"
 symphony.route.graph: "执行前，请调用 symphony_compose_graph 生成编排图，传入 type=auto 和完整的用户任务原文，按需补充具名输入。"

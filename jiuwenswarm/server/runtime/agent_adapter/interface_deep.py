@@ -4387,11 +4387,6 @@ class JiuWenSwarmDeepAdapter:
         if v == "":
             return
         pkg_dir = equipment.resolve_agent_template_dir(v)
-        from jiuwenswarm.enterprise.capabilities.experts.code_entries import (
-            assert_user_owned_template_loadable,
-        )
-
-        assert_user_owned_template_loadable(v, pkg_dir)
         desired_version = await _agent_template_version(pkg_dir)
         current = self._loaded_agent_template
         if (

@@ -105,8 +105,6 @@ symphony.pack.failure_code: " Reason: {reason}."
 symphony.pack.completed_calls: " Recently completed calls include {calls}."
 symphony.pack.written_files: " Files written: {files}."
 symphony.pack.replan: "The selected Pack became unavailable before execution. Continue ordinary planning."
-experts.code_entry_forbidden: "Enterprise user-created Expert packages cannot include tools, rails, or subagents."
-
 symphony.pack.keep_scope: "Follow the selected SkillPack scope. Do not recompose or repeat side effects."
 symphony.route.selected: "Symphony selected this execution route: {route}"
 symphony.route.graph: >-

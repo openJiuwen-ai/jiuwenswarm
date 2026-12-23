@@ -337,13 +337,11 @@ test('contract codes map to i18n keys; unknown codes fall back to requestFailed'
     ASSET_ALREADY_EXISTS: 'alreadyExists',
     ASSET_BUILTIN_READ_ONLY: 'builtinReadOnly',
     ASSET_UPLOAD_DISABLED: 'uploadDisabled',
-    ASSET_UPLOAD_SKILL_DISABLED: 'uploadSkillDisabled',
     ASSET_UPLOAD_UNAUTHORIZED: 'uploadUnauthorized',
     ASSET_UPLOAD_FORBIDDEN: 'uploadForbidden',
     ASSET_UPLOAD_POLICY_UNAVAILABLE: 'uploadPolicyUnavailable',
     ASSET_KIND_REQUIRED: 'kindRequired',
     ASSET_KIND_NOT_ALLOWED: 'kindNotAllowed',
-    ASSET_CODE_ENTRY_FORBIDDEN: 'codeEntryForbidden',
   };
   for (const [code, suffix] of Object.entries(expected)) {
     assert.equal(assetIssueKey(code), `assetTransfer.errors.${suffix}`);

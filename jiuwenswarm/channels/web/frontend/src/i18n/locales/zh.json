@@ -2934,13 +2934,11 @@
       "alreadyExistsGroup": "同 id 专家团已存在，请先删除或改名",
       "builtinReadOnly": "与系统内置资产冲突，不可覆盖",
       "uploadDisabled": "当前 Agent 模板未开启专家包上传",
-      "uploadSkillDisabled": "专家包内含技能，但当前模板未开启本地技能上传",
       "uploadUnauthorized": "登录已失效，请重新登录后再上传",
       "uploadForbidden": "无权访问该 Agent 上下文",
       "uploadPolicyUnavailable": "无法校验上传开关，请稍后重试",
       "kindRequired": "企业版导入必须指定资产类型",
       "kindNotAllowed": "企业版仅允许导入专家或专家团，且类型须与包内容一致",
-      "codeEntryForbidden": "企业版自建专家包不能包含 tools、rails 或 subagents",
       "uploadFailed": "文件上传失败，请重试",
       "downloadFailed": "导出包下载失败，请重新导出或稍后重试",
       "checksumMismatch": "导出文件完整性校验失败，内容可能已损坏，请重新导出",
@@ -5751,9 +5749,6 @@
     "selectEntryHint": "点击左侧条目查看路径、zone、大小等信息；文件可预览与下载"
   },
   "agentManagement": {
-    "errors": {
-      "codeEntryForbidden": "企业版自建专家包不能包含 tools、rails 或 subagents。"
-    },
     "title": "专家管理",
     "subtitle": "创建并管理专家，快速复用专家资产",
     "tabsLabel": "专家管理分类",
