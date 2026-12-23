@@ -988,6 +988,21 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   console.log(`[electron] services ready: http://${FRONTEND_HOST}:${ports.frontend}`);
 }
 
+function spawnTaskkill(args) {
+  if (process.platform !== 'win32') return null;
+  try {
+    const taskkill = spawn('taskkill', args, { windowsHide: true, stdio: 'ignore' });
+    // spawn() reports ENOENT/EACCES asynchronously through 'error'; without a
+    // listener that becomes an uncaught exception in the Electron main process.
+    taskkill.once('error', error => console.warn('[electron] taskkill failed', error));
+    taskkill.unref();
+    return taskkill;
+  } catch (error) {
+    console.warn('[electron] taskkill failed', error);
+    return null;
+  }
+}
+
 function signalServiceTree(child, signal) {
   if (!child?.pid) return false;
   try {
@@ -1000,9 +1015,10 @@ function signalServiceTree(child, signal) {
         ]);
         const helper = spawn(command, args, { windowsHide: true, stdio: 'ignore', cwd: serviceWorkingDirectory(), env: child.spawnEnvironment || process.env });
         const forceTreeKill = () => {
-          try {
-            spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).unref();
-          } catch { /* tree already gone */ }
+          // Stop the Front only: the resident Worker is descendants of it and
+          // must stay alive for shutdownResidentWorker to retire (with /t it
+          // would be hard-killed and leave its locks behind).
+          spawnTaskkill(['/pid', String(child.pid), '/f']);
         };
         child.frontDetachPromise = new Promise((resolve, reject) => {
           // The helper starts its own budget after Python has initialized.
@@ -1029,11 +1045,7 @@ function signalServiceTree(child, signal) {
         helper.unref();
         return true;
       }
-      const taskkill = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-      taskkill.unref();
+      spawnTaskkill(['/pid', String(child.pid), '/t', '/f']);
     } else {
       process.kill(-child.pid, signal);
     }
@@ -1095,10 +1107,10 @@ async function terminateService(child) {
   console.warn(`[electron] service tree ${child.pid} did not stop after SIGTERM; forcing shutdown`);
   if (!signalServiceTree(child, 'SIGKILL')) throw new Error('Failed to start forced service shutdown');
   let stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
-  if (!stopped) {
-    try {
-      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).unref();
-    } catch { /* tree already gone */ }
+  if (!stopped && process.platform === 'win32') {
+    // Last-resort Windows direct kill: the lifecycle helper itself may be the
+    // reason shutdown timed out. POSIX already signaled the process group.
+    spawnTaskkill(['/pid', String(child.pid), '/t', '/f']);
     stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
   }
   await child.frontDetachPromise?.catch(() => {});
