@@ -7,7 +7,14 @@ function applyPackagedPtcEnvironment(env, { isPackaged, resourcesPath }) {
   if (!isPackaged || !resourcesPath) return env;
 
   const markerPath = path.join(resourcesPath, 'backend', PTC_MARKER_FILENAME);
-  if (!fs.existsSync(markerPath)) return env;
+  let marker;
+  try {
+    marker = fs.readFileSync(markerPath, 'utf8').trim().toLowerCase();
+  } catch {
+    return env;
+  }
+  // Match common.ptc_config, including the original Windows marker.
+  if (!['1', 'true', 'yes', 'on', 'enabled', 'ptc native runtime enabled'].includes(marker)) return env;
 
   const nextEnv = { ...env };
   if (!String(nextEnv.JIUWENSWARM_PTC_ENABLED || '').trim()) {

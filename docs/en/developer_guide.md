@@ -367,6 +367,8 @@ Output: `dist\jiuwenswarm\jiuwenswarm.exe`
 bash scripts/build-macos.sh
 ```
 
+Both macOS entry points sign native libraries in the bundled transcription wheel with the Developer ID and update its checksums. With `NOTARIZE=1`, each artifact (app and DMG) must receive `Accepted` from Apple before its ticket is stapled.
+
 The script will execute the following steps in order:
 1. Install Python dependencies (`uv sync --extra dev`)
 2. Build the Web frontend (`npm run build`)
