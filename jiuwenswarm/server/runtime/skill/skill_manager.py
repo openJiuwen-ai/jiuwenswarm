@@ -1752,6 +1752,8 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
+        self._applied_skill_source_signature: str | None = None
+        self._skill_source_apply_lock = asyncio.Lock()
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -12331,28 +12333,38 @@ class SkillManager:
                 "source_count": len(self._source_registry.list()),
             }
 
-        configs = [self._parse_source_config(item) for item in raw_sources]
-        candidate = SourceRegistry()
-        configured_ids = {config.source_id for config in configs}
-        # 默认源由扩展工厂自决是否提供（含企业版门控），与配置源同表绑定。
-        self._register_default_sources(candidate, skip=configured_ids)
+        signature = json.dumps(raw_sources, sort_keys=True, default=str)
+        async with self._skill_source_apply_lock:
+            if signature == self._applied_skill_source_signature:
+                return {
+                    "applied": True,
+                    "source_count": len(self._source_registry.list()),
+                    "unchanged": True,
+                }
 
-        for config in configs:
-            extension = self._get_skill_source_extension(config.provider_type)
-            if extension is None:
-                raise SourceRegistryError(
-                    "source_misconfigured",
-                    f"provider_type is not registered: {config.provider_type}",
-                )
-            try:
-                candidate.bind_extension(config, extension)
-            except ValueError as exc:
-                raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+            configs = [self._parse_source_config(item) for item in raw_sources]
+            candidate = SourceRegistry()
+            configured_ids = {config.source_id for config in configs}
+            # 默认源由扩展工厂自决是否提供（企业版内置源关闭），与配置源同表绑定。
+            self._register_default_sources(candidate, skip=configured_ids)
 
-        previous = self._source_registry
-        self._source_registry = candidate
-        await previous.close()
-        return {"applied": True, "source_count": len(candidate.list())}
+            for config in configs:
+                extension = self._get_skill_source_extension(config.provider_type)
+                if extension is None:
+                    raise SourceRegistryError(
+                        "source_misconfigured",
+                        f"provider_type is not registered: {config.provider_type}",
+                    )
+                try:
+                    candidate.bind_extension(config, extension)
+                except ValueError as exc:
+                    raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+
+            previous = self._source_registry
+            self._source_registry = candidate
+            self._applied_skill_source_signature = signature
+            await previous.close()
+            return {"applied": True, "source_count": len(candidate.list())}
 
     def register_skill_source_provider(
         self,

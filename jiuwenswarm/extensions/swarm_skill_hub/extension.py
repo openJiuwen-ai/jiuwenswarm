@@ -137,11 +137,11 @@ class SwarmSkillHubSourceExtension(SkillSourceExtension):
     provider_type = SWARM_SKILL_HUB_PROVIDER_TYPE
 
     def default_source_config(self) -> SourceConfig | None:
-        """注册内置 SwarmSkillHub 参考源（个人版/企业版统一走代码注册）。
+        """个人版注册内置 SwarmSkillHub；企业版改由管理面技能源模板下发。"""
+        from jiuwenswarm.common.edition import is_enterprise
 
-        开关与配置由扩展包自决：endpoint 未显式配置时 create_provider
-        回落内置默认地址，不会因缺配置注册失败。
-        """
+        if is_enterprise():
+            return None
         return default_source_config_from_env()
 
     async def initialize(self, config) -> None:

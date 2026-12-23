@@ -26422,26 +26422,11 @@ class JiuWenSwarmDeepAdapter:
         unchanged and does not read extension_config.
         A list (including empty) means apply that kind from the slot.
         """
-        if source_config is None:
-            return None
-        wanted = str(kind or "").strip().lower()
-        # G.EXP.04: 多条件过滤不用跨行推导式，改为显式循环。
-        kind_rows: list[dict[str, Any]] = []
-        for row in source_config:
-            if not isinstance(row, dict):
-                continue
-            if str(row.get("kind") or "").strip().lower() == wanted:
-                kind_rows.append(row)
-        if not kind_rows:
-            return None
-        entries: list[dict[str, Any]] = []
-        for row in kind_rows:
-            if not bool(row.get("enabled", True)):
-                continue
-            entry = row.get("source_entry")
-            if isinstance(entry, dict):
-                entries.append(entry)
-        return entries
+        from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+            source_entries_from_source_config,
+        )
+
+        return source_entries_from_source_config(source_config, kind)
 
     async def _apply_skill_sources_from_effective(self, loaded: Any) -> None:
         """Apply source_config(kind=skill). Absent kind leaves the registry unchanged."""
