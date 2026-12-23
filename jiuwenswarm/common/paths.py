@@ -2040,6 +2040,11 @@ def _do_migrate_profile_data_root_layout() -> None:
     #    ensure_config_runtime_state_compat_link 的链目标严格配对。
     _move(root / "runtime_state", profile / "runtime_state")
     _move(root / "config" / "runtime_state", profile / "runtime_state")
+    # 吸收后可能残留空目录（上次迁移中断 / 剪除失败 / 并发窗口）：剪除空树。
+    # 老位置只要存在真实目录（哪怕空壳），compat 链接建链判定都会按
+    # "老位置仍是真实路径" 跳过，链接永远建不上，降级即触发老版本冲突检查。
+    _prune_empty_tree(root / "runtime_state")
+    _prune_empty_tree(root / "config" / "runtime_state")
 
     # 2) 业务态：agent/、application_plugins/、团队库、观测轨迹、工具历史
     #    → profile/ 对应位置；agent 子树落个人版工作空间下。
@@ -2092,6 +2097,10 @@ def _do_migrate_profile_data_root_layout() -> None:
         _prune_empty_tree(stray_workspace)
 
     # 5) 老路径兼容目录链接（降级兼容，见 _ensure_legacy_compat_dir_links）
+    # runtime_state 兼容链目标位先行确保：全新安装（无任何 legacy 数据、目标
+    # 尚未建立）也必须建链，否则任意时点降级后老版本写入将分叉到数据根并
+    # 触发老版本别名冲突检查拒绝启动。
+    (profile / "runtime_state").mkdir(parents=True, exist_ok=True)
     _ensure_legacy_compat_dir_links(root)
 
 
@@ -2171,6 +2180,11 @@ _LEGACY_COMPAT_LINKS = (
     ("application_plugins", Path(_PROFILE_DIR_NAME) / "application_plugins"),
     (".agent_teams", Path(_PROFILE_DIR_NAME) / ".agent_teams"),
     (".agent_history", Path(_PROFILE_DIR_NAME) / ".agent_history"),
+    # 会话运行态（0.2.10 及更早：electron 壳心跳 / sideview 发现态写在数据根
+    # runtime_state/；持久会话快照原在 config/runtime_state，同样迁入该目标）。
+    # 缺链则降级后老版本写入分叉到数据根，并触发老版本的 profile 别名冲突检查
+    # （"Conflicting personal layout"）拒绝启动。
+    ("runtime_state", Path(_PROFILE_DIR_NAME) / "runtime_state"),
     # §2.2 散落业务目录：迁移剪切进 profile/ 后，回滚老版本按老路径读写
     # 同一份数据（rsi/tasks/jiuwenmate 等与上面五大项同等对待，缺链则
     # 回滚后页面读空、新写入分叉到数据根）。散落 sqlite/json 状态文件
@@ -2456,7 +2470,16 @@ def ensure_config_runtime_state_compat_link(workspace_dir: Path, *, require_targ
     链目标固定 zone 级、与迁移 §1 落位配对；运行期读写走
     get_runtime_state_dir()（个人版与本链目标一致，企业版随租户绑定落
     profile_{tk}，不经本链）。
+    企业版不建兼容链接（容器弹性伸缩、无就地升级，数据卷由部署工具/运维
+    管理），与 migrate_profile_data_root_layout 的企业版语义对齐；企业版
+    worker 无 READY=1 时也会经 prepare_runtime_workspace 调到本函数，须避免
+    在共享卷上无锁并发建链。
     """
+
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if is_enterprise():
+        return
 
     profile_state = workspace_dir / _PROFILE_DIR_NAME / "runtime_state"
     profile_state.mkdir(parents=True, exist_ok=True)
