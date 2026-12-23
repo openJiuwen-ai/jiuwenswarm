@@ -515,3 +515,37 @@ test('recovery polling does not consume another restore while a previous poll or
   finishRead(false);
   await new Promise(resolve => setImmediate(resolve));
 });
+
+test('envPositiveIntMs accepts positive integers and falls back for invalid values', () => {
+  const ctx = vm.createContext({
+    process: { env: {} },
+    envSource: section('function envPositiveIntMs(', 'const STARTUP_TIMEOUT_MS'),
+  });
+  vm.runInContext(ctx.envSource, ctx);
+  const cases = [
+    [undefined, 300000], ['', 300000], ['abc', 300000], ['0', 300000],
+    ['0.5', 300000], ['-5', 300000], ['Infinity', 300000],
+    ['1', 1], ['5000', 5000], ['12.9', 12],
+  ];
+  for (const [raw, expected] of cases) {
+    if (raw !== undefined) ctx.process.env.WORKSWARM_STARTUP_TIMEOUT_MS = raw;
+    assert.equal(ctx.envPositiveIntMs('WORKSWARM_STARTUP_TIMEOUT_MS', 300000), expected, String(raw));
+  }
+});
+
+test('runToExit times out a hung workspace preparation and kills its tree', async () => {
+  const f = fixture('win32');
+  // runToExit unrefs its deadline timer, so keep this test's event loop alive.
+  const keepAlive = setTimeout(() => {}, 100);
+  try {
+    await assert.rejects(
+      f.context.runToExit('backend', ['--desktop-prepare-runtime-workspace'], { timeoutMs: 20 }),
+      /workspace preparation timed out after 20ms/,
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
+  const kills = f.helpers.filter(item => item.command === 'taskkill');
+  assert.equal(kills.length, 1);
+  assert.deepEqual(Array.from(kills[0].args).slice(0, 2), ['/pid', '1001']);
+});
