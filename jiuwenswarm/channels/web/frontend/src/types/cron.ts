@@ -84,7 +84,9 @@ export interface CronSchedule {
   time?: string; // HH:mm，daily/weekly/monthly/monthlyWeekday/yearly/once 用
   weekdays?: number[]; // 0=周日...6=周六（croniter 真实编号），weekly/interval/monthlyWeekday 用
   day?: number | 'L'; // monthly 用："每月第几天"，或 'L' 表示月末最后一天
-  weekOfMonth?: number | 'L'; // monthlyWeekday 用：1-4，或 'L' 表示最后一周（不支持"第五周"，见 §2.3.8）
+  // monthlyWeekday 用：解析/校验层接受 1-5（手输 1#5 等表达式会按第五周摘要展示）；
+  // 编辑器 UI 仅提供 1-4 与 'L'（croniter #5 在无第 5 次出现的月份会整月跳过，见 §2.3.8）
+  weekOfMonth?: number | 'L';
   month?: number; // 1-12，yearly 用
   date?: string; // YYYY-MM-DD，once 用
   intervalUnit?: 'hours' | 'minutes'; // interval 用：数字的单位，默认 'hours'（兼容旧数据/旧生成结果）
