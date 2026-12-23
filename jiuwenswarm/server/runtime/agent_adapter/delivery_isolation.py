@@ -1,5 +1,6 @@
 """Read-only inputs and service state for protected project delivery."""
 
+import logging
 from pathlib import Path
 
 from openjiuwen.core.sys_operation import OperationMode
@@ -7,6 +8,7 @@ from openjiuwen.core.sys_operation import OperationMode
 
 def seal_delivery_mounts(spec, project):
     if not project:
+        logging.getLogger(__name__).warning("Missing project directory, delivery mount protection skipped")
         return
     root = Path(project).resolve(strict=True)
     workspace = Path(spec.build_context.team_ws_root).resolve(strict=True)
@@ -42,6 +44,11 @@ def seal_delivery_mounts(spec, project):
                         fs["read_only"].append(target)
                 elif mount["sandbox_path"] == path:
                     raise ValueError("Mismatched protected mount")
+                elif protected.is_relative_to(source):
+                    # An alias of a writable parent also exposes its protected subtree.
+                    target = str(Path(mount["sandbox_path"]) / protected.relative_to(source))
+                    if target not in fs.setdefault("read_only", []):
+                        fs["read_only"].append(target)
             if "read_write_promote" in fs:
                 fs["read_write_promote"] = [p for p in fs["read_write_promote"] if p not in fs["read_only"]]
         # A cached ordinary operation must not be eligible for this request.

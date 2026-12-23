@@ -10,13 +10,15 @@ import stat
 logger = logging.getLogger(__name__)
 
 
-def apply_delivery_models(spec, project, query, session_id):
+def apply_delivery_models(spec, project, query, session_id, *, explicitly_selected=False):
     """Only change the model name on the selected account, never the endpoint or credentials."""
     root = os.environ.get("JIUWENSWARM_DATA_DIR")
     if not root or not project or not isinstance(query, str):
         return spec
     if query.strip().split(maxsplit=1)[:1] != ["/deliberative-delivery"]:
-        return spec
+        if not explicitly_selected:
+            return spec
+        query = f"/deliberative-delivery {query}"
     project = str(Path(project).resolve())
     key = hashlib.sha256(project.encode()).hexdigest()
     registry = Path(root) / "delivery-models"
@@ -25,7 +27,7 @@ def apply_delivery_models(spec, project, query, session_id):
         return spec
     for entry in (registry, path):
         info = entry.lstat()
-        if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if os.name != "posix" or stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("Delivery model policy requires private server-owned files")
     policy = json.loads(path.read_text(encoding="utf-8"))
     if policy["project"] != project or policy["query_sha256"] != hashlib.sha256(query.strip().encode()).hexdigest():

@@ -850,7 +850,7 @@ def _normalize_team_query(query: Any, *, channel_id: str | None, language: str) 
 
 # ── Trusted explicit Skill selection ───────────────────────────────────────
 #
-# A protected delivery run is only enabled when the trusted request entry
+# A protected delivery run is only enabled when the request entry
 # explicitly selects a Skill for *this* round. Ordinary requests carry no such
 # field: ``inputs`` handed to the native team runner stays byte-for-byte
 # ``{"query": ...}``, so the default chain is unchanged.
@@ -888,26 +888,16 @@ def resolve_explicit_skills(
     request: Any,
     inputs: Mapping[str, Any] | None = None,
 ) -> tuple[str, ...]:
-    """Read this round's explicit Skill selection from trusted request context.
+    """Accept only the slash-equivalent delivery choice from request metadata.
 
-    Sources are consulted in order: request metadata, request params, then the
-    adapter ``inputs`` payload. The first non-empty, valid list wins. A missing
-    or malformed value yields ``()`` — never a guess derived from the query,
-    mounted directories, task titles or a previous session's Skill state.
+    E2A channel context can originate at the client. This selection grants no
+    permissions. Other skills require the explicit server call argument.
     """
-    sources: list[Any] = []
     metadata = getattr(request, "metadata", None)
     if isinstance(metadata, Mapping):
-        sources.append(metadata.get(EXPLICIT_SKILLS_FIELD))
-    params = getattr(request, "params", None)
-    if isinstance(params, Mapping):
-        sources.append(params.get(EXPLICIT_SKILLS_FIELD))
-    if isinstance(inputs, Mapping):
-        sources.append(inputs.get(EXPLICIT_SKILLS_FIELD))
-    for raw in sources:
-        skills = normalize_explicit_skills(raw)
-        if skills:
-            return skills
+        skills = normalize_explicit_skills(metadata.get(EXPLICIT_SKILLS_FIELD))
+        if "deliberative-delivery" in skills:
+            return ("deliberative-delivery",)
     return ()
 
 
@@ -2883,9 +2873,9 @@ async def process_team_message_stream(
     ``rebuild_skill`` is an optional async callable matching
     ``generate_evolution_merge_version(params)`` for ``/evolve_rebuild``.
 
-    ``explicit_skills`` carries a trusted, per-round Skill selection confirmed
-    by the request entry. When omitted it is read from the request metadata /
-    params (see :func:`resolve_explicit_skills`). An empty selection leaves the
+    Server callers can supply ``explicit_skills`` for this round. Otherwise
+    only the slash-equivalent delivery selection is read from metadata
+    (see :func:`resolve_explicit_skills`). An empty selection leaves the
     native team input untouched.
     """
     session_id = request.session_id or "default"
@@ -3080,6 +3070,10 @@ async def process_team_message_stream(
             from .delivery_isolation import seal_delivery_mounts
             from .delivery_models import apply_delivery_models
 
+            from openjiuwen.agent_teams.schema import events as core_events
+
+            if not hasattr(core_events, "DeliveryProgressEvent"):
+                raise ValueError("Protected delivery requires agent-core with delivery progress support")
             _sandbox_rt = _sandbox_cfg.get_sandbox_runtime()
             if _sandbox_rt.get("enabled") and not _sandbox_cfg.is_dll_sandbox_enabled():
                 seal_delivery_mounts(team_spec, request_metadata.get("project_dir"))
@@ -3091,6 +3085,7 @@ async def process_team_message_stream(
                 )
             team_spec = apply_delivery_models(
                 team_spec, request_metadata.get("project_dir"), query_text, session_id,
+                explicitly_selected="deliberative-delivery" in explicit_skills,
             )
         if (
             isinstance(params_obj, dict)

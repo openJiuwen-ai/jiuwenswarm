@@ -1547,7 +1547,7 @@ def delivery_verification_card_for_team(
         sandbox_type,
         candidate_dir=candidate_dir,
         scratch_dir=scratch_dir,
-        inputs_dir=project_dir,
+        inputs_dir=None,
         project_dir=project_dir,
         extra_read_only_paths=extra_read_only_paths,
         launcher_type=launcher,

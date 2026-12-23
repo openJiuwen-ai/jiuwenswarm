@@ -633,7 +633,7 @@ def test_normalize_explicit_skills_drops_invalid_names() -> None:
     assert team_helpers.normalize_explicit_skills({"not": "a list"}) == ()
 
 
-def test_resolve_explicit_skills_reads_trusted_sources_in_order() -> None:
+def test_resolve_explicit_skills_rejects_wire_params_and_adapter_inputs() -> None:
     request = SimpleNamespace(
         metadata={"explicit_skills": ["deliberative-delivery", "bad name"]},
         params={"explicit_skills": ["other-skill"]},
@@ -642,14 +642,14 @@ def test_resolve_explicit_skills_reads_trusted_sources_in_order() -> None:
 
     request = SimpleNamespace(
         metadata={"explicit_skills": []},
-        params={"explicit_skills": ["from-params"]},
+        params={"explicit_skills": ["deliberative-delivery"]},
     )
-    assert team_helpers.resolve_explicit_skills(request) == ("from-params",)
+    assert team_helpers.resolve_explicit_skills(request) == ()
 
     request = SimpleNamespace(metadata=None, params=None)
     assert team_helpers.resolve_explicit_skills(
-        request, {"explicit_skills": ["from-inputs"]}
-    ) == ("from-inputs",)
+        request, {"explicit_skills": ["deliberative-delivery"]}
+    ) == ()
     assert team_helpers.resolve_explicit_skills(request) == ()
 
 
@@ -1370,7 +1370,8 @@ def test_team_delivery_factory_uses_trusted_project_as_read_only_input(monkeypat
         candidate_dir="/isolated/candidate", scratch_dir="/isolated/scratch",
         project_dir="/project", extra_read_only_paths=["/skill"],
     ) is build.return_value
-    assert build.call_args.kwargs["inputs_dir"] == "/project"
+    assert build.call_args.kwargs["inputs_dir"] is None
+    assert build.call_args.kwargs["project_dir"] == "/project"
     assert build.call_args.kwargs["fallback_on_failure"] is False
     assert build.call_args.kwargs["extra_read_only_paths"] == ["/skill"]
 
@@ -1408,7 +1409,12 @@ def test_protected_delivery_separates_workspace_and_publication(tmp_path, monkey
     original = SysOperationSpec(id="ordinary", mode=card.mode, gateway_config=card.gateway_config)
     member = SimpleNamespace(sys_operation=original)
     spec = SimpleNamespace(agents={"leader": member}, build_context=SimpleNamespace(team_ws_root=shared))
+    policy = original.gateway_config.launcher_config.extra_params["policy"]["filesystem_policy"]
+    policy["bind_mounts"].append({"host_path": str(shared), "sandbox_path": "/alias", "mode": "rw"})
     seal_delivery_mounts(spec, project)
+    sealed = member.sys_operation.gateway_config.launcher_config.extra_params["policy"]["filesystem_policy"]
+    assert "/alias/delivery" in sealed["read_only"]
+    assert str(shared / "delivery") in sealed["read_only"]
     def modes(op):
         fs = op.gateway_config.launcher_config.extra_params["policy"]["filesystem_policy"]
         return {Path(m["host_path"]): m["mode"] for m in fs["bind_mounts"]}
