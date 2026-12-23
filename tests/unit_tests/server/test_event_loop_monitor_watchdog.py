@@ -10,7 +10,9 @@ StackSampler 只在恢复后回放栈，进程既不退出也不留下现场。w
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import os
 import threading
 import time
@@ -18,6 +20,36 @@ import time
 import pytest
 
 from jiuwenswarm.server import event_loop_monitor as m
+
+
+class _ListHandler(logging.Handler):
+    """直接挂在模块 logger 上的日志捕获 handler。
+
+    ``jiuwenswarm`` 根 logger 被 openjiuwen 日志配置置为 propagate=False，
+    caplog（挂在 root）捕不到本模块的记录，因此自带 handler。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@contextlib.contextmanager
+def _capture_module_logs():
+    """临时给 event_loop_monitor 模块 logger 挂捕获 handler（INFO 起捕）。"""
+    lg = logging.getLogger("jiuwenswarm.server.event_loop_monitor")
+    handler = _ListHandler()
+    old_level = lg.level
+    lg.addHandler(handler)
+    lg.setLevel(logging.INFO)
+    try:
+        yield handler.records
+    finally:
+        lg.removeHandler(handler)
+        lg.setLevel(old_level)
 
 
 @pytest.fixture(autouse=True)
@@ -165,7 +197,7 @@ def test_watchdog_exits_even_if_dump_fails(monkeypatch):
 
 def test_dump_loop_stall_writes_jsonl_and_fault_log(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "_watchdog_logs_dir", tmp_path)
-    monkeypatch.setattr(m, "_mem_stats", lambda: (321.0, 1000.0))
+    monkeypatch.setattr(m, "_mem_stats", lambda: (321.0, 1000.0, 87.0))
 
     def _provider_should_not_run():
         raise RuntimeError("path provider must not run at stall time")
@@ -183,6 +215,7 @@ def test_dump_loop_stall_writes_jsonl_and_fault_log(tmp_path, monkeypatch):
     assert record["awake_stall_s"] == pytest.approx(0.0)
     assert record["threshold_s"] == pytest.approx(120.0)
     assert record["rss_mb"] == pytest.approx(321.0)
+    assert record["avail_mb"] == pytest.approx(87.0)
     assert record["main_thread_stack"]
 
     fault = (tmp_path / "agentserver_fault.log").read_text(
@@ -339,6 +372,170 @@ def test_arm_faulthandler_watchdog_skips_without_file(monkeypatch):
     m._arm_faulthandler_watchdog()
 
     assert armed == []
+
+
+@pytest.mark.asyncio
+async def test_memory_trend_warns_and_reports_on_low_system_memory(monkeypatch):
+    """回归：整机内存耗尽时升级 warning 并上报宿主。
+
+    事故现场同款量级：总内存 6GB、可用仅 409MB，进程 RSS 占比约 5.4%；
+    旧实现只盯 RSS/总内存占比，该场景根本不会告警。
+    """
+    monkeypatch.setattr(m, "_MEM_TREND_INTERVAL_S", 0.01)
+    monkeypatch.setattr(m, "_mem_stats", lambda: (321.0, 6000.0, 409.0))
+    reported: list[tuple[float, float]] = []
+    monkeypatch.setattr(
+        m, "_memory_alert_reporter", lambda avail, total: reported.append((avail, total))
+    )
+    with _capture_module_logs() as records:
+        task = asyncio.create_task(m.memory_trend_loop())
+        try:
+            await asyncio.sleep(0.06)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    assert reported
+    assert reported[0] == (pytest.approx(409.0), pytest.approx(6000.0))
+    low_warnings = [
+        r
+        for r in records
+        if r.levelno == logging.WARNING and "整机内存紧张" in r.getMessage()
+    ]
+    assert low_warnings
+    assert low_warnings[-1].mem_avail_pct == pytest.approx(
+        round(409.0 / 6000.0 * 100, 1), rel=1e-3
+    )
+    assert low_warnings[-1].mem_avail_mb == pytest.approx(409.0, rel=1e-3)
+
+
+@pytest.mark.asyncio
+async def test_memory_trend_skips_alert_when_stats_unavailable(monkeypatch):
+    """内存信息读取失败（全 0）时只提示读取失败，不得误报低内存、不上报。"""
+    monkeypatch.setattr(m, "_MEM_TREND_INTERVAL_S", 0.01)
+    monkeypatch.setattr(m, "_mem_stats", lambda: (0.0, 0.0, 0.0))
+    reported: list[tuple[float, float]] = []
+    monkeypatch.setattr(
+        m, "_memory_alert_reporter", lambda avail, total: reported.append((avail, total))
+    )
+    with _capture_module_logs() as records:
+        task = asyncio.create_task(m.memory_trend_loop())
+        try:
+            await asyncio.sleep(0.03)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    assert reported == []
+    assert any("内存信息读取失败" in r.getMessage() for r in records)
+
+
+@pytest.mark.asyncio
+async def test_memory_trend_warns_on_high_process_rss_without_low_avail(monkeypatch):
+    """RSS 占比超阈值且可用内存充足：走原 RSS warning 分支，不上报宿主。"""
+    monkeypatch.setattr(m, "_MEM_TREND_INTERVAL_S", 0.01)
+    monkeypatch.setattr(m, "_mem_stats", lambda: (5300.0, 6000.0, 3000.0))
+    reported: list[tuple[float, float]] = []
+    monkeypatch.setattr(
+        m, "_memory_alert_reporter", lambda avail, total: reported.append((avail, total))
+    )
+    with _capture_module_logs() as records:
+        task = asyncio.create_task(m.memory_trend_loop())
+        try:
+            await asyncio.sleep(0.03)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    rss_warnings = [
+        r
+        for r in records
+        if r.levelno == logging.WARNING and "占比超阈值" in r.getMessage()
+    ]
+    assert rss_warnings
+    assert "整机内存紧张" not in rss_warnings[-1].getMessage()
+    assert rss_warnings[-1].mem_avail_mb == pytest.approx(3000.0, rel=1e-3)
+    assert reported == []
+
+
+@pytest.mark.asyncio
+async def test_memory_trend_info_when_healthy(monkeypatch):
+    """内存健康时打 info 趋势日志，带 avail 字段，不告警、不上报。"""
+    monkeypatch.setattr(m, "_MEM_TREND_INTERVAL_S", 0.01)
+    monkeypatch.setattr(m, "_mem_stats", lambda: (100.0, 6000.0, 4000.0))
+    reported: list[tuple[float, float]] = []
+    monkeypatch.setattr(
+        m, "_memory_alert_reporter", lambda avail, total: reported.append((avail, total))
+    )
+    with _capture_module_logs() as records:
+        task = asyncio.create_task(m.memory_trend_loop())
+        try:
+            await asyncio.sleep(0.03)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    infos = [
+        r
+        for r in records
+        if r.levelno == logging.INFO and "[MemTrend]" in r.getMessage()
+    ]
+    assert infos
+    assert all("整机内存紧张" not in r.getMessage() for r in infos)
+    assert infos[-1].mem_avail_mb == pytest.approx(4000.0, rel=1e-3)
+    assert reported == []
+
+
+@pytest.mark.asyncio
+async def test_memory_trend_swallows_reporter_exception(monkeypatch):
+    """上报回调抛异常只记日志，趋势协程必须继续跑（后续拍仍告警）。"""
+    monkeypatch.setattr(m, "_MEM_TREND_INTERVAL_S", 0.01)
+    monkeypatch.setattr(m, "_mem_stats", lambda: (321.0, 6000.0, 409.0))
+
+    def _boom(avail, total):
+        raise RuntimeError("push failed")
+
+    monkeypatch.setattr(m, "_memory_alert_reporter", _boom)
+    with _capture_module_logs() as records:
+        task = asyncio.create_task(m.memory_trend_loop())
+        try:
+            # 跑过至少两拍，证明回调异常没有拖垮趋势协程
+            await asyncio.sleep(0.06)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    assert any("低内存上报回调失败" in r.getMessage() for r in records)
+
+
+def test_set_memory_alert_reporter_set_and_clear():
+    """set_memory_alert_reporter 注册/清除回调，语义与 set_stall_reporter 一致。"""
+
+    def _sentinel(avail, total):
+        return None
+
+    try:
+        m.set_memory_alert_reporter(_sentinel)
+        assert m._memory_alert_reporter is _sentinel
+    finally:
+        m.set_memory_alert_reporter(None)
+    assert m._memory_alert_reporter is None
+
+
+def test_mem_stats_returns_triplet():
+    """_mem_stats 必须返回三元组 (rss, total, avail)；可读取时值域自洽。"""
+    rss, total, avail = m._mem_stats()
+    if total <= 0:
+        # psutil 缺失且无 /proc（如 Windows 测试环境）：约定返回全 0
+        assert (rss, total, avail) == (0.0, 0.0, 0.0)
+    else:
+        assert rss >= 0
+        assert 0 < avail <= total
 
 
 @pytest.mark.asyncio
