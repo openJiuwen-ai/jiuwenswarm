@@ -55,3 +55,60 @@ def test_wrong_architecture_preserves_previous_bundle(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="macosx_11_0_arm64"):
         builder.bundle(main, tmp_path, output, tmp_path)
     assert output.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("include_mac", [False, True])
+def test_windows_builds_three_targets_and_can_reuse_mac(tmp_path, monkeypatch, include_mac):
+    main = make_wheel(tmp_path, "workswarm", "1.2.3", "py3-none-any")
+    output = tmp_path / "windows.zip"
+    version = builder.tomllib.loads((builder.NATIVE / "pyproject.toml").read_text())[
+        "project"
+    ]["version"]
+    args = ["build_ptc_bundle.py", str(main), "--output", str(output)]
+    expected = {
+        "x86_64-pc-windows-msvc": "win_amd64",
+        "x86_64-unknown-linux-gnu": "manylinux_2_28_x86_64",
+        "aarch64-unknown-linux-gnu": "manylinux_2_28_aarch64",
+    }
+    platforms = set(expected.values())
+    if include_mac:
+        mac = make_wheel(tmp_path, "jiuwenswarm-ptc-v8", version, "cp311-abi3-macosx_11_0_arm64")
+        args.extend(["--macos-wheel", str(mac)])
+        platforms.add("macosx_11_0_arm64")
+    calls = []
+
+    def run(command, *, env, check):
+        target = command[command.index("--target") + 1]
+        calls.append(target)
+        assert check and "--locked" in command
+        assert ("--zig" in command) == ("linux" in target)
+        if "linux" in target:
+            assert command[command.index("--compatibility") + 1] == "manylinux_2_28"
+        assert "PTC_RUST_LLD" not in env and "PYO3_CROSS_LIB_DIR" not in env
+        dest = tmp_path / command[command.index("--out") + 1]
+        dest.mkdir()
+        make_wheel(dest, "jiuwenswarm-ptc-v8", version, "cp311-abi3-" + expected[target])
+
+    monkeypatch.setattr(builder.sys, "argv", args)
+    monkeypatch.setattr(builder.sys, "platform", "win32")
+    monkeypatch.setattr(builder.platform, "machine", lambda: "AMD64")
+    monkeypatch.delenv("PYO3_CROSS_LIB_DIR", raising=False)
+    monkeypatch.delenv("PTC_RUST_LLD", raising=False)
+    monkeypatch.setattr(builder.subprocess, "run", run)
+    builder.main()
+    assert sorted(calls) == sorted(expected)
+    with ZipFile(output) as package:
+        prefix = package.namelist()[0].split("/")[0] + "/"
+        info = json.loads(package.read(prefix + "build-info.json"))
+        assert set(info["ptc_platforms"]) == platforms
+        assert len(info["sha256"]) == len(platforms) + 1
+        if include_mac:
+            assert package.read(prefix + mac.name) == mac.read_bytes()
+
+
+def test_windows_rejects_mismatched_mac_version_before_build(tmp_path, monkeypatch):
+    main = make_wheel(tmp_path, "workswarm", "1.2.3", "py3-none-any")
+    mac = make_wheel(tmp_path, "jiuwenswarm-ptc-v8", "999.0", "cp311-abi3-macosx_11_0_arm64")
+    monkeypatch.setattr(builder, "build_native", lambda *args: pytest.fail("unexpected build"))
+    with pytest.raises(ValueError, match="Unexpected PTC version"):
+        builder.bundle(main, None, tmp_path / "windows.zip", tmp_path, mac)

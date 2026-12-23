@@ -335,6 +335,23 @@ Linux ARM64/x64 (glibc 2.28+). It replaces `dist/whl-bundle.zip` on success.
 Use `--output` to choose another path. Follow the included README to install one
 matching extension. Verify runtime behavior on each target system.
 
+**Bundle three PTC targets on Windows x64**
+
+Use matching sources in an x64 Visual Studio Developer PowerShell with MSVC C++ Build Tools,
+Windows SDK, 64-bit CPython 3.11, stable Rust (x86_64-pc-windows-msvc), maturin 1.17.0
+and Zig 0.14.1 on PATH. The first build downloads dependencies.
+
+```powershell
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu
+python scripts/build_ptc_bundle.py dist/workswarm-0.2.12-py3-none-any.whl
+```
+
+Replace the example main wheel path with your own. The default `dist/whl-bundle.zip`
+contains the main wheel and V8 wheels for Windows x64 and Linux x64/ARM64 (glibc 2.28+).
+Optionally append `--macos-wheel PATH` to include a macOS ARM64 wheel built from the same
+native sources. The script checks version, filename and platform tag. Verify source
+consistency separately. Omit `--python-lib` on Windows. Test on each target system.
+
 #### 6.1.2 Build the jiuwenbox Package Alone
 
 `jiuwenbox` is a standalone sandbox system package (config file: `jiuwenbox/pyproject.toml`). You can skip the main package and TUI sidecar via `scripts/build_python_packages.py` to build only the jiuwenbox wheel:

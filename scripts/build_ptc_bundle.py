@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Cross-build four PTC wheels on Apple Silicon and bundle a supplied WorkSwarm wheel."""
+"""Bundle a WorkSwarm wheel with PTC wheels built on Apple Silicon or Windows x64."""
 
 import argparse
 import hashlib
@@ -17,8 +17,9 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "packages" / "ptc-v8-native"
+MAC_TARGET = "aarch64-apple-darwin"
 TARGETS = {
-    "aarch64-apple-darwin": "macosx_11_0_arm64",
+    MAC_TARGET: "macosx_11_0_arm64",
     "aarch64-unknown-linux-gnu": "manylinux_2_28_aarch64",
     "x86_64-unknown-linux-gnu": "manylinux_2_28_x86_64",
     "x86_64-pc-windows-msvc": "win_amd64",
@@ -54,12 +55,12 @@ def check_wheel(path: Path, name: str, tag: str) -> str:
         return version
 
 
-def build_native(target: str, stage: Path, python_lib: Path) -> Path:
+def build_native(target: str, stage: Path, python_lib: Path | None) -> Path:
     env = dict(os.environ, PYO3_PYTHON=sys.executable)
     flags = []
     if "linux" in target:
         flags = ["--zig", "--compatibility", "manylinux_2_28"]
-    elif "windows" in target:
+    elif "windows" in target and python_lib is not None:
         env.update(
             XWIN_ARCH="x86_64",
             PYO3_CROSS_LIB_DIR=str(python_lib),
@@ -79,7 +80,7 @@ def build_native(target: str, stage: Path, python_lib: Path) -> Path:
         )
         wrapper.chmod(0o700)
         env.update(PTC_RUST_LLD=str(linker), PATH=f"{stage}{os.pathsep}{env['PATH']}")
-    else:
+    elif target == MAC_TARGET:
         env["MACOSX_DEPLOYMENT_TARGET"] = "11.0"
     dest = stage / target
     subprocess.run(
@@ -103,25 +104,38 @@ def build_native(target: str, stage: Path, python_lib: Path) -> Path:
     return wheel
 
 
-def bundle(main: Path, python_lib: Path, output: Path, stage: Path) -> None:
+def bundle(
+    main: Path,
+    python_lib: Path | None,
+    output: Path,
+    stage: Path,
+    macos_wheel: Path | None = None,
+) -> None:
     version = check_wheel(main, "workswarm", "py3-none-any")
     native_version = tomllib.loads(
         (NATIVE / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]["version"]
     files = [main]
+    platforms = []
     for target, platform_tag in TARGETS.items():
-        wheel = build_native(target, stage, python_lib)
+        if target == MAC_TARGET and python_lib is None:
+            if macos_wheel is None:
+                continue
+            wheel = macos_wheel
+        else:
+            wheel = build_native(target, stage, python_lib)
         if (
             check_wheel(wheel, "jiuwenswarm-ptc-v8", f"cp311-abi3-{platform_tag}")
             != native_version
         ):
             raise ValueError(f"Unexpected PTC version in {wheel}")
+        platforms.append(platform_tag)
         files.append(wheel)
     hashes = {wheel.name: digest(wheel) for wheel in files}
     info = {
         "version": version,
         "ptc_version": native_version,
-        "ptc_platforms": list(TARGETS.values()),
+        "ptc_platforms": platforms,
         "wheel_sha256": hashes[main.name],
         "sha256": hashes,
     }
@@ -130,6 +144,7 @@ def bundle(main: Path, python_lib: Path, output: Path, stage: Path) -> None:
         if identity in wheel.namelist():
             info["swarm_commit"] = json.loads(wheel.read(identity))["source_commit"]
     readme = (
+        f"Included PTC platforms: {', '.join(platforms)}\n"
         "Use a fresh CPython 3.11 environment with network access and Git.\n"
         f"python -m pip install ./{main.name}\n"
         f"python -m pip install --no-index --find-links=. jiuwenswarm-ptc-v8=={native_version}\n"
@@ -162,20 +177,32 @@ def main() -> None:
     parser.add_argument(
         "--python-lib",
         type=Path,
-        required=True,
-        help="Directory containing Windows x64 python3.lib",
+        help="Apple Silicon only: directory containing Windows x64 python3.lib",
+    )
+    parser.add_argument(
+        "--macos-wheel",
+        type=Path,
+        help="Windows only: include an existing macOS ARM64 PTC wheel",
     )
     parser.add_argument("--output", type=Path, default=ROOT / "dist" / "whl-bundle.zip")
     args = parser.parse_args()
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        parser.error("Run this cross-build on an Apple Silicon Mac")
-    if not (args.python_lib / "python3.lib").is_file():
-        parser.error("Missing Windows x64 python3.lib")
+    host = (sys.platform, platform.machine().lower())
+    if host == ("darwin", "arm64"):
+        if args.macos_wheel is not None:
+            parser.error("--macos-wheel is only supported on Windows")
+        if args.python_lib is None or not (args.python_lib / "python3.lib").is_file():
+            parser.error("Supply --python-lib with the directory containing Windows x64 python3.lib")
+    elif host in {("win32", "amd64"), ("win32", "x86_64")}:
+        if args.python_lib is not None:
+            parser.error("--python-lib is only needed for cross-compiling on macOS")
+    else:
+        parser.error("Run this build on an Apple Silicon Mac or Windows x64")
     if args.output.suffix != ".zip":
         parser.error("Output must be a .zip file")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
-        bundle(args.wheel, args.python_lib.resolve(), args.output, Path(tmp).resolve())
+        python_lib = args.python_lib.resolve() if args.python_lib else None
+        bundle(args.wheel, python_lib, args.output, Path(tmp).resolve(), args.macos_wheel)
     print(args.output)
 
 
