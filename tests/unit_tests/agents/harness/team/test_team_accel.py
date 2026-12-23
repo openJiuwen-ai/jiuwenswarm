@@ -74,15 +74,28 @@ async def test_accel_prompt_adds_member_cost_only():
     await accel.before_model_call(SimpleNamespace())
 
     assert builder.has_section(LocalSectionName.THINKING_DISCIPLINE)
+    assert builder.has_section(LocalSectionName.EXECUTION_QUALITY)
     assert builder.has_section(LocalSectionName.TEAM_COST_DISCIPLINE)
     rendered = builder.build()
+    assert "执行质量（精简版）" in rendered
+    assert "来源保真" in rendered
+    assert "交付自检（交卷前必过）" in rendered
+    assert "文件名、扩展名、表名" in rendered
+    assert "交付路径" in rendered
+    assert "终稿必须落到该路径" in rendered
     assert "团队成本意识（成员）" in rendered
     assert "成本会放大" in rendered
-    assert "跟随任务卡 / leader 口径" in rendered
+    assert "打磨只跟用户原话" in rendered
     assert "一次 write_file" in rendered
     assert "hunks" in rendered
     assert "send_message 只传" in rendered
     assert "写文件轮" in rendered
+    assert "最小交付" in rendered
+    assert "不超出用户原话" in rendered
+    assert "不算额外文件" in rendered
+    assert "共享区副本不能替代最终交付" in rendered
+    assert "自检报告" in rendered
+    assert "不要加活" in rendered
     assert "团队成本意识（leader）" not in rendered
 
 
@@ -94,13 +107,71 @@ async def test_accel_prompt_leader_gets_leader_cost_copy():
     accel.init(agent)
     await accel.before_model_call(SimpleNamespace())
     rendered = builder.build()
+    assert builder.has_section(LocalSectionName.EXECUTION_QUALITY)
+    assert "执行质量（精简版）" in rendered
+    assert "USER_REQUEST.md" not in rendered
+    assert "交付自检（交卷前必过）" in rendered
+    assert "交付路径" in rendered
     assert "团队成本意识（leader）" in rendered
     assert "多成员成本近似相乘" in rendered
     assert "不要自己下场完成交付物" in rendered
+    assert "压成本 ≠ Leader 自己动手" in rendered
+    assert "build_team" in rendered
     assert "能单人完成就不拆" not in rendered
     assert "看板完成即回执" in rendered
     assert "何时压成本 / 何时保质量" in rendered
+    assert "最小交付" in rendered
+    assert "禁止把「更完整 API」" in rendered
+    assert "交付路径硬规则" in rendered
+    assert "自检报告" in rendered
+    assert "用户原话" in rendered
+    assert "编排规范和验收指导" in rendered
+    assert "topology" not in rendered
+    assert "可并行且独立" not in rendered
+    assert "Swarm Skill" in rendered
+    assert "roles/" in rendered
+    assert "没有 `spawn_teammate` 时，验收人从现有名册里选一名非作者" in rendered
+    assert "contract-verifier" not in rendered
     assert "团队成本意识（成员）" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_accel_prompt_execution_quality_shared_for_en():
+    manager = _AbilityManager()
+    agent, builder = _agent(manager, language="en")
+    accel = AccelPromptRail(role="teammate")
+    accel.init(agent)
+    await accel.before_model_call(SimpleNamespace())
+    rendered = builder.build()
+    assert "Execution Quality (compact)" in rendered
+    assert "explicit output contract/template" in rendered
+    assert "unverified: missing X" in rendered
+    assert "Meet the user's own words first" in rendered
+    assert "USER_REQUEST.md" not in rendered
+    assert "Deliverable self-check" in rendered
+    assert "Filename, extension, or table name" in rendered
+    assert "Deliverable path" in rendered
+    assert "expected product path" in rendered
+    accel.uninit(agent)
+    assert not builder.has_section(LocalSectionName.EXECUTION_QUALITY)
+    assert not builder.has_section(LocalSectionName.TEAM_COST_DISCIPLINE)
+
+
+@pytest.mark.asyncio
+async def test_accel_prompt_leader_topology_bias_en():
+    manager = _AbilityManager()
+    agent, builder = _agent(manager, language="en")
+    accel = AccelPromptRail(role="leader")
+    accel.init(agent)
+    await accel.before_model_call(SimpleNamespace())
+    rendered = builder.build()
+    assert "topology" not in rendered
+    assert "parallel independent" not in rendered
+    assert "a single line" not in rendered
+    assert "When `spawn_teammate` is not in the current tool set" in rendered
+    assert "non-author who is not that" in rendered
+    assert "contract-verifier" not in rendered
+    assert "Default delivery prefers `reviewed`" not in rendered
 
 
 def test_normalize_team_role():
