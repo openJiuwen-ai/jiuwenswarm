@@ -336,6 +336,24 @@ async def test_intermediate_artifact_goal_does_not_require_unrequested_final_fil
     assert result['next_action'] is None
 
 
+async def test_interrupted_batch_reuses_contract_across_turns(batch_fixture, policy_host, invoke_segment, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    options = {'accelerator': 'outline', 'auto_batch': True}
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run(**options, params={'prep_fact': 'ready'})
+    batch_fixture.control.clear()
+    contract.begin_turn(policy_host.session, '继续')
+    result = await invoke_segment.invoke({**options, 'skill': 'demo-craft', 'resume_interrupted': True})
+    assert result['next_action'] == {'id': 'generate', 'mode': 'standard'}, result
+    assert result['status'] == 'ok', result
+    assert len(policy_host.prompts) == 1
+    assert result['planned_steps'] == ['outline']
+    assert not batch_fixture.calls.get('generate')
+
+
 async def test_resume_keeps_original_contract_and_rejects_tampering(batch_fixture, policy_host):
     inputs = copy.deepcopy(batch_fixture.segment.inputs)
     session = batch_fixture.storage.session()

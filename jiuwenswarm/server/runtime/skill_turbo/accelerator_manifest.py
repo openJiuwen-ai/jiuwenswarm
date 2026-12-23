@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 _RESERVED = frozenset({
     "run_dir", "workspace_base", "skill_root", "skill_name", "request_id", "channel_id",
     "session_id", "user_id", "chat_id", "metadata", "permissions", "model_client", "python_cmd",
-    "execution_contract", "execution_auto_explicit",
+    "execution_contract", "execution_auto_explicit", "batch_execution", "resume_cancelled_stage",
 })
 Text = Annotated[str, Field(min_length=1, pattern=r"\S")]
 

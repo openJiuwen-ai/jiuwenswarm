@@ -48,9 +48,9 @@ def env():
 def test_catalog_changes_preserve_query_and_explicit_execution_schema(isolated):
     schema = isolated.skill_turbo.card.input_params
     assert set(schema['properties']) == {
-        'query', 'fresh_start', 'skill', 'accelerator', 'params', 'accelerators', 'auto_batch',
+        'query', 'fresh_start', 'skill', 'accelerator', 'params', 'accelerators', 'auto_batch', 'resume_interrupted',
     }
-    assert schema['required'] == ['query']
+    assert 'query' not in schema.get('required', [])
 
 
 def test_description_recovery_failure_is_logged_and_clears_catalog(monkeypatch, isolated, caplog):
@@ -270,7 +270,7 @@ def test_external_name_ambiguity_and_safety_rejection(tmp_path, isolated, caplog
 def test_tool_signature_keeps_legacy_and_adds_single_segment_fields(tmp_path, isolated):
     make_skill(tmp_path)
     schema = isolated.skill_turbo.card.input_params
-    assert set(schema["properties"]) == {"query", "fresh_start", "skill", "accelerator", "params", "accelerators", "auto_batch"}
+    assert set(schema["properties"]) == {"query", "fresh_start", "skill", "accelerator", "params", "accelerators", "auto_batch", "resume_interrupted"}
     isolated.refresh_skill_acceleration_description()
     assert "accelerators=" not in isolated.skill_turbo.card.description
     assert isolated._TEMPLATE_EXCLUSION_SUFFIX in isolated.skill_turbo.card.description

@@ -1,6 +1,7 @@
 """按配置或环境变量构造不依赖适配器实例的 rail 和额外工具。"""
 
 from __future__ import annotations
+from dataclasses import replace
 import importlib
 import logging
 import os
@@ -18,6 +19,7 @@ from openjiuwen.harness.rails import (
 from jiuwenswarm.agents.harness.common.rails.llm_retry_notify_rail import NotifyingLLMRetryRail
 from jiuwenswarm.agents.harness.common.rails import TaskExecutionRail
 from jiuwenswarm.agents.harness.common.rails.concurrent_safe_rails import ConcurrentSafeSysOperationRail
+from jiuwenswarm.agents.harness.team.rails.request_scoped_mcp_tools_rail import RequestScopedMcpToolsRail
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.mcp_config import (
@@ -512,3 +514,59 @@ def find_team_skill_rail(request_id: str, channel_id: str | None = None):
         return find_team_skill_rail_across_managers(request_id)
     except Exception:
         return None
+
+
+class FallbackMcpToolsRail(RequestScopedMcpToolsRail):
+    """Keep one fallback bound to the parent request across MCP catalog changes."""
+
+    def __init__(self, session_id, request_id, servers, parent_manager):
+        super().__init__(session_id)
+        self._request_id = request_id
+        self._servers = servers
+        self._parent = parent_manager
+        self._invoke_ctx = None
+        self._names = set()
+        self._ids = ()
+
+    def _registration(self):
+        current = super()._registration()
+        if not current or current.request_id != self._request_id:
+            return None
+        tools = []
+        for tool in current.tool_instances:
+            if tool.card.id not in current.tool_ids or tool.server_name not in self._servers:
+                continue
+            if getattr(self._parent.get(tool.card.name), "id", None) == tool.card.id:
+                tools.append(tool)
+        if not tools:
+            return None
+        return replace(current, tool_instances=tuple(tools), tool_ids=tuple(t.card.id for t in tools),
+                       tool_names=tuple(t.card.name for t in tools))
+
+    async def before_invoke(self, ctx):
+        self._invoke_ctx = ctx
+        current = self._registration()
+        self._ids = current.tool_ids if current else ()
+        await super().before_invoke(ctx)
+
+    async def before_model_call(self, ctx):
+        current = self._registration()
+        ids = current.tool_ids if current else ()
+        if ids != self._ids:
+            await super().before_invoke(self._invoke_ctx)
+            self._ids = ids
+        manager = self._invoke_ctx.agent.ability_manager
+        names = {
+            name for name in current.tool_names if getattr(manager.get(name), "id", None) in ids
+        } if current else set()
+        if names or self._names:
+            replaced = self._names | names
+            kept = [tool for tool in ctx.inputs.tools or [] if tool.name not in replaced]
+            available = await manager.list_tool_info(names=sorted(names)) if names else []
+            ctx.inputs.tools = kept + [tool for tool in available if tool.name in names]
+            self._names = names
+
+    async def close(self):
+        if self._invoke_ctx is not None:
+            await self.after_invoke(self._invoke_ctx)
+            self._invoke_ctx = None

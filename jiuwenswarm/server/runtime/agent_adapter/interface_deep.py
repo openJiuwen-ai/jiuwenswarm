@@ -13792,12 +13792,13 @@ class JiuWenSwarmDeepAdapter:
         self,
         query: str,
         parent_session: Any | None = None,
+        mcp_request: tuple[str, str, tuple[str, ...]] | None = None,
     ) -> str:
         """执行 SkillTurbo fallback：以隔离 subagent 跑一次任务，返回子代理输出文本。
 
         复用 openjiuwen 原生 ``create_subagent("general-purpose", ...)``（继承父 agent
         工具与 SysOperationRail），经 ``invoke_subagent_with_trace`` 阻塞执行。
-        fallback 子代理临时禁用权限审批 rail（spawn 结束后恢复共享实例状态），
+        声明 MCP 服务的分段沿用权限检查并按请求挂载工具。其他 fallback 临时禁用权限审批 rail，
         避免工具调用中断等待审批导致输出为空。
         抛异常表示子代理执行失败——含以未解决的 HITL interrupt 结束的场景
         （interrupt result 无 output，归入失败显式报错而非吞成空输出）；
@@ -13813,7 +13814,14 @@ class JiuWenSwarmDeepAdapter:
         )
 
         subagent = self._instance.create_subagent("general-purpose", sub_session_id)
-        restore_rails = _suspend_subagent_permission_rails(subagent)
+        fallback_rail = None
+        if mcp_request:
+            from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import FallbackMcpToolsRail
+
+            fallback_rail = FallbackMcpToolsRail(*mcp_request, self._instance.ability_manager)
+            subagent.add_rail(fallback_rail)
+        else:
+            restore_rails = _suspend_subagent_permission_rails(subagent)
         try:
             result = await invoke_subagent_with_trace(
                 subagent,
@@ -13822,7 +13830,10 @@ class JiuWenSwarmDeepAdapter:
                 source_label="subagent:skill_turbo_fallback",
             )
         finally:
-            restore_rails()
+            if fallback_rail is not None:
+                await fallback_rail.close()
+            else:
+                restore_rails()
 
         output = ""
         if isinstance(result, dict):

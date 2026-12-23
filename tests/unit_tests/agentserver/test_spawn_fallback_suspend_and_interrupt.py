@@ -230,3 +230,31 @@ async def test_spawn_fallback_returns_output_normally(monkeypatch) -> None:
     output = await adapter.spawn_fallback("请生成 PPT 内容策划")
 
     assert output == "节点执行完成"
+
+
+@pytest.mark.asyncio
+async def test_mcp_spawn_keeps_permission_and_unmounts_on_cancel(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import FallbackMcpToolsRail
+
+    adapter = _make_adapter()
+    adapter._instance.ability_manager = SimpleNamespace()
+    permission = PermissionInterruptRail({"enabled": True})
+    child = _FakeSubagent([permission])
+    rails = []
+    child.add_rail = rails.append
+    adapter._instance.create_subagent = lambda *_: child
+    close = AsyncMock()
+    monkeypatch.setattr(FallbackMcpToolsRail, "close", close)
+
+    async def cancel(subagent, **kwargs):
+        assert subagent is child and permission.engine_config["enabled"]
+        assert len(rails) == 1 and isinstance(rails[0], FallbackMcpToolsRail)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.debug_trace.invoke_subagent_with_trace", cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.spawn_fallback("generate", mcp_request=("session", "request", ("docs",)))
+    close.assert_awaited_once()

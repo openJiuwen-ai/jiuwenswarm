@@ -39,6 +39,7 @@ from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     JiuSwarmStreamEventRail,
 )
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
+    SEND_FILE_TOOL_NAMES,
     get_current_task_id,
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
@@ -1942,6 +1943,8 @@ class SkillTurboExecutor:
 
             try:
                 async with track_tool_resp(tool_name, session_id=self._interface_log_session_id()):
+                    if self.segment_context is not None and tool_name in SEND_FILE_TOOL_NAMES:
+                        self.segment_context.send_started = True
                     result = await tool_fn(**kwargs)
                 logger.debug(
                     "[SkillTurboExecutor] use_tool done name=%s result_type=%s",
@@ -1950,7 +1953,7 @@ class SkillTurboExecutor:
                 )
 
                 if self.segment_context is not None:
-                    if tool_name == 'send_file_to_user':
+                    if tool_name in SEND_FILE_TOOL_NAMES:
                         self.segment_context.send_calls.append({
                             'tool_call_id': tool_call_id, 'arguments': copy.deepcopy(kwargs),
                         })
@@ -2588,11 +2591,23 @@ class SkillTurboExecutor:
                 error=error,
                 parent_session=_session_var.get(),
                 result_validator=node.validate_fallback_success,
+                mcp_request=self._fallback_mcp_request(),
             )
         )
         if self.segment_context is not None:
             self.segment_context.capture_repair(node, result)
         return result
+
+    def _fallback_mcp_request(self) -> tuple[str, str, tuple[str, ...]] | None:
+        from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
+
+        if self.segment_context is None:
+            return None
+        servers = SEGMENT_POLICIES.get(self.segment_context.skill, {}).get("fallback_mcp_servers")
+        if not servers:
+            return None
+        session_id, request_id = self._env.mcp_request
+        return (session_id, request_id, tuple(servers)) if session_id and request_id else None
 
     async def fallback_stream(
         self,
@@ -2641,6 +2656,7 @@ class SkillTurboExecutor:
                 error=error,
                 parent_session=_session_var.get(),
                 result_validator=node.validate_fallback_success,
+                mcp_request=self._fallback_mcp_request(),
                 result_holder=fallback_result,
             )
         async for chunk in handler.fallback_stream(call):

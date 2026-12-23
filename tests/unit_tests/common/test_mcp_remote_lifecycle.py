@@ -277,7 +277,7 @@ async def test_same_supervisor_reuses_each_rounds_discovery_worker(transport, pa
     adapter._resolve_shadow_safe_tool_name = lambda name, *args: name
 
     async def execute(work):
-        tool, reply = work
+        tool, reply = work.tool, work.reply
         try:
             worker = await tool._acquire_mcp_session()
             reply.set_result((await worker.call_tool("echo", {})).content[0].text)
@@ -294,7 +294,13 @@ async def test_same_supervisor_reuses_each_rounds_discovery_worker(transport, pa
             async with mcp_config.prefetch_request_mcp_tools(request):
                 await adapter._append_request_mcp_server_tools(request, {"test": config(kind)}, buffers, "")
                 reply = asyncio.get_running_loop().create_future()
-                queue.append((buffers.pending_tools[0][0], reply))
+                queue.append(
+                    SimpleNamespace(
+                        tool=buffers.pending_tools[0][0],
+                        reply=reply,
+                        root_context=(None, request.session_id, request.request_id),
+                    )
+                )
                 agent._ensure_supervisor_running()
                 agent._interaction_wakeup.set()
                 try:
