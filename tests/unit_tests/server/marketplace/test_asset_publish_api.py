@@ -19,6 +19,11 @@ from jiuwenswarm.server.runtime.marketplace.hub_publish_client import HubPublish
 from tests.unit_tests.agentserver.mcp.manifest_helpers import write_canva_oauth_package
 
 
+@pytest.fixture(autouse=True)
+def isolated_vault(tmp_path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(tmp_path / "vault"))
+
+
 class Publisher:
     calls = 0
 
@@ -720,3 +725,35 @@ async def test_pack_describe_retains_local_defaults_when_identity_check_fails(tm
                 await server.call(method, request, gateway_user="u")
     finally:
         await server.close()
+
+
+def test_scope_key_migration_preserves_history_and_rejects_foreign_reference(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.marketplace.asset_publish_api import WorkspaceSecret, _load_scope_key
+
+    path = tmp_path / "scope.key"
+    original = bytes(range(32))
+    path.write_bytes(original)
+    with monkeypatch.context() as context:
+        context.setattr(WorkspaceSecret, "write", _fail_write)
+        with pytest.raises(PublishAPIError):
+            _load_scope_key(path)
+        assert path.read_bytes() == original
+    assert _load_scope_key(path) == original
+    reference = path.read_bytes()
+    assert reference == WorkspaceSecret(path, "marketplace_scope_key").reference.encode()
+    assert _load_scope_key(path) == original
+    path.unlink()
+    assert _load_scope_key(path) == original
+    foreign = tmp_path / "other.key"
+    foreign.write_bytes(reference)
+    with pytest.raises(PublishAPIError):
+        _load_scope_key(foreign)
+    assert foreign.read_bytes() == reference
+    WorkspaceSecret(path, "marketplace_scope_key").delete()
+    with pytest.raises(PublishAPIError):
+        _load_scope_key(path)
+    assert path.read_bytes() == reference
+
+
+def _fail_write(self, value):
+    raise OSError("storage unavailable")

@@ -658,6 +658,12 @@ For the protocol details (SkillDigest format, diff state machine, error codes, t
 
 ---
 
+## Publishing keys and MCP credentials
+
+The first use of marketplace publishing or access to an MCP credential migrates its legacy file. After migration, `marketplace/publishing/scope.key` and `mcp/credentials/<name>.json` contain only references. Keep the original machine and user account available until legacy encrypted credentials have been migrated.
+
+Linux and macOS use Security Gateway Vault. Windows uses current-user DPAPI. The default storage directory is `security-gateway/vault` under the data root. Set `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR` to override it. Use the same directory and account across processes. References are bound to workspace file paths. Protect the store when backing up the workspace and restore it at the original paths. If storage is unavailable, the original files remain in place and new secrets cannot be saved in plaintext.
+
 ## FAQ
 
 ### Q: Configurations not taking effect after saving?

@@ -1130,12 +1130,15 @@ def _hub_mcp_record(identifier: str) -> HubInstallRecord | None:
 
 
 def _remove_hub_mcp_package(package_id: str) -> None:
+    from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+
+    # Disconnect also removes skills and state. Leave both intact if cleanup needs a retry.
+    CredentialStore(workspace_dir=get_workspace_dir()).delete_mcp(package_id)
     try:
         registry.disconnect_mcp(package_id)
     except (KeyError, ValueError):
         pass
     shutil.rmtree(_mcp_root() / "skills" / package_id, ignore_errors=True)
-    (_mcp_root() / "credentials" / f"{package_id}.json").unlink(missing_ok=True)
     shutil.rmtree(_hub_root() / package_id, ignore_errors=True)
 
 

@@ -27,14 +27,13 @@ import logging
 import os
 import platform
 import re
-import stat
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.config_persistence import atomic_write
 from jiuwenswarm.common.utils import get_workspace_dir
-
+from jiuwenswarm.common.workspace_secrets import WorkspaceSecret
 from jiuwenswarm.server.runtime.mcp.paths import load_json
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
     McpPackageManifest,
@@ -46,8 +45,7 @@ logger = logging.getLogger(__name__)
 _PLACEHOLDER_RE = re.compile(r"\$\{(\w+)\}")
 _load_json = load_json
 
-# Encrypted credential envelope version. Bump when the on-disk format changes.
-_CRED_FORMAT_VERSION = 1
+# Read-only compatibility for the legacy v1 envelope.
 _KEY_INFO = b"jiuwenswarm-mcp-credential-v1"
 _FALLBACK_MACHINE_ID = "unknown-machine-id"
 _FALLBACK_USER_SID = "unknown-user-sid"
@@ -68,9 +66,7 @@ def _read_windows_machine_guid() -> str:
 
 
 def _get_machine_id() -> str:
-    """Stable per-machine identifier (Windows MachineGuid / macOS IOPlatformUUID
-    / Linux /etc/machine-id). Falls back to a constant; never raises — a missing
-    id weakens encryption but must not block credential reads/writes."""
+    """Reproduce the machine identifier used by legacy v1 files, including its fallback."""
     try:
         if os.name == "nt":
             mid = _read_windows_machine_guid()
@@ -120,7 +116,7 @@ def _get_user_sid() -> str:
     return _FALLBACK_USER_SID
 
 
-def _derive_key(salt: bytes) -> bytes:
+def _derive_legacy_key(salt: bytes) -> bytes:
     """Derive a 256-bit AES key via HKDF-SHA256 from machine+user identity and
     a per-file salt. ``salt`` doubles as the AEAD associated data so a swapped
     salt from another file breaks decryption."""
@@ -133,40 +129,15 @@ def _derive_key(salt: bytes) -> bytes:
     ).derive(ikm)
 
 
-def _encrypt_payload(data: dict[str, str]) -> dict[str, str]:
-    """Encrypt a credential dict into the on-disk envelope
-    ``{v, salt, nonce, ct}`` (all base64)."""
+def _decrypt_legacy_payload(blob: dict[str, Any]) -> dict[str, str]:
+    """Read v1 credentials solely for migration. Never overwrite unreadable data."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    salt = os.urandom(16)
-    nonce = os.urandom(12)
-    key = _derive_key(salt)
-    plaintext = json.dumps(data, ensure_ascii=False).encode("utf-8")
-    ct = AESGCM(key).encrypt(nonce, plaintext, associated_data=salt)
-    return {
-        "v": str(_CRED_FORMAT_VERSION),
-        "salt": base64.b64encode(salt).decode("ascii"),
-        "nonce": base64.b64encode(nonce).decode("ascii"),
-        "ct": base64.b64encode(ct).decode("ascii"),
-    }
-
-
-def _decrypt_payload(blob: dict[str, Any]) -> dict[str, str]:
-    """Decrypt an envelope back to the credential dict. Returns ``{}`` on any
-    failure (corrupt/rotated key) — matches the existing 'file unreadable →
-    empty' contract, so a lost key just means re-entering tokens."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-    try:
-        salt = base64.b64decode(blob["salt"])
-        nonce = base64.b64decode(blob["nonce"])
-        ct = base64.b64decode(blob["ct"])
-        key = _derive_key(salt)
-        plaintext = AESGCM(key).decrypt(nonce, ct, associated_data=salt)
-        data = json.loads(plaintext)
-        return data if isinstance(data, dict) else {}
-    except Exception:  # noqa: BLE001 — KeyError/InvalidTag/any crypto failure → empty
-        return {}
+    salt = base64.b64decode(blob["salt"], validate=True)
+    nonce = base64.b64decode(blob["nonce"], validate=True)
+    ct = base64.b64decode(blob["ct"], validate=True)
+    plaintext = AESGCM(_derive_legacy_key(salt)).decrypt(nonce, ct, associated_data=salt)
+    return json.loads(plaintext)
 
 
 def _mcp_root() -> Path:
@@ -325,29 +296,13 @@ def detect_credential_kind(name: str) -> str:
     return KIND_NONE
 
 
-# ---------------------------------------------------------------------------
-# CredentialStore — AES-256-GCM encrypted per-MCP token storage. The public
-# API is plaintext dicts; encryption/decryption happens transparently in
-# _load/_save. Master key is HKDF-SHA256(machine_id + user_sid, per-file salt).
-# Legacy plaintext files are auto-migrated on next _save.
-# ---------------------------------------------------------------------------
-
-
 class CredentialStore:
-    """File-backed per-MCP token storage.
-
-    Layout: ``<workspace>/mcp/credentials/<name>.json`` holding an encrypted
-    envelope ``{v, salt, nonce, ct}``. One file per MCP makes delete trivial
-    and keeps concurrent MCPs from clobbering each other.
-    """
+    """One path-bound vault record per connector, with a JSON string reference."""
 
     def __init__(self, *, workspace_dir: Path | None = None) -> None:
         self._workspace = workspace_dir if workspace_dir is not None else get_workspace_dir()
         self._root = self._workspace / "mcp" / "credentials"
-        self._root.mkdir(parents=True, exist_ok=True)
-        # MCPs whose on-disk file is still legacy plaintext and should be
-        # re-encrypted on next _save.
-        self._needs_reencrypt: set[str] = set()
+        self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def _path(self, name: str) -> Path:
         connector_name = str(name or "").strip()
@@ -362,81 +317,85 @@ class CredentialStore:
             raise ValueError("MCP credential path must stay inside its storage directory")
         return path
 
-    def _load(self, name: str) -> dict[str, str]:
-        p = self._path(name)
-        if not p.is_file():
-            return {}
+    @staticmethod
+    def _read(path: Path, secret: WorkspaceSecret) -> tuple[dict[str, str], bool]:
+        """Return tokens and whether to publish a reference, under the record lock."""
         try:
-            # utf-8-sig tolerates a leading BOM (EF BB BF) that legacy tooling
-            # or PowerShell ``Set-Content -Encoding utf8`` may have written.
-            with p.open("r", encoding="utf-8-sig") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        # Encrypted envelope — decrypt.
-        if "v" in data and "ct" in data:
-            return _decrypt_payload(data)
-        # Legacy plaintext file — mark for lazy re-encryption on next _save.
-        self._needs_reencrypt.add(name)
-        return data
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return {}, True
+        legacy = not isinstance(data, str)
+        if not legacy:
+            if data != secret.reference:
+                raise ValueError("Invalid MCP credential reference")
+            raw = secret.read()
+            if raw is None:
+                raise ValueError("Missing MCP credential record")
+            data = json.loads(raw)
+        elif isinstance(data, dict) and "v" in data and "ct" in data:
+            if data["v"] not in ("1", 1):
+                raise ValueError("Unknown MCP credential format")
+            data = _decrypt_legacy_payload(data)
+        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+            raise ValueError("Invalid MCP credentials")
+        return data, legacy
 
-    def _save(self, name: str, data: dict[str, str]) -> None:
-        """原子写入加密信封 + Unix 权限收紧到 0600。
-
-        明文 dict 先经 _encrypt_payload 加密为 {v,salt,nonce,ct} 再落盘；
-        tempfile + os.replace 保证原子性（要么完整新值，要么保留旧值）。
-        Unix 下 chmod 600 防止多用户机其他账号读取；Windows 无 stat 权限
-        语义（NTFS ACL 不走 mode），原子写仍生效。
-        """
-        p = self._path(name)
-        self._needs_reencrypt.discard(name)
-        try:
-            # dir= 同目录保证 os.replace 是原子的 rename，不跨文件系统。
-            with tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=str(p.parent), suffix=".tmp",
-                delete=False,
-            ) as fh:
-                json.dump(_encrypt_payload(data), fh, ensure_ascii=False)
-                tmp_path = Path(fh.name)
-            # Unix 收紧权限（仅在非 Windows 且 mode 可写时）；Windows 跳过。
-            if os.name != "nt":
-                try:
-                    os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)  # 0600
-                except OSError as chmod_exc:  # noqa: BLE001
-                    logger.debug(
-                        "[mcp.credential] chmod 0600 %s failed: %s",
-                        tmp_path, chmod_exc,
-                    )
-            os.replace(tmp_path, p)
-        except OSError as exc:  # noqa: BLE001
-            logger.warning("[mcp.credential] failed to write %s: %s", p, exc)
-            # 失败时清理残留临时文件，避免 .tmp 文件堆积。
+    @staticmethod
+    def _save(path: Path, secret: WorkspaceSecret, data: dict[str, str], *, needs_reference: bool) -> None:
+        reference = json.dumps(secret.reference).encode()
+        secret.write(json.dumps(data, ensure_ascii=False).encode())
+        if needs_reference:
             try:
-                if "tmp_path" in locals() and tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:  # noqa: BLE001
-                pass
+                atomic_write(path, reference)
+            except OSError:
+                # A directory fsync can fail after replacement. Keep a published record.
+                if not path.exists() or path.read_bytes() != reference:
+                    secret.delete()
+                raise
+
+    def _load(self, name: str) -> dict[str, str]:
+        path = self._path(name)
+        if not path.is_file():
+            return {}
+        try:
+            secret = WorkspaceSecret(path, "mcp_credentials")
+            with secret.lock():
+                if not path.is_file():
+                    return {}
+                data, needs_reference = self._read(path, secret)
+                if needs_reference:
+                    try:
+                        self._save(path, secret, data, needs_reference=True)
+                    except Exception as exc:
+                        logger.warning("[mcp.credential] migration deferred (%s)", type(exc).__name__)
+                return data
+        except Exception as exc:
+            logger.warning("[mcp.credential] credential read failed (%s)", type(exc).__name__)
+            return {}
 
     def save_token(self, name: str, key: str, value: str) -> None:
-        data = self._load(name)
-        data[str(key)] = str(value)
-        self._save(name, data)
+        path = self._path(name)
+        try:
+            secret = WorkspaceSecret(path, "mcp_credentials")
+            with secret.lock():
+                data, needs_reference = self._read(path, secret)
+                data[str(key)] = str(value)
+                self._save(path, secret, data, needs_reference=needs_reference)
+        except Exception:
+            raise RuntimeError("MCP credential storage unavailable") from None
 
     def get_token(self, name: str, key: str) -> str | None:
         return self._load(name).get(str(key))
 
     def get_all(self, name: str) -> dict[str, str]:
-        return dict(self._load(name))
+        return self._load(name)
 
     def delete_mcp(self, name: str) -> None:
-        p = self._path(name)
-        if p.is_file():
-            try:
-                p.unlink()
-            except OSError as exc:  # noqa: BLE001
-                logger.warning("[mcp.credential] failed to delete %s: %s", p, exc)
+        path = self._path(name)
+        secret = WorkspaceSecret(path, "mcp_credentials")
+        with secret.lock():
+            secret.delete()
+            path.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
