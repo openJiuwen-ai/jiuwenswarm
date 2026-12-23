@@ -13,6 +13,7 @@ from pathlib import Path
 
 from agent_gateway.common.work_mode import is_default_project_id
 
+from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.cron_session import cron_session_matches_job
 from jiuwenswarm.runtime.session_delete import SessionDeleteResult
 from jiuwenswarm.server.runtime.session import lifecycle as lc, project_store
@@ -689,7 +690,7 @@ class SessionArchiveService:
         operation: dict,
     ) -> None:
         if action == "delete" and operation.get("runtime_deleted"):
-            await self._complete_session_delete(session_id, project_id)
+            await self._complete_session_delete(session_id, project_id, operation)
             return
         active, archived = await _run_lifecycle_io(lc.session_paths, session_id)
         meta = await _run_lifecycle_io(lc.raw_metadata, session_id)
@@ -776,7 +777,7 @@ class SessionArchiveService:
                 runtime_deleted=True,
                 stop_pending=False,
             )
-            await self._complete_session_delete(session_id, project_id)
+            await self._complete_session_delete(session_id, project_id, operation)
             return
         await _run_lifecycle_io(lc.update, "session", session_id, phase="move_directory")
         archived_at = float(operation.get("archived_at") or time.time())
@@ -807,10 +808,12 @@ class SessionArchiveService:
             lc.complete, "session", session_id, archived=True, result=payload
         )
 
-    async def _complete_session_delete(self, session_id: str, project_id: str) -> None:
-        """Recover private snapshots and mailbox cleanup from the runtime_deleted checkpoint."""
+    async def _complete_session_delete(self, session_id: str, project_id: str, operation: dict) -> None:
+        """Resume evaluation, snapshot and mailbox cleanup after runtime deletion."""
         from jiuwenswarm.server.runtime import tool_revert_runtime
 
+        if operation.get("evaluation_workspace"):
+            await self._cleanup_evaluation_workspace(session_id)
         await tool_revert_runtime.delete_session(session_id)
         await _run_lifecycle_io(lc.update, "session", session_id, phase="cleanup_mailbox")
         mailbox = self._session_message_service()
@@ -982,6 +985,29 @@ class SessionArchiveService:
         )
         return active, archived, previous, pending, meta
 
+    @staticmethod
+    async def _cleanup_evaluation_workspace(session_id: str) -> None:
+        from jiuwenswarm.common.projectless_workspace import delete_evaluation_workspace
+
+        try:
+            await _run_lifecycle_io(delete_evaluation_workspace, session_id)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.exception("Evaluation workspace cleanup failed: session_id=%s", session_id)
+            raise lc.LifecycleError("DELETE_FAILED", "evaluation workspace cleanup failed") from exc
+
+    async def _delete_evaluation(
+        self, session_id: str, channel_id: str, project_id: str, target: tuple[str, bool],
+    ) -> dict:
+        owner, stopped = target
+        if not stopped:
+            await self.stop(session_id, owner or channel_id)
+            eval_sessions.release(session_id, confirmed=True)
+        await self._cleanup_evaluation_workspace(session_id)
+        return dict(
+            session_id=session_id, project_id=project_id, ok=True, accepted=True,
+            finalizing=False, stop_pending=False,
+        )
+
     async def _session(
         self,
         session_id: str,
@@ -993,9 +1019,19 @@ class SessionArchiveService:
         recovery_operation_id: str | None = None,
     ) -> dict:
         async with self.lock("session", session_id):
-            snapshot = await _run_lifecycle_io(
-                self._load_session_for_action, session_id, action, recovery_operation_id, preloaded_meta
-            )
+            try:
+                snapshot = await _run_lifecycle_io(
+                    self._load_session_for_action, session_id, action, recovery_operation_id, preloaded_meta
+                )
+            except lc.LifecycleError as exc:
+                if action != "delete" or recovery_operation_id is not None or exc.code != "NOT_FOUND":
+                    raise
+                target = eval_sessions.delete_target(session_id)
+                if target is None:
+                    raise
+                return await _finish_before_unlock(
+                    self._delete_evaluation(session_id, channel_id, project_id, target)
+                )
             if snapshot is None:
                 return {}
             active, archived, previous, pending, meta = snapshot
@@ -1130,6 +1166,10 @@ class SessionArchiveService:
             channel_id=owner_channel_id,
             stop_generation=generation,
             pin_reindex_required=pin_reindex_required,
+            evaluation_workspace=action == "delete" and (
+                bool((previous or {}).get("evaluation_workspace"))
+                or eval_sessions.delete_target(session_id) is not None
+            ),
         )
         operation = await asyncio.to_thread(
             lc.mark_finalizing, "session", session_id, deleted=(action == "delete")
