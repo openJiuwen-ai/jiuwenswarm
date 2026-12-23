@@ -149,6 +149,12 @@ export type ModelReasoningCatalog = {
   model_fallbacks: ModelReasoningRule[];
 };
 
+/** A plugin choice on one prompt. The native execution mode remains Agent or Team. */
+export interface ChatModeOption {
+  package_id: string;
+  instance_key: string;
+}
+
 export interface ChatInputProvenance {
   input_origin: 'manual_free_text' | 'starter_click' | 'default_reply' | 'tab_suggestion' | 'prompt_suggestion' | 'pasted_or_unknown';
   assistance_origin: 'none' | 'starter_click' | 'default_reply' | 'tab_suggestion' | 'prompt_suggestion' | 'unknown';

@@ -52,6 +52,7 @@ export type { UseApplicationMenuOptions, UseApplicationMenuResult } from './reac
 export { DEFAULT_MENU_MAX_VISIBLE, computeMenuLayout } from './react/menuLayout.ts';
 export type { MenuLayoutResult, MenuPolicy, UnifiedMenuItem } from './react/menuLayout.ts';
 export {
+  CHAT_MODE_MENU_SLOT,
   TASK_MODE_MAIN_SLOT,
   TASK_MODE_MENU_SLOT,
   useWebUIModeItems,

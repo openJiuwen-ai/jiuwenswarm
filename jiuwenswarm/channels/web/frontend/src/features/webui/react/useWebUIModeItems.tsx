@@ -9,6 +9,7 @@ import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import type { ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
 import { WebUIExtensionSlot, useWebUIExtensionContext } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 
+export const CHAT_MODE_MENU_SLOT = 'conversation.input.mode.menu';
 export const TASK_MODE_MENU_SLOT = 'task.mode.menu';
 export const TASK_MODE_MAIN_SLOT = 'task.mode.main';
 
@@ -35,21 +36,27 @@ interface SharedModeMenuOwner {
   consumers: number;
 }
 
-const modeMenuOwners = new WeakMap<WebUIRuntime, SharedModeMenuOwner>();
+const owners = {
+  [TASK_MODE_MENU_SLOT]: new WeakMap<WebUIRuntime, SharedModeMenuOwner>(),
+  [CHAT_MODE_MENU_SLOT]: new WeakMap<WebUIRuntime, SharedModeMenuOwner>(),
+};
+type ModeMenuSlot = keyof typeof owners;
 
-function acquireModeMenuOwner(runtime: WebUIRuntime): WebUIMountHandle {
+function acquireModeMenuOwner(runtime: WebUIRuntime, slot: ModeMenuSlot): WebUIMountHandle {
+  const modeMenuOwners = owners[slot];
   const existing = modeMenuOwners.get(runtime);
   if (existing) {
     existing.consumers += 1;
     return existing.handle;
   }
-  const handle = runtime.mountSlot('', TASK_MODE_MENU_SLOT, { scope: 'application' });
+  const handle = runtime.mountSlot('', slot, { scope: 'application' });
   modeMenuOwners.set(runtime, { handle, consumers: 1 });
   void handle.notifyReady();
   return handle;
 }
 
-function releaseModeMenuOwner(runtime: WebUIRuntime, handle: WebUIMountHandle): void {
+function releaseModeMenuOwner(runtime: WebUIRuntime, slot: ModeMenuSlot, handle: WebUIMountHandle): void {
+  const modeMenuOwners = owners[slot];
   const existing = modeMenuOwners.get(runtime);
   if (!existing || existing.handle !== handle) return;
   existing.consumers -= 1;
@@ -59,14 +66,16 @@ function releaseModeMenuOwner(runtime: WebUIRuntime, handle: WebUIMountHandle): 
 }
 
 /**
- * Shares one application-scoped `task.mode.menu` mount per runtime and exposes structured
+ * Shares an application-scoped mount per runtime and menu slot, exposing structured
  * `ModeItem` declarations for the host mode switcher to render with native menu DOM and styles.
  */
 export function useWebUIModeItems({
   enabled = true,
+  slot = TASK_MODE_MENU_SLOT,
   workMode,
 }: {
   enabled?: boolean;
+  slot?: ModeMenuSlot;
   workMode?: ExtensionContext['workMode'];
 } = {}) {
   const context = useOptionalWebUIAppContext();
@@ -84,10 +93,10 @@ export function useWebUIModeItems({
         let unsubscribeInstances: (() => void)[] = [];
         const subscribeInstances = () => {
           unsubscribeInstances.forEach((unsubscribe) => unsubscribe());
-          unsubscribeInstances = runtime.getScopeSnapshot('', TASK_MODE_MENU_SLOT).instanceKeys
+          unsubscribeInstances = runtime.getScopeSnapshot('', slot).instanceKeys
             .map((key) => runtime.subscribeInstance(key, listener));
         };
-        const unsubscribeScope = runtime.subscribeScope('', TASK_MODE_MENU_SLOT, () => {
+        const unsubscribeScope = runtime.subscribeScope('', slot, () => {
           subscribeInstances();
           listener();
         });
@@ -98,14 +107,14 @@ export function useWebUIModeItems({
         };
       },
       getSnapshot: () => JSON.stringify([
-        runtime.getScopeVersion('', TASK_MODE_MENU_SLOT),
-        ...runtime.getScopeSnapshot('', TASK_MODE_MENU_SLOT).instanceKeys.map((key) => [
+        runtime.getScopeVersion('', slot),
+        ...runtime.getScopeSnapshot('', slot).instanceKeys.map((key) => [
           key,
           runtime.getInstanceVersion(key),
         ]),
       ]),
     };
-  }, [runtime, enabled]);
+  }, [runtime, enabled, slot]);
 
   const version = useSyncExternalStore(
     store?.subscribe ?? noopSubscribe,
@@ -122,17 +131,17 @@ export function useWebUIModeItems({
         aliveRef.current = false;
       };
     }
-    const owner = acquireModeMenuOwner(runtime);
+    const owner = acquireModeMenuOwner(runtime, slot);
     setHandle(owner);
     return () => {
       aliveRef.current = false;
-      releaseModeMenuOwner(runtime, owner);
+      releaseModeMenuOwner(runtime, slot, owner);
     };
-  }, [runtime, enabled]);
+  }, [runtime, enabled, slot]);
 
   const items = useMemo<readonly WebUIModeMenuItem[]>(() => {
     if (!runtime || !enabled || !handle) return noItems;
-    const scope = runtime.getScopeSnapshot('', TASK_MODE_MENU_SLOT);
+    const scope = runtime.getScopeSnapshot('', slot);
     if (!scope.mounted) return noItems;
     const resolved: WebUIModeMenuItem[] = [];
     for (const key of scope.instanceKeys) {
@@ -165,7 +174,7 @@ export function useWebUIModeItems({
       });
     }
     return resolved;
-  }, [runtime, enabled, handle, version, language, preferences]);
+  }, [runtime, enabled, slot, handle, version, language, preferences]);
 
   // Confirm displayed frames so upstream ui.click dispatches pass binding liveness checks.
   useEffect(() => {
@@ -189,7 +198,7 @@ export function useWebUIModeItems({
   }, [runtime, handle]);
 
   const localViews = enabled && extensions
-    ? <WebUIExtensionSlot mountOnly slot={TASK_MODE_MENU_SLOT} scope="application" workMode={workMode} />
+    ? <WebUIExtensionSlot mountOnly slot={slot} scope="application" workMode={workMode} />
     : null;
 
   return { items, activateItem, localViews };

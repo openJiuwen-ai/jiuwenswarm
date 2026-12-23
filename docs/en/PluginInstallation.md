@@ -8,6 +8,10 @@ Ordinary local and built-in plugin installs use existing definitions without que
 
 If a confirmation-required error appears without a dialog, ensure the frontend build is up to date and hard-refresh the browser page.
 
+## Chat mode options
+
+In personal WebSocket sessions, system plugins can add options to the chat mode menu. Select an option to include it with ordinary messages. Select Cluster or Agent to return to manual control. Disabled or removed options are omitted from subsequent messages.
+
 ## Installing a system plugin from the terminal
 
 Run `jiuwenswarm extension install "<absolute path to ZIP>" --json` in a terminal connected to the running Swarm instance.

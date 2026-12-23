@@ -7,7 +7,7 @@ function exceedsByteLimit(value: unknown, maxBytes: number): boolean {
   return texts.some((entry) => new TextEncoder().encode(entry).byteLength > maxBytes);
 }
 
-/** Structured root declaration for task.mode.menu; rendered directly by the host menu. */
+/** Structured root declaration for the task and chat mode menus; rendered directly by the host menu. */
 export const modeItemRule = component(
   'ModeItem',
   {

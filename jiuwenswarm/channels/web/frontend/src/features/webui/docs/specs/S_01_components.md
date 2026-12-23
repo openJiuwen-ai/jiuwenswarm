@@ -11,7 +11,7 @@
 [组件目录](../../catalog/componentCatalog.ts) 列出前端可识别的组件。[渲染注册表](../../renderer/adapters/componentRegistry.ts) 为每个组件指定适配器。
 各端支持范围、属性、默认值及事件数据以 [S_17 组件属性规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md) 为准。
 
-槽位目录包含应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main`；
+槽位目录包含应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`conversation.input.mode.menu`、`task.mode.menu` 与 `task.mode.main`；
 各槽位的作用域和容量见[槽位目录](../../../../../../../../resources/extensions_v2/webui/slots.json)。会话列表前后图标的上下文见[页面组合](S_03_page-composition.md#会话列表标题)。
 
 ## 表单、菜单与应用插槽
@@ -51,6 +51,7 @@
 - application.sidebar.footer 是应用级 list 槽位，不依赖聊天 session；最多显示 3 个实例，优先显示有效帧，在左侧图标栏底部排列，每个实例最大宽度与侧栏一致、最大高度为 48px，超出内容由实例自身裁剪，宿主为底部保留 12px 间距。侧栏导航区高度不足时独立滚动，footer 位于该滚动区之外，始终完整显示。
 - conversation.input.model.before 是会话级 list 槽位，位于输入框下方工具栏的模型选择器左侧；横向排列、最多显示 3 个实例，优先显示有效帧，超出宽度由槽位容器裁剪以避免挤压模型名与发送按钮。录音态通过 CSS 隐藏容器，不卸载槽位实例。
 - application.menu 是应用级 list 槽位，只接受 MenuItem 根（槽位规则 strictRoot），由 `SessionSidebar` 通过 `useApplicationMenu` 与原生导航项按 `order` 统一排序并计算可见与溢出区（“更多”菜单）。`MenuItem` 支持可选 `menuPolicy` 对象，含 `enableOverflow`（默认取宿主 `false`，仅插件显式开启后折叠“更多”）、`maxVisible`（整数 `[1, 20]`，默认取宿主 `8`）、`orderOverrides`（`[{ builtin, order }]`，覆盖原生项排序）和 `priority`（整数 `[-10000, 10000]`，默认 `0`，数值越大越优先）；多条目冲突时按 `priority` 降序裁决，同优先级按 `(packageId, instanceKey, entry.key)` 字典升序取第一个声明该字段的有效 `MenuItem`。主栏插件项在主栏提交后确认展示，溢出项仅在 `<AnchoredMenu>` 打开并提交后确认展示；点击启用项可派发 `ui.click`（若声明），并按 `opensMainPage`（默认 `true`）以同包同 `instanceKey` 打开 `application.menu.main`。
+- `conversation.input.mode.menu` 是应用级列表槽位，仅接受 `ModeItem` 根节点。在支持原地切换模式的个人版 WebSocket 会话中，新建会话和已有会话共用菜单。插件项位于集群、单 Agent 之后和可选的 PTC 之前。选择后，普通提问通过 `chat.send.params.chat_mode_option` 传递 `package_id` 与 `instance_key`，`mode` 仍表示原生执行模式。浏览器保存偏好，仅在插件项可用时发送。手动选回原生模式会清除偏好，即使当前执行者没有变化。该字段来自客户端，插件应核对所属包和实例，沿用宿主鉴权与模式切换检查。
 - task.mode.menu 是应用级 list 槽位，只接受 ModeItem 根（槽位规则 strictRoot），位于任务侧边栏顶部模式切换下拉菜单的内置模式项（工作 / Code / 设计 / ACP）下方并与之平级，不设分割线。宿主直接复用内置模式项的 DOM 与样式渲染图标、标题、副标题与右侧勾选态，顶部触发器同步显示当前选中的模式标题；点击启用项后收起菜单、按标准 `webui.dispatch` 派发 `ui.click`（若节点声明），并以同包同 `instanceKey` 打开应用级 `task.mode.main` 主页面（保留左侧会话栏）。
 - task.mode.main 是应用级 single 槽位（`keep-mounted`），与 `task.function.main` 一致，允许 Iframe 专用根与普通组件树。主页面沿用左侧会话栏；在自定义模式主页面点击“新建任务”或“定时任务”时重载当前插件页面而不离开该模式。主侧栏与 peek 侧栏共享同一份 `task.mode.menu` 挂载和模式项；已匹配到当前目标后若对应 ModeItem 消失，主页面关闭并回到会话列表。Iframe 根在主页面中隐藏宿主工具栏以铺满工作区。
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
@@ -60,6 +61,8 @@
 - Gateway 包的设置与 AgentServer 包共用 application.settings 与设置目录（S_18、Gateway S_10 第 2 节），没有单独的设置槽位。FileImport 由宿主注入的导入服务（WebUIUploadContext）取得凭据并上传，完成后派发 `ui.change` 的 `upload_id`；没有导入服务时禁用。`webui.download` 由应用根交给桌面保存对话框或下载链接。见 [Gateway S_10](../../../../../../../../gateway/extensions_v2/docs/specs/S_10_application-settings.md)。
 
 ### English contract summary
+
+The application slot `conversation.input.mode.menu` accepts `ModeItem`. On ordinary submissions, the selected live option supplies `chat_mode_option` with `package_id` and `instance_key`. The native `mode` continues to identify the executor.
 
 The host owns slot placement, baseline spacing, theme and lifecycle. Plugins declare page presentation through the exposed AntD and native layout properties; the renderer performs generic validation and adaptation without login-specific styling branches.
 
@@ -225,7 +228,7 @@ Select 与 TreeSelect 的 ui.change 用于承载整体选择值，ui.select 仍�
 包含 action_id、args、data、node_key 和 revision 的完整 payload 序列化后按 maxFrameBytes 校验，默认上限为 256 KiB。
 前后端校验完整组件树，包括 Tabs 页签、Modal 自定义底栏和 Popover 正文。隐藏的节点也计入整树的深度与节点数量限制。
 Panel、Iframe、MediaSurface、ApplicationSurface、ModeItem 和 MenuItem 只能作为允许它们的槽位根节点。
-`application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用 application 范围，以当前 Web 连接为身份，不要求会话。
+`application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function`、`task.function.main`、`conversation.input.mode.menu`、`task.mode.menu` 与 `task.mode.main` 使用 application 范围，以当前 Web 连接为身份，不要求会话。
 `application.settings` 默认 session，允许按声明显式使用 application；两种范围的实例和挂载所有权隔离，
 清理会话不清理应用范围设置。其他槽位使用 session 范围。设置菜单、分类、位置及实例准入见
 [设置 location 规约](../../../../../../../../extensions_v2/docs/specs/S_18_settings-location.md)。

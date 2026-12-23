@@ -144,7 +144,7 @@ async function withWebUI(run) {
   }
 }
 
-test('InputArea mounts session-scoped conversation.input.model.before left of model selector in active sessions', async () => {
+async function withChatInput(run) {
   const stores = [useChatStore, useSessionStore, useWorkspaceStore, useAuthStore];
   const previous = stores.map((store) => store.getState());
   const originalRequest = webClient.request;
@@ -164,7 +164,7 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
 
   try {
     await withWebUI(async ({ transport, runtime, registry, root }) => {
-      const renderForSession = async (slotSessionId) => {
+      const renderForSession = async (slotSessionId, props = {}) => {
         await act(async () => {
           root.render(
             createElement(
@@ -187,6 +187,7 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
                     onCancel: noop,
                     onSwitchMode: noop,
                     isProcessing: false,
+                    ...props,
                   }),
                 ),
               ),
@@ -195,83 +196,7 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
         });
       };
 
-      // New conversation: sessionId in WebUISlotProvider is null, so session-scoped slot does not dispatch ui.ready.
-      await renderForSession(null);
-
-      const newConvReady = transport.dispatches.find(
-        (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
-      );
-      assert.equal(newConvReady, undefined, 'session-scoped slot must not dispatch ui.ready without a sessionId');
-
-      // Active conversation: session-scoped slot dispatches ui.ready with sessionId and renders left of model selector.
-      useChatStore.getState().ensureRuntime('sess-active');
-      useSessionStore.getState().ensureRuntime('sess-active');
-      useChatStore.getState().setActiveSessionId('sess-active');
-      await renderForSession('sess-active');
-
-      const ready = transport.dispatches.find(
-        (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
-      );
-      assert.ok(ready, 'InputArea must dispatch ui.ready for conversation.input.model.before in an active session');
-      assert.notEqual(ready.target.scope, 'application');
-      assert.equal(ready.target.sessionId, 'sess-active');
-
-      await act(async () => {
-        transport.injectRenderFrame({
-          target: {
-            scope: 'session',
-            session_id: 'sess-active',
-            slot_id: 'conversation.input.model.before',
-            package_id: 'pkg.effort',
-            instance_key: 'main',
-          },
-          schema_version: 1,
-          revision: 1,
-          mode: 'replace',
-          root: {
-            component: 'Button',
-            props: { value: '深度分析', size: 'small' },
-            events: { 'ui.click': { id: 'effort.toggle' } },
-          },
-        });
-      });
-
-      const actions = document.querySelector('[data-testid="chat-panel-input-actions"]');
-      assert.ok(actions, 'chat-panel-input-actions should exist');
-      const activeHost = actions.querySelector('[data-testid="webui-host"][data-variant="conversation.input.model.before"]');
-      assert.ok(activeHost, 'conversation.input.model.before host should render inside chat-panel-input-actions');
-      assert.match(activeHost.textContent, /深度分析/);
-
-      const modelTrigger = actions.querySelector('[data-testid="chat-panel-model-selector-trigger"], .chat-model-selector');
-      assert.ok(modelTrigger, 'model selector should exist in chat-panel-input-actions');
-      assert.ok(
-        Boolean(activeHost.compareDocumentPosition(modelTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
-        'plugin slot must appear to the left of (before in DOM order) the model selector',
-      );
-
-      // Button exposes dedicated icon/label classes so narrow-mode CSS can collapse label to icon-only.
-      const btnLabel = activeHost.querySelector('.chat-input-actions__plugin-btn-label');
-      assert.ok(btnLabel, 'plugin Button should receive label class for narrow-mode icon collapse');
-      assert.equal(btnLabel.textContent, '深度分析');
-
-      const css = readFileSync(new URL('../src/components/ChatPanel/ChatPanel.css', import.meta.url), 'utf8');
-      assert.match(css, /\.chat-input-actions__plugin-slot[\s\S]*white-space:\s*nowrap/);
-      assert.match(css, /\.chat-input-actions__plugin-slot--hidden\s*\{\s*display:\s*none;/);
-      assert.match(
-        css,
-        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-btn-label\s*\{\s*display:\s*none;/,
-        'narrow container query should hide plugin button label when icon is present',
-      );
-      assert.match(
-        css,
-        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-dropdown:has\(\.chat-input-actions__plugin-media\)/,
-        'narrow container query should collapse plugin dropdown label via semantic classes without data-testid coupling',
-      );
-      assert.doesNotMatch(
-        css,
-        /\.chat-input-actions__plugin-dropdown[\s\S]*data-testid/,
-        'production CSS should not couple to data-testid selectors',
-      );
+      await run({ transport, renderForSession });
     });
   } finally {
     stores.forEach((store, index) => store.setState(previous[index], true));
@@ -279,6 +204,165 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
     delete window.__JIUWENSWARM_EDITION__;
     localStorage.clear();
   }
+}
+
+test('InputArea mounts session-scoped conversation.input.model.before left of model selector in active sessions', async () => {
+  await withChatInput(async ({ transport, renderForSession }) => {
+    // New conversation: sessionId in WebUISlotProvider is null, so session-scoped slot does not dispatch ui.ready.
+    await renderForSession(null);
+
+    const newConvReady = transport.dispatches.find(
+      (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
+    );
+    assert.equal(newConvReady, undefined, 'session-scoped slot must not dispatch ui.ready without a sessionId');
+
+    // Active conversation: session-scoped slot dispatches ui.ready with sessionId and renders left of model selector.
+    useChatStore.getState().ensureRuntime('sess-active');
+    useSessionStore.getState().ensureRuntime('sess-active');
+    useChatStore.getState().setActiveSessionId('sess-active');
+    await renderForSession('sess-active');
+
+    const ready = transport.dispatches.find(
+      (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
+    );
+    assert.ok(ready, 'InputArea must dispatch ui.ready for conversation.input.model.before in an active session');
+    assert.notEqual(ready.target.scope, 'application');
+    assert.equal(ready.target.sessionId, 'sess-active');
+
+    await act(async () => {
+      transport.injectRenderFrame({
+        target: {
+          scope: 'session',
+          session_id: 'sess-active',
+          slot_id: 'conversation.input.model.before',
+          package_id: 'pkg.effort',
+          instance_key: 'main',
+        },
+        schema_version: 1,
+        revision: 1,
+        mode: 'replace',
+        root: {
+          component: 'Button',
+          props: { value: '深度分析', size: 'small' },
+          events: { 'ui.click': { id: 'effort.toggle' } },
+        },
+      });
+    });
+
+    const actions = document.querySelector('[data-testid="chat-panel-input-actions"]');
+    assert.ok(actions, 'chat-panel-input-actions should exist');
+    const activeHost = actions.querySelector('[data-testid="webui-host"][data-variant="conversation.input.model.before"]');
+    assert.ok(activeHost, 'conversation.input.model.before host should render inside chat-panel-input-actions');
+    assert.match(activeHost.textContent, /深度分析/);
+
+    const modelTrigger = actions.querySelector('[data-testid="chat-panel-model-selector-trigger"], .chat-model-selector');
+    assert.ok(modelTrigger, 'model selector should exist in chat-panel-input-actions');
+    assert.ok(
+      Boolean(activeHost.compareDocumentPosition(modelTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'plugin slot must appear to the left of (before in DOM order) the model selector',
+    );
+
+    // Button exposes dedicated icon/label classes so narrow-mode CSS can collapse label to icon-only.
+    const btnLabel = activeHost.querySelector('.chat-input-actions__plugin-btn-label');
+    assert.ok(btnLabel, 'plugin Button should receive label class for narrow-mode icon collapse');
+    assert.equal(btnLabel.textContent, '深度分析');
+
+    const css = readFileSync(new URL('../src/components/ChatPanel/ChatPanel.css', import.meta.url), 'utf8');
+    assert.match(css, /\.chat-input-actions__plugin-slot[\s\S]*white-space:\s*nowrap/);
+    assert.match(css, /\.chat-input-actions__plugin-slot--hidden\s*\{\s*display:\s*none;/);
+    assert.match(
+      css,
+      /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-btn-label\s*\{\s*display:\s*none;/,
+      'narrow container query should hide plugin button label when icon is present',
+    );
+    assert.match(
+      css,
+      /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-dropdown:has\(\.chat-input-actions__plugin-media\)/,
+      'narrow container query should collapse plugin dropdown label via semantic classes without data-testid coupling',
+    );
+    assert.doesNotMatch(
+      css,
+      /\.chat-input-actions__plugin-dropdown[\s\S]*data-testid/,
+      'production CSS should not couple to data-testid selectors',
+    );
+  });
+});
+
+test('a live chat ModeItem adds a third choice and routes only prompts submitted with that choice', async () => {
+  await withChatInput(async ({ transport, renderForSession }) => {
+    const sends = [];
+    const switches = [];
+    const props = {
+      onSubmit: (...args) => sends.push(args),
+      onSwitchMode: async (mode) => { switches.push(mode); return true; },
+    };
+    const trigger = () => document.querySelector('[data-testid="chat-panel-mode-select-trigger"]');
+    const menu = () => [...document.querySelectorAll('[data-testid="chat-panel-mode-select-option"]')];
+    const click = (node) => act(async () => { node.click(); });
+    const send = async () => {
+      const input = document.querySelector('[contenteditable="true"]');
+      await act(async () => {
+        input.textContent = 'test prompt';
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      });
+      const submit = document.querySelector('[data-testid="chat-panel-input-send"]');
+      assert.ok(submit && !submit.disabled);
+      await click(submit);
+    };
+    const target = {
+      scope: 'application', slot_id: 'conversation.input.mode.menu', package_id: 'demo.router', instance_key: 'auto',
+    };
+    const inject = (revision, disabled = false) => act(async () => {
+      transport.injectRenderFrame({
+        target, schema_version: 1, revision, mode: 'replace',
+        root: { component: 'ModeItem', props: { title: { zh: '自动', en: 'Auto' }, icon: 'sparkles', disabled } },
+      });
+    });
+    await renderForSession(null, props);
+    assert.ok(transport.dispatches.some((d) => d.event === 'ui.ready' && d.target.slotId === target.slot_id));
+    await click(trigger());
+    assert.deepEqual(menu().map((el) => el.dataset.variant), ['team', 'agent']);
+    await inject(1);
+    assert.deepEqual(menu().map((el) => el.dataset.variant), ['team', 'agent', 'demo.router:auto']);
+    assert.equal(menu()[2].textContent, '自动');
+    await click(menu()[2]);
+    assert.equal(trigger().textContent, '自动');
+    assert.deepEqual(switches, []);
+    await send();
+    assert.equal(sends.length, 1);
+    assert.deepEqual(sends[0][2], { package_id: target.package_id, instance_key: target.instance_key });
+
+    // A router decision updates the underlying executor without cancelling the user's choice.
+    await act(async () => useSessionStore.getState().setMode(NEW_CONVERSATION_ID, 'team'));
+    await click(trigger());
+    assert.deepEqual(menu().map((el) => el.getAttribute('aria-checked')), ['false', 'false', 'true']);
+    await click(menu()[0]);
+    assert.equal(trigger().dataset.variant, 'team');
+    assert.deepEqual(switches, []);
+    await send();
+    assert.equal(sends.length, 2);
+    assert.equal(sends[1][2], undefined);
+    await click(trigger());
+    await click(menu()[2]);
+    await click(trigger());
+    await click(menu()[1]);
+    assert.deepEqual(switches, ['agent']);
+    await click(trigger());
+    await click(menu()[2]);
+    await renderForSession(null, { ...props, isProcessing: true });
+    await click(trigger());
+    assert.equal(menu().length, 0);
+    await renderForSession(null, props);
+    await inject(2, true);
+    await click(trigger());
+    assert.ok(menu()[2].disabled);
+    assert.equal(trigger().dataset.variant, 'team');
+    await inject(3);
+    assert.equal(trigger().textContent, '自动');
+    await act(async () => transport.injectClearFrame({ target, schema_version: 1, revision: 4 }));
+    assert.equal(menu().length, 2);
+    assert.equal(trigger().dataset.variant, 'team');
+  });
 });
 
 test('ConversationSidebar renders ModeItem with native mode-menu DOM, links header/selection, and opens task.mode.main', async () => {

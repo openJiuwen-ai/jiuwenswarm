@@ -61,6 +61,7 @@ import {
   GoalAction,
   Message,
   ChatInputProvenance,
+  ChatModeOption,
 } from '../types';
 import {
   isAskUserSkipOrCancelDisposition,
@@ -823,6 +824,7 @@ interface UseWebSocketReturn {
     mediaItems?: MediaItem[],
     options?: ChatSendOptions,
     provenance?: ChatInputProvenance,
+    modeOption?: ChatModeOption,
   ) => Promise<boolean>;
   sendStructuredChatContent: (content: unknown, sessionId: string) => Promise<void>;
   interrupt: (
@@ -2290,6 +2292,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         input_origin: 'manual_free_text',
         assistance_origin: 'none',
       },
+      modeOption?: ChatModeOption,
     ): Promise<boolean> => {
       const sessionState = useSessionStore.getState();
       const sessionMetadata = sessionState.currentSession?.session_id === sessionId
@@ -2656,6 +2659,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(outgoingMediaItems ? { media_items: outgoingMediaItems } : {}),
           ...(outgoingFiles ? { files: outgoingFiles } : {}),
           mode: outgoingMode,
+          ...(modeOption ? { chat_mode_option: modeOption } : {}),
           ...useSessionStore.getState().getOutgoingModelParams(sessionId),
           ...workContext,
           skills: selectedSkillsForRequest,

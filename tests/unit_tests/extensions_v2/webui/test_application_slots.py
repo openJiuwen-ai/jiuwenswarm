@@ -152,6 +152,7 @@ def test_session_slot_still_requires_a_chat_id(slot_id: str) -> None:
         "application.menu.main",
         "task.function",
         "task.function.main",
+        "conversation.input.mode.menu",
         "task.mode.menu",
         "task.mode.main",
     ],
@@ -533,10 +534,11 @@ async def test_gateway_forwards_the_socket_id(monkeypatch) -> None:
     assert captured["session_id"] is None
 
 
-def test_task_mode_menu_and_main_root_validation() -> None:
+@pytest.mark.parametrize("menu_slot", ["task.mode.menu", "conversation.input.mode.menu"])
+def test_task_mode_menu_and_main_root_validation(menu_slot: str) -> None:
     from jiuwenswarm.extensions_v2.webui.schema import validate_request
 
-    menu_target = RenderTarget("", "task.mode.menu", "pkg.dataswarm", "data-mode", connection_id="sock-1")
+    menu_target = RenderTarget("", menu_slot, "pkg.dataswarm", "data-mode", connection_id="sock-1")
     main_target = RenderTarget("", "task.mode.main", "pkg.dataswarm", "data-mode", connection_id="sock-1")
     other_target = RenderTarget("", "task.function", "pkg.dataswarm", "data-mode", connection_id="sock-1")
 
