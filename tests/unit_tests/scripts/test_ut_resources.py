@@ -172,6 +172,16 @@ def test_document_and_selector_changes_combine_regressions(select_changes):
     }) == BASELINE | DOCUMENT_TESTS | SELECTOR_TESTS
 
 
+def test_document_source_prefix_keeps_regressions_on_full_fallback(select_changes):
+    rules = json.loads((ROOT / 'scripts/ut_selection.json').read_text(encoding='utf-8'))
+    rules['features']['documentation-tools']['sources'].append('scripts/doc-tools/')
+    assert select_changes({'scripts/ut_selection.json': json.dumps(rules).encode()}) == BASELINE | SELECTOR_TESTS
+
+    tool = 'scripts/doc-tools/render.py'
+    assert select_changes({tool: b'# New tool'}) == BASELINE | DOCUMENT_TESTS
+    assert select_changes({'.unknown.yaml': b'{}', tool: b'# Updated tool'}) == FULL | {DOCUMENT_TEST_ROOT}
+
+
 def test_missing_document_regression_runs_full_suite(select_changes):
     assert select_changes({
         '.agents/skills/jw-design/scripts/sync_documents.py': b'# Updated tool',

@@ -98,7 +98,7 @@ def select(base_ref: str) -> list[str]:
     def full(reason: str) -> list[str]:
         paths = fallback(reason)
         if any(
-            path in document_sources
+            matches(path, document_sources)
             or path.startswith(('.agents/skills/jw-design/scripts/', f'{DOCUMENT_TEST_ROOT}/'))
             for path in changed
         ):
