@@ -63,16 +63,106 @@ async function enterText(element, text) {
   });
 }
 
-async function openDrawer(root) {
+async function openIntervalDrawer(root, drawerMeta = meta) {
   const submitted = [];
   await render(root, React.createElement(HeartbeatTaskDrawer, {
-    mode: 'create', initial: emptyHeartbeatTaskForm(meta), meta, submitting: false, error: null,
+    mode: 'create', initial: emptyHeartbeatTaskForm(drawerMeta), meta: drawerMeta, submitting: false, error: null,
     onSubmit: (form) => submitted.push(form), onCancel: () => {},
   }));
   await enterText(document.querySelector('[data-testid="heartbeat-panel-name-input"]'), 'hb003-单次任务');
   await enterText(document.querySelector('[data-testid="heartbeat-panel-prompt-textarea"]'), '获取一个1-5范围随机数');
+  return submitted;
+}
+
+async function openDrawer(root) {
+  const submitted = await openIntervalDrawer(root);
   await click(document.querySelector('[data-testid="heartbeat-panel-schedule-tab"][data-variant="once"]'));
   return submitted;
+}
+
+test('clearing a heartbeat run limit keeps the field editable and requires a replacement', async () => {
+  await withClock('UTC', async (root) => {
+    const submitted = await openIntervalDrawer(root);
+    const input = document.querySelector('[data-testid="heartbeat-panel-max-runs-input"]');
+    const toggle = document.querySelector('[data-testid="heartbeat-panel-max-runs-field"] [role="switch"]');
+    const submit = document.querySelector('[data-testid="heartbeat-panel-drawer-submit-btn"]');
+
+    await enterText(input, '');
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    assert.equal(input.disabled, false);
+    assert.equal(submit.disabled, true);
+    assert.ok(document.querySelector('[data-testid="heartbeat-panel-drawer-missing-fields"]').textContent
+      .includes(i18n.t('heartbeat.drawer.fieldMaxRuns')));
+
+    await enterText(input, '3');
+    await click(submit);
+    assert.deepEqual(submitted.map(form => form.maxRuns), [3]);
+
+    await click(toggle);
+    assert.equal(input.disabled, true);
+    await click(submit);
+    assert.equal(submitted[1].maxRuns, null);
+    await click(toggle);
+    assert.equal(input.value, String(meta.limits.default_max_runs));
+  });
+});
+
+test('an unlimited default can be switched to a finite run limit for a cron heartbeat', async () => {
+  await withClock('UTC', async (root) => {
+    const submitted = await openIntervalDrawer(root, { ...meta, limits: { ...meta.limits, default_max_runs: null } });
+    await click(document.querySelector('[data-testid="heartbeat-panel-schedule-tab"][data-variant="cron"]'));
+    await enterText(document.querySelector('[data-testid="heartbeat-panel-cron-input"]'), '0 9 * * *');
+    const input = document.querySelector('[data-testid="heartbeat-panel-max-runs-input"]');
+    const submit = document.querySelector('[data-testid="heartbeat-panel-drawer-submit-btn"]');
+    assert.equal(input.disabled, true);
+    await click(document.querySelector('[data-testid="heartbeat-panel-max-runs-field"] [role="switch"]'));
+    assert.equal(input.disabled, false);
+    assert.equal(input.value, '');
+    assert.equal(submit.disabled, true);
+    await enterText(input, '5');
+    await click(submit);
+    assert.equal(submitted[0].maxRuns, 5);
+  });
+});
+
+for (const [defaultMaxRuns, maxRuns] of [[10, 8], [null, 8], [10, null]]) {
+  test(`editing a heartbeat uses its saved limit ${maxRuns} over the default ${defaultMaxRuns}`, async () => {
+    await withClock('UTC', async (root) => {
+      const drawerMeta = { ...meta, limits: { ...meta.limits, default_max_runs: defaultMaxRuns } };
+      const initial = { ...emptyHeartbeatTaskForm(drawerMeta), name: '进度检查', prompt: '汇总进度', maxRuns };
+      const submitted = [];
+      await render(root, React.createElement(HeartbeatTaskDrawer, {
+        mode: 'edit', initial, meta: drawerMeta, submitting: false, error: null,
+        onSubmit: (form) => submitted.push(form.maxRuns), onCancel: () => {},
+      }));
+      const input = document.querySelector('[data-testid="heartbeat-panel-max-runs-input"]');
+      const toggle = document.querySelector('[data-testid="heartbeat-panel-max-runs-field"] [role="switch"]');
+      const submit = document.querySelector('[data-testid="heartbeat-panel-drawer-submit-btn"]');
+      assert.equal(toggle.getAttribute('aria-checked'), String(maxRuns === null));
+      assert.equal(input.disabled, maxRuns === null);
+      assert.equal(input.value, String(maxRuns ?? ''));
+      assert.equal(submit.disabled, false);
+
+      if (maxRuns === null) {
+        await click(submit);
+        assert.deepEqual(submitted, [null]);
+        return;
+      }
+
+      input.focus();
+      await enterText(input, '');
+      assert.equal(document.activeElement, input);
+      assert.equal(input.disabled, false);
+      assert.equal(toggle.getAttribute('aria-checked'), 'false');
+      assert.equal(submit.disabled, true);
+      await act(async () => submit.click());
+      assert.deepEqual(submitted, []);
+
+      await enterText(input, '3');
+      await click(submit);
+      assert.deepEqual(submitted, [3]);
+    });
+  });
 }
 
 test('UTC host opens the once calendar on Shanghai today across the month boundary (#5610)', async () => {
