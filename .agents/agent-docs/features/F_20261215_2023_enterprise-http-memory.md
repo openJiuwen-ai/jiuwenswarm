@@ -21,7 +21,7 @@ design_note: 按已明确的业务集群单实例和跨会话要求直接适配�
 
 ## 实现与决策
 
-沿用[内置记忆插件](F_20261123_1526_bundled-agent-memory.md)的装配、回调和卸载逻辑。个人版监听器绑定单一身份，生命周期随 AgentServer 进程结束。企业版单独部署服务，使用租户池已有三元组分配凭据。详见[记忆装配契约](../specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md)。
+沿用[内置记忆插件](../feature-impl/F_20261123_1526_bundled-agent-memory.md)的装配、回调和卸载逻辑。个人版监听器绑定单一身份，生命周期随 AgentServer 进程结束。企业版单独部署服务，使用租户池已有三元组分配凭据。详见[记忆装配契约](../specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md)。
 
 - 基线在启动工作区播种插件，业务租户首次进入时工作区没有安装记录。租户池创建 Manager 时按已配置的租户补种一次，保留显式关闭和卸载。
 - 同一集群下 Pod 共享 HTTP 地址。主体和凭据由宿主绑定，从插件配置传入的身份、URL 及个人密钥均不能切换租户。密钥由部署方提供，尚未接入 Manager Web 下发。

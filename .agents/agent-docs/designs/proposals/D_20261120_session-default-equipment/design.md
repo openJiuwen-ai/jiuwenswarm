@@ -43,7 +43,7 @@ path_date_note: 原稿 created 字段，仅保留原日精度；固定 Git ca01a
 
 # 全局默认装备：新会话自动挂载默认连接器
 
-> 对应 Issue：GitCode #6383（GitHub #11108）。方案已实现并通过端到端验证，实施记录见 `features/F_20261120_1534_session-default-equipment.md`。
+> 对应 Issue：GitCode #6383（GitHub #11108）。方案已实现并通过端到端验证，实施记录见 `feature-impl/F_20261120_1534_session-default-equipment.md`。
 
 ## 1. 问题
 
