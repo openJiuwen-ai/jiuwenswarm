@@ -23,6 +23,8 @@ export function useSettingsConfig() {
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
   const saveRevision = useRef(0);
+  const configLoaded = useRef(false);
+  const configRevision = useRef<string | undefined>(undefined);
   const confirmedUpdates = useRef(new Map<string, { revision: number; value: unknown }>());
   const reload = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     if (!isConnected) {
@@ -37,6 +39,8 @@ export function useSettingsConfig() {
     try {
       const next = await request<Record<string, unknown>>('config.get');
       if (id === requestId.current) {
+        configLoaded.current = true;
+        configRevision.current = typeof next?.config_revision === 'string' ? next.config_revision : undefined;
         const visible: Record<string, unknown> = {
           moa_verifier_interval: DEFAULT_MOA_VERIFIER_INTERVAL,
           moa_execution_score_threshold: 0.5,
@@ -48,6 +52,7 @@ export function useSettingsConfig() {
         visible.kv_cache_affinity_enabled = String(affinity?.enabled ?? false);
         delete visible.moa_jev_api_key;
         delete visible.moa_jev_api_key_clear;
+        delete visible.config_revision;
         // A reconnect read that began before a save must not overwrite the confirmed write.
         for (const [key, update] of confirmedUpdates.current) {
           if (update.revision > revisionAtLoad) visible[key] = update.value;
@@ -64,7 +69,11 @@ export function useSettingsConfig() {
         setTeamSessionControlConfig(visible);
       }
     } catch (loadError) {
-      if (id === requestId.current) setError(loadError instanceof Error ? loadError.message : String(loadError));
+      if (id === requestId.current) {
+        configLoaded.current = false;
+        configRevision.current = undefined;
+        setError(loadError instanceof Error ? loadError.message : String(loadError));
+      }
     } finally {
       if (id === requestId.current) setLoading(false);
     }
@@ -84,15 +93,21 @@ export function useSettingsConfig() {
   }, [reload]);
   const save = useCallback(
     async (updates: Record<string, string>, operation: string) => {
-      const payload = buildConfigSavePayload(updates);
+      if (!configLoaded.current) {
+        // Saving while the backend configuration never loaded would write
+        // defaults over models/.env; force a reload before any write.
+        throw new Error(t('app.configError'));
+      }
+      const payload = buildConfigSavePayload(updates, configRevision.current);
       const result = await saveQueue.enqueue(operation, () => {
         for (const key of ['moa_execution_score_threshold', 'moa_proposal_score_threshold']) {
           if (key in updates && parseCollaborationScoreThreshold(updates[key]) === undefined) {
             throw new Error(t('settingsPanel.multiModelCollaboration.errors.scoreInvalid'));
           }
         }
-        return request<{ kv_cache_affinity_status?: unknown }>('config.save_all', payload, { timeoutMs: 600_000 });
+        return request<{ kv_cache_affinity_status?: unknown; config_revision?: unknown }>('config.save_all', payload, { timeoutMs: 600_000 });
       });
+      if (typeof result?.config_revision === 'string') configRevision.current = result.config_revision;
       if ('memory_portal_enabled' in payload.config) setMemoryEnabled(payload.config.memory_portal_enabled);
       if ('team_organization_ui_enabled' in payload.config) {
         setTeamOrganizationUiEnabled(payload.config.team_organization_ui_enabled);

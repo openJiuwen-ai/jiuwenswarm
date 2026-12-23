@@ -20,6 +20,7 @@ gateway 拆分：ConfigAdapter（AgentServer 进程）复用这些成熟实现�
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.metadata
 import importlib.util
 import inspect
@@ -303,6 +304,41 @@ class ConfigApplyResult:
 
 # .env 路径（调用方可 monkeypatch 本模块属性以隔离测试）
 ENV_FILE = get_env_file()
+
+
+def _config_revision() -> str:
+    """Content digest of the persisted config files (config.yaml + .env)."""
+    digest = hashlib.sha256()
+    for path in (ENV_FILE.with_name("config.yaml"), ENV_FILE):
+        digest.update(b"file:" + str(path).encode("utf-8") + b"\0")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"<missing>")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _refuse_default_snapshot_overwrite(config_params: dict[str, Any]) -> None:
+    """Reject a full-set of config keys that would blank credentials/endpoints.
+
+    A client that never received ``config.get`` builds a payload from built-in
+    defaults; saving it would overwrite every non-empty setting with "". Such
+    a payload covers the whole known key set instead of a user edit.
+    """
+    mapped = set(CONFIG_SET_ENV_MAP)
+    if not mapped or not mapped.issubset(config_params):
+        return
+    cleared: list[str] = []
+    for key, env_key in CONFIG_SET_ENV_MAP.items():
+        value = config_params.get(key)
+        if value in (None, "") and (os.getenv(env_key) or "").strip():
+            cleared.append(key)
+    if cleared:
+        raise ConfigPanelBadRequest(
+            "refusing to overwrite existing configuration with default/empty values: "
+            + ", ".join(sorted(cleared)[:8])
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -2225,7 +2261,7 @@ async def config_get_handler(
         payload.setdefault("enable_free_models", "false")
         payload.setdefault("design_generation_video_gen", "")
         payload.setdefault("design_generation_visual_gen", "")
-    await channel.send_response(ws, req_id, ok=True, payload=payload)
+    await channel.send_response(ws, req_id, ok=True, payload={**payload, "config_revision": _config_revision()})
 
 
 async def config_set_handler(
@@ -2338,6 +2374,15 @@ async def config_save_all_handler(
         await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
         return
 
+    expected_revision = params.get("config_revision")
+    if isinstance(expected_revision, str) and expected_revision and expected_revision != _config_revision():
+        await channel.send_response(
+            ws, req_id, ok=False,
+            error="configuration changed on disk; refresh and retry",
+            code="CONFLICT",
+        )
+        return
+
     env_updates: dict[str, str] = {}
     yaml_updated: list[str] = []
     models_count: int | None = None
@@ -2346,6 +2391,12 @@ async def config_save_all_handler(
         new_models: list[dict[str, Any]] | None = None
         if "models" in params:
             new_models = build_models_defaults_from_frontend(params.get("models"))
+            if not new_models:
+                existing_models = get_default_models(get_config_raw())
+                if existing_models:
+                    raise ConfigPanelBadRequest(
+                        "refusing to replace configured models with an empty list"
+                    )
         login_model_settings: dict[str, int | None] | None = None
         if "login_model_settings" in params:
             login_model_settings = parse_login_model_settings(params.get("login_model_settings"))
@@ -2361,6 +2412,7 @@ async def config_save_all_handler(
             config_params["agents"] = params.get("agents")
         if "team" in params:
             config_params["team"] = params.get("team")
+        _refuse_default_snapshot_overwrite(config_params)
 
         before_affinity = get_affinity_status(resolve_env_vars(get_config_raw()))
         affinity_value = config_params.pop("kv_cache_affinity_enabled", None)
@@ -2429,6 +2481,7 @@ async def config_save_all_handler(
             "updated": [k for k, e in CONFIG_SET_ENV_MAP.items() if e in env_updates] + yaml_updated,
             "applied_without_restart": applied_without_restart,
             "models_count": models_count,
+            "config_revision": _config_revision(),
         }
         if new_models is not None or affinity_requested is not None:
             payload["kv_cache_affinity_status"] = status

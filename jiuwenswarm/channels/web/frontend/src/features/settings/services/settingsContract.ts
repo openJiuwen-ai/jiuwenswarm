@@ -430,8 +430,15 @@ export async function addPermissionToolIfUnique(
   return 'added';
 }
 
-export function buildConfigSavePayload(updates: Record<string, string>): { config: Record<string, string> } {
-  return { config: normalizeSettingsConfigUpdates(updates) };
+export function buildConfigSavePayload(
+  updates: Record<string, string>,
+  configRevision?: string,
+): { config: Record<string, string>; config_revision?: string } {
+  const payload: { config: Record<string, string>; config_revision?: string } = {
+    config: normalizeSettingsConfigUpdates(updates),
+  };
+  if (configRevision) payload.config_revision = configRevision;
+  return payload;
 }
 
 export function buildModelsSavePayload(models: ModelEntry[]): Record<string, unknown> {
