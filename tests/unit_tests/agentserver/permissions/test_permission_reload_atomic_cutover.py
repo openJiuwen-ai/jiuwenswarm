@@ -227,7 +227,7 @@ async def test_outer_reservation_balances_on_delegation_failure(failure):
     async def terminal(_request, _inputs):
         raise failure
 
-    async def evict():
+    async def evict(*_args, **_kwargs):
         observed.append(child._active_session_ids.get("session-a", 0))
 
     child.process_message_impl = terminal

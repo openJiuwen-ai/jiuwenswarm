@@ -578,9 +578,33 @@ async def test_idle_eviction_keeps_adapter_with_live_subagents() -> None:
 async def test_idle_eviction_removes_adapter_without_live_subagents() -> None:
     parent, child = _make_subagent_adapter(None)
 
-    await getattr(parent, "_evict_idle_session_adapters")()
+    evicted = await getattr(parent, "_evict_idle_session_adapters")()
 
+    assert evicted == 1
     assert child.cleaned is True
+    assert getattr(parent, "_session_adapters") == {}
+
+
+@pytest.mark.asyncio
+async def test_idle_eviction_honors_explicit_batch_size() -> None:
+    children = {f"sess_{index}": _IdleChildAdapter() for index in range(5)}
+    parent = _make_adapter(
+        _is_session_scoped_adapter=False,
+        _session_adapters=dict(children),
+        _session_adapter_locks={},
+        _session_adapter_last_used={sid: 1.0 for sid in children},
+        _session_adapter_versions={sid: 1 for sid in children},
+        _session_adapter_reload_failures={},
+        SESSION_ADAPTER_EVICT_BATCH_SIZE=3,
+        SESSION_ADAPTER_IDLE_TTL_SEC=1.0,
+    )
+
+    default_evicted = await getattr(parent, "_evict_idle_session_adapters")()
+    assert default_evicted == 3
+    assert len(getattr(parent, "_session_adapters")) == 2
+
+    sweep_evicted = await getattr(parent, "evict_idle_session_adapters")(batch_size=32)
+    assert sweep_evicted == 2
     assert getattr(parent, "_session_adapters") == {}
 
 
