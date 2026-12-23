@@ -1527,7 +1527,7 @@ def _win32_processes_locking_files(paths: Sequence[Path]) -> list[tuple[int, str
     """
     if sys.platform != "win32":
         return []
-    files = [str(p) for p in paths if p is not None]
+    files = [str(extended_path(p)) for p in paths if p is not None]
     if not files:
         return []
     try:
