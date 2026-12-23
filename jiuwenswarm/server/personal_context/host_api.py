@@ -800,6 +800,7 @@ class PersonalContextHostAPI:
         self._vision_selection_revision = 0
         self._maintenance_foreground_busy = foreground_busy or (lambda: False)
         self._maintenance_open = True
+        self._manual_maintenance_admissions: set[asyncio.Task[dict[str, object]]] = set()
         self._maintenance_driver: asyncio.Task[None] | None = None
         self._maintenance_wake = asyncio.Event()
         self._refresh_error_language()
@@ -863,6 +864,11 @@ class PersonalContextHostAPI:
         return maintenance_control.bind_host(self._personal_context)
 
     def _set_maintenance_access(self, enabled: bool) -> Any | None:
+        if not enabled:
+            # A request waiting on disk before shutdown must not enter a later, reopened runtime.
+            for admission in self._manual_maintenance_admissions:
+                admission.cancel()
+            self._manual_maintenance_admissions.clear()
         maintenance = self._maintenance_host()
         if maintenance is not None:
             maintenance.set_access(
@@ -921,7 +927,22 @@ class PersonalContextHostAPI:
             _raise_host_error("Core has no knowledge maintenance capability", reason="maintenance_unavailable")
         # Optional admission performs disk I/O and must not own the Host lock
         # used to start or finish ordinary collection.
-        return await self._begin_knowledge_maintenance(maintenance, automatic=False)
+        admission = asyncio.create_task(
+            self._begin_knowledge_maintenance(maintenance, automatic=False),
+            name="personal-context-manual-maintenance-admission",
+        )
+        self._manual_maintenance_admissions.add(admission)
+        try:
+            return await admission
+        except asyncio.CancelledError:
+            caller = asyncio.current_task()
+            if admission not in self._manual_maintenance_admissions and caller is not None and not caller.cancelling():
+                _raise_host_error(
+                    "PersonalContext maintenance was disabled during admission", reason="maintenance_disabled"
+                )
+            raise
+        finally:
+            self._manual_maintenance_admissions.discard(admission)
 
     async def stop_knowledge_maintenance(self) -> dict[str, object]:
         maintenance = self._maintenance_host()

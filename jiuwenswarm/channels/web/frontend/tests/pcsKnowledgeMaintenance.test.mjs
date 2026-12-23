@@ -9,6 +9,38 @@ import { createRoot } from 'react-dom/client';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
+test('maintenance commands share the configuration write timeout without extending read-only polling', async () => {
+  const target = new URL('../node_modules/.cache/pcs-maintenance-test/api.mjs', import.meta.url);
+  const requests = [];
+  await build({
+    entryPoints: ['src/services/personalContextApi.ts'], outfile: fileURLToPath(target),
+    bundle: true, packages: 'external', platform: 'node', format: 'esm',
+    plugins: [{
+      name: 'maintenance-request-spy',
+      setup(plugin) {
+        plugin.onResolve({ filter: /^\.\/webClient$/ }, () => ({ path: 'client', namespace: 'rpc' }));
+        plugin.onLoad({ filter: /.*/, namespace: 'rpc' }, () => ({
+          contents: 'export const webClient = {}; export const webRequest = (...args) => globalThis.__pcsMaintenanceRequests.push(args);',
+        }));
+      },
+    }],
+  });
+  globalThis.__pcsMaintenanceRequests = requests;
+  try {
+    const { pcApi } = await import(target.href);
+    await pcApi.startKnowledgeMaintenance();
+    await pcApi.stopKnowledgeMaintenance();
+    await pcApi.getKnowledgeMaintenance();
+    assert.deepEqual(requests, [
+      ['personal_context.runtime.patch_config', { maintenance_action: 'start' }, { timeoutMs: 90000 }],
+      ['personal_context.runtime.patch_config', { maintenance_action: 'stop' }, { timeoutMs: 90000 }],
+      ['personal_context.runtime.status', { maintenance_only: true }],
+    ]);
+  } finally {
+    delete globalThis.__pcsMaintenanceRequests;
+  }
+});
+
 test('maintenance shows only the summary until expanded and uses independent actions', async () => {
   const output = new URL('../node_modules/.cache/pcs-maintenance-test/', import.meta.url);
   await mkdir(output, { recursive: true });
@@ -154,6 +186,15 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.equal(startOnPeriodicCard('periodic').disabled, true);
     assert.equal(element('stop').closest('[data-kind]').dataset.variant, 'manual-active');
 
+    // Some status versions can reference the same task in both fields.
+    override = { supported: true, enabled: true, automatic: true,
+      running: { id: 'manual-active', kind: 'manual', status: 'running' },
+      manual: { id: 'manual-active', kind: 'manual', status: 'queued' } };
+    await act(async () => { poll(); });
+    assert.equal(document.querySelectorAll('article[data-variant="manual-active"]').length, 1);
+    assert.equal(element('action').disabled, false); // The duplicate projection is not a second queued run.
+    assert.equal(element('stop').closest('article').dataset.variant, 'manual-active');
+
     override = { supported: true, enabled: true, automatic: true,
       running: { id: 'periodic-active', kind: 'periodic', status: 'running' },
       history: [{ id: 'past-periodic', kind: 'periodic', status: 'completed' }] };
@@ -288,6 +329,37 @@ test('maintenance shows only the summary until expanded and uses independent act
     assert.equal(element('action').disabled, true);
     assert.match(document.querySelector('[role="status"]').textContent, /上次读取的维护状态/);
     pendingRead = undefined;
+    // An action response may be lost after acceptance. Read status; never re-send the mutation.
+    let commands = 0;
+    globalThis.__knowledgeMaintenanceTestApi.startKnowledgeMaintenance = async () => {
+      commands += 1;
+      override = { ...view(false), manual: { id: 'accepted-request', kind: 'manual', status: 'queued' } };
+      throw Error('lost response');
+    };
+    override = view(false);
+    await act(async () => { poll(); });
+    await click('action');
+    assert.equal(commands, 1);
+    assert.ok(document.querySelector('article[data-variant="accepted-request"]'));
+    assert.equal(element('action').disabled, true);
+    override = view(false);
+    await act(async () => { poll(); });
+    let unreadable = false;
+    const originalRead = globalThis.__knowledgeMaintenanceTestApi.getKnowledgeMaintenance;
+    globalThis.__knowledgeMaintenanceTestApi.getKnowledgeMaintenance = async () => {
+      if (unreadable) throw Error('lost status');
+      return originalRead();
+    };
+    unreadable = true;
+    await click('action');
+    assert.equal(element('action').disabled, true);
+    await click('action');
+    assert.equal(commands, 2);
+    unreadable = false;
+    override = view(false);
+    await act(async () => { poll(); });
+    assert.equal(element('action').disabled, false);
+    globalThis.__knowledgeMaintenanceTestApi.getKnowledgeMaintenance = originalRead;
     const local = (day, hour, minute) => new Date(2026, 11, day, hour, minute).toISOString();
     const ended = local(23, 0, 1), started = local(22, 23, 59), queued = local(21, 12, 7);
     override = { ...view(false), history: [
