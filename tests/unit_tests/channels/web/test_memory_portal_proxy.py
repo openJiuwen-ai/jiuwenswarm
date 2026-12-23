@@ -646,6 +646,22 @@ def managed_listener(tmp_path, monkeypatch):
         manager.stop()
 
 
+def test_ensure_republishes_when_published_record_disappears(managed_listener):
+    """A removed publication must not leave a healthy listener undiscoverable.
+
+    The web-side stale cleanup (or any manual removal) can delete the record
+    while the publishing worker stays alive; the next Portal open has to
+    republish instead of trusting the stale in-memory handle.
+    """
+    managed, manager, server = managed_listener
+    started = manager.start({}, {})
+    port = int(started["base_url"].rsplit(":", 1)[1])
+    endpoints._endpoint_path().unlink()
+    assert endpoints.read_portal_port() is None
+    manager.ensure_portal_endpoint(started["base_url"], started["api_key"])
+    assert endpoints.read_portal_port() == port
+
+
 @pytest.mark.parametrize("failure", ["none", "permission", "lock"])
 def test_listener_discovery_failure_does_not_stop_memory(managed_listener, monkeypatch, caplog, failure):
     from filelock import Timeout

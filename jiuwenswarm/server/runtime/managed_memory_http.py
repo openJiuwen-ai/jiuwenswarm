@@ -425,7 +425,11 @@ class ManagedMemoryHttp:
                 raise ValueError("Built-in memory HTTP service is not running")
             if listener.url != base_url or listener.api_key != api_key:
                 raise ValueError("Built-in memory HTTP service has changed")
-            if self._portal_endpoint is None:
+            # A publication can vanish while this process stays alive (stale
+            # record cleanup, manual removal); the local Portal path re-checks
+            # is_current, and the managed path must converge the same way or a
+            # healthy listener stays undiscoverable until restart.
+            if self._portal_endpoint is None or not self._portal_endpoint.is_current():
                 self._portal_endpoint = _try_publish_portal_endpoint(listener.httpd.server_port)
             if self._portal_endpoint is None:
                 raise ValueError("Memory Portal endpoint is unavailable")

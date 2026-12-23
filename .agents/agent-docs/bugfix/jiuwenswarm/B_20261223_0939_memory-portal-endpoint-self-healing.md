@@ -36,6 +36,7 @@ files:
 - **身份校验契约不变**：仍然每个请求校验"记录的 pid + started 与操作系统观察一致且非 zombie"，只是验证手段增加了降级路径。
 - **owner 确认已死即收敛**：`psutil.NoSuchProcess`、OS 探测确认死亡、zombie 三种"确定性死亡"下，带 `generation` 守卫和文件锁删除残留记录（并发发布者写入的新记录因 generation 不同而幸存），下次 Portal open 自然重新发布，发现路径自愈。started 不匹配（可能是 WSL 时钟伪差）仍保守拒绝、不清理。
 - **删除前 OS 仲裁**：psutil 的进程内状态已被观察到会损坏、可能把活进程误报为死亡/僵尸，因此所有"确定性死亡"判定都经 OS 直接探测交叉确认后才执行不可逆的记录删除；OS 探测到 owner 存活且 started 匹配则直接恢复服务，OS 探测不可用则保守拒绝并保留记录。
+- **发布记录消失后打开必收敛**：`ensure_portal_endpoint`（managed 路径）原先只在内存句柄为 None 时重发布，记录被清理后健康的监听器在下次 Portal open 不会重新发布，代理持续 503 直到重启；现与 local 路径对称，增加 `is_current()` 检查，发布记录缺失/被覆盖时自动重发布。
 - **psutil 失效时降级到 OS 直接探测**：Linux 直接读 `/proc/<pid>/stat`（内核 ticks + boot_id，与发布时同源），macOS 通过 `/bin/ps -p <pid> -o lstart= -o state=`（绝对路径规避 PATH 依赖，`LC_ALL=C` 固定输出格式，手动解析避免 locale 问题，秒级精度用 ±2 秒容差比对）；OS 探测确认存活即放行，web 进程无需重启。两种探测都不可用时保持拒绝并保留记录。
 - 内核计数器 token 只做精确相等，不与时间戳混比；类型不符、解析失败一律按无法验证处理。
 
@@ -44,7 +45,7 @@ files:
 ## 行为验证
 
 - 基线为 origin/develop `b2cebf33`（该基点已含前次可观测性修复 bde44179）。验证环境为 macOS（仓库 `.venv`）与 `python:3.11-slim` Linux 容器。
-- `tests/unit_tests/channels/web/test_memory_portal_proxy.py` 85 passed, 1 skipped：新增 owner 死亡清理并重发布恢复、psutil 谎报死亡时 OS 仲裁（存活恢复 / 确认死亡清理 / 探测不可用保留记录）、zombie owner 清理、psutil 失效存活 owner 经 OS 探测恢复、双探测皆不可用保守拒绝、容差比对等回归；原参数化 liveness 用例改写为新契约（死亡→清理、不匹配→保留拒绝、psutil 失效→OS 恢复）。
+- `tests/unit_tests/channels/web/test_memory_portal_proxy.py` 86 passed, 1 skipped（含 managed 路径发布记录消失后 open 重发布收敛回归）：新增 owner 死亡清理并重发布恢复、psutil 谎报死亡时 OS 仲裁（存活恢复 / 确认死亡清理 / 探测不可用保留记录）、zombie owner 清理、psutil 失效存活 owner 经 OS 探测恢复、双探测皆不可用保守拒绝、容差比对等回归；原参数化 liveness 用例改写为新契约（死亡→清理、不匹配→保留拒绝、psutil 失效→OS 恢复）。
 - Linux 容器定向验证发布/读取往返（内核 ticks token）、死 owner 清理、psutil 失效降级 7 用例 PASSED。
 - 真实环境（本机 jiuwenswarm 实例）：正常记录下代理请求穿透到 Portal（Portal 返回自身会话鉴权 401，非 503）；手工构造死 pid 残留记录后，一次代理请求即触发 `Removed stale Memory Portal endpoint record (pid=..., port=...)` 告警并删除残留文件，恢复真实记录后代理恢复正常。
 - 遗留：psutil 进程内状态损坏的底层原因仍未定位（本次修复使其不再影响可用性）；Windows 无 OS 级降级探测，维持保守拒绝。
