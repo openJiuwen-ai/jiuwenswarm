@@ -22,50 +22,57 @@ async def handle_recommendation(ctx: RequestContext) -> None:
     result = None
     try:
         try:
-            from jiuwenswarm.enterprise import is_enterprise
-
-            if is_enterprise():
-                from jiuwenswarm.common.config import get_config
-                from jiuwenswarm.common.recommendation_config_source import (
-                    begin_recommendation_snapshot,
-                )
-                from jiuwenswarm.enterprise.config.config_provider import (
-                    resolve_agent_config,
-                )
-
-                resolved = await resolve_agent_config(
-                    get_config() or {}, request=request
-                )
-                recommendation_turn = begin_recommendation_snapshot(
-                    resolved.config if isinstance(resolved.config, dict) else None
-                )
-            from jiuwenswarm.server.runtime.recommendation_host import (
-                active_recommendation_host,
+            from jiuwenswarm.enterprise.config.preferred_language import (
+                bind_preferred_language,
             )
 
-            host = active_recommendation_host()
-            if host is None:
-                await ctx.sink.send_response(
-                    AgentResponse(
-                        request_id=request.request_id,
-                        channel_id=request.channel_id,
-                        ok=False,
-                        payload={
-                            "error": "recommendation host is not active",
-                            "code": "SERVICE_UNAVAILABLE",
-                        },
-                        metadata=request.metadata,
+            # Welcome-page cards follow the caller's UI language, which
+            # enterprise resolves from the request memo rather than yaml.
+            async with bind_preferred_language(request):
+                from jiuwenswarm.enterprise import is_enterprise
+
+                if is_enterprise():
+                    from jiuwenswarm.common.config import get_config
+                    from jiuwenswarm.common.recommendation_config_source import (
+                        begin_recommendation_snapshot,
                     )
+                    from jiuwenswarm.enterprise.config.config_provider import (
+                        resolve_agent_config,
+                    )
+
+                    resolved = await resolve_agent_config(
+                        get_config() or {}, request=request
+                    )
+                    recommendation_turn = begin_recommendation_snapshot(
+                        resolved.config if isinstance(resolved.config, dict) else None
+                    )
+                from jiuwenswarm.server.runtime.recommendation_host import (
+                    active_recommendation_host,
                 )
-                return
-            result = await host.handle(
-                action=action,
-                params=params,
-                session_id=str(
-                    request.session_id or params.get("session_id") or ""
-                ),
-                request_id=str(request.request_id or ""),
-            )
+
+                host = active_recommendation_host()
+                if host is None:
+                    await ctx.sink.send_response(
+                        AgentResponse(
+                            request_id=request.request_id,
+                            channel_id=request.channel_id,
+                            ok=False,
+                            payload={
+                                "error": "recommendation host is not active",
+                                "code": "SERVICE_UNAVAILABLE",
+                            },
+                            metadata=request.metadata,
+                        )
+                    )
+                    return
+                result = await host.handle(
+                    action=action,
+                    params=params,
+                    session_id=str(
+                        request.session_id or params.get("session_id") or ""
+                    ),
+                    request_id=str(request.request_id or ""),
+                )
         except Exception as exc:
             logger.exception("[AgentHTTPServer] recommendation request failed")
             await ctx.sink.send_response(

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from concurrent.futures import Future
 
@@ -32,8 +33,14 @@ def _announce_durable_completion(
     """
 
     loop = asyncio.get_running_loop()
+    # History completion is announced from the writer thread, after the chat
+    # request has unbound tenant and UI language. Keep both for pool refresh.
+    request_context = contextvars.copy_context()
 
     def announce() -> None:
+        request_context.run(_announce_in_request_context)
+
+    def _announce_in_request_context() -> None:
         task = loop.create_task(WebSocketGatewayPushTransport().send_push({
             "channel_id": "",
             "session_id": session_id,
