@@ -262,8 +262,9 @@ def sync_team_observability() -> None:
 
     The Web trajectory store is an independent fan-out owned by
     ``sync_trajectory_runtime``; Team tracing keeps its own demand so
-    shutting down Team alone preserves another runtime's sink. Disabling the
-    global trajectory setting stops the shared sink regardless of its owners.
+    shutting down Team alone preserves another runtime's sink. The store
+    records unconditionally: only every owner shutting down stops the shared
+    sink, not a config switch.
 
     Evolution also requests the provider when the explicit switch is
     disabled, as a capture-only demand that never opens the export gate.
@@ -283,12 +284,12 @@ def _sync_team_observability_locked() -> None:
     evolution_requested = get_skill_evolution_enabled(
         config
     ) or get_symphony_evolution_enabled(config)
-    # The Web trajectory store needs the provider exactly like single-Agent
-    # does: spans must be captured so the record processor can fan them out to
-    # the SQLite sink. ``trajectory_ui.enabled`` therefore also pulls the
-    # provider up — but only as a capture demand. Evolution is a capture
-    # demand too: it reads spans through ``TrajectorySpanProcessor``, never
-    # the exporter. Only the explicit switch opens the export gate.
+    # The Web trajectory store records unconditionally: its resolved settings
+    # always hold a capture demand, so the provider is up even with every
+    # explicit switch off — capture only, the export gate stays closed.
+    # Evolution is a capture demand too: it reads spans through
+    # ``TrajectorySpanProcessor``, never the exporter. Only the explicit
+    # switch opens the export gate.
     export_wanted = is_observability_enabled(section)
     want_enabled = export_wanted or trajectory_settings.enabled or evolution_requested
 

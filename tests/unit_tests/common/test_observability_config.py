@@ -372,6 +372,9 @@ class TestTemplateMigration:
         template = yaml.safe_load(_TEMPLATE.read_text(encoding="utf-8"))
         section = template["observability"]
 
-        assert section["enabled"] is True
+        # The shipped default keeps the export gate closed: a default install
+        # records trajectories into SQLite only and writes no jsonl/OTLP.
+        # Existing deployments keep their own explicit value on migration.
+        assert section["enabled"] is False
         assert "team" not in section
         assert "agent" not in section

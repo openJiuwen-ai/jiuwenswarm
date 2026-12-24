@@ -119,8 +119,14 @@ def test_agent_ttse_enables_observability_without_manual_switch(monkeypatch):
     assert agent_observability._agent_observability_active is True
 
 
-def test_agent_ttse_disabled_does_not_enable_observability_alone(monkeypatch):
-    shutdown_calls = []
+def test_agent_provider_comes_up_capture_only_for_the_always_on_store(monkeypatch):
+    """No export or evolution demand: the unconditional store still acquires.
+
+    The trajectory data plane records every session, so the provider is up
+    even with every explicit switch off — capture-only, export gate closed.
+    """
+    acquired = []
+    runtime_settings = []
     monkeypatch.setattr(
         agent_observability,
         "get_config",
@@ -135,20 +141,21 @@ def test_agent_ttse_disabled_does_not_enable_observability_alone(monkeypatch):
     monkeypatch.setattr(
         agent_observability,
         "acquire_observability",
-        lambda config, **kwargs: (_ for _ in ()).throw(AssertionError("should not acquire")),
+        lambda config, export=True: acquired.append((config, export)) or False,
     )
-
-    def _fake_shutdown() -> None:
-        shutdown_calls.append(True)
-        agent_observability._agent_observability_active = False
-
-    monkeypatch.setattr(agent_observability, "shutdown_agent_observability", _fake_shutdown)
-    agent_observability._agent_observability_active = True
+    monkeypatch.setattr(
+        agent_observability,
+        "sync_trajectory_runtime",
+        lambda settings, **kwargs: runtime_settings.append((settings, kwargs)),
+    )
 
     agent_observability.sync_agent_observability()
 
-    assert shutdown_calls == [True]
-    assert agent_observability._agent_observability_active is False
+    assert len(acquired) == 1
+    assert acquired[0][1] is False
+    assert runtime_settings[0][0].enabled is True
+    assert runtime_settings[0][1] == {"demand": "agent"}
+    assert agent_observability._agent_observability_active is True
 
 
 def test_team_symphony_capture_enables_observability_without_manual_switch(
@@ -202,14 +209,10 @@ def test_team_evolution_enables_observability_without_manual_switch(monkeypatch)
     assert team_manager._observability_active is True
 
 
-def test_team_observability_can_be_disabled_without_evolution_demand(monkeypatch):
-    releases = []
-    team_manager._observability_active = True
-    monkeypatch.setattr(
-        team_manager.team_observability,
-        "release_observability",
-        lambda: releases.append("team"),
-    )
+def test_team_provider_comes_up_capture_only_for_the_always_on_store(monkeypatch):
+    """Team acquires capture-only for the unconditional store, export gated."""
+    acquired = []
+    runtime_settings = []
     monkeypatch.setattr(
         team_manager,
         "get_config",
@@ -218,10 +221,24 @@ def test_team_observability_can_be_disabled_without_evolution_demand(monkeypatch
             "observability": {"enabled": False},
         },
     )
+    monkeypatch.setattr(
+        team_manager.team_observability,
+        "acquire_observability",
+        lambda config, export=True: acquired.append((config, export)) or False,
+    )
+    monkeypatch.setattr(
+        team_manager,
+        "sync_trajectory_runtime",
+        lambda settings, **kwargs: runtime_settings.append((settings, kwargs)),
+    )
 
     team_manager.sync_team_observability()
 
-    assert releases == ["team"]
+    assert len(acquired) == 1
+    assert acquired[0][1] is False
+    assert runtime_settings[0][0].enabled is True
+    assert runtime_settings[0][1] == {"demand": "team"}
+    assert team_manager._observability_active is True
 
 
 def test_agent_explicit_switch_still_exports_alongside_evolution(monkeypatch):
@@ -305,9 +322,9 @@ def test_trajectory_ui_is_an_additive_agent_provider_demand(monkeypatch, tmp_pat
     assert agent_observability._agent_observability_active is True
 
 
-def test_disabled_trajectory_runtime_is_stopped_while_exporters_remain_active(
-    monkeypatch,
-):
+def test_legacy_trajectory_switch_no_longer_stops_the_sink(monkeypatch):
+    """A disabled trajectory_ui switch keeps the sink on; export still follows
+    the explicit observability switch."""
     runtime_settings = []
     monkeypatch.setattr(
         agent_observability,
@@ -334,7 +351,7 @@ def test_disabled_trajectory_runtime_is_stopped_while_exporters_remain_active(
     assert acquired_export == [True]  # the explicit switch still exports
 
     assert len(runtime_settings) == 1
-    assert runtime_settings[0][0].enabled is False
+    assert runtime_settings[0][0].enabled is True
     assert runtime_settings[0][1] == {"demand": "agent"}
     assert agent_observability._agent_observability_active is True
 
@@ -477,8 +494,8 @@ def test_team_trajectory_ui_starts_sink_and_acquires_provider(monkeypatch, tmp_p
     assert team_manager._observability_active is True
 
 
-def test_team_trajectory_disabled_stops_sink(monkeypatch, tmp_path):
-    """Team trajectory disabled stops the sink without releasing the provider."""
+def test_team_legacy_trajectory_switch_no_longer_stops_the_sink(monkeypatch, tmp_path):
+    """Team keeps the sink on with the legacy switch off, provider demand kept."""
     runtime_settings = []
     team_manager._observability_active = True
     monkeypatch.setattr(
@@ -504,7 +521,7 @@ def test_team_trajectory_disabled_stops_sink(monkeypatch, tmp_path):
     team_manager.sync_team_observability()
 
     assert len(runtime_settings) == 1
-    assert runtime_settings[0][0].enabled is False
+    assert runtime_settings[0][0].enabled is True
     assert runtime_settings[0][1] == {"demand": "team"}
     assert team_manager._observability_active is True
 

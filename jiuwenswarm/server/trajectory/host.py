@@ -119,6 +119,21 @@ class TrajectoryHost:
 
         return load_trajectory_store_settings()
 
+    @staticmethod
+    def _diagnosis_enabled() -> bool:
+        """Return whether the trajectory read surface is switched on.
+
+        Recording is unconditional, so the store settings no longer carry a
+        usable gate. The ``trajectory_ui.diagnosis_enabled`` switch is the
+        single user-facing control for the diagnosis feature surface — the
+        entry, the diagnosis service and this read API — and reads answer
+        503 while it is off, exactly as they did when the mirrored
+        ``trajectory_ui.enabled`` flag gated them.
+        """
+        from jiuwenswarm.observability.config import is_trajectory_diagnosis_enabled
+
+        return is_trajectory_diagnosis_enabled()
+
     def reader_for(self, settings: Any) -> Any:
         """Return the reader bound to ``settings.database_path``."""
         if self._reader_override is not None:
@@ -151,13 +166,13 @@ class TrajectoryHost:
             elif method == ReqMethod.TRAJECTORY_BLOB_CLOSE:
                 payload = self._close_blob(params)
             elif method in _JSON_METHODS:
-                current = self.settings
-                if not current.enabled:
+                if not self._diagnosis_enabled():
                     raise TrajectoryQueryError(
                         "trajectory UI is disabled",
                         "TRAJECTORY_DISABLED",
                         503,
                     )
+                current = self.settings
                 payload = await self._query(method, params, current)
             else:
                 raise TrajectoryQueryError(

@@ -75,7 +75,7 @@ make check-genai-semconv
 
 挂载点在 `src/App.tsx`（`lazy(() => import('./features/trajectory/TrajectoryPanel'))`）；`featureConfig.ts` 是通过 `useSyncExternalStore` 暴露的开关，由实验设置写入。
 
-「启用轨迹诊断」（`trajectory_ui.diagnosis_enabled`）是唯一的实验设置开关：控制聊天头部的「诊断与归因」入口与轨迹数据录制。原先独立的「对话 / 轨迹」tab 已下线，轨迹浏览只在诊断页内提供。写入配置时会同步 `trajectory_ui.enabled`；后端 `load_trajectory_store_settings` 仍对二者取或，以兼容旧配置。只能诊断开启之后产生的记录；开关变更触发 `agent_runtime` 与 `web_ui` 热更新。
+「启用轨迹诊断」（`trajectory_ui.diagnosis_enabled`）是唯一的实验设置开关：只控制聊天头部的「诊断与归因」入口与诊断服务是否可用。原先独立的「对话 / 轨迹」tab 已下线，轨迹浏览只在诊断页内提供。SQLite 轨迹数据面恒记录，不再跟随此开关（后端 `load_trajectory_store_settings` 无条件启用，`trajectory_ui.enabled` 为兼容保留的旧键）；写入配置时只落 `diagnosis_enabled`。诊断与浏览覆盖全部已记录会话，不受开关历史影响。开关变更触发 `agent_runtime` 与 `web_ui` 热更新。
 
 ### 输入框停靠
 
