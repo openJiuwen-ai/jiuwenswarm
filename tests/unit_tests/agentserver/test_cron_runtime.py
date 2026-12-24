@@ -11,6 +11,7 @@ import time
 import pytest
 from openjiuwen.harness.tools.cron import CronToolContext
 from agent_gateway.cron.scheduler import CronSchedulerService
+from agent_gateway.runtime.cron.cron_job_mutations import build_cron_job
 from agent_gateway.runtime.cron.store import CronJob, CronJobStore
 
 from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import (
@@ -20,6 +21,14 @@ from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import (
 )
 from jiuwenswarm.agents.harness.common.tools.cron import cron_tools as cron_tools_module
 from jiuwenswarm.agents.harness.common.tools.cron.cron_tools import CronToolRoute, CronTools
+
+
+class _TestCronJobStore(CronJobStore):
+    """Test shim: gateway FileCronJobStore no longer exposes build_job."""
+
+    @staticmethod
+    def build_job(**kwargs):
+        return build_cron_job(**kwargs)
 
 
 class _TestableScheduler(CronSchedulerService):
@@ -122,7 +131,7 @@ def _setup_project_store(tmp_path, monkeypatch):
 def _make_cron_tools(tmp_path, monkeypatch) -> tuple[CronTools, _FakeGatewayPush]:
     push = _FakeGatewayPush()
     tools = CronTools(gateway_push=push, agent_client=object(), message_handler=object())
-    tools._local_store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    tools._local_store = _TestCronJobStore(path=tmp_path / "cron_jobs.json")
 
     async def _noop_reload() -> None:
         return None
@@ -227,7 +236,7 @@ async def test_ensure_scheduler_requires_message_handler() -> None:
 async def test_ensure_scheduler_never_starts_second_scheduler(tmp_path, monkeypatch) -> None:
     """Phase 4 单源收敛：AgentServer 不再启动第二个调度器（即使依赖齐备）。"""
     tools = CronTools(gateway_push=_FakeGatewayPush(), agent_client=object(), message_handler=object())
-    tools._local_store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    tools._local_store = _TestCronJobStore(path=tmp_path / "cron_jobs.json")
 
     scheduler = await tools.ensure_scheduler()
 
@@ -495,7 +504,7 @@ def _make_ack_cron_tools(tmp_path, monkeypatch, ack: dict) -> tuple[CronTools, l
 
     monkeypatch.setattr(cron_tools_module, "send_runtime_push", _send)
     tools = CronTools(agent_client=object(), message_handler=object())
-    tools._local_store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    tools._local_store = _TestCronJobStore(path=tmp_path / "cron_jobs.json")
     job = _make_job("job-live", name="live")
     monkeypatch.setattr(cron_tools_module, "_gateway_jobs_snapshots", {"user-a": {job.id: job}})
     return tools, payloads
