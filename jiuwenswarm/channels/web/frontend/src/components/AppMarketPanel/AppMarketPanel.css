@@ -482,25 +482,6 @@
   font-size: 13px;
 }
 
-.app-install__instructions {
-  border-top: 1px solid var(--color-border-default);
-  margin-top: 12px;
-  padding-top: 12px;
-  font-size: 13px;
-}
-
-.app-install__instructions pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  overflow: auto;
-  max-height: 27vh;
-  background: var(--color-tag-neutral-surface);
-  border-radius: 8px;
-  padding: 12px 16px;
-  margin: 12px 0;
-  line-height: 1.75;
-}
-
 .app-install-dialog {
   display: grid;
   gap: 20px;

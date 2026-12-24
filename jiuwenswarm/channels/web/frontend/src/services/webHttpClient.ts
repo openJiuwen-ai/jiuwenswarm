@@ -151,7 +151,7 @@ const ROUTES: Record<string, RouteRow> = {
   'app_market.pack': { verb: 'POST', path: '/app-market/pack', kind: 'unary' },
   'app_market.install': { verb: 'POST', path: '/app-market/install', kind: 'unary' },
   'app_market.install_status': { verb: 'POST', path: '/app-market/install-status', kind: 'unary' },
-  'app_market.install_confirm': { verb: 'POST', path: '/app-market/install-confirm', kind: 'unary' },
+  'app_market.check_env': { verb: 'POST', path: '/app-market/check-env', kind: 'unary' },
   'app_market.install_cancel': { verb: 'POST', path: '/app-market/install-cancel', kind: 'unary' },
   'assets.publish.prepare': { verb: 'POST', path: '/marketplace/asset-publish/prepare', kind: 'unary' },
   'assets.publish.commit': { verb: 'POST', path: '/marketplace/asset-publish/commit', kind: 'unary' },

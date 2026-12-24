@@ -273,7 +273,7 @@ test('app access switches save independently on the installed detail page', asyn
 test('market HTTP requests preserve job identity and instruction digests', () => {
   for (const action of [
     'list', 'instances', 'set_access', 'discover', 'mcp_call', 'mcp_tools', 'market_list', 'market_detail', 'install_dir_default',
-    'pack', 'install', 'install_status', 'install_confirm', 'install_cancel',
+    'pack', 'install', 'install_status', 'check_env', 'install_cancel',
   ]) {
     const params = { job_id: 'job', digest: 'revision' };
     const route = assembleWebRest(`app_market.${action}`, params, '/api/v1');
@@ -285,7 +285,7 @@ test('market HTTP requests preserve job identity and instruction digests', () =>
 
 for (const [language, code, key] of [
   ['zh', 'install_instructions_invalid', 'installInstructionsInvalid'],
-  ['en', 'install_instructions_changed', 'installInstructionsChanged'],
+  ['en', 'install_instructions_invalid', 'installInstructionsInvalid'],
 ]) {
   test(`installation failure ${code} uses the ${language} interface language`, async () => {
     await i18next.changeLanguage(language);
@@ -314,7 +314,7 @@ for (const [language, code, key] of [
   });
 }
 
-test('install status reconnects without resubmitting or losing the pending confirmation', async () => {
+test('install status reconnects without resubmitting', async () => {
   let reads = 0;
   const ctx = await mount(method => {
     if (method === 'app_market.market_list') {
@@ -326,12 +326,11 @@ test('install status reconnects without resubmitting or losing the pending confi
     if (method === 'app_market.install_status') {
       reads++;
       if (reads === 2) {
-        return { state: 'running', phase: 'awaiting_confirmation', instructions: { text: 'Setup', digest: 'v1' } };
+        return { state: 'running', phase: 'downloading' };
       }
       if (reads === 4) return { state: 'done', phase: 'done' };
       throw Object.assign(new Error('offline'), { code: 'WS_DISCONNECTED', retriable: true });
     }
-    if (method === 'app_market.install_confirm') return { accepted: true };
     return response(method);
   });
   try {
@@ -340,15 +339,14 @@ test('install status reconnects without resubmitting or losing the pending confi
     await click(find('app-market-install-dir').querySelector('button:last-child'));
     assert.match(find('app-market-install-progress').textContent, /Retrying/);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
-    assert.ok(find('app-market-install-confirm'));
+    assert.equal(find('app-market-install-confirm'), null);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
     assert.match(find('app-market-install-progress').textContent, /Retrying/);
-    await click(find('app-market-install-confirm'));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
     assert.equal(find('app-market-install-progress'), null);
     const requests = method => ctx.calls.filter(call => call.method === 'app_market.' + method);
     assert.equal(requests('install').length, 1);
-    assert.equal(requests('install_confirm').length, 1);
+    assert.equal(requests('install_confirm').length, 0);
     assert.equal(requests('install_cancel').length, 0);
     assert.deepEqual(requests('install_status').map(call => call.params.job_id), ['job', 'job', 'job', 'job']);
   } finally {
@@ -356,38 +354,18 @@ test('install status reconnects without resubmitting or losing the pending confi
   }
 });
 
-test('INSTALL.md is plain text and confirmation is bound to the pending job', async () => {
-  let confirmed = false;
-  const ctx = await mount(method => {
-    if (method === 'app_market.market_list') {
-      return { total: 1, items: [{ asset_id: 'app', display_name: 'App', public_latest_version: '1', tags: [] }] };
-    }
-    if (method === 'app_market.market_detail') return { asset_id: 'app', version: '1' };
-    if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
-    if (method === 'app_market.install') return { job_id: 'job' };
-    if (method === 'app_market.install_status') {
-      return confirmed ? { state: 'done', phase: 'done' } : {
-        state: 'running', phase: 'awaiting_confirmation', instructions: { text: '<b>Setup</b>', digest: 'v1' },
-      };
-    }
-    if (method === 'app_market.install_confirm') {
-      confirmed = true;
-      return { accepted: true };
-    }
-    return response(method);
-  });
+test('pending applications open a check session without starting the app', async () => {
+  const checks = [];
+  const ctx = await mount(method => method === 'app_market.list'
+    ? { apps: [{ ...app, source: 'hub', needs_env_check: true }] }
+    : response(method), { onCheckEnv: async (id, name) => { checks.push([id, name]); } });
   try {
-    await click(document.querySelector('button[data-variant="market"]'));
-    await click(find('app-market-install'));
-    await click(find('app-market-install-dir').querySelector('button:last-child'));
-    assert.match(find('app-market-install-progress').textContent, /v1/);
-    assert.equal(find('app-market-install-instructions').querySelector('pre').textContent, '<b>Setup</b>');
-    assert.equal(confirmed, false);
-    await click(find('app-market-install-confirm'));
-    assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.install_confirm')?.params, {
-      job_id: 'job', digest: 'v1',
-    });
-    assert.equal(find('app-market-install-instructions'), null);
+    const toggle = find('app-market-toggle');
+    assert.equal(toggle.title, i18next.t('appMarket.checkEnv'));
+    assert.ok(document.body.textContent.includes(i18next.t('appMarket.envCheckHint')));
+    await click(toggle);
+    assert.deepEqual(checks, [[app.app_id, app.name]]);
+    assert.equal(ctx.calls.some(call => call.method === 'app_market.start'), false);
   } finally {
     await ctx.close();
   }
@@ -2168,6 +2146,82 @@ import { transform } from 'esbuild';
 // compile it standalone — the identifiers it closes over are exactly the deps below.
 // Normalize CRLF first so the slice anchors work on Windows checkouts too.
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const checkEnvStart = appSource.indexOf('async (appId: string, name: string, isCurrent: () => boolean) => {');
+const checkEnvEnd = appSource.indexOf('\n    },\n    [', checkEnvStart);
+// checkEnvEnd sits right before the arrow's closing "}", so stop there and append the brace back.
+const compiledCheckEnv = (await transform(`export default ${appSource.slice(checkEnvStart, checkEnvEnd)}}`, { loader: 'tsx', format: 'cjs' })).code;
+function checkEnvHandler(dependencies) {
+  return new Function(...Object.keys(dependencies),
+    `const module = { exports: {} }; ${compiledCheckEnv}; return module.exports.default;`)(...Object.values(dependencies));
+}
+
+test('environment check restores the project chat and sends its first message once', async () => {
+  const session = { session_id: 'check', mode: 'agent.code.normal', project_id: 'app', work_mode: 'code' };
+  const sessionIdRef = { current: 'previous' };
+  const calls = [];
+  const workspaceCalls = [];
+  const reveals = [];
+  const workspace = {
+    workMode: 'code', projects: [], expandedProjectIds: {},
+    setWorkMode: mode => workspaceCalls.push(['mode', mode]),
+    loadProjects: () => workspaceCalls.push(['loadProjects']),
+    toggleProjectExpanded: id => { workspaceCalls.push(['expand', id]); workspace.expandedProjectIds[id] = true; },
+    loadProjectSessions: id => workspaceCalls.push(['sessions', id]),
+  };
+  const handler = checkEnvHandler({
+    sessionIdRef, t: key => key, closeSidebarPeek: () => {},
+    useSessionStore: { getState: () => ({ getModelSelectionPayload: () => ({}) }) },
+    useWorkspaceStore: { getState: () => workspace },
+    isEnterprise: () => false,
+    setAppEditSessionToReveal: id => reveals.push(id),
+    request: async (method, params) => {
+      assert.equal(method, 'app_market.check_env');
+      assert.equal(params.app_id, 'demo');
+      return { session, initial_message: 'Check dependencies' };
+    },
+    handleRestoreSession: async (id, mode, metadata) => {
+      assert.equal(metadata, session);
+      sessionIdRef.current = id;
+      calls.push(['restore', id]);
+    },
+    sendMessage: async (text, id) => { calls.push(['send', text, id]); return true; },
+  });
+  await handler('demo', 'Demo', () => false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(workspaceCalls, []);
+  await handler('demo', 'Demo', () => true);
+  assert.deepEqual(calls, [['restore', 'check'], ['send', 'Check dependencies', 'check']]);
+  // The sidebar only loads sessions of expanded projects, so the app project has to be
+  // expanded and the new session revealed, otherwise the check never shows up there.
+  assert.deepEqual(workspaceCalls, [['loadProjects'], ['expand', 'app']]);
+  assert.deepEqual(reveals, ['check']);
+});
+
+test('environment check reloads sessions of an already expanded project', async () => {
+  const session = { session_id: 'check', mode: 'agent.code.normal', project_id: 'app', work_mode: 'code' };
+  const sessionIdRef = { current: 'previous' };
+  const workspaceCalls = [];
+  const workspace = {
+    workMode: 'code', projects: [{ project_id: 'app' }], expandedProjectIds: { app: true },
+    setWorkMode: mode => workspaceCalls.push(['mode', mode]),
+    loadProjects: () => workspaceCalls.push(['loadProjects']),
+    toggleProjectExpanded: id => workspaceCalls.push(['expand', id]),
+    loadProjectSessions: id => workspaceCalls.push(['sessions', id]),
+  };
+  const handler = checkEnvHandler({
+    sessionIdRef, t: key => key, closeSidebarPeek: () => {},
+    useSessionStore: { getState: () => ({ getModelSelectionPayload: () => ({}) }) },
+    useWorkspaceStore: { getState: () => workspace },
+    isEnterprise: () => false,
+    setAppEditSessionToReveal: () => {},
+    request: async () => ({ session, initial_message: 'Check dependencies' }),
+    handleRestoreSession: async id => { sessionIdRef.current = id; },
+    sendMessage: async () => true,
+  });
+  await handler('demo', 'Demo', () => true);
+  assert.deepEqual(workspaceCalls, [['sessions', 'app']]);
+});
+
 const editStart = appSource.indexOf('async (target: AppMarketEditTarget, isCurrent: () => boolean) => {');
 const editEnd = appSource.indexOf('\n    },\n    [', editStart);
 // editEnd sits right before the arrow's closing "}" (which precedes the ",\n    [" of

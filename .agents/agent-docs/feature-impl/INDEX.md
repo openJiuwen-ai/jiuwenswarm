@@ -27,6 +27,7 @@ generated: true
 | [agent_gateway/channel_manager/web](#module-agent_gateway-channel_manager-web) |
 | [agent_gateway/common](#module-agent_gateway-common) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
+| [app-market](#module-app-market) |
 | [code-agent](#module-code-agent) |
 | [deploy/adx/conf](#module-deploy-adx-conf) |
 | [deploy/yuanrong](#module-deploy-yuanrong) |
@@ -212,6 +213,13 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode_ptc-mode-p0.md) | F | PTC 模式 P0 与跨脚本状态、输出治理特性实施 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md) |
+<a id="module-app-market"></a>
+
+## app-market
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261224_1642_app-market-env-check](F_20261224_1642_app-market-env-check.md) | F | 应用安装与运行前环境检测解耦 | kdgmpw | 无独立 D：根据本次会话中用户指定的整合方案实施，无独立设计文档。 |
 
 <a id="module-code-agent"></a>
 

@@ -156,109 +156,78 @@ def _manager(tmp_path: Path) -> AppMarketManager:
     return AppMarketManager(str(tmp_path / "market"))
 
 
-@pytest.mark.parametrize("outcome", ["invalid", "reject", "changed", "failure", "missing_entry", "cancel", "success"])
-def test_install_instructions_require_owner_confirmation(tmp_path, monkeypatch, outcome):
-    payload = _app_zip(instructions="   " if outcome == "invalid" else "Create proof.txt")
+@pytest.mark.parametrize("text", ["   ", "Check dependencies", ""])
+@pytest.mark.asyncio
+async def test_install_defers_environment_setup_to_normal_session(tmp_path, monkeypatch, text):
+    payload = _app_zip(instructions=text)
     manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
     port = FakePort(payload)
     monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
     monkeypatch.setattr(manager, "_hub_port", lambda: port)
     monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
-
-    async def run():
-        executing = asyncio.Event()
-        interrupted = asyncio.Event()
-        sessions = []
-        removed = []
-
-        async def request(method, params):
-            if method == ReqMethod.PROJECT_CREATE:
-                assert Path(params["project_dir"]) == staged
-                return True, {"project_id": "stage", "project_dir": str(staged)}
-            if method == ReqMethod.PROJECT_REMOVE:
-                removed.append(params["project_id"])
-                return True, {}
-            if method == ReqMethod.SESSION_CREATE:
-                assert params["project_id"] == "stage" and params["project_dir"] == str(staged)
-                assert params["permissions_profile"] == "automatic"
-                assert params["create_token"] and params["mode"] == "agent.work.normal"
-                sessions.append(params)
-                return True, {
-                    "session_id": "setup", "projectId": "stage", "projectDir": str(staged),
-                    "permission_selection": {"profile": "automatic"},
-                }
-            if method == ReqMethod.CHAT_CANCEL:
-                interrupted.set()
-                return True, {}
-            if method != ReqMethod.CHAT_SEND:
-                return False, {}
-            assert params["session_id"] == "setup" and "Create proof.txt" in params["query"]
-            assert str(staged) in params["query"]
-            executing.set()
-            if outcome == "cancel":
-                await asyncio.Event().wait()
-            if outcome == "failure":
-                return True, {"content": "Failed"}
-            if outcome == "missing_entry":
-                (staged / "index.html").unlink()
-            (staged / "proof.txt").write_text("ok", encoding="utf-8")
-            return True, {"content": "APP_OPERATION_OK"}
-
-        started = await manager.start_install(
-            asset_id=ASSET, install_dir=str(tmp_path / "apps"), owner_id=OWNER, project_request=request,
-        )
-        job_id = started["job_id"]
-        job = manager._get_job(job_id, OWNER)
-        async with asyncio.timeout(5):
-            while job.is_active and not job.instructions:
-                await asyncio.sleep(0.01)
-        snapshot = manager.install_status(job_id, OWNER)
-        if outcome == "invalid":
-            assert job.state == "failed" and job.error_code == "install_instructions_invalid"
-            assert not sessions and not (tmp_path / "apps/gomoku").exists()
-            return
-        assert snapshot["phase"] == "awaiting_confirmation", snapshot
-        assert snapshot["instructions"]["text"] == "Create proof.txt"
-        assert manager.service.get_app(job.app_id) is None
-        digest = snapshot["instructions"]["digest"]
-        with pytest.raises(AppMarketError):
-            manager.confirm_install(job_id, "another-user", digest)
-        with pytest.raises(AppMarketError):
-            manager.confirm_install(job_id, OWNER, "stale")
-        staged = next((tmp_path / "apps").rglob("INSTALL.md")).parent
-        assert not sessions
-        if outcome == "reject":
-            assert manager.cancel_install(job_id, OWNER)["accepted"]
-        else:
-            if outcome == "changed":
-                (staged / "INSTALL.md").write_text("different", encoding="utf-8")
-            assert manager.confirm_install(job_id, OWNER, digest)["accepted"]
-        with pytest.raises(AppMarketError):
-            manager.confirm_install(job_id, OWNER, digest)
-        if outcome == "cancel":
-            await asyncio.wait_for(executing.wait(), 3)
-            assert manager.cancel_install(job_id, OWNER)["accepted"]
-            with pytest.raises(asyncio.CancelledError):
-                await job.task
-            assert interrupted.is_set()
-        else:
-            await job.task
-        if outcome == "changed":
-            assert job.error_code == "install_instructions_changed"
-        assert not staged.exists()
-        assert removed == ["stage"] * len(sessions)
-        assert len(sessions) == (0 if outcome in {"reject", "changed"} else 1)
-        if outcome == "success":
-            assert job.state == "done", job.snapshot()
-            assert (tmp_path / "apps/gomoku/proof.txt").read_text(encoding="utf-8") == "ok"
-            assert manager.storage.load_install_record(job.app_id)
-            return
-        assert job.state == ("cancelled" if outcome in {"reject", "cancel"} else "failed")
-        assert manager.service.get_app(job.app_id) is None
+    started = await manager.start_install(asset_id=ASSET, install_dir=str(tmp_path / "apps"), owner_id=OWNER)
+    job = manager._get_job(started["job_id"], OWNER)
+    await asyncio.wait_for(job.task, 5)
+    if text == "   ":
+        assert job.error_code == "install_instructions_invalid"
         assert not (tmp_path / "apps/gomoku").exists()
-        assert manager.storage.load_install_record(job.app_id) is None
+        return
+    assert job.state == "done", job.snapshot()
+    app_id = job.app_id
+    marker = manager.storage.env_check_path(app_id)
+    assert marker.exists() == bool(text)
+    assert manager.list_apps(OWNER)["apps"][0]["needs_env_check"] == bool(text)
+    if not text:
+        return
+    assert manager.storage.env_check_state(app_id) == "pending"
+    root = manager.service.get_app(app_id).work_dir
 
-    asyncio.run(run())
+    async def request(method, params):
+        if method == ReqMethod.PROJECT_LIST:
+            return True, {"projects": [{"project_id": "app", "project_dir": root, "work_mode": "code"}]}
+        if method == ReqMethod.SESSION_CREATE:
+            assert params["project_id"] == "app" and params["persist_session"] is False
+            assert "permissions_profile" not in params
+            return True, {"session_id": "setup"}
+        assert method == ReqMethod.SESSION_GET_METADATA
+        return True, {"project_id": "app"}
+
+    with pytest.raises(AppMarketError, match="unavailable"):
+        await manager.check_env(app_id, "other", request, {}, "")
+    result = await manager.check_env(app_id, OWNER, request, {}, "")
+    assert result["session"]["session_id"] == "setup"
+    assert text in result["initial_message"] and str(marker) in result["initial_message"]
+    assert not manager.service.get_app(app_id).editor_session_id
+    for content in ('{"state":"pending"}', '{', '[]', '{"state":"unknown"}'):
+        marker.write_text(content, encoding="utf-8")
+        with pytest.raises(AppMarketError) as error:
+            await manager.start_app(app_id, OWNER)
+        assert error.value.code == "app_env_check_required"
+    marker.write_text('{"state":"available"}', encoding="utf-8")
+    assert not manager.list_apps(OWNER)["apps"][0]["needs_env_check"]
+    with pytest.raises(RunConsentRequired):
+        await manager.start_app(app_id, OWNER)
+
+
+@pytest.mark.asyncio
+async def test_update_rechecks_new_package_instructions(tmp_path):
+    manager = _manager(tmp_path)
+    archive = _app_zip("1.0.0")
+    result = await hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps", owner_id=OWNER,
+        hub_port=FakePort(archive, version="1.0.0"), downloader=_downloader(archive),
+    )
+    app_id = result["app_id"]
+    for version, text in [("2.0.0", "Check"), ("3.0.0", "New setup"), ("4.0.0", "")]:
+        payload = _app_zip(version, instructions=text)
+        await hub_install.update_hub_app(
+            manager=manager, app_id=app_id, owner_id=OWNER, hub_port=FakePort(payload, version=version),
+            downloader=_downloader(payload),
+        )
+        assert manager.storage.env_check_state(app_id) == ("pending" if text else None)
+        if text:
+            manager.storage.save_env_check(app_id, "available")
 
 
 def test_install_writes_manifest_scripts_and_install_record(tmp_path):
@@ -1217,6 +1186,7 @@ def test_update_credential_write_failure_restores_old_release(tmp_path, monkeypa
         hub_port=FakePort(archive, version="1.0.0"), downloader=_downloader(archive),
     ))
     app_id = result["app_id"]
+    manager.storage.save_env_check(app_id, "available")
     original = manager.storage.load_manifest(app_id)
     original_record = manager.storage.load_install_record(app_id)
     destination = Path(result["work_dir"])
@@ -1234,6 +1204,7 @@ def test_update_credential_write_failure_restores_old_release(tmp_path, monkeypa
         ))
     assert "old" in (destination / "assets" / "app.js").read_text(encoding="utf-8")
     assert manager.storage.load_manifest(app_id) == original
+    assert manager.storage.env_check_state(app_id) == "available"
     assert manager.storage.load_install_record(app_id) == original_record
 
 
@@ -2161,3 +2132,56 @@ async def test_app_mcp_isolates_instances_and_tenants(tmp_path, monkeypatch):
     storage.save_instance(instance)
     with pytest.raises(PermissionError):
         app_mcp.caller_app(storage, OWNER, "report", "report", "alpha")
+
+
+def test_hub_delete_with_files_hides_only_the_project_bound_to_removed_dir(tmp_path):
+    payload = _app_zip()
+    manager = _manager(tmp_path)
+    port = FakePort(payload)
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps",
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    app_id = installed["app_id"]
+    destination = Path(installed["work_dir"])
+    manifest = manager.service.get_app(app_id)
+    manifest.project_id = "proj_removed"
+    manifest.project_dir = str(destination)
+    manifest.project_work_mode = "code"
+    manager.storage.save_manifest(app_id, manifest)
+
+    calls = []
+
+    async def request(method, params):
+        calls.append((method, params))
+        return True, {"hidden": True}
+
+    removed = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, project_request=request)
+    )
+    assert removed["deleted"] is True and removed["removed_files"] is True
+    assert not destination.exists()
+    assert calls == [(ReqMethod.PROJECT_REMOVE, {"project_id": "proj_removed"})]
+
+    # A project bound elsewhere keeps its record, and no request hides anything without one.
+    reinstalled = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps2",
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    other = manager.service.get_app(reinstalled["app_id"])
+    other.project_id = "proj_other"
+    other.project_dir = str(tmp_path / "elsewhere")
+    other.project_work_mode = "code"
+    manager.storage.save_manifest(reinstalled["app_id"], other)
+    calls.clear()
+    asyncio.run(
+        manager.delete_app(reinstalled["app_id"], OWNER, remove_files=True, project_request=request)
+    )
+    assert calls == []
+    calls.clear()
+    third = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps3",
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    asyncio.run(manager.delete_app(third["app_id"], OWNER, remove_files=True))
+    assert calls == []
