@@ -1801,7 +1801,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             self._symphony_stream_handler.bind_progress(ctx, session, tc)
             # Track in-flight tool call for cancellation
             tc_id = getattr(tc, "id", "")
-            if tc_id:
+            if tc_id and not is_todo_close_nudge(tc):
                 self._inflight_tool_calls[tc_id] = {
                     "tool_call": tc,
                     "session": session,

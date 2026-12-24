@@ -230,7 +230,7 @@ class ArtifactPostProcessRail(DeepAgentRail):
             # 登记过的路径仍交给 filter_unhooked 按版本判定，同回合二次改写与 hook
             # 失败重试才不会被登记表误杀。
             handled = {item.path for item in registry.values()} - self._own_registered_paths
-        record_turn_artifacts(ctx, detection.tool_name, detection.paths)
+        self._record_artifacts(ctx, detection.tool_name, detection.paths)
         if self._skip_registered_artifacts:
             self._own_registered_paths.update(
                 path for path in detection.paths if path not in handled
@@ -241,6 +241,10 @@ class ArtifactPostProcessRail(DeepAgentRail):
             return
 
         await self._post_process_artifacts(ctx, session_id, detection.tool_name, paths)
+
+    def _record_artifacts(self, ctx: AgentCallbackContext, tool_name: str, paths: list[str]) -> None:
+        """登记全部检出路径，子类可以在后处理去重前复用本次登记结果。"""
+        record_turn_artifacts(ctx, tool_name, paths)
 
     async def _post_process_artifacts(
         self, ctx: AgentCallbackContext, session_id: str, tool_name: str, paths: list[str],

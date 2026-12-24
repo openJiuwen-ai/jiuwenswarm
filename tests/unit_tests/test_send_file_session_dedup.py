@@ -1465,3 +1465,38 @@ async def test_delivery_guard_checks_each_file_against_the_sending_request(tmp_p
         }
     finally:
         sender.reset_send_file_request_context(token)
+
+
+@pytest.mark.asyncio
+async def test_flash_recheck_edited_content_never_relaxes_same_request_send_gate(tmp_path, monkeypatch):
+    """即使大小与修改时间相同也按摘要识别改稿，提醒不能授权二次投递。"""
+    import os
+
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+    from jiuwenswarm.common import file_transfer_config
+
+    sid = "flash-edit-same-request"
+    path = tmp_path / "summary.md"
+    path.write_bytes(b"first")
+    files = [str(path)]
+    session = types.SimpleNamespace(get_session_id=lambda: sid)
+    server = _install_push_server(monkeypatch)
+    monkeypatch.setattr(file_transfer_config, "get_file_transfer_config", lambda: types.SimpleNamespace(enabled=False))
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record", lambda *a, **k: None,
+    )
+    token = sender.set_send_file_request_context(request_id="same-request", session_id=sid, channel_id="web")
+    try:
+        toolkit = SendFileToolkit("same-request", sid, "web")
+        await toolkit.send_file(files)
+        stamp = path.stat()
+        assert await sender.resolve_delivery_candidates(files, session=session, recheck_edits=frozenset(files)) == []
+        path.write_bytes(b"final")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert await sender.resolve_delivery_candidates(files, session=session) == []
+        assert await sender.resolve_delivery_candidates(files, session=session, recheck_edits=frozenset(files)) == files
+        assert "跳过重复投递" in await toolkit.send_file(files)
+        assert server.send_push.await_count == 1
+    finally:
+        sender.reset_send_file_request_context(token)
+        clear_sent_files_for_session(sid)
