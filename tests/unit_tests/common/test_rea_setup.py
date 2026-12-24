@@ -1,9 +1,11 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 from __future__ import annotations
 
 import hashlib
 import importlib.util
 import inspect
 import json
+import logging
 import os
 import plistlib
 import queue
@@ -27,6 +29,9 @@ if importlib.util.find_spec("jiuwenswarm.common.rea_setup") is None:
     )
 
 from jiuwenswarm.common import rea_setup
+
+
+test_logger = logging.getLogger(__name__)
 
 
 def _runtime(root: Path) -> rea_setup.NodeRuntime:
@@ -3701,7 +3706,9 @@ def test_reset_removes_only_workswarm_rea_configuration(tmp_path: Path) -> None:
     assert not list((workspace / "mcp").glob("state.json.rea-setup-*.bak"))
 
 
-def test_configure_component_writes_validated_json_and_env(tmp_path: Path, monkeypatch) -> None:
+def test_configure_component_writes_validated_json_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate and persist JSON independently of the host platform."""
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-x64")
     workspace = tmp_path / "workspace"
     state_path = workspace / "mcp" / "state.json"
     state_path.parent.mkdir(parents=True)
@@ -3737,9 +3744,12 @@ def test_configure_component_writes_validated_json_and_env(tmp_path: Path, monke
     assert json.loads(config_path.read_text(encoding="utf-8"))["command"] == "python"
     assert state["mcp"]["rea"]["env"]["REA_IDA_MCP_CONFIG"] == str(config_path.resolve())
     assert state["mcp"]["rea"]["state"] == "connected"
+    test_logger.info("Validated and persisted IDA configuration on a supported platform")
 
 
-def test_configure_component_rejects_invalid_json(tmp_path: Path, monkeypatch) -> None:
+def test_configure_component_rejects_invalid_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject malformed registration content on a supported component platform."""
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-x64")
     workspace = tmp_path / "workspace"
     state_path = workspace / "mcp" / "state.json"
     state_path.parent.mkdir(parents=True)
@@ -3766,6 +3776,26 @@ def test_configure_component_rejects_invalid_json(tmp_path: Path, monkeypatch) -
         assert "command 或 mcpServers" in str(exc)
     else:
         raise AssertionError("a JSON object without a registration shape must be rejected")
+    test_logger.info("Rejected invalid JSON and invalid IDA registration shapes")
+
+
+def test_configure_component_rejects_unsupported_platform(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject unsupported hosts before writing component configuration."""
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-arm64")
+    workspace = tmp_path / "workspace"
+
+    with pytest.raises(ValueError, match="当前平台不支持此能力"):
+        rea_setup.configure_component(
+            "ida",
+            {"registration_json": '{"command":"python"}'},
+            workspace,
+        )
+
+    assert not workspace.exists()
+    test_logger.info("Rejected unsupported Linux ARM64 without writing configuration")
 
 
 def test_configure_jeb_validates_and_writes_url(tmp_path: Path, monkeypatch) -> None:
@@ -3821,8 +3851,10 @@ def test_configured_manual_components_revalidate_existing_values(
 
 def test_configure_component_validates_required_any_and_directory_probe(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check required fields and directory probes on a supported platform."""
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-x64")
     workspace = tmp_path / "workspace"
     state_path = workspace / "mcp" / "state.json"
     state_path.parent.mkdir(parents=True)
@@ -3866,6 +3898,7 @@ def test_configure_component_validates_required_any_and_directory_probe(
     state = json.loads(state_path.read_text(encoding="utf-8"))
     assert result["ready"] is True
     assert state["mcp"]["rea"]["env"]["GHIDRA_INSTALL_DIR"] == str(valid_ghidra.resolve())
+    test_logger.info("Validated required inputs and Ghidra installation directory probes")
 
 
 def test_managed_install_reports_download_detail(

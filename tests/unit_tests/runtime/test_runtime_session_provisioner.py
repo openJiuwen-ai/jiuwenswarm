@@ -1,14 +1,23 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
 
 from jiuwenswarm.runtime import AgentRuntime
 from jiuwenswarm.runtime.session_lifecycle import RuntimeParticipantRegistry
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+
+test_logger = logging.getLogger(__name__)
 
 
 class Manager:
@@ -586,7 +595,14 @@ async def test_team_delete_cancellation_rolls_back_current_participant(
 
 @pytest.mark.parametrize("pending", [False, True])
 @pytest.mark.asyncio
-async def test_chat_after_abandoned_delete_depends_on_the_durable_delete_record(env, tmp_path, monkeypatch, pending):
+async def test_chat_after_abandoned_delete_depends_on_the_durable_delete_record(
+    env: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pending: bool,
+    revert_kv_store_factory: Callable[[Path], DbBasedKVStore],
+) -> None:
+    """Check durable delete fencing while owning the real revert database."""
     from openjiuwen.core.common.exception.errors import BaseError
     from openjiuwen.harness.revert import RevertManager
     from jiuwenswarm.server.runtime import tool_revert_runtime as revert
@@ -595,7 +611,11 @@ async def test_chat_after_abandoned_delete_depends_on_the_durable_delete_record(
     sid = "cancelled-before-dispose"
     work = env.root / sid
     work.mkdir()
-    manager = RevertManager(storage_dir=tmp_path / "backups", storage_owner=sid)
+    manager = RevertManager(
+        kv_store=revert_kv_store_factory(tmp_path / "backups" / "revert.db"),
+        storage_dir=tmp_path / "backups",
+        storage_owner=sid,
+    )
     entry = revert.SessionRevert(sid, work, manager=manager)
     monkeypatch.setattr(revert, "_SESSIONS", {sid: entry})
     monkeypatch.setattr(lifecycle, "session_delete_pending", lambda _: pending)
@@ -611,3 +631,4 @@ async def test_chat_after_abandoned_delete_depends_on_the_durable_delete_record(
     else:
         await manager.begin_round(session, None)
         assert await manager._revert_store().current_round("inner") == 1
+    test_logger.info("Verified durable delete fencing with pending=%s", pending)
