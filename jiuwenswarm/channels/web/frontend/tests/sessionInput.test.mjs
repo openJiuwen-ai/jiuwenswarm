@@ -186,8 +186,8 @@ async function mount(context) {
     receipt: (taskId) => runtime().taskInputReceipts[taskId],
     api: () => api,
     requests: () => socket.requests.filter((request) => request.method === 'chat.send'),
-    queue(text, media) {
-      act(() => store.addToTaskQueue(sid, text, media));
+    queue(text, media, modeOption) {
+      act(() => store.addToTaskQueue(sid, text, media, modeOption));
       return runtime().taskQueue.at(-1).id;
     },
     async click(id, action) {
@@ -1311,8 +1311,9 @@ test('two queued messages: only the selected item steers, locks double click, an
   const c = await mount(context);
   try {
     addOriginalUser(c);
-    const first = c.queue('next task');
-    const second = c.queue('extra constraint');
+    const first = c.queue('next task', [], { package_id: 'router', instance_key: 'other' });
+    const option = { package_id: 'router', instance_key: 'auto' };
+    const second = c.queue('extra constraint', [], option);
     assert.equal(c.requests().length, 0);
     const streamId = c.runtime().currentStreamId;
     const messages = c.runtime().messages;
@@ -1332,6 +1333,7 @@ test('two queued messages: only the selected item steers, locks double click, an
     assert.equal(c.requests().length, 1);
     const request = c.requests()[0];
     assert.equal(request.params.content, 'extra constraint');
+    assert.deepEqual(request.params.chat_mode_option, option);
     assert.equal(request.params.input_mode, 'steer');
     assert.equal(request.params.expected_execution_id, 'execution-A');
     assert.equal(request.params.source, undefined, 'never uses permission/ask-user resume');
@@ -1388,10 +1390,12 @@ test('the same queue send button starts an ordinary task when idle', async (cont
     c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
     await c.flush();
     const first = c.queue('keep queued');
-    const second = c.queue('send this ordinary task');
+    const option = { package_id: 'router', instance_key: 'auto' };
+    const second = c.queue('send this ordinary task', [], option);
     await c.click(second, 'send');
     assert.equal(c.requests().length, 1);
     assert.equal(c.requests()[0].params.content, 'send this ordinary task');
+    assert.deepEqual(c.requests()[0].params.chat_mode_option, option);
     assert.equal(c.requests()[0].params.input_mode, 'steer');
     assert.equal(c.requests()[0].params.expected_execution_id, undefined);
     c.receive('runtime.accepted', { request_id: c.requests()[0].id, input_delivery: 'chat', execution_id: 'idle-chat' });
@@ -1416,6 +1420,7 @@ test('stale idle UI still sends supplemental intent and lets the backend steer i
     await c.click(id, 'send');
     const req = c.requests()[0];
     assert.equal(req.params.input_mode, 'steer');
+    assert.equal('chat_mode_option' in req.params, false);
     assert.equal(req.params.expected_execution_id, undefined);
     c.receive('runtime.accepted', { request_id: req.id, execution_id: 'backend-running' });
     await c.flush();

@@ -2350,6 +2350,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           return false;
         }
       }
+      const chatModeParams = (option?: ChatModeOption) =>
+        option && (!webUIRuntime || isChatModeOptionAvailable(webUIRuntime, option))
+          ? { chat_mode_option: option }
+          : {};
       const taskId = options?.queuedTaskId;
       if (taskId) {
         const store = useChatStore.getState();
@@ -2367,6 +2371,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // Keep this request's ACK/errors separate from the original chat's lifecycle.
         await sendQueuedTaskInput(sessionId, taskId, request, {
           mode: resolveOutgoingMode(sessionId, 'agent'),
+          ...chatModeParams(queuedTask?.modeOption),
           ...useSessionStore.getState().getModelSelectionPayload(sessionId),
           ...getSessionWorkContext(sessionId),
         });
@@ -2662,9 +2667,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(outgoingMediaItems ? { media_items: outgoingMediaItems } : {}),
           ...(outgoingFiles ? { files: outgoingFiles } : {}),
           mode: outgoingMode,
-          ...(modeOption && (!webUIRuntime || isChatModeOptionAvailable(webUIRuntime, modeOption))
-            ? { chat_mode_option: modeOption }
-            : {}),
+          ...chatModeParams(modeOption),
           ...useSessionStore.getState().getOutgoingModelParams(sessionId),
           ...workContext,
           skills: selectedSkillsForRequest,
