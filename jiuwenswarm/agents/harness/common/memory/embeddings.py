@@ -49,9 +49,18 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             self.model = model or ""
             self.base_url = base_url or ""
         else:
-            self.api_key = api_key or os.getenv("EMBED_KEY") or os.getenv("EMBED_API_KEY") or embed_config.get("api_key",
-                                                                                                               "")
-            self.model = model or os.getenv("EMBED_MODEL") or os.getenv("EMBEDDING_MODEL") or embed_config.get("model", "")
+            self.api_key = (
+                api_key
+                or os.getenv("EMBED_KEY")
+                or os.getenv("EMBED_API_KEY")
+                or embed_config.get("api_key", "")
+            )
+            self.model = (
+                model
+                or os.getenv("EMBED_MODEL")
+                or os.getenv("EMBEDDING_MODEL")
+                or embed_config.get("model", "")
+            )
             self.base_url = base_url or os.getenv("EMBED_BASE") or os.getenv("EMBED_BASE_URL") or embed_config.get(
                 "base_url", "")
 
