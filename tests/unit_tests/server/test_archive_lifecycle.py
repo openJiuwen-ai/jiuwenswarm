@@ -229,7 +229,7 @@ def archive(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     service, create, root, runtime = archive
-    create()
+    create(tags=["Review", "待处理"])
     first = await service.session("sess_a", "archive", "web")
     runtime.stop_session_for_archive.assert_not_awaited()
     assert not (root / "sessions/sess_a").exists()
@@ -237,12 +237,16 @@ async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     assert (await service.session("sess_a", "archive", "web"))["archived_at"] == first[
         "archived_at"
     ]
-    assert service.list_sessions({})["total"] == 1
+    page = service.list_sessions({})
+    assert page["total"] == 1
+    assert page["sessions"][0]["tags"] == ["Review", "待处理"]
+    assert service.list_sessions({"keyword": "Review"})["total"] == 0
     with pytest.raises(lc.LifecycleError, match="archived|blocks"):
         lc.guard("sess_a")
     await service.session("sess_a", "unarchive", "web")
     lc.guard("sess_a")
     assert "archived_at" not in lc.raw_metadata("sess_a")
+    assert lc.raw_metadata("sess_a")["tags"] == ["Review", "待处理"]
     runtime.stop_session_for_archive.assert_not_awaited()
 
 
@@ -2220,6 +2224,7 @@ async def test_archive_finalizing_is_hidden_from_active_and_listed_in_archive(ar
     assert item["archived"] is True
     assert item["finalizing"] is True
     assert item["stop_pending"] is True
+    assert item["tags"] == []
 
 
 @pytest.mark.asyncio
