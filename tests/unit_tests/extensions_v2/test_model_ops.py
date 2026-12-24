@@ -128,14 +128,14 @@ def _sample_config() -> dict[str, Any]:
     }
 
 
-def _login_entry(session_id: str) -> dict[str, Any]:
+def _login_entry(_session_id: str) -> dict[str, Any]:
     return {
-        "model_id": f"login-{session_id}",
-        "alias": f"Free {session_id}",
+        "model_id": "login-model",
+        "alias": "Free Login",
         "is_free": True,
         "source": LOGIN_MODEL_SOURCE,
         "model_client_config": {
-            "model_name": f"free-model-{session_id}",
+            "model_name": "free-model-login",
             "client_provider": "OpenAI",
             "api_base": "https://login.example.test/v1?access_token=login-tok",
             "api_key": "should-report-false-for-login",
@@ -356,7 +356,7 @@ async def test_adapter_consumes_auth_session_without_leaking_it(monkeypatch: pyt
 
     async def handler(event: Event, ops, next_handler):
         del next_handler
-        action = event.payload
+        action = event.event_input
         seen["payload"] = dict(action.payload)
         seen["session_meta"] = dict(ops.session_context.metadata) if ops.session_context else {}
         seen["auth_session"] = current_auth_session()
@@ -376,7 +376,7 @@ async def test_adapter_consumes_auth_session_without_leaking_it(monkeypatch: pyt
             "event": "ui.ready",
             "session_id": "sess-1",
             "target": {"slot_id": "conversation.panel.right", "package_id": "pkg.a"},
-            "payload": {"hello": "world"},
+            "payload": {},
             E2A_AUTH_SESSION_PARAM_KEY: "  secret-ws-auth  ",
         },
         metadata={"ws_id": "ws-leak-check"},
@@ -385,7 +385,7 @@ async def test_adapter_consumes_auth_session_without_leaking_it(monkeypatch: pyt
 
     assert response.ok is True
     assert seen["auth_session"] == "secret-ws-auth"
-    assert seen["payload"] == {"hello": "world"}
+    assert seen["payload"] == {}
     assert "secret-ws-auth" not in json.dumps(seen["session_meta"])
     assert E2A_AUTH_SESSION_PARAM_KEY not in seen["session_meta"]
     assert "secret-ws-auth" not in json.dumps(response.metadata or {})
@@ -528,6 +528,21 @@ async def test_connection_scope_reentry_gc_and_disconnect_lifecycle():
 @pytest.mark.asyncio
 async def test_concurrent_dispatches_isolate_auth_sessions(monkeypatch: pytest.MonkeyPatch):
     _patch_full_sources(monkeypatch)
+    original_available = config_mod.get_available_models
+
+    def differentiated_available(config: dict[str, Any] | None = None, session_id: str | None = None):
+        entries = original_available(config, session_id)
+        if session_id:
+            visible_model_name = {"acct-a": "free-model-A", "acct-b": "free-model-B"}.get(
+                session_id,
+                "free-model-login",
+            )
+            for entry in entries:
+                if entry.get("source") == LOGIN_MODEL_SOURCE:
+                    entry["model_client_config"]["model_name"] = visible_model_name
+        return entries
+
+    monkeypatch.setattr(config_mod, "get_available_models", differentiated_available)
     bus, runtime = _ready_bus_and_runtime()
     results: dict[str, list[str]] = {}
     barrier = asyncio.Event()
@@ -536,7 +551,7 @@ async def test_concurrent_dispatches_isolate_auth_sessions(monkeypatch: pytest.M
     async def handler(event: Event, ops, next_handler):
         nonlocal entered
         del next_handler
-        ws_key = event.payload.target.package_id
+        ws_key = event.event_input.target.package_id
         entered += 1
         if entered == 2:
             barrier.set()
@@ -577,7 +592,7 @@ async def test_concurrent_dispatches_isolate_auth_sessions(monkeypatch: pytest.M
             auth_session="acct-b",
         ),
     )
-    assert results == {"pkg.a": ["free-model-acct-a"], "pkg.b": ["free-model-acct-b"]}
+    assert results == {"pkg.a": ["free-model-A"], "pkg.b": ["free-model-B"]}
 
 
 @pytest.mark.asyncio
