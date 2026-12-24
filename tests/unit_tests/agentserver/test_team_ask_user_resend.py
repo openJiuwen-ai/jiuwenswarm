@@ -236,8 +236,16 @@ class _ResendTestManager:
         pass
 
 
-async def _run_consume(monkeypatch, stream_factory, parse_fn, *, session_id: str = "sess-resend") -> list[dict]:
-    broadcasts: list[dict] = []
+async def _run_consume(
+    monkeypatch,
+    stream_factory,
+    parse_fn,
+    *,
+    session_id: str = "sess-resend",
+    broadcasts: list[dict] | None = None,
+) -> list[dict]:
+    if broadcasts is None:
+        broadcasts = []
     monkeypatch.setattr(
         team_helpers, "_broadcast_event", lambda c, s, e: broadcasts.append(e)
     )
@@ -257,6 +265,24 @@ async def _run_consume(monkeypatch, stream_factory, parse_fn, *, session_id: str
     return broadcasts
 
 
+async def _ask_event_count(broadcasts: list[dict]) -> int:
+    return sum(1 for e in broadcasts if e.get("event_type") == "chat.ask_user_question")
+
+
+async def _wait_for_ask_events(broadcasts: list[dict], count: int) -> None:
+    """Event-driven wait for the watchdog to re-broadcast up to *count* cards.
+
+    A regression that never re-broadcasts fails fast via ``wait_for`` instead
+    of hanging the worker.
+    """
+
+    async def _poll() -> None:
+        while await _ask_event_count(broadcasts) < count:
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(_poll(), timeout=10)
+
+
 @pytest.mark.asyncio
 async def test_consume_stream_arms_resend_and_cancels_on_progress(monkeypatch) -> None:
     """提问卡广播后进入静默期→看门狗重发;进度 chunk 到达→停止重发。"""
@@ -270,15 +296,30 @@ async def test_consume_stream_arms_resend_and_cancels_on_progress(monkeypatch) -
             return _ask_user_card()
         return {"event_type": "chat.delta", "content": "继续"}
 
+    # 看门狗 tick 由测试逐个放行:重发次数与墙钟调度解耦。固定 sleep 的写法在
+    # 繁忙的 CI 事件循环上会把第二次重发挤到进度 chunk 之后,产生 count==2 假失败。
+    ticks: asyncio.Queue = asyncio.Queue()
+    broadcasts: list[dict] = []
+
+    async def _gated_sleep(_seconds: float) -> None:
+        await ticks.get()
+
+    monkeypatch.setattr(team_helpers, "_resend_sleep", _gated_sleep)
+
     async def _fake_stream(**kwargs):
         yield ask_chunk
-        await asyncio.sleep(0.12)  # 静默期:两次重发(0.05/0.10)已发,第三次未到
-        yield progress_chunk
+        await ticks.put(1)                          # 放行第 1 次重发
+        await _wait_for_ask_events(broadcasts, 2)   # 原始卡片 + 重发 1
+        await ticks.put(2)                          # 放行第 2 次重发
+        await _wait_for_ask_events(broadcasts, 3)   # 原始卡片 + 重发 1-2
+        yield progress_chunk                        # 收到即同步取消,第 3 次永远无 tick
 
-    broadcasts = await _run_consume(monkeypatch, _fake_stream, _fake_parse)
+    broadcasts = await _run_consume(
+        monkeypatch, _fake_stream, _fake_parse, broadcasts=broadcasts
+    )
 
     ask_events = [e for e in broadcasts if e.get("event_type") == "chat.ask_user_question"]
-    # 原始卡片 1 张 + 静默期内重发 2 次;进度 chunk 到达后取消,重发 3-5 不再发出
+    # 原始卡片 1 张 + 静默期内重发 2 次;进度 chunk 到达后取消
     assert len(ask_events) == 3
     assert all(e["request_id"] == "call_ask_user_1" for e in ask_events)
     assert all(e.get("session_id") == "sess-resend" for e in ask_events)
@@ -287,9 +328,10 @@ async def test_consume_stream_arms_resend_and_cancels_on_progress(monkeypatch) -
     assert len(deltas) == 1
     assert broadcasts.index(deltas[0]) > broadcasts.index(ask_events[-1])
 
-    # 轮次结束后不得再有重发漏出
-    await asyncio.sleep(0.25)
-    assert len(ask_events) == 3
+    # 轮次结束后主动放行一个 tick:已取消的看门狗不得再广播任何卡片
+    await ticks.put(3)
+    await asyncio.sleep(0.05)
+    assert await _ask_event_count(broadcasts) == 3
 
 
 @pytest.mark.asyncio
@@ -300,14 +342,25 @@ async def test_consume_stream_cancels_resends_on_stream_end(monkeypatch) -> None
     def _fake_parse(chunk):
         return _ask_user_card()
 
+    ticks: asyncio.Queue = asyncio.Queue()
+    broadcasts: list[dict] = []
+
+    async def _gated_sleep(_seconds: float) -> None:
+        await ticks.get()
+
+    monkeypatch.setattr(team_helpers, "_resend_sleep", _gated_sleep)
+
     async def _fake_stream(**kwargs):
         yield ask_chunk
 
-    broadcasts = await _run_consume(monkeypatch, _fake_stream, _fake_parse)
+    broadcasts = await _run_consume(
+        monkeypatch, _fake_stream, _fake_parse, broadcasts=broadcasts
+    )
 
     ask_events = [e for e in broadcasts if e.get("event_type") == "chat.ask_user_question"]
     assert len(ask_events) == 1
 
-    await asyncio.sleep(0.2)
-    ask_events = [e for e in broadcasts if e.get("event_type") == "chat.ask_user_question"]
-    assert len(ask_events) == 1
+    # 流结束后主动放行一个 tick:若流结束未取消看门狗,这次 tick 会触发重发
+    await ticks.put(1)
+    await asyncio.sleep(0.05)
+    assert await _ask_event_count(broadcasts) == 1
