@@ -62,7 +62,7 @@ harness 域 S_07 是 LLM 调用层失败恢复，与本模块 S_07（workspace-s
 | **zone（工作区分区）** | `WorkspaceZone` 九分区（SESSION_WORKSPACE / SESSION_TODO / SESSION_META / SKILLS / ROLE_MD / MEMORY / RUNTIME / ARTIFACT / OTHER）；删除许可仅 `DELETABLE_ZONES` 白名单 |
 | **配额门禁（quota gate）** | `check_workspace_write` 在写入前拦截，抛 `WorkspaceQuotaExceeded`；默认关闭、最终一致（用量异步对账） |
 | **worker 池** | MCP 会话的进程内复用单元：请求级（`acquire_request_scoped_mcp_session`）与全局（`GlobalMcpWorkerPool`，registry 扫描驱动） |
-| **patch（上游补丁）** | 对 openjiuwen SDK 的进程启动 monkeypatch（MCP 调用超时 / 工具列表刷新），均带 `_PATCHED` 幂等标记，唯一装配点 `interface_deep` |
+| **patch（上游补丁）** | openjiuwen SDK 的进程级 monkeypatch，均带 `_PATCHED` 幂等标记。传输层统一在 `ensure_mcp_transport_patches` 装配，工具列表刷新在 `interface_deep` 装配 |
 | **`_jws_call_timeout` 印章** | 自建 remote MCP client 必须补打的属性；timeout patch 靠它区分"外部已设超时"与"未设"（契约见 [[S_09]]） |
 | **亲和（affinity）** | Ascend KV cache 亲和：开启 ⇒ release 必 false 且默认 provider 必为 `AscendAffinity`（fail-closed 不变量） |
 | **canonical mode** | `agent.work.normal` 式三段模式；Web 组合（`mode`+`work_mode`）与历史完整串都归一到 8 种 canonical |
@@ -240,8 +240,9 @@ common/
    `adapt_thinking` 对非法值/不支持模型/适配器异常三种情况统一降级（reason 可追溯）；
    厂商匹配是**有序窄白名单**（GLM-5/5.1/5.2 精确、DeepSeek 关键字），新增厂商 = 扩表 +
    回归测试，禁止前缀宽匹配。
-8. **上游 monkeypatch 唯一装配点 + 幂等**（[[S_09]]）。两个 MCP patch 只在
-   `server/runtime/agent_adapter/interface_deep.py` 装配；均带 `_PATCHED` 标记防重复；
+8. **上游 monkeypatch 唯一装配点 + 幂等**（[[S_09]]）。MCP 超时和 HTTP 鉴权只在
+   `mcp_config.ensure_mcp_transport_patches` 装配，工具列表刷新只在 `interface_deep` 装配。
+   各补丁均带 `_PATCHED` 标记防重复。
    patch 目标属性名集中为常量（上游改名一处可改）。自建 remote MCP client 必须补打
    `_jws_call_timeout` 印章——漏打的后果是超时 patch 的进程级默认 30s 兜底先掐断长调用。
 9. **配置缓存共享引用禁改 + 联动失效**（[[S_08]]）。`get_config()` 返回的 dict 是缓存
@@ -267,7 +268,7 @@ common/
 - **进程启动序**（谁在哪儿装配）：`app_gateway` / `app_agentserver` 启动时安装
   `debug_dump`、`openjiuwen_logging.bootstrap_openjiuwen_logging`、`load_extra_model_clients`、
   `start_background_cleanup`；agentserver 另注册 `thinking_hook`、启停 MCP registry
-  runtime；两个 MCP patch 在 `interface_deep` 的 DeepAdapter 构造时装配。
+  runtime。首次远程预取前和 DeepAdapter 构造时调用同一传输层装配函数。
 - **请求级**：E2A 信封在 Gateway 边缘生成，`AgentRequest` 贯穿全程；路由身份、ext、
   quota identity、tip overlay 均为请求/任务级 ContextVar，绑定必须成对（bind/reset）。
 - **跨请求**：config 解析缓存按 `(path, mtime_ns)`、agent 级配置按 `(sid,aid)` + overlay

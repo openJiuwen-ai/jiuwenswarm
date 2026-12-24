@@ -199,6 +199,11 @@ def _validate_preconditions(ctx, spec, inputs, data, sources, provenance, upstre
                 current = _file_record(path)
                 if any(current[field] != recorded[filename].get(field) for field in ("size", "mtime_ns", "sha256")):
                     warnings.append({"code": "artifact_modified", "key": key, "path": filename})
+    for key in missing_facts:
+        if (sources.get(key) == "ledger" and provenance[key].get("produced_by") == spec.id
+                and key in spec.outputs.facts):
+            inputs.pop(key)
+            sources.pop(key)
     for requirement in spec.requires:
         reason = ""
         if requirement.kind == "argument":

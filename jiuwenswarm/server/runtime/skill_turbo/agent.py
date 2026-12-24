@@ -10,15 +10,11 @@ from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnviron
 from jiuwenswarm.server.runtime.skill_turbo.executor import PlanCodeLoadError, SkillTurboExecutor
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.validator import PlanCodeValidationError
-from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
+from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboNotHandled, SkillTurboPlanner
 from jiuwenswarm.server.runtime.skill_turbo.segment_context import SegmentRunState
 
 if TYPE_CHECKING:
     from jiuwenswarm.common.schema.agent import AgentResponseChunk
-
-
-class SkillTurboNotHandled(Exception):
-    """SkillTurbo 无法处理该任务，需要降级到 DeepAgent。"""
 
 
 class SkillTurbo:
@@ -60,25 +56,6 @@ class SkillTurbo:
         async for chunk in run_batch_stream(self, self._env, self._segment_state, **kwargs):
             yield chunk
 
-    async def run_skill_stream(self, skill: str, inputs: dict, request_id: str, channel_id: str):
-        """指定技能整流程；精确构建入口后复用legacy执行和收尾。"""
-        import asyncio
-        from jiuwenswarm.server.runtime.skill_turbo.segment_execution import resolve_execution_skill
-
-        record, _ = await asyncio.to_thread(resolve_execution_skill, self._env, skill)
-        plan_code = self._planner.build_plan_code(record)
-        if not plan_code:
-            raise SkillTurboNotHandled('指定技能无整流程入口')
-        self._sync_skill_name_to_inputs(inputs)
-        from .execution_contract import authorize_full
-        await authorize_full(self._env, inputs)
-        async for chunk in self._executor.execute_plan_stream(plan_code, inputs, request_id, channel_id):
-            yield chunk
-
-    @property
-    def full_steps(self) -> list[dict[str, str]]:
-        return self._executor.full_steps
-
     @property
     def artifact_holder(self) -> dict[str, dict[str, Any]]:
         """返回 executor 的节点产物 holder，供外部构建产物摘要。"""
@@ -110,8 +87,6 @@ class SkillTurbo:
         # 写入 inputs 使 HITL resume 持久化的 inputs 携带正确技能名，
         # resume 重放时 executor 的 "not in merged" 保护可还原正确值。
         self._sync_skill_name_to_inputs(inputs)
-        from .execution_contract import authorize_full
-        await authorize_full(self._env, inputs)
         try:
             return await self._executor.execute_plan(plan_code, inputs)
         except AbortError:
@@ -151,8 +126,6 @@ class SkillTurbo:
 
         # [TEMP-EXTERNAL-SKILL] 同 run()：写入正确技能名供 HITL resume 还原。
         self._sync_skill_name_to_inputs(inputs)
-        from .execution_contract import authorize_full
-        await authorize_full(self._env, inputs)
         try:
             # 执行规划代码（流式）
             async for chunk in self._executor.execute_plan_stream(
@@ -196,8 +169,13 @@ class SkillTurbo:
         ``user_input`` 注入 ctx.extra[RESUME_USER_INPUT_KEY]，
         ``PermissionInterruptRail`` 据此给出 approve / reject。
         """
-        from .execution_contract import authorize_full
-        await authorize_full(self._env, inputs, resume=True)
+        record = next((item for item in self._env.skills.values()
+                       if (item.external_name or item.name) == inputs.get("skill_name")), None)
+        if record is None and not self._env.external_scan_ok:
+            raise OSError("外部技能扫描失败，请重试恢复任务")
+        if record is None or self._planner.build_plan_code(record) != plan_code:
+            raise SkillTurboNotHandled("技能根入口已失效，无法恢复")
+        self._env.set_skill_name(record)
         self._executor.set_pending_resume(
             expected_tool_call_id=pending_tool_call_id,
             user_input=user_input,

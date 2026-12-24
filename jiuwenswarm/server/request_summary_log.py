@@ -6,6 +6,10 @@
 的结局（ok/cancelled/failed/client_gone）、阶段耗时、LLM/工具/token 统计等，
 供线上运维 grep / 日志平台聚合排障使用。
 
+控制类请求（如 ``chat.steer``）另带 handler 记录的业务结局：``semantic_status`` /
+``semantic_reason`` / ``semantic_supported``。``status`` 只反映处理过程有没有抛出
+异常，被拒绝的请求同样记为 ``ok``；业务上是否受理要看这几个字段。
+
 - 文本日志模式：message 为压缩单行 JSON 字符串（``jq`` 可直接解析）。
 - JSON 日志模式：所有字段经 ``extra=`` 平铺到 JSON 顶层（格式化器会把未知
   extra 键合并到顶层），字段名与文本模式一致。
@@ -22,6 +26,7 @@ SUMMARY_LEVEL`` / ``logging.request_summary.level``，默认 INFO。开关/级�
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -78,6 +83,30 @@ STATUS_OK = "ok"
 STATUS_CANCELLED = "cancelled"
 STATUS_FAILED = "failed"
 STATUS_CLIENT_GONE = "client_gone"
+
+# 业务结局（handler 平面）。pipeline 平面的 status 只反映处理过程有没有抛异常，被拒绝
+# 的控制请求（如 chat.steer 的 not_applied）同样记为 ok。handler 把业务结局写进该
+# ContextVar；handler 与 pipeline 出口的汇总输出运行在同一协程，汇总行读取一次后清空。
+_control_outcome: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "jiuwenswarm_request_control_outcome", default=None
+)
+
+
+def record_control_outcome(
+    *,
+    status: str,
+    reason: str | None = None,
+    supported: bool | None = None,
+) -> None:
+    """记录当前请求控制面的业务结局，供 pipeline 出口的汇总行读取。"""
+    _control_outcome.set({"status": status, "reason": reason, "supported": supported})
+
+
+def consume_control_outcome() -> dict[str, Any] | None:
+    """取出并清空当前请求的业务结局：汇总行只读一次，不残留到后续请求。"""
+    outcome = _control_outcome.get()
+    _control_outcome.set(None)
+    return outcome
 
 _ERROR_CLASSES = frozenset(
     {"none", "timeout", "llm", "tool", "policy", "auth", "internal", "unknown"}
@@ -304,6 +333,7 @@ def build_summary_payload(
     perf: dict[str, Any] | None,
     hitl_wait_total_ms: float | None = None,
     hitl_wait_count: int = 0,
+    control_outcome: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the flat single-line payload (server field names)."""
     meta = (perf or {}).get("meta") or {}
@@ -448,6 +478,15 @@ def build_summary_payload(
     if chunk_count:
         payload["chunks"] = int(chunk_count)
 
+    # --- 控制面业务结局（仅控制类请求携带，字段存在才出现）---
+    if control_outcome is not None:
+        payload["semantic_status"] = str(control_outcome.get("status") or "")
+        outcome_reason = str(control_outcome.get("reason") or "")
+        if outcome_reason:
+            payload["semantic_reason"] = outcome_reason
+        if control_outcome.get("supported") is not None:
+            payload["semantic_supported"] = bool(control_outcome["supported"])
+
     return payload
 
 
@@ -483,7 +522,9 @@ def emit_request_summary(payload: dict[str, Any]) -> None:
 __all__ = [
     "build_summary_payload",
     "classify_error_class",
+    "consume_control_outcome",
     "emit_request_summary",
+    "record_control_outcome",
     "refresh_request_summary_snapshot",
     "reset_request_summary_cache",
     "resolve_status",

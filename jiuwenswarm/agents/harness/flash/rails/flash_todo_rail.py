@@ -423,6 +423,9 @@ class FlashTodoRail(DeepAgentRail):
         request = get_turn_request(ctx) or {}
         request_id = request.get("request_id") or self._runtime_request_id or self._stream_request_id
         continued = bool(self._plan and request_id and self._plan.request_id == request_id and self._plan.active)
+        # 审批恢复可能分配新传输请求 ID。只有相同会话的活跃请求能继承文件提醒次数。
+        same_session = self._plan and self._plan.owns(ctx.session)
+        file_used = bool(same_session and (continued or is_hitl_resume) and self._close_gate.file_nudge_used)
         if self._plan:
             self._plan.active = False
         used = continued and self._close_gate.used
@@ -433,6 +436,7 @@ class FlashTodoRail(DeepAgentRail):
         else:
             self._close_gate.reset()
         self._close_gate.used = used
+        self._close_gate.file_nudge_used = file_used
         self._hold_failed = False
         self._refusal_scrub = RefusalScrubGate()
         self._open_todos = []
@@ -525,10 +529,10 @@ class FlashTodoRail(DeepAgentRail):
             await self.finish_close(ctx)
 
     async def finish_close(self, ctx, guard=None):
-        # 两方 before_model_call 都已执行，此时才能区分单方票据和共享正文。
         gate = self._close_gate
         scrub = self._refusal_scrub
-        gate.join_delivery_hold(ctx)
+        if guard is None:
+            gate.join_delivery_hold(ctx)
         if self._waiting_or_stopped(ctx):
             await gate.finish(ctx.session, dropped=False)
             await scrub.finish(ctx.session, dropped=False)
@@ -536,8 +540,8 @@ class FlashTodoRail(DeepAgentRail):
         if self._replace_canned_refusal(ctx):
             # 先丢掉挂起的拒答原文，再写提示。顺序反了会被同一次 hold 一起丢掉。
             await gate.finish(ctx.session, dropped=True)
-            coordinator = round_hold_coordinator(ctx)
-            if coordinator.pending:
+            coordinator = round_hold_coordinator(ctx) if guard is None else None
+            if coordinator is not None and coordinator.pending:
                 # 强制收尾后不能等后续钩子。先丢弃交付侧仍扣住的拒答，
                 # 否则 task.complete 会提前冲出原文，替换提示也会被缓冲。
                 coordinator.declare("todo", "drop")
@@ -602,7 +606,16 @@ class FlashTodoRail(DeepAgentRail):
         await self._write_control(ctx.session, "llm_output", {"content": suffix, "result_type": "answer"})
 
     async def before_tool_call(self, ctx) -> None:
-        if self._expired(ctx, bind=True) or self._task_events_enabled is False:
+        expired = self._expired(ctx, bind=True)
+        if isinstance(ctx.inputs, ToolCallInputs) and FlashCloseGate.is_file_nudge(ctx.inputs.tool_call):
+            # 失效或重复回调也不能执行真实 todo，更不能读取另一请求的提示。
+            mark_skipped(ctx)
+            prompt = None if expired else self._close_gate.take_file_nudge(ctx.inputs.tool_call)
+            if prompt:
+                ctx.inputs.tool_result = prompt
+                ctx.inputs.tool_msg = ToolMessage(content=prompt, tool_call_id=ctx.inputs.tool_call.id)
+            return
+        if expired or self._task_events_enabled is False:
             return
         bind_todo_batch(ctx, self.engines.get("modify"))
         if not isinstance(ctx.inputs, ToolCallInputs) or not is_todo_close_nudge(ctx.inputs.tool_call):
@@ -638,8 +651,6 @@ class FlashTodoRail(DeepAgentRail):
                     self._plan.reliable = False
                 return
             if ctx.inputs.tool_name != _UNIFIED_TODO_NAME:
-                if self.turn_guard is not None and self.turn_guard.is_recovery(ctx.inputs.tool_call):
-                    return
                 if not self._waiting_or_stopped(ctx) and ctx.inputs.tool_result is not None:
                     await self._plan.work(ctx.session, getattr(ctx.inputs, "react_iteration", 0))
                     if not self._expired(ctx):

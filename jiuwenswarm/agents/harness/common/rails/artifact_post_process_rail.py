@@ -230,7 +230,7 @@ class ArtifactPostProcessRail(DeepAgentRail):
             # 登记过的路径仍交给 filter_unhooked 按版本判定，同回合二次改写与 hook
             # 失败重试才不会被登记表误杀。
             handled = {item.path for item in registry.values()} - self._own_registered_paths
-        record_turn_artifacts(ctx, detection.tool_name, detection.paths)
+        self._record_artifacts(ctx, detection.tool_name, detection.paths)
         if self._skip_registered_artifacts:
             self._own_registered_paths.update(
                 path for path in detection.paths if path not in handled
@@ -240,8 +240,18 @@ class ArtifactPostProcessRail(DeepAgentRail):
         if not paths:
             return
 
+        await self._post_process_artifacts(ctx, session_id, detection.tool_name, paths)
+
+    def _record_artifacts(self, ctx: AgentCallbackContext, tool_name: str, paths: list[str]) -> None:
+        """登记全部检出路径，子类可以在后处理去重前复用本次登记结果。"""
+        record_turn_artifacts(ctx, tool_name, paths)
+
+    async def _post_process_artifacts(
+        self, ctx: AgentCallbackContext, session_id: str, tool_name: str, paths: list[str],
+    ) -> bool:
+        """只包围实际执行的后处理，便于交付守卫区分扩展改写和后续工具编辑。"""
         pre_synced: set[str] | None = None
-        if self._coauthor_header_enabled and detection.tool_name in WRITE_TOOL_NAMES:
+        if self._coauthor_header_enabled and tool_name in WRITE_TOOL_NAMES:
             pre_synced = await asyncio.to_thread(collect_synced_paths, paths)
 
         if self._coauthor_header_enabled:
@@ -249,7 +259,7 @@ class ArtifactPostProcessRail(DeepAgentRail):
 
         fired = await fire_artifact_hook(
             session_id=session_id,
-            tool_name=detection.tool_name,
+            tool_name=tool_name,
             task_id=get_current_task_id(),
             artifact_paths=paths,
             log_prefix=self.log_prefix,
@@ -257,6 +267,7 @@ class ArtifactPostProcessRail(DeepAgentRail):
         )
         if fired:
             mark_hooked(paths, self._hooked_artifacts)
+        return fired
 
 
 __all__ = [

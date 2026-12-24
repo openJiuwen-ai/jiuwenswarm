@@ -2049,6 +2049,16 @@ _ASK_USER_RESEND_MAX = max(
 )
 
 
+async def _resend_sleep(seconds: float) -> None:
+    """Indirection over ``asyncio.sleep`` so tests can gate watchdog ticks.
+
+    The resend interval is wall-clock paced; tests that must not depend on
+    event-loop scheduling latency (loaded CI workers) monkeypatch this hook
+    with a deterministically released gate instead.
+    """
+    await asyncio.sleep(seconds)
+
+
 async def _resend_ask_user_loop(
     channel_id: str | None,
     session_id: str,
@@ -2063,7 +2073,7 @@ async def _resend_ask_user_loop(
     """
     request_id = str(event.get("request_id") or "")
     for attempt in range(1, _ASK_USER_RESEND_MAX + 1):
-        await asyncio.sleep(_ASK_USER_RESEND_INTERVAL_S)
+        await _resend_sleep(_ASK_USER_RESEND_INTERVAL_S)
         logger.warning(
             "[TeamHelpers] ask_user card not answered; resending:"
             " channel_id=%s session_id=%s request_id=%s attempt=%s/%s",

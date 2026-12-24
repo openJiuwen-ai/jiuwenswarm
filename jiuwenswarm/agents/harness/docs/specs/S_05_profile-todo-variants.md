@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_05 |
 | 状态 | 当前实现的真实描述（含未装配遗留的登记） |
-| 修订日期 | 2026-12-19 |
+| 修订日期 | 2026-12-22 |
 | 关联模块 | `jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（code 侧装配 rail，~290 行）<br>`jiuwenswarm/agents/harness/code/tools/code_todo_tools.py`（四子类，115 行）<br>`jiuwenswarm/agents/harness/code/prompt/code_todo_tool_prompts.py`（CC 对齐描述与 schema，174 行）<br>`jiuwenswarm/agents/harness/flash/tools/flash_todo.py`（UnifiedTodoTool 4 合 1，222 行）<br>`jiuwenswarm/agents/harness/flash/rails/flash_todo_rail.py`（flash 侧挂载 rail，310 行）<br>`jiuwenswarm/agents/harness/flash/permissions/tool_policy_projection.py`（统一名权限投影，~95-126）<br>`jiuwenswarm/agents/harness/common/tools/todo_compat.py`（openjiuwen 兼容 shim + 持久提醒，404 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_resume.py`（持久提醒 / 代际 token / 续跑词汇层，476 行）<br>`jiuwenswarm/agents/harness/common/tools/user_todo_tool.py`（用户个人待办，400 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_toolkits.py`（markdown 行式工具链，**未装配遗留**，367 行） |
 | 装配点 | code：`server/runtime/agent_adapter/interface_code.py` `_build_code_task_planning_rail()`（~885）+ `agents/swarm/providers/code_rails.py`（~434，swarm 编排路径）<br>flash：`server/runtime/agent_adapter/interface_flash.py` `_build_task_planning_rail()`（~994，替换 stock `TaskPlanningRail` 的 4→1 位点）<br>compat：`interface_deep.py` 模块级 `install_todo_modify_compat_patch()`（~744，import 时执行，详见 [[S_01]]）<br>user_todos：`interface_code.py` 工具构建映射 `"user_todos" → _build_user_todos_tool`（~309/~1593）+ `agents/swarm/providers/tools.py` `build_user_todos`（~565）+ `resources/config*.yaml` 三份的工具清单 |
 | 消费点 | 前端 `channels/web/frontend/src/utils/toolProtocol.ts`（工具名白名单 + `todo_` 前缀兜底）、`AvatarPermEditor.tsx`（权限编辑器列五个历史名）、subagent 展示层（`includes('todo')` 宽匹配） |
@@ -96,6 +96,8 @@ modify 的 update/append 必须提供 `todos` 数组，单项修改也使用数�
 提醒注入侧：todo 禁用、waiting/stopped 或 430 段缺失时不注入。文案按 builder 语言出中英两版，引用任务只用 `content`，不暴露英文 id。以数字开头且带空白的步骤名（如「5 页大纲」）无法与序号区分，依赖轮次预算与注入前复核收敛；自动纠正同样受此歧义影响，由「声明项必须仍是 pending」限制一次误判的范围。一致性判定与自动改写都只看普通任务：持久提醒项不算进行中项、不会被标完成；续跑懒加载的行保留 `meta_data`，保证该判定在续跑会话里同样生效。
 
 **N23 主计划快照和任务段**
+
+Flash 无需向 Turbo 单独传递待办状态。公共 StreamEventRail 在调用 `skill_acceleration_exec` 时按 [[S_20]] 判断外层计划的进度展示优先级。持久提醒不参与判断。
 
 Flash 主会话从已提交结果的 todo_snapshot 取得计划与版本。显式恢复才可读取权威文件。查询、失败或无变化不刷新执行计划。同一份接纳快照先过滤旧代。N22 步骤守卫保留完整顺序和提醒标记，声明指向提醒时只提示，不自动切换。任务事件和统计另行排除个人提醒，任务索引从 0 连续编号，保留取消行与 activeForm，四类状态总数等于可见行数。用户停止仅停止执行，后续“继续”按原计划恢复。
 

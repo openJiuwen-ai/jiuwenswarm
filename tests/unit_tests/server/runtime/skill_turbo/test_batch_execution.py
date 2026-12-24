@@ -65,6 +65,8 @@ def batch_fixture(segment, monkeypatch, storage):
         path = Path(inputs['run_dir']) / (stage + '.json')
         path.write_text(json.dumps({'stage': stage, 'value': inputs.get('value')}), encoding='utf-8')
         result = {'status': setting.get('status', 'ok'), 'facts': {stage + '_fact': stage + '-ready'}}
+        if setting.get('deliver'):
+            result['file_path'] = str(path)
         result.update(copy.deepcopy(setting.get('result', {})))
         return result
 
@@ -75,14 +77,14 @@ def batch_fixture(segment, monkeypatch, storage):
     monkeypatch.setattr(agent_module, 'SkillTurbo', lambda config: new())
 
     async def run(items=None, *, params=None, resume_ctx=None, user_input=None, config=None,
-                  auto_batch=False, accelerator='', **changes):
+                  auto_batch=False, accelerator='', resume_interrupted=False, task='', **changes):
         value = new()
         if config is not None:
             value._env.config['skill_turbo'] = {'enabled': True, **config}
         frames = [frame async for frame in value.run_batch_stream(
             skill='demo-craft', accelerators=items if items is not None or auto_batch else [{'id': s['id']} for s in specs],
-            auto_batch=auto_batch, accelerator=accelerator,
-            params=params, inputs={**segment.inputs, **changes}, session=storage.session(),
+            auto_batch=auto_batch, accelerator=accelerator, resume_interrupted=resume_interrupted,
+            params=params, task=task, inputs={**segment.inputs, **changes}, session=storage.session(),
             request_id='req', channel_id='test', resume_ctx=resume_ctx, user_input=user_input)]
         return value.segment_result(), frames
 
@@ -380,6 +382,24 @@ async def test_result_save_failure_keeps_verified_facts_for_later_steps(batch_fi
     assert result['results'][0]['ledger']['persisted'] is False
 
 
+async def test_force_rebuild_excludes_missing_own_path(batch_fixture):
+    outputs = batch_fixture.specs[0]['outputs']
+    outputs['facts'].append('prep_state_path')
+    outputs['postconditions'].append({'kind': 'fact', 'key': 'prep_state_path'})
+    batch_fixture.save()
+    batch_fixture.control['prep'] = {'result': {'facts': {'prep_fact': 'ready', 'prep_state_path': 'prep.json'}}}
+    first, _ = await batch_fixture.run()
+    assert first['status'] == 'ok', first
+    path = Path(first['facts']['prep_state_path'])
+    for artifact in first['artifacts']:
+        Path(artifact['path']).unlink()
+    result, _ = await batch_fixture.run([{'id': 'prep', 'force': True}])
+    assert 'prep_state_path' not in batch_fixture.inputs_seen[-1][1]
+    assert result['status'] == 'ok' and path.is_file(), result
+    assert result['facts']['prep_state_path'] == str(path)
+    assert any(w['code'] == 'artifact_missing' for w in result['warnings'])
+
+
 async def test_deleted_completed_artifact_does_not_silently_rerun(batch_fixture):
     first, _ = await batch_fixture.run([{'id':'prep'}])
     Path(first['artifacts'][0]['path']).unlink()
@@ -466,6 +486,61 @@ async def test_cancellation_stops_later_and_does_not_record_cancelled_segment(ba
     task = next(iter(book['tasks'].values()))
     assert task['revision'] == 1 and 'outline' not in task['latest_runs']
     assert not batch_fixture.calls['generate']
+
+
+async def test_cancelled_batch_reentry_skips_verified_prefix_and_marks_only_interrupted_step(batch_fixture):
+    import asyncio
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run()
+    assert not await batch_fixture.state()
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert task['interrupted']['accelerator'] == 'outline'
+    batch_fixture.control.clear()
+    result, _ = await batch_fixture.run()
+    assert result['status'] == 'ok'
+    assert batch_fixture.calls['prep'] == 1
+    assert batch_fixture.calls['outline'] == 2
+    assert [stage for stage, inputs in batch_fixture.inputs_seen
+            if inputs.get('resume_cancelled_stage') and stage in ('prep', 'outline', 'generate')] == ['outline']
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert 'interrupted' not in task
+
+
+async def test_explicit_resume_restores_query_and_rejects_changed_batch(batch_fixture):
+    import asyncio
+
+    result, _ = await batch_fixture.run(resume_interrupted=True)
+    assert result['error'] == 'interrupted_batch_not_found'
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run(query='original', params={'value': 2})
+    batch_fixture.control.clear()
+    for change in ({'params': {'value': 3}}, {'items': [{'id': 'prep', 'force': True}]}):
+        result, _ = await batch_fixture.run(resume_interrupted=True, **change)
+        assert result['error'] == 'interrupted_batch_changed'
+    result, _ = await batch_fixture.run(resume_interrupted=True, query='rewritten')
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['prep'] == 1
+    resumed = [(stage, data['query']) for stage, data in batch_fixture.inputs_seen
+               if data.get('resume_cancelled_stage') and stage in ('prep', 'outline', 'generate')]
+    assert resumed == [('outline', 'original')]
+    result, _ = await batch_fixture.run(resume_interrupted=True)
+    assert result['error'] == 'interrupted_batch_not_found'
+
+
+async def test_changed_batch_does_not_reuse_cancelled_stage_checkpoint(batch_fixture):
+    import asyncio
+
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run()
+    batch_fixture.control.clear()
+    result, _ = await batch_fixture.run(query="different task")
+    assert result['status'] == 'ok'
+    assert not any(inputs.get('resume_cancelled_stage') for _, inputs in batch_fixture.inputs_seen)
 
 
 async def test_busy_batch_does_not_clear_active_owner(batch_fixture):
@@ -622,3 +697,127 @@ async def test_identical_inner_tool_arguments_in_different_steps_get_distinct_ca
     calls = [frame.payload for frame in frames if frame.payload and frame.payload.get('event_type') == 'chat.tool_call']
     common = [call['tool_call']['tool_call_id'] for call in calls if call['tool_call']['arguments'].get('stage') == 'common']
     assert len(common) == 3 and len(set(common)) == 3, calls
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+async def test_batch_delivery_policy_is_opt_in(batch_fixture, monkeypatch, enabled):
+    import asyncio
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    if enabled:
+        monkeypatch.setitem(SEGMENT_POLICIES, 'demo-craft', SEGMENT_POLICIES['pptx-craft'])
+    instance = batch_fixture.new()
+    monkeypatch.setattr(instance._env, '_mcp_request', ('session', 'request'))
+    monkeypatch.setattr(agent_module, 'SkillTurbo', lambda config: instance)
+
+    async def cancel_send():
+        executor = instance._executor
+        assert executor._fallback_mcp_request() == (
+            ('session', 'request', ('pptx-lazy', 'pptx-mcp')) if enabled else None
+        )
+        executor.segment_context.send_started = True
+        raise asyncio.CancelledError()
+
+    batch_fixture.control['prep'] = {'wait': cancel_send}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run()
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert task.get('unconfirmed_delivery') == ('prep' if enabled else None)
+    assert all(('batch_execution' in inputs) == enabled for _, inputs in batch_fixture.inputs_seen)
+
+
+async def test_task_only_batch_resumes_with_original_query(batch_fixture):
+    import asyncio
+
+    batch_fixture.segment.inputs.pop('query')
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run(task='original')
+    batch_fixture.control.clear()
+    result, _ = await batch_fixture.run(resume_interrupted=True)
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['prep'] == 1
+    assert [inputs['query'] for stage, inputs in batch_fixture.inputs_seen if stage == 'outline'] == [
+        'original', 'original'
+    ]
+
+
+@pytest.fixture
+def delivery_batch(batch_fixture, monkeypatch):
+    from unittest.mock import AsyncMock
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
+
+    monkeypatch.setitem(SEGMENT_POLICIES, 'demo-craft', {'protect_delivery': True})
+    batch_fixture.control['prep'] = {'deliver': True}
+    source = SOURCE.replace("return await self.call_tool('batch_probe', stage='STAGE', inputs=inputs)", """
+        result = await self.call_tool('batch_probe', stage='STAGE', inputs=inputs)
+        path = result.pop('file_path')
+        await self.call_tool('send_file_to_user', file_path=path)
+        result['__artifact__'] = {'info': {'send_file_status': 'sent'},
+            'delivery_evidence': {'new_delivery': True, 'path': path}}
+        return result""")
+    batch_fixture.segment.code.write_text(source.replace('STAGE', 'prep'), encoding='utf-8')
+    sender = AsyncMock(return_value='sent')
+
+    def new(config):
+        child = batch_fixture.new()
+        lookup = child._env.get_tool_function
+        monkeypatch.setattr(child._env, 'get_tool_function',
+                            lambda name: sender if name == 'send_file_to_user' else lookup(name))
+        return child
+
+    monkeypatch.setattr(agent_module, 'SkillTurbo', new)
+    return sender
+
+
+@pytest.mark.parametrize('prior_delivery', [False, True])
+async def test_delivery_retry_after_cancel(batch_fixture, delivery_batch, prior_delivery):
+    import asyncio
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    steps = [{'id': 'prep'}]
+    if prior_delivery:
+        result, _ = await batch_fixture.run(steps)
+        assert result['status'] == 'ok'
+        delivery_batch.assert_awaited_once()
+        delivery_batch.reset_mock()
+    delivery_batch.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run([{'id': 'prep', 'params': {'value': 2}, 'force': True}] if prior_delivery else steps)
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert task['unconfirmed_delivery'] == 'prep'
+    if prior_delivery:
+        assert task['latest_runs']['prep']['status'] == 'invalidated'
+    delivery_batch.side_effect = None
+    for resume in (True, False):
+        result, _ = await batch_fixture.run(steps, resume_interrupted=resume)
+        assert result['status'] == 'blocked' and '核实是否已送达' in result['error']
+    assert delivery_batch.await_count == 1
+    result, _ = await batch_fixture.run([{'id': 'prep', 'force': True}])
+    assert result['status'] == 'ok' and delivery_batch.await_count == 2
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    assert 'unconfirmed_delivery' not in task
+    assert task['latest_runs']['prep']['delivery_confirmed']
+
+
+async def test_delivery_hash_controls_duplicate_send(batch_fixture, delivery_batch):
+    import hashlib
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    result, _ = await batch_fixture.run([{'id': 'prep'}])
+    assert result['status'] == 'ok', result
+    task = next(iter((await batch_fixture.state(SkillRunLedger.KEY))['tasks'].values()))
+    evidence = task['latest_runs']['prep']['delivery_evidence']
+    path = Path(evidence['path'])
+    assert evidence['sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+    force = [{'id': 'prep', 'force': True}]
+    result, _ = await batch_fixture.run(force)
+    assert result['skipped'][0]['reason'] == 'already_done'
+    assert result['skipped'][0]['historical_delivery_matches_current_file']
+    assert delivery_batch.await_count == 1
+    path.write_text(json.dumps({'stage': 'prep', 'value': 1234}), encoding='utf-8')
+    assert evidence['sha256'] != hashlib.sha256(path.read_bytes()).hexdigest()
+    result, _ = await batch_fixture.run(force)
+    assert result['status'] == 'ok' and result['metrics']['executed'] == 1
+    assert delivery_batch.await_count == 2

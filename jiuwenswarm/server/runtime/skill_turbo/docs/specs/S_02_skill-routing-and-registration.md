@@ -112,7 +112,7 @@ def discover_external_turbo_skills(skill_roots=None, *, include_disabled=False) 
 def dynamic_package_prefix(skill_name: str) -> str   # "skill_turbo_codes_{skill}." 唯一来源
 ```
 
-- 约定路径即协议：`{skill_root}/{external_name}/turbo/turbo_codes/{skill_name}/` 下存在入口文件即视为加速面，无技能清单硬编码。
+- 约定路径即协议：`{skill_root}/{external_name}/turbo/turbo_codes/{skill_name}/` 下按分段声明发现入口，无需额外根文件。无声明时已启用且具有合法根入口的技能可用 query 执行。segment_root.py 不作为旧根入口。
 - `skill_name` 以 `_` / `.` 开头的子目录跳过；同 skill_name 多源按 roots 顺序取第一个。
 - `enable_turbo` 开关：meta 读取自 `{skill_root}/{external_name}/turbo/meta.json`，在发现循环 `load_skill_meta` 之后判定（不变量 18，[[F_05]]）。
 - `include_disabled=True` 仅供 [[S_03]] 审批前读取关闭记录，仍按有序 roots 和内部技能名去重，不注册包、不导入入口、不授权执行。默认值为 False，注册池与描述清单的发现行为不变；权限入口按目标 external_name 使用当前元数据，不按模型 query 推断技能。
@@ -174,7 +174,6 @@ def get_tool_function(self, tool_name) -> Callable | None
 | `manifest_source` | str | 独立文件或内联 meta 的来源 |
 | `manifest_valid` | bool | 整份声明是否有效；不表示业务执行许可 |
 | `manifest_errors` | tuple[str, ...] | 声明校验诊断，含独立项丢弃原因 |
-| `full_plan_code` | str \| None | 注册期复用旧 builder 保存的兼容入口，Registry 查询不读盘 |
 
 ### 类级缓存（跨实例共享，均无淘汰机制）
 
@@ -324,6 +323,6 @@ HITL resume 不走 planner：直接使用持久化的 `resume_ctx["plan_code"]`�
 
 第二步增加 AcceleratorSpec 纯声明；ExternalTurboSkill/Skill 末尾默认空 tuple，旧构造不变。独立 accelerators.json 优先于合法 meta 内联，非法独立文件不回退。顶层/身份错误、重复ID/order/入口、启用段覆盖及事实owner冲突、producer依赖断裂整份拒绝；独立坏项移除后重检依赖。声明错误不禁合法legacy，Python整目录安全检查仍可拒绝整个技能。
 
-外部缓存与展示缓存按有序规范roots隔离，元数据集合及逐文件stat参与失效；Environment保留Python安全校验及mtime。Skill保存兼容builder生成的full_plan_code，Registry精确按external_name索引，歧义拒绝；查询深拷贝且不读盘、不调用模型。__full__不在普通段列表。
+外部缓存与展示缓存按有序规范roots隔离，元数据集合及逐文件stat参与失效；Environment保留Python安全校验及mtime。Registry精确按external_name索引，歧义拒绝；查询深拷贝且不读盘、不调用模型。__full__不在普通段列表。
 
 声明由 Registry 只读索引；实际普通段执行另按 [[S_11]] 无缓存重读当前声明与源码，并复用安全校验。工具使用 skill/accelerator/params；显式 accelerators 批次及步骤 force、auto_batch 自动组批见 [[S_13]]，模型加载说明见 [[S_12]]。batch.auto_next 仅能指向同技能启用、order 更大且非独占的段，来源也不得独占；非法链接整份声明拒绝。hitl.review_when_param 仅允许 review 段引用本段已声明的布尔输入，条件审阅与固定审阅的停批语义见 [[S_13]]。声明测试入口为 test_accelerator_manifest.py、test_auto_batch_execution.py 与 test_accelerator_catalog.py；实际 SDK 入口见 test_segment_tool_boundary.py。

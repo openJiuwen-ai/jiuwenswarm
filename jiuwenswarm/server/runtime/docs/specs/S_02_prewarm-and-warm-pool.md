@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / prewarm-and-warm-pool |
 | 关联模块 | `jiuwenswarm/server/runtime/agent_warm_pool.py`、`prewarm.py`、`mem_reclaimer.py`、`agent_manager.py`（facade 段）、`tenant_agent_pool.py`（session prewarm 段） |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | F_02_session-prepare.md |
 
 ## 范围 / 边界
@@ -66,9 +66,12 @@
 - **N7 WarmupModelClient 零 monkeypatch 注入**：类定义即经
   `BaseModelClient.__init_subclass__` 注册进进程级 ClientRegistry
   （provider="warmup"），`_build_warmup_config_base` 覆盖 defaults 列表 / legacy
-  单条 / react 段三条路径把 client_provider 指到它。预热走通全链路构建、只短路
-  最终 HTTP 调用，不消耗 token。预热 agent **独立构造、不进 AgentManager 缓存、
-  用完 cleanup**。
+  单条 / react 段三条路径把 client_provider 指到它。模拟请求使用独立内存检查点，
+  跳过用户记忆、真实 MCP 建连和运行状态写入，模型调用不消耗 token。
+  独立构造的预热 agent 不进 AgentManager 缓存。创建或执行期间取消也要清理实例，
+  退出时恢复原检查点。显式真实模型预热不启用模拟请求的隔离分支。
+  两种预热请求都使用保留的 `PREWARM_SESSION_ID`。配置的 `channel_id` 仅用于渠道路由，
+  不参与拼接会话 ID，避免预热读写同名用户会话。
 - **N8 阶段承载分离**：阶段1（interface_deep import）+ 阶段2（checkpointer）由
   `_startup_warmup_task` 承载、可被兜底 await；阶段3（临时 DeepAgent query，真实
   LLM 最长 120s）独立 task——**不得**让兜底 await 被阶段3 拖住。三阶段全部

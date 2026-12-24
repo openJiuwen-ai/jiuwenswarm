@@ -808,6 +808,7 @@ class AgentWebSocketServer:
         try:
             from jiuwenswarm.server.event_loop_monitor import (
                 ensure_event_loop_monitor,
+                set_memory_alert_reporter,
                 set_stall_reporter,
             )
 
@@ -815,6 +816,8 @@ class AgentWebSocketServer:
             # 停摆告警除本地日志外，同步转为 runtime 推送帧
             # 上报网关/诊断面板（无订阅者时 send_push 仅记 warning 并返回 0）。
             set_stall_reporter(self._report_loop_stall)
+            # 低内存告警同样转 runtime 推送帧上报网关/诊断面板。
+            set_memory_alert_reporter(self._report_memory_alert)
         except Exception:
             logger.exception(
                 "[AgentWebSocketServer] 事件循环监控装载失败（已忽略）"
@@ -851,6 +854,34 @@ class AgentWebSocketServer:
                 "[AgentWebSocketServer] loop stall 上报跳过（无运行中事件循环）"
                 " stall_s=%.1f",
                 gap_seconds,
+            )
+
+    def _report_memory_alert(self, avail_mb: float, total_mb: float) -> None:
+        """MemTrend 低内存告警 → runtime 推送帧。
+
+        由内存趋势协程同步调用，因此这里**只调度发送、绝不阻塞**；
+        推送失败由 ``send_push`` 内部记 warning（与本地日志互为兜底）。
+        """
+        try:
+            asyncio.get_running_loop().create_task(
+                self.send_push({
+                    "channel_id": "",
+                    "session_id": "",
+                    "payload": {
+                        "event_type": "runtime.memory_pressure",
+                        "avail_mb": round(avail_mb, 1),
+                        "total_mb": round(total_mb, 1),
+                        "reported_at": time.strftime("%H:%M:%S"),
+                    },
+                })
+            )
+        except RuntimeError:
+            # 无运行中的事件循环（极端边界，理论不可达）：退回日志
+            logger.warning(
+                "[AgentWebSocketServer] memory alert 上报跳过（无运行中事件循环）"
+                " avail_mb=%.1f total_mb=%.1f",
+                avail_mb,
+                total_mb,
             )
 
     async def _loop_lag_monitor(self) -> None:

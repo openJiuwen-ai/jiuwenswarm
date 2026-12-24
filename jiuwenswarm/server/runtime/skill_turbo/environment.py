@@ -65,7 +65,6 @@ class Skill:
     manifest_source: str = ""
     manifest_valid: bool = True
     manifest_errors: tuple[str, ...] = ()
-    full_plan_code: str | None = None
 
     # match() 方法已移除：实际路由走 planner 的 LLM 通道，
     # match_keywords 字段保留，仅作为 LLM 路由 payload 的描述输入。
@@ -427,10 +426,6 @@ class SkillTurboEnvironment:
                 "[SkillTurboEnvironment] register_skill overwrite skill=%s", skill.name
             )
         self._skills[skill.name] = skill
-        if skill.full_plan_code is None:
-            from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
-
-            skill.full_plan_code = SkillTurboPlanner(self).build_plan_code(skill)
 
     def has_skill(self, name: str) -> bool:
         return name in self._skills
@@ -479,6 +474,10 @@ class SkillTurboEnvironment:
             return None
         card = lookup(name)
         return card if card is not None and card.id in current.tool_ids else None
+
+    @property
+    def mcp_request(self) -> tuple[str, str]:
+        return self._mcp_request
 
     def has_tool(self, name: str) -> bool:
         return self.get_tool_function(name) is not None

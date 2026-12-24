@@ -215,6 +215,7 @@ const DEFERRED_TRANSCRIPT_EVENTS = new Set([
   "history.message",
   "context.compression_state",
   "todo.updated",
+  "task.update",
   "team.member",
   "team.task",
   "team.message",

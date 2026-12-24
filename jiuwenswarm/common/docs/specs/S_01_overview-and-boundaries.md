@@ -68,7 +68,7 @@ utils.py 是**路径管理中枢 + 日志体系装配 + 杂项通用工具**的�
 | SDK 文件日志引导 | `app_gateway` / `app_agentserver` 的 `bootstrap_openjiuwen_logging` | workspace ready 后、导入触发 openjiuwen logger 的模块前 |
 | 外部模型 client 装载 | `app_gateway` / `app_agentserver` 的 `load_extra_model_clients` | [[S_10]] |
 | 后台清理 | `app_gateway` 的 `start_background_cleanup` | [[S_14]] |
-| MCP 双 patch | `server/runtime/agent_adapter/interface_deep.py` DeepAdapter 构造 | [[S_09]] |
+| MCP 补丁 | 传输补丁由 `mcp_config.ensure_mcp_transport_patches` 装配，工具列表刷新补丁由 DeepAdapter 构造时装配 | [[S_09]] |
 | MCP registry runtime | `app_agentserver` 启停 | [[S_09]] |
 | thinking hook | `app_agentserver` 的 `register_thinking_hook` | [[S_06]] |
 

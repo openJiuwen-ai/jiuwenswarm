@@ -48,6 +48,28 @@ def normalize_result(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def unavailable(reason: str, phase: str) -> dict[str, Any]:
+    """能力探测的拒绝结果。
+
+    ``phase`` 说明目标轮所处阶段，前端据此决定稍后重查还是收起补充入口：
+    ``preparing`` 已受理但尚未开始执行；``running`` 正在执行（含等待用户确认）；
+    ``finished`` 已结束或已被新请求取代；``unknown`` 服务端无法判断。
+    """
+    return {"supported": False, "reason": reason, "phase": phase}
+
+
+def _availability_phase(availability: dict[str, Any]) -> str:
+    """运行时判定结果对应的阶段（调用方已确认请求仍是最新的在途请求）。"""
+    if availability.get("supported"):
+        return "running"
+    reason = str(availability.get("reason") or "")
+    if reason == "RUN_WAITING_INPUT":
+        return "running"
+    if reason == "RUN_NOT_ACTIVE":
+        return "preparing"
+    return "unknown"
+
+
 _MAX_STEER_IMAGE_FILES = 20
 _STEER_CONTENT_LIMIT = 32000
 
@@ -392,7 +414,7 @@ class SteeringSession:
         binding = self._bindings.get(str(params.get("active_request_id") or ""))
         if binding is None or not self.owns(request):
             if capability:
-                return {"supported": False, "reason": "RUN_NOT_ACTIVE"}
+                return unavailable("RUN_NOT_ACTIVE", "unknown")
             return (
                 {"input_id": input_id, "status": "unknown"}
                 if query
@@ -401,7 +423,7 @@ class SteeringSession:
         invocation_id = str(params.get("invocation_id") or "")
         if not binding.invocation_id or binding.invocation_id != invocation_id:
             return (
-                {"supported": False, "reason": "RUN_NOT_ACTIVE"}
+                unavailable("RUN_NOT_ACTIVE", "unknown")
                 if capability
                 else rejected("RUN_NOT_ACTIVE", input_id=input_id)
             )
@@ -421,13 +443,13 @@ class SteeringSession:
                 return {"input_id": input_id, "status": "unknown"}
             if not binding.active or self._active is not binding:
                 return (
-                    {"supported": False, "reason": "RUN_NOT_ACTIVE"}
+                    unavailable("RUN_NOT_ACTIVE", "finished")
                     if capability
                     else rejected("RUN_NOT_ACTIVE", input_id=input_id)
                 )
             if binding.mode not in SUPPORTED_MODES:
                 return (
-                    {"supported": False, "reason": "STEER_UNSUPPORTED"}
+                    unavailable("STEER_UNSUPPORTED", "unknown")
                     if capability
                     else rejected("STEER_UNSUPPORTED", input_id=input_id)
                 )
@@ -443,14 +465,14 @@ class SteeringSession:
                 for pending in approvals.pending_requests()
             ):
                 return (
-                    {"supported": False, "reason": "RUN_WAITING_INPUT"}
+                    unavailable("RUN_WAITING_INPUT", "running")
                     if capability
                     else rejected("RUN_WAITING_INPUT", input_id=input_id)
                 )
             runtime = await self._resolve_runtime(binding.mode, binding.identity[0])
             if runtime is None:
                 return (
-                    {"supported": False, "reason": "RUN_NOT_ACTIVE"}
+                    unavailable("RUN_NOT_ACTIVE", "unknown")
                     if capability
                     else rejected("RUN_NOT_ACTIVE", input_id=input_id)
                 )
@@ -461,7 +483,7 @@ class SteeringSession:
             supports = getattr(runtime, "get_steering_capability", None)
             if not callable(supports):
                 return (
-                    {"supported": False, "reason": "STEER_UNSUPPORTED"}
+                    unavailable("STEER_UNSUPPORTED", "unknown")
                     if capability
                     else rejected("STEER_UNSUPPORTED", input_id=input_id)
                 )
@@ -472,6 +494,7 @@ class SteeringSession:
                 return {
                     **availability,
                     "target": "team_leader" if binding.mode in TEAM_MODES else "single",
+                    "phase": _availability_phase(availability),
                 }
             if not availability.get("supported"):
                 return rejected(

@@ -245,19 +245,89 @@ def should_skip_live_template_reconcile(metadata: dict[str, Any] | None) -> bool
     return is_session_generated_team(metadata)
 
 
-def build_swarm_sop_hint(swarm_skill_id: str) -> str:
-    """Short Leader-facing reminder; does not narrow visibility."""
+_SOP_LANGUAGE_KEYS = ("language", "preferred_language", "preferred_response_language")
+
+
+def _language_from_mapping(source: Any) -> str | None:
+    if not isinstance(source, dict):
+        return None
+    for key in _SOP_LANGUAGE_KEYS:
+        value = source.get(key)
+        if value:
+            return str(value)
+    return None
+
+
+def swarm_sop_language(
+    params: dict[str, Any] | None,
+    metadata: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+    team_spec: dict[str, Any] | None = None,
+) -> str:
+    """Language for the Leader SOP hint. Missing values stay Chinese.
+
+    Request params and session metadata win. A language that exists only on
+    the team spec, or only as ``preferred_language`` on the config that
+    becomes ``TeamSpec.language``, is still honored.
+    """
+    for source in (params, metadata, team_spec, config):
+        found = _language_from_mapping(source)
+        if found:
+            return found
+    return "cn"
+
+
+def _sop_language(language: str | None) -> str:
+    lang = str(language or "cn").strip().lower()
+    if lang.startswith("en"):
+        return "en"
+    return "cn"
+
+
+def build_swarm_sop_hint(swarm_skill_id: str, language: str | None = None) -> str:
+    """Short Leader-facing reminder; does not narrow visibility.
+
+    Chinese sessions get the Chinese sentence. Pass ``language='en'`` for English.
+    """
     skill_id = str(swarm_skill_id or "").strip()
-    return (
-        f"{_SOP_HINT_PREFIX}\n"
-        f"This session follows Swarm Skill `{skill_id}` as the collaboration SOP. "
-        f"Before spawning teammates, read its SKILL.md, roles/, and workflow "
-        f"(via skill tools). Prefer that playbook over ad-hoc team design.\n"
-        f"{_SOP_HINT_SUFFIX}"
-    )
+    if _sop_language(language) == "en":
+        body = (
+            f"This session follows Swarm Skill `{skill_id}` as the collaboration SOP. "
+            f"Before spawning teammates, read its SKILL.md, roles/, and workflow "
+            f"(via skill tools). Prefer that playbook for who does the work, "
+            f"including the last stage as its own task. "
+            f"Do not pass topology on build_team. Map roles/ into teammates "
+            f"(merge or reuse seats when roles overlap). After create_task on the "
+            f"task that produces the user's file, immediately update_task(reviewer=[a member_name "
+            f"who is not the assignee]). Prefer a review role from roles/ who does "
+            f"not own that deliverable, and do not spawn contract-verifier for that "
+            f"case. Do not put that task's assignee in reviewer. If no such role "
+            f"exists and spawn_teammate is available, still call "
+            f"spawn_teammate(member_name=\"contract-verifier\", "
+            f"display_name=\"Contract Verifier\") and do not pass prompt. "
+            f"The leader writing that a handoff passed is not acceptance."
+        )
+    else:
+        body = (
+            f"本会话遵循 Swarm Skill `{skill_id}`。动手前先读它的 SKILL.md、roles/ 和工作流。"
+            f"执行者按该手册来，包括最后一环单独作为自己的任务。"
+            f"不要在 build_team 上传 topology。把 roles/ 映射成队友，角色重叠就合并或复用席位。"
+            f"产生用户所要文件的那条任务，create_task 之后立刻 "
+            f"update_task(reviewer=[一名不是该任务 assignee 的 member_name])。"
+            f"优先用 roles/ 里不承担该任务的验收或复核角色，这种情况不要拉 contract-verifier。"
+            f"不要把该任务的 assignee 填进 reviewer。"
+            f"没有这样的角色、且可以 spawn_teammate 时，仍调用 "
+            f"spawn_teammate(member_name=\"contract-verifier\", display_name=\"验收员\")，不要传入 prompt。"
+            f"Leader 自己写「已验收通过」不算验收。"
+        )
+    return f"{_SOP_HINT_PREFIX}\n{body}\n{_SOP_HINT_SUFFIX}"
 
 
-def inject_swarm_sop_into_params(params: dict[str, Any], swarm_skill_id: str) -> None:
+def inject_swarm_sop_into_params(
+    params: dict[str, Any],
+    swarm_skill_id: str,
+    language: str | None = None,
+) -> None:
     """Prepend SOP hint to chat query/content (idempotent on re-entry).
 
     Why user-content (not a separate system channel): the Team Leader turn
@@ -281,7 +351,14 @@ def inject_swarm_sop_into_params(params: dict[str, Any], swarm_skill_id: str) ->
     set, so inject into ``query`` first and also stamp ``content`` when present
     (REST / long-horizon dual-field sends).
     """
-    hint = build_swarm_sop_hint(swarm_skill_id)
+    resolved = language
+    if not resolved and isinstance(params, dict):
+        for key in ("language", "preferred_language", "preferred_response_language"):
+            value = params.get(key)
+            if value:
+                resolved = str(value)
+                break
+    hint = build_swarm_sop_hint(swarm_skill_id, resolved)
     if not hint:
         return
     wrote = False

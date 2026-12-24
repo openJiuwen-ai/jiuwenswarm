@@ -8,18 +8,6 @@ from _segment_fixture import segment, storage, isolated
 from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
 
 
-async def test_selected_skill_root_executes_without_planner(segment):
-    value = segment.new()
-    inputs = {**segment.inputs, 'run_dir': str(segment.workspace)}
-    try:
-        events = [event async for event in value.run_skill_stream('demo-craft', inputs, 'root-request', 'test')]
-        assert segment.calls == {'root': 1, 'first': 1}
-        assert (segment.workspace / 'prep.json').is_file()
-        assert events
-        value._planner.plan.assert_not_awaited()
-    finally:
-        value.release_registered_tools()
-
 
 async def test_exact_segment_executes_without_planner_and_records_result(segment):
     result, events = await segment.run()
@@ -73,6 +61,8 @@ async def test_cached_declaration_cannot_authorize_disabled_skill(segment):
     ({'reason': '使用已有产物'}, 'ok', None),
     ({'reason': '正文缺失', 'repair_stage': 'generate', 'issues': ['正文缺失']}, 'ok', None),
     ({'status': 'failed', 'reason': '节点明确失败'}, 'failed', '节点明确失败'),
+    ({'status': 'blocked', 'reason': '前置文件缺失'}, 'blocked', '前置文件缺失'),
+    ({'status': 'blocked', 'error': '输入无效', 'reason': '附加说明'}, 'failed', '输入无效'),
     ({'success': False, 'reason': '业务拒绝'}, 'failed', '业务拒绝'),
     ({'error': 'explicit error', 'reason': '附加说明'}, 'failed', 'explicit error'),
 ])

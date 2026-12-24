@@ -9,11 +9,19 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, MutableMapping
 
 FINAL_MODE_PATCH_SEGMENT = "patch_segment"
 FINAL_MODE_REPLACE_TURN = "replace_turn"
 FINAL_MODE_APPEND = "append"
+
+# OpenClaw 出站回复信封：模型在「必须给 final 可见回复、却又无可呈现实质内容」的收尾轮
+# 可能只输出协议信封本身（[[reply_to_current]] … [[end]]）。这只在信封位于正文两端时
+# 剥离，正文中间出现同样标记（例如用户询问其含义）不误伤。
+_OUTBOUND_REPLY_LEADING_MARKER = re.compile(r"^\s*\[\[\s*reply_to_current\s*\]\]\s*", re.IGNORECASE)
+_OUTBOUND_REPLY_TRAILING_MARKER = re.compile(r"\s*\[\[\s*end\s*\]\]\s*$", re.IGNORECASE)
+_MAX_OUTBOUND_ENVELOPE_TOKENS = 4
 
 
 def annotate_chat_final(
@@ -69,6 +77,32 @@ def turn_stalled_fallback_text(lang: str = "zh") -> str:
     return "本轮长时间无进展，已自动停止。已生成的文件可正常使用。"
 
 
+def strip_outbound_reply_envelope(content: str) -> str:
+    """剥离 OpenClaw 出站回复信封（[[reply_to_current]] … [[end]]）。
+
+    只剥离开头/结尾的协议标记；仅含信封时返回空串。正文中间的标记不误伤。
+    """
+    if not content or "[[" not in content:
+        return content
+    stripped = content
+    for _ in range(_MAX_OUTBOUND_ENVELOPE_TOKENS):
+        nxt = _OUTBOUND_REPLY_LEADING_MARKER.sub("", stripped)
+        if nxt == stripped:
+            break
+        stripped = nxt
+    for _ in range(_MAX_OUTBOUND_ENVELOPE_TOKENS):
+        nxt = _OUTBOUND_REPLY_TRAILING_MARKER.sub("", stripped)
+        if nxt == stripped:
+            break
+        stripped = nxt
+    return "" if not stripped.strip() else stripped
+
+
+def has_visible_chat_final_text(content: Any) -> bool:
+    """final 正文剥离出站协议信封后，是否仍有用户可见文本。"""
+    return bool(strip_outbound_reply_envelope(str(content or "")).strip())
+
+
 def fill_reasoning_only_empty_final_content(
     *,
     content: str,
@@ -83,10 +117,13 @@ def fill_reasoning_only_empty_final_content(
     and never fill when this segment already streamed visible ``chat.delta``
     text (empty final is then only a dedup/trailer marker).
     """
-    if str(content or "").strip():
+    # 仅含出站信封的 final 与空串等价：都不含可见正文。有实质正文时原文返回；
+    # 否则不得把协议信封当作正文返回或留给 final 上屏（issue #8428）。
+    visible_content = strip_outbound_reply_envelope(str(content or ""))
+    if visible_content.strip():
         return content
     if has_visible_streamed_text:
-        return content
+        return visible_content
     if not has_reasoning:
-        return content
+        return visible_content
     return reasoning_only_empty_reply_fallback_text(lang)

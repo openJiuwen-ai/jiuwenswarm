@@ -8,9 +8,17 @@
 | 编号 / slug | S_03 / runtime-agent-management |
 | 关联模块 | jiuwenswarm/server/runtime/{agent_manager.py, tenant_agent_pool.py, agent_warm_pool.py, agent_adapter/, a2ui/, debug_trace/, session/, skill/, workspace/, agent_config_service.py, prewarm.py, proactive_adapter.py, team_binding_store.py, team_entity_store.py, team_snapshot_refresh.py} |
 | 最近一次修订日期 | 2026-12-21 |
-| 关联 feature | F_08_checkpointer-jsonl-backend.md |
+| 关联 feature | F_08_checkpointer-jsonl-backend.md、[F_11 默认会话的首轮准备](../features/F_11_chat-startup.md) |
 
 ## 范围 / 边界
+
+默认 OfficeClaw 流式对话可在请求前钩子期间只读检查路径。钩子通过且租户、存储配置仍匹配后，
+才重新解析迁移来源、迁移和预读 JSONL。团队请求跳过提前建连与预读，缺省模式按租户会话记录核对。
+普通预取失败时记录告警，交由适配器按原流程校验、迁移和恢复。已确认的迁移异常必须阻止分发。
+请求取消、前置钩子拒绝、正式恢复失败仍向调用方传播。
+临时会话和交互任务使用适配器绑定的检查点。会话适配器输出终帧前关闭未移交的 MCP 预取连接。
+若 JSONL 实例启用后才检测到旧 SQLite 库，且迁移策略未关闭，共享实例和会话适配器均拒绝复用
+该根目录，待重启后执行迁移。缓存命中只检查已发现的冲突，不重复探测磁盘。
 
 ### 本规约管什么
 

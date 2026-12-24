@@ -79,10 +79,27 @@ _send_file_request_context: ContextVar[Optional[dict[str, Any]]] = ContextVar(
     "send_file_request_context", default=None
 )
 
+
+@dataclass
+class _SentFile:
+    """每个成功文件独立登记，批次原回执只用于证明实际发送。"""
+
+    receipt: Any
+    postprocess_version: tuple[int, int, str] | None = None
+
+    def matches(self, keys: tuple[str, ...], current: dict[str, Any] | None) -> bool:
+        if current is None:
+            return False
+        original = _find_record_by_identity(getattr(self.receipt, "files", None), keys)
+        if original is None:
+            return False
+        return _version_tuple(current) in (_version_tuple(original), self.postprocess_version)
+
+
 # Session-level dedup for send_file_to_user. Compression may drop prior tool
 # results, so the agent can re-call the same path; IM request-level dedup alone
 # cannot stop cross-turn duplicates.
-_SENT_FILE_PATHS_BY_SESSION: dict[str, dict[str, Any]] = {}
+_SENT_FILE_PATHS_BY_SESSION: dict[str, dict[str, _SentFile]] = {}
 # 与主表同键（身份键组，见 _file_keys）的伴生标记：登记首次投递发生时的请求 id。
 # 请求 id 来源取可信路由：调用方显式传参（route.request_id）> ContextVar > 会话态
 # 路由镜像（原生交互模式）。同一请求内（模型显式发送与回合收尾直发同处一个请求
@@ -340,20 +357,13 @@ def _partition_sent_files(
         if receipt is None:
             skipped.append(path)
             continue
-        previous = sent.get(registered)
-        if previous is None:
+        previous = sent[registered]
+        if previous.receipt is None:
             # 历史登记未携带回执，版本不可验，保守去重。
             skipped.append(path)
             continue
-        previous_item = _find_record_by_identity(getattr(previous, "files", None), keys)
         current_item = _find_record_by_identity(getattr(receipt, "files", None), keys)
-        # 同版本判定与目标覆盖拆开：控制语句内布尔表达式有门禁上限（G.CTL.03）。
-        same_version = (
-            previous_item is not None
-            and current_item is not None
-            and _version_tuple(previous_item) == _version_tuple(current_item)
-        )
-        if same_version and _targets_covered(delivered_targets, keys, targets):
+        if previous.matches(keys, current_item) and _targets_covered(delivered_targets, keys, targets):
             skipped.append(path)
             continue
         new_paths.append(path)
@@ -658,8 +668,9 @@ def _mark_files_sent(
     marked_request = request_id or _current_send_request_id()
     for path in paths:
         origin = os.path.realpath(str(path))
+        entry = _SentFile(receipt)
         for key in _file_keys(path):
-            sent[key] = receipt
+            sent[key] = entry
             request_marks[key] = marked_request
             key_origins[key] = origin
             delivered_targets[key] = tuple(
@@ -948,7 +959,7 @@ class SendFileToolkit:
         for path in skipped_files:
             sent_table = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
             previous = next(
-                (sent_table[k] for k in _file_keys(path) if k in sent_table), None
+                (sent_table[k].receipt for k in _file_keys(path) if k in sent_table), None
             )
             if previous is not None:
                 warning = await _record_confirmed_delivery([path], route.session_id, previous)
@@ -1603,6 +1614,42 @@ def _registry_session_id(session: Any = None) -> str:
     return "default"
 
 
+async def remember_postprocessed_versions(
+    session_id: str, request_id: str, changes: dict[str, tuple[tuple[int, int], tuple[int, int]]],
+) -> None:
+    """仅为本请求已确认的文件补充去重版本，绝不把新版本写进发送证明。"""
+    if not changes or not request_id:
+        return
+    from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
+
+    sid = _session_ledger_key(session_id)
+    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
+    marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(sid) or {}
+    verified = {}
+    for path, (before, after) in changes.items():
+        keys = _file_keys(path)
+        entry = next((sent[k] for k in keys if k in sent and marks.get(k) == request_id), None)
+        if entry is None:
+            continue
+        record = _find_record_by_identity(getattr(entry.receipt, "files", None), keys)
+        if record and (record["size"], record["mtime_ns"]) == before:
+            verified[path] = (entry, after)
+    if not verified:
+        return
+
+    # 只对实际改写的文件异步取摘要。等待期间如已换轮投递，旧对象不会覆盖新回执。
+    try:
+        snapshot = await capture_delivery(list(verified), sid)
+        records = _records_by_resolved_path(snapshot)
+    except Exception:
+        logger.warning("[SendFileToolkit] 读取后处理版本失败，保留原始投递版本", exc_info=True)
+        return
+    for path, (entry, after) in verified.items():
+        current = _record_for_path(records, path)
+        if current and current.get("sha256") and (current["size"], current["mtime_ns"]) == after:
+            entry.postprocess_version = _version_tuple(current)
+
+
 def confirmed_delivery_versions(
     paths: list[str], *, session: Any, target_channels: Any = None,
 ) -> dict[str, tuple[int, int]]:
@@ -1624,20 +1671,21 @@ def confirmed_delivery_versions(
         if not _targets_covered(delivered, keys, targets):
             continue
         # 批量回执可包含发送失败项，必须先确认该路径在成功表中登记。
-        receipt = next((sent[k] for k in keys if k in sent and marks.get(k) == request_id), None)
+        receipt = next((sent[k].receipt for k in keys if k in sent and marks.get(k) == request_id), None)
         record = _find_record_by_identity(getattr(receipt, "files", None), keys)
         if record and isinstance(record.get("size"), int) and isinstance(record.get("mtime_ns"), int):
             versions[path] = (record["size"], record["mtime_ns"])
     return versions
 
 
-async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) -> list[str]:
+async def resolve_delivery_candidates(
+    paths: list[str], *, session: Any = None, recheck_edits: frozenset[str] = frozenset(),
+) -> list[str]:
     """交付候选集 = 本回合产物登记 − 推送回执（身份键组 + 版本三元组 + 内容指纹）。
 
-    同一请求内同一物理文件至多投递一次：首推后被系统改写（marker/水印，无论
-    原地写还是替换式写）不构成"改版"，同请求闸直接排除——模型显式发送与回合
-    收尾直发同处一个请求生命周期，不设该闸会把系统改写误判成内容重生成而重复
-    投递。跨请求按版本三元组（size/mtime_ns/sha256）比对：同版本不进候选集，
+    默认排除本请求已投递文件。recheck_edits 仅供提醒侧复核有工具改写证据的路径，
+    仍排除匹配原回执、已知加标版本、在途和同内容文件。实际发送去重不读此参数。
+    跨请求按版本三元组（size/mtime_ns/sha256）比对：同版本不进候选集，
     版本变化仍是候选——改版后可以重发（真实内容重生成场景）。同内容异名副本
     复用 ``_collapse_same_content_paths`` 收敛：排除当前请求已投递或 inflight
     的同内容候选，候选内部同内容异名只保留首份；只读过滤，不写 inflight/内容表。
@@ -1665,13 +1713,9 @@ async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) 
         keys = _file_keys(path)
         registered = next((k for k in keys if k in sent), None)
         if registered is not None:
-            if _same_request_gate_hit(request_marks, key_origins, keys, current_request):
+            if path not in recheck_edits and _same_request_gate_hit(request_marks, key_origins, keys, current_request):
                 continue
-            previous = sent.get(registered)
-            previous_item = _find_record_by_identity(
-                getattr(previous, "files", None), keys
-            ) if previous is not None else None
-            if previous_item is not None and _version_tuple(previous_item) == _version_tuple(record):
+            if sent[registered].matches(keys, record):
                 continue
         candidates.append(path)
     # 复用 send_file 的同一内容指纹 helper：收尾候选排除当前请求已投递/正在发送的

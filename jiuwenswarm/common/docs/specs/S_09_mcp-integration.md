@@ -28,8 +28,8 @@ mcp_server_registry.py（注册表层）
   chat.send 新路径 mcp_server_list 的进程内注册表：CRUD / 工具缓存 / remote 周期扫描
   全局 worker 池（RequestScopedOfficeClawMcpTool 经 use_global_pool 反向回环取用）
 
-mcp_call_timeout_patch.py ─┐ 两个互相独立的 openjiuwen monkeypatch，
-mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.__init__
+mcp_call_timeout_patch.py + mcp_http_hook.py → mcp_config.ensure_mcp_transport_patches
+mcp_tool_list_refresh_patch.py → interface_deep.JiuWenSwarmDeepAdapter.__init__
 
 契约耦合：自建 remote client 必须补打 _jws_call_timeout 印章——
 漏打则 timeout patch 的进程级默认 30s 兜底会先掐断长调用。
@@ -131,8 +131,10 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   `_sync_id_to_card`）。TTL 优先级 env `MCP_TOOL_LIST_TTL_S` → config
   `mcp.tool_list_ttl_s` → 60s（0 = 每轮强刷）；上游保护属性名集中为常量（G.CLS.11）；
   `_PATCHED` 幂等。
-- **N9 patch 装配点唯一**：两个 patch 只在
-  `server/runtime/agent_adapter/interface_deep.py` 的 DeepAdapter 构造时装配（[[S_01]] N6）。
+- **N9 patch 装配点唯一**：DeepAdapter 构造和首次远程预取均通过
+  `mcp_config.ensure_mcp_transport_patches` 幂等装配超时和 HTTP 鉴权补丁。工具列表刷新仍在
+  DeepAdapter 构造时装配（[[S_01]] N6）。本轮工具携带请求发现作用域的弱引用，跨轮复用
+  supervisor 时仍按本轮请求号、服务名及参数指纹领取连接。未领取的连接由预取作用域释放。
 - **N10 DeepResearch 只读委派快照**：`snapshot_for_deepresearch(name)` 在原注册表锁内
   一次读取来源配置、已缓存工具和当前连接参数，复用调用路径的存在/启用检查；返回配置和
   工具的深拷贝，不发现工具、不启动 worker。返回值包含未脱敏连接凭据，仅供进程内授权
@@ -226,7 +228,7 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   服务的 `tools/list_changed` 不处理，靠周期扫描收敛。扫描结果统一经 `_commit_scan_locked`
   写入缓存。
 - **N25 MCP HTTP 出口可逐请求改写鉴权头**：`apply_mcp_http_auth_patch()` 在
-  `interface_deep` 的 DeepAdapter 构造时装配（与 N9 同一装配点、幂等），包装
+  首次建连前按 N9 装配，包装
   openjiuwen 的 `AuthHeaderAndQueryProvider.async_auth_flow` / `HeaderQueryAuthStrategy.authenticate`。
   两个包装点必须同时可用才装：类缺一或那两个方法不可调用即整体放弃（只装一半会让 provider
   没有 `server_name`，归属静默退化）。包装后的 flow 是**透传代理**：httpx 回填的响应经
@@ -298,7 +300,7 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
 - DeepResearch 委派：`interface_deep._get_deepresearch_mcp_context` → 专用模块
   `agents/harness/common/tools/deepresearch/mcp_search.py` → `snapshot_for_deepresearch`；
   原生 SDK 只连接本任务临时端点，端点通过 `RequestScopedOfficeClawMcpTool` 复用原 worker。
-- patch 消费：`interface_deep`（唯一装配）+ `tests/unit_tests/common/test_mcp_call_timeout_patch.py`
+- patch 消费：`interface_deep`、`mcp_config` + `tests/unit_tests/common/test_mcp_call_timeout_patch.py`
   / `test_mcp_call_timeout_recovery.py` / `test_mcp_tool_list_refresh_patch.py`。
 
 ## 边界 case 清单

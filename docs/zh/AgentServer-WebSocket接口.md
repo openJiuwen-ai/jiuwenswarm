@@ -221,7 +221,7 @@ response_kind == e2a.error
 |--------------|----|------|------|
 | `chat.delta` | 中间帧 `e2a.chunk` | 模型输出增量 | `body.delta` 为文本。`body.delta_kind` 为 `text`，或在 `source_chunk_type` 为 `llm_reasoning` 时为 `reasoning`。团队或并发子流可带 `role`、`member_name`、`stream_source_id`。`goal_intermediate` 为 `true` 时只是目标模式的中间收束 |
 | `chat.reasoning` | 中间帧 | 推理文本 | 事件对象的 `content` |
-| `chat.final` | 中间帧，`is_final` 为 `false` | 当前这段可见回复收束，请求流还可以继续 | `content`。正文已由 `chat.delta` 送过时这里是空串。用户轮切到目标轮时也会插一帧空的 `chat.final`，用来拆开展示气泡。目标仍在执行时，这一帧会被改成 `chat.delta` 且 `goal_intermediate: true` |
+| `chat.final` | 中间帧，`is_final` 为 `false` | 当前这段可见回复收束，请求流还可以继续 | `content`。正文已由 `chat.delta` 送过时这里是空串。用户轮切到目标轮时也会插一帧空的 `chat.final`，用来拆开展示气泡。目标仍在执行时，这一帧会被改成 `chat.delta` 且 `goal_intermediate: true`。本轮被同一会话上的新消息打断时，这一帧带 `cancelled: true` 和 `cancel_reason: "output_stolen"`；此前没有任何可见输出的话，会先由 `chat.delta` 送出一句打断提示 |
 | `chat.error` | 结束帧 `e2a.error` 的 `body.details` | 本轮失败 | `error`。可有 `code`、`recoverable` |
 | `chat.processing_status` | 中间帧 | 仍在处理，用于保活 | `is_processing`、`current_task`（思考中为 `thinking`） |
 | `chat.tool_call` | 中间帧 | 发起工具调用 | `tool_call` |
@@ -456,15 +456,25 @@ response_kind == e2a.error
 | `input_id` | 回显 |
 | `invocation_id` | 回显 |
 | `active_request_id` | 回显。不会改写成团队内部的轮次 id |
-| `supported` | 仅状态查询、且没有 `input_id`、当前又没有在跑的调用时出现，值为 `false` |
+| `supported` | 能力查询时出现，表示此刻能否追加 |
+| `phase` | 能力查询时出现，说明目标轮所处的阶段，见下表 |
 | `status` | 状态查询命中不了调用时为 `unknown` |
 | `reason` | 拒绝原因 |
+
+能力查询指不带 `input_id` 的 `chat.steer.status`。`phase` 的取值：
+
+| `phase` | 含义 | 建议的处理 |
+|----------|------|------|
+| `running` | 正在执行，包括正在等待用户确认 | 可以追加；因等待确认而被拒时，等确认完成后再查 |
+| `preparing` | 请求已受理，但还没有开始执行 | 暂时不能追加，稍后重查即可 |
+| `finished` | 已经结束，或者已被同一会话上的新请求取代 | 不再重查，收起追加入口 |
+| `unknown` | 服务端无法判断，例如请求不存在、`invocation_id` 不匹配，或当前模式不支持追加 | 不再重查，按 `reason` 提示 |
 
 | `reason` | 含义 |
 |----------|------|
 | `INVALID_REQUEST` | 缺字段、超长、信封 `session_id` 与 params 不一致，或误开了流式 |
 | `CONTENT_UNSUPPORTED` | `content` 为空或超长，或带了附件类字段 |
-| `RUN_NOT_ACTIVE` | 没有 agent 认领这一轮 |
+| `RUN_NOT_ACTIVE` | 此刻没有可以接收追加的轮次：没有 agent 认领这一轮，或者这一轮还没有开始执行 |
 
 没有在跑的调用时，服务端不创建 agent、不占会话。
 

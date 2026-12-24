@@ -314,3 +314,47 @@ async def test_flash_mounts_only_delivery_rail_and_registers_once(monkeypatch, t
     registered = ctx.extra[_EXTRA_ARTIFACTS]
     assert [item.path for item in registered.values()] == [str(output)]
     assert len(hooks) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["local", "collision", "failed", "skipped", "unknown", "remote"])
+async def test_flash_relative_write_uses_tool_result_only(monkeypatch, tmp_path, case):
+    """相对路径只登记实际写入位置，不用进程目录下的同名文件兜底。"""
+    from openjiuwen.core.sys_operation import cwd
+    from jiuwenswarm.agents.harness.common.rails import artifact_post_process_rail as post
+    from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
+    from jiuwenswarm.agents.harness.flash.rails.flash_turn_guard_rail import FlashTurnGuardRail
+
+    monkeypatch.chdir(tmp_path)
+    name = "summary.md"
+    other = tmp_path / name
+    if case != "local":
+        other.write_text("unrelated")
+    path = tmp_path / "project" / "reports" / name
+    path.parent.mkdir(parents=True)
+    path.write_text("report")
+    monkeypatch.setattr(cwd, "get_cwd_remote", lambda: case == "remote")
+    monkeypatch.setattr(cwd, "get_cwd", lambda: str(tmp_path / "changed"))
+    hooks = []
+
+    async def record(**kwargs):
+        hooks.extend(kwargs["artifact_paths"])
+        return True
+
+    monkeypatch.setattr(post, "fire_artifact_hook", record)
+    data = {} if case == "unknown" else {"file_path": str(path)}
+    inputs = ToolCallInputs(
+        tool_call=SimpleNamespace(id="w"), tool_name="write_file", tool_args={"file_path": name},
+        tool_result=SimpleNamespace(success=case != "failed", data=data),
+    )
+    ctx = SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "test-write"), inputs=inputs, extra={})
+    if case == "skipped":
+        mark_skipped(ctx)
+    rail = FlashTurnGuardRail()
+    await rail.before_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+    expected = [str(path)] if case in ("local", "collision") else []
+    assert [r.path for r in ctx.extra.get(_EXTRA_ARTIFACTS, {}).values()] == expected
+    assert hooks == expected
+    assert inputs.tool_args == {"file_path": name}
+    assert not rail._tool_start_times

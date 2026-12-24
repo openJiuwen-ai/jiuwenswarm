@@ -974,6 +974,25 @@ async def _handle_unary_impl(
     )
 
 
+def _register_stream_task(ctx: RequestContext, request: AgentRequest) -> None:
+    """启动准备与正式流处理复用同一执行身份和停止信号。"""
+    task = asyncio.current_task()
+    if task is None:
+        return
+    entries = ctx.services.session_stream_tasks.setdefault(request.session_id or "default", {})
+    if task not in entries:
+        entries[task] = StreamTaskEntry(stop_event=asyncio.Event(), request_id=str(request.request_id or "").strip())
+
+
+def _unregister_stream_task(ctx: RequestContext, session_id: str) -> None:
+    streams = getattr(ctx.services, "session_stream_tasks", None)
+    entries = streams.get(session_id) if streams is not None else None
+    if entries is not None:
+        entries.pop(asyncio.current_task(), None)
+        if not entries:
+            streams.pop(session_id, None)
+
+
 async def _handle_stream(
     ctx: RequestContext, request: AgentRequest
 ) -> None:
@@ -1003,14 +1022,7 @@ async def _handle_stream(
             # 的 prepare 异常路径曾漏注销)。全部取值走 getattr 默认值:
             # 兜底路径零风险,server 桩/缺属性时静默跳过(telemetry 边界
             # 单测即用最小桩)。
-            current_task = asyncio.current_task()
-            sid = str(getattr(request, "session_id", "") or "")
-            sst = getattr(ctx.services, "session_stream_tasks", None)
-            entries = sst.get(sid) if (sid and sst is not None) else None
-            if entries is not None and current_task is not None:
-                entries.pop(current_task, None)
-                if not entries:
-                    sst.pop(sid, None)
+            _unregister_stream_task(ctx, getattr(request, "session_id", None) or "default")
             if foreground:
                 await manager.end_foreground_chat()
     finally:
@@ -1029,13 +1041,7 @@ async def _handle_stream_impl(
     await ensure_interface_deep_and_checkpointer()
     channel_id = request.channel_id or "default"
     session_id = request.session_id or "default"
-    current_task = asyncio.current_task()
-    stream_stop_event = asyncio.Event()
-    if current_task is not None:
-        ctx.services.session_stream_tasks.setdefault(session_id, {})[current_task] = StreamTaskEntry(
-            stop_event=stream_stop_event,
-            request_id=str(request.request_id or "").strip(),
-        )
+    _register_stream_task(ctx, request)
 
     if _uses_tenant_pool(request):
         # 本分支的 return/异常都不允许跳过 stream task 注销:注册在分支之前,
@@ -1079,11 +1085,7 @@ async def _handle_stream_impl(
                 chunk_count,
             )
         finally:
-            entries = ctx.services.session_stream_tasks.get(session_id)
-            if entries is not None and current_task is not None:
-                entries.pop(current_task, None)
-                if not entries:
-                    ctx.services.session_stream_tasks.pop(session_id, None)
+            _unregister_stream_task(ctx, session_id)
         return
 
     # 无状态流式请求（skills / skilldev / plugins / symphony）不需要 mode 解析和
@@ -1236,11 +1238,7 @@ async def _handle_stream_impl(
             except WebSocketConnectionClosed:
                 pass
         # 清除自身的宿主生命周期记录；同 session 的其它请求不受影响。
-        entries = ctx.services.session_stream_tasks.get(session_id)
-        if entries is not None and current_task is not None:
-            entries.pop(current_task, None)
-            if not entries:
-                ctx.services.session_stream_tasks.pop(session_id, None)
+        _unregister_stream_task(ctx, session_id)
         # Push plan.mode_exited if exit_plan_mode restored mode during processing
         if not readonly_goal_get:
             await _check_post_process_plan_exit(ctx, request, agent)

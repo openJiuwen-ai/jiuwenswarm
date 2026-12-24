@@ -18,7 +18,13 @@ from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
-from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import _apply_reasoning_only_empty_reply_fallback
+from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
+    _apply_reasoning_only_empty_reply_fallback,
+    _should_fill_reasoning_only_empty_final,
+)
+from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
+    _drain_final_content_to_deltas,
+)
 
 
 def test_reasoning_only_empty_reply_fallback_text_zh_and_en() -> None:
@@ -66,6 +72,149 @@ def test_fill_reasoning_only_empty_final_content_gates() -> None:
             lang="zh",
         )
         == "已添加待办"
+    )
+
+
+def test_fill_reasoning_only_empty_final_content_treats_outbound_envelope_as_empty() -> None:
+    fallback = reasoning_only_empty_reply_fallback_text("zh")
+
+    # 仅含出站信封 = 空可见回复 → 兜底（issue #8428 的现象）
+    assert (
+        fill_reasoning_only_empty_final_content(
+            content="[[reply_to_current]] [[end]]",
+            has_visible_streamed_text=False,
+            has_reasoning=True,
+            lang="zh",
+        )
+        == fallback
+    )
+    assert (
+        fill_reasoning_only_empty_final_content(
+            content="[[reply_to_current]]\n[[end]]",
+            has_visible_streamed_text=False,
+            has_reasoning=True,
+            lang="zh",
+        )
+        == fallback
+    )
+    # 空白 / 大小写变体
+    assert (
+        fill_reasoning_only_empty_final_content(
+            content="  [[ reply_to_current ]]  [[ END ]]  ",
+            has_visible_streamed_text=False,
+            has_reasoning=True,
+            lang="zh",
+        )
+        == fallback
+    )
+
+    # 信封里包了正文 → 非空，保持原文不覆盖
+    body = "[[reply_to_current]] 审查结论如下 [[end]]"
+    assert (
+        fill_reasoning_only_empty_final_content(
+            content=body,
+            has_visible_streamed_text=False,
+            has_reasoning=True,
+            lang="zh",
+        )
+        == body
+    )
+    # 正文中间提到标记 → 不误伤
+    mention = "用户问 [[reply_to_current]] 和 [[end]] 是什么意思"
+    assert (
+        fill_reasoning_only_empty_final_content(
+            content=mention,
+            has_visible_streamed_text=False,
+            has_reasoning=True,
+            lang="zh",
+        )
+        == mention
+    )
+
+    # 不满足补白条件时，仅信封仍等同空正文：既不复用流式文案，也不返回协议信封。
+    envelope = "[[reply_to_current]] [[end]]"
+    assert (
+        fill_reasoning_only_empty_final_content(
+            content=envelope,
+            has_visible_streamed_text=True,
+            has_reasoning=True,
+            lang="zh",
+        )
+        == ""
+    )
+    assert (
+        fill_reasoning_only_empty_final_content(
+            content=envelope,
+            has_visible_streamed_text=False,
+            has_reasoning=False,
+            lang="zh",
+        )
+        == ""
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[[reply_to_current]] [[end]]",
+        "  [[ reply_to_current ]]\n[[ END ]]  ",
+    ],
+)
+@pytest.mark.parametrize("preserve_final_content", [False, True])
+def test_deep_adapter_fills_envelope_only_final_before_draining_delta(
+    content: str,
+    preserve_final_content: bool,
+) -> None:
+    """生产 deep 链路：仅信封 final 先走兜底，再由 drain 送出真实可见文案。"""
+    fallback = reasoning_only_empty_reply_fallback_text("zh")
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._resolve_runtime_language = MagicMock(return_value="zh")
+    parsed = {"event_type": "chat.final", "content": content}
+
+    assert _should_fill_reasoning_only_empty_final(
+        parsed,
+        had_reasoning_output=True,
+        visible_text_since_last_final=False,
+    )
+    adapter._fill_reasoning_only_empty_final_if_needed(
+        parsed,
+        had_reasoning_output=True,
+        visible_text_since_last_final=False,
+    )
+    assert parsed["content"] == fallback
+
+    deltas = _drain_final_content_to_deltas(
+        parsed,
+        segment_streamed_text="",
+        chunk_payload=None,
+        preserve_final_content=preserve_final_content,
+    )
+    assert deltas == [{"event_type": "chat.delta", "content": fallback}]
+    # 普通轮 final 只留尾标记；cron_* 保留兜底正文作为落库/镜像回退。
+    assert parsed["content"] == (fallback if preserve_final_content else "")
+
+
+def test_deep_envelope_gate_keeps_non_empty_body_and_visibility_rules() -> None:
+    """只有仅含信封才等同空；正文包信封、无 reasoning、已有可见流均不误补白。"""
+    for body in (
+        "[[reply_to_current]] 审查结论如下 [[end]]",
+        "用户问 [[reply_to_current]] 和 [[end]] 是什么意思",
+    ):
+        assert not _should_fill_reasoning_only_empty_final(
+            {"event_type": "chat.final", "content": body},
+            had_reasoning_output=True,
+            visible_text_since_last_final=False,
+        )
+    envelope = {"event_type": "chat.final", "content": "[[reply_to_current]] [[end]]"}
+    assert not _should_fill_reasoning_only_empty_final(
+        envelope,
+        had_reasoning_output=False,
+        visible_text_since_last_final=False,
+    )
+    assert not _should_fill_reasoning_only_empty_final(
+        envelope,
+        had_reasoning_output=True,
+        visible_text_since_last_final=True,
     )
 
 
@@ -263,6 +412,73 @@ async def test_main_stream_already_filled_swallows_empty_response_error(
     ]
     assert len(warn_logs) == 1
     assert "already_filled=True" in warn_logs[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_dict_path", [False, True])
+async def test_facade_fills_envelope_only_final_without_visible_deltas(
+    monkeypatch, use_dict_path: bool,
+):
+    """facade 两路消费：只有 reasoning + 仅信封 final 时也必须补白，不能把信封当正文。"""
+    fallback = reasoning_only_empty_reply_fallback_text("zh")
+    raw_frames = [
+        {"event_type": "chat.reasoning", "content": "思考了一下"},
+        {"event_type": "chat.final", "content": "[[reply_to_current]] [[end]]"},
+    ]
+    items = [("raw_dict", f) for f in raw_frames] if use_dict_path else raw_frames
+    chunks, history = await _run_facade(
+        monkeypatch,
+        items,
+        _facade_request(
+            f"req-envelope-fill-{use_dict_path}",
+            f"sess-envelope-fill-{use_dict_path}",
+        ),
+    )
+
+    final_payloads = [
+        c.payload for c in chunks if (c.payload or {}).get("event_type") == "chat.final"
+    ]
+    assert len(final_payloads) == 1
+    assert final_payloads[0].get("content") == fallback
+    history_finals = [r for r in history if r.get("event_type") == "chat.final"]
+    assert len(history_finals) == 1
+    assert history_finals[0].get("content") == fallback
+    assert all("[[reply_to_current]]" not in str((c.payload or {}).get("content")) for c in chunks)
+    assert all("[[reply_to_current]]" not in str(r.get("content")) for r in history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_dict_path", [False, True])
+async def test_facade_merges_streamed_answer_into_envelope_only_final(
+    monkeypatch, use_dict_path: bool,
+):
+    """facade 两路消费：已有可见 delta 时，仅信封 final 视为空体并合并真实正文，不补兜底。"""
+    answer = "这是已经流式送达的审查结果。"
+    raw_frames = [
+        {"event_type": "chat.delta", "content": answer},
+        {"event_type": "chat.final", "content": "[[reply_to_current]] [[end]]"},
+    ]
+    items = [("raw_dict", f) for f in raw_frames] if use_dict_path else raw_frames
+    chunks, history = await _run_facade(
+        monkeypatch,
+        items,
+        _facade_request(
+            f"req-envelope-merge-{use_dict_path}",
+            f"sess-envelope-merge-{use_dict_path}",
+        ),
+    )
+
+    final_payloads = [
+        c.payload for c in chunks if (c.payload or {}).get("event_type") == "chat.final"
+    ]
+    assert len(final_payloads) == 1
+    # 正文已经流式送达：wire final 清空防重复追加，历史保留真实答案。
+    assert final_payloads[0].get("content") == ""
+    history_finals = [r for r in history if r.get("event_type") == "chat.final"]
+    assert len(history_finals) == 1
+    assert history_finals[0].get("content") == answer
+    assert all("[[reply_to_current]]" not in str((c.payload or {}).get("content")) for c in chunks)
+    assert all("[[reply_to_current]]" not in str(r.get("content")) for r in history)
 
 
 @pytest.mark.asyncio

@@ -44,14 +44,19 @@ class ExtensionLoader:
 
     def discover_extension_roots(self) -> list[Path]:
         roots: list[Path] = []
+        seen: set[Path] = set()
         logger.info("[ExtensionLoader] 开始搜索扩展路径: %s", self._search_paths)
-        for base_path in self._search_paths:
+        for base_path in dict.fromkeys(self._search_paths):
             if not base_path.exists():
                 continue
             for subdir in base_path.iterdir():
                 if not subdir.is_dir():
                     continue
                 if _is_extension_root(subdir):
+                    key = subdir.resolve()
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     roots.append(subdir)
         return roots
 

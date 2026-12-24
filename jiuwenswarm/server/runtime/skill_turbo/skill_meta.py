@@ -98,7 +98,7 @@ def find_skill_root_file(skill_dir: Path) -> Path | None:
 
     seen: set[Path] = set()
     for candidate in candidates:
-        if candidate in seen:
+        if candidate in seen or candidate.name == "segment_root.py":
             continue
         seen.add(candidate)
         if candidate.is_file():

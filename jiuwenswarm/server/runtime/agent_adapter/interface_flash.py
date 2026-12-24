@@ -916,7 +916,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     def _resolve_flash_instance_config(
         self, config_base: dict[str, Any] | None,
     ) -> dict[str, Any] | None:
-        return self._apply_flash_react_override(_resolve_instance_config_base(config_base))
+        resolved = _resolve_instance_config_base(config_base)
+        return self._apply_flash_react_override(resolved, owned=resolved is not config_base)
 
     async def _apply_reload_config_snapshot(
         self,
@@ -1866,7 +1867,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     # ── flash react 覆盖 / rail 裁剪 helpers ──────────────────────
 
     def _apply_flash_react_override(
-        self, config_base: dict[str, Any] | None
+        self, config_base: dict[str, Any] | None, *, owned: bool = False
     ) -> dict[str, Any] | None:
         """Deep-merge ``_FLASH_REACT_OVERRIDE`` into config_base's react section.
 
@@ -1880,7 +1881,11 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         partially-overridden sub-tree are not silently lost. Non-dict values
         replace outright, matching the intent of an explicit override.
         """
-        out = copy.deepcopy(config_base) if isinstance(config_base, dict) else {}
+        # Startup already owns a detached snapshot. Reload and external callers
+        # still get their own copy before any Flash override is applied.
+        out = config_base if isinstance(config_base, dict) else {}
+        if not owned:
+            out = copy.deepcopy(out)
         base_react = out.get("react")
         if not isinstance(base_react, dict):
             base_react = {}

@@ -1,0 +1,7 @@
+{
+  "pptx-craft": {
+    "batch_execution": true,
+    "protect_delivery": true,
+    "fallback_mcp_servers": ["pptx-lazy", "pptx-mcp"]
+  }
+}

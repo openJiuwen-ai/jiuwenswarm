@@ -21,9 +21,17 @@ block, breaker and timeout behaviour stay identical to the single-agent mount.
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from typing import Any
 
+from opentelemetry import trace
+
 logger = logging.getLogger(__name__)
+
+# agent-core 的 Rail 在调用插件方法期间临时激活对应操作的 Span（记忆追踪器）。
+# 包装层只在核对追踪器名称和操作名后才写跳过原因，避免写到外层请求或别的操作。
+_PREFETCH_OPERATION = "search_memory"
+_SYNC_OPERATION = "jiuwen.memory.sync_turn"
 
 # Team 平台注入的内部消息前缀：这些文本以 user 角色到达 leader，但不是用户
 # 的话——上报记忆云会污染"用户↔团队"轮次语义（spec S_27 N2），拿它们当
@@ -124,13 +132,34 @@ class TeamScopedProviderFacade:
     # Behaviour folding — the two role-scoped flags
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _record_skip(reason: str, operation: str) -> None:
+        # Rail 只能看到包装方法正常返回。标明策略跳过，避免误判为插件已查询或写入。
+        # 旧版 SDK 没有记忆追踪器常量时只执行业务策略，不采集。
+        with suppress(Exception):
+            from openjiuwen.extensions.observability.span_context import (
+                MEMORY_TRACER_NAME,
+            )
+
+            span = trace.get_current_span()
+            scope = getattr(getattr(span, "instrumentation_scope", None), "name", None)
+            if (
+                not span.is_recording()
+                or scope != MEMORY_TRACER_NAME
+                or span.name != operation
+            ):
+                return
+            span.add_event("jiuwen.memory.skipped", {f"jiuwen.memory.{reason}": True})
+
     async def prefetch(self, query: str, **kwargs: Any) -> str:
         if is_team_internal_query(query):
+            self._record_skip("internal_message", _PREFETCH_OPERATION)
             # 内部协调消息（成员汇报/任务板/收束提示）不作检索 query——省一次外呼，
             # 也避免平台提示词污染召回文本。不更新 _last_human_query（非用户消息）。
             logger.debug("[TeamExternalMemory] prefetch skipped: internal team message")
             return ""
         if not self._allow_prefetch:
+            self._record_skip("prefetch_disabled", _PREFETCH_OPERATION)
             return ""
         # 真实用户文本经过 prefetch：更新缓存（每轮覆盖，防串扰的关键）。
         self._last_human_query = query
@@ -138,6 +167,7 @@ class TeamScopedProviderFacade:
 
     async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> None:
         if not self._allow_sync:
+            self._record_skip("sync_disabled", _SYNC_OPERATION)
             # 成员/leader_sync=false：恒不上报，debug 级留排障线索。
             logger.debug("[TeamExternalMemory] member sync_turn suppressed (not leader)")
             return
@@ -147,6 +177,7 @@ class TeamScopedProviderFacade:
             # 收束提示文本后上报，得到 (用户消息, 最终汇总) 完整配对。
             real_query = self._last_human_query
             if not real_query:
+                self._record_skip("missing_user_message", _SYNC_OPERATION)
                 # 防御：辩论一定由用户消息发起，缓存为空说明异常——跳过
                 # 而非用空串上报（宁缺勿错）。
                 logger.warning(
@@ -162,6 +193,7 @@ class TeamScopedProviderFacade:
             await self._inner.sync_turn(real_query, assistant_msg, **kwargs)
             return
         if is_team_internal_query(user_msg):
+            self._record_skip("internal_message", _SYNC_OPERATION)
             # 其他内部消息（team-inbound / team-event）：不上报。
             # 成员汇报的 assistant 侧也没有高价值信息（leader 的
             # "收到/已了解"类反应），整体跳过。

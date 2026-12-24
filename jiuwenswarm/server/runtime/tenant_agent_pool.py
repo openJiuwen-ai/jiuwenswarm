@@ -1253,6 +1253,11 @@ class TenantAgentPool:
             return False
         return bool(str(params.get("request_id") or "").strip())
 
+    @classmethod
+    def is_cron_or_interrupt_resume(cls, request: AgentRequest) -> bool:
+        """These requests must use normal session routing without speculative startup."""
+        return cls._is_cron_session_request(request) or cls._is_interrupt_resume_request(request)
+
     @staticmethod
     def _is_cron_permission_resume(request: AgentRequest) -> bool:
         """Legacy helper: cron_* + permission_interrupt (prefer interrupt-resume)."""

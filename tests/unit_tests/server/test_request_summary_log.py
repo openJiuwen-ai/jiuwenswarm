@@ -512,3 +512,64 @@ def test_non_chat_request_leaves_hitl_registration_alone(
     _emit(_chat_request("rid-rpc", "sess-3", method="mcp.server.list"), t0_wall=1005.0)
     assert collector._hitl_asks["sess-3"] == ("rid-ask", 1000.0)
     assert "hitl_wait_total_ms" not in captured[-1]
+
+
+def _build_steer_summary(control_outcome: dict | None) -> dict:
+    return build_summary_payload(
+        request=_chat_request("steer-1", "sess-steer", method="chat.steer"),
+        pipeline_status="ok",
+        pipeline_error=None,
+        error_class="none",
+        t0_monotonic=10.0,
+        t_end_monotonic=10.0026,
+        t0_wall=10.0,
+        perf=None,
+        control_outcome=control_outcome,
+    )
+
+
+def test_build_summary_payload_renders_control_outcome() -> None:
+    """控制类请求的业务结局单独成字段，pipeline 平面的 status 语义不变。"""
+    payload = _build_steer_summary(
+        {"status": "not_applied", "reason": "RUN_NOT_ACTIVE", "supported": None}
+    )
+    assert payload["status"] == "ok"
+    assert payload["semantic_status"] == "not_applied"
+    assert payload["semantic_reason"] == "RUN_NOT_ACTIVE"
+    assert "semantic_supported" not in payload
+
+
+def test_build_summary_payload_renders_capability_probe() -> None:
+    payload = _build_steer_summary(
+        {"status": "capability", "reason": "RUN_NOT_ACTIVE", "supported": False}
+    )
+    assert payload["semantic_status"] == "capability"
+    assert payload["semantic_supported"] is False
+    assert payload["semantic_reason"] == "RUN_NOT_ACTIVE"
+
+
+def test_build_summary_payload_omits_absent_control_outcome_fields() -> None:
+    payload = _build_steer_summary({"status": "accepted"})
+    assert payload["semantic_status"] == "accepted"
+    assert "semantic_reason" not in payload
+    assert "semantic_supported" not in payload
+    plain = _build_steer_summary(None)
+    assert not any(key.startswith("semantic_") for key in plain)
+
+
+def test_pipeline_summary_consumes_recorded_control_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """流水线出口读取 handler 记录的业务结局，且只读取一次。"""
+    from jiuwenswarm.perf.collector import PerfCollector
+
+    captured = _capture_summary(monkeypatch, PerfCollector())
+    rsl.record_control_outcome(status="not_applied", reason="RUN_NOT_ACTIVE")
+
+    _emit(_chat_request("steer-1", "sess-steer", method="chat.steer"), t0_wall=1000.0)
+    assert captured[-1]["semantic_status"] == "not_applied"
+    assert captured[-1]["semantic_reason"] == "RUN_NOT_ACTIVE"
+
+    _emit(_chat_request("steer-2", "sess-steer", method="chat.steer"), t0_wall=1001.0)
+    assert "semantic_status" not in captured[-1]
+    assert rsl.consume_control_outcome() is None

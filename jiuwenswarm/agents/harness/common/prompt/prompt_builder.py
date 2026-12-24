@@ -30,8 +30,11 @@ class PromptPriority(IntEnum):
     TODO = 85
     # thinking_discipline 紧挨最终可见回复之前：思考与 tool_calls 职责分工，高于 RESPONSE。
     THINKING_DISCIPLINE = 115
+    # team 执行质量（精简：用户契约优先 + 交付自检）：仅 AccelPromptRail 注入。
+    # 占用原留空号 116，避开 avatar_identity / request_system_prompt / flash refusal@110 簇。
+    EXECUTION_QUALITY = 116
     # 专家团成本意识（含精简写作/协作要点）。夹在思考纪律和最终可见回复之间。
-    # A2UI_BOOST 保持 117；116/118 空出，避免与旧写作/协作段冲突。
+    # A2UI_BOOST 保持 117；118 空出，避免与旧写作/协作段冲突。
     A2UI_BOOST = 117
     TEAM_COST_DISCIPLINE = 119
     # final_visible_reply 放在 system 最末，强调约束工具/todo 结束后必须再发一轮完整纯文本 final；
@@ -44,6 +47,7 @@ class LocalSectionName:
 
     A2UI = "a2ui"
     A2UI_BOOST = "a2ui_boost"
+    EXECUTION_QUALITY = "execution_quality"
     THINKING_DISCIPLINE = "thinking_discipline"
     TEAM_COST_DISCIPLINE = "team_cost_discipline"
     FINAL_VISIBLE_REPLY = "final_visible_reply"
@@ -398,7 +402,10 @@ JiuwenSwarm 使用独立的内部数据目录保存启动配置、Agent 身份�
 - 用户主动调用`write_file`、`write_text_file`这类文件生成/修改工具后
 - 已发送过的文件被改名或移动后（用新路径重新发送）
 
-**调用方式**：使用文件的绝对路径作为参数调用 `send_file_to_user` 工具。
+**调用方式**：直接调用 `send_file_to_user`，
+用 `abs_file_path_list` 传入文件绝对路径数组。不要用 `tools_search` 查找它，也不要用 `invoke_tool` 代理发送。
+如果代理提示该工具常驻可见且本次未执行，请在本轮用原参数直接调用它，不要只说“我将发送”就结束或等待用户说“继续”。
+仅在工具确认发送成功后告知用户已发送。无法发送时说明原因。
 
 **已发送文件的改名与版本管理**：用户看到的文件卡片绑定发送时的路径，原路径失效后卡片就打不开。
 - 需要新文件名或新版本时，复制出新文件并保留原文件，再发送新文件；不要用 `mv` 直接改名。
@@ -571,7 +578,12 @@ When the `send_file_to_user` tool is available in your tool list, you **must** p
 - After the user actively invokes file generation/modification tools such as `write_file` and `write_text_file`
 - After a file that was already sent has been renamed or moved (send it again with the new path)
 
-**How to call**: Use the absolute file path(s) as the parameter to invoke the `send_file_to_user` tool.
+**How to call**: When available in the current tool list, call `send_file_to_user` directly
+with an array of absolute paths in `abs_file_path_list`. Do not look it up with `tools_search` or use `invoke_tool`.
+If the proxy says the tool is directly available and was not executed,
+call it directly in the same turn with the original arguments.
+Do not end with a promise to send or wait for the user to say "continue".
+Only report delivery after the tool confirms success. If you cannot send the file, explain why.
 
 **Renaming and versioning files already sent**: the file card the user sees is bound to the path at send time
 and stops opening once that path is gone.

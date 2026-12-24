@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Flash 待办续接。只在交付守卫也暂存正文时，交由回合协调器统一提交。"""
+"""Flash 待办和文件提醒各限一次，共用一份正文暂存。"""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ import logging
 import uuid
 from copy import copy
 
+from openjiuwen.core.foundation.llm import ToolCall
 from openjiuwen.core.session.stream import OutputSchema
 
+from jiuwenswarm.agents.harness.common.rails.task_execution_rail import TODO_CLOSE_NUDGE_ID_PREFIX
 from jiuwenswarm.agents.harness.common.rails.todo_close_gate import TodoCloseGate, round_hold_coordinator
 from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
     TODO_CLOSE_DROP_STREAM_TYPE,
@@ -17,10 +19,11 @@ from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
 )
 
 logger = logging.getLogger(__name__)
+_FILE_NUDGE_PREFIX = f"{TODO_CLOSE_NUDGE_ID_PREFIX}file-"
 
 
 class FlashCloseGate(TodoCloseGate):
-    """单独暂存时直接确认丢弃。双守卫暂存时等统一写入成功再替换模型答复。"""
+    """默认由 FlashTurnGuardRail 统一收尾，兼容旧版独立交付守卫。"""
 
     def __init__(self):
         super().__init__("todo")
@@ -28,8 +31,15 @@ class FlashCloseGate(TodoCloseGate):
         self._coordinator = None
         self._pending_response = None
         self.nudge_id = None
+        self.file_nudge_used = False
+        self._file_pending: tuple[str, str] | None = None
         self._ticket = None
         self._ack = None
+
+    def reset(self):
+        super().reset()
+        self.file_nudge_used = False
+        self._file_pending = None
 
     async def hold_reply(self, session):
         """Keep the final answer behind the last segment, even after a Todo retry."""
@@ -40,20 +50,41 @@ class FlashCloseGate(TodoCloseGate):
     def held(self):
         return self._hold_pending and not self._undelivered
 
-    async def replace_with_delivery(self, session, response, call):
-        # A normal tool call, not a skipped nudge. Never overwrite an escaped answer.
-        if not self.held or self._coordinator is not None:
+    async def commit_file_nudge(self, session, response, prompt: str) -> bool:
+        """沿用待办内部控制帧的隐藏规则。丢弃草稿前先占用本请求唯一的文件提醒。"""
+        if self.file_nudge_used or not self.held or self._coordinator is not None:
             return False
+        call = ToolCall(
+            id=f"{_FILE_NUDGE_PREFIX}{uuid.uuid4().hex[:12]}",
+            type="function", name=self._tool_name, arguments="{}",
+        )
+        self.file_nudge_used = True
         if not await self._confirm_drop(session):
             self._undelivered = "release"
             return False
         self._mark_delivered("drop", True)
+        self._file_pending = (call.id, prompt)
         response.content = ""
         response.tool_calls = [call]
         return True
 
+    @staticmethod
+    def is_file_nudge(call) -> bool:
+        return (getattr(call, "name", None) == "todo"
+                and str(getattr(call, "id", "")).startswith(_FILE_NUDGE_PREFIX))
+
+    def take_file_nudge(self, call) -> str | None:
+        if not self._file_pending or call.id != self._file_pending[0]:
+            return None
+        _, prompt = self._file_pending
+        self._file_pending = None
+        return prompt
+
     def join_delivery_hold(self, ctx):
-        # 仅双方都成功 HOLD 时才接入共同提交。单方仍使用带票据的丢弃确认。
+        """仅兼容单独挂载 FlashArtifactDeliveryRail 的旧组合。
+
+        当前 FlashTurnGuardRail 复用本 gate，交付侧不会登记第二次 HOLD。
+        """
         self._coordinator = None
         if not self._hold_pending:
             return
