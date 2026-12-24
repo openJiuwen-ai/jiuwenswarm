@@ -1271,9 +1271,14 @@ def make_trusted_image_execution(tmp_path, result, *, path=None):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows system image")
 @pytest.mark.asyncio
-async def test_trusted_system_image_skips_execution_prompt_and_cloud(tmp_path):
+@pytest.mark.parametrize("image_path", [
+    r"C:\Windows\System32\tzres.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll",
+    r"C:\Windows\System32\rpcss.dll",
+])
+async def test_trusted_system_image_skips_execution_prompt_and_cloud(tmp_path, image_path):
     result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
-    path, execution, operation = make_trusted_image_execution(tmp_path, result)
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=image_path)
     try:
         assert await execution.check_resource(123, {"kind": "file", "accesses": [
             (str(path), "read"), (str(path), "exec"),
@@ -1304,7 +1309,7 @@ async def test_execution_only_force_once_does_not_disable_pure_read_reuse(tmp_pa
 
 @pytest.mark.asyncio
 async def test_non_system_image_still_requires_approval(tmp_path):
-    target = tmp_path / "user-library.dll"
+    target = tmp_path / "tzres.dll"
     target.write_bytes(b"not a system image")
     result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
     path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
@@ -1328,6 +1333,89 @@ async def test_user_ask_is_not_overridden_by_trusted_system_image(tmp_path):
         PermissionMatch("file", str(target), PermissionLevel.ASK, "user-exec-rule", "user", "exec"),
     ))
     path, execution, operation = make_trusted_image_execution(tmp_path, result)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matched_rule", [
+    "file_guard:defaults",
+    "immutable_project_execution_config|del_guard:outside_workspace_delete",
+])
+async def test_other_ask_rules_are_not_overridden_by_trusted_system_image(tmp_path, matched_rule):
+    target = Path(r"C:\Windows\System32\tzres.dll")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule=matched_rule)
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actions,event_name", [
+    (["read"], "file_read"),
+    (["exec"], "file_read"),
+    (["read", "exec", "write"], "file_write"),
+])
+async def test_trusted_system_image_only_covers_read_and_exec(tmp_path, actions, event_name):
+    target = Path(r"C:\Windows\System32\tzres.dll")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    accesses = [(str(path), action) for action in actions]
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": accesses},
+                                                  event_name=event_name, event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_trusted_system_image_does_not_cover_multiple_files(tmp_path):
+    first = Path(r"C:\Windows\System32\tzres.dll")
+    second = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    _path, execution, operation = make_trusted_image_execution(tmp_path, result, path=first)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    accesses = [(str(first), "read"), (str(first), "exec"), (str(second), "read"), (str(second), "exec")]
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": accesses},
+                                                  event_name="file_read", event_arguments=str(first))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_trusted_system_image_requires_a_trusted_shell(tmp_path):
+    target = Path(r"C:\Windows\System32\tzres.dll")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
+    execution.job.process_image = lambda _pid: str(tmp_path / "python.exe")
     execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
         "s", card["request_id"], PermissionConfirmResponse(approved=False),
     ))

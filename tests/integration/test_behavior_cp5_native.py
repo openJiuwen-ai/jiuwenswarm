@@ -144,7 +144,8 @@ async def test_powershell_repeated_reads_share_one_cloud_decision(tmp_path):
 @pytest.mark.asyncio
 async def test_powershell_trusted_system_images_skip_execution_prompts(tmp_path):
     requests, cards = [], []
-    trusted_names = {"clr.dll", "kernel.appcore.dll", "version.dll", "rpcss.dll", "mscoreei.dll", "cryptsp.dll"}
+    trusted_names = {"clr.dll", "kernel.appcore.dll", "version.dll", "rpcss.dll", "mscoreei.dll", "cryptsp.dll",
+                     "tzres.dll"}
 
     async def desktop(request):
         requests.append(json.loads(request.content))
