@@ -4,8 +4,10 @@
 
 ## 确定界面效果
 
-- 用户指定的布局、配色、信息层级和交互优先。转换时保留原版的外观和操作方式。其余部分沿用所在页面的字体、间距、控件和明暗主题。
-- 按所在区域的实际宽度排版，突出主要信息和常用操作。用接近实际长度的中英文检查换行、截断和文字对比度。同一区域缺少数据时避免重复提示，数据刷新时保持布局稳定。
+- **新建插件**按“用户明确要求 > 宿主设计规范”确定界面。用户未指定风格时，沿用宿主同类页面的视觉风格和操作习惯。结合主题打磨字体层级、间距、配色和控件状态，让界面美观、层次分明。
+- **转换或按 DSH 原版修改时**，遵循“用户明确要求 > 原版实际视觉与交互效果 > 宿主必要适配要求”。保留原版入口、布局、信息密度和视图联动。原版用图形表达的占比、趋势或差异，适配后也应一目了然。
+
+按实际可用宽度排版，适配明暗主题和中英文，让用户看清重点、找到常用操作。刷新数据时，尽量保留阅读位置、选中项和展开状态。
 
 ## 选择运行方式
 
@@ -16,23 +18,21 @@
 
 ## 选择显示位置
 
-入口、内容和设置可以在不同位置。按下表选择槽位，到 `jiuwenswarm/resources/extensions_v2/webui/slots.json` 核对对应条目的限制。显示条件仍不明确时，再到前端 `jiuwenswarm/channels/web/frontend/src/` 搜该槽位 ID。
+入口、内容和设置可以分开。先读[目标版本](source-reading.md#选择源码版本)的 `jiuwenswarm/resources/extensions_v2/webui/slots.json`，按显示位置、作用范围、容量和根组件限制选槽位。AgentServer 插件看带 `agentServer` 的条目，作用范围不明确时查 `jiuwenswarm/extensions_v2/webui/constants.py` 中的 `SLOT_SPECS`。
 
-| 位置 | 槽位 |
-| --- | --- |
-| 会话标题后、顶部操作区 | `conversation.header.title.after`、`conversation.header.actions`。可放入口，不能据此认定支持新增会话标签页 |
-| 回复信息、每轮操作区 | `message.assistant.meta`、`conversation.turn.footer.actions` |
-| 会话输入框上方、下方、模型选择器前 | `conversation.input.above`、`conversation.input.below`、`conversation.input.model.before` |
-| 会话右侧 | `conversation.panel.right`。宿主组件用 `Panel` 作根并提供正文。嵌入网页直接用 `Iframe` 作根。两者都只能放在根节点，不能相互嵌套 |
-| 左侧主导航及内容页 | `application.menu` 和 `application.menu.main` 分别声明，使用同一包、同一实例键。内容页可用普通组件树或 `Iframe` |
-| 任务模式菜单及内容页 | `task.mode.menu` 以 `ModeItem` 为根，点击后打开同包、同实例键的 `task.mode.main` |
-| 应用入口、侧栏底部 | `application.entry`、`application.sidebar.footer` |
-| 设置 | [`application.settings`](#接入设置页)，菜单、分组和设置项分别声明 |
-| 背景、开场、桌面形态 | 参见[应用外观](gateway-development.md#应用外观) |
+菜单和内容页分开声明时，用同一包和实例键关联。设置项见[接入设置页](#接入设置页)，应用外观见[Gateway 指南](gateway-development.md#应用外观)。
 
-没有同名槽位时，再查已有槽位能否承载所需组件。例如在已挂载的会话视图中渲染 `Modal`，设置 `open: true` 和 `centered: true` 即可居中显示。收到 `ui.cancel` 或 `ui.ok` 后由插件更新开关状态。页面内的 `Tabs` 只能切换插件自己的内容。
+**同一插件的不同位置可以采用不同的渲染方式。** 常用入口、表单等可用宿主组件。组件难以表达所需的布局、图形或联动时，检查槽位是否支持[嵌入网页](#嵌入网页)。`agentserver` 插件也可以在支持的槽位展示包内网页。
 
-组件属性和事件可从前端 `src/features/webui/catalog/componentCatalog.ts` 或 `jiuwenswarm/resources/extensions_v2/webui/components/` 中对应的定义查到。后端组件树校验报错时，按报错字段定位 `jiuwenswarm/extensions_v2/webui/` 下的 `schema.py` 或 `component_rules.py`。
+组件属性和事件查 `jiuwenswarm/resources/extensions_v2/webui/components/` 下的对应定义或前端 `src/features/webui/catalog/componentCatalog.ts`。显示条件不清楚时，到 `jiuwenswarm/channels/web/frontend/src/` 搜槽位 ID。后端组件校验报错时，按字段查 `jiuwenswarm/extensions_v2/webui/` 下的 `schema.py` 或 `component_rules.py`。
+
+## 复用与构建前端
+
+在原版许可范围内优先复用原版前端，将依赖 DSH 的注册、事件和数据访问改接宿主接口。**无法整体复用时，优先保留兼容的部分**，包括组件、布局、CSS、图标、SVG、数据模型和交互逻辑。只重写无法复用的部分，仍按原版效果实现。
+
+复杂界面不要默认简化成单文件 HTML。原版有多个页面、复杂图表、联动视图、虚拟列表、动态布局或大量交互组件时，优先评估保留原版前端工程。按职责组织数据获取与转换、页面布局、视觉样式、图表组件、状态管理和交互事件，拆分方式由实际复杂度决定。
+
+开发时可选用适合项目的构建工具。将构建产物和运行所需资源放入插件的 `assets/`，按包内路径引用。前端工程和构建依赖留在交付目录外。
 
 ## 接入设置页
 
@@ -47,7 +47,7 @@
 
 从模板的 `manifest.json` 保留包信息、双语展示信息和需要的 `ui` 项。将 `package.domain` 改为 `"webui"`，移除 `extensions` 和 Python 目录。顶层添加 `"frontend": {"entry": "assets/index.mjs"}`。入口为 `assets/` 内的 `.js` 或 `.mjs` 文件，其他页面资源也放在该目录。
 
-例如在输入框上方显示一行文字。将下面的对象放入 `ui.items`。`scope` 对应槽位允许的作用范围。
+在 `ui.items` 中声明视图，普通槽位需显式填写允许的 `scope`。例如，以下视图作用于当前会话。
 
 ```json
 {
@@ -59,7 +59,7 @@
 }
 ```
 
-在 `assets/index.mjs` 同步导出 `register`。`viewId` 对应上面的 `id`，页面挂载后由宿主传入当前视图的操作接口。
+入口模块同步导出 `register`，注册时的 `viewId` 与上面的 `id` 一致。
 
 ```js
 export function register(registrar) {
@@ -83,4 +83,6 @@ export function register(registrar) {
 
 ## 嵌入网页
 
-`Iframe` 的 `srcDoc` 适合内联预览。依赖独立来源或存储时，使用 `src` 加载允许嵌入的 HTTP(S) 页面。按需声明 `props.permissions`，遵守浏览器的来源和沙箱限制。
+在支持的槽位用 `Iframe` 作根组件，提供 `title`。`srcDoc` 适合内联预览，`src` 用于加载包内网页或允许嵌入的 HTTP(S) 页面，两者选一。嵌入页需自行适配宿主主题和语言，按需声明 `props.permissions`，遵守来源和沙箱限制。
+
+AgentServer 插件可将页面和静态资源放在 `assets/`。例如，`await ops.ui.asset_url("index.html")` 返回包内 `assets/index.html` 的访问地址，可直接用作 `src`。需要动态生成文件时，查目标版本 `jiuwenswarm/extensions_v2/webui/resources.py` 中的资源发布和释放规则。

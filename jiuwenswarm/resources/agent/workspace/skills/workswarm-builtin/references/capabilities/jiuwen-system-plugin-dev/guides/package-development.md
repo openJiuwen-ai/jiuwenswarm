@@ -1,8 +1,10 @@
 # 系统插件开发
 
-新建或首次转换时，按[模板路径](../SKILL.md#定位技能文件)读取 [`manifest.json`](../templates/system-plugin/manifest.json)，在工作区按需改写。需要后端入口时再读[处理函数](../templates/system-plugin/plugin/extension.py)。[模板](../templates/system-plugin/README.md)无需运行或安装。
+**转换或按 DSH 原版修改时，按 `CAPABILITY_CHOICES.md` [完整还原原版效果](../tasks/dsh-convert.md#按清单开发)。** 在许可范围内优先复用原版成熟的业务逻辑、数据处理和[前端实现](frontend-development.md#复用与构建前端)，将依赖 DSH 的部分适配到宿主。即使需要重写，也只有用户明确要求或已核实平台限制时才可简化或省略。发现清单漏记功能时，先补全再实现。
 
-修改时沿用现有结构和用户数据。文件较长时可分段写入。
+在工作区单独建一个插件目录，只放要交付的文件。调研用的原版源码、临时资料和生成的 ZIP 都放在目录外。
+
+新建或首次转换时，按[模板路径](../SKILL.md#定位技能文件)读取 [`manifest.json`](../templates/system-plugin/manifest.json)，按需改写。需要后端入口时再读[处理函数](../templates/system-plugin/plugin/extension.py)。[模板](../templates/system-plugin/README.md)无需运行或安装。修改时沿用现有结构和用户数据。文件较长时可分段写入。
 
 ## 选择插件身份
 
@@ -11,20 +13,14 @@
 
 ## 填写 manifest.json
 
-`manifest.json` 使用标准 JSON，不写注释。根据运行方式选择入口，保留实际需要的字段。
-
-| 包类型 | 清单写法 |
-| --- | --- |
-| 单个后端插件 | `package.domain` 为 `"agentserver"` 或 `"gateway"`。在 `extensions` 登记 Python 入口，页面由后端渲染时保留 `ui` |
-| [独立前端插件](frontend-development.md#独立前端插件) | `package.domain` 为 `"webui"`。用 `frontend.entry` 指向浏览器模块，省略 `extensions` |
-| [组合包](bundle-development.md#根清单) | 根清单加 `is_bundle: true` 和 `members[].path`，移除 `package.domain` 与 `extensions`。成员各自提供完整清单 |
+`manifest.json` 使用标准 JSON，不写注释。下表说明模板字段。独立前端包的 `frontend.entry` 见[独立前端插件](frontend-development.md#独立前端插件)，组合包的 `is_bundle` 和 `members[].path` 见[根清单](bundle-development.md#根清单)。
 
 | 字段 | 怎么填 |
 | --- | --- |
 | `schemaVersion`、`package_type` | 声明格式用数字 `1`。系统插件的包类型为 `"extension"` |
 | `package.id` | 宿主用它识别插件。1 至 128 位，以英文字母或数字开头，其余可用字母、数字、点、下划线和短横线。避开连续点、末尾点和 Windows 设备名 |
 | `package.version` | 当前发行版本的字符串，按上面的身份规则选择 |
-| `package.domain` | 代码运行的位置。会话和工具由 AgentServer 处理，请求和连接由 Gateway 处理，页内模块由浏览器加载 |
+| `package.domain` | 代码运行的位置。`agentserver` 处理会话和工具，`gateway` 处理请求和连接，`webui` 在浏览器中运行 |
 | `display.name`、`display.description` | 用户看到的名称和用途，分别提供 `zh` 和 `en` |
 | `display.events[].name`、`display.events[].description` | 事件名和中英文用途说明。这里只用于展示，实际监听在代码中登记 |
 | `extensions[].id` | 包内唯一的代码入口标识。同一个包可以有多个入口 |
@@ -42,7 +38,7 @@
 | `requires.host` | 宿主版本范围，如 `">=1.0.0 <2.0.0"`。多个条件用空格分隔 |
 | `requires.packages[]` | 依赖的系统插件，用 `id` 和 `version` 指定包及版本范围 |
 | `extensions[].requires` | 同包内依赖的入口 ID 列表。Python、npm 等外部依赖写入使用说明 |
-| `ui.items[].scope` | 视图作用范围，如 `"session"` 或 `"application"`。独立前端插件的普通槽位需按槽位目录显式填写 |
+| `ui.items[].scope` | 视图作用范围，如 `"session"` 或 `"application"` |
 
 ## 注册后端事件
 
@@ -55,4 +51,4 @@
 
 `README.md` 面向使用者，发布双语说明时提供对应的 `README_EN.md`。
 
-在插件根目录维护一份 `CAPABILITY_CHOICES.md`，供下次修改定位实现。按功能记录预期行为、所用接口及依据、代码位置、验证方法和结果。随进度补全同一条记录，只改受影响的部分。按需注明宿主版本、依赖和未验证项。不要复制源码、凭据或另建转换表。
+在插件根目录维护一份 `CAPABILITY_CHOICES.md`，供下次修改定位实现。按功能记录预期行为、所用接口及依据、代码位置和验证方法。随进度补全同一条记录，只改受影响的部分。按需注明宿主版本和依赖，不复制源码、凭据或另建转换表。本次验证结果写在[交付回复](installation.md#交付给用户)中。
