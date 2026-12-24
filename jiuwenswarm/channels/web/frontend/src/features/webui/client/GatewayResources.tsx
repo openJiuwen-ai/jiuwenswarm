@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type ImgHTMLAttributes, type VideoHTMLAttributes, type IframeHTMLAttributes } from 'react';
 import { isPluginResourceURL, resolvePluginResourceURL } from '../resources/urls.ts';
 import { gatewayFetch } from '../../../services/gatewayFetch';
+import { isUserPlaneResourceUrl } from '../../../services/userPlaneFetch';
 import { downloadBlob } from '../../../utils/desktopSave';
 import { browserClientCapabilities as host } from './browserClient.ts';
 import { isPublishedWebUIAsset } from '../../webuiExtensionsV2/packagePaths.ts';
@@ -8,7 +9,11 @@ import { isPublishedWebUIAsset } from '../../webuiExtensionsV2/packagePaths.ts';
 export function needsGatewayResource(url: string): boolean {
   if (isPublishedWebUIAsset(url)) return false;
   return isPluginResourceURL(url, host.getGatewayUrl())
-    || ((host.hasHTTPBindings() || host.isUnavailable()) && host.isGateway(url));
+    || ((host.hasHTTPBindings() || host.isUnavailable()) && host.isGateway(url))
+    // Enterprise /file-api resources pass the Gateway user-plane gate: direct
+    // links (img/video/iframe/a) cannot carry Authorization and the cookie may
+    // be stale, so route them through the credentialed blob channel.
+    || isUserPlaneResourceUrl(url);
 }
 
 /** Retain each Blob for its URL and component lifetime; authenticated requests also track credential changes. */

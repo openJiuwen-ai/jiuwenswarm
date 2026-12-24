@@ -1,6 +1,8 @@
+import { userPlaneFetch } from './userPlaneFetch';
+
 /** Download tokens are checked by Gateway; login belongs to the upstream. */
 export function fileDownloadHead(url: string): Promise<Response> {
-  return fetch(url, { method: 'HEAD' });
+  return userPlaneFetch(url, { method: 'HEAD' });
 }
 
 /** A transient HEAD failure must not prevent an independently authorized GET. */
