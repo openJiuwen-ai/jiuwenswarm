@@ -3002,7 +3002,7 @@ async def list_agent_templates_with_hub(
         avatar = card.get("avatar")
         if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
             card["avatar"] = resolve_package_avatar_url(avatar)
-    return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_template", cards))
+    return _filter_allowed_cards("agent_template", cards)
 
 
 async def list_plugin_packages_with_hub(
@@ -3099,11 +3099,9 @@ async def list_agent_groups_with_hub(
         by_id[card["id"]] = card
     source_filter = params.get("filter") if isinstance(params, dict) else None
     if source_filter in {"local", "mine"}:
-        return _omit_enterprise_hidden_cards(
-            _filter_allowed_cards(
-                "agent_group",
-                _apply_list_source_filter(list(by_id.values()), params),
-            )
+        return _filter_allowed_cards(
+            "agent_group",
+            _apply_list_source_filter(list(by_id.values()), params),
         )
 
     query = str((params or {}).get("query") or "").strip()
@@ -3180,26 +3178,7 @@ async def list_agent_groups_with_hub(
     if cache_state is not None:
         from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
         result = CatalogCards(result, cache_state)
-    return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_group", result))
-
-
-def _omit_enterprise_hidden_cards(cards: list[dict]) -> list[dict]:
-    """企业版不展示依赖外部连接器的 Hub 包。保留 Hub 缓存标记。"""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    filtered = [
-        card
-        for card in cards
-        if not hidden_from_enterprise(str(card.get("id") or ""))
-    ]
-    cache = getattr(cards, "cache", None)
-    if cache is None:
-        return filtered
-    from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
-
-    return CatalogCards(filtered, cache)
+    return _filter_allowed_cards("agent_group", result)
 
 
 def _filter_allowed_cards(kind: str, cards: list[dict]) -> list[dict]:
@@ -3398,12 +3377,6 @@ async def show_agent_group_with_hub(
     name: str, *, hub_port: HubAssetPort | None = None
 ) -> dict | None:
     """Return local group details or public Hub metadata before installation."""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(name):
-        return None
     if not _package_allowed("agent_group", name):
         return None
     store = hub_install_state_store(_AGENT_GROUP_KIND)
@@ -3724,12 +3697,6 @@ async def _show_equipment_with_hub(
 async def show_agent_template_with_hub(
     name: str, *, hub_port: HubAssetPort | None = None, downloader: Any = None
 ) -> dict | None:
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(name):
-        return None
     if not _package_allowed("agent_template", name):
         return None
     card = await _show_equipment_with_hub(
@@ -3998,12 +3965,6 @@ async def install_equipment_from_hub_gated(
 ) -> tuple[bool, dict[str, Any]]:
     kind_label = _hub_asset_kind(kind)
     requested_id = lifecycle_package_id(params, kind_label)
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(requested_id):
-        return False, {"error": f"package not available: {requested_id}"}
     if kind == _AGENT_TEMPLATE_KIND and not _package_allowed(kind_label, requested_id):
         return False, {"error": f"package not allowed: {kind_label} {requested_id}"}
     state_store = hub_install_state_store(kind)
@@ -5989,12 +5950,6 @@ async def install_agent_group_with_hub(
 ) -> None:
     """Acquire a Hub group by its asset ID, then install its local runtime package."""
     requested_id = lifecycle_package_id(params, "agent_group")
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(requested_id):
-        raise ValueError(f"package not available: {requested_id}")
     from openjiuwen.agent_teams.experts import load_agent_group_package
 
     _require_package_allowed("agent_group", requested_id)
