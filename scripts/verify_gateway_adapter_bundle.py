@@ -78,6 +78,7 @@ def verify_gateway_adapter_bundle() -> None:
         "jiuwenswarm.server.jiuwenmate.dingtalk_cli_local_provider",
         "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
         "jiuwenswarm.gateway.channel_manager.web.updater_handlers",
+        "jiuwenswarm.common.voice.input_stream",
     ):
         import_module(module_name)
     verify_gateway_extensions()
