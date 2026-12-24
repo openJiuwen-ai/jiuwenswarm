@@ -658,12 +658,15 @@ async def test_worker_startup_uses_dispatch_limit_and_skips_cancelled_requests()
     assert conn.sent[-1]["kind"] == KIND_REQUEST_DONE
     assert conn.sent[-1]["ok"] is False
     assert conn.sent[-1]["error"] == "worker dispatch limit reached"
+    assert conn.sent[-1]["code"] == "RUNTIME_QUEUE_FULL"
 
     cancel = _request(ReqMethod.CHAT_CANCEL)
     cancel.request_id = "cancel-q0"
     cancel.session_id = None
     cancel.params = {"request_id": "q0"}
     assert await dispatcher._drop_queued_cancel(cancel) is True
+    assert conn.sent[-1]["request_id"] == "q0"
+    assert conn.sent[-1]["code"] == "REQUEST_CANCELLED"
     runtime = _FakeRuntime()
     dispatch = AsyncMock()
     runtime.dispatch_parsed_request = dispatch
@@ -673,6 +676,29 @@ async def test_worker_startup_uses_dispatch_limit_and_skips_cancelled_requests()
     assert not dispatcher._queued
     assert dispatch.await_count == 255
     assert {call.args[1].request_id for call in dispatch.await_args_list} == {f"q{i}" for i in range(1, 256)}
+
+
+@pytest.mark.asyncio
+async def test_worker_refuses_invalid_and_duplicate_requests_without_closing_ipc() -> None:
+    holder, conn = ConnHolder(), _RecordingConn()
+    holder.open_session(conn)
+    dispatcher = WorkerDispatcher(WorkerGatewayBridge(holder))
+    request = _request(ReqMethod.CHAT_SEND)
+    frame = {"kind": KIND_REQUEST, "generation": holder.generation, "request_id": request.request_id,
+             "dispatch_id": "original", "payload": dump_agent_request(request)}
+    assert await dispatcher.handle(frame, conn)
+    await asyncio.gather(*dispatcher._tasks)
+    for dispatch_id, payload, code in [
+        ("duplicate", frame["payload"], "DUPLICATE_REQUEST"),
+        ("missing", None, "BAD_REQUEST"), ("invalid", {"req_method": "bogus"}, "BAD_REQUEST"),
+    ]:
+        assert await dispatcher.handle({**frame, "dispatch_id": dispatch_id, "payload": payload}, conn)
+        completion = conn.sent[-1]
+        assert completion["dispatch_id"] == dispatch_id and completion["code"] == code
+        assert not completion["ok"] and not completion["delivered"]
+    await dispatcher.mark_failed("load failed", code="CUSTOM_LOAD_ERROR")
+    assert conn.sent[-1]["dispatch_id"] == "original" and conn.sent[-1]["code"] == "CUSTOM_LOAD_ERROR"
+    await dispatcher.drain()
 
 
 @pytest.mark.asyncio
@@ -686,6 +712,7 @@ async def test_worker_startup_failure_reaches_waiting_and_later_requests() -> No
     await dispatcher._run_request(_request(ReqMethod.CHAT_SEND), holder.generation)
     assert not dispatcher._queued
     assert [frame["error"] for frame in conn.sent] == ["runtime initialization failed"] * 2
+    assert [frame["code"] for frame in conn.sent] == ["RUNTIME_FAILED"] * 2
 
 
 class _ScriptedConn:
@@ -1134,7 +1161,7 @@ async def test_recover_from_failed_restarts_resident_worker() -> None:
         await asyncio.wait_for(supervisor.run_until_ipc_ready(), 1)
         assert readiness.state is ReadinessState.FAILED and supervisor._fatal
         await supervisor.dispatch_parsed_request(object(), _request(ReqMethod.CHAT_SEND), asyncio.Lock())
-        assert capture.frames[-1]["body"]["details"]["code"] == "WORKER_CLOSED"
+        assert capture.frames[-1]["body"]["details"]["code"] == "RUNTIME_FAILED"
         assert await supervisor.recover_from_failed(timeout=15) is True
         assert readiness.state is ReadinessState.AGENT_READY
         for _ in range(150):
@@ -1329,7 +1356,8 @@ async def test_recovery_dispatch_waits_for_the_replacement_hello(monkeypatch) ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state, expected", [
-    ("warming", "RUNTIME_WARMING"), ("fatal", "WORKER_CLOSED"),
+    ("warming", "RUNTIME_WARMING"), ("fatal", "RUNTIME_FAILED"),
+    ("initialization", "MODEL_PREPARATION_FAILED"),
     ("backoff", "WORKER_UNSTABLE"), ("stop", "RUNTIME_DRAINING"),
 ])
 async def test_dispatch_reports_current_ipc_state_when_woken(state, expected) -> None:
@@ -1340,6 +1368,10 @@ async def test_dispatch_reports_current_ipc_state_when_woken(state, expected) ->
     dispatch = asyncio.create_task(supervisor.dispatch_parsed_request(object(), request, asyncio.Lock()))
     try:
         await asyncio.sleep(0)
+        if state == "initialization":
+            supervisor._apply_readiness({
+                "state": "FAILED", "reason": "required model unavailable", "code": "MODEL_PREPARATION_FAILED",
+            })
         if state in ("fatal", "backoff"):
             supervisor._fatal = True
             supervisor._crash_retry_at = time.monotonic() + 20 if state == "backoff" else 0

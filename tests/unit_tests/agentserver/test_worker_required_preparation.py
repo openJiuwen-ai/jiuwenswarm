@@ -94,7 +94,11 @@ async def test_successful_construction_retains_cleanup_owner_when_parallel_exten
     loop = asyncio.get_running_loop()
     constructed = asyncio.Event()
     server = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
-    extension_error = OSError("extension directory cannot be read")
+
+    class ExtensionLoadError(OSError):
+        code = "EXTENSION_LOAD_FAILED"
+
+    extension_error = ExtensionLoadError("extension directory cannot be read")
 
     def construct(**kwargs):
         assert kwargs == {"host": "127.0.0.1", "port": 18000}
@@ -121,8 +125,8 @@ async def test_successful_construction_retains_cleanup_owner_when_parallel_exten
     assert loaded["runtime"].server is server
     dispatcher.bind_runtime.assert_awaited_once_with(server)
     server.start.assert_not_awaited()
-    signals.failed.assert_called_once_with(str(extension_error))
-    dispatcher.mark_failed.assert_awaited_once_with(str(extension_error))
+    signals.failed.assert_called_once_with(str(extension_error), code="EXTENSION_LOAD_FAILED")
+    dispatcher.mark_failed.assert_awaited_once_with(str(extension_error), code="EXTENSION_LOAD_FAILED")
     # Shutdown can recover the exact constructed owner even though the loader
     # task failed, rather than losing it before any Runtime consumer started.
     failed_loader = asyncio.create_task(_raise(extension_error))

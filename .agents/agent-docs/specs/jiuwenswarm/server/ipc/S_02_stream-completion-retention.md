@@ -19,7 +19,7 @@ files:
 
 # 驻留 Worker 流完成确认与恢复记录回收
 
-最近修订：2026-12-04。适用于当前 Front 与 Worker 的内部 IPC；对外 E2A 形态不变。
+最近修订：2026-12-24。适用于当前 Front 与 Worker 的内部 IPC；对外 E2A 形态不变。
 修复背景见 [#7768 修复记录](../../../../bugfix/jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md)。
 
 ## 记录生命周期
@@ -73,6 +73,11 @@ files:
   未收到 Worker 确认时每秒补发，健康 IPC 无需重连即可回收；重复通知合并为同一 dispatch_id 的待确认项。
   接收及确认均校验当前整数代次与 Worker 实例，旧连接发送任务随连接退役清理；同一 Worker 重连继续补发，
   更换实例丢弃旧确认。不把转发失败改写为成功，不提前回收尚未完成的执行，也不重派 Runtime 请求。
+
+- SC-11：失败的 `request.done` 可携带 `code`，与 `error`、`delivered` 一同保存并按原值重放。
+  Worker 优先传递异常的 `code` 或 `error_code`。Front 只为未交付的失败补发一次错误，
+  旧完成帧缺码时使用 `REQUEST_FAILED`。仅凭失败完成帧不能判定 Worker 已退出。
+  若原流无法恢复，Front 返回 `STREAM_RECOVERY_FAILED`，不重派请求。确认和回收规则不变。
 
 ## 限制与验证入口
 

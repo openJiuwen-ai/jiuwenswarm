@@ -362,13 +362,14 @@ def test_optional_callbacks_cannot_hide_a_terminal_core_failure():
     holder = ConnHolder()
     signals = RuntimeSignalSink(holder)
     signals.ipc_ready()
-    signals.failed("required model preparation failed")
+    signals.failed("required model preparation failed", code="MODEL_PREPARATION_FAILED")
     signals.capabilities({"optional": "ready"}, fully_warm=True)
     signals.degraded("optional degradation must not replace core failure")
     assert holder.last_readiness["state"] == "FAILED"
     assert holder.last_readiness["agent_ready"] is False
     assert holder.last_readiness["runtime_phase"] == "IPC_READY"
     assert holder.last_readiness["reason"] == "required model preparation failed"
+    assert holder.last_readiness["code"] == "MODEL_PREPARATION_FAILED"
 
 
 def test_readiness_optional_progress_does_not_make_core_ready_and_snapshots_are_independent():

@@ -16,7 +16,9 @@ import os
 import time
 from typing import Any
 
-from jiuwenswarm.server.ipc.protocol import IpcError, KIND_HELLO, KIND_SHUTDOWN_DONE, PROTOCOL_VERSION
+from jiuwenswarm.server.ipc.protocol import (
+    KIND_HELLO, KIND_SHUTDOWN_DONE, PROTOCOL_VERSION, IpcError, exception_code,
+)
 from jiuwenswarm.server.ipc.server import IpcServer
 from jiuwenswarm.server.ipc.session import IpcSessionSource
 from jiuwenswarm.server.ipc.stream import IpcConnection
@@ -512,8 +514,9 @@ async def _load_runtime(
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("[Worker] runtime load failed: %s", exc)
-        signals.failed(str(exc))
-        await dispatcher.mark_failed(str(exc))
+        code = exception_code(exc, "RUNTIME_FAILED")
+        signals.failed(str(exc), code=code)
+        await dispatcher.mark_failed(str(exc), code=code)
         if _trace_enabled(trace_state):
             try:
                 from jiuwenswarm.runtime_trace.lifecycle import (

@@ -129,7 +129,11 @@ async function mount(t, {
   };
 }
 
-for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE', 'RUNTIME_WARMING', 'RUNTIME_FAILED', 'SERVICE_UNAVAILABLE']) {
+for (const code of [
+  'WORKER_CLOSED', 'WORKER_UNSTABLE', 'WORKER_UNRESPONSIVE', 'WORKER_STARTUP_TIMEOUT',
+  'IPC_DISCONNECTED', 'IPC_SEND_FAILED', 'IPC_HEARTBEAT_TIMEOUT', 'STREAM_RECOVERY_FAILED',
+  'RUNTIME_WARMING', 'RUNTIME_FAILED', 'SERVICE_UNAVAILABLE',
+]) {
   test(`model list recovers automatically while Web stays connected: ${code}`, async (t) => {
     let fail = true;
     const view = await mount(t, { refresh: () => ({ status: 'applied', generation: 0 }), listModels: () => {

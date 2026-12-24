@@ -349,6 +349,7 @@ async def test_changed_worker_fails_original_without_resubmitting():
     await pending
     assert len(conn.frames) == 1
     assert "changed during stream recovery" in gateway.frames[0]["body"]["details"]["error"]
+    assert gateway.frames[0]["body"]["details"]["code"] == "STREAM_RECOVERY_FAILED"
     assert not supervisor._pending and not supervisor._streams
 
 
@@ -388,7 +389,105 @@ async def test_uncertain_request_send_queries_acceptance_without_resending(close
         assert not gateway.frames
     else:
         assert len(gateway.frames) == 1 and gateway.frames[0]["response_kind"] == "e2a.error"
+        assert gateway.frames[0]["body"]["details"]["code"] == "STREAM_RECOVERY_FAILED"
     assert not supervisor._streams and not supervisor._stream_queries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("field", "value", "expected"), [
+    ("code", "HISTORY_RESTORE_LIMIT", "HISTORY_RESTORE_LIMIT"),
+    ("error_code", "custom_request_failure", "custom_request_failure"),
+    ("code", 181001, "181001"),
+    ("code", "", "REQUEST_FAILED"),
+])
+async def test_worker_error_code_survives_dispatch_and_replay(field, value, expected):
+    """Consume actual Worker completions through the Front, including a replay after detach."""
+    holder, first, second = ConnHolder(), Connection(), Connection()
+    holder.open_session(first)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+
+    class Runtime:
+        calls = 0
+
+        async def dispatch_parsed_request(self, ws, request, lock):
+            self.calls += 1
+            exc = RuntimeError("failure detail" if value else "")
+            setattr(exc, field, value)
+            raise exc
+
+    runtime = Runtime()
+    await dispatcher.bind_runtime(runtime)
+    await dispatcher.mark_ready()
+    conn, gateway = Connection(), Gateway()
+    supervisor = _front(conn)
+    supervisor._worker_instance = bridge.events.instance
+    pending = asyncio.create_task(supervisor.dispatch_parsed_request(gateway, _request(), asyncio.Lock()))
+    try:
+        await _until(lambda: bool(conn.frames))
+        frame = conn.frames[0]
+        await dispatcher.handle(frame, first)
+        await _until(lambda: any(item["kind"] == KIND_REQUEST_DONE for item in first.frames))
+        live = first.frames[-1]
+        assert live["code"] == expected and not live["ok"] and not live["delivered"]
+        assert live["error"] == ("failure detail" if value else "")
+        holder.close_session()
+        await dispatcher.retire_generation(1)
+        holder.open_session(second)
+        await dispatcher.handle({
+            "kind": KIND_SUBSCRIBE, "generation": 2, "query_id": "recover",
+            "dispatch_id": frame["dispatch_id"], "payload": frame["payload"],
+            "worker_instance": bridge.events.instance,
+        }, second)
+        await _until(lambda: any(item["kind"] == KIND_REQUEST_DONE for item in second.frames))
+        replay = second.frames[-1]
+        assert replay == {**live, "generation": 2}
+        supervisor._peer_generation = 2
+        await supervisor._handle(replay)
+        await asyncio.wait_for(pending, 2)
+        details = gateway.frames[0]["body"]["details"]
+        assert details["code"] == expected
+        assert details["error"] == (live["error"] or "runtime request failed")
+        if not value:
+            assert details["detail_key"] == "chat.runtimeRequestFailed"
+        assert len(gateway.frames) == runtime.calls == 1
+        assert not supervisor._pending and not supervisor._streams
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        await dispatcher.drain()
+        await supervisor.stop()
+
+
+@pytest.mark.asyncio
+async def test_failed_completion_after_delivery_does_not_duplicate_an_error():
+    conn, gateway = Connection(), Gateway()
+    supervisor = _front(conn)
+    pending = asyncio.create_task(supervisor.dispatch_parsed_request(gateway, _request(), asyncio.Lock()))
+    try:
+        await _until(lambda: bool(conn.frames))
+        await supervisor._handle({
+            "kind": KIND_REQUEST_DONE, "generation": 1, "dispatch_id": conn.frames[0]["dispatch_id"],
+            "ok": False, "delivered": True, "code": "HISTORY_RESTORE_LIMIT", "error": "already sent",
+        })
+        await asyncio.wait_for(pending, 1)
+        assert not gateway.frames and not supervisor._pending and not supervisor._streams
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_unary_ipc_send_failure_cannot_claim_worker_exit():
+    class FailedConnection(Connection):
+        async def send(self, message):
+            raise ConnectionError("broken pipe")
+
+    supervisor, gateway = _front(FailedConnection()), Gateway()
+    await supervisor.dispatch_parsed_request(gateway, _request(stream=False), asyncio.Lock())
+    details = gateway.frames[0]["body"]["details"]
+    assert details["code"] == "IPC_SEND_FAILED" and details["error"] == "broken pipe"
+    assert not supervisor._streams and not supervisor._pending
 
 
 @pytest.mark.asyncio
@@ -454,7 +553,7 @@ async def test_cancelled_supervisor_resolves_its_pending_stream(monkeypatch):
         await asyncio.sleep(0)
         assert pending.done()
         await pending
-        assert gateway.frames[0]["body"]["details"]["code"] == "WORKER_CLOSED"
+        assert gateway.frames[0]["body"]["details"]["code"] == "RUNTIME_FAILED"
         assert not supervisor._pending and not supervisor._streams
     finally:
         pending.cancel()
@@ -925,8 +1024,13 @@ async def test_session_subscription_reenables_original_live_stream():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["exit", "unhealthy", "attached", "unary", "timeout", "exhausted", "stop", "cancel"])
-async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, failure):
+@pytest.mark.parametrize(("failure", "expected"), [
+    ("exit", "WORKER_CLOSED"), ("unhealthy", "WORKER_UNRESPONSIVE"),
+    ("attached", "IPC_DISCONNECTED"), ("unary", "IPC_DISCONNECTED"),
+    ("timeout", "STREAM_RECOVERY_FAILED"), ("exhausted", "RUNTIME_FAILED"),
+    ("stop", "RUNTIME_DRAINING"), ("cancel", None),
+])
+async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, failure, expected):
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     conn = Connection()
     supervisor._conn = supervisor._validated_conn = conn
@@ -994,7 +1098,7 @@ async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, fail
         else:
             assert len(gateway.frames) == 1
             error = gateway.frames[0]["body"]["details"]
-            assert error["code"] == "WORKER_CLOSED"
+            assert error["code"] == expected
             if failure == "timeout":
                 assert "recovery timed out" in error["error"]
         assert not supervisor._pending and not supervisor._routes and not supervisor._streams

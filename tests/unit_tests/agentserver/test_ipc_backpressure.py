@@ -911,7 +911,7 @@ async def test_real_missing_heartbeats_triggers_transport_watchdog(
                     "A confirmed unhealthy Worker must be retired even without a restart budget"
                 )
                 failure = json.loads(await asyncio.wait_for(receive_business_frame(client), 3))
-                assert "WORKER_CLOSED" in json.dumps(failure)
+                assert failure["body"]["details"]["code"] == "IPC_HEARTBEAT_TIMEOUT"
                 fault_path = _native_fault_dump(worker_pid)
                 fault = fault_path.read_text(encoding="utf-8")
                 assert "Timeout (0:00:25)" in fault
@@ -1097,7 +1097,7 @@ async def test_real_sustained_stall_replaces_worker(
                 assert "business loop stalled" in caplog.text
                 assert "heartbeat timed out" not in caplog.text
                 failure = json.loads(await asyncio.wait_for(receive_business_frame(client), 3))
-                assert "WORKER_CLOSED" in json.dumps(failure)
+                assert failure["body"]["details"]["code"] == "WORKER_UNRESPONSIVE"
                 if max_restarts:
                     assert await supervisor._readiness.wait_agent_ready(15)
                     assert supervisor.worker_pid != pid
@@ -1165,7 +1165,7 @@ async def test_real_loopback_180_second_stall_logs_business_before_replacing_wor
                     assert business["method"] == ReqMethod.CHAT_SEND.value
                     assert any(frame["function"] == "dispatch_parsed_request" for frame in business["stack"])
                 failure = json.loads(await asyncio.wait_for(receive_business_frame(client), 3))
-                assert "WORKER_CLOSED" in json.dumps(failure)
+                assert failure["body"]["details"]["code"] == "WORKER_UNRESPONSIVE"
                 assert await supervisor._readiness.wait_agent_ready(20)
                 assert supervisor.worker_pid != pid
                 assert process.returncode is not None

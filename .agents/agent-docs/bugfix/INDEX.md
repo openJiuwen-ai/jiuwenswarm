@@ -147,6 +147,7 @@ generated: true
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
 | [web-ui](#module-web-ui) |
+| [worker-dispatch](#module-worker-dispatch) |
 | [未分类](#module-unclassified) |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
@@ -194,6 +195,7 @@ generated: true
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
+| [B_20261224_0934_worker-failure-codes](jiuwenswarm/server/worker/B_20261224_0934_worker-failure-codes.md) | B | 保留 Worker 请求失败原码并区分进程退出与 IPC 中断 | 刘瑜 | 无独立 D：沿用现有完成帧和 E2A 错误信封，补充可选错误码及其消费规则。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -1651,6 +1653,15 @@ generated: true
 | [B_20261221_1625_theme-surface-slots](jiuwenswarm/channels/web/frontend/B_20261221_1625_theme-surface-slots.md) | B | 主题壁纸下项目目录条透明度与输入框不一致，侧栏、悬停和对话气泡不跟随主题 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的配色部件，只扩展其 tokens 白名单并修正样式读取的变量，无独立 D。 |
 | [B_20261222_1604_rsi-rea-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1604_rsi-rea-theme-background.md) | B | 主题壁纸下 RSI 与逆向工程页面不显示背景，抽屉和全屏画布透出下层内容 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，只把两个页面写死的颜色改为读取已有的表面变量，无独立 D。 |
 | [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
+| [B_20261224_0934_worker-failure-codes](jiuwenswarm/server/worker/B_20261224_0934_worker-failure-codes.md) | B | 保留 Worker 请求失败原码并区分进程退出与 IPC 中断 | 刘瑜 | 无独立 D：沿用现有完成帧和 E2A 错误信封，补充可选错误码及其消费规则。 |
+
+<a id="module-worker-dispatch"></a>
+
+## worker-dispatch
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261224_0934_worker-failure-codes](jiuwenswarm/server/worker/B_20261224_0934_worker-failure-codes.md) | B | 保留 Worker 请求失败原码并区分进程退出与 IPC 中断 | 刘瑜 | 无独立 D：沿用现有完成帧和 E2A 错误信封，补充可选错误码及其消费规则。 |
 
 <a id="module-unclassified"></a>
 

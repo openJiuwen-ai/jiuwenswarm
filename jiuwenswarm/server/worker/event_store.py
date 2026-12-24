@@ -43,6 +43,14 @@ _SESSION_INSPECTION_METHODS = frozenset({
 _MAX_REPLAY_SCOPES = 4096
 
 
+class DispatchRejected(ValueError):
+    """A request-specific admission refusal from the Worker journal."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass
 class DispatchRecord:
     dispatch_id: str
@@ -132,18 +140,18 @@ class WorkerEventStore:
         # duplicate guard. Journal lookup and replay remain Session-scoped.
         key = (*scope[:4], str(request.request_id or ""))
         if key in self._active:
-            raise ValueError("duplicate active request_id")
+            raise DispatchRejected("duplicate active request_id", code="DUPLICATE_REQUEST")
         # Returned handlers can still own pending interactions and keep their
         # duplicate guard, but they no longer need a dispatch slot.
         cancelling = request.req_method == ReqMethod.CHAT_CANCEL
         active = sum(record.active for record in self.records.values()
                      if (record.request.req_method == ReqMethod.CHAT_CANCEL) == cancelling)
         if active >= (8 if cancelling else 256):
-            raise ValueError("worker dispatch limit reached")
+            raise DispatchRejected("worker dispatch limit reached", code="RUNTIME_QUEUE_FULL")
         # Stop must remain admissible even while every normal retained record
         # awaits completion acknowledgement. These extra slots are bounded.
         if len(self.records) >= (2056 if cancelling else 2048):
-            raise ValueError("worker retained interaction limit reached")
+            raise DispatchRejected("worker retained interaction limit reached", code="RUNTIME_QUEUE_FULL")
         record = DispatchRecord(dispatch_id, request, scope)
         self.records[dispatch_id] = record
         self._active[key] = dispatch_id

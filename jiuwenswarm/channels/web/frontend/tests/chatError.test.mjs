@@ -20,6 +20,17 @@ try {
 }
 
 const t = (key) => `<${key}>`;
+test('worker interruption codes have localized messages and request errors keep their details', () => {
+  for (const [code, key] of [
+    ['WORKER_UNRESPONSIVE', 'workerUnresponsive'], ['WORKER_STARTUP_TIMEOUT', 'workerStartupTimeout'],
+    ['IPC_DISCONNECTED', 'ipcDisconnected'], ['IPC_SEND_FAILED', 'ipcSendFailed'],
+    ['IPC_HEARTBEAT_TIMEOUT', 'ipcHeartbeatTimeout'], ['STREAM_RECOVERY_FAILED', 'streamRecoveryFailed'],
+  ]) {
+    assert.equal(describeChatError({ code }, 'diagnostics', t), `<chat.${key}>`);
+  }
+  assert.equal(describeChatError({ code: 'REQUEST_FAILED' }, 'custom failure', t), 'custom failure');
+});
+
 const RAW = "[181001] model call failed: Error code: 401 - {'error_code': 'APIG.0305'}";
 
 test('upstream free-model failures show actionable guidance without raw diagnostics', () => {
@@ -211,7 +222,7 @@ test('worker lifecycle close after a delivered final is not a task error', () =>
   // 已交过整轮 final 且该轮不再处理的请求不能再追加"错误: runtime worker closed"。
   const finalized = new Set(['req-1']);
   const idle = { isProcessing: false };
-  for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE']) {
+  for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE', 'IPC_DISCONNECTED', 'STREAM_RECOVERY_FAILED']) {
     assert.equal(isFinishedTurnWorkerLifecycleError({ code }, 'req-1', finalized, idle), true);
   }
   // 同一轮中途崩溃没有 final，仍必须报错。

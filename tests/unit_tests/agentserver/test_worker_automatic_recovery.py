@@ -585,6 +585,7 @@ async def test_startup_wedge_disarmed_by_ready_and_failed():
         supervisor._startup_ready_started = started - 601
         assert await supervisor._classify_startup_wedge(time.monotonic())
         assert supervisor._unhealthy_reason == "runtime worker startup not ready"
+        assert supervisor._unhealthy_code == "WORKER_STARTUP_TIMEOUT"
         supervisor._worker_reached_ready = True
         supervisor._startup_ready_started = started - 601
         assert not await supervisor._classify_startup_wedge(time.monotonic())

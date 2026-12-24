@@ -103,6 +103,7 @@ import {
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
 import { requestLogin } from '../stores/authStore';
+import { isWorkerInterruption } from '../services/workerErrors';
 import { describeChatError, isFinishedTurnWorkerLifecycleError, modelErrorText } from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
@@ -6069,7 +6070,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (terminalForwardError) forwardingFailureRef.current.add(sessionId);
-        const workerUnavailable = payload.code === 'WORKER_CLOSED' || payload.code === 'WORKER_UNSTABLE';
+        const workerUnavailable = isWorkerInterruption(payload.code);
         const localSendPending = localSendPendingRef.current.has(sessionId);
         const currentRequestId = localSendPending
           ? localSendPendingRef.current.get(sessionId)
@@ -6141,6 +6142,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           return;
         }
         if (workerUnavailable && currentRequestId === errorRequestId) {
+          // End the interrupted output only. Committed processing_status owns session idle.
+          if (errorRequestId) {
+            useChatStore.getState().finalizeTeamLeaderSegment(sessionId, errorRequestId);
+          } else {
+            closeActiveTeamLeaderMessages(sessionId);
+          }
           freezeTeamExecutionPresentation(sessionId, 'runtime_unavailable');
           localSendPendingRef.current.delete(sessionId);
         }

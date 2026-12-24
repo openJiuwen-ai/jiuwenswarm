@@ -155,7 +155,7 @@ async def test_worker_exit_without_worker_owned_facts_fails_pending_and_leaves_a
     await supervisor._watch_process(1)
     # _supervise_sessions 的 EOF 块在 pump 返回后按此顺序执行：
     # 先 reconcile（这里 recovered=0），再 fail_pending。
-    await supervisor._fail_pending("runtime worker closed")
+    await supervisor._fail_pending("runtime worker closed", code="WORKER_CLOSED")
 
     assert future.done()
     assert future.result() == {

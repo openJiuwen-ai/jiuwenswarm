@@ -575,6 +575,18 @@ latencies. Context occupancy uses `context.usage`, and cumulative usage uses the
 existing session usage snapshot. Readers continue to accept older records with
 `prompt` fields.
 
+## Worker errors
+
+AgentServer reports these failures through `e2a.error`. The envelope keeps `body.code` set to `E2A.AGENT_ERROR`. Read `body.details.code` (`payload.code` after decoding) for the cause.
+
+| Source | Codes and meanings |
+| --- | --- |
+| Worker process and health | `WORKER_CLOSED` means the process has exited. `WORKER_UNSTABLE` indicates a restart cooldown after repeated failures. `WORKER_UNRESPONSIVE` indicates a sustained business loop stall. `WORKER_STARTUP_TIMEOUT` indicates a startup timeout. |
+| IPC and stream recovery | `IPC_DISCONNECTED` means the connection is unavailable. `IPC_SEND_FAILED` indicates a failed write. `IPC_HEARTBEAT_TIMEOUT` indicates a transport heartbeat timeout. `STREAM_RECOVERY_FAILED` means the original stream could not resume. |
+| Requests and initialization | The original `code` or `error_code` takes precedence. Otherwise the cause determines the code. Possible values include `BAD_REQUEST`, `DUPLICATE_REQUEST`, `RUNTIME_QUEUE_FULL`, `REQUEST_CANCELLED`, `RUNTIME_FAILED` for initialization failures and `REQUEST_FAILED` for other request failures. |
+
+A failed completion from an older Worker without a code defaults to `REQUEST_FAILED`. Resuming the original stream preserves the failure code. The Front skips results already delivered and never resubmits the request on recovery failure.
+
 ## Automatic recovery of session snapshots and model lists
 
 `session.get_metadata` queries runtime snapshots over the shared Worker IPC connection. If the send wait times out or connection retirement cancels the send, the metadata request still returns `runtime.recovery_pending=true`, with `recovery_reason` set to `snapshot_transport_timeout` or `snapshot_transport_cancelled`, respectively. Such responses preserve the persisted `is_processing` and `status` metadata; an unavailable snapshot does not imply an idle session. An observer timeout does not cancel the shared pipe write. Connection retirement remains responsible for cancelling and cleaning up the send task.
@@ -583,4 +595,4 @@ A new chat sent while a replacement Worker is starting waits for its IPC handsha
 
 If history recovery rejects a Team chat before dispatch and no other Team work is active, the client receives `chat.processing_status` with `is_processing=false` and `is_complete=true` before the request error. The error carries the recovery code. If other Team work is active, the request returns the same error and the session keeps its processing state.
 
-While connected and active, the model settings page automatically retries `models.list` after `WORKER_CLOSED`, `WORKER_UNSTABLE`, `RUNTIME_WARMING`, `RUNTIME_FAILED`, or `SERVICE_UNAVAILABLE`: after 1, 2, and 4 seconds, then every 10 seconds. `RUNTIME_FAILED` may also represent a backend waiting for automatic recovery, so this code alone does not stop observation. Success refreshes the list, clears the temporary error, and enables the add button. Disconnecting or leaving the page clears the retry timer. This recovery flow requires no manual reload control.
+While connected and active, the model settings page automatically retries `models.list` for the first two groups of errors in the table above and for `RUNTIME_WARMING`, `RUNTIME_FAILED`, or `SERVICE_UNAVAILABLE`. It retries after 1, 2, and 4 seconds, then every 10 seconds. `RUNTIME_FAILED` may also represent a backend waiting for automatic recovery, so this code alone does not stop observation. Success refreshes the list, clears the temporary error, and enables the add button. Disconnecting or leaving the page clears the retry timer. This recovery flow requires no manual reload control.

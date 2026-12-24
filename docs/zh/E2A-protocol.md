@@ -509,6 +509,18 @@ Team leader 的回复以 `team-leader-segment-` 开头的标识关联实时输�
 上下文占用使用 `context.usage`，累计用量使用既有 session usage 快照。
 历史读取兼容已保存的含 `prompt` 记录。
 
+## Worker 相关错误
+
+AgentServer 通过 `e2a.error` 返回失败。外层 `body.code` 保持 `E2A.AGENT_ERROR`，调用方读取 `body.details.code`（解包后的 `payload.code`）区分原因。
+
+| 来源 | 错误码和含义 |
+| --- | --- |
+| Worker 进程和运行状态 | `WORKER_CLOSED` 表示已确认进程退出，`WORKER_UNSTABLE` 表示频繁失败后暂停重启，`WORKER_UNRESPONSIVE` 表示业务循环持续卡住，`WORKER_STARTUP_TIMEOUT` 表示启动超时。 |
+| IPC 和流恢复 | `IPC_DISCONNECTED` 表示连接不可用，`IPC_SEND_FAILED` 表示发送失败，`IPC_HEARTBEAT_TIMEOUT` 表示传输心跳超时，`STREAM_RECOVERY_FAILED` 表示无法续接原流。 |
+| 请求和初始化 | 优先透传原始 `code` 或 `error_code`。无原码时按原因返回 `BAD_REQUEST`、`DUPLICATE_REQUEST`、`RUNTIME_QUEUE_FULL`、`REQUEST_CANCELLED`、`RUNTIME_FAILED`（初始化失败）或 `REQUEST_FAILED`（其他请求失败）。 |
+
+旧 Worker 未携带错误码的失败完成帧按 `REQUEST_FAILED` 处理。断线后恢复的是原流，已完成的失败沿用原码。已交付的结果不重复发送，恢复失败不会自动重派请求。
+
 ## 会话快照与模型列表的自动恢复
 
 `session.get_metadata` 的运行时快照通过共享 Worker IPC 查询。等待发送超时或连接回收取消发送时，元数据请求仍返回 `runtime.recovery_pending=true`；对应的 `recovery_reason` 分别为 `snapshot_transport_timeout`、`snapshot_transport_cancelled`。这类响应保留持久化元数据中的 `is_processing` 和 `status`，不能把尚未取得快照解释为会话已经空闲。查询等待超时不会取消共享管道写；连接回收仍负责取消和清理发送任务。
@@ -517,4 +529,4 @@ Team leader 的回复以 `team-leader-segment-` 开头的标识关联实时输�
 
 Team 聊天在分发前因历史恢复失败时，如果会话内没有其他进行中的团队任务，客户端会先收到 `chat.processing_status`（`is_processing=false`、`is_complete=true`），再收到带恢复错误码的请求错误。如果还有其他团队任务在执行，本次请求仍会返回该错误，会话继续显示处理中。
 
-模型设置页在保持连接且页面可用时，对 `models.list` 返回的 `WORKER_CLOSED`、`WORKER_UNSTABLE`、`RUNTIME_WARMING`、`RUNTIME_FAILED` 和 `SERVICE_UNAVAILABLE` 自动重试：先等待 1、2、4 秒，之后每 10 秒继续查询。`RUNTIME_FAILED` 也可能表示后端正在等待自动恢复，因此不能仅凭该错误码停止观察。成功后更新列表、清除临时错误并恢复添加按钮；断开连接或离开页面会清理重试定时器。该恢复流程不需要手动重新加载入口。
+模型设置页在保持连接且页面可用时，对 `models.list` 返回的上述 Worker 进程和运行状态、IPC 和流恢复两类错误，以及 `RUNTIME_WARMING`、`RUNTIME_FAILED` 和 `SERVICE_UNAVAILABLE` 自动重试：先等待 1、2、4 秒，之后每 10 秒继续查询。`RUNTIME_FAILED` 也可能表示后端正在等待自动恢复，因此不能仅凭该错误码停止观察。成功后更新列表、清除临时错误并恢复添加按钮；断开连接或离开页面会清理重试定时器。该恢复流程不需要手动重新加载入口。

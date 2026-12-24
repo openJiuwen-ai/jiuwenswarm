@@ -1,3 +1,5 @@
+import { isWorkerInterruption } from '../../services/workerErrors';
+
 type Translate = (key: string, params?: Record<string, unknown>) => string;
 
 const UPSTREAM_HINT_KEYS: Record<string, string> = {
@@ -8,6 +10,12 @@ const UPSTREAM_HINT_KEYS: Record<string, string> = {
 };
 
 const LIFECYCLE_ERROR_KEYS: Record<string, string> = {
+  WORKER_UNRESPONSIVE: 'chat.workerUnresponsive',
+  WORKER_STARTUP_TIMEOUT: 'chat.workerStartupTimeout',
+  IPC_DISCONNECTED: 'chat.ipcDisconnected',
+  IPC_SEND_FAILED: 'chat.ipcSendFailed',
+  IPC_HEARTBEAT_TIMEOUT: 'chat.ipcHeartbeatTimeout',
+  STREAM_RECOVERY_FAILED: 'chat.streamRecoveryFailed',
   SESSION_ARCHIVED: 'chat.sessionArchived',
   NOT_FOUND: 'chat.sessionDeleted',
   OPERATION_IN_PROGRESS: 'chat.sessionOperationInProgress',
@@ -120,10 +128,6 @@ export function describeChatError(
   return t(hintKey);
 }
 
-// 常驻 worker 关闭是 INFO 级生命周期事件。该请求已经交过本轮终结的 chat.final
-// 且当前不在处理时，说明任务已正常收尾，之后的关闭只是进程回收。
-const WORKER_LIFECYCLE_CODES = new Set(['WORKER_CLOSED', 'WORKER_UNSTABLE']);
-
 export interface WorkerLifecycleTurnState {
   // 会话当前是否仍在处理中。
   isProcessing: boolean;
@@ -137,8 +141,7 @@ export function isFinishedTurnWorkerLifecycleError(
   finalizedRequestIds: ReadonlySet<string>,
   turn: WorkerLifecycleTurnState,
 ): boolean {
-  const code = typeof payload.code === 'string' ? payload.code : '';
-  if (!WORKER_LIFECYCLE_CODES.has(code) || !requestId) return false;
+  if (!isWorkerInterruption(payload.code) || !requestId) return false;
   if (!finalizedRequestIds.has(requestId)) return false;
   // 该请求仍是会话正在跑的这一轮时，关闭就是真实故障：中间段 final 之后
   // 仍可能继续执行（Goal 续跑、团队多轮），不能把半截结果当成完整结果。

@@ -39,6 +39,7 @@ class RuntimeSignalSink:
         self._fully_warm = False
         self._state = "RUNTIME_WARMING"
         self._reason = ""
+        self._failure_code = "RUNTIME_FAILED"
         self._degraded_reason = ""
 
     def ipc_ready(self) -> None:
@@ -107,7 +108,8 @@ class RuntimeSignalSink:
         self._degraded_reason = ""
         self._emit("RUNTIME_WARMING", reason)
 
-    def failed(self, reason: str) -> None:
+    def failed(self, reason: str, *, code: str = "RUNTIME_FAILED") -> None:
+        self._failure_code = code
         recorder = _trace_recorder()
         handle = getattr(recorder, "startup_handle", None) if recorder else None
         if handle is not None and not handle.ended:
@@ -185,6 +187,8 @@ class RuntimeSignalSink:
         message = {"kind": KIND_READINESS, "state": state, "reason": reason,
                    "agent_ready": self._agent_ready}
         self._state, self._reason = state, reason
+        if state == "FAILED":
+            message["code"] = self._failure_code
         if self._runtime_phase is not None:
             message["runtime_phase"] = self._runtime_phase
         if self._capability_readiness is not None:

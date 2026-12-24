@@ -407,8 +407,8 @@ async def test_service_keeps_same_constructed_owner_for_optional_tasks_and_faile
             with pytest.raises(OSError, match="optional factory failed") as caught:
                 await loader
             assert caught.value is startup_error
-            signals.failed.assert_called_once_with(str(startup_error))
-            dispatcher.mark_failed.assert_awaited_once_with(str(startup_error))
+            signals.failed.assert_called_once_with(str(startup_error), code="RUNTIME_FAILED")
+            dispatcher.mark_failed.assert_awaited_once_with(str(startup_error), code="RUNTIME_FAILED")
         else:
             assert await loader is owners[0]
             signals.failed.assert_not_called()

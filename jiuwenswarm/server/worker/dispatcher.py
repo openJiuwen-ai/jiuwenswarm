@@ -52,6 +52,8 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_SUBSCRIBE,
     IpcError,
     cancel_request,
+    exception_code,
+    failure_code,
     load_agent_request,
     request_scope,
 )
@@ -185,6 +187,7 @@ class WorkerDispatcher:
         self.shutdown_requested = False
         self._draining = False
         self._failure = ""
+        self._failure_code = "RUNTIME_FAILED"
         self._startup_priorities: dict[str, tuple[Any, Any, object]] = {}
         self._completion_reply_sender: _CompletionReplySender | None = None
         self._published_state_revisions: dict[str, int] = {}
@@ -386,14 +389,16 @@ class WorkerDispatcher:
         preparation.resume_background(token)
         getattr(runtime, "_startup_preparation_tokens", set()).discard(token)
 
-    async def mark_failed(self, reason: str) -> None:
+    async def mark_failed(self, reason: str, *, code: str = "RUNTIME_FAILED") -> None:
+        reason = reason or "runtime initialization failed"
         async with self._state_lock:
             self._failure = reason
+            self._failure_code = code
             queued, self._queued = self._queued, []
         for generation, request, dispatch_id in queued:
             self._release_startup_priority(dispatch_id)
             self._bridge.events.complete(dispatch_id, state="failed", error=reason)
-            await self._finish(generation, request.request_id, ok=False, error=reason,
+            await self._finish(generation, request.request_id, ok=False, error=reason, code=code,
                                delivered=False, dispatch_id=dispatch_id)
 
     def _accepts_completion_identity(self, message: dict[str, Any]) -> bool:
@@ -495,19 +500,26 @@ class WorkerDispatcher:
                     str(message.get("request_id") or ""),
                     generation=generation,
                     ok=False,
+                    dispatch_id=str(message.get("dispatch_id") or ""),
                     error="missing payload",
+                    code="BAD_REQUEST",
                 )
                 return True
             try:
                 request = load_agent_request(payload)
-            except Exception as exc:
+            except (ValueError, TypeError, KeyError, OverflowError) as exc:
                 with log_request_scope(None, message.get("request_id")):
                     logger.warning(
                         "[Worker] request_rejected reason=invalid_request "
                         "request_id=%s dispatch_id=%s generation=%s error_type=%s",
                         message.get("request_id"), message.get("dispatch_id"), generation, type(exc).__name__,
                     )
-                raise
+                await self._done(
+                    conn, str(message.get("request_id") or ""), generation=generation,
+                    dispatch_id=str(message.get("dispatch_id") or ""), ok=False,
+                    error="invalid request payload", code=exception_code(exc, "BAD_REQUEST"),
+                )
+                return True
             dispatch_id = str(message.get("dispatch_id") or uuid.uuid4().hex)
             # Connection-level identity across the Front/Worker split (P1 gate):
             # the supervisor copies X-Jiuwen-Gateway-Internal from the protocol
@@ -539,7 +551,7 @@ class WorkerDispatcher:
                         request.request_id, dispatch_id, type(exc).__name__,
                     )
                 await self._done(conn, str(request.request_id or ""), generation=generation,
-                                 dispatch_id=dispatch_id, ok=False, error=str(exc))
+                                 dispatch_id=dispatch_id, ok=False, error=str(exc), code=exception_code(exc))
                 return True
             if request.req_method == ReqMethod.CHAT_CANCEL and not self._ready:
                 await self._drop_queued_cancel(request)
@@ -688,6 +700,7 @@ class WorkerDispatcher:
                 str(queued.request_id or ""),
                 ok=False,
                 error="cancelled before runtime ready",
+                code="REQUEST_CANCELLED",
                 delivered=False,
                 dispatch_id=dispatch_id,
             )
@@ -785,6 +798,7 @@ class WorkerDispatcher:
                 str(request.request_id or ""),
                 ok=False,
                 error=failure,
+                code=self._failure_code,
                 delivered=False,
                 dispatch_id=dispatch_id,
             )
@@ -813,6 +827,7 @@ class WorkerDispatcher:
         minimum_token = sdk_entry_sink.set(getattr(runtime, "observe_execution_minimum_ready", None))
         token, box = begin_delivery_tracking()
         error = ""
+        code = ""
         ok = True
         cancelled = False
         current_task = asyncio.current_task()
@@ -827,6 +842,7 @@ class WorkerDispatcher:
             raise
         except Exception as exc:  # noqa: BLE001
             ok = False
+            code = exception_code(exc)
             error = str(exc)
             logger.exception(
                 "[Worker] dispatch failed: request_id=%s", request.request_id
@@ -864,6 +880,7 @@ class WorkerDispatcher:
             str(request.request_id or ""),
             ok=ok,
             error=error,
+            code=code,
             delivered=bool(box),
             dispatch_id=dispatch_id,
         )
@@ -916,19 +933,22 @@ class WorkerDispatcher:
         error: str,
         delivered: bool,
         dispatch_id: str = "",
+        code: str = "",
     ) -> None:
         record = self._bridge.events.records.get(dispatch_id)
         logger.info(
             "[Worker] request_finished request_id=%s dispatch_id=%s generation=%s session_id=%s "
-            "ok=%s delivered_to_gateway=%s last_sequence=%s",
+            "ok=%s delivered_to_gateway=%s last_sequence=%s code=%s",
             request_id, dispatch_id, generation, record.request.session_id if record else None,
-            ok, delivered, record.last_sequence if record else None,
+            ok, delivered, record.last_sequence if record else None, code,
         )
         if record is not None and record.request.is_stream:
             async with self._bridge.publication_lock(record.scope):
                 # request.done is not a business event, but its outcome must
                 # survive the same detach as the stream it completes.
                 record.completion = {"ok": ok, "error": error[:4096], "delivered": delivered}
+                if not ok:
+                    record.completion["code"] = failure_code(code)
                 current = self._bridge.holder.generation
                 conn = self._bridge.holder.conn
                 if conn is None or record.delivery_generation not in {None, current}:
@@ -940,7 +960,7 @@ class WorkerDispatcher:
                     return
                 try:
                     await self._done(conn, request_id, generation=current, dispatch_id=dispatch_id,
-                                     ok=ok, error=error, delivered=delivered,
+                                     ok=ok, error=error, delivered=delivered, code=code,
                                      completion_ack_required=record.awaiting_completion_ack)
                 except (OSError, RuntimeError):
                     logger.info(
@@ -969,6 +989,7 @@ class WorkerDispatcher:
                 generation=generation,
                 ok=ok,
                 error=error,
+                code=code,
                 delivered=delivered,
                 dispatch_id=dispatch_id,
             )
@@ -989,6 +1010,7 @@ class WorkerDispatcher:
         delivered: bool = False,
         dispatch_id: str = "",
         completion_ack_required: bool = False,
+        code: str = "",
     ) -> None:
         await conn.send(
             {
@@ -998,6 +1020,7 @@ class WorkerDispatcher:
                 "ok": ok,
                 "error": error,
                 "delivered": delivered,
+                **({"code": failure_code(code)} if not ok else {}),
                 "dispatch_id": dispatch_id,
                 **({"completion_ack_required": True, "worker_instance": self._bridge.events.instance}
                    if completion_ack_required else {}),
@@ -1021,7 +1044,7 @@ class WorkerDispatcher:
                                dispatch_id=dispatch_id)
         except Exception as exc:
             await self._finish(generation, request.request_id, ok=False, error=str(exc), delivered=False,
-                               dispatch_id=dispatch_id)
+                               code=exception_code(exc), dispatch_id=dispatch_id)
         finally:
             end_request_dispatch(token)
             end_request_generation(gen_token)
@@ -1257,8 +1280,8 @@ class WorkerDispatcher:
             result = record.completion
             await self._done(conn, str(record.request.request_id or ""), generation=generation,
                              dispatch_id=dispatch_id, ok=result["ok"], error=result["error"],
-                              delivered=result["delivered"],
-                              completion_ack_required=record.awaiting_completion_ack)
+                             delivered=result["delivered"], code=result.get("code", ""),
+                             completion_ack_required=record.awaiting_completion_ack)
 
 
 def _frame_matches_session(message: dict[str, Any], generation: int) -> bool:

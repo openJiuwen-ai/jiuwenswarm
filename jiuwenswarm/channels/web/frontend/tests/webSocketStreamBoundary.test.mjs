@@ -544,7 +544,7 @@ test('worker close during a continuing turn after an intermediate final still re
     // 团队多轮/Goal 续跑时，中途的 chat.final 只收尾当前段，整轮仍在处理。
     useSessionStore.getState().setMode(sessionId, 'team');
     connection.receive('chat.processing_status', {
-      session_id: sessionId, request_id: 'req-mid-turn', is_processing: true,
+      session_id: sessionId, request_id: 'req-mid-turn', is_processing: true, runtime_state_revision: 1,
     });
     teamDelta(connection, sessionId, 'req-mid-turn', '阶段一完成');
     connection.receive('chat.final', {
@@ -585,7 +585,9 @@ function runningTeam(connection, sessionId, requestId = 'running-team') {
   useSessionStore.getState().addTeamMember(sessionId, { member_id: 'writer', status: 'busy', timestamp: 1 });
   useSessionStore.getState().upsertTeamTask(sessionId, { task_id: 'write', status: 'in_progress', title: 'Write', timestamp: 1 });
   useSessionStore.getState().upsertTeamTask(sessionId, { task_id: 'done', status: 'completed', title: 'Done', timestamp: 1 });
-  connection.receive('chat.processing_status', { session_id: sessionId, request_id: requestId, is_processing: true });
+  connection.receive('chat.processing_status', {
+    session_id: sessionId, request_id: requestId, is_processing: true, runtime_state_revision: 1,
+  });
   teamDelta(connection, sessionId, requestId, 'Working');
 }
 
@@ -601,15 +603,20 @@ function assertTeamSettled(connection, sessionId) {
   assert.ok(!team.teamTasks.find(task => task.task_id === 'done').progress_frozen);
 }
 
-for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE']) {
-  test(`Team ${code} settles all presentation while preserving unfinished history`, async (context) => {
+for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE', 'WORKER_UNRESPONSIVE', 'IPC_DISCONNECTED', 'STREAM_RECOVERY_FAILED']) {
+  test(`Team ${code} freezes presentation until committed idle while preserving unfinished history`, async (context) => {
     const sid = `team-crash-${code}`;
     const other = `${sid}-other`;
     const connection = await mountConnection(context, [sid, other]);
     try {
       runningTeam(connection, sid);
       runningTeam(connection, other);
-      connection.receive('chat.error', { session_id: sid, request_id: 'running-team', code, error: 'runtime worker closed' });
+      connection.receive('chat.error', { session_id: sid, request_id: 'running-team', code, error: 'interrupted' });
+      assert.equal(connection.runtime(sid).isProcessing, true);
+      assert.equal(useSessionStore.getState().getRuntime(sid).teamConnectionPresentation?.reason, 'runtime_unavailable');
+      connection.receive('chat.processing_status', {
+        session_id: sid, request_id: 'running-team', is_processing: false, runtime_state_revision: 2,
+      });
       assertTeamSettled(connection, sid);
       assert.ok(connection.runtime(sid).executionError);
       assert.equal(connection.runtime(other).isProcessing, true);
@@ -703,8 +710,10 @@ test('Team ordinary round errors and older Worker errors do not stop a newer liv
   const connection = await mountConnection(context, [sid]);
   try {
     runningTeam(connection, sid, 'new-request');
-    connection.receive('chat.error', { session_id: sid, request_id: 'new-request', code: 'MODEL_ERROR', error: 'round failed' });
-    assert.equal(connection.runtime().isProcessing, true);
+    for (const code of ['MODEL_ERROR', 'REQUEST_FAILED', 'RUNTIME_QUEUE_FULL', 'DUPLICATE_REQUEST']) {
+      connection.receive('chat.error', { session_id: sid, request_id: 'new-request', code, error: 'round failed' });
+      assert.equal(connection.runtime().isProcessing, true);
+    }
     connection.receive('chat.error', { session_id: sid, request_id: 'old-request', code: 'WORKER_CLOSED', error: 'old worker closed' });
     assert.equal(connection.runtime().isProcessing, true);
     assert.equal(useSessionStore.getState().getRuntime(sid).teamConnectionPresentation, null);
@@ -738,6 +747,9 @@ for (const cause of ['worker', 'pause', 'cancel']) {
       runningTeam(connection, sid);
       if (cause === 'worker') {
         connection.receive('chat.error', { session_id: sid, request_id: 'running-team', code: 'WORKER_CLOSED', error: 'closed' });
+        connection.receive('chat.processing_status', {
+          session_id: sid, request_id: 'running-team', is_processing: false, runtime_state_revision: 2,
+        });
       } else {
         connection.receive('chat.interrupt_result', {
           session_id: sid, intent: cause, success: true, has_active_task: false, work_stopped: true, resumable: false,
@@ -832,7 +844,7 @@ test('an offline snapshot from before a new turn cannot stop the new execution',
   } finally { await connection.dispose(); }
 });
 
-for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE']) {
+for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE', 'WORKER_UNRESPONSIVE', 'IPC_DISCONNECTED', 'STREAM_RECOVERY_FAILED']) {
   test(`a request-less ${code} cannot settle the current Team request`, async (context) => {
     const sid = `team-unattributed-${code}`;
     const connection = await mountConnection(context, [sid]);
@@ -903,6 +915,9 @@ for (const owner of ['old-request', 'current-send']) {
         code: 'WORKER_CLOSED', error: 'runtime worker closed',
       });
       if (owner === 'current-send') {
+        connection.receive('chat.processing_status', {
+          session_id: sid, request_id: request.id, is_processing: false, runtime_state_revision: 2,
+        });
         assertTeamSettled(connection, sid);
       } else {
         assert.equal(connection.runtime().isProcessing, true);
@@ -928,6 +943,7 @@ test('a request-less Worker error still settles an untracked historical Team', a
     useChatStore.getState().setProcessing(sid, true, { newTurn: true });
     teamDelta(connection, sid, 'historical-request', 'Working');
     connection.receive('chat.error', { session_id: sid, code: 'WORKER_CLOSED', error: 'runtime worker closed' });
+    connection.receive('chat.processing_status', { session_id: sid, is_processing: false, runtime_state_revision: 1 });
     assertTeamSettled(connection, sid);
   } finally { await connection.dispose(); }
 });

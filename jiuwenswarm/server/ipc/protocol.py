@@ -53,6 +53,28 @@ class IpcSendBusy(RuntimeError):
     """Local admission refused this frame before any bytes were written."""
 
 
+def failure_code(value: object, fallback: str = "REQUEST_FAILED") -> str:
+    """Only protocol identifiers can cross IPC as codes. Never infer one from a message."""
+    if isinstance(value, Enum):
+        value = value.value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return fallback
+
+
+def exception_code(exc: Exception, fallback: str = "REQUEST_FAILED") -> str:
+    """Keep the original public code for both dispatch and initialization failures."""
+    if isinstance(exc, IpcSendBusy):
+        return "RUNTIME_QUEUE_FULL"
+    for field in ("code", "error_code"):
+        code = failure_code(getattr(exc, field, None), "")
+        if code:
+            return code
+    return fallback
+
+
 def is_priority_message(message: dict[str, Any]) -> bool:
     """Reserve bounded business capacity for cancellation and shutdown."""
     kind = message.get("kind")

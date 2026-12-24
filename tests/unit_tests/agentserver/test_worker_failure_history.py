@@ -78,10 +78,14 @@ def records(root):
 async def test_worker_failure_survives_new_supervisor_and_history_query(sessions, disconnected, request_id):
     gateway = Gateway(disconnected=disconnected)
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    await supervisor._emit_error(gateway, request(request_id=request_id), asyncio.Lock(), "runtime worker closed")
+    await supervisor._emit_error(
+        gateway, request(request_id=request_id), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED",
+    )
     # Repeated delivery, including from a fresh Front, has one durable identity.
     fresh = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    await fresh._emit_error(gateway, request(request_id=request_id), asyncio.Lock(), "runtime worker closed")
+    await fresh._emit_error(
+        gateway, request(request_id=request_id), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED",
+    )
     failures = [row for row in records(sessions) if row.get("event_type") == "chat.error"]
     assert len(failures) == 1
     assert failures[0]["content"] == "runtime worker closed"
@@ -119,7 +123,7 @@ async def test_nonbusiness_or_missing_session_errors_do_not_create_failure_histo
 async def test_intentional_front_shutdown_does_not_persist_a_worker_crash(sessions, flag):
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     setattr(supervisor, flag, True)
-    await supervisor._emit_error(Gateway(), request(), asyncio.Lock(), "runtime worker stopped")
+    await supervisor._emit_error(Gateway(), request(), asyncio.Lock(), "runtime worker stopped", code="WORKER_CLOSED")
     assert len(records(sessions)) == 1
 
 
@@ -130,7 +134,7 @@ async def test_persistence_failure_still_delivers_live_error(sessions, monkeypat
     monkeypatch.setattr(history, "persist_worker_failure", fail)
     gateway = Gateway()
     await RuntimeSupervisor(Readiness(), forwarder=EventForwarder())._emit_error(
-        gateway, request(), asyncio.Lock(), "runtime worker closed")
+        gateway, request(), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED")
     assert parse_agent_server_wire_unary(gateway.frames[-1]).payload["code"] == "WORKER_CLOSED"
 
 
@@ -155,7 +159,7 @@ async def test_persistence_runs_off_loop_under_request_tenant(sessions, monkeypa
     monkeypatch.setattr(tenant_identity, "bind_control_tenant", bind)
     monkeypatch.setattr(history, "persist_worker_failure", persist)
     await RuntimeSupervisor(Readiness())._emit_error(
-        Gateway(), request(user_id="tenant-owner"), asyncio.Lock(), "runtime worker closed")
+        Gateway(), request(user_id="tenant-owner"), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED")
     assert len(records(sessions)) == 2
 
 
@@ -203,31 +207,38 @@ def test_archived_session_is_not_recreated_by_late_failure(sessions):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("origin", ["worker-refusal", "supervisor-closed", "supervisor-unstable"])
-async def test_only_front_observed_worker_failures_change_history(sessions, monkeypatch, origin):
+@pytest.mark.parametrize(("origin", "expected"), [
+    ("legacy", "REQUEST_FAILED"), ("worker-refusal", "RUNTIME_FAILED"),
+    ("supervisor", "WORKER_CLOSED"), ("supervisor", "RUNTIME_FAILED"),
+    ("supervisor", "WORKER_UNSTABLE"), ("supervisor", "WORKER_UNRESPONSIVE"),
+    ("supervisor", "IPC_DISCONNECTED"), ("supervisor", "STREAM_RECOVERY_FAILED"),
+])
+async def test_only_front_observed_worker_failures_change_history(sessions, monkeypatch, origin, expected):
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
 
     async def send(frame):
-        if origin == "worker-refusal":
+        if origin != "supervisor":
             supervisor._finish_request({
                 "kind": KIND_REQUEST_DONE, "dispatch_id": frame["dispatch_id"], "ok": False,
                 "error": "another live AgentServer owns the session runtime",
+                **({"code": expected} if origin == "worker-refusal" else {}),
             })
         else:
-            code = "WORKER_UNSTABLE" if origin == "supervisor-unstable" else "WORKER_CLOSED"
-            await supervisor._fail_pending("runtime worker closed", code=code)
+            await supervisor._fail_pending("interrupted", code=expected)
 
     conn = SimpleNamespace(send=send)
     monkeypatch.setattr(supervisor, "_published_ipc", lambda worker_id: conn)
     gateway = Gateway()
     await supervisor.dispatch_parsed_request(gateway, request(), asyncio.Lock())
-    assert parse_agent_server_wire_unary(gateway.frames[-1]).ok is False
+    response = parse_agent_server_wire_unary(gateway.frames[-1])
+    assert response.ok is False and response.payload["code"] == expected
     saved = metadata.get_session_metadata("failed-session", cache_bust=True)
-    if origin == "worker-refusal":
+    if origin != "supervisor":
         assert len(records(sessions)) == 1
         assert "last_turn_error" not in saved
     else:
         assert records(sessions)[-1]["id"] == "turn:worker-error"
+        assert records(sessions)[-1]["code"] == saved["last_turn_error"]["code"] == expected
         assert saved["last_turn_error"]["request_id"] == "turn"
 
 
@@ -261,7 +272,9 @@ async def test_live_error_is_prompt_and_immediate_refresh_waits_for_commit(sessi
     admission.attach_backend(supervisor)
     router = MethodRouter(readiness, admission)
     live = LiveGateway()
-    emit = asyncio.create_task(supervisor._emit_error(live, request(), asyncio.Lock(), "runtime worker closed"))
+    emit = asyncio.create_task(supervisor._emit_error(
+        live, request(), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED",
+    ))
     query_gateway = Gateway()
     query = None
     try:
@@ -303,7 +316,9 @@ async def test_failure_read_wait_is_scoped_and_query_cancellation_does_not_cance
     monkeypatch.setattr(history, "persist_worker_failure", blocked)
     monkeypatch.setattr(tenant_identity, "extract_tenant_key", lambda req: req.user_id or "default")
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    emit = asyncio.create_task(supervisor._emit_error(Gateway(), request(), asyncio.Lock(), "worker closed"))
+    emit = asyncio.create_task(supervisor._emit_error(
+        Gateway(), request(), asyncio.Lock(), "worker closed", code="WORKER_CLOSED",
+    ))
     try:
         assert await asyncio.to_thread(entered.wait, 1)
         for overrides in [
@@ -476,7 +491,7 @@ def test_full_quota_rejects_failure_history_without_changing_files(
 async def test_full_quota_still_delivers_live_worker_failure(sessions, full_workspace_quota):
     gateway = Gateway()
     await RuntimeSupervisor(Readiness(), forwarder=EventForwarder())._emit_error(
-        gateway, request(), asyncio.Lock(), "worker closed",
+        gateway, request(), asyncio.Lock(), "worker closed", code="WORKER_CLOSED",
     )
     assert parse_agent_server_wire_unary(gateway.frames[-1]).payload["code"] == "WORKER_CLOSED"
     assert len(records(sessions)) == 1
@@ -658,7 +673,7 @@ async def test_live_error_then_rewind_before_failure_commit(failure_storage, mon
     gateway = Gateway()
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     emission = asyncio.create_task(supervisor._emit_error(
-        gateway, request(), asyncio.Lock(), "runtime worker closed",
+        gateway, request(), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED",
     ))
     try:
         assert await asyncio.to_thread(entered.wait, 1)
@@ -713,7 +728,7 @@ async def test_timed_out_failure_thread_cannot_recreate_rewound_history(failure_
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     gateway = Gateway()
     try:
-        await supervisor._emit_error(gateway, request(), asyncio.Lock(), "runtime worker closed")
+        await supervisor._emit_error(gateway, request(), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED")
         assert entered.is_set() and gateway.frames
         assert not supervisor._failure_history
         assert not finished.is_set()
@@ -782,7 +797,7 @@ async def test_stopped_supervisor_cannot_forward_after_revision_read(sessions, m
         release.set()
         await asyncio.wait_for(pending, 1)
         assert frames == []
-        assert parse_agent_server_wire_unary(gateway.frames[-1]).payload["code"] == "WORKER_CLOSED"
+        assert parse_agent_server_wire_unary(gateway.frames[-1]).payload["code"] == "RUNTIME_FAILED"
         assert len(records(sessions)) == 1
     finally:
         release.set()
@@ -804,7 +819,7 @@ async def test_dispatch_and_durable_failure_survive_default_pool_saturation(sess
         assert release.wait(10), "test did not release the default executor"
 
     async def send(frame):
-        await supervisor._fail_pending("runtime worker closed")
+        await supervisor._fail_pending("runtime worker closed", code="WORKER_CLOSED")
 
     monkeypatch.setattr(supervisor, "_published_ipc", lambda worker_id: SimpleNamespace(send=send))
     blocker = loop.run_in_executor(None, block)
@@ -840,7 +855,7 @@ async def test_slow_failure_writes_do_not_block_revision_reads(sessions, monkeyp
     monkeypatch.setattr(history, "persist_worker_failure", blocked)
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     emissions = [asyncio.create_task(supervisor._emit_error(
-        Gateway(), request(request_id=f"write-{i}"), asyncio.Lock(), "runtime worker closed",
+        Gateway(), request(request_id=f"write-{i}"), asyncio.Lock(), "runtime worker closed", code="WORKER_CLOSED",
     )) for i in range(4)]
     try:
         async with asyncio.timeout(2):
