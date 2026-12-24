@@ -110,31 +110,39 @@ def hot_reload_environment(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("refresh", ["agent", "team", "code"])
 @pytest.mark.parametrize("evolution", [False, True])
-def test_one_entry_refreshes_both_export_and_ui_policies(
+def test_one_entry_refreshes_export_gate_and_keeps_the_store_recording(
     hot_reload_environment, refresh, evolution,
 ):
+    """Export follows observability.enabled; the SQLite store always records.
+
+    The legacy trajectory_ui switch no longer gates recording, so toggling it
+    must not stop the writer or restart it (the resolved settings are stable).
+    """
     env = hot_reload_environment
     env.config["react"]["evolution"]["skill_evolution"] = evolution
     env.entries["team"]()
     env.entries["agent"]()
+    sink_before = trajectory_runtime.get_trajectory_runtime_sink()
     mode = "agent.code.normal" if refresh == "code" else "agent.fast"
     env.emit("both-on", exported=True, stored=True, mode=mode)
 
     env.config["observability"]["enabled"] = False
     env.entries[refresh]()
-    env.emit("export-off-ui-on", exported=False, stored=True, mode=mode)
+    env.emit("export-off", exported=False, stored=True, mode=mode)
 
     env.config["observability"]["enabled"] = True
     env.config["trajectory_ui"]["enabled"] = False
     env.entries[refresh]()
-    env.emit("export-on-ui-off", exported=True, stored=False, mode=mode)
+    env.emit("export-on-legacy-ui-off", exported=True, stored=True, mode=mode)
+    # The disabled legacy switch keeps the same sink object: no restart.
+    assert trajectory_runtime.get_trajectory_runtime_sink() is sink_before
 
     env.config["observability"]["enabled"] = False
     env.entries[refresh]()
     processor = demand.get_trajectory_span_processor()
     subscription = processor.subscribe(include_span_categories={"agent"})
     try:
-        env.emit("both-off", exported=False, stored=False, mode=mode)
+        env.emit("both-off", exported=False, stored=True, mode=mode)
         if evolution:
             trajectory, issues = processor.drain(subscription)
             assert trajectory is not None
@@ -143,11 +151,13 @@ def test_one_entry_refreshes_both_export_and_ui_policies(
         processor.unsubscribe(subscription)
 
     env.config["trajectory_ui"]["enabled"] = True
+    env.config["trajectory_ui"]["diagnosis_enabled"] = True
     env.entries[refresh]()
-    env.emit("ui-reenabled", exported=False, stored=True, mode=mode)
+    env.emit("switches-reenabled", exported=False, stored=True, mode=mode)
+    assert trajectory_runtime.get_trajectory_runtime_sink() is sink_before
     env.config["observability"]["enabled"] = True
     env.entries[refresh]()
-    env.emit("both-reenabled", exported=True, stored=True, mode=mode)
+    env.emit("export-reenabled", exported=True, stored=True, mode=mode)
 
 
 def test_team_refresh_preserves_debug_export_override(hot_reload_environment):
@@ -161,24 +171,31 @@ def test_team_refresh_preserves_debug_export_override(hot_reload_environment):
 
 @pytest.mark.parametrize("entry", ["agent", "team"])
 @pytest.mark.parametrize("section", ["missing", None, False])
-def test_unconfigured_observability_does_not_create_exporter(
+def test_unconfigured_observability_captures_for_the_store_without_export(
     hot_reload_environment, monkeypatch, entry, section,
 ):
+    """An unconfigured observability section no longer means "no provider".
+
+    The always-on trajectory store holds a capture-only demand, so the
+    provider comes up; the export gate stays closed and nothing is exported.
+    """
     from openjiuwen.extensions.observability import runtime as sdk_runtime
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     env = hot_reload_environment
     env.config.pop("observability")
     if section != "missing":
         env.config["observability"] = section
     env.config["trajectory_ui"]["enabled"] = False
-    created = []
-    monkeypatch.setattr(sdk_runtime, "build_span_exporter", lambda config: created.append(config))
+    exporter = InMemorySpanExporter()
+    monkeypatch.setattr(sdk_runtime, "build_span_exporter", lambda config: exporter)
 
     env.entries[entry]()
 
-    assert not created
-    assert not setup.is_initialized()
-    assert observability_runtime._export_overrides == {}
+    assert setup.is_initialized()
+    assert not demand.is_export_enabled()
+    env.emit("unconfigured-" + entry, exported=False, stored=True)
+    assert not exporter.get_finished_spans()
 
 
 @pytest.mark.parametrize("entry", ["agent", "team"])
@@ -202,7 +219,9 @@ def test_missing_observability_preserves_capture_without_export(
     processor = demand.get_trajectory_span_processor()
     subscription = processor.subscribe(include_span_categories={"agent"})
     try:
-        env.emit("agent.unconfigured-" + capture, exported=False, stored=capture == "ui")
+        # The store records unconditionally, whichever demand pulled the
+        # provider up; the exporter stays silent either way.
+        env.emit("agent.unconfigured-" + capture, exported=False, stored=True)
         trajectory, issues = processor.drain(subscription)
         assert trajectory is not None
         assert not issues
@@ -257,29 +276,39 @@ def test_owner_shutdown_preserves_other_owner_and_plugin_capture(hot_reload_envi
     env.config["trajectory_ui"]["enabled"] = False
     lease = agent_observability.acquire_plugin_trajectory_demand("plugin-session", "test")
     try:
-        env.emit("plugin-only", exported=False, stored=False)
+        # The plugin lease and the always-on store keep capture alive; the
+        # closed export gate silences the exporter.
+        env.emit("plugin-only", exported=False, stored=True)
         assert setup.is_initialized()
     finally:
         lease.release()
+        # Recording is unconditional, so releasing the lease does not take the
+        # provider down; only every owner shutting down does.
+        agent_observability.shutdown_agent_observability()
         team_manager.shutdown_team_observability()
     assert not setup.is_initialized()
+    assert trajectory_runtime.get_trajectory_runtime_sink() is None
     assert observability_runtime._export_overrides == {}
 
 
 @pytest.mark.parametrize("refresh", ["agent", "team", "code"])
-@pytest.mark.parametrize("evolution", [False, True])
-def test_turning_both_switches_off_clears_idle_entry_policy(
-    hot_reload_environment, refresh, evolution,
+def test_export_off_with_legacy_switches_off_still_records(
+    hot_reload_environment, refresh,
 ):
+    """Turning every switch off closes only the export gate.
+
+    The trajectory switches are inert for recording, so the store keeps
+    writing and the provider stays up as a capture demand.
+    """
     env = hot_reload_environment
-    env.config["react"]["evolution"]["skill_evolution"] = evolution
     env.entries["agent"]()
     env.entries["team"]()
     env.emit("before-direct-disable", exported=True, stored=True)
     env.config["observability"]["enabled"] = False
     env.config["trajectory_ui"]["enabled"] = False
+    env.config["trajectory_ui"]["diagnosis_enabled"] = False
     env.entries[refresh]()
-    env.emit("after-direct-disable", exported=False, stored=False)
+    env.emit("after-direct-disable", exported=False, stored=True)
 
 
 def test_failed_acquire_does_not_register_policy_owner(hot_reload_environment, monkeypatch):

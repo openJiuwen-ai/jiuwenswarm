@@ -2,8 +2,6 @@
 title: 实施与决策 F索引
 author: yangzequ
 author_email: yangzequ1@huawei.com
-# author: huangyuzhe
-# author_email: huangyuzhe6@huawei.com
 generated: true
 ---
 
@@ -1141,6 +1139,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261208_0202_logs-by-service-and-agentcore-handlers](F_20261208_0202_logs-by-service-and-agentcore-handlers.md) | F | 服务日志与配置 | hh0205 | 无独立 D：服务日志的目录、格式、轮转和配置方法见日志指南。 |
+| [F_20261223_1037_trajectory-always-record](F_20261223_1037_trajectory-always-record.md) | F | 轨迹数据面恒记录与导出默认关闭实施记录 | zhanglongmin | 无独立 D：配置语义收敛型变更（开关职责拆分），方案与取舍在 2026-12-23 会话中与用户确认，无独立 D。 |
 
 <a id="module-packages-ptc-v8-native"></a>
 
@@ -1240,6 +1239,7 @@ generated: true
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
 | [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
 | [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
+| [F_20261223_1037_trajectory-always-record](F_20261223_1037_trajectory-always-record.md) | F | 轨迹数据面恒记录与导出默认关闭实施记录 | zhanglongmin | 无独立 D：配置语义收敛型变更（开关职责拆分），方案与取舍在 2026-12-23 会话中与用户确认，无独立 D。 |
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
 
 <a id="module-work-agent"></a>
