@@ -328,7 +328,7 @@ export function ClawHubSearchModal({
                 data-testid="claw-hub-search-modal-toast-close-embedded"
                 className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
               >
-                <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -475,7 +475,7 @@ export function ClawHubSearchModal({
         <button
           type="button"
           data-testid="claw-hub-search-modal-token-config-backdrop"
-          className="absolute inset-0 bg-black/60"
+          className="absolute inset-0 bg-backdrop-strong"
           onClick={onClose}
           aria-label={t("common.close")}
         />
@@ -493,7 +493,7 @@ export function ClawHubSearchModal({
               data-testid="claw-hub-search-modal-toast-close-token-config"
               className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
             >
-              <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
@@ -561,7 +561,7 @@ export function ClawHubSearchModal({
                 data-testid="claw-hub-search-modal-token-config-save-button"
                 className={`w-[76px] h-[28px] rounded-[24px] text-sm  ${
                   loading || (!hasToken && !token.trim())
-                    ? "bg-gray-300 text-gray-500 cursor-not-allowed"
+                    ? "bg-border-strong text-text-muted cursor-not-allowed"
                     : "bg-control-emphasis text-control-emphasis-foreground hover:bg-control-emphasis-hover"
                 }`}
               >
@@ -580,7 +580,7 @@ export function ClawHubSearchModal({
       <button
         type="button"
         data-testid="claw-hub-search-modal-backdrop"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t("common.close")}
       />
@@ -644,7 +644,7 @@ export function ClawHubSearchModal({
                 data-testid="claw-hub-search-modal-toast-close-modal"
                 className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
               >
-                <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>

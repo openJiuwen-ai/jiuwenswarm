@@ -254,7 +254,7 @@
   border: 1px solid var(--color-border-default);
   border-radius: 20px;
   background: var(--color-chat-composer-surface);
-  box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.06);
+  box-shadow: var(--effect-shadow-md);
   overflow: hidden;
   z-index: 2;
 }
@@ -338,12 +338,12 @@
 }
 
 .chat-active-team-group .team-event-group {
-  border: 1px solid var(--color-chat-active-group-border);
+  border: 1px solid var(--color-chat-composer-border);
   border-radius: 18px 18px 0 0;
   background-color: var(--color-surface-page);
   background-image: linear-gradient(rgba(var(--color-chat-composer-surface-rgb), 0.96),
       rgba(var(--color-chat-composer-surface-rgb), 0.96));
-  box-shadow: var(--effect-chat-active-group-highlight);
+  box-shadow: var(--effect-chat-group-highlight);
 }
 
 .chat-active-team-group .team-event-group-summary {
@@ -461,7 +461,7 @@
 
 .chat-active-team-group .team-event-group-list--activity {
   background: var(--color-chat-composer-surface);
-  border-top-color: var(--color-chat-group-divider);
+  border-top-color: var(--color-chat-composer-border);
 }
 
 .chat-active-team-group .team-event-group-row--activity {
@@ -533,7 +533,7 @@
   min-height: 118px;
   margin: 12px 0;
   padding: 16px 24px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 22px;
   background-color: var(--color-surface-panel);
   background-image: linear-gradient(rgba(var(--color-surface-card-rgb), 0.96),
@@ -635,7 +635,7 @@
   border: 1px solid var(--color-border-default);
   border-radius: 4px;
   background: var(--color-surface-popover);
-  box-shadow: var(--effect-chat-modal-shadow);
+  box-shadow: var(--effect-modal-shadow);
 }
 
 .human-share-modal__header {
@@ -702,7 +702,7 @@
   border-radius: 4px;
   padding: 0 20px;
   color: var(--color-chat-share-badge-text);
-  background: var(--color-chat-share-badge-surface);
+  background: var(--color-tag-info-surface);
   font-size: 16px;
   line-height: 24px;
 }
@@ -1720,7 +1720,7 @@
 
 .chat-model-selector__error {
   max-width: 220px;
-  color: var(--color-danger, #c23);
+  color: var(--color-feedback-danger);
   font-size: 11px;
   line-height: 16px;
 }
@@ -1767,7 +1767,7 @@
   max-width: 280px;
   font-size: 12px;
   line-height: 1.4;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
 }
 
 .chat-team-quota-hint--blocked {
@@ -2016,7 +2016,7 @@
 .chat-leader-harness__item.is-active {
   background: var(--color-surface-card);
   color: var(--color-text-strong);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--effect-shadow-sm);
 }
 
 .chat-leader-harness__item:disabled {
@@ -2032,7 +2032,7 @@
 .chat-mode-select__divider {
   height: 1px;
   margin: 6px 0;
-  background: var(--color-settings-border);
+  background: var(--color-border-subtle);
   /* "+"菜单是块级布局感知不到这条；PickerPanel 里分隔线是 flex 列容器的子项，面板内容
      超过 max-height 时默认 flex-shrink:1 会把这 1px 压成 0（线条消失/变细）。禁止收缩，
      溢出交给列表（overflow-y:auto）消化。 */
@@ -2253,7 +2253,7 @@
 
 /* 三张面板共用的搜索框：外层 .chat-picker-panel__search 定高度/边距/继承色，
    内层 .chat-picker-panel__search-inner 承接 icon/input 横向布局，底部 1px 下划线
-   （#f0f0f0，token: --color-settings-border） */
+   （#f0f0f0，token: --color-border-subtle） */
 .chat-picker-panel__search {
   display: flex;
   height: 22px;
@@ -2289,7 +2289,7 @@
   bottom: 0;
   left: 0;
   height: 2px;
-  background: var(--color-settings-border);
+  background: var(--color-border-subtle);
   content: '';
   transform: scaleY(0.5);
   transform-origin: bottom;
@@ -2488,7 +2488,7 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--color-text-primary, #191919);
+  color: var(--color-text-primary);
   padding: 0;
   cursor: pointer;
   opacity: 0;
@@ -2544,7 +2544,7 @@
 .chat-agent-tag__close:hover,
 .chat-agent-tag__close:focus-visible {
   background: var(--color-action-secondary);
-  color: var(--color-text-primary, #191919);
+  color: var(--color-text-primary);
   outline: 0;
 }
 
@@ -3166,7 +3166,7 @@
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: var(--color-chat-dialog-backdrop);
+  background: var(--color-backdrop-strong);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3245,7 +3245,7 @@
 .perm-warning-body p {
   margin: 0;
   font-size: 12px;
-  color: var(--color-chat-supporting-text);
+  color: var(--color-text-weak);
   line-height: 1.7;
 }
 
@@ -3323,7 +3323,7 @@
   min-width: 220px;
   padding: 6px;
   overflow-y: auto;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--effect-shadow-lg);
 }
 
 /* 模型选择菜单(chat-panel-model-selector-menu)hover 统一 #f5f5f5，与权限/模式菜单约定一致；
@@ -3469,7 +3469,7 @@
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-lg);
   background: var(--color-surface-popover);
-  box-shadow: var(--effect-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.08));
+  box-shadow: var(--effect-shadow-md);
 }
 
 .chat-swarmflow-config-panel__header {
@@ -3768,8 +3768,8 @@
   line-height: 1;
   padding: 2px 6px;
   border-radius: 4px;
-  color: var(--color-text-secondary, #667085);
-  background: var(--color-bg-secondary, #f2f4f7);
+  color: var(--color-text-secondary);
+  background: var(--color-action-secondary);
 }
 
 .chat-extension-picker__spinner {
@@ -4449,7 +4449,7 @@
 
 .chat-input-btn--recording {
   background: var(--color-feedback-danger) !important;
-  color: white !important;
+  color: var(--color-text-inverse) !important;
   animation: pulse-subtle 1.2s ease-in-out infinite;
 }
 
@@ -4720,12 +4720,12 @@
   z-index: 12;
   background: var(--color-surface-card);
   border-radius: 16px;
-  box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.1);
+  box-shadow: var(--effect-shadow-md);
   width: 186px;
   height: auto;
   padding: 12px 16px;
   font-size: 14px;
-  color: var(--color-chat-supporting-text);
+  color: var(--color-text-weak);
   transition: right 0.3s ease, top 0.3s ease, opacity 0.4s ease, transform 0.4s ease;
   opacity: 0;
   transform: scale(0);
@@ -4741,7 +4741,7 @@
   box-sizing: border-box;
   width: 186px;
   padding: 12px 16px;
-  color: #191919;
+  color: var(--color-text-primary);
   background: linear-gradient(135deg, #f1edff 0%, #fff4ef 100%);
   pointer-events: auto;
   transform-origin: right bottom;
@@ -4775,7 +4775,7 @@
   width: 20px;
   height: 20px;
   padding: 0;
-  color: #191919;
+  color: var(--color-text-primary);
   cursor: pointer;
   background: transparent;
   border: 0;
@@ -4783,7 +4783,7 @@
 }
 
 .chat-welcome__campaign-close:hover {
-  background: rgba(25, 25, 25, 0.08);
+  background: rgba(var(--color-control-emphasis-rgb), 0.08);
 }
 
 .chat-welcome__campaign-close:focus-visible,
@@ -4809,19 +4809,19 @@
   height: 28px;
   margin: 8px 0 0 auto;
   padding: 0 12px;
-  color: #191919;
+  color: var(--color-text-primary);
   font: inherit;
   font-size: 12px;
   line-height: 26px;
   cursor: pointer;
   background: rgba(255, 255, 255, 0.62);
-  border: 1px solid #686868;
+  border: 1px solid var(--color-text-secondary-on-muted);
   border-radius: 999px;
 }
 
 .chat-welcome__campaign-claim:hover {
-  background: #fff;
-  border-color: #191919;
+  background: var(--color-surface-card);
+  border-color: var(--color-text-primary);
 }
 
 .chat-welcome__banner--bee {
@@ -5361,7 +5361,7 @@
   max-height: min(70vh, 720px);
   border: 1px solid var(--color-a2ui-card-border);
   border-radius: 12px;
-  background: var(--color-a2ui-card-surface);
+  background: var(--color-surface-card);
   box-shadow: var(--effect-a2ui-card-shadow);
   overflow: auto;
   overflow-wrap: anywhere;
@@ -5379,7 +5379,7 @@
   width: 100%;
   overflow: hidden;
   border-radius: var(--radius-md);
-  background: rgba(148, 163, 184, 0.16);
+  background: var(--color-surface-slate-subtle);
 }
 
 .a2ui-message-content .a2ui-image>section {
@@ -5407,7 +5407,7 @@
   gap: 0.75rem;
   max-width: 400px;
   padding: 1rem 1.5rem;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-lg);
   background-color: var(--color-surface-card);
   cursor: pointer;
@@ -5441,7 +5441,7 @@
   max-height: 320px;
   border-radius: var(--radius-md, 8px);
   border: 1px solid var(--color-border-default);
-  background-color: #000;
+  background-color: var(--color-chat-media-surface);
   cursor: default;
 }
 
@@ -5473,7 +5473,7 @@
   width: 100%;
   min-width: 0;
   padding: 0 4px;
-  border: 1px solid var(--color-border, #d0d5dd);
+  border: 1px solid var(--color-border-strong);
   border-radius: 4px;
   background: transparent;
   color: inherit;
@@ -5488,7 +5488,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--color-text-muted, #667085);
+  color: var(--color-text-secondary-on-muted);
   opacity: 0;
   cursor: pointer;
 }
@@ -5502,7 +5502,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--color-text-muted);
+  background: var(--color-team-status-waiting);
   flex-shrink: 0;
 }
 
@@ -5567,14 +5567,14 @@
   padding: 0.1rem 0.4rem;
   border: none;
   background: transparent;
-  color: var(--color-text-muted, inherit);
+  color: var(--color-text-secondary-on-muted);
   font-size: 0.75rem;
   cursor: pointer;
   border-radius: 4px;
   transition: background 0.15s ease, color 0.15s ease;
 }
 .chat-collapsible__toggle:hover {
-  background: var(--color-surface-hover, rgba(0, 0, 0, 0.04));
+  background: var(--color-surface-hover);
   color: var(--color-text-primary, inherit);
 }
 

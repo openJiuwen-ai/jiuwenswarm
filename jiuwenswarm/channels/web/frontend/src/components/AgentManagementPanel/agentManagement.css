@@ -177,8 +177,8 @@
   justify-content: center;
   overflow: hidden;
   border-radius: var(--radius-full);
-  background: var(--color-agent-group-avatar-surface);
-  color: var(--color-agent-group-avatar-text);
+  background: var(--color-action-primary-subtle);
+  color: var(--color-text-link);
   font-weight: 600;
 }
 
@@ -674,8 +674,8 @@
   gap: 16px;
   border: 1px solid var(--color-sidebar-nav-hover);
   border-radius: var(--radius-md);
-  background: var(--color-task-card-surface);
-  color: var(--color-chat-supporting-text);
+  background: var(--color-surface-card-subtle);
+  color: var(--color-text-weak);
   padding: 0 16px;
   font-size: 16px;
   line-height: 24px;
@@ -696,7 +696,7 @@
   justify-content: center;
   border: 0;
   background: transparent;
-  color: var(--color-chat-supporting-text);
+  color: var(--color-text-weak);
   padding: 0;
   cursor: pointer;
 }
@@ -1614,7 +1614,7 @@
 }
 
 .agent-management-upload-picker>span {
-  color: var(--color-chat-supporting-text);
+  color: var(--color-text-weak);
   font-size: 13px;
   line-height: 20px;
 }
@@ -2891,9 +2891,9 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  border: 1px solid var(--color-agent-group-member-card-border, #f0f0f0);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
-  background: var(--color-agent-group-member-card-surface, #fafafa);
+  background: var(--color-surface-card-subtle);
   padding: 16px;
   text-align: center;
   transition:
@@ -2948,7 +2948,7 @@
 .agent-group-member-card__badge {
   min-height: 20px;
   border-radius: var(--radius-sm);
-  background: var(--color-member-card-badge-surface);
+  background: var(--color-tag-info-surface);
   color: var(--color-text-link);
   padding: 0 6px;
   font-size: 11px;

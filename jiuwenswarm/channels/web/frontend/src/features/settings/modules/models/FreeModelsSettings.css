@@ -41,7 +41,7 @@
 
 .free-models-banner__copy p {
   margin: 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
@@ -102,7 +102,7 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   cursor: pointer;
   background: transparent;
   border: 0;
@@ -134,7 +134,7 @@
   padding: 16px;
   color: var(--color-text-primary);
   background: var(--color-surface-card);
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
 }
 
@@ -167,17 +167,17 @@
 .free-models-card__status {
   flex: 0 0 auto;
   padding: 1px 8px;
-  color: #159447;
+  color: var(--color-free-models-status-text);
   font-size: 12px;
   line-height: 20px;
-  background: #dff7e7;
+  background: var(--color-free-models-status-surface);
   border-radius: 2px;
 }
 
 .free-models-card__copy p {
   margin: 2px 0 0;
   overflow: hidden;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   text-overflow: ellipsis;
@@ -196,7 +196,7 @@
 
 .free-models-card__quota {
   gap: 10px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   white-space: nowrap;
@@ -206,14 +206,14 @@
   width: 112px;
   height: 8px;
   overflow: hidden;
-  background: #e5e5e5;
+  background: var(--color-border-card);
   border-radius: 999px;
 }
 
 .free-models-card__quota-value {
   display: block;
   height: 100%;
-  background: #52c41a;
+  background: var(--color-free-models-quota-fill);
   border-radius: inherit;
   transition: width 180ms ease;
 }
@@ -227,7 +227,7 @@
   width: 1px;
   height: 22px;
   margin: 0 2px;
-  background: var(--color-settings-border);
+  background: var(--color-border-subtle);
 }
 
 .free-models-card__icon-btn {
@@ -254,7 +254,7 @@
 }
 
 .free-models-card__icon-btn:disabled {
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   cursor: not-allowed;
   opacity: 0.45;
 }

@@ -11,5 +11,5 @@
 }
 
 .webui-file-import__status--error {
-  color: var(--color-feedback-danger-text);
+  color: var(--color-feedback-danger);
 }

@@ -31,7 +31,7 @@
 .pc-graph__toolbar-title {
   font-size: 24px;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
   line-height: 36px;
   margin: 0;
 }
@@ -39,15 +39,15 @@
 .pc-graph__toolbar-subtitle {
   font-size: 14px;
   font-weight: 400;
-  color: #777777;
+  color: var(--color-text-secondary);
   line-height: 22px;
   margin: 4px 0 0;
 }
 
 .pc-graph__error {
-  background: rgba(220, 50, 50, 0.1);
-  color: #dc3232;
-  border-bottom: 1px solid rgba(220, 50, 50, 0.3);
+  background: var(--color-feedback-danger-subtle);
+  color: var(--color-feedback-danger);
+  border-bottom: 1px solid rgba(var(--color-feedback-danger-rgb), 0.3);
   padding: 8px 16px;
   font-size: 12px;
   flex-shrink: 0;
@@ -81,12 +81,12 @@
 
 .pc-graph__stat {
   font-size: 12px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 .pc-graph__updated {
   font-size: 12px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 /* 操作按钮组 */
@@ -113,7 +113,7 @@
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: #191919;
+  color: var(--color-text-primary);
   font-size: 12px;
   font-weight: 400;
   cursor: pointer;
@@ -122,7 +122,7 @@
 }
 
 .pc-graph__refresh:hover {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
   border-radius: 999px;
 }
 
@@ -133,8 +133,8 @@
   gap: 4px;
   border: none;
   border-radius: 999px;
-  background: #191919;
-  color: #ffffff;
+  background: var(--color-control-emphasis);
+  color: var(--color-text-inverse);
   font-size: 14px;
   font-weight: 400;
   cursor: pointer;
@@ -157,10 +157,10 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  border: 1px solid #c2c2c2;
+  border: 1px solid var(--color-border-input-strong);
   border-radius: 8px;
-  background: #ffffff;
-  color: #c2c2c2;
+  background: var(--color-surface-card);
+  color: var(--color-text-disabled);
 }
 
 .pc-graph__search-input {
@@ -169,11 +169,11 @@
   outline: none;
   font-size: 12px;
   width: 200px;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .pc-graph__search-input::placeholder {
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 /* 过滤芯片：r99 描边 #e6e6e6 */
@@ -182,10 +182,10 @@
   align-items: center;
   gap: 4px;
   padding: 2px 10px;
-  border: 1px solid #e6e6e6;
+  border: 1px solid var(--color-border-card);
   border-radius: 999px;
-  background: #ffffff;
-  color: #191919;
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
   font-size: 12px;
   font-weight: 400;
   cursor: pointer;
@@ -193,13 +193,13 @@
 }
 
 .pc-graph__chip:hover {
-  background: #f5f5f5;
+  background: var(--color-tag-neutral-surface);
 }
 
 .pc-graph__chip--active {
-  border-color: #191919;
-  background: #191919;
-  color: #ffffff;
+  border-color: var(--color-control-emphasis);
+  background: var(--color-control-emphasis);
+  color: var(--color-text-inverse);
 }
 
 .pc-graph__chip-dot {
@@ -225,11 +225,11 @@
   top: 12px;
   bottom: 12px;
   width: 296px;
-  background: #ffffff;
+  background: var(--color-surface-card);
   border-radius: 16px;
   overflow: hidden;
   padding: 12px 0 0;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--effect-shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -278,7 +278,7 @@
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #191919;
+  color: var(--color-text-primary);
   font-size: 14px;
   font-weight: 400;
   cursor: pointer;
@@ -286,18 +286,18 @@
 }
 
 .pc-graph__tab:hover {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 .pc-graph__tab--active {
-  background: #f0f0f0;
+  background: var(--color-surface-muted);
 }
 
 .pc-graph__tab-count {
   font-size: 18px;
   line-height: 1;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 /* 树内容展开/收起按钮：靠右，24px 圆形描边；图标默认即黑色，hover 仅背景变灰、颜色不变 */
@@ -349,21 +349,21 @@
   cursor: pointer;
   user-select: none;
   font-size: 12px;
-  color: #191919;
+  color: var(--color-text-primary);
   transition: background 0.12s ease;
 }
 
 .pc-graph__tree-row:hover {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 .pc-graph__tree-row--active {
-  background: #f0f0f0;
+  background: var(--color-surface-muted);
   font-weight: 500;
 }
 
 .pc-graph__tree-row--hit {
-  color: #2ea043;
+  color: var(--color-feedback-success-text);
   font-weight: 500;
 }
 
@@ -375,7 +375,7 @@
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 .pc-graph__tree-chevron {
@@ -457,8 +457,8 @@
   flex-shrink: 0;
   height: 22px;
   border-radius: 99px;
-  background: #ffffff;
-  border: 1px solid #e6e6e6;
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-card);
   padding: 0 12px;
   box-sizing: border-box;
 }
@@ -494,7 +494,7 @@
 .pc-graph__legend-text {
   font-size: 12px;
   line-height: 18px;
-  color: #191919;
+  color: var(--color-text-primary);
   white-space: nowrap;
 }
 
@@ -506,11 +506,11 @@
   top: 12px;
   bottom: 12px;
   width: 420px;
-  background: #ffffff;
+  background: var(--color-surface-card);
   border-radius: 16px;
   overflow: hidden;
   padding: 16px 0;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--effect-shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -531,13 +531,13 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  color: #191919;
+  color: var(--color-text-primary);
   z-index: 2;
   padding: 0;
 }
 
 .pc-graph__detail-close:hover {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 /* 节点名称：16px semibold */
@@ -545,7 +545,7 @@
 .pc-graph__detail-name {
   font-size: 16px;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
   line-height: 24px;
   margin: 0;
   padding: 0 48px 0 16px;
@@ -556,10 +556,10 @@
 .pc-graph__detail-source {
   font-size: 12px;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
   line-height: 18px;
   padding: 2px 8px;
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
   border-radius: 4px;
   align-self: flex-start;
 }
@@ -576,7 +576,7 @@
 .pc-graph__detail-divider {
   height: 0;
   border: none;
-  border-top: 1px solid #dbdbdb;
+  border-top: 1px solid var(--color-text-divider);
   margin: 4px 16px;
 }
 
@@ -597,7 +597,7 @@
 
 /* 详情 markdown 正文：复用 Tailwind prose 排版（行间距/标题/列表/代码），此处仅微调配色与链接 */
 .pc-graph__detail-content .pc-graph__markdown {
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 /* 节点标题已由 .pc-graph__detail-name 显示，隐藏 markdown 内重复的 h1 */
@@ -606,7 +606,7 @@
 }
 
 .pc-graph__detail-content .pc-graph__markdown a {
-  color: #1476ff;
+  color: var(--color-text-link);
   text-decoration: none;
 }
 
@@ -616,7 +616,7 @@
 
 /* 详情 markdown 正文：复用 Tailwind prose 排版（行间距/标题/列表/代码），此处仅微调配色与链接 */
 .pc-graph__detail-content .pc-graph__markdown {
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 /* 节点标题已由 .pc-graph__detail-name 显示，隐藏 markdown 内重复的 h1 */
@@ -625,7 +625,7 @@
 }
 
 .pc-graph__detail-content .pc-graph__markdown a {
-  color: #1476ff;
+  color: var(--color-text-link);
   text-decoration: none;
 }
 
@@ -640,7 +640,7 @@
 }
 
 .pc-graph__empty {
-  color: #808080;
+  color: var(--color-text-meta);
   font-size: 14px;
   text-align: center;
   padding: 32px 8px;
@@ -653,13 +653,13 @@
   width: max-content;
   max-width: 340px;
   user-select: text;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--effect-shadow-lg);
   border-radius: 12px;
 }
 
 .pc-graph__source-popover .pc-graph__source-card {
-  background: #ffffff;
-  border-color: #e6e6e6;
+  background: var(--color-surface-popover);
+  border-color: var(--color-border-card);
 }
 
 .pc-graph__source-popover-loading {
@@ -667,18 +667,18 @@
   align-items: center;
   justify-content: center;
   padding: 12px 16px;
-  background: #ffffff;
-  border: 1px solid #e6e6e6;
+  background: var(--color-surface-popover);
+  border: 1px solid var(--color-border-card);
   border-radius: 12px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 /* 来源详情卡片 */
 .pc-graph__source-card {
   padding: 12px 14px;
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--color-border-card);
   border-radius: 12px;
-  background: #fafafa;
+  background: var(--color-surface-highlight);
   font-size: 12px;
 }
 
@@ -693,15 +693,15 @@
   display: inline-block;
   padding: 2px 8px;
   border-radius: 999px;
-  background: #191919;
-  color: #fff;
+  background: var(--color-control-emphasis);
+  color: var(--color-text-inverse);
   font-size: 12px;
   font-weight: 500;
 }
 
 .pc-graph__source-title {
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
   margin-bottom: 8px;
   word-break: break-word;
   font-size: 14px;
@@ -719,19 +719,19 @@
 }
 
 .pc-graph__source-meta dt {
-  color: #808080;
+  color: var(--color-text-meta);
   flex-shrink: 0;
   min-width: 64px;
 }
 
 .pc-graph__source-meta dd {
   margin: 0;
-  color: #191919;
+  color: var(--color-text-primary);
   word-break: break-all;
 }
 
 .pc-graph__source-link {
-  color: #1476ff;
+  color: var(--color-text-link);
   text-decoration: none;
 }
 
@@ -757,8 +757,8 @@
   gap: 4px;
   border: none;
   border-radius: 999px;
-  background: #191919;
-  color: #ffffff;
+  background: var(--color-control-emphasis);
+  color: var(--color-text-inverse);
   font-size: 14px;
   font-weight: 400;
   cursor: pointer;
@@ -788,13 +788,13 @@
   border: none;
   background: transparent;
   cursor: pointer;
-  color: #808080;
+  color: var(--color-text-meta);
   padding: 0;
   flex-shrink: 0;
 }
 
 .pc-graph__search-clear:hover {
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 /* 搜索结果计数行 */
@@ -807,7 +807,7 @@
 .pc-graph__search-count {
   font-size: 12px;
   font-weight: 400;
-  color: #191919;
+  color: var(--color-text-primary);
   line-height: 18px;
 }
 
@@ -823,10 +823,10 @@
 
 /* 单个结果卡片：r8 描边 #dbdbdb */
 .pc-graph__search-card {
-  border: 1px solid #dbdbdb;
+  border: 1px solid var(--color-text-divider);
   border-radius: 8px;
   overflow: hidden;
-  background: #ffffff;
+  background: var(--color-surface-card);
   flex-shrink: 0;
 }
 
@@ -837,7 +837,7 @@
   gap: 4px;
   height: 34px;
   padding: 0 8px;
-  background: #fafafa;
+  background: var(--color-surface-highlight);
   border: none;
   cursor: pointer;
   width: 100%;
@@ -845,20 +845,20 @@
 }
 
 .pc-graph__search-card-head:hover {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 .pc-graph__chevron--open {
   transform: rotate(0deg);
   transition: transform 0.15s ease;
-  color: #808080;
+  color: var(--color-text-meta);
   flex-shrink: 0;
 }
 
 .pc-graph__chevron--closed {
   transform: rotate(-90deg);
   transition: transform 0.15s ease;
-  color: #808080;
+  color: var(--color-text-meta);
   flex-shrink: 0;
 }
 
@@ -867,7 +867,7 @@
   min-width: 0;
   font-size: 12px;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -877,7 +877,7 @@
 .pc-graph__search-card-count {
   font-size: 12px;
   font-weight: 400;
-  color: #808080;
+  color: var(--color-text-meta);
   flex-shrink: 0;
   line-height: 18px;
 }
@@ -887,7 +887,7 @@
   padding: 10px 12px;
   font-size: 12px;
   font-weight: 400;
-  color: #808080;
+  color: var(--color-text-meta);
   line-height: 18px;
   cursor: pointer;
   max-height: 160px;
@@ -896,12 +896,12 @@
 }
 
 .pc-graph__search-card-body:hover {
-  background: #fafafa;
+  background: var(--color-surface-card-hover);
 }
 
 .pc-graph__search-hit {
-  background: #ffebd1;
-  color: #191919;
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-text-primary);
   border-radius: 2px;
   padding: 0 1px;
 }
@@ -925,7 +925,7 @@
   user-select: none;
   font-size: 14px;
   line-height: 24px;
-  color: #191919;
+  color: var(--color-text-primary);
   transition: background 0.12s ease;
   border: none;
   background: transparent;
@@ -934,13 +934,13 @@
 }
 
 .pc-graph__tree-row:hover {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 .pc-graph__tree-row--active {
-  background: #F0F7FF;
+  background: rgba(var(--color-action-primary-rgb), 0.06);
   font-weight: 500;
-  color: #1476FF;
+  color: var(--color-action-primary);
 }
 
 /* 文件夹行：semibold（字重保持现状），行高对齐文件预览树的 38px */
@@ -954,7 +954,7 @@
 
 /* 搜索命中高亮 */
 .pc-graph__tree-row--hit {
-  color: #1476ff;
+  color: var(--color-action-primary);
 }
 
 /* 左侧图标容器：文件/文件夹图标统一 12px，对齐 FilePreviewPanel */
@@ -987,7 +987,7 @@
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 /* 旧类名兼容（已废弃，保留以防引用） */
@@ -1021,7 +1021,7 @@
 .pc-graph__tree-toggle-all-btn {
   border: none;
   background: transparent;
-  color: #808080;
+  color: var(--color-text-meta);
   font-size: 12px;
   font-weight: 400;
   cursor: pointer;
@@ -1031,6 +1031,6 @@
 }
 
 .pc-graph__tree-toggle-all-btn:hover {
-  color: #1476ff;
-  background: #f5f8ff;
+  color: var(--color-action-primary);
+  background: rgba(var(--color-action-primary-rgb), 0.05);
 }

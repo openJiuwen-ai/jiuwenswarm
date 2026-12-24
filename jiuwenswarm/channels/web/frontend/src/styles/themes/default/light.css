@@ -1,35 +1,30 @@
 :root[data-theme='default'][data-color-mode='light'] {
-  --space-agent-group-gutter: 32px;
-  --space-agent-group-control: 8px;
-  --space-agent-group-grid: 16px;
-  --size-agent-group-drawer-control: 28px;
-  --space-agent-group-upload-top: 100px;
-  --space-agent-group-upload-inset: 24px;
-  --size-agent-group-upload-dialog-width: 550px;
-  --size-agent-group-upload-drop-height: 200px;
-  --size-agent-group-upload-button-width: 84px;
-  --opacity-agent-disabled: 0.45;
-  --opacity-agent-muted: 0.55;
-  --opacity-agent-hidden: 0;
-  --opacity-agent-visible: 1;
-  --color-duplex-orb-start: #1476ff;
-  --color-duplex-orb-end: #bdb1ff;
-  --color-duplex-orb-shadow: #bdb1ff80;
+  /* ==========================================================================
+     Layer 1: Core Semantic Tokens & Runtime Contracts
+     Public tokens referenced by WebUIThemeProvider (antd), appearance/derive.ts
+     (plugin theming), and tailwind.config.js must retain their variable names.
+     ========================================================================== */
+
   /* Surfaces */
   --color-surface-page: #f5f7f9;
   --color-surface-page-rgb: 245, 247, 249;
   --color-surface-page-accent: #f5f7f9;
+  --color-surface-page-accent-rgb: 245, 247, 249;
   --color-surface-elevated: #ffffff;
+  --color-surface-elevated-rgb: 255, 255, 255;
   --color-surface-hover: #f0f0f0;
+  --color-surface-hover-rgb: 240, 240, 240;
   --color-surface-muted: #f0f0f0;
   --color-surface-muted-rgb: 240, 240, 240;
   --color-surface-content: #ffffff;
+  --color-surface-content-rgb: 255, 255, 255;
   --color-surface-card: #ffffff;
   --color-surface-card-rgb: 255, 255, 255;
   --color-surface-card-hover: #f3f3f3;
   --color-surface-highlight: rgba(0, 0, 0, 0.03);
   --color-surface-highlight-rgb: 0, 0, 0;
   --color-surface-highlight-alpha: 0.03;
+  --color-surface-slate-subtle: rgba(148, 163, 184, 0.14);
   --color-surface-popover: #ffffff;
   /* Surfaces by role, so an appearance layer can restyle them without knowing component classes:
      large workspace containers, layers stacked on them, and layers floating over content. */
@@ -43,8 +38,6 @@
   --color-surface-panel-strong-rgb: 255, 255, 255;
   --color-surface-panel-hover: #ffffff;
   --color-surface-panel-hover-rgb: 255, 255, 255;
-  --color-skill-card-action-surface: #f4f4f5;
-  --color-skill-card-action-hover-surface: #e4e4e7;
   --color-surface-chrome: rgba(255, 255, 255, 0.95);
   --color-surface-shell: #f3f3f3;
   --color-surface-transparent: transparent;
@@ -53,20 +46,25 @@
   --color-text-primary: #191919;
   --color-text-primary-rgb: 25, 25, 25;
   --color-text-strong: #18181b;
+  --color-text-strong-rgb: 24, 24, 27;
   --color-text-chat: #3f3f46;
   --color-text-secondary: #777777;
   --color-text-secondary-rgb: 119, 119, 119;
+  --color-text-secondary-on-muted: #666666;
   --color-text-tertiary: #52525b;
+  --color-text-tertiary-rgb: 82, 82, 91;
   --color-text-weak: #595959;
   --color-text-weak-rgb: 89, 89, 89;
   --color-text-placeholder: #808080;
   --color-text-meta: #808080;
   --color-text-meta-rgb: 128, 128, 128;
   --color-text-disabled: #c2c2c2;
+  --color-text-disabled-rgb: 194, 194, 194;
   --color-text-suggestion-label: #282828;
-  --color-text-card: #18181b;
   --color-text-inverse: #ffffff;
+  --color-text-inverse-rgb: 255, 255, 255;
   --color-text-link: #0067d1;
+  --color-text-link-rgb: 0, 103, 209;
   --color-text-divider: #dbdbdb;
   --color-text-divider-rgb: 219, 219, 219;
 
@@ -76,7 +74,10 @@
   --color-border-card: #e6e6e6;
   --color-border-pill: #dfdfdf;
   --color-border-strong: #d4d4d8;
+  --color-border-strong-rgb: 212, 212, 216;
   --color-border-hover: #a1a1aa;
+  --color-border-hover-rgb: 161, 161, 170;
+  --color-border-hover-strong: #4b5563;
   --color-border-accent: rgba(37, 99, 235, 0.5);
   --color-border-accent-rgb: 37, 99, 235;
   --color-border-accent-alpha: 0.5;
@@ -85,57 +86,85 @@
   --color-border-danger: rgba(220, 38, 38, 0.5);
   /* 表单字段 invalid 态描边（Input/Textarea 校验失败）：2026-09-28 用户指定的精确色值 */
   --color-field-invalid-border: #f23030;
-  --color-border-input: #e4e4e7;
+  --color-border-input: var(--color-border-default);
   --color-border-input-strong: #c2c2c2;
   --color-border-input-strong-rgb: 194, 194, 194;
   --color-border-toolbar-input: #e2e2e2;
   --color-border-focus: #2563eb;
-  --color-tool-panel-divider: #ededed;
 
-  /* Actions and brand */
+  /* Actions, controls, and brand */
   --color-action-primary: #2563eb;
   --color-action-primary-rgb: 37, 99, 235;
-  --color-action-primary-disabled-surface: rgb(133.9606, 173.3011, 249.229);
-  --color-action-primary-disabled-border: rgb(123.0658, 161.6244, 237.9767);
+  --color-action-primary-disabled-surface: #86adf9;
+  --color-action-primary-disabled-border: #7ba2ee;
   --color-action-primary-hover: #3b82f6;
+  --color-action-primary-hover-rgb: 59, 130, 246;
   --color-action-primary-subtle: rgba(37, 99, 235, 0.12);
+  --color-action-primary-subtle-rgb: 37, 99, 235;
+  --color-action-primary-subtle-alpha: 0.12;
   --color-action-primary-text: #ffffff;
+  --color-action-primary-text-rgb: 255, 255, 255;
   --color-action-primary-glow: rgba(37, 99, 235, 0.15);
   --color-action-secondary: #f4f4f5;
   --color-action-secondary-rgb: 244, 244, 245;
   --color-action-secondary-text: #3f3f46;
+  --color-action-secondary-text-rgb: 63, 63, 70;
+  --color-control-emphasis: #191919;
+  --color-control-emphasis-rgb: 25, 25, 25;
+  --color-control-emphasis-text: #ffffff;
+  --color-control-emphasis-text-rgb: 255, 255, 255;
+  --color-control-emphasis-hover: #1f2937;
+  --color-control-emphasis-hover-rgb: 31, 41, 55;
+  --color-control-emphasis-hover-strong: #333333;
+  --color-control-emphasis-hover-strong-rgb: 51, 51, 51;
+  --color-control-thumb: #ffffff;
+  --color-control-ring: rgba(0, 0, 0, 0.05);
+  --color-control-ring-rgb: 0, 0, 0;
+  --color-control-ring-alpha: 0.05;
   --color-button-border: #595959;
   --color-button-hover: #fafafa;
   --color-brand-secondary: #0d9488;
-  --color-tool-tab-active-bg: #e6e6e6;
-  --color-artifact-toolbar-icon: #191919;
-  --color-artifact-toolbar-icon-disabled: #c0c0c0;
-  --color-artifact-toolbar-divider: #e5e5e5;
+  --color-chat-accent: #1476ff;
+  --color-chat-accent-rgb: 20, 118, 255;
+  --color-chat-accent-subtle: #deecff;
 
-  /* Feedback */
+  /* Feedback and tags */
   --color-feedback-success: #16a34a;
   --color-feedback-success-rgb: 22, 163, 74;
   --color-feedback-success-subtle: rgba(22, 163, 74, 0.1);
+  --color-feedback-success-subtle-rgb: 22, 163, 74;
+  --color-feedback-success-subtle-alpha: 0.1;
   --color-feedback-success-text: #01802b;
+  --color-feedback-success-indicator: #1a991d;
   --color-feedback-warning: #d97706;
   --color-feedback-warning-rgb: 217, 119, 6;
   --color-feedback-warning-subtle: rgba(217, 119, 6, 0.1);
+  --color-feedback-warning-subtle-rgb: 217, 119, 6;
+  --color-feedback-warning-subtle-alpha: 0.1;
   --color-feedback-warning-text: #ffffff;
   --color-feedback-danger: #dc2626;
   --color-feedback-danger-rgb: 220, 38, 38;
   --color-feedback-danger-subtle: rgba(220, 38, 38, 0.1);
-  --color-feedback-danger-text: #fafafa;
+  --color-feedback-danger-subtle-rgb: 220, 38, 38;
+  --color-feedback-danger-subtle-alpha: 0.1;
   /* 表单字段 invalid 态提醒文字：2026-09-28 用户指定的精确色值，与字段 invalid 描边同源 */
   --color-field-invalid-text: #f23030;
   --color-feedback-info: #2563eb;
   --color-feedback-info-rgb: 37, 99, 235;
   --color-feedback-info-subtle: rgba(59, 130, 246, 0.08);
+  --color-feedback-info-subtle-rgb: 59, 130, 246;
+  --color-feedback-info-subtle-alpha: 0.08;
   --color-tag-info-text: #0f5ed4;
   --color-tag-info-surface: #deecff;
+  /* Small status labels on tinted surfaces, independent of indicator colors. */
+  --color-tag-success-text: #065f46;
+  --color-tag-danger-text: #991b1b;
+  --color-tag-warning-text: #92400e;
   /* 技能版本管理“默认”徽标：2026-09-23 用户指定的精确色值 */
   --color-skill-version-default-text: #0950de;
   --color-skill-version-default-surface: #cedefd;
   --color-tag-team-text: #9b3fd1;
+  --color-tag-team-text-rgb: 155, 63, 209;
   --color-tag-team-surface: #f6e8ff;
   --color-tag-neutral-text: #191919;
   --color-tag-neutral-surface: #f5f5f5;
@@ -155,46 +184,31 @@
   --color-connector-toast-error-surface: #fdecec;
   --color-connector-toast-error-text: #c0332b;
   --color-connector-toast-error-surface-hover: #f7dada;
-  --color-code-stat-added-surface: #d5f2dc;
-  --color-code-stat-removed-surface: #fce3e0;
-  --color-feedback-success-indicator: #1a991d;
-
-  /* Feature accents whose identity is stable across color modes */
-  --color-chat-accent: #1476ff;
-  --color-chat-accent-subtle: #deecff;
-  --color-context-system-prompt: #6e52e0;
-  --color-context-messages: #ffb802;
-  --color-context-tools: #5bb402;
-  --color-context-track: #c2c2c2;
-  --color-context-ring-track: #e0e0e0;
-  --color-context-ring-value: #6a6a6a;
-  --color-context-trigger-surface: #f5f5f5;
-  --color-cron-running: var(--color-feedback-success);
-  --color-code-diff-added-surface: #e9f7ed;
-  --color-code-diff-added-gutter: #ccebd5;
-  --color-code-diff-removed-surface: #fdecec;
-  --color-code-diff-removed-gutter: #f7cccc;
-  --color-code-diff-line-marker: #9ca3af;
 
   /* Utility color roles */
   --color-backdrop: rgba(0, 0, 0, 0.35);
+  --color-backdrop-rgb: 0, 0, 0;
+  --color-backdrop-alpha: 0.35;
   --color-backdrop-strong: rgba(0, 0, 0, 0.5);
+  --color-backdrop-strong-rgb: 0, 0, 0;
+  --color-backdrop-strong-alpha: 0.5;
   --color-scrollbar-thumb: rgba(119, 119, 119, 0.45);
+  --color-kbd-background: rgba(0, 0, 0, 0.08);
+  --color-toggle-enabled: #10b981;
+  --color-toggle-disabled: #d1d5db;
 
-  /* Theme-dependent effects */
+  /* Theme-dependent core effects */
   --effect-focus-ring: 0 0 0 2px var(--color-surface-page), 0 0 0 4px var(--color-border-focus);
   --effect-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
   --effect-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04);
   --effect-shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04);
   --effect-shadow-xl: 0 24px 48px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  --effect-drawer-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
   /* 侧栏悬浮投影：conversation-sidebar / rsi-rail 的 is-floating 共用（向右单侧投影，无 1px 描线圈） */
   --color-sidebar-shadow: 2px 0 8px rgba(0, 0, 0, 0.08);
   --effect-toast-shadow: -2px 0 12px 0 var(--color-toast-border);
   --effect-card-hover: 0 8px 24px rgba(0, 0, 0, 0.16);
-  --effect-shadow-glow: 0 0 24px var(--color-action-primary-glow);
   --effect-page-background: var(--color-surface-page);
-  --effect-content-background: var(--color-surface-shell);
-  --effect-proactive-card-hover: 0 8px 24px rgba(0, 0, 0, 0.15);
   --effect-status-danger-glow: 0 0 8px rgba(239, 68, 68, 0.5);
   --effect-status-success-glow: 0 0 8px rgba(34, 197, 94, 0.5);
   --effect-button-primary-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
@@ -202,7 +216,52 @@
   --effect-voice-pulse-start: 0 0 0 0 rgba(239, 68, 68, 0.4);
   --effect-voice-pulse-end: 0 0 0 8px rgba(239, 68, 68, 0);
 
-  /* Component roles */
+  /* ==========================================================================
+     Layer 2: Component & Feature-Specific Tokens
+     Organized by feature domain; verified contract-safe aliases point to
+     Layer 1, while plugin/appearance-sensitive and feature-owned literals
+     remain independent.
+     ========================================================================== */
+
+  /* Shared navigation, sidebar, and settings roles */
+  --color-sidebar-surface: #f5f5f5;
+  --color-settings-nav-surface: #f5f5f5;
+  --color-surface-card-subtle: #fafafa;
+  --color-border-subtle: #f0f0f0;
+  --color-settings-switch-checked: #1476ff;
+  --color-settings-link: var(--color-chat-accent);
+  --color-sidebar-nav-hover: #fafafa;
+  --color-sidebar-nav-active: #e6e6e6;
+  --color-sidebar-nav-active-hover: #dedee0;
+  --color-sidebar-action-hover: #e6e6e6;
+  --color-tool-tab-active-bg: #e6e6e6;
+  --color-conversation-active-surface: var(--color-sidebar-nav-active);
+  --color-icon-btn-hover-surface: #f5f5f5;
+  --color-icon-remove: #c2c2c2;
+  --color-switch-track-off: #c2c2c2;
+  --color-switch-track-on: var(--color-chat-accent);
+  --color-source-selected-surface: #eaeaeb;
+
+  /* Free-models promo banner on the Models settings tab */
+  --color-free-models-banner-mid: #f7f7ff;
+
+  /* Extension video_duplex orb (consumed by extensions/video_duplex/frontend) */
+  --color-duplex-orb-start: #1476ff;
+  --color-duplex-orb-end: #bdb1ff;
+  --color-duplex-orb-shadow: #bdb1ff80;
+
+  /* Feature accents & data visualization (stable across modes) */
+  --color-context-system-prompt: #6e52e0;
+  --color-context-messages: #ffb802;
+  --color-context-tools: #5bb402;
+  --color-context-track: #c2c2c2;
+  --color-context-ring-value: #6a6a6a;
+  --color-code-stat-added-surface: #d5f2dc;
+  --color-code-diff-added-surface: #e9f7ed;
+  --color-code-diff-removed-surface: #fdecec;
+  --color-code-diff-line-marker: #9ca3af;
+
+  /* Chat & interaction roles */
   --color-chat-composer-surface: var(--color-surface-workspace);
   --color-chat-composer-context-surface: var(--color-action-secondary);
   --color-chat-composer-surface-rgb: 255, 255, 255;
@@ -210,200 +269,206 @@
   --effect-chat-composer-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
   --color-animation-breath-peak: #e4e4e7;
   --color-chat-bubble-default: var(--color-surface-page);
-  --color-chat-bubble-user: #f3f3f3;
+  --color-chat-bubble-user: var(--color-surface-page);
   /* 助手回复默认无气泡；外观设置底色时由 derive.ts 补内边距与圆角 */
   --color-chat-bubble-assistant: transparent;
-  --color-chat-bubble-assistant-border: var(--color-border-default);
   /* 对话时间线内的主文字与次要文字（见 index.css 的 .chat-timeline） */
   --color-chat-message-text: var(--color-text-primary);
   --color-chat-message-meta: var(--color-text-meta);
-  --color-chat-task-queue-border: rgba(25, 25, 25, 0.12);
-  --color-chat-task-queue-divider: rgba(25, 25, 25, 0.08);
-  --effect-chat-task-queue-highlight: 0 -1px 0 rgba(255, 255, 255, 0.78);
-  --color-kbd-background: rgba(0, 0, 0, 0.08);
-  --color-skill-action-border: #000000;
-  --color-skill-action-surface: #ffffff;
-  --color-skill-action-text: #000000;
-  --color-skill-action-hover: #f0f0f0;
-  --color-skill-card-action-surface: #f5f5f5;
-  --color-skill-card-action-hover-surface: #f0f7ff;
-  --color-skill-card-action-loading-surface: #f0f7ff;
-  --color-skill-badge-multimodal-surface: #d5f2dc;
-  --color-skill-badge-multimodal-text: #029931;
-  --color-skill-evolution-card-surface: #fafafa;
-  --color-skill-notice-surface: #deecff;
-  --color-skill-dropzone-surface: #f5f5f5;
-  --color-skill-dropzone-hover-surface: #eeeeee;
-  --color-skill-capsule-active: #0066ff;
-  --color-team-event-surface: var(--color-surface-elevated);
-  --color-team-event-summary-surface: transparent;
-  --color-sidebar-nav-hover: #fafafa;
-  --color-sidebar-nav-active: #e6e6e6;
-  --color-sidebar-nav-active-hover: #dedee0;
-  --color-sidebar-action-hover: #e6e6e6;
   --color-conversation-active-hover-surface: var(--color-sidebar-action-hover);
-  --color-sidebar-surface: #f5f5f5;
-  --color-settings-nav-surface: #f5f5f5;
-  --color-settings-card-subtle: #fafafa;
   --color-settings-border: #f0f0f0;
-  --color-settings-text-secondary: #808080;
-  --color-settings-switch-checked: #1476ff;
-  --color-settings-link: #1476ff;
-  --color-settings-status-danger-text: #bf0a1c;
-  --color-settings-status-danger-surface: #fce3e0;
-  /* Free-models promo banner on the Models settings tab */
-  --color-free-models-banner-from: #eef6ff;
-  --color-free-models-banner-mid: #f7f7ff;
-  --color-free-models-banner-to: #fff8fb;
-  --color-conversation-active-surface: var(--color-sidebar-nav-active);
-  --color-chat-active-group-border: var(--color-chat-group-border);
   --color-chat-active-group-hover: rgba(var(--color-action-secondary-rgb), 0.44);
-  --color-icon-btn-hover-surface: #f5f5f5;
-  --color-code-toolbar-icon: #595959;
-  --color-a2ui-card-border: rgba(15, 23, 42, 0.12);
-  --color-a2ui-card-surface: #ffffff;
-  --color-extension-section-surface: var(--color-surface-page);
-  --color-extension-help-surface: var(--color-surface-muted);
-  --color-conversation-unread: #1677ff;
-  --color-conversation-error: #ff3333;
-  --color-conversation-dialog-backdrop: rgba(15, 23, 42, 0.18);
-  --effect-conversation-dialog-shadow: 0 18px 40px rgba(15, 23, 42, 0.22);
-  --color-chat-group-border: rgba(25, 25, 25, 0.12);
   --color-chat-spinner-border: rgba(25, 25, 25, 0.16);
-  --color-chat-group-divider: rgba(25, 25, 25, 0.08);
-  --color-chat-hero-border: rgba(25, 25, 25, 0.14);
   --color-chat-pill-border: rgba(25, 25, 25, 0.72);
   --color-chat-error-divider: rgba(239, 68, 68, 0.15);
-  --color-chat-card-border: rgba(25, 25, 25, 0.1);
+  --color-chat-card-border: var(--color-chat-composer-border);
   --color-chat-warning-border: rgba(245, 158, 11, 0.28);
   --color-chat-warning-icon: #ff8800;
-  --color-chat-supporting-text: #595959;
   --color-chat-send-active: rgb(0, 102, 255);
   --color-chat-share-badge-text: #1d4ed8;
-  --color-chat-share-badge-surface: #dbe8ff;
   --color-chat-joined-text: #047857;
   --color-chat-joined-surface: #d1fae5;
   --color-chat-joined-note-surface: #ecfdf5;
   --color-chat-left-text: #6b7280;
   --color-chat-left-surface: #f3f4f6;
-  --color-chat-attachment-error-border: rgb(224.8, 152, 153.8);
-  --color-chat-attachment-retry-hover: rgb(34.12, 81.24, 184.6);
-  --color-chat-local-alert-dismiss: rgb(120.64, 69.68, 76.16);
+  --color-chat-attachment-error-border: #e1989a;
+  --color-chat-attachment-retry-hover: #2251b9;
+  --color-chat-local-alert-dismiss: #79464c;
+  --color-chat-paused: #f5a623;
+  --color-chat-modal-backdrop: rgba(15, 23, 42, 0.28);
+  --color-conversation-unread: #1677ff;
+  --color-conversation-error: #ff3333;
+  --color-conversation-dialog-backdrop: rgba(15, 23, 42, 0.18);
   --color-harness-success: #22c55e;
   --color-harness-timeout: #f59e0b;
   --color-harness-pending: #71717a;
-  --color-chat-modal-backdrop: rgba(15, 23, 42, 0.28);
-  --color-chat-dialog-backdrop: rgba(0, 0, 0, 0.46);
+
+  /* Component-specific shadows & highlights */
   --effect-chat-group-highlight: 0 -1px 0 rgba(255, 255, 255, 0.78);
-  --effect-chat-active-group-highlight: var(--effect-chat-group-highlight);
+  --effect-conversation-dialog-shadow: 0 18px 40px rgba(15, 23, 42, 0.22);
   --effect-a2ui-card-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
   --effect-chat-control-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
-  --effect-chat-modal-shadow: 0 24px 72px rgba(15, 23, 42, 0.24);
+  --effect-modal-shadow: 0 24px 72px rgba(15, 23, 42, 0.24);
   --effect-chat-select-shadow: 0 18px 48px rgba(15, 23, 42, 0.16);
   --effect-chat-tooltip-shadow: 0 2px 12px rgba(0, 0, 0, 0.16);
   --effect-chat-toolbar-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   --effect-chat-menu-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
   --effect-chat-popover-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
-  --effect-context-usage-shadow: 0 2px 12px rgba(0, 0, 0, 0.16);
   --effect-chat-alert-shadow: 0 12px 28px rgba(185, 28, 28, 0.12);
   --effect-chat-active-marker: 0 0 6px rgba(var(--color-action-primary-rgb), 0.4);
   --effect-interaction-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
-  --effect-interaction-highlight: 0 -1px 0 rgba(255, 255, 255, 0.78);
-  --effect-interaction-attached-highlight: var(--effect-interaction-highlight);
   --effect-control-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
   --effect-tool-panel-shadow: 0 8px 20px rgba(15, 23, 42, 0.1), inset 0 1px 0 var(--color-surface-highlight);
   --effect-skill-evaluation-dialog-shadow: 0 25px 80px -16px rgba(0, 0, 0, 0.55);
   --effect-task-column-pill-shadow: 0 1px 2px rgba(25, 25, 25, 0.04);
-  --color-skill-evaluation-dialog-ring: rgba(0, 0, 0, 0.05);
-  --color-control-thumb: #ffffff;
-  --color-control-ring: rgba(0, 0, 0, 0.05);
-  --color-toggle-enabled: #10b981;
-  --color-toggle-disabled: #d1d5db;
-  --color-extension-input-border: #cccccc;
-  --color-task-index-surface: #f2f2f2;
-  --color-task-card-surface: #fafafa;
+
+  /* Skill panel & evaluation roles */
+  --color-skill-action-border: #000000;
+  --color-skill-action-surface: #ffffff;
+  --color-skill-action-text: #000000;
+  --color-skill-card-action-surface: #f5f5f5;
+  --color-skill-card-action-hover-surface: #f0f7ff;
+  --color-skill-dropzone-surface: #f5f5f5;
+  --color-skill-capsule-active: #0066ff;
+
+  /* A2UI & Extensions roles */
+  --color-a2ui-card-border: rgba(15, 23, 42, 0.12);
+  --color-extension-section-surface: var(--color-surface-page);
+
+  /* Team, Task & Agent Group roles */
   --color-task-progress: #67c57e;
-  --color-task-progress-track: #e0e0e0;
-  --color-task-column-label: #8c8c8c;
-  --color-team-overflow-surface: #edf1ff;
-  --color-member-card-badge-surface: #e1e8fd;
-  --color-agent-group-member-card-border: #f0f0f0;
-  --color-agent-group-member-card-surface: #fafafa;
-  --color-team-detail-surface: #f8fafc;
-  --color-team-detail-text: #5d6675;
-  --color-team-member-item-id-text: #656565;
-  --color-team-detail-label: #9aa3af;
-  --color-team-detail-divider: #e2e5ea;
+  --color-progress-track: #e0e0e0;
   --color-team-status-waiting: #777777;
   --color-team-status-running: #5e7ce0;
   --color-team-status-running-surface: #d1e6fa;
   --color-team-status-completed: #088c58;
   --color-team-status-completed-icon: #17c456;
-  --color-team-status-completed-surface: #d3f3e6;
-  --color-chat-paused: #f5a623;
-  --color-source-selected-surface: #eaeaeb;
-  --color-option-disabled: #8c8c96;
-  --color-control-emphasis: #191919;
-  --color-control-emphasis-rgb: 25, 25, 25;
-  --color-control-emphasis-text: #ffffff;
-  --color-control-emphasis-text-rgb: 255, 255, 255;
-  --color-control-emphasis-hover: #1f2937;
-  --color-control-emphasis-hover-strong: #333333;
-  --color-config-team-icon: rgb(217, 70, 239);
-  --color-channel-backdrop: rgba(0, 0, 0, 0.45);
-  --color-cron-action: #141414;
+  --color-status-success-surface: #d3f3e6;
+  --color-team-status-paused: #7c3aed;
+  --color-team-status-paused-rgb: 124, 58, 237;
+  --color-team-status-verify: #0891b2;
+  --color-team-status-verify-rgb: 8, 145, 178;
+  --color-team-status-dormant: #a5b4fc;
+  --color-team-status-dormant-rgb: 165, 180, 252;
+
+  /* Cron roles (registered in tailwind.config.js) */
+  --color-cron-running: var(--color-feedback-success);
+  --color-cron-running-rgb: var(--color-feedback-success-rgb);
   --color-cron-action-hover: #000000;
+  --color-cron-action-hover-rgb: 0, 0, 0;
   --color-cron-action-foreground: #ffffff;
-  --color-cron-action-link: #1476ff;
-  --color-cron-auto-managed-surface: #e0f2fe;
-  --color-cron-auto-managed-text: #0369a1;
+  --color-cron-action-foreground-rgb: 255, 255, 255;
+  --color-cron-action-link: var(--color-chat-accent);
+  --color-cron-action-link-rgb: var(--color-chat-accent-rgb);
   --color-cron-table-header-surface: #f5f5f5;
-  --color-overlay-cron-dialog: rgba(0, 0, 0, 0.4);
-  --color-overlay-cron-drawer: rgba(0, 0, 0, 0.3);
-  --color-overlay-rsi-rail: rgba(25, 25, 25, 0.4);
-  --color-tag-surface: #f5f5f5;
+  --color-cron-table-header-surface-rgb: 245, 245, 245;
+
+  /* Connector roles (registered in tailwind.config.js) */
   --color-connector-tool-icon-surface: #f3f3f3;
+  --color-connector-tool-icon-surface-rgb: 243, 243, 243;
   --color-connector-tool-icon-border: #dfdfdf;
-  --color-connector-add-hover-surface: rgba(20, 118, 255, 0.06);
+  --color-connector-tool-icon-border-rgb: 223, 223, 223;
   --color-connector-json-paste-surface: #fafafa;
-  --color-agent-group-avatar-surface: var(--color-action-primary-subtle);
-  --color-agent-group-avatar-text: var(--color-text-link);
-  --color-icon-remove: #c2c2c2;
-  --color-rsi-rail-bg: #ffffff;
+  --color-connector-json-paste-surface-rgb: 250, 250, 250;
+
+  /* RSI workspace roles */
   --color-rsi-rail-selected: #e8e8e8;
   --color-rsi-page-bg: #ffffff;
-  --color-rsi-tag-bg: #f5f5f5;
-  --color-rsi-tag-border: transparent;
-  --color-rsi-border: #c9c9c9;
   --color-rsi-canvas-bg: #f7f7f9;
-  --color-rsi-canvas-border: #e8e8e8;
   --color-rsi-canvas-dot: rgba(0, 0, 0, 0.05);
   --color-rsi-node-border: #dfdfdf;
-  --color-rsi-info-bar-bg: #deecff;
-  --color-rsi-primary-btn-bg: #191919;
-  --color-rsi-primary-btn-text: #ffffff;
-  --color-rsi-divider: #c9c9c9;
   --color-rsi-node-best-path: #a2e4c8;
   --color-rsi-node-evaluated: #a9d6ff;
   --color-rsi-node-pending: #fce7ae;
   --color-rsi-node-failed: #ffc4e1;
   --color-rsi-node-pruned: #dbdbdb;
   --color-rsi-node-selected-ring: #018b52;
-  --color-rsi-text-muted: #595959;
   --color-rsi-node-icon: #000000;
   --color-rsi-result-grad-from: #e6f7f0;
   --color-rsi-result-grad-to: #f1f7ff;
-  --color-rsi-result-thumb-bg: #eef2f5;
   --color-rsi-result-divider: rgba(0, 0, 0, 0.12);
   --color-rsi-delta-up: #099261;
-  --color-rsi-delta-up-bg: #0992611a;
   --color-rsi-delta-down: #ef4444;
-  --color-rsi-delta-down-bg: #ef44441a;
-  --color-rsi-progress-track: #e4e3e3;
   --color-rsi-running-bg: #e5f6ef;
-  --color-switch-track-off: #c2c2c2;
-  --color-switch-track-on: #1476ff;
-  /* PersonalContext 添加内容抽屉:频率单位 pill 未选中态 */
-  --color-personal-context-pill-surface: #f5f5f5;
+  --color-rsi-action-success-surface: #e6f2d5;
+  --color-rsi-failure-border: #f3b4ae;
+  --color-rsi-failure-surface: #fff8f7;
+  --color-rsi-node-body-surface: rgba(255, 255, 255, 0.15);
+  --color-rsi-metric-card-surface: rgba(255, 255, 255, 0.65);
+  --color-rsi-status-pending-surface: #fff0bd;
+  --color-rsi-status-evaluated-surface: #e7edf7;
+  --color-rsi-status-evaluated-text: #4c5d77;
+  --color-rsi-code-surface: #f7f8fa;
+
+  /* JiuwenMate light surfaces must remain distinct from the hover background. */
+  --color-jiuwenmate-muted-surface: #f5f5f5;
+  --color-jiuwenmate-secondary-text: #666666;
+  --color-jiuwenmate-border-focus: #666666;
+  --color-jiuwenmate-active-surface: #ececec;
+  --color-jiuwenmate-table-head-surface: #f7f8fa;
+  --color-jiuwenmate-selected-tint: #eef3ff;
+  --color-jiuwenmate-send-disabled: #d8d8d8;
+  --color-jiuwenmate-warning-surface: #ffe9e7;
+  --color-jiuwenmate-success-surface: #e6f7ec;
+  --color-jiuwenmate-unavailable-surface: #fffaf0;
+  --color-jiuwenmate-status-idle: #c8c8c8;
+  --color-jiuwenmate-status-running: #12b5a6;
+  --color-jiuwenmate-status-running-text: #0f9488;
+  --color-jiuwenmate-status-running-surface: #d9f5f1;
+  --color-jiuwenmate-status-success: #2fbe6a;
+  --color-jiuwenmate-progress-fill: #22b357;
+  --color-jiuwenmate-kanban-count-surface: #e6e6e6;
+
+  /* JiuwenMate activity heatmap scale (5-step data visualization ramp) */
+  --color-jiuwenmate-heat-0: #eeeeee;
+  --color-jiuwenmate-heat-1: #d5e4ff;
+  --color-jiuwenmate-heat-2: #a8c6ff;
+  --color-jiuwenmate-heat-3: #3f7cff;
+  --color-jiuwenmate-heat-4: #1559f5;
+
+  /* REA setup workspace roles */
+  --color-rea-muted-foreground: #a2a5ad;
+  --color-rea-card-hover-border: #cbd3df;
+  --color-rea-info-surface: #eaf2ff;
+  --color-rea-info-badge: #438cf5;
+  --color-rea-refresh-surface: #f1f7ff;
+  --color-rea-refresh-border: #cfe0ff;
+  --color-rea-refresh-text: #245da8;
+  --color-rea-success-surface: #e9f6e9;
+  --color-rea-success-text: #419d42;
+  --color-rea-check-surface: #65c964;
+  --color-rea-error-surface: #fff4f4;
+  --color-rea-error-border: #f0cece;
+  --color-rea-error-text: #a34242;
+  --color-rea-notice-surface: #f7f9fb;
+  --color-rea-notice-border: #d9e2ec;
+  --color-rea-notice-text: #52616b;
+  --color-rea-warning-text: #8b6d40;
+
+  /* Designer canvas and media workspace roles */
+  --color-designer-audio-fg: #282828;
+  --color-designer-audio-fg-rgb: 40, 40, 40;
+  --color-designer-delete-hover: #c62828;
+  --color-designer-media-surface: #111111;
+  --color-designer-viewer-backdrop: rgba(0, 0, 0, 0.88);
+  --color-designer-viewer-control: rgba(15, 23, 42, 0.78);
+  --color-designer-viewer-control-hover: rgba(15, 23, 42, 0.92);
+  --color-designer-panel-border: rgba(37, 37, 37, 0.063);
+  --color-designer-send-disabled: #d9d9d9;
+  --color-designer-shimmer-surface: #f5f5f5;
+  --color-designer-hover-surface: #f3f4f6;
+  --color-designer-browse-surface: #cfcfcf;
+  --color-designer-warning-border: #f0c36d;
+  --color-designer-warning-surface: #fff8e6;
+  --color-designer-warning-hover: #fdf0d0;
+
+  /* Chat search tree, media, skill graph, and free models roles */
+  --color-chat-tree-pending-rgb: 99, 102, 241;
+  --color-chat-media-surface: #000000;
+  --color-skill-graph-task-accent: #f26d7d;
+  --color-free-models-status-text: #159447;
+  --color-free-models-status-surface: #dff7e7;
+  --color-free-models-quota-fill: #52c41a;
+
   color-scheme: light;
 }

@@ -6,7 +6,7 @@
   border-left: 1px solid var(--color-border-default);
   display: flex;
   flex-direction: column;
-  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
+  box-shadow: var(--effect-drawer-shadow);
   font-size: 14px;
   line-height: 20px;
 }
@@ -129,7 +129,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--color-skill-notice-surface);
+  background: var(--color-tag-info-surface);
   color: var(--color-control-emphasis);
   font-weight: 600;
   font-size: 16px;
@@ -160,13 +160,13 @@
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--color-surface-panel);
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 11px;
 }
 .asset-publish-resource-id {
   max-width: 100%;
   overflow: hidden;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -198,7 +198,7 @@
   display: -webkit-box;
   overflow: hidden;
   margin: 0;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -211,7 +211,7 @@
   align-items: start;
 }
 .asset-publish-account-copy > span {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 12px;
 }
 .asset-publish-provider-identity,
@@ -234,7 +234,7 @@
   padding: 2px 0;
   border: 0;
   background: transparent;
-  color: var(--color-link, var(--color-control-emphasis));
+  color: var(--color-control-emphasis);
   font-size: 12px;
 }
 .asset-publish-account-actions {
@@ -251,7 +251,7 @@
   gap: 8px;
 }
 .asset-publish-account-note {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 11px;
 }
 .asset-publish-form-fields {
@@ -301,7 +301,7 @@
   gap: 3px;
 }
 .asset-publish-visibility-option small {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 11px;
   line-height: 16px;
 }
@@ -346,8 +346,8 @@
 .asset-publish-force-warning {
   padding: 8px 10px;
   border-radius: 6px;
-  background: var(--color-feedback-warning-subtle, #fff7e6);
-  color: var(--color-feedback-warning, #ad6800);
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-feedback-warning);
 }
 .asset-publish-drawer .asset-publish-records-fold > section {
   margin-top: 0;
@@ -377,13 +377,13 @@
   justify-content: center;
   flex-shrink: 0;
   border-radius: 50%;
-  background: var(--color-feedback-success-subtle, #ecfdf3);
-  color: var(--color-feedback-success, #16803c);
+  background: var(--color-feedback-success-subtle);
+  color: var(--color-feedback-success);
 }
 .asset-publish-result-card[data-variant='queued'] .asset-publish-result-icon,
 .asset-publish-result-card[data-variant='uploading'] .asset-publish-result-icon,
 .asset-publish-result-card[data-variant='unconfirmed'] .asset-publish-result-icon {
-  background: var(--color-skill-notice-surface);
+  background: var(--color-tag-info-surface);
   color: var(--color-control-emphasis);
 }
 .asset-publish-result-card[data-variant='failed'] .asset-publish-result-icon {
@@ -405,7 +405,7 @@
   font-size: 12px;
 }
 .asset-publish-result-metadata dt {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
 }
 .asset-publish-result-metadata dd {
   min-width: 0;
@@ -426,7 +426,7 @@
 .asset-publish-result-footer p {
   flex: 1;
   margin: 0;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
 }
 .asset-publish-result-footer button {
   flex-shrink: 0;
@@ -448,7 +448,7 @@
 .asset-publish-records-empty {
   margin: 4px 0 8px !important;
   padding: 10px 0;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   text-align: center;
 }
 .asset-publish-drawer .form-drawer__footer button {
@@ -468,7 +468,7 @@
 .asset-publish-primary:disabled {
   background: var(--color-surface-card);
   border-color: var(--color-border-default);
-  color: var(--color-text-muted);
+  color: var(--color-text-meta);
 }
 
 .asset-publish-drawer section {
@@ -528,14 +528,14 @@
   gap: 2px;
 }
 .asset-publish-record-main small {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 11px;
 }
 .asset-publish-record-status {
   flex-shrink: 0;
   padding: 2px 7px;
   border-radius: 999px;
-  background: var(--color-skill-notice-surface);
+  background: var(--color-tag-info-surface);
   color: var(--color-control-emphasis);
   font-size: 11px;
 }
@@ -553,7 +553,7 @@
   display: inline-flex;
   align-items: center;
   margin-left: 6px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   cursor: default;
 }
 
