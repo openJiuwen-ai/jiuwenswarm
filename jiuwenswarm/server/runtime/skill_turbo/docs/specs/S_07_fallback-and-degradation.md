@@ -164,6 +164,11 @@ def _record_fallback_call(self, node, trace_prefix) -> None:
 
 ### adapter.spawn_fallback（interface_deep）
 
+两条入口共用 `FallbackProgressRail`。创建子代理时从外层工具上下文取主会话和
+`turbo_tool_call_id`，两者齐全才挂载。每次模型或工具调用完成后向主会话写入
+一次外层工具进度（见 S_08）。等待期间不定时发帧。写入失败记录日志，取消继续传播。
+子代理的执行会话、返回值和契约判定保持独立。
+
 ```python
 sub_session_id = f"{parent_session_id}_skill_turbo_fallback_{uuid8()}"
 subagent = create_subagent("general-purpose", sub_session_id)

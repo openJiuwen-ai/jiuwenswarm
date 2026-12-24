@@ -230,3 +230,60 @@ async def test_spawn_fallback_returns_output_normally(monkeypatch) -> None:
     output = await adapter.spawn_fallback("请生成 PPT 内容策划")
 
     assert output == "节点执行完成"
+
+
+@pytest.mark.asyncio
+async def test_fallback_forwards_only_completed_call_progress_to_outer_session(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
+        _parse_stream_chunk,
+    )
+    from jiuwenswarm.server.runtime.skill_turbo.context_binding import (
+        bind_skill_turbo_context,
+        reset_skill_turbo_context,
+    )
+
+    adapter = _make_adapter()
+    rails = []
+    child = _FakeSubagent(rails)
+    child.add_rail = rails.append
+    adapter._instance.create_subagent = lambda *_: child
+    outer = SimpleNamespace(write_stream=AsyncMock())
+    turbo = SimpleNamespace(write_stream=AsyncMock(), get_session_id=lambda: "turbo")
+    ctx = SimpleNamespace(inputs=SimpleNamespace(
+        tool_name="skill_acceleration_exec", tool_call=SimpleNamespace(id="outer-id"),
+    ))
+
+    async def invoke(subagent, **kwargs):
+        assert kwargs["session"] is turbo
+        outer.write_stream.assert_not_awaited()
+        progress, = rails
+        inner = SimpleNamespace(output="private", tool_call_id="inner-id")
+        await progress.after_model_call(inner)
+        assert outer.write_stream.await_count == 1
+        await progress.after_tool_call(inner)
+        assert outer.write_stream.await_count == 2
+        for call in outer.write_stream.await_args_list:
+            assert _parse_stream_chunk(call.args[0]) == {
+                "event_type": "chat.tool_update",
+                "tool_name": "skill_acceleration_exec",
+                "tool_call_id": "outer-id",
+                "status": "in_progress",
+            }
+        outer.write_stream.side_effect = OSError("closed")
+        await progress.after_tool_call(inner)
+        outer.write_stream.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await progress.after_model_call(inner)
+        return {"output": "done"}
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.debug_trace.invoke_subagent_with_trace", invoke)
+    bind_skill_turbo_context(ctx, request_metadata={}, parent_session=outer)
+    try:
+        assert await adapter.spawn_fallback("generate", parent_session=turbo) == "done"
+        turbo.write_stream.assert_not_awaited()
+    finally:
+        reset_skill_turbo_context(ctx)

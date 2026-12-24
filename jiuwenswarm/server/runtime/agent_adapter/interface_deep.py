@@ -13642,7 +13642,16 @@ class JiuWenSwarmDeepAdapter:
         （interrupt result 无 output，归入失败显式报错而非吞成空输出）；
         返回字符串表示已跑完（是否达成节点契约由 handler 判定）。
         """
+        from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+            get_subagent_parent_session,
+        )
+        from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
+            FallbackProgressRail,
+        )
         from jiuwenswarm.server.runtime.debug_trace import invoke_subagent_with_trace
+        from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import (
+            get_current_request_metadata,
+        )
 
         parent_session_id = ""
         if parent_session is not None and hasattr(parent_session, "get_session_id"):
@@ -13652,6 +13661,11 @@ class JiuWenSwarmDeepAdapter:
         )
 
         subagent = self._instance.create_subagent("general-purpose", sub_session_id)
+        # parent_session 是 Turbo 执行会话，进度须写入外层工具绑定的主会话。
+        outer_session = get_subagent_parent_session()
+        tool_call_id = (get_current_request_metadata() or {}).get("turbo_tool_call_id")
+        if outer_session is not None and tool_call_id:
+            subagent.add_rail(FallbackProgressRail(outer_session, tool_call_id))
         restore_rails = _suspend_subagent_permission_rails(subagent)
         try:
             result = await invoke_subagent_with_trace(

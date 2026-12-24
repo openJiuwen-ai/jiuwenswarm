@@ -191,6 +191,7 @@ call_llm / stream_llm
 | `task.complete` | task_id, status="completed"/"failed", duration_ms, error? | `_build_task_complete_event` + `_after_subplan_execute`（业务失败 `export_status=failed` / `status=error` 也标 failed） | 先 flush deferred start 再入队 | 所有技能统一 skip，仅内部保留 |
 | `task.update` | tasks[全量快照(深拷贝,按 index 排序)], total/completed/in_progress/pending/failed_tasks, parent_request_id, timestamp | `_build_task_update_event` / `_emit_task_update_event` | 幂等快照后到覆盖 | 所有技能统一 skip，禁止 OOB 补发 |
 | `fallback.started` / `fallback.finished` | node_name, error?, timestamp | fallback_handler `_fallback_stream_impl` | 与 chat 流 FIFO | 原样转发（不在 skip / 映射集） |
+| 降级期间的 `chat.tool_update` | tool_name=skill_acceleration_exec, tool_call_id=外层调用 ID, status=in_progress | FallbackProgressRail | 模型或工具调用完成时写主会话 FIFO | 仅更新外层工具，不带参数、正文或子代理结果 |
 | complete 帧 | payload=None, is_complete=True | `_make_complete_chunk` | 每条非 raise 终态路径最后一帧 | 流结束信号 |
 
 ### 事件类型全集 · 通道 B（session.write_stream → drain 归一）
