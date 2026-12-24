@@ -728,7 +728,8 @@ async def test_shared_sdk_video_imports_later_sessions(tmp_path, monkeypatch, fi
     holder = DocumentRuntimeHolder()
     monkeypatch.setattr(pool, "DOCUMENT_RUNTIME_HOLDER", holder)
     cfg = adapter._agent_default_config()
-    cfg["globals"].update(embedder_dim=64, watch_document=True)
+    # This test writes session markers as text. Keep FFmpeg out of the fake perception path.
+    cfg["globals"].update(embedder_dim=64, watch_document=True, video_archive=False)
     cfg.pop("normalizer")  # Allow the built-in video route to replace the text default.
     cfg["llm"]["default"] = "echo"
     cfg["extractor"]["default"] = "keyword"
