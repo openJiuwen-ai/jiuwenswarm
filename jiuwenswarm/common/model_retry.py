@@ -12,8 +12,32 @@ from jiuwenswarm.common.config import get_config
 logger = logging.getLogger(__name__)
 
 
+def resolve_ui_runtime_language(explicit: str | None = None) -> str:
+    """Return harness ``cn`` / ``en`` for user-facing copy.
+
+    Prefers an explicit UI language, then the current interface preference.
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
+
+    mapped = to_runtime_language(explicit)
+    if mapped is not None:
+        return mapped
+    try:
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            configured_preferred_language,
+        )
+
+        mapped = to_runtime_language(configured_preferred_language())
+        if mapped is not None:
+            return mapped
+    except Exception:  # noqa: BLE001
+        logger.debug("resolve UI language for model anomaly rail failed", exc_info=True)
+    return "en"
+
+
 def build_model_anomaly_detection_rail(
     config_base: dict[str, Any] | None = None,
+    ui_language: str | None = None,
 ) -> ModelAnomalyDetectionRail | None:
     """Build the configured rail for the main agent or a PCS request scope."""
     try:
@@ -38,6 +62,9 @@ def build_model_anomaly_detection_rail(
             tool_loop_compact=retry_cfg.get("tool_loop_compact"),
             transient_max_retries=retry_cfg.get("transient_max_retries", 3),
         )
+        set_ui_language = getattr(rail, "set_ui_language", None)
+        if callable(set_ui_language):
+            set_ui_language(resolve_ui_runtime_language(ui_language))
         logger.info("[JiuWenSwarmDeepAdapter] ModelAnomalyDetectionRail create success")
         return rail
     except Exception as exc:

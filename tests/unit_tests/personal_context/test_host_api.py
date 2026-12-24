@@ -572,7 +572,8 @@ async def test_personal_context_receives_shared_retry_policy_and_current_setting
 def test_main_agent_keeps_shared_retry_configuration(settings, expected):
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-    rail = JiuWenSwarmDeepAdapter._build_model_anomaly_detection_rail({
+    adapter = JiuWenSwarmDeepAdapter()
+    rail = adapter._build_model_anomaly_detection_rail({
         "execution_guard": {"model_anomaly_detection_rail": settings},
     })
     if expected is None:
