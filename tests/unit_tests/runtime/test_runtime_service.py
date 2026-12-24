@@ -181,6 +181,18 @@ async def test_swarm_cannot_send_chat_to_npc(monkeypatch, streaming, metadata):
     load_metadata.assert_called_once()
 
 
+@pytest.mark.parametrize("edition, readonly", [("enterprise", True), ("personal", False)])
+def test_asset_listing_is_readonly_on_enterprise_session_restore(monkeypatch, edition, readonly):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    request = AgentRequest(
+        request_id="list-assets", channel_id="web", session_id="restored-session",
+        req_method=ReqMethod.SESSION_ASSETS_LIST, params={},
+    )
+    assert AgentRuntime._is_readonly_session_request(request) is readonly
+    request.req_method = ReqMethod.SESSION_ASSETS_REGISTER
+    assert not AgentRuntime._is_readonly_session_request(request)
+
+
 def _equipment_request(**params: Any) -> AgentRequest:
     return AgentRequest(
         request_id="equipment", session_id="fresh-session", channel_id="web",

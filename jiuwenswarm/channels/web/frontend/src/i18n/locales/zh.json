@@ -36,6 +36,7 @@
     "back": "返回登录"
   },
   "enterpriseEntry": {
+    "chooseAgent": "请选择此会话所属的 Agent",
     "invalidIdentity": "Identity 未返回用户标识。",
     "emptyTitle": "暂无可用 Agent",
     "backToLogin": "返回登录页",
