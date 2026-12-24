@@ -1538,12 +1538,13 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 if getattr(card, "name", None) not in MULTIMODAL_TOOL_NAMES
             ] + [tool.card for tool in active_tools]
 
-    def _sync_multimodal_tools_for_runtime(self) -> None:
+    def _sync_multimodal_tools_for_runtime(self) -> bool:
         """Use Work capability rules while preserving caller-supplied Specs."""
         if self._custom_code_spec_active:
-            return
-        super()._sync_multimodal_tools_for_runtime()
+            return True
+        synced = super()._sync_multimodal_tools_for_runtime()
         self._align_code_multimodal_tool_records()
+        return synced
 
     def _reconcile_tool_retrieval_rails_after_spec_reload(
         self,
