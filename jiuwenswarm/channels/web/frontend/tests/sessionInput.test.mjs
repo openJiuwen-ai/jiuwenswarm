@@ -357,6 +357,54 @@ test('a restored unanswered question renders only when no live prompt owns it', 
   }
 });
 
+for (const newer of [false, true]) {
+  test(`unversioned cron idle checks the session and respects newer work (newer=${newer})`, async (context) => {
+    const c = await mount(context);
+    try {
+      window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      const check = Promise.withResolvers();
+      const lookup = context.mock.method(webClient, 'request', () => check.promise);
+      c.receive('chat.processing_status', { is_processing: false, legacy_frame: true, cron_session_stream: true });
+      assert.equal(c.runtime().isProcessing, true);
+      assert.equal(lookup.mock.calls[0].arguments[0], 'session.get_metadata');
+      assert.equal(lookup.mock.calls[0].arguments[1].session_id, c.sid);
+      if (newer) {
+        c.receive('chat.processing_status', { is_processing: true, request_id: 'newer', runtime_state_revision: 3 });
+      }
+      await act(async () => check.resolve({ runtime: { is_processing: false, revision: 2 } }));
+      assert.equal(c.runtime().isProcessing, newer);
+      if (!newer) assert.equal(c.runtime().currentStreamId, null);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
+for (const timing of ['before', 'inflight', 'new-turn']) {
+  test(`cron idle waits for history restore and rechecks the same turn (${timing})`, async (context) => {
+    const c = await mount(context);
+    try {
+      window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      const first = Promise.withResolvers();
+      const lookup = context.mock.method(webClient, 'request', () => first.promise);
+      const loading = (value) => act(() => useChatStore.getState().setLoadingHistory(c.sid, value));
+      if (timing !== 'inflight') loading(true);
+      c.receive('chat.processing_status', { is_processing: false, legacy_frame: true, cron_session_stream: true });
+      assert.equal(lookup.mock.calls.length, timing === 'inflight' ? 1 : 0);
+      if (timing === 'inflight') loading(true);
+      await act(async () => first.resolve({ runtime: { is_processing: false, revision: 2 } }));
+      assert.equal(c.runtime().isProcessing, true);
+      assert.ok(c.runtime().currentStreamId);
+      if (timing === 'new-turn') act(() => useChatStore.getState().setProcessing(c.sid, true, { newTurn: true }));
+      await act(async () => useChatStore.getState().setLoadingHistory(c.sid, false));
+      assert.equal(c.runtime().isProcessing, timing === 'new-turn');
+      assert.equal(lookup.mock.calls.length, { before: 1, inflight: 2, 'new-turn': 0 }[timing]);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
 test('terminal forwarding error keeps execution state until a committed terminal arrives', async (context) => {
   const c = await mount(context);
   try {

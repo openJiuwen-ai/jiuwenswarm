@@ -343,6 +343,47 @@ async def test_only_skill_steps_keep_an_active_grant(stores, manifest, baseline,
     assert bool(b.get_active("session", "main")) is (step in ("skill", "complete", "retry"))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("optimize", [False, True])
+async def test_adapter_keeps_skill_steps_after_tool_filtering(stores, manifest, baseline, tmp_path, optimize):
+    from openjiuwen.core.foundation.tool.base import ToolCard
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from openjiuwen.core.single_agent.agent_callback_manager import AgentCallbackManager
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+    from openjiuwen.harness.prompts.builder import SystemPromptBuilder
+    from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import SkillAuthorizationRail as SwarmGate
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    activate(stores[0], manifest)
+    gate = SwarmGate(config_provider=lambda: baseline, grant_store=stores[0], permission_key="skill-step-test")
+    gate.bind_session("session", tmp_path / "sessions")
+    assert gate.callback_priority(AgentCallbackEvent.BEFORE_TOOL_CALL) == gate.priority
+    cards = [ToolCard(name=name, description=name) for name in ("skill_complete", "read_file", "write_file")]
+    agent = SimpleNamespace(ability_manager=SimpleNamespace(list=lambda: cards), system_prompt_builder=SystemPromptBuilder(),
+                            _pending_rails=[ProgressiveToolRail(SimpleNamespace(language="cn"))])
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._instance = agent
+    adapter._config_base_cache = {"progressive_tool_enabled": True, "progressive_tool_optimize": optimize}
+    adapter._tool_retrieval_toolkit = SimpleNamespace()
+    adapter._drop_pending_progressive_tool_rail()
+    adapter._register_tool_retrieval_prompt_rail()
+    event = AgentCallbackEvent.BEFORE_MODEL_CALL
+    callbacks = AgentCallbackManager(f"skill-filter-{optimize}")
+    tools = [ToolInfo(name=name) for name in ("skill_complete", "read_file", "write_file", "hidden")]
+    ctx = SimpleNamespace(agent=agent, session=None, extra={}, inputs=SimpleNamespace(tools=tools))
+    try:
+        for rail in [gate, *agent._pending_rails]:
+            rail._agent = agent
+            await callbacks.register_callback(event, rail.before_model_call, rail.callback_priority(event))
+        await callbacks.execute(event, ctx)
+        assert [tool.name for tool in ctx.inputs.tools] == [
+            "skill_complete", "skill_step__read_file", "skill_step__write_file",
+        ]
+    finally:
+        await callbacks.clear(event)
+
+
 def test_skill_tool_alias_never_shadows_a_real_tool():
     from openjiuwen.core.foundation.tool.schema import ToolInfo
     from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.model_scope import (
