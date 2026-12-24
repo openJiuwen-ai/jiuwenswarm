@@ -231,6 +231,50 @@ for (const failure of ['success', 'retry', 'nonzero', 'spawn', 'timeout']) {
   });
 }
 
+test('failed forced Front detach keeps the update receipt failed', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'detach-forced-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const receipt = await createShutdownReceipt(root);
+  const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
+  const block = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function forceStopServices('));
+  const child = { pid: 123, exitCode: null };
+  let detachAttempts = 0;
+  let taskkills = 0;
+  const context = vm.createContext({
+    serviceProcesses: new Map([['agent', child]]), recoveryRestartWatcher: null, shutdownPromise: null, shuttingDown: false,
+    SERVICE_SHUTDOWN_TIMEOUT_MS: 20, SERVICE_KILL_TIMEOUT_MS: 20, RUNTIME_SHUTDOWN_TIMEOUT_MS: 200,
+    isFrontendOnly: false,
+    serviceCommand: (_, args) => ({ command: 'backend', args }), serviceWorkingDirectory: () => root,
+    process: { platform: 'win32', env: {} }, setTimeout, clearTimeout,
+    console: { log() {}, warn() {}, error() {} },
+    spawn: (executable, args) => {
+      const helper = new EventEmitter();
+      helper.unref = () => {};
+      helper.kill = () => {};
+      if (executable === 'taskkill') {
+        taskkills += 1;
+        // 第一次 detach 失败时 Front 仍在跑（模拟 taskkill 没生效），
+        // 强制重试失败时的 taskkill 才真正杀死 Front。
+        if (taskkills > 1) child.exitCode = 0;
+        return helper;
+      }
+      if (args.includes('--detach-front')) {
+        detachAttempts += 1;
+        queueMicrotask(() => helper.emit('exit', 1));
+      } else {
+        queueMicrotask(() => helper.emit('exit', 0));
+      }
+      return helper;
+    },
+  });
+  vm.runInContext(block, context);
+  await assert.rejects(recordShutdownOutcome(receipt, () => context.stopServices()),
+    /Front detach incomplete/);
+  assert.equal(detachAttempts, 2, '强制重试必须先被尝试过');
+  assert.equal(child.exitCode, 0, 'Front 进程本身已经退出');
+  assert.equal(await fs.readFile(receipt, 'utf8'), 'failed\n');
+});
+
 for (const exited of ['agent', 'gateway']) {
   test(`paired backend cleanup consumes rejected termination after ${exited} exit`, async () => {
     const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');

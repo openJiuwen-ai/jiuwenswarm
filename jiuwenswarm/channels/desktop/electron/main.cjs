@@ -1113,7 +1113,11 @@ async function terminateService(child) {
     spawnTaskkill(['/pid', String(child.pid), '/t', '/f']);
     stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
   }
-  await child.frontDetachPromise?.catch(() => {});
+  // A failed forced detach leaves the Front tree state unconfirmed even when the
+  // Front process itself is already gone, so the error is not swallowed here:
+  // stopServices() then rejects and the update receipt is written as "failed"
+  // instead of claiming a clean shutdown.
+  await child.frontDetachPromise;
   if (!stopped && serviceTreeRunning(child)) {
     throw new Error(`Service tree ${child.pid} is still running after SIGKILL`);
   }
