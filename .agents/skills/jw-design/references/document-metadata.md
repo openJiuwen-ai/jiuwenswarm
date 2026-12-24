@@ -18,7 +18,7 @@
 | id、title、type | 稳定标识、标题与文档类型 D/F/B/S；说明文档可不编号。 |
 | modules | 涉及的逻辑模块 ID 列表；外仓使用 <repository>/<module-id>。旧目录声明按所属类型批次迁移，不按目录猜归属。 |
 | files | 实际涉及的代码文件或目录路径列表，可空；不把历史声明或计划路径伪装成已核实的当前实现。 |
-| designs | F/B 必须声明的关联 D 标识列表，支持已有 SDD 标识；跨仓标识注明仓库，并在正文给出定位。 |
+| designs | 新 F 只声明一个本仓 D，可用已核实的 SDD 标识。历史 F 和 B 保留原声明。 |
 | design_note | 无独立 D 时解释原因；历史关系未核实时说明缺口。 |
 
 Git 身份缺失时明确报告，不能猜测身份、使用模型名或替用户修改 Git 配置。
@@ -44,7 +44,7 @@ Git 身份缺失时明确报告，不能猜测身份、使用模型名或替用�
 ## 文档分工与位置
 
 - D：开发前方案、取舍、评审与确认；继续使用 designs/proposals、active、archive 生命周期目录。
-- F：实际实施、决策、设计偏差、验证与遗留。新建文件直接位于 feature-impl/F_YYYYMMDD_HHMM_<slug>.md，不再按模块建子目录。
+- F：实际实施、决策、设计偏差、验证与遗留。新建文件直接位于 feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md，不再按模块建子目录。
 - B：故障现象、根因、修复决策与回归；保留 bugfix 的既有模块布局。
 - S：当前有效契约、不变量、协议和接口；保留 specs 的模块布局与既有编号。
 - 转测资料：作者同样遵循 frontmatter 规则，由 jw-testing 独立管理，仍为本地忽略资料，不进入 D/F/B/S 正式索引。
@@ -55,9 +55,9 @@ Git 身份缺失时明确报告，不能猜测身份、使用模型名或替用�
 ## F/B 与设计的明确关系
 
 - 有设计：designs 填已核实的完整 D/SDD 标识，正文解释本次实施/修复与方案的关系。
-- 无独立设计：designs: []，并填写 design_note，如对现有契约的小范围修复；不虚构 D 编号。
+- 历史 F 或 B 无独立设计：designs: []，并填写 design_note，如对现有契约的小范围修复；不虚构 D 编号。
 - 历史待核实：designs: null，附 design_note；索引显示“待核实”，不能解释为没有设计。
-- 多份设计使用列表；部分替代按决策关系记录仍有效的范围，不把正文里碰巧提及的 D 自动当成关联设计。
+- 历史 F 或 B 涉及多份设计时使用列表；部分替代按决策关系记录仍有效的范围，不把正文里碰巧提及的 D 自动当成关联设计。
 
 ## 同步与索引
 
@@ -245,10 +245,14 @@ D 的 modules 可不关联，仅告警；已声明关联必须有效。历史模
 
 ## F 路径、命名与渐进迁移
 
-新 F 平铺于 `feature-impl/F_YYYYMMDD_HHMM_<topic>.md`，topic 为明确的实施主题，使用小写英文、数字及短横线或下划线；时间采用 Asia/Singapore，精确到分钟。源文件必须显式声明稳定 id（--document 与 --scope 一致，不从文件名补造）；新目录中的 F 不得与旧／新目录的另一现行 F 共用同一 id。既有历史简称不视为全仓唯一身份。显式稳定 id 保持不变，不从 D 推导文件名或新增关联约束。新模板仍遵循本规范原有 designs／modules／files 规则。
+新 F 平铺于 `feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md`。稳定 id 显式声明为 `F_YYYYMMDD_HHMM_<slug>`，创建时间按 Asia/Singapore 精确到分钟。设计主题取所属 D 的 path_topic 或 slug。实施主题取 F 的 path_topic 或 id 主题，主题相同时只写一次。新旧目录不能共用同一现行 id。`--document` 和 `--scope` 均校验来源中声明的 id。
+
+新 F 的 designs 恰好包含一个能在本仓解析的 D，D 和 F 正文必须互相链接。modules 填已登记的实际业务模块，files 列出已核实的文件范围。跨仓协作在 D.related 及正文注明来源仓库和版本。正文提及、模块相同或外仓声明不能证明本仓归属。
+
+历史关联以固定 Git 来源为准。已迁移的历史 F 保留原 designs，空列表说明原因，null 表示待核实。规则生效前已经在新目录的原生记录按原路径、固定提交、blob 与原声明核验。只有能解析到本仓 D 的既有声明才补双向导航。对无法核实的设计及作者保留缺口，不从目录、编号或当前提交者推断。
 
 `features/` 与 `feature-impl/` 可同时存在：旧记录及其分类索引在仍有源文档时保留，新目录未建立时不生成空入口。维护已署名旧 F 不强制迁移；双目录存在时，带 author_pending 的新模板必须创建在 feature-impl。新 F 不使用历史 path_date/path_time 覆盖创建分钟。附件置于 `feature-impl/assets/`，只作来源或资源，不作为正式 F 收录或补元信息；其他 reference 导航不冒充 F。
 
 迁移批次须保留完整正文、稳定 ID、原作者／邮箱、原 designs／modules／files 和可靠的原时间精度。固定 `migration_source`（仓库相对原路径）、`migration_revision`／`migration_blob`（40 位 Git SHA）及 `migration_sha256`（原始 Git blob 字节的 SHA-256），保留已有 migration_previous_sources；旧来源不得被新来源覆盖。历史展示名用有原文依据的 path_date、path_time、path_topic 与必要说明，不补造分钟；无可靠日期时保留未定日期格式。
 
-`feature-impl/assets/**/migration-map.json` 使用原仓库相对路径到现行仓库相对路径的直接映射。实际迁移的每份 F 须有唯一原路径键、可用目标和可读的固定 Git 原稿，旧正文仅在该份承接完成后退役；不能把尚未迁移的旧 F 一并删除。原稿保全按上文内存保护 API 与逐份正文／来源核验执行，不提交全文快照。路径检查不推断或补齐 D 所属、双向关系或业务模块，这些另按相应批次处理。
+`feature-impl/assets/**/migration-map.json` 使用原仓库相对路径到现行仓库相对路径的直接映射。实际迁移的每份 F 须有唯一原路径键、可用目标和可读的固定 Git 原稿，旧正文仅在该份承接完成后退役；不能把尚未迁移的旧 F 一并删除。原稿保全按上文内存保护 API 与逐份正文／来源核验执行，不提交全文快照。旧位置和来源读取继续兼容暂缓记录。

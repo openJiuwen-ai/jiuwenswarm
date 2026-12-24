@@ -49,3 +49,5 @@ migration_sha256: 3905a43e7cef886181e5ba4af966e900ec371eaea1a348b9425389f4bbba06
 ## 遗留
 
 - 上述为独立进程测量，不代表并发负载中的工作集。扫描与聚合全程持有进程级 `FILE_LOCK`，写入路径的尾延迟影响尚未测量。
+
+- [关联设计 D-20261208-1641-server-memory-optimization](../designs/proposals/D_20261208_1641_server-memory-optimization/design.md)

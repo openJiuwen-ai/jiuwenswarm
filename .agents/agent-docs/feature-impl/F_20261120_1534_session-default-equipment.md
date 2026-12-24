@@ -69,3 +69,5 @@ migration_sha256: 84dd912b26a7a5b200677f6c97955404f411a32e1935ab0d666575e9765e56
 - **团队会话不生效**：团队装配路径（`agents/swarm/config.py` 的 `resolve_team_equipment`）只按快照回填，不播种默认，与 SDD-0030 §2.5 一致。
 - 只覆盖 `mcp`，不含插件和专家模板。
 - 回合失败不存快照（既有行为），下一条消息默认重新生效。
+
+- [关联设计 SDD-0030](../designs/proposals/D_20261120_session-default-equipment/design.md)

@@ -142,3 +142,5 @@ python -m pytest tests/unit_tests/agentserver/test_app_role_npc_team.py tests/un
 - member 会话可被用户从 UI 直接对话（人工引导），该消息会进入成员后续咨询上下文——文档已写明，属预期特性。
 - 供应商不支持 function calling 时模型自然不调用工具，功能退化但无害。
 - Gateway `npc.member` 字段转换已通过真实转换方法验证；真实 WebSocket/UI 联调仍待后续完成。提交结果以 Git 实际 SHA 为准。
+
+- [关联设计 D-20261104-1141-npc-team-member-sessions](../designs/active/D_20261104_1141_npc-team-member-sessions/design.md)
