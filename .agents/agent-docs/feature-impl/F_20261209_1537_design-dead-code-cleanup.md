@@ -22,6 +22,25 @@ files:
   - tests/unit_tests/design/test_design_regressions.py
 designs: []
 design_note: 用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。
+path_time: '15:37'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261209_1537_design-dead-code-cleanup.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: design-dead-code-cleanup
+path_date: '2026-12-09'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261209_1537_design-dead-code-cleanup.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e89a207ad16718d91f531aad2ed17a67b4ed3797
+  migration_sha256: a2753450e07d1709284775d26df7ad671c00a46ccab4aae31e76ce9e35e3d1e8
+- migration_source: .agents/agent-docs/features/F_20261209_1537_design-dead-code-cleanup.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e89a207ad16718d91f531aad2ed17a67b4ed3797
+  migration_sha256: a2753450e07d1709284775d26df7ad671c00a46ccab4aae31e76ce9e35e3d1e8
+migration_source: .agents/agent-docs/features/F_20261209_1537_design-dead-code-cleanup.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: e89a207ad16718d91f531aad2ed17a67b4ed3797
+migration_sha256: a2753450e07d1709284775d26df7ad671c00a46ccab4aae31e76ce9e35e3d1e8
 ---
 
 # Design 死代码清理实施记录

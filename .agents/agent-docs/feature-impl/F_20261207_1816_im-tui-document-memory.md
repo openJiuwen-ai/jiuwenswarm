@@ -16,6 +16,25 @@ files:
   - jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/session-options.ts
 designs: []
 design_note: 依据用户确认的 IM/TUI 接入方案；未另建受管 D 文档。IM 保留原能力，不扩展项目管理，TUI 不包含跨机器直连适配。
+path_time: '18:16'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261207_1816_im-tui-document-memory.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: im-tui-document-memory
+path_date: '2026-12-07'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261207_1816_im-tui-document-memory.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: aa97e5d625cac74cf6d8712b60bcc74917238e37
+  migration_sha256: 44309e3255cb082545e32bdd9222839806c5d4967f0c706b059457262758b35e
+- migration_source: .agents/agent-docs/features/F_20261207_1816_im-tui-document-memory.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: aa97e5d625cac74cf6d8712b60bcc74917238e37
+  migration_sha256: 44309e3255cb082545e32bdd9222839806c5d4967f0c706b059457262758b35e
+migration_source: .agents/agent-docs/features/F_20261207_1816_im-tui-document-memory.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: aa97e5d625cac74cf6d8712b60bcc74917238e37
+migration_sha256: 44309e3255cb082545e32bdd9222839806c5d4967f0c706b059457262758b35e
 ---
 
 # TUI 与 IM 适配 Jiuwen 文档记忆

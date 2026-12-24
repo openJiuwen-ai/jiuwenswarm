@@ -46,6 +46,25 @@ files:
 - uv.lock
 designs: []
 design_note: 按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。
+path_time: '12:00'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261201_1200_todo-write-consumer-migration.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: todo-write-consumer-migration
+path_date: '2026-12-01'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261201_1200_todo-write-consumer-migration.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: bca0ba7295570c9bda759e90c6af367c2f889033
+  migration_sha256: dea6a88f346df4080e1e487c4ce25572ee70e7ddc71aaac194d4b69b9b845217
+- migration_source: .agents/agent-docs/features/F_20261201_1200_todo-write-consumer-migration.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: bca0ba7295570c9bda759e90c6af367c2f889033
+  migration_sha256: dea6a88f346df4080e1e487c4ce25572ee70e7ddc71aaac194d4b69b9b845217
+migration_source: .agents/agent-docs/features/F_20261201_1200_todo-write-consumer-migration.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: bca0ba7295570c9bda759e90c6af367c2f889033
+migration_sha256: dea6a88f346df4080e1e487c4ce25572ee70e7ddc71aaac194d4b69b9b845217
 ---
 
 # 对齐共享 todo_write 的宿主消费链路

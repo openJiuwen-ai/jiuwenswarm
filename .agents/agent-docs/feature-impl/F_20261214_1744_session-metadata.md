@@ -23,6 +23,24 @@ files:
   - tests/unit_tests/extensions_v2/test_session_authorize.py
 designs: []
 design_note: 沿用会话查询链和已有关联记录，公开当前会话的基础属性与宿主版本。
+path_time: '17:44'
+path_time_note: 保留原稳定 ID 和原文件名的分钟精度。
+path_date_note: 保留原文件名、稳定 ID 或正文建档日期；固定 Git 原稿见 migration_revision / migration_blob。
+path_topic: session-metadata
+path_date: '2026-12-14'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261214_1744_session-metadata.md
+  migration_revision: 334c7e38a8123a24ea4d74da7678aec4b58f1491
+  migration_blob: 651a39366af21bad09e679488bd910605775823c
+  migration_sha256: 6cc3c3dc476cf0b0179eba5c2383671797cd08ebc6475a387aaca3134700eca9
+- migration_source: .agents/agent-docs/features/F_20261214_1744_session-metadata.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 651a39366af21bad09e679488bd910605775823c
+  migration_sha256: 6cc3c3dc476cf0b0179eba5c2383671797cd08ebc6475a387aaca3134700eca9
+migration_source: .agents/agent-docs/features/F_20261214_1744_session-metadata.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 651a39366af21bad09e679488bd910605775823c
+migration_sha256: 6cc3c3dc476cf0b0179eba5c2383671797cd08ebc6475a387aaca3134700eca9
 ---
 
 # session.metadata 事件与会话属性查询 Ops
@@ -32,7 +50,7 @@ design_note: 沿用会话查询链和已有关联记录，公开当前会话的�
 | 修订日期 | 2026-12-21 |
 | 字段和默认值 | [S_27 会话属性查询](../specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
 | 事件公共行为 | [S_08 会话查询](../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md) |
-| 可安装示例 | [session_metadata](../../../examples/extensions_v2/session_metadata/) |
+| 可安装示例 | [session_metadata](../../../examples/extensions_v2/session_metadata) |
 
 ## 1. 范围、状态与依据
 

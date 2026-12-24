@@ -15,6 +15,25 @@ files:
   - tests/unit_tests/agentserver/memory/test_bundled_memory_plugin.py
 designs: []
 design_note: 按已明确的业务集群单实例和跨会话要求直接适配已有插件，未单独立项设计。
+path_time: '20:23'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261215_2023_enterprise-http-memory.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: enterprise-http-memory
+path_date: '2026-12-15'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261215_2023_enterprise-http-memory.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 99e0465177105188491e367fd74bc4f7f49e5c62
+  migration_sha256: bc11cd1cb2cf03cb666e438adf2832ad5bee7ff78d2bd80f3b0436b58c066279
+- migration_source: .agents/agent-docs/features/F_20261215_2023_enterprise-http-memory.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 99e0465177105188491e367fd74bc4f7f49e5c62
+  migration_sha256: bc11cd1cb2cf03cb666e438adf2832ad5bee7ff78d2bd80f3b0436b58c066279
+migration_source: .agents/agent-docs/features/F_20261215_2023_enterprise-http-memory.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: e9485f14fd85504890a4f89c267af64bb21c6d99
+migration_sha256: e75fe4c43ace73e2ede794382f9eafcdeaa9bef1e7b125c8c7621a039a91e7a7
 ---
 
 # 企业版单人会话接入集群 HTTP 记忆服务

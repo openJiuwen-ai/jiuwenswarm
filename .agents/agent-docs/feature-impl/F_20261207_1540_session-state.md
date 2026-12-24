@@ -23,6 +23,25 @@ files:
   - jiuwenswarm/extensions_v2/event_types/context_usage.py
 designs: []
 design_note: 用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。
+path_time: '15:40'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261207_1540_session-state.md 的原日期；固定
+  Git 来源见 migration_revision / migration_blob。
+path_topic: session-state
+path_date: '2026-12-07'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261207_1540_session-state.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e00ac3472f0b42f3ca0586d6ff0f0a0ade972d0d
+  migration_sha256: fa1dca85e6729d945f2a3b823448b83eb28e71ca7c38c4eb31c5f555f2030921
+- migration_source: .agents/agent-docs/features/F_20261207_1540_session-state.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e00ac3472f0b42f3ca0586d6ff0f0a0ade972d0d
+  migration_sha256: fa1dca85e6729d945f2a3b823448b83eb28e71ca7c38c4eb31c5f555f2030921
+migration_source: .agents/agent-docs/features/F_20261207_1540_session-state.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: e00ac3472f0b42f3ca0586d6ff0f0a0ade972d0d
+migration_sha256: fa1dca85e6729d945f2a3b823448b83eb28e71ca7c38c4eb31c5f555f2030921
 ---
 
 # session.state / ops.session.state 特性说明

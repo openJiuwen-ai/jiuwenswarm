@@ -22,6 +22,15 @@ files:
   - tests/unit_tests/agents/harness/code/test_code_deep_agent_spec.py
 designs: []
 design_note: 按用户确认的三项决策实施：复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY、激进裁剪、三模式覆盖；无独立设计文档。
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261210_1135_eval-mode-assembly-trim.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 57e0530a5cce1ddff24e58475e6b0a1737fa5686
+  migration_sha256: 9ac0a81e88758e7517080f61d9401a7f2b620271330f21cb469e4aa68e1bd6ee
+migration_source: .agents/agent-docs/features/F_20261210_1135_eval-mode-assembly-trim.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 57e0530a5cce1ddff24e58475e6b0a1737fa5686
+migration_sha256: 9ac0a81e88758e7517080f61d9401a7f2b620271330f21cb469e4aa68e1bd6ee
 ---
 
 # 评测模式装配裁剪

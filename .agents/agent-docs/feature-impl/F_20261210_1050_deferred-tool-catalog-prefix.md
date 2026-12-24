@@ -14,6 +14,25 @@ files:
   - tests/unit_tests/agentserver/test_tool_discovery_language.py
 designs: []
 design_note: 用户明确指定仅调整默认延迟工具的首份逐项目录，未独立建 D。
+path_time: '10:50'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261210_1050_deferred_tool_catalog_prefix.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: deferred-tool-catalog-prefix
+path_date: '2026-12-10'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261210_1050_deferred_tool_catalog_prefix.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: bb9d2d5874b44d8ddfb63db33de0873475b876dc
+  migration_sha256: 5613530450811aa4a72f9c1f2fb2dfc7a893c772e3eab7df9f5fb7f4d9286b46
+- migration_source: .agents/agent-docs/features/F_20261210_1050_deferred_tool_catalog_prefix.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: bb9d2d5874b44d8ddfb63db33de0873475b876dc
+  migration_sha256: 5613530450811aa4a72f9c1f2fb2dfc7a893c772e3eab7df9f5fb7f4d9286b46
+migration_source: .agents/agent-docs/features/F_20261210_1050_deferred_tool_catalog_prefix.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: bb9d2d5874b44d8ddfb63db33de0873475b876dc
+migration_sha256: 5613530450811aa4a72f9c1f2fb2dfc7a893c772e3eab7df9f5fb7f4d9286b46
 ---
 
 # 默认渐进式工具目录前置与短描述

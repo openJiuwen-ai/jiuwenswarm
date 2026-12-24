@@ -23,6 +23,25 @@ files:
   - jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/workswarm-app-builder/SKILL.md
 designs: []
 design_note: 依据对话中确认的 Skill 优化、角色清单及已安装应用详情范围实施，沿用现有发布和应用会话契约。
+path_time: '15:56'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261124_1556_app-market-ai-roles.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: app-market-ai-roles
+path_date: '2026-11-24'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261124_1556_app-market-ai-roles.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e52bdbc2bb6d20f287b8a01a434f7bc1d121e39a
+  migration_sha256: e05b6914541a04718fda79903edfd56159b0ca9172b33590e792acce7d0c8b84
+- migration_source: .agents/agent-docs/features/F_20261124_1556_app-market-ai-roles.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e52bdbc2bb6d20f287b8a01a434f7bc1d121e39a
+  migration_sha256: e05b6914541a04718fda79903edfd56159b0ca9172b33590e792acce7d0c8b84
+migration_source: .agents/agent-docs/features/F_20261124_1556_app-market-ai-roles.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: e52bdbc2bb6d20f287b8a01a434f7bc1d121e39a
+migration_sha256: e05b6914541a04718fda79903edfd56159b0ca9172b33590e792acce7d0c8b84
 ---
 
 # 应用市场 AI 角色清单与接入指引

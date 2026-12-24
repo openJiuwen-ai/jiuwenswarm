@@ -36,6 +36,25 @@ files:
   - docs/en/Configuration.md
 designs: []
 design_note: 需求与方案由本地 Spec Kit 资产 specs/001-opencode-go-provider/ 承载（spec/plan/tasks，仅本地保留、不入库），未另建 .agents/agent-docs 下的 D 编号；上游供应商预设归 agent-gateway 仓。
+path_time: '14:38'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261110_1438_opencode-go-provider.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: opencode-go-provider
+path_date: '2026-11-10'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261110_1438_opencode-go-provider.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 0ae1818696f72264d33dea0ef2e4e8eca1beab0e
+  migration_sha256: a782bda9ade35627689949e26721a9f0dc4d87e33cfa93201f591785683a901f
+- migration_source: .agents/agent-docs/features/F_20261110_1438_opencode-go-provider.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 0ae1818696f72264d33dea0ef2e4e8eca1beab0e
+  migration_sha256: a782bda9ade35627689949e26721a9f0dc4d87e33cfa93201f591785683a901f
+migration_source: .agents/agent-docs/features/F_20261110_1438_opencode-go-provider.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 0ae1818696f72264d33dea0ef2e4e8eca1beab0e
+migration_sha256: a782bda9ade35627689949e26721a9f0dc4d87e33cfa93201f591785683a901f
 ---
 
 # 新增 opencode-go 模型供应商

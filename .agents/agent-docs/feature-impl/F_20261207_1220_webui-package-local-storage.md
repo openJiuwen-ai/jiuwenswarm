@@ -14,6 +14,25 @@ files:
   - jiuwenswarm/extensions_v2/docs/specs/S_18_settings-location.md
 designs: []
 design_note: 延续 0.2.10 拆分方案 A9 和已有设置槽位规约，按 07 分块评审确认的职责实施。
+path_time: '12:20'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261207_1220_webui-package-local-storage.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: webui-package-local-storage
+path_date: '2026-12-07'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261207_1220_webui-package-local-storage.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: a26a3ac8a3957feabe6451df8a0939fb6aa2d87b
+  migration_sha256: ff1a29a85a2a8ca379b57f1a7a1d1ddd3fd551516396ce5d6291cadd0b0f6d62
+- migration_source: .agents/agent-docs/features/F_20261207_1220_webui-package-local-storage.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: a26a3ac8a3957feabe6451df8a0939fb6aa2d87b
+  migration_sha256: ff1a29a85a2a8ca379b57f1a7a1d1ddd3fd551516396ce5d6291cadd0b0f6d62
+migration_source: .agents/agent-docs/features/F_20261207_1220_webui-package-local-storage.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: a26a3ac8a3957feabe6451df8a0939fb6aa2d87b
+migration_sha256: ff1a29a85a2a8ca379b57f1a7a1d1ddd3fd551516396ce5d6291cadd0b0f6d62
 ---
 
 # 页内插件本地存储与设置项挂载
