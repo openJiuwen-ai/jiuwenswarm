@@ -5575,10 +5575,6 @@ def _commit_imported_package(
     if kind == _AGENT_GROUP_KIND:
         from openjiuwen.agent_teams.experts import load_agent_group_package
 
-        for display_name in dict.fromkeys(
-            _i18n(manifest.get("display_name"), package_id).values()
-        ):
-            _assert_agent_group_name_available(display_name.strip())
         if pkg_root.name != package_id:
             raise ValueError(
                 "agent_group manifest name must match its package directory"
@@ -5594,6 +5590,14 @@ def _commit_imported_package(
         kind=kind_label,
         resources_root=_resources_root(kind),
     )
+    if kind == _AGENT_GROUP_KIND:
+        # Display-name check runs after the id check, matching the expert path:
+        # re-importing a built-in group by its id reports BUILTIN_READ_ONLY
+        # instead of a misleading display-name conflict.
+        for display_name in dict.fromkeys(
+            _i18n(manifest.get("display_name"), package_id).values()
+        ):
+            _assert_agent_group_name_available(display_name.strip())
     if kind == _AGENT_TEMPLATE_KIND:
         # 显示名判重放在 id 判重之后：同 id 重导入应报 id 冲突，而不是
         # 「显示名与自己冲突」；同名不同 id 的导出副本仍在此拦截。
