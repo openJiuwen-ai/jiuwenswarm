@@ -1188,7 +1188,8 @@ def test_real_repository_documents_support_scoped_and_index_only_operations(sync
     import os
     import shutil
 
-    actual = Path(__file__).resolve().parents[4] / ".agents/agent-docs"
+    repository = Path(__file__).resolve().parents[4]
+    actual = repository / ".agents/agent-docs"
     root = tmp_path / "repo/.agents/agent-docs"
     if os.name == "nt":
         actual = Path("\\\\?\\" + str(actual.resolve()))
@@ -1204,12 +1205,13 @@ def test_real_repository_documents_support_scoped_and_index_only_operations(sync
     git = shutil.which("git")
     assert git
     objects = subprocess.check_output(
-        [git, "-C", str(actual.parents[1]), "rev-parse", "--path-format=absolute", "--git-path", "objects"],
+        [git, "-C", str(repository), "rev-parse", "--git-path", "objects"],
         text=True,
     ).strip()
     subprocess.run([git, "init", "-q", "--template=", str(root.parents[1])], check=True)
     alternates = root.parents[1] / ".git/objects/info/alternates"
-    alternates.write_text(Path(objects).as_posix() + "\n", encoding="utf-8", newline="\n")
+    # Git 2.27 in CI lacks --path-format. Resolve relative paths against the source checkout.
+    alternates.write_text((repository / objects).resolve(strict=True).as_posix() + "\n", encoding="utf-8", newline="\n")
     corpus = [sync_module.read_document(path, root) for path in sync_module.source_document_paths(root)]
     assert sync_module.feature_records.findings(root, corpus) == []
     pending = write_doc(root, "specs/S_01_pending-regression.md", "# Pending regression\n[Old](missing-regression.md)\n")
