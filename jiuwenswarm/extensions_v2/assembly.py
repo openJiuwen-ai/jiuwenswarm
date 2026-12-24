@@ -274,6 +274,44 @@ def get_webui_runtime() -> WebUIRuntime | None:
     return _ASSEMBLY.webui if _ASSEMBLY is not None else None
 
 
+async def drop_webui_session(session_id: str, *, permanent: bool = True) -> None:
+    """Best-effort cleanup of WebUI render state for a closed, archived, or deleted session."""
+
+    sid = str(session_id or "").strip()
+    if not sid:
+        return
+    try:
+        runtime = get_webui_runtime()
+        if runtime is None:
+            return
+        await runtime.drop_session(sid, permanent=permanent)
+    except Exception:  # noqa: BLE001 - WebUI cleanup must not block session lifecycle
+        logger.warning(
+            "[ExtensionsV2] failed to drop WebUI session state: session_id=%s",
+            sid,
+            exc_info=True,
+        )
+
+
+async def reopen_webui_session(session_id: str) -> None:
+    """Best-effort removal of a restored session's closed-resource fence."""
+
+    sid = str(session_id or "").strip()
+    if not sid:
+        return
+    try:
+        runtime = get_webui_runtime()
+        if runtime is None:
+            return
+        await runtime.reopen_session(sid)
+    except Exception:  # noqa: BLE001 - WebUI cleanup must not block session lifecycle
+        logger.warning(
+            "[ExtensionsV2] failed to reopen WebUI session state: session_id=%s",
+            sid,
+            exc_info=True,
+        )
+
+
 def get_compaction_service() -> SessionCompactionService | None:
     return _ASSEMBLY.compact if _ASSEMBLY is not None else None
 

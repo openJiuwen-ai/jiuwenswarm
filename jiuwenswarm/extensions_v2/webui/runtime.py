@@ -526,16 +526,21 @@ class WebUIRuntime:
                 self._drop_state_target(instance.target)
         await self.resources.drop(package_id=package_id, generation=generation)
 
-    async def drop_session(self, session_id: str) -> None:
+    async def drop_session(self, session_id: str, *, permanent: bool = True) -> None:
         """Remove all views of a session and notify the browser."""
 
         for key in tuple(self._ready_clients):
             if key[1] == session_id:
                 self._ready_clients.pop(key, None)
-        await self.resources.drop(session_id=session_id)
+        await self.resources.drop(session_id=session_id, close_session=permanent)
         for instance in self.registry.drop_session(session_id):
             self._drop_state_target(instance.target)
             await self.transport.send_clear(clear_frame(instance, reason="session_closed"))
+
+    async def reopen_session(self, session_id: str) -> None:
+        """Clear a session's closed-resource fence when it is restored."""
+
+        await self.resources.reopen_session(session_id)
 
     async def stop_state_refresh(self) -> None:
         """Stop state-driven renders before extension handlers are removed."""

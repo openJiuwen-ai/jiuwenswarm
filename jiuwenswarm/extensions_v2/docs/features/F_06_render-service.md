@@ -262,7 +262,7 @@ case and does not prove that a plugin was permanently removed.
 | 下发失败 | 恢复旧 revision 和旧树，返回 `delivery_failed` |
 | `clear` 请求 | 提交 revision 后下发清除帧，并移除实例 |
 | 包卸载 | 清理该包全部实例并逐个下发清除帧 |
-| 调用 `drop_session` | 只清理该会话的会话级实例，不影响应用级实例；会话删除入口尚未接入 |
+| 调用 `drop_session` | 只清理该会话的会话级实例、`_ready_clients` 与资源引用，不影响应用级实例；会话删除、归档完成（含评测会话删除）以及 `session.end` 显式永久关闭原因（`clear`/`logout`）已通过 `drop_webui_session` 接入，`resume`/`prompt_input_exit`/`other` 故意不发 `session_closed` 以保留页签偏好 |
 | Web 连接关闭 | Gateway 通知 AgentServer 清理该连接的全局实例；其他连接和聊天会话不受影响 |
 | 已登记的状态地址变化 | 合并调度依赖该地址的目标，重新执行完整 `ui.render` 事件链 |
 
@@ -282,7 +282,7 @@ case and does not prove that a plugin was permanently removed.
 
 - `assembly.py` 创建 `RenderTransport` 和 `WebUIRuntime`，并把 AgentServer 的 `send_push` 注入传输层。
 - `WebUIRuntime.drop_package` 由包管理门面的 inactive 回调触发。
-- `WebUIRuntime.drop_session` 已提供，但会话删除入口尚未接入。
+- `WebUIRuntime.drop_session` 通过 `assembly.drop_webui_session`（best-effort、异常仅记录告警）接入会话删除/归档完成（含评测会话删除）与 `session.end` 的显式永久关闭原因（`clear`/`logout`）。`session.end` 使用 `permanent=False` 以免锁死同 ID 后续运行代，且超时分支转为后台任务执行以防阻塞释放；归档恢复（`unarchive`）通过 `reopen_webui_session` 解除资源关闭标记；`resume`/`prompt_input_exit`/`other`（含正常停机与资源释放）不触发 `session_closed`，避免误删已保存的右侧页签偏好。
 - Gateway 在断连钩子中发送内部 `webui.connection.closed` 通知，适配器调用 `WebUIRuntime.drop_connection`。
   清理不向已经关闭的浏览器发送帧；尚在等待的旧调用也不能重新创建该连接的实例。
 - 下行帧沿用 AgentServer 现有推送通道，Gateway 与 WebClient 只做转发，不解析渲染树。
@@ -337,7 +337,7 @@ python -m pytest -q -o addopts= tests/unit_tests/extensions_v2/webui/ tests/unit
 
 - 活跃实例只在进程内保存；AgentServer 重启后前端需要重新挂载并触发 `ui.ready`。
 - 重连重发未实现，断线重连后已渲染内容会丢失，直到插件再次触发渲染。
-- 会话删除入口未接入 `drop_session`，已结束会话的实例可能保留到进程退出或容量淘汰。
+- `SessionArchiveService` 与 `ExtensionSessionEndParticipant` 现已在会话删除/归档完成及 `clear`/`logout` 关闭原因下调用 `drop_webui_session`；多 AgentServer 进程仍只清理本进程登记表。
 - 帧大小按完整 JSON 计算，压缩后的传输量不在校验范围内。
 - 传输层默认使用 `WebSocketGatewayPushTransport`；单元测试注入替身，跨进程链路仍需联调。
 - 状态依赖和变更回调由当前 AgentServer 进程维护；其他进程直接写入同一状态目录不会触发本进程刷新。
