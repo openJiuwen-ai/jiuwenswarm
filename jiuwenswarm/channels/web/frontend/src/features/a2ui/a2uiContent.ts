@@ -122,17 +122,93 @@ function stripTrailingOpenA2UIFence(text: string): string {
   return text.slice(0, lastMatch.index);
 }
 
-function findNextFencedA2UIBlock(content: string, cursor: number): FencedA2UIBlock | null {
-  const fencePattern = /```(?:json|a2ui|a2ui-json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
-  fencePattern.lastIndex = cursor;
+interface FencedBlock {
+  start: number;
+  end: number;
+  info: string;
+  body: string;
+}
 
-  let match: RegExpExecArray | null;
-  while ((match = fencePattern.exec(content)) !== null) {
-    const messages = parseA2UIMessageText(match[1]);
+interface OpenFence {
+  start: number;
+  info: string;
+  body: string;
+}
+
+type FenceEvent =
+  | ({ kind: 'closed' } & FencedBlock)
+  | ({ kind: 'open' } & OpenFence);
+
+// 闭合路径和流式未闭合路径共用同一套逐行围栏扫描：开围栏按行识别，
+// 闭围栏必须是独立的 ``` 行，这样前置的 python 等非目标语言块会整块跳过，
+// 其闭围栏不会被误当成下一个开围栏。
+function* scanFences(content: string, cursor: number): Generator<FenceEvent> {
+  let open: { start: number; info: string; bodyStart: number } | null = null;
+  let lineStart = cursor;
+
+  while (lineStart <= content.length) {
+    const newlineIndex = content.indexOf('\n', lineStart);
+    const rawLineEnd = newlineIndex === -1 ? content.length : newlineIndex;
+    const lineEnd = rawLineEnd > lineStart && content[rawLineEnd - 1] === '\r' ? rawLineEnd - 1 : rawLineEnd;
+    const line = content.slice(lineStart, lineEnd);
+    const nextLineStart = newlineIndex === -1 ? content.length + 1 : newlineIndex + 1;
+
+    if (open === null) {
+      const openMatch = line.match(/^([ \t]*)```(.*)$/);
+      if (openMatch) {
+        open = {
+          start: lineStart + openMatch[1].length,
+          info: openMatch[2].trim().toLowerCase(),
+          bodyStart: nextLineStart,
+        };
+      }
+    } else {
+      const closeMatch = line.match(/^([ \t]*)```[ \t]*$/);
+      if (closeMatch) {
+        const bodyEnd = lineStart > open.bodyStart && content[lineStart - 1] === '\n'
+          ? (content[lineStart - 2] === '\r' ? lineStart - 2 : lineStart - 1)
+          : lineStart;
+        yield {
+          kind: 'closed',
+          start: open.start,
+          end: lineStart + closeMatch[1].length + 3,
+          info: open.info,
+          body: content.slice(open.bodyStart, bodyEnd),
+        };
+        open = null;
+      }
+    }
+
+    if (newlineIndex === -1) {
+      break;
+    }
+    lineStart = nextLineStart;
+  }
+
+  if (open !== null) {
+    yield {
+      kind: 'open',
+      start: open.start,
+      info: open.info,
+      body: content.slice(open.bodyStart),
+    };
+  }
+}
+
+function isA2UIFenceInfo(info: string): boolean {
+  return info === '' || info === 'json' || info === 'a2ui' || info === 'a2ui-json';
+}
+
+function findNextFencedA2UIBlock(content: string, cursor: number): FencedA2UIBlock | null {
+  for (const fence of scanFences(content, cursor)) {
+    if (fence.kind !== 'closed' || !isA2UIFenceInfo(fence.info)) {
+      continue;
+    }
+    const messages = parseA2UIMessageText(fence.body);
     if (messages) {
       return {
-        start: match.index,
-        end: match.index + match[0].length,
+        start: fence.start,
+        end: fence.end,
         messages,
       };
     }
@@ -149,52 +225,20 @@ function looksLikeA2UIMessagePrefix(text: string): boolean {
 }
 
 function findTrailingOpenA2UIFence(content: string, cursor: number): { start: number } | null {
-  let inFence = false;
-  let fenceInfo = '';
-  let fenceStart = -1;
-  let fenceBodyStart = -1;
-  let lineStart = cursor;
-
-  while (lineStart <= content.length) {
-    const newlineIndex = content.indexOf('\n', lineStart);
-    const lineEnd = newlineIndex === -1 ? content.length : newlineIndex;
-    const rawLine = content.slice(lineStart, lineEnd);
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    const nextLineStart = newlineIndex === -1 ? content.length + 1 : newlineIndex + 1;
-
-    if (!inFence) {
-      const openMatch = line.match(/^[ \t]*```(.*)$/);
-      if (openMatch) {
-        inFence = true;
-        fenceInfo = openMatch[1].trim().toLowerCase();
-        fenceStart = lineStart;
-        fenceBodyStart = nextLineStart;
-      }
-    } else if (/^[ \t]*```[ \t]*$/.test(line)) {
-      inFence = false;
-      fenceInfo = '';
-      fenceStart = -1;
-      fenceBodyStart = -1;
+  for (const fence of scanFences(content, cursor)) {
+    if (fence.kind !== 'open' || !isA2UIFenceInfo(fence.info)) {
+      continue;
     }
-
-    if (newlineIndex === -1) {
-      break;
-    }
-    lineStart = nextLineStart;
-  }
-
-  if (!inFence) {
-    return null;
-  }
-  if (fenceInfo !== 'a2ui' && fenceInfo !== 'a2ui-json') {
-    if (fenceInfo !== '' && fenceInfo !== 'json') {
+    if (
+      fence.info !== 'a2ui' &&
+      fence.info !== 'a2ui-json' &&
+      !looksLikeA2UIMessagePrefix(fence.body)
+    ) {
       return null;
     }
-    if (!looksLikeA2UIMessagePrefix(content.slice(fenceBodyStart))) {
-      return null;
-    }
+    return { start: fence.start };
   }
-  return { start: fenceStart };
+  return null;
 }
 
 function getMessageSurfaceId(message: ServerToClientMessage): string | null {

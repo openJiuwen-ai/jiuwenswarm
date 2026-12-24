@@ -71,6 +71,35 @@ test('closed ordinary code block before an unclosed A2UI fence stays intact', ()
   ]);
 });
 
+test('non-target fenced block before an A2UI fence stays intact from pending to closed frames', () => {
+  const pythonBlock = '```python\nprint(1)\n```';
+  const partial = `${pythonBlock}\n\`\`\`a2ui\n[{"beginRendering":{"surfaceId":"s","root":"r"}}]`;
+  const complete = `${partial}\n\`\`\``;
+
+  assert.deepEqual(parseA2UIContent(partial, STREAMING_OPTIONS), [
+    { kind: 'text', text: `${pythonBlock}\n` },
+    { kind: 'text', text: 'A2UI interface is being generated...' },
+  ]);
+
+  for (const options of [STREAMING_OPTIONS, {}]) {
+    const parts = parseA2UIContent(complete, options);
+    assert.equal(parts.length, 2);
+    assert.deepEqual(parts[0], { kind: 'text', text: `${pythonBlock}\n` });
+    assert.equal(parts[1].kind, 'a2ui');
+    assert.deepEqual(parts[1].surfaceIds, ['s']);
+  }
+});
+
+test('non-target fenced block and prose before a closed A2UI fence are preserved', () => {
+  const bashBlock = '```bash\necho hi\n```';
+  const content = `${bashBlock}\n说明文字\n\`\`\`a2ui\n[{"surfaceUpdate":{"surfaceId":"s2","components":[]}}]\n\`\`\``;
+  const parts = parseA2UIContent(content, { isStreaming: false });
+  assert.equal(parts.length, 2);
+  assert.deepEqual(parts[0], { kind: 'text', text: `${bashBlock}\n说明文字\n` });
+  assert.equal(parts[1].kind, 'a2ui');
+  assert.deepEqual(parts[1].surfaceIds, ['s2']);
+});
+
 test('tag form pending behavior is unchanged', () => {
   const content = 'Intro\n<a2ui-json>\n{"beginRendering":{"surfaceId":"s1"}}';
   assert.deepEqual(parseA2UIContent(content, STREAMING_OPTIONS), [
