@@ -54,12 +54,28 @@ def _resolve_request_identity(request: Any) -> OwnerIdentity:
 
     ``request_identity`` 抛出的异常原样上抛：身份解析失败时无法判定主体，
     条件门禁可能被跳过，须交由 loader 的 fail-closed 分支关门而非静默降级。
+
+    metadata 未携带 ``user_id`` 时回退 e2a envelope 的独立 ``user_id`` 字段：
+    gateway 对 ``config.get`` 等非会话请求不写 routing metadata，身份按协议
+    约定承载在 ``envelope.user_id``（gateway 侧声明其为路由/观测唯一权威）。
+    缺失该回退时条件策略（如 ``user_id in ('test')``）对代理请求全部判空，
+    欢迎页门禁恒 fail-closed（issue #8769）。metadata 里的 user_id 仍优先，
+    会话请求的两路身份一致，回退不改变既有语义。
     """
     if request is None:
         return OwnerIdentity()
     from jiuwenswarm.enterprise.team.handlers import request_identity
 
-    return request_identity(request)
+    identity = request_identity(request)
+    if not identity.user_id:
+        envelope_user_id = str(getattr(request, "user_id", "") or "").strip()
+        if envelope_user_id:
+            identity = OwnerIdentity(
+                user_id=envelope_user_id,
+                group_id=identity.group_id,
+                bot_id=identity.bot_id,
+            )
+    return identity
 
 
 def _coerce_policy_payload(raw: Any) -> dict[str, Any] | None:
