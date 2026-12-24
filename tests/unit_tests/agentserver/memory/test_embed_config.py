@@ -83,6 +83,8 @@ def test_is_embed_enabled_accepts_raw_yaml_section(monkeypatch):
 
 
 def test_get_embed_config_db_cache_defaults_enabled_to_true(monkeypatch):
+    monkeypatch.delenv("EMBED_ENABLED", raising=False)
+    monkeypatch.setattr(embed_config_module, "_load_config", lambda: {})
     monkeypatch.setattr(
         embed_config_module,
         "_embed_config_db_cache",
@@ -90,6 +92,88 @@ def test_get_embed_config_db_cache_defaults_enabled_to_true(monkeypatch):
     )
     config = embed_config_module.get_embed_config()
     assert config["enabled"] is True
+
+
+def test_get_embed_config_db_cache_respects_disabled_env(monkeypatch):
+    monkeypatch.setenv("EMBED_ENABLED", "false")
+    monkeypatch.setattr(embed_config_module, "_load_config", lambda: {})
+    monkeypatch.setattr(
+        embed_config_module,
+        "_embed_config_db_cache",
+        {"api_key": "db-key", "base_url": "https://db.test", "model": "db-model"},
+    )
+    config = embed_config_module.get_embed_config()
+    assert config["enabled"] is False
+    assert config["api_key"] == "db-key"
+    assert embed_config_module.is_embed_enabled(config) is False
+
+
+def test_get_embed_config_db_cache_respects_yaml_switch(monkeypatch):
+    monkeypatch.delenv("EMBED_ENABLED", raising=False)
+    monkeypatch.setattr(
+        embed_config_module,
+        "_load_config",
+        lambda: {"embed": {"embed_enabled": "false"}},
+    )
+    monkeypatch.setattr(
+        embed_config_module,
+        "_embed_config_db_cache",
+        {"api_key": "db-key", "base_url": "https://db.test", "model": "db-model"},
+    )
+    assert embed_config_module.get_embed_config()["enabled"] is False
+
+
+def test_multimodal_embed_fallback_is_independent_of_vector_switch(monkeypatch):
+    from jiuwenswarm.agents.harness.common.tools import multimodal_config
+
+    monkeypatch.setenv("EMBED_ENABLED", "false")
+    embed = {
+        "embed_enabled": "false",
+        "embed_api_key": "key",
+        "embed_api_base": "https://embed.test",
+        "vision_model": "vision-model",
+    }
+    assert multimodal_config._get_embed_config({"embed": embed}) == embed
+
+
+def test_apply_ce_defaults_skips_hardcoded_embedding_model_when_disabled(monkeypatch):
+    from jiuwenswarm.agents.harness.common.tools import task_tools
+    from jiuwenswarm.common import config as common_config
+
+    values = {}
+
+    class _FakeCEConfig:
+        def set_value(self, key, value):
+            values[key] = value
+
+    monkeypatch.setattr(task_tools, "_ce_config", _FakeCEConfig())
+    monkeypatch.setattr(common_config, "get_config", lambda: {"embed": {"embed_enabled": "false"}})
+    monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("EMBED_MODEL", raising=False)
+
+    task_tools._apply_ce_defaults()
+
+    assert "EMBEDDING_MODEL" not in values
+
+
+def test_apply_ce_defaults_keeps_default_embedding_model_when_enabled(monkeypatch):
+    from jiuwenswarm.agents.harness.common.tools import task_tools
+    from jiuwenswarm.common import config as common_config
+
+    values = {}
+
+    class _FakeCEConfig:
+        def set_value(self, key, value):
+            values[key] = value
+
+    monkeypatch.setattr(task_tools, "_ce_config", _FakeCEConfig())
+    monkeypatch.setattr(common_config, "get_config", lambda: {"embed": {"embed_enabled": "true"}})
+    monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("EMBED_MODEL", raising=False)
+
+    task_tools._apply_ce_defaults()
+
+    assert values["EMBEDDING_MODEL"] == "text-embedding-3-small"
 
 
 def test_disabled_embedding_ignores_env_and_falls_back_to_mock(monkeypatch):

@@ -89,7 +89,8 @@ def _apply_ce_defaults() -> None:
                     if embed_enabled
                     else None
                 )
-                or cfg.get("task_memory", {}).get("embedding_model", "text-embedding-3-small")
+                or cfg.get("task_memory", {}).get("embedding_model")
+                or ("text-embedding-3-small" if embed_enabled else "")
             ),
         }
 

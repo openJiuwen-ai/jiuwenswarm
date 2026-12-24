@@ -252,6 +252,14 @@ def _parse_embed_enabled(value: Any, default: bool = True) -> bool:
     return True
 
 
+def _resolve_embed_enabled(embed_config: Optional[Dict[str, Any]]) -> bool:
+    """Resolve the switch from raw embed config with env fallback."""
+    raw_enabled = embed_config.get("embed_enabled") if isinstance(embed_config, dict) else None
+    if raw_enabled is None or raw_enabled == "":
+        raw_enabled = os.getenv("EMBED_ENABLED", True)
+    return _parse_embed_enabled(raw_enabled, True)
+
+
 def is_embed_enabled(embed_config: Optional[Dict[str, Any]]) -> bool:
     """Return whether the configured vector model is enabled.
 
@@ -259,13 +267,11 @@ def is_embed_enabled(embed_config: Optional[Dict[str, Any]]) -> bool:
     the raw ``config.yaml`` embed section (``embed_enabled``).
     """
     if not isinstance(embed_config, dict):
-        return _parse_embed_enabled(os.getenv("EMBED_ENABLED", True), True)
-    if "enabled" in embed_config:
-        return _parse_embed_enabled(embed_config.get("enabled"), True)
-    raw_enabled = embed_config.get("embed_enabled")
-    if raw_enabled is None or raw_enabled == "":
-        raw_enabled = os.getenv("EMBED_ENABLED", True)
-    return _parse_embed_enabled(raw_enabled, True)
+        return _resolve_embed_enabled({})
+    enabled = embed_config.get("enabled")
+    if "enabled" in embed_config and enabled is not None and enabled != "":
+        return _parse_embed_enabled(enabled, True)
+    return _resolve_embed_enabled(embed_config)
 
 
 def get_embed_config() -> Dict[str, Any]:
@@ -273,18 +279,21 @@ def get_embed_config() -> Dict[str, Any]:
     global _embed_config_db_cache
     if _embed_config_db_cache is not None:
         cached = dict(_embed_config_db_cache)
-        cached.setdefault("enabled", True)
+        enabled = cached.get("enabled")
+        if enabled is None or enabled == "":
+            embed_config = _load_config().get("embed", {})
+            cached["enabled"] = _resolve_embed_enabled(embed_config)
+        else:
+            cached["enabled"] = _parse_embed_enabled(enabled, True)
         return cached
 
     config = _load_config()
     embed_config = config.get("embed", {})
-
-    raw_enabled = embed_config.get("embed_enabled")
-    if raw_enabled is None or raw_enabled == "":
-        raw_enabled = os.getenv("EMBED_ENABLED", True)
+    if not isinstance(embed_config, dict):
+        embed_config = {}
 
     return {
-        "enabled": _parse_embed_enabled(raw_enabled, True),
+        "enabled": _resolve_embed_enabled(embed_config),
         "api_key": embed_config.get("embed_api_key"),
         "base_url": embed_config.get("embed_base_url"),
         "model": embed_config.get("embed_model"),
