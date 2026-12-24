@@ -520,6 +520,64 @@ async def test_resolve_enterprise_swarmflow_without_request_uses_empty_identity(
 
 
 @pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_falls_back_to_envelope_user_id(
+    monkeypatch,
+) -> None:
+    """metadata 无 user_id 时回退 envelope 独立 user_id 字段（issue #8769）。
+
+    gateway 对 config.get 等代理请求不写 routing metadata，身份承载在
+    envelope.user_id；缺回退时条件策略（user_id in ('test')）全部判空，
+    欢迎页门禁恒 fail-closed。
+    """
+    from types import SimpleNamespace as _NS
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    seen: dict = {}
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": True, "default_enabled": True} if identity.user_id == "test" else None
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    matched = await swarmflow_policy.resolve_enterprise_swarmflow(
+        _NS(metadata={}, params={}, user_id="test")
+    )
+    assert matched == {"allowed": True, "default_enabled": True}
+    assert seen["identity"].user_id == "test"
+    unmatched = await swarmflow_policy.resolve_enterprise_swarmflow(
+        _NS(metadata={}, params={}, user_id="other")
+    )
+    assert unmatched is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_metadata_user_id_precedence(monkeypatch) -> None:
+    """metadata 已携带 user_id 时仍优先，envelope 回退不改变会话请求语义。"""
+    from types import SimpleNamespace as _NS
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    seen: dict = {}
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": True}
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    await swarmflow_policy.resolve_enterprise_swarmflow(
+        _NS(metadata={"user_id": "meta-user"}, params={}, user_id="envelope-user")
+    )
+    assert seen["identity"].user_id == "meta-user"
+
+
+@pytest.mark.asyncio
 async def test_resolve_enterprise_swarmflow_request_identity_error_propagates(
     monkeypatch,
 ) -> None:
