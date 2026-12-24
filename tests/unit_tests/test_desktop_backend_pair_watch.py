@@ -8,13 +8,19 @@
 避地冷重启后端对。
 """
 
+import importlib.machinery
 import importlib.util
 import sys
 import threading
 import types
 
 if importlib.util.find_spec("webview") is None:
-    sys.modules["webview"] = types.ModuleType("webview")
+    stub = types.ModuleType("webview")
+    # 带上 __spec__：同一会话里后收集的测试文件（如 test_desktop_blob_save）
+    # 用 find_spec("webview") 做守卫，裸 stub 会让 find_spec 抛 ValueError
+    # 而不是返回 None，直接打断整场收集。
+    stub.__spec__ = importlib.machinery.ModuleSpec("webview", None)
+    sys.modules["webview"] = stub
 
 import pytest
 
