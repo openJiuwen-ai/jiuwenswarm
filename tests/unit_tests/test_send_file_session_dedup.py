@@ -1,5 +1,7 @@
 import asyncio
-from unittest.mock import patch
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -285,3 +287,159 @@ def test_send_file_keeps_worktree_file_in_worktree(tmp_path):
 
     assert toolkit._materialize_team_deliverable(str(source)) == str(source)
     assert not project_root.exists()
+
+
+def test_send_file_force_resends_after_duplicate(tmp_path):
+    file_path = tmp_path / "ai_chip_report.md"
+    file_path.write_text("hello", encoding="utf-8")
+
+    toolkit = sfu.SendFileToolkit(
+        request_id="r-resend",
+        session_id="sess-resend",
+        channel_id="officeclaw",
+    )
+    pushed: list[dict] = []
+
+    async def _push(message: dict) -> bool:
+        pushed.append(message)
+        return True
+
+    with patch.object(sfu, "send_runtime_push", _push), patch(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+    ):
+        first = asyncio.run(toolkit.send_file(str(file_path)))
+        second = asyncio.run(toolkit.send_file(str(file_path)))
+        third = asyncio.run(toolkit.send_file(str(file_path), force=True))
+
+    assert "成功发送" in first
+    assert "跳过重复投递" in second
+    assert "成功发送" in third
+    assert len(pushed) == 2
+
+
+def test_duplicate_skip_returns_a_usable_file_reference(tmp_path):
+    file_path = tmp_path / "ai_chip_report.html"
+    file_path.write_text("<html></html>", encoding="utf-8")
+
+    toolkit = sfu.SendFileToolkit(
+        request_id="r-skip",
+        session_id="sess-skip",
+        channel_id="officeclaw",
+    )
+    pushed: list[dict] = []
+
+    async def _push(message: dict) -> bool:
+        pushed.append(message)
+        return True
+
+    fake_build = MagicMock(
+        return_value={"download_url": "https://example.test/file", "size": 13}
+    )
+    # The skip-link helper reads the builder from file_download_token; the
+    # delivery payload builder reads it through the web_file_download
+    # re-export. Patch both views for a deterministic run.
+    with patch.object(sfu, "send_runtime_push", _push), patch(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+    ), patch(
+        "jiuwenswarm.common.file_download_token.build_file_download_info",
+        fake_build,
+    ), patch(
+        "jiuwenswarm.agents.harness.common.tools.web_file_download."
+        "build_file_download_info",
+        fake_build,
+    ):
+        asyncio.run(toolkit.send_file(str(file_path)))
+        fake_build.reset_mock()
+        skipped = asyncio.run(toolkit.send_file(str(file_path)))
+
+    assert "跳过重复投递" in skipped
+    assert "可直接使用以下链接下载" in skipped
+    assert "https://example.test/file" in skipped
+    assert fake_build.call_count == 1
+
+
+def test_all_missing_files_return_non_retryable_contract(tmp_path):
+    toolkit = sfu.SendFileToolkit(
+        request_id="r-contract",
+        session_id="sess-contract",
+        channel_id="officeclaw",
+    )
+    pushed: list[dict] = []
+
+    async def _push(message: dict) -> bool:
+        pushed.append(message)
+        return True
+
+    with patch.object(sfu, "send_runtime_push", _push):
+        result = asyncio.run(
+            toolkit.send_file(str(tmp_path / "does_not_exist.md"))
+        )
+
+    payload = json.loads(result)
+    assert payload["contract"] == "jiuwenswarm.non_retryable.v1"
+    assert payload["retryable"] is False
+    assert payload["suggested_tool"] == "read_file"
+    assert "does_not_exist.md" in payload["error"]
+    assert pushed == []
+
+
+def test_duplicate_skip_enterprise_authorized_uses_obs_link(tmp_path):
+    """企业 + 授权会话组合：skip-link 分支顺序镜像投递路径（企业 obs 优先），
+    不因 asset_owner 缺失回退纯路径文本（检视 SF-12818-R2-001 回归）。"""
+    file_path = tmp_path / "ent_report.md"
+    file_path.write_text("ent", encoding="utf-8")
+
+    toolkit = sfu.SendFileToolkit(
+        request_id="r-skip-ent",
+        session_id="sess-skip-ent",
+        channel_id="officeclaw",
+    )
+    pushed: list[dict] = []
+
+    async def _push(message: dict) -> bool:
+        pushed.append(message)
+        return True
+
+    fake_obs = MagicMock(
+        return_value={"download_url": "https://obs.example/file", "size": 3}
+    )
+    fake_verified = MagicMock(
+        side_effect=AssertionError("verified builder must not run in enterprise branch")
+    )
+    real_snapshot = toolkit._snapshot_runtime_envelope
+
+    def _fake_snapshot():
+        import dataclasses
+
+        env = real_snapshot()
+        # 企业 + 授权组合：asset_owner 恒 None（快照层注入规则）。
+        return dataclasses.replace(
+            env, require_execution_authorization=True, asset_owner=None
+        )
+
+    with patch.object(sfu, "send_runtime_push", _push), patch(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+    ), patch(
+        "jiuwenswarm.enterprise.is_enterprise", return_value=True,
+    ), patch.object(
+        toolkit, "_snapshot_runtime_envelope", _fake_snapshot,
+    ), patch.object(
+        sfu.SendFileToolkit,
+        "_consume_execution_authorization",
+        staticmethod(lambda **kwargs: (SimpleNamespace(resolved_path=file_path),)),
+    ), patch(
+        "jiuwenswarm.agents.harness.common.tools.obs_file_delivery."
+        "build_object_file_download_info",
+        fake_obs,
+    ), patch(
+        "jiuwenswarm.agents.harness.common.tools.web_file_download."
+        "build_verified_asset_download_info",
+        fake_verified,
+    ):
+        asyncio.run(toolkit.send_file(str(file_path)))
+        skipped = asyncio.run(toolkit.send_file(str(file_path)))
+
+    # 第二次（去重跳过）必须给 obs 下载链接，而不是回退纯路径文本。
+    assert "https://obs.example/file" in skipped
+    fake_obs.assert_called()
+    fake_verified.assert_not_called()
