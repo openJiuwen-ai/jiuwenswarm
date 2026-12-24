@@ -31,7 +31,6 @@ from agent_gateway.channel_manager.web.web_connect import WebChannel
 from agent_gateway.heartbeat import HeartbeatServiceUnavailableError
 from agent_gateway.runtime.cron import factory as _cron_factory_module
 
-from tests._support.gateway_client import offline_local_client
 from tests.unit_tests.gateway.config_routing_harness import (
     make_config_routing_client,
     make_legacy_config_routing_client,
@@ -630,7 +629,7 @@ async def test_session_management_unavailable_without_server(
     """Offline session operations must never access Gateway's local session data."""
     monkeypatch.setattr("agent_gateway.enterprise.is_enterprise", lambda: enterprise)
     clients = {
-        "legacy": offline_local_client(),
+        "legacy": SimpleNamespace(server_ready=False, shared_directory_layout=True),
         "remote": _OfflineRemoteAgentClient(),
         "missing": None,
     }

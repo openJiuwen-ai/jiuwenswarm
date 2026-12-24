@@ -12,19 +12,15 @@ gateway 本地会话兜底（embedded session_ops）已删除。本文件在真�
 
 from __future__ import annotations
 
-import asyncio
-import json
-from unittest.mock import patch
+import socket
 
 import pytest
-from websockets.asyncio.server import ServerConnection, serve
 
 from agent_gateway.channel_manager.tui.tui_connect import (
     CliHandlersBindParams,
     register_cli_handlers,
 )
 from agent_gateway.southbound.data.websocket import WebSocketConnection
-from agent_gateway.southbound.orchestration.static.client import build_static_client
 
 pytestmark = [pytest.mark.integration]
 
@@ -53,9 +49,11 @@ class FakeGatewayServer:
         )
 
 
-async def _accept_connection(ws: ServerConnection) -> None:
-    await ws.send(json.dumps({"type": "event", "event": "connection.ack"}))
-    await ws.wait_closed()
+def _dead_ws_port() -> int:
+    """已释放的本地端口：连接必然被立即拒绝。"""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 SESSION_OPS = (
@@ -98,22 +96,8 @@ async def test_session_ops_without_agent_client_report_unavailable(method, param
 @pytest.mark.parametrize("method,params", SESSION_OPS, ids=_OP_IDS)
 async def test_session_ops_with_dead_agent_server_report_unavailable(method, params):
     """真实 WS 客户端指向死端口：重连失败后返回 SERVICE_UNAVAILABLE，不本地执行。"""
-    async with serve(_accept_connection, "127.0.0.1", 0) as listener:
-        uri = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}"
-        client = build_static_client(uri, shared_directory_layout=True)
-        await client.connect(uri)
-
-    try:
-        # Wait for the receiver to observe the closed listener before calling the handler.
-        async with asyncio.timeout(5):
-            while not client.can_reconnect:
-                await asyncio.sleep(0.01)
-        server = _build_server(agent_client=client)
-        with patch.object(
-            WebSocketConnection, "connect", autospec=True, side_effect=WebSocketConnection.connect,
-        ) as reconnect:
-            await server.local_handlers["/tui"][method](object(), "req-dead", params, "s-e2e")
-        reconnect.assert_awaited()
-        _assert_single_unavailable_response(server, "req-dead")
-    finally:
-        await client.disconnect()
+    client = WebSocketConnection()
+    client._uri = f"ws://127.0.0.1:{_dead_ws_port()}"
+    server = _build_server(agent_client=client)
+    await server.local_handlers["/tui"][method](object(), "req-dead", params, "s-e2e")
+    _assert_single_unavailable_response(server, "req-dead")

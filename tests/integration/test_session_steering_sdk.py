@@ -9,7 +9,6 @@ import asyncio
 import copy
 import json
 import uuid
-from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -363,7 +362,7 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
     from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
     from jiuwenswarm.common.schema.message import Message
     from agent_gateway.message_handler.message_handler import MessageHandler
-    from agent_gateway.southbound.orchestration.static.client import build_static_client
+    from agent_gateway.southbound.data.websocket import WebSocketConnection
     from tests._support.null_session_login_bindings import NullSessionLoginBindings
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.runtime.events import RuntimeEvent
@@ -454,7 +453,20 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    client = WebSocketConnection()
     monkeypatch.setattr(MessageHandler, "_instance", None)
+    gateway = MessageHandler(client, session_login_bindings=NullSessionLoginBindings())
+    gateway._sync_agentos_cron_jobs = AsyncMock()
+    gateway._broadcast_task_global_running = AsyncMock()
+    gateway._trigger_before_chat_request_hook = AsyncMock()
+    observed = []
+    original_publish = gateway.publish_robot_messages
+
+    async def publish(msg):
+        observed.append(msg)
+        await original_publish(msg)
+
+    gateway.publish_robot_messages = publish
 
     def message(rid, streaming, **params):
         return Message(
@@ -471,26 +483,8 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
                     return msg
 
     try:
-        async with serve(connection, "127.0.0.1", 0) as listener, AsyncExitStack() as cleanup:
-            uri = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}"
-            client = build_static_client(uri, shared_directory_layout=True)
-            cleanup.push_async_callback(client.disconnect)
-            gateway = MessageHandler(client, session_login_bindings=NullSessionLoginBindings())
-            cleanup.push_async_callback(gateway.stop_forwarding)
-            cleanup.callback(tool.release.set)
-            gateway._sync_agentos_cron_jobs = AsyncMock()
-            gateway._broadcast_task_global_running = AsyncMock()
-            gateway._trigger_before_chat_request_hook = AsyncMock()
-            observed = []
-            original_publish = gateway.publish_robot_messages
-
-            async def publish(msg):
-                observed.append(msg)
-                await original_publish(msg)
-
-            gateway.publish_robot_messages = publish
-
-            await client.connect(uri)
+        async with serve(connection, "127.0.0.1", 0) as listener:
+            await client.connect(f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}")
             assert client.server_ready
             await gateway.start_forwarding()
             await gateway.publish_user_messages(message("original", original_stream))
@@ -520,7 +514,12 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
             assert idle_final.payload["content"] == "original completed"
             assert "IDLE_WIRE_935" in str(model.messages[-1])
             assert runtime._prepare_chat_turn.await_count == 2
+            await gateway.stop_forwarding()
+            await client.disconnect()
     finally:
+        tool.release.set()
+        await gateway.stop_forwarding()
+        await client.disconnect()
         await runtime.close()
         await sdk.stop()
         await Runner.stop()

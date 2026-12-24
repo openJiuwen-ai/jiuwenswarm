@@ -606,16 +606,15 @@ async def test_web_status_rpc_requires_available_agent_server(monkeypatch, missi
         WebHandlersBindParams,
         _register_web_handlers,
     )
-    from tests._support.gateway_client import offline_local_client
 
     def unexpected_config_read():
         raise AssertionError("Gateway must not read local MoA configuration")
 
     monkeypatch.setattr("jiuwenswarm.common.config.get_config", unexpected_config_read)
-    client = None if missing_client else offline_local_client()
     send_request = AsyncMock(side_effect=AssertionError("Unavailable client must not receive requests"))
-    if client is not None:
-        monkeypatch.setattr(client, "send_request", send_request)
+    client = None if missing_client else SimpleNamespace(
+        server_ready=False, shared_directory_layout=True, send_request=send_request,
+    )
     channel = SimpleNamespace(
         channel_id="web", methods={}, send_response=AsyncMock(),
         on_connect=lambda _: None, on_disconnect=lambda _: None,
