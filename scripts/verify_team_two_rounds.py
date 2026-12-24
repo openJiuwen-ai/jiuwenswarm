@@ -7,10 +7,14 @@
   4. 第 2 轮收敛后 metadata 再次 False
 """
 import asyncio
+import importlib
 import json
+import logging
 import uuid
 
 from recheck_issues import Client, WS_URL, note, collect_state
+
+logger = logging.getLogger(__name__)
 
 
 async def run_round(client: Client, sid: str, content: str, label: str):

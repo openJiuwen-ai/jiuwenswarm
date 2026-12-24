@@ -18,6 +18,7 @@
  */
 
 import { memberToolReview } from '../../features/teamMemberExecutionMerge';
+import { reviewerIndicatesFailure } from '../../features/tool-events/reviewerMetadata';
 import { resolveExecutionStatus } from '../../stores/toolResultLifecycle';
 import type { FileDownloadItem, Message, ToolExecution } from '../../types';
 import type { TeamMemberExecutionEvent } from '../../stores/sessionStore';
@@ -157,9 +158,12 @@ export function buildMemberToolExecutions(
     const result = event.tool_call_id ? results.get(event.tool_call_id) : undefined;
     const normalizedResult = result?.tool_result;
     const reviewer = memberToolReview(event, result);
+    // 无结果的工具调用只在成员仍在运行时显示执行中；成员已结束时按审核结果收尾，
+    // 历史上的 in_progress 审核状态不能把已停止成员的工具继续留在转圈状态。
     const status = normalizedResult ? resolveExecutionStatus(normalizedResult)
       : result ? result.tool_success === false ? 'error' : 'completed'
-        : memberRunning || event.tool_update_only === false || reviewer ? 'pending' : 'completed';
+        : memberRunning ? 'pending'
+          : reviewerIndicatesFailure(reviewer) ? 'error' : 'completed';
     executions.push({
       toolCallId: callId,
       toolCall: { id: callId, name, arguments: args, description: toolDescription(args, content), reviewer },

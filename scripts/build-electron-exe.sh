@@ -101,6 +101,7 @@ NODE_MINIMUM_VERSION=22.13.0
 NODE_DEFAULT_VERSION=v22.13.0
 source "$PROJECT_ROOT/scripts/build-runtimes.sh"
 source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
+source "$PROJECT_ROOT/scripts/macos-notary.sh"
 if ptc_build_enabled; then
     PTC_BUILD_ENABLED=true
 else
@@ -226,7 +227,7 @@ if [ "$FRONTEND_ONLY" = false ]; then
         pushd "$PROJECT_ROOT/jiuwenswarm/channels/tui/frontend" >/dev/null
         bun install
         popd >/dev/null
-        uv run python scripts/build_tui.py --target current
+        uv run --no-sync python scripts/build_tui.py --target current
         # build_tui.py logs progress, not a machine-readable stdout path.
         TUI_ARCH="$BUILD_ARCH"
         if [ "$TUI_ARCH" = "x86_64" ]; then TUI_ARCH=x64; fi
@@ -473,6 +474,10 @@ fi
 # Sign nested native code inside-out, including code under Resources (which
 # codesign --deep does not reliably discover). Seal the outer app last.
 if [ "$DO_SIGN" = "1" ]; then
+    if [ "$FRONTEND_ONLY" = false ] && [ "$SIGN_IDENTITY" != "-" ]; then
+        uv run --no-sync python "$PROJECT_ROOT/scripts/sign_transcription.py" \
+            "$APP_BUNDLE/Contents/Resources/backend/_internal/jiuwenswarm/resources" --identity "$SIGN_IDENTITY"
+    fi
     echo "  Code signing Electron.app (hardened runtime)..."
     while IFS= read -r -d '' native_file; do
         if file -b "$native_file" | grep -q 'Mach-O'; then
@@ -498,7 +503,7 @@ if [ "$DO_NOTARIZE" = "1" ]; then
     APP_ZIP="$ELECTRON_APP_DIR/$BUILD_APP_BUNDLE_NAME.zip"
     rm -f "$APP_ZIP"
     ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
-    xcrun notarytool submit "$APP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    submit_for_notarization "$APP_ZIP" "$NOTARY_PROFILE"
     xcrun stapler staple "$APP_BUNDLE"
     xcrun stapler validate "$APP_BUNDLE"
     rm -f "$APP_ZIP"
@@ -547,7 +552,7 @@ fi
 hdiutil verify "$DMG_PATH"
 
 if [ "$DO_NOTARIZE" = "1" ]; then
-    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+    submit_for_notarization "$DMG_PATH" "$NOTARY_PROFILE"
     xcrun stapler staple "$DMG_PATH"
     xcrun stapler validate "$DMG_PATH"
     spctl -a -t open --context context:primary-signature -v "$DMG_PATH"

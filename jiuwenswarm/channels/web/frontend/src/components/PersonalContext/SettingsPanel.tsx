@@ -16,7 +16,7 @@ import { Switch } from '../Switch';
 import { SettingRow } from '../../features/settings/components/SettingRow';
 import { SettingItemRenderer } from '../../features/settings/components/SettingItemRenderer';
 import { personalContextCapacitySetting } from '../../features/settings/modules/personalContext/capacitySetting';
-import { personalContextAgentUseSetting } from '../../features/settings/modules/personalContext/agentUseSetting';
+import { isAgentUseWriteBlocked, personalContextAgentUseSetting } from '../../features/settings/modules/personalContext/agentUseSetting';
 import { personalContextMaintenanceSettings } from '../../features/settings/modules/personalContext/maintenanceSettings';
 import ModelPicker from '../ModelPicker';
 import { usePersonalContextStore } from '../../stores';
@@ -378,7 +378,7 @@ export function PersonalContextSettingsPanel({
           <>
             <SettingItemRenderer
               item={personalContextAgentUseSetting}
-              disabled={!isConnected}
+              disabled={!isConnected || capacityEditing || isAgentUseWriteBlocked({ configNeedsReconciliation, pendingWrites, status })}
             />
             {/* 采集个人上下文内容 */}
             <SettingRow

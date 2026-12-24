@@ -1510,12 +1510,17 @@
       "fetchModelsFailedUsingPreset": "模型列表拉取失败：{{error}}。当前展示提供商预设模型",
       "fetchModelsInvalidResponse": "提供商模型列表响应格式不正确",
       "fetchModelsUnrecognizedResult": "提供商返回了未识别的模型列表来源或原因",
+      "customModelsUnavailable": "未能获取模型列表，请手动填写模型 ID",
+      "customModelsUnavailableWithReason": "未能获取模型列表（{{reason}}），请手动填写模型 ID",
       "fetchReasons": {
         "noEndpoint": "该提供商未提供模型列表接口",
         "apiKeyRequired": "填写 API Key 后可拉取最新模型",
         "remoteFailed": "远端拉取失败或返回为空",
         "remoteAuthFailed": "API Key 无效或鉴权方式不符（HTTP 401/403）",
-        "remoteRateLimited": "远端限流（HTTP 429），请稍后重试"
+        "remoteRateLimited": "远端限流（HTTP 429），请稍后重试",
+        "remoteHttpError": "远端返回 HTTP {{status}}",
+        "unexpectedBody": "提供商返回的内容不是模型列表",
+        "empty": "提供商未返回任何模型"
       },
       "vendorGroups": {
         "token_plan": "Token Plan",
@@ -4707,6 +4712,7 @@
       "tokensEstimated": "用量约 {{count}} Token",
       "tokensIncomplete": "（部分请求未返回用量）",
       "tokens": "使用 {{count}} Token",
+      "unconfirmedAction": "未收到操作回执，请以当前维护状态为准。",
       "requestError": "操作未完成，请稍后重试。",
       "invalidSettings": "请检查维护工作量设置。",
       "validationDetails": "具体校验意见",
@@ -6345,6 +6351,7 @@
     "supplementFailed": "补充失败",
     "supplementAttachmentsUnsupported": "带附件的消息无法插队发送，请先点击“编辑”移除附件后再发送。",
     "resumeFailed": "恢复失败",
+    "approvalTimeout": "审批请求超时。若仍显示待确认，请重试。",
     "submitAnswerFailed": "提交回答失败",
     "unknownError": "未知错误",
     "errorPrefix": "错误: {{message}}"

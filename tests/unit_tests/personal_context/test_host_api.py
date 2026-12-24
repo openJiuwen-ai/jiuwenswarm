@@ -3541,6 +3541,130 @@ async def test_optional_maintenance_binding_preserves_old_core_and_routes_new_co
     assert not (await host.get_runtime_config())["collection_enabled"]
 
 
+@pytest.mark.parametrize("transition", ["shutdown", "master_off", "master_cycle", "caller_cancel"])
+@pytest.mark.asyncio
+async def test_revocation_joins_manual_admission_before_teardown(fake_host, tmp_path, monkeypatch, transition) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
+    entered, cancelling, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    admissions = []
+
+    async def slow_start(**_):
+        assert not host._operation_lock.locked()
+        if not admissions:
+            admissions.append("first")
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelling.set()
+                await release.wait()  # Core's protected filesystem cleanup is still outstanding.
+                raise
+        admissions.append("fresh")
+        return {"status": "running"}
+
+    binding.start.side_effect = slow_start
+    old = asyncio.create_task(host.start_knowledge_maintenance())
+    await entered.wait()
+    await host.set_collection_enabled(False)  # Independent collection control does not drain a live admission.
+    before = len(core.calls)
+    closing = reopening = None
+    if transition == "caller_cancel":
+        old.cancel()
+    else:
+        closing = asyncio.create_task(host.stop() if transition == "shutdown" else host.set_master_enabled(False))
+    await cancelling.wait()
+    if closing:
+        assert not closing.done()
+        assert not any(call[0] in {"deactivate_runtime", "stop_collection"} for call in core.calls[before:])
+        if transition == "master_cycle":
+            reopening = asyncio.create_task(host.set_master_enabled(True))
+    release.set()
+    if closing:
+        await closing
+        assert any(call[0] == ("deactivate_runtime" if transition == "shutdown" else "stop_collection")
+                   for call in core.calls[before:])
+    if reopening:
+        await reopening
+    if transition == "caller_cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await old
+    else:
+        with pytest.raises(PersonalContext.Error, match="disabled"):
+            await old
+    assert not host._manual_maintenance_admissions and admissions == ["first"]
+    binding.stop.assert_not_awaited()
+    if transition in {"master_cycle", "caller_cancel"}:
+        assert await host.start_knowledge_maintenance() == {"status": "running"}
+        assert admissions == ["first", "fresh"]
+
+
+@pytest.mark.parametrize("transition", ["shutdown", "master_off"])
+@pytest.mark.asyncio
+async def test_close_timeout_and_caller_cancel_do_not_abandon_admission_cleanup(
+    fake_host, tmp_path, monkeypatch, transition,
+):
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
+    entered, cleaning, release, draining = (asyncio.Event() for _ in range(4))
+
+    async def slow_start(**_):
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    binding.start.side_effect = slow_start
+    old = asyncio.create_task(host.start_knowledge_maintenance())
+    await entered.wait()
+    before = len(core.calls)
+    close = host.stop if transition == "shutdown" else lambda: host.set_master_enabled(False)
+    reopen = host.start if transition == "shutdown" else lambda: host.set_master_enabled(True)
+    teardown = "deactivate_runtime" if transition == "shutdown" else "stop_collection"
+    original_wait = asyncio.wait
+
+    async def deadline_elapsed(tasks, *, timeout):
+        assert timeout > 0
+        return set(), tasks  # deterministic expired deadline; no clocks or sleep in this test
+
+    with monkeypatch.context() as m:
+        m.setattr(asyncio, "wait", deadline_elapsed)
+        with pytest.raises(PersonalContext.Error, match="did not settle"):
+            await close()
+        with pytest.raises(PersonalContext.Error, match="did not settle"):
+            await reopen()  # cannot reopen the earlier runtime while its admission is unwinding
+    await cleaning.wait()
+    if transition == "master_off":
+        assert (await host.get_runtime_config())["master_enabled"] is False
+
+    async def observe_drain(tasks, *, timeout):
+        draining.set()
+        return await original_wait(tasks, timeout=timeout)
+
+    with monkeypatch.context() as m:
+        m.setattr(asyncio, "wait", observe_drain)
+        closing = asyncio.create_task(close())
+        await draining.wait()
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+    assert not old.done() and not any(call[0] == teardown for call in core.calls[before:])
+    admission, = host._manual_maintenance_admissions
+    assert admission.cancelling() == 1
+    release.set()
+    with pytest.raises(PersonalContext.Error, match="disabled"):
+        await old
+    await close()
+    assert not host._manual_maintenance_admissions
+    assert any(call[0] == teardown for call in core.calls[before:])
+
+
 @pytest.mark.asyncio
 async def test_automatic_maintenance_rechecks_eligibility_after_due_probe(
     fake_host, tmp_path, monkeypatch,

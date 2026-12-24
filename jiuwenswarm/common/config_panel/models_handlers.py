@@ -24,6 +24,7 @@ import logging
 import re
 from typing import Any
 
+import httpx
 from openjiuwen.core.foundation.llm import Model, ProviderType
 from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.utils.provider_utils import is_openai_account_provider
@@ -908,6 +909,174 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
 
 
 # --------------------------------------------------------------------------- #
+# 自定义模型发现：按草稿连接拉取远端模型列表（仅供前端下拉建议，失败不阻塞手输）
+# --------------------------------------------------------------------------- #
+MODEL_LIST_OPERATION = "list_models"
+MODEL_LIST_TIMEOUT_SECONDS = 8.0
+
+# Stable reasons reaching the frontend verbatim; the gateway's vendors.fetch_models
+# uses the same strings so one translation table covers both.
+MODEL_LIST_REASON_FETCH_FAILED = "remote fetch failed or empty"
+MODEL_LIST_REASON_UNEXPECTED_BODY = "remote returned unexpected body shape"
+MODEL_LIST_REASON_EMPTY = "remote returned empty model list"
+
+
+class ModelListFetchError(Exception):
+    """Remote model list could not be fetched; the message is a stable reason."""
+
+
+def build_model_list_request(
+    api_base: str,
+    model_provider: str,
+    api_key: str,
+) -> tuple[str, dict[str, str]]:
+    """Build the model-list URL and headers for a draft connection.
+
+    An OpenAI-compatible base is used as is (``{api_base}/models``). An Anthropic
+    base without the ``/v1`` suffix gets it appended, matching how the Anthropic
+    API addresses ``/v1/models``.
+
+    Returns:
+        The request URL and headers. Authentication headers are only added when
+        ``api_key`` is non-empty, because local inference servers often need none.
+    """
+    base = api_base.strip().rstrip("/")
+    anthropic = model_provider.lower() == "anthropic"
+    if anthropic and not base.endswith("/v1"):
+        url = f"{base}/v1/models"
+    else:
+        url = f"{base}/models"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+        if anthropic:
+            headers["x-api-key"] = api_key
+    if anthropic:
+        headers["anthropic-version"] = "2023-06-01"
+    return url, headers
+
+
+def parse_model_list_ids(payload: Any) -> list[str]:
+    """Extract sorted, de-duplicated model IDs from a ``/models`` response.
+
+    Accepts the OpenAI and Anthropic shape (``{"data": [{"id": ...}]}``) and a bare
+    array of objects (``id`` or ``name``) or strings.
+
+    Returns:
+        The model IDs in lexical order.
+
+    Raises:
+        ModelListFetchError: The payload has no usable model list.
+    """
+    entries = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(entries, list):
+        raise ModelListFetchError(MODEL_LIST_REASON_UNEXPECTED_BODY)
+    model_ids: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            name = entry.get("id") or entry.get("name")
+        else:
+            name = entry
+        if isinstance(name, str) and name.strip():
+            model_ids.add(name.strip())
+    if not model_ids:
+        raise ModelListFetchError(MODEL_LIST_REASON_EMPTY)
+    return sorted(model_ids)
+
+
+def fetch_model_list_sync(url: str, headers: dict[str, str]) -> list[str]:
+    """Fetch a model list over HTTP without following redirects.
+
+    Returns:
+        The model IDs offered by the endpoint.
+
+    Raises:
+        ModelListFetchError: The request failed for any reason. The message is a
+            stable reason; response bodies are never surfaced or logged.
+    """
+    try:
+        response = httpx.get(
+            url,
+            headers=headers,
+            timeout=MODEL_LIST_TIMEOUT_SECONDS,
+            follow_redirects=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - every transport error maps to one reason
+        logger.debug(
+            "[config.validate_model] model list request failed: %s",
+            type(exc).__name__,
+        )
+        raise ModelListFetchError(MODEL_LIST_REASON_FETCH_FAILED) from exc
+    if response.status_code != 200:
+        raise ModelListFetchError(f"remote returned HTTP {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError:
+        raise ModelListFetchError(MODEL_LIST_REASON_UNEXPECTED_BODY) from None
+    return parse_model_list_ids(payload)
+
+
+async def config_list_models_handler(
+    channel: Any,
+    ws: Any,
+    req_id: Any,
+    params: dict[str, Any],
+) -> None:
+    """List the models a draft connection offers, for the model-name suggestions.
+
+    Sent through ``config.validate_model`` with ``operation="list_models"``. A failed
+    or empty fetch is reported as ``source="unavailable"`` with a stable ``reason``
+    rather than as an error, so the frontend can always fall back to manual input.
+    """
+    api_base = str(params.get("api_base") or "").strip()
+    api_key = str(params.get("api_key") or "").strip()
+    model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
+    if not api_base.startswith(("http://", "https://")):
+        await channel.send_response(
+            ws, req_id, ok=False,
+            error="api_base must be an http(s) URL",
+            code="BAD_REQUEST",
+        )
+        return
+    if model_provider not in {"OpenAI", "Anthropic"}:
+        await channel.send_response(
+            ws, req_id, ok=False,
+            error="model_provider must be one of: OpenAI, Anthropic",
+            code="BAD_REQUEST",
+        )
+        return
+    unavailable = {
+        "models": [],
+        "source": "unavailable",
+        "reason": MODEL_LIST_REASON_FETCH_FAILED,
+    }
+    try:
+        # A stored sg:// or exec: reference is resolved here instead of being
+        # sent to the provider as a bearer token.
+        resolved_api_key = await resolve_validate_api_key(
+            api_key,
+            api_base=api_base,
+            model="",
+            params=params,
+        )
+        url, headers = build_model_list_request(api_base, model_provider, resolved_api_key)
+        logger.info("[config.validate_model] listing models from %s", url)
+        model_ids = await asyncio.to_thread(fetch_model_list_sync, url, headers)
+    except ModelListFetchError as exc:
+        unavailable["reason"] = str(exc)
+        await channel.send_response(ws, req_id, ok=True, payload=unavailable)
+        return
+    except Exception:  # noqa: BLE001 - a failed lookup must not block manual input
+        logger.warning("[config.validate_model] model list failed", exc_info=True)
+        await channel.send_response(ws, req_id, ok=True, payload=unavailable)
+        return
+    await channel.send_response(
+        ws, req_id, ok=True,
+        payload={"models": model_ids, "source": "remote"},
+    )
+
+
+# --------------------------------------------------------------------------- #
 # handler 实现（channel 语义与 app_web_handlers 原实现一致）
 # --------------------------------------------------------------------------- #
 async def config_validate_model_handler(
@@ -922,6 +1091,10 @@ async def config_validate_model_handler(
     Tries ``max_tokens=infimum_max_tokens`` first to limit cost. If the API
     rejects it or returns no content, retries with
     ``max_tokens=supremum_max_tokens``.
+
+    With ``operation="list_models"`` no chat completion is sent; the call lists
+    the models the draft connection offers instead (see
+    :func:`config_list_models_handler`).
     """
     if max_tokens_bounds is None:
         max_tokens_bounds = {
@@ -939,6 +1112,9 @@ async def config_validate_model_handler(
 
     if not isinstance(params, dict):
         await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
+        return
+    if str(params.get("operation") or "").strip() == MODEL_LIST_OPERATION:
+        await config_list_models_handler(channel, ws, req_id, params)
         return
     api_base = str(params.get("api_base") or "").strip()
     api_key = str(params.get("api_key") or "").strip()

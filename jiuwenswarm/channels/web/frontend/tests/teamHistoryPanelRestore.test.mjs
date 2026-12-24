@@ -562,3 +562,16 @@ test('history preserves unknown execution state and does not replace known execu
   assert.equal(state.members.find(member => member.member_id === 'legacy').execution_status, undefined);
   assert.equal(state.members.find(member => member.member_id === 'writer').execution_status, 'running');
 });
+
+test('history execution changes update execution status without replacing member lifecycle status', () => {
+  const state = parseTeamHistoryPanelRecords([
+    memberEventRecord({ type: 'team.member.registered', member_id: 'writer', status: 'unstarted', execution_status: 'idle' }),
+    memberEventRecord({ type: 'team.member.status_changed', member_id: 'writer', old_status: 'starting', new_status: 'ready' }),
+    memberEventRecord({ type: 'team.member.status_changed', member_id: 'writer', old_status: 'ready', new_status: 'busy' }),
+    memberEventRecord({ type: 'team.member.execution_changed', member_id: 'writer', old_status: 'idle', new_status: 'starting' }),
+    memberEventRecord({ type: 'team.member.execution_changed', member_id: 'writer', old_status: 'starting', new_status: 'running' }),
+  ], 'session-1');
+  const writer = state.members.find(member => member.member_id === 'writer');
+  assert.equal(writer.status, 'busy');
+  assert.equal(writer.execution_status, 'running');
+});

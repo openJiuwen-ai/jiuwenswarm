@@ -471,8 +471,15 @@ class FileSkillGrantStore(SkillGrantStore):
             raise ValueError("Invalid Skill authorization revocation marker")
         return token
 
+    def take_over_pending(self, session_id: str) -> tuple[int, ...]:
+        """Rotate dead-owner grants and report a transition only for an unchanged policy."""
+        transition = []
+        self.operate(session_id, lambda store, doc: None, claim_owner=True, handoff=transition)
+        return tuple(transition)
+
     def operate(
         self, session_id: str, action: Callable, *, write: bool = True, claim_owner: bool = False,
+        handoff: list[int] | None = None,
     ) -> Any:
         """Read under lock, execute SDK transitions, persist only changed state."""
         sid = str(session_id or "").strip()
@@ -507,9 +514,13 @@ class FileSkillGrantStore(SkillGrantStore):
             owner_expired = owner is not None and not _worker_is_live(owner_directory, owner)
             revoked = doc.get("revocation") != revocation or doc["schema"] != _SCHEMA or owner_expired
             if revoked:
+                previous = (epoch << 64) | int(doc["nonce"])
+                unchanged = doc.get("revocation") == revocation and doc["schema"] == _SCHEMA
                 doc["schema"] = _SCHEMA
                 doc["revocation"] = revocation
                 doc["nonce"] = secrets.randbits(63)
+                if handoff is not None and owner_expired and unchanged:
+                    handoff.extend((previous, (epoch << 64) | int(doc["nonce"])))
                 doc.pop("worker_owner", None)
                 if write and owner_expired:
                     with suppress(OSError):

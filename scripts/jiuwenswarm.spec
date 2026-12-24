@@ -429,6 +429,7 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     "jiuwenswarm.gateway.channel_manager.web.updater_handlers",
     "jiuwenswarm.common.service_errors",
     "jiuwenswarm.common.speech",
+    "jiuwenswarm.common.voice.input_stream",
     "jiuwenswarm.runtime.tool_calls",
     "jiuwenswarm.server.runtime.video_task.files",
     "loguru",

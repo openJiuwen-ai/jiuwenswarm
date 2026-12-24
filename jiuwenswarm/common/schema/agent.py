@@ -26,6 +26,11 @@ class AgentRequest(ProtocolAgentRequest):
     # Server-local only. Inbound transports populate params, never this lease.
     trusted_chat_params: ChatParamsSnapshot | None = field(default=None, repr=False, compare=False)
 
+    def __post_init__(self) -> None:
+        """Initialize Worker-local state outside the shared request schema."""
+        # None for live dispatch, () for cold resume, (old, new) for a rotated Skill intent.
+        self.approval_handoff: tuple[int, ...] | None = None
+
 
 __all__ = [
     "AgentRef",

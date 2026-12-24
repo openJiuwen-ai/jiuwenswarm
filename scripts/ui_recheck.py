@@ -4,11 +4,14 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 import asyncio
-import glob
 import os
-import re
+import sys
 import subprocess
 from playwright.async_api import async_playwright
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+
+from runtime_logs import latest_worker_pid  # noqa: E402
 
 BADGE = '.conversation-list-item__status-error'
 
@@ -36,16 +39,10 @@ async def main():
                 ?.getAttribute('data-variant'),
             badgeLive: !!document.querySelector('.conversation-list-item__status-error'),
         })""")
-        logger.info("轮中:", state1, flush=True)
+        logger.info(f"轮中: {state1}")
         log_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        logs = sorted(glob.glob(os.path.join(log_dir, "logs", "swarm-*.log")))
-        pid = None
-        with open(logs[-1], encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                m = re.search(r"agent_ready pid=(\d+)", line)
-                if m:
-                    pid = int(m.group(1))
-        logger.info("killing worker pid:", pid, flush=True)
+        pid = latest_worker_pid(log_dir)
+        logger.info(f"killing worker pid: {pid}")
         if pid:
             subprocess.run(["C:/Windows/System32/taskkill.exe", "/F", "/PID", str(pid)], capture_output=True)
         # 等错误显示（强杀 → 错误收敛），按徽标元素判定
@@ -64,7 +61,7 @@ chatError: document.body.innerText.includes('中断')
             })""")
             if probe.get("badge") or (probe.get("chatError") and probe.get("elapsedVariant") != "active"):
                 badge_after_kill = bool(probe.get("badge"))
-                logger.info("杀 worker 后:", probe, flush=True)
+                logger.info(f"杀 worker 后: {probe}")
                 break
         if not badge_after_kill:
             probe = await page.evaluate("""() => ({
@@ -73,7 +70,7 @@ chatError: document.body.innerText.includes('中断')
                     || document.body.innerText.includes('失败')
                     || document.body.innerText.includes('错误'),
             })""")
-            logger.info("杀 worker 后（超时兜底）:", probe, flush=True)
+            logger.info(f"杀 worker 后（超时兜底）: {probe}")
             badge_after_kill = bool(probe.get("badge"))
         await page.wait_for_timeout(60000)
         await page.reload(wait_until="networkidle", timeout=45000)
@@ -88,15 +85,15 @@ chatError: document.body.innerText.includes('中断')
             })""")
             if probe.get("badge"):
                 badge_after_refresh = True
-                logger.info("刷新后:", probe, flush=True)
+                logger.info(f"刷新后: {probe}")
                 break
             await page.wait_for_timeout(1000)
         if not badge_after_refresh:
-            logger.info("刷新后（超时兜底）:", probe, flush=True)
-        logger.info("pageerrors total:", len(pageerrors), pageerrors[:2], flush=True)
+            logger.info(f"刷新后（超时兜底）: {probe}")
+        logger.info(f"pageerrors total: {len(pageerrors)} {pageerrors[:2]}")
         verdict = "PASS" if (badge_after_kill and badge_after_refresh) else "FAILED"
         logger.info(f"\n=== R-141 {verdict} === badge_after_kill={badge_after_kill} "
-              f"badge_after_refresh={badge_after_refresh}", flush=True)
+              f"badge_after_refresh={badge_after_refresh}")
         await browser.close()
 
 asyncio.run(main())

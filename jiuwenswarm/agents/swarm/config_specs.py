@@ -1135,6 +1135,17 @@ def build_member_deep_agent_spec(
     if registry.supports_subagent_registration_event():
         update["subagent_registration_mode"] = registry.SUBAGENT_REGISTRATION_MODE
         update["event_subagent_types"] = list(registry.EVENT_SUBAGENT_TYPES)
+    from jiuwenswarm.common.eval_mode import is_eval_mode
+    if not is_eval_mode() and registry.supports_rail_registration_event():
+        from jiuwenswarm.server.runtime.agent_adapter.rail_registration import (
+            build_rail_registration_meta,
+        )
+
+        update["rail_registration_mode"] = registry.RAIL_REGISTRATION_MODE
+        update["rail_registration_meta"] = build_rail_registration_meta(
+            mode,
+            role=role,
+        )
     if role == "leader":
         # Leaders use the team task board (create_task / view_task / update_task).
         # Force off agent-core's enable_task_planning auto-inject path so a YAML

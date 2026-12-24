@@ -16,6 +16,7 @@ from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import U
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.common.schema.message import EventType
 from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
+from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
 from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
     EvolutionSentinelStreamFilter,
     is_no_user_output_sentinel,
@@ -409,6 +410,9 @@ class StreamResponsePipeline:
                 )
 
             if event_type == "error":
+                if isinstance(data, PermissionCardExpiredError):
+                    # The Worker settles refused answers. Do not append a failed assistant turn.
+                    raise data
                 if isinstance(data, asyncio.CancelledError):
                     logger.info("[JiuWenSwarm] 流式处理被中断: request_id=%s", self.rid)
                     raise data

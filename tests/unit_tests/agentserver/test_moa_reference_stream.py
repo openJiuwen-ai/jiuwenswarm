@@ -705,6 +705,9 @@ async def test_reference_stream_deadline_cancels_once_and_leaves_pool_open(recor
     try:
         with pytest.raises(TimeoutError):
             await ReferenceProgressModel(model, reference_timeout=0.05).invoke([{"role": "user", "content": "question"}])
+        # 超时的流关闭由清理协程异步完成；显式等待关闭事件，避免并行跑测时
+        # 因调度延迟在关闭尚未落定时断言而假红。
+        await asyncio.wait_for(body.closed.wait(), 1)
         assert body.closed.is_set() and not sdk.is_closed()
     finally:
         await sdk.close()

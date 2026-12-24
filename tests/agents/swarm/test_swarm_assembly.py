@@ -4155,6 +4155,25 @@ def test_team_mode_deep_spec_replaces_shared_browser_agent() -> None:
     assert browser_factories == [SWARM_BROWSER_AGENT]
 
 
+@pytest.mark.parametrize("external_enabled", ["true", "false"])
+def test_enterprise_work_cluster_never_enables_native_team_memory(monkeypatch, tmp_path, external_enabled):
+    from openjiuwen.agent_teams.memory import TeamMemoryConfig
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", external_enabled)
+    monkeypatch.setattr("jiuwenswarm.agents.swarm.assembly.get_config", lambda: {})
+    spec = _make_team_spec()
+    spec.memory = TeamMemoryConfig(enabled=True)
+    enrich_team_spec_for_swarm(
+        spec, session_id="cluster-work", mode="team.work.normal", project_dir=str(tmp_path),
+    )
+    assert not spec.memory.enabled
+    for role in ("leader", "teammate"):
+        names = [rail.type for rail in spec.agents[role].rails]
+        assert names.count(registry.TEAM_MEMORY) == 1
+        assert registry.CODE_CODING_MEMORY not in names
+
+
 @pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
 @pytest.mark.parametrize("configured,expected", [("shared", "main_agent"), (None, "main_agent")])
 @pytest.mark.parametrize("memory_enabled", [False, True, None])
