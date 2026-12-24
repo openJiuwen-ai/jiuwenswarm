@@ -461,6 +461,40 @@ async function waitForHttp(host, port, child, timeoutMs = STARTUP_TIMEOUT_MS) {
   }
 }
 
+async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_MS) {
+  // Gateway listening is not the same as the Runtime being able to execute:
+  // connection.status reports agent_ready only after AGENT_READY is reached.
+  const deadline = Date.now() + timeoutMs;
+  const url = `http://${host}:${port}/api/v1/connection/status`;
+  for (;;) {
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      throw new Error(`Service for ${url} exited with code ${child.exitCode ?? `signal ${child.signalCode}`}`);
+    }
+    // Bound the request itself by the remaining budget: a gateway that accepts
+    // the connection but never answers would otherwise hold the loop past the
+    // deadline, since the deadline is only re-checked between iterations.
+    const remaining = Math.max(1, deadline - Date.now());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remaining);
+    try {
+      const response = await net.fetch(url, { signal: controller.signal });
+      if (response.ok) {
+        const payload = await response.json();
+        const ready = payload?.data?.agent_ready ?? payload?.agent_ready;
+        if (payload?.ok !== false && ready === true) return;
+      }
+    } catch {
+      // Gateway may still be binding or closing connections; retry until deadline.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for agent readiness at ${url}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+}
+
 function runToExit(command, args, { cwd } = {}) {
   const name = 'workspace-prepare';
   return new Promise((resolve, reject) => {
@@ -878,6 +912,7 @@ async function startBackendServices({ ports, webProcess, webReady }) {
     await Promise.all([
       waitForTcp(BACKEND_HOST, ports.agentServer, agentProcess),
       waitForTcp(BACKEND_HOST, ports.gatewayApi, gatewayProcess),
+      waitForAgentReady(BACKEND_HOST, ports.gatewayApi, gatewayProcess),
       webReady,
     ]);
   } catch (error) {
@@ -3507,14 +3542,13 @@ async function createMainWindow() {
     await prepareRuntimeWorkspace();
     if (shuttingDown) return;
     const webStartup = await startWebService();
-    // The main page can load as soon as Web answers, independently of CDP and Gateway.
-    const frontend = webStartup.webReady.then(() => {
+    // Navigate only after the backend reports agent_ready: loading earlier
+    // leaves the page on default config and produces a 502 retry storm.
+    await startDesktopServices(webStartup);
+    if (!shuttingDown) {
       const baseUrl = `http://${FRONTEND_HOST}:${webStartup.ports.frontend}`;
-      return loadStartupFrontend(VITE_DEV_MODE ? baseUrl : desktopEntryUrl(baseUrl));
-    }, () => {
-      // startBackendServices owns Web readiness errors and service cleanup.
-    });
-    await Promise.all([frontend, startDesktopServices(webStartup)]);
+      await loadStartupFrontend(VITE_DEV_MODE ? baseUrl : desktopEntryUrl(baseUrl));
+    }
   }
 }
 

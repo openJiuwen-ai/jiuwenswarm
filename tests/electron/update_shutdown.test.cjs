@@ -300,6 +300,7 @@ test('startup failure without recovery preserves its original error and consumes
     fs: { mkdir: async () => {}, unlink: async () => {} }, app: { getPath: () => '.' },
     spawnService: name => ({ name, exitCode: name === 'recovery' ? 1 : null }),
     serviceTreeRunning: child => child.exitCode === null,
+    waitForAgentReady: async () => {},
     waitForTcp: async () => { throw startupError; },
     terminateService: async () => { throw new Error('Background stop failed'); },
     console: { error: (...args) => errors.push(args) },
