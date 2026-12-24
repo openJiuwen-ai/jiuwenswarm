@@ -267,6 +267,7 @@ def test_cron_page_uses_index_and_repairs_legacy_binding(root, monkeypatch):
         lc.atomic_json(path, {
             "session_id": sid, "channel_id": "__cron__", "cron_id": job, "work_mode": "work",
             "last_user_message_at": 10, "title": sid, "message_count": 9,
+            **({"tags": ["日报", "Review"]} if job else {}),
         })
     idx._build(root)
     monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
@@ -277,6 +278,7 @@ def test_cron_page_uses_index_and_repairs_legacy_binding(root, monkeypatch):
     assert error is None
     assert result["total"] == 2
     assert [row["title"] for row in result["sessions"]] == ["scheduled", "cron_123_job"]
+    assert [row["tags"] for row in result["sessions"]] == [["日报", "Review"], []]
     assert all(row["cron_id"] == "job" for row in result["sessions"])
     assert calls == [dict(session_id="cron_123_job", cron_id="job", project_id=params["project_id"], is_chat_turn=False)]
 
