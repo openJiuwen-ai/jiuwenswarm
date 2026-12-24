@@ -3547,6 +3547,37 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     return true;
   }, [flushPendingStreamDelta, updateSession]);
 
+  const deferredCronIdle = useRef(new Map<string, number>());
+  const confirmCronIdle = useCallback(async (sessionId: string, turn: number) => {
+    // The only idle hint can arrive during restore, or restore may start during the lookup.
+    const canConfirm = () => {
+      const current = useChatStore.getState().getRuntime(sessionId);
+      if (!current?.isProcessing || current.turnRevision !== turn || current.pendingQuestions.length) return false;
+      if (current.isLoadingHistory) deferredCronIdle.current.set(sessionId, turn);
+      return !current.isLoadingHistory;
+    };
+    if (!canConfirm()) return;
+    try {
+      const { runtime } = await request<{ runtime?: Record<string, unknown> }>(
+        'session.get_metadata', { session_id: sessionId }, { timeoutMs: 10_000, skipExecutionRecovery: true },
+      );
+      if (canConfirm() && runtime?.is_processing === false &&
+          runtime.recovery_pending !== true && typeof runtime.revision === 'number') {
+        applyCommittedProcessingState(sessionId, runtime.revision, false);
+      }
+    } catch {
+      // Leave the current turn untouched until the next authoritative state.
+    }
+  }, [applyCommittedProcessingState, request]);
+
+  useEffect(() => useChatStore.subscribe((state) => {
+    for (const [sessionId, turn] of deferredCronIdle.current) {
+      if (state.runtimes[sessionId]?.isLoadingHistory) continue;
+      deferredCronIdle.current.delete(sessionId);
+      void confirmCronIdle(sessionId, turn);
+    }
+  }), [confirmCronIdle]);
+
   const showHeartbeatStart = useCallback((
     sessionId: string, automation: HeartbeatAutomationMetadata, prompt: string, restore = false,
   ) => {
@@ -5756,6 +5787,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // finish). Goal stream terminals carry is_complete=true, so
         // completedLiveRound already covers them — no goal branch here.
         const statusRuntimeEarly = useChatStore.getState().getRuntime(sessionId);
+        if (!committedState && payload.cron_session_stream === true && payload.is_processing === false &&
+            statusRuntimeEarly?.isProcessing && isEnterprise()) {
+          void confirmCronIdle(sessionId, statusRuntimeEarly.turnRevision);
+        }
         // Goal 面板簿记仍需识别终帧（settleGoalStreamTerminal）；它不参与加载守卫。
         const isGoalStreamTerminal = payload.goal_stream_terminal === true && payload.is_processing === false;
         const replayed = isReplayedFrame(payload);
@@ -7244,6 +7279,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     resolveEventSessionId,
     restoreForegroundProcessing,
     restoreForegroundFromSnapshot,
+    confirmCronIdle,
     showHeartbeatStart,
     backfillOptimisticBubbleTimestamp,
     shouldDropDuplicatedEvent,

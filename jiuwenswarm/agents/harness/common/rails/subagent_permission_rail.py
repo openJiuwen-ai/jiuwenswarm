@@ -57,6 +57,9 @@ from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
     TOOL_PERMISSION_CONTEXT,
     _resolve_owner_scope_level,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+    cron_approval_denial, is_unattended_cron_turn,
+)
 from jiuwenswarm.agents.harness.common.rails.subagent_skill_authorization_rail import (
     _resolve_subagent_scope,
     build_context_approval_sender,
@@ -447,6 +450,9 @@ class SubagentPermissionRail(ConfirmInterruptRail):
             get_skill_authorization_generation,
         )
 
+        if is_unattended_cron_turn(session_id):
+            self._rejected_call_fingerprints.add(call_fingerprint)
+            return self.reject(tool_result=cron_approval_denial())
         authorization_generation = get_skill_authorization_generation()
         if self._approval_sender is None:
             return self.reject(
