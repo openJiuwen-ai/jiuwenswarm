@@ -296,6 +296,45 @@ bash scripts/build.sh
 产物输出到以下目录：
 - `./dist/workswarm-<version>-py3-none-any.whl`（主包）
 
+如需 PTC，请先安装 Rust 和 Cargo，在 Python 虚拟环境中运行
+`JIUWENSWARM_PTC_ENABLED=true bash scripts/build.sh`。脚本会额外构建并验证
+`dist/ptc-v8-native/` 下的平台专用 wheel。部署时将它与主包一起安装到目标环境，
+并在启动时设置 `JIUWENSWARM_PTC_ENABLED=true`。默认构建跳过 Rust/V8。
+
+**在 Apple Silicon Mac 上生成四平台 PTC 全包**
+
+使用与主 WHL 匹配的源码。准备 Python 3.11、Xcode 命令行工具、Rust stable（rustup）、
+maturin 1.17.0、Zig 0.14.1（zig 命令可用），以及 Windows x64 CPython 3.11
+发行包中含 python3.lib 的 libs 目录。首次构建需要联网获取 V8、MSVC 和 Windows SDK，
+请确保有权使用这些工具。无需 Docker。
+
+```bash
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
+python3.11 scripts/build_ptc_bundle.py dist/workswarm-*-py3-none-any.whl --python-lib /path/to/windows/libs
+```
+
+脚本复用已构建的主包，交叉编译 macOS ARM64、Windows x64、Linux ARM64 和 x64
+（glibc 2.28+）的 V8 扩展。成功后替换 `dist/whl-bundle.zip`，可用 `--output`
+另指定路径。解压后按 README 安装匹配的一个副包。各平台运行验证须在目标环境完成。
+
+**在 Windows x64 上生成三平台 PTC 包**
+
+使用与主包匹配的源码，在 Visual Studio 的 x64 开发者 PowerShell 中运行。
+准备 MSVC C++ 生成工具、Windows SDK、64 位 CPython 3.11、Rust stable
+（x86_64-pc-windows-msvc）、maturin 1.17.0 和 Zig 0.14.1，确保命令在 PATH 中可用。
+首次运行需要联网下载构建依赖。
+
+```powershell
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu
+python scripts/build_ptc_bundle.py dist/workswarm-0.2.12-py3-none-any.whl
+```
+
+将示例中的主包路径替换为实际路径。生成的 `dist/whl-bundle.zip` 包含主包、
+Windows x64 和 Linux x64、ARM64（glibc 2.28+）三份 V8 副包。
+若已有同一份原生源码构建的 macOS ARM64 副包，追加 `--macos-wheel 文件路径`
+即可一起归集。脚本校验版本、文件名和平台标签，源码一致性需自行确认。
+Windows 主机无需传 `--python-lib`。请在各目标系统分别验证运行结果。
+
 #### 6.1.2 单独构建 jiuwenbox 包
 
 `jiuwenbox` 是独立的沙箱系统包（配置文件 `jiuwenbox/pyproject.toml`），可通过 `scripts/build_python_packages.py` 跳过主包和 TUI sidecar，仅构建 jiuwenbox wheel：
@@ -326,6 +365,8 @@ python scripts/build_python_packages.py --skip-root --skip-sidecar --clean
 
 #### 6.2.2 Windows 平台打包（EXE）
 
+Windows Electron 正式签名时，`scripts/build-electron-exe.ps1` 会验证转写 wheel 中已有的厂商签名，为未签名的原生库签名并加时间戳，然后更新 wheel 的 `RECORD`、大小和 SHA-256。开启 PTC 后，脚本会在组装后的后端中实际执行 JavaScript，失败时停止打包。
+
 **使用批处理脚本（推荐）：**
 
 ```cmd
@@ -345,6 +386,8 @@ scripts\build-exe.bat
 ```bash
 bash scripts/build-macos.sh
 ```
+
+使用 Developer ID 签名时，两个 macOS 入口都会为随包转写 wheel 内的原生库签名，并更新包内校验信息。设置 `NOTARIZE=1` 后，App 和 DMG 各自通过 Apple 公证（`Accepted`）后才会装订票据。
 
 该脚本会依次执行：
 1. 安装 Python 依赖（`uv sync --extra dev`）
