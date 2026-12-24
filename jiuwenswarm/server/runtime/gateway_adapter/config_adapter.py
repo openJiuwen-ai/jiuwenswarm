@@ -135,7 +135,7 @@ class _ConfigRpcChannel:
         }
 
 
-async def overlay_swarmflow_gate(channel: Any) -> None:
+async def overlay_swarmflow_gate(channel: Any, request: Any) -> None:
     """Overlay authoritative swarmflow gate/default keys onto a config.get response.
 
     The web landing page (NEW_CONVERSATION_ID) has no metadata snapshot to
@@ -143,10 +143,15 @@ async def overlay_swarmflow_gate(channel: Any) -> None:
     The overlay lives in the server layer: R1 (zero common backrefs) forbids
     importing enterprise from the common config_panel, so the
     enterprise-dependent resolution cannot live in the shared handler.
-    request=None routes with an empty OwnerIdentity (unconditional policies
-    only, same semantics as the recovery path); any resolution error fails
-    closed. Community editions never emit the keys — clients treat a missing
-    key as allowed.
+
+    The policy is resolved against the *requesting* identity — the same
+    ``request_identity`` semantics as the chat path — so conditional
+    ``team_swarmflow_policy`` rows (e.g. ``user_id in ('test')``) light the
+    welcome-page toggle for the users they match (issue #8769). Callers must
+    pass the request; resolution against no identity would only ever hit
+    unconditional policies and fail every per-user policy closed. Any
+    resolution error fails closed. Community editions never emit the keys —
+    clients treat a missing key as allowed.
     """
     response = getattr(channel, "response", None)
     if response is None or not response.get("ok"):
@@ -160,7 +165,7 @@ async def overlay_swarmflow_gate(channel: Any) -> None:
             resolve_enterprise_swarmflow,
         )
 
-        policy = await resolve_enterprise_swarmflow(None)
+        policy = await resolve_enterprise_swarmflow(request)
     except Exception:  # noqa: BLE001 - fail closed on any read/parse error
         logger.warning(
             "[config_adapter] swarmflow policy resolve failed; failing closed",
@@ -403,12 +408,13 @@ class ConfigAdapter(GatewayAdapter):
                 on_config_saved=self._on_config_saved,
             )
             # swarmflow 权威门禁/缺省信号由 server 层叠加（R1 禁止 common 层
-            # import enterprise，见 overlay_swarmflow_gate docstring）。
+            # import enterprise，见 overlay_swarmflow_gate docstring）；request
+            # 透传给策略解析——按请求身份命中条件策略（issue #8769）。
             _base_config_get = channel.methods.get(ReqMethod.CONFIG_GET.value)
 
             async def _config_get_with_gate(ws, req_id, params, session_id):
                 await _base_config_get(ws, req_id, params, session_id)
-                await overlay_swarmflow_gate(channel)
+                await overlay_swarmflow_gate(channel, request)
 
             if _base_config_get is not None:
                 channel.methods[ReqMethod.CONFIG_GET.value] = _config_get_with_gate
