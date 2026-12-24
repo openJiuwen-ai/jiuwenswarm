@@ -458,20 +458,21 @@ def test_thread_id_forwarded_only_for_officeace(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("prefetch_name", ["jiuwen.memory.prefetch", "search_memory"])
 async def test_policy_skip_reports_why_without_calling_the_plugin(
-    memory_tracer: Any,
+    memory_tracer: Any, prefetch_name: str,
 ) -> None:
     fake = _FakeProvider()
     facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
-    with memory_tracer.tracer.start_as_current_span("search_memory"):
+    with memory_tracer.tracer.start_as_current_span(prefetch_name):
         assert await facade.prefetch("private query") == ""
         assert await facade.prefetch("<team-inbound>") == ""
     with memory_tracer.tracer.start_as_current_span("jiuwen.memory.sync_turn"):
         await facade.sync_turn("private query", "private response")
 
     assert _skip_events(memory_tracer.exporter) == [
-        ("search_memory", {"jiuwen.memory.prefetch_disabled": True}),
-        ("search_memory", {"jiuwen.memory.internal_message": True}),
+        (prefetch_name, {"jiuwen.memory.prefetch_disabled": True}),
+        (prefetch_name, {"jiuwen.memory.internal_message": True}),
         ("jiuwen.memory.sync_turn", {"jiuwen.memory.sync_disabled": True}),
     ]
     assert fake.prefetch_calls == []
@@ -501,11 +502,11 @@ async def test_policy_skip_requires_matching_memory_operation(
     facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=False)
     # 无当前 Span、非记忆追踪器、操作名不符、Span 已结束——都不采集，策略不变。
     assert await facade.prefetch("q") == ""
-    with memory_tracer.other.start_as_current_span("search_memory"):
+    with memory_tracer.other.start_as_current_span("jiuwen.memory.prefetch"):
         assert await facade.prefetch("q") == ""
     with memory_tracer.tracer.start_as_current_span("tool.external_memory_search"):
         assert await facade.prefetch("q") == ""
-    ended = memory_tracer.tracer.start_span("search_memory")
+    ended = memory_tracer.tracer.start_span("jiuwen.memory.prefetch")
     ended.end()
     with trace.use_span(ended, end_on_exit=False):
         assert await facade.prefetch("q") == ""

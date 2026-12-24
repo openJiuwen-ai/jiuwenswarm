@@ -15,6 +15,7 @@ from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.extensions.observability import span_context
 from openjiuwen.extensions.observability.config import ObservabilityConfig
 from openjiuwen.extensions.observability.semconv import (
+    GEN_AI_OPERATION_NAME,
     GEN_AI_TOOL_CALL_ARGUMENTS,
     OJ_AGENT_MODE,
     OJ_REQUEST_ID,
@@ -264,7 +265,9 @@ async def test_real_agent_search_and_late_sync_are_queryable_by_request(tmp_path
         spans = _spans_for(exporter, root)
         tools = [span for span in spans if span.name == "tool.external_memory_search"]
         assert len(tools) == int(rid == "A")
-        expected = {"search_memory": "jiuwen.memory.prefetch.result", "jiuwen.memory.sync_turn": "ack"}
+        (prefetch,) = [s for s in spans if s.name in ("jiuwen.memory.prefetch", "search_memory")]
+        assert prefetch.attributes[GEN_AI_OPERATION_NAME] == "search_memory"
+        expected = {prefetch.name: "jiuwen.memory.prefetch.result", "jiuwen.memory.sync_turn": "ack"}
         if tools:
             _assert_recall(tools[0])
             expected.update({"vector_search": "lookup", tools[0].name: "jiuwen.memory.filtered"})
@@ -272,7 +275,7 @@ async def test_real_agent_search_and_late_sync_are_queryable_by_request(tmp_path
             (span,) = [item for item in spans if item.name == name]
             if name == "vector_search":
                 assert span.parent == tools[0].context
-            elif name in ("search_memory", "jiuwen.memory.sync_turn"):
+            elif name in (prefetch.name, "jiuwen.memory.sync_turn"):
                 assert span.parent == root.context
             _assert_request(span, rid, sid)
             if name == "jiuwen.memory.sync_turn" and rid == "A":
