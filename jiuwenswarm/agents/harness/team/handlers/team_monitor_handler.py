@@ -664,6 +664,19 @@ class TeamMonitorHandler(BaseMonitorHandler):
         ]
 
     @staticmethod
+    async def get_team_leader_member_name_from_db(team_name: str) -> str:
+        """Return the authoritative ``team.leader_member_name`` for ``team_name``."""
+        if not team_name:
+            return ""
+        db = _open_team_runtime_db()
+        if db is None:
+            return ""
+
+        await db.initialize()
+        team_info = await db.team.get_team(team_name)
+        return str(getattr(team_info, "leader_member_name", "") or "").strip()
+
+    @staticmethod
     async def get_message_delivery_states(session_id: str, team_name: str, message_ids: list[str]) -> list[dict]:
         """Read the requested delivery states in the selected session and team.
 

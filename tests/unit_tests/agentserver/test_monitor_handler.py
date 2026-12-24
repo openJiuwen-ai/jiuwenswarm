@@ -1402,6 +1402,50 @@ async def test_get_member_list_from_db_uses_runtime_database_config() -> None:
     assert listed[0]["member_id"] == "worker-1"
 
 
+@pytest.mark.anyio
+async def test_get_team_leader_member_name_from_db_reads_team_row() -> None:
+    from unittest.mock import patch
+
+    from openjiuwen.agent_teams.tools.database.config import DatabaseConfig
+
+    runtime_db = DatabaseConfig(
+        db_type="postgresql",
+        connection_string="postgresql+asyncpg://postgres:pw@db.internal:5432/gw",
+    )
+    shared = SimpleNamespace(
+        initialize=AsyncMock(),
+        team=SimpleNamespace(
+            get_team=AsyncMock(
+                return_value=SimpleNamespace(leader_member_name=" custom_leader ")
+            )
+        ),
+    )
+    opened: list[object] = []
+
+    def _open(config):
+        opened.append(config)
+        return shared
+
+    with (
+        patch(
+            "jiuwenswarm.agents.harness.team.config_loader.resolve_team_runtime_database_config",
+            return_value=runtime_db,
+        ),
+        patch(
+            "openjiuwen.agent_teams.spawn.shared_resources.get_shared_db",
+            side_effect=_open,
+        ),
+    ):
+        leader_name = await TeamMonitorHandler.get_team_leader_member_name_from_db(
+            "team-1"
+        )
+
+    assert leader_name == "custom_leader"
+    assert opened == [runtime_db]
+    shared.initialize.assert_awaited_once()
+    shared.team.get_team.assert_awaited_once_with("team-1")
+
+
 class _EndingMonitor:
     """Monitor whose event stream ends without the handler calling stop()."""
 

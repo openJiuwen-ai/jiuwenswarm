@@ -237,6 +237,11 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
         ],
     )
     monkeypatch.setattr(TeamMonitorHandler, "get_member_list_from_db", read_members)
+    monkeypatch.setattr(
+        TeamMonitorHandler,
+        "get_team_leader_member_name_from_db",
+        AsyncMock(return_value=""),
+    )
 
     previous = host_services.install_runtime_push_handler(deliver_push)
     try:
@@ -244,7 +249,7 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
     finally:
         host_services.restore_runtime_push_handler(deliver_push, previous)
 
-    read_members.assert_awaited_once_with("team-a")
+    read_members.assert_awaited_once_with("team-a", exclude_leader=True)
     assert gateway_observer.cancelled()
     assert observer.empty()
     assert sent_messages.await_count == 6
@@ -296,6 +301,11 @@ async def test_pause_completion_pushes_members_when_a_history_write_fails(
     )
     members = [{"member_id": "writer", "status": "paused"}, {"member_id": "reviewer", "status": "paused"}]
     monkeypatch.setattr(TeamMonitorHandler, "get_member_list_from_db", AsyncMock(return_value=members))
+    monkeypatch.setattr(
+        TeamMonitorHandler,
+        "get_team_leader_member_name_from_db",
+        AsyncMock(return_value=""),
+    )
 
     await adapter.publish_pause_completed("session-a", generation=2, channel_id="web")
 
@@ -505,22 +515,28 @@ async def test_pause_completion_replays_leader_cancelled_to_idle_chain(
         "get_session_metadata_async",
         AsyncMock(return_value={"team_name": "team-a"}),
     )
+    read_members = AsyncMock(return_value=[])
+    monkeypatch.setattr(TeamMonitorHandler, "get_member_list_from_db", read_members)
     monkeypatch.setattr(
         TeamMonitorHandler,
-        "get_member_list_from_db",
-        AsyncMock(return_value=[
-            {"member_id": "team-leader", "status": "busy", "execution_status": "idle"},
-        ]),
+        "get_team_leader_member_name_from_db",
+        AsyncMock(return_value="custom-leader"),
     )
 
     await adapter.publish_pause_completed("session-a", generation=2, channel_id="web")
 
+    read_members.assert_awaited_once_with("team-a", exclude_leader=True)
     events = [call.args[1] for call in push_event.await_args_list]
-    assert [
-        event["event"]["new_status"]
-        for event in events
-        if event["event_type"] == "team.member"
-    ] == ["cancelled", "idle"]
+    member_events = [
+        event for event in events if event["event_type"] == "team.member"
+    ]
+    assert [event["event"]["new_status"] for event in member_events] == [
+        "cancelled",
+        "idle",
+    ]
+    assert {event["event"]["member_id"] for event in member_events} == {
+        "custom-leader",
+    }
     assert events[-1]["event_type"] == "chat.processing_status"
 
 

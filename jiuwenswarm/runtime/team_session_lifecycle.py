@@ -322,12 +322,10 @@ class TeamSessionLifecycleAdapter:
         if not team_name:
             return
 
-        members = await TeamMonitorHandler.get_member_list_from_db(team_name)
-        leader_present = False
+        members = await TeamMonitorHandler.get_member_list_from_db(
+            team_name, exclude_leader=True
+        )
         for member in members or ():
-            if member["member_id"] == "team-leader":
-                leader_present = True
-                continue
             if member["status"] != MemberStatus.PAUSED.value:
                 continue
             event = {
@@ -392,7 +390,10 @@ class TeamSessionLifecycleAdapter:
                     member["member_id"],
                 )
 
-        if not leader_present:
+        leader_id = (
+            await TeamMonitorHandler.get_team_leader_member_name_from_db(team_name)
+        ).strip()
+        if not leader_id:
             return
         # Core quiesces its transport subscription before pausing the round, so
         # the leader's own cancellation transitions may never reach the monitor.
@@ -405,7 +406,7 @@ class TeamSessionLifecycleAdapter:
                 "event": {
                     "type": "team.member.execution_changed",
                     "team_id": team_name,
-                    "member_id": "team-leader",
+                    "member_id": leader_id,
                     "new_status": execution,
                 },
             }
