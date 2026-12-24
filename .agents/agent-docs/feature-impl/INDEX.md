@@ -2,6 +2,8 @@
 title: 实施与决策 F索引
 author: yangzequ
 author_email: yangzequ1@huawei.com
+author: huangyuzhe
+author_email: huangyuzhe6@huawei.com
 generated: true
 ---
 
@@ -65,3 +67,21 @@ generated: true
 |---|---|---|---|---|
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [model-management](#module-model-management) |
+| [web-ui](#module-web-ui) |
+
+<a id="module-model-management"></a>
+
+## model-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
+
+<a id="module-web-ui"></a>
+
+## web-ui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
