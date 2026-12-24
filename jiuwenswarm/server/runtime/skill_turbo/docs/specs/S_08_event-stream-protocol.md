@@ -207,7 +207,6 @@ call_llm / stream_llm
 | `task.complete` | task_id, status="completed"/"failed", duration_ms, error? | `_build_task_complete_event` + `_after_subplan_execute`（业务失败 `export_status=failed` / `status=error` 也标 failed） | 先 flush deferred start 再入队 | 同上；FIFO 禁 OOB |
 | `task.update` | tasks[全量快照(深拷贝,按 index 排序)], total/completed/in_progress/pending/failed_tasks, parent_request_id, timestamp | `build_task_update_event` / `_emit_task_update_event` | 单次调用内降级后固定 FIFO | 按入口选择节点或加速器快照，再按不变量 5、16 判断是否发送及选择通道 |
 | `fallback.started` / `fallback.finished` | node_name, error?, timestamp | fallback_handler `_fallback_stream_impl` | 与 chat 流 FIFO | 原样转发（不在 skip / 映射集） |
-| 降级期间的 `chat.tool_update` | tool_name=skill_acceleration_exec, tool_call_id=外层调用 ID, status=in_progress | FallbackProgressRail | 模型或工具调用完成时写主会话 FIFO | 仅更新外层工具，不带参数、正文或子代理结果 |
 | complete 帧 | payload=None, is_complete=True | `_make_complete_chunk` | 每条非 raise 终态路径最后一帧 | 流结束信号 |
 
 ### 事件类型全集 · 通道 B（session.write_stream → drain 归一）
@@ -225,8 +224,13 @@ call_llm / stream_llm
 
 ### adapter / 外层侧事件
 
+[[S_07]] 中的 `FallbackProgressRail` 将 `OutputSchema(type="tool_update")` 直接写入外层主会话。
+adapter 的 `_parse_stream_chunk` 将其归一为 `chat.tool_update`。该路径不经过 Turbo 内部的
+session 排水、executor 缓冲或工具层的 skip 集和 `_prepare_parent_stream_output` 反向映射。
+
 | event_type | 产生点 | 语义 |
 |---|---|---|
+| 降级期间的 `chat.tool_update` | FallbackProgressRail 在模型或工具调用完成后写入主会话 | 沿用 `skill_acceleration_exec` 的外层 `tool_call_id`，状态为 `in_progress`，不带参数、正文或子代理结果 |
 | `chat.tool_call(pending_approval)` + `chat.tool_update` + `chat.ask_user_question` | harness `__interaction__` 转换（外层 tool_call_id 对齐） | HITL 三件套前两帧 |
 | `chat.invocation_paused` | adapter 流末 `hitl_pending_stream`（is_complete=True） | 暂停终结帧；gateway 转 is_final=False in_progress |
 | `llm_output`（交付总结） | DeliverySummaryRail（priority=79，外层 tool_result 之后） | 交付骨架唯一出口 |
