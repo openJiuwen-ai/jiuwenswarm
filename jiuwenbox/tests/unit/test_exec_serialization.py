@@ -179,6 +179,7 @@ def test_exec_request_execution_mode_validation() -> None:
 
 @pytest.mark.asyncio
 async def test_delete_and_recreate_same_id_keeps_exec_serialized(tmp_path) -> None:
+    """Deleting and recreating a sandbox ID must reuse the same exec lock."""
     runtime = FakeRuntime()
     runtime.gates["sb-a"] = asyncio.Event()
     runtime.started["sb-a"] = asyncio.Event()
