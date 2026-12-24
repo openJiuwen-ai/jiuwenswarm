@@ -362,7 +362,7 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
     from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
     from jiuwenswarm.common.schema.message import Message
     from agent_gateway.message_handler.message_handler import MessageHandler
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+    from agent_gateway.southbound.data.websocket import WebSocketConnection
     from tests._support.null_session_login_bindings import NullSessionLoginBindings
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.runtime.events import RuntimeEvent
@@ -453,7 +453,7 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    client = WebSocketAgentServerClient()
+    client = WebSocketConnection()
     monkeypatch.setattr(MessageHandler, "_instance", None)
     gateway = MessageHandler(client, session_login_bindings=NullSessionLoginBindings())
     gateway._sync_agentos_cron_jobs = AsyncMock()
