@@ -178,6 +178,16 @@ class ManagementRequests:
         handler_name = _SKILL_ROUTES[request.req_method]
         handler = getattr(self._host._skill_manager, handler_name)
         try:
+            from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+                SKILL_SOURCE_PLAZA_HANDLERS,
+                ensure_enterprise_skill_sources_for_request,
+            )
+
+            if handler_name in SKILL_SOURCE_PLAZA_HANDLERS:
+                await ensure_enterprise_skill_sources_for_request(
+                    self._host._skill_manager,
+                    request,
+                )
             params = dict(request.params) if isinstance(request.params, dict) else {}
             # Identity lives on request.metadata (not business params). Source
             # SPI builders read it via params["_request_metadata"].
