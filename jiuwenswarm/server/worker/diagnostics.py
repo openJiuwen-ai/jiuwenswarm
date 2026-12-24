@@ -106,6 +106,17 @@ def disable_worker_diagnostics() -> None:
 atexit.register(disable_worker_diagnostics)
 
 
+def _run_stall_sampler() -> None:
+    """Release only this sampler's registration when its loop exits."""
+    global _stall_thread
+    try:
+        _watch_stalls()
+    finally:
+        with _stall_changed:
+            if _stall_thread is threading.current_thread():
+                _stall_thread = None
+
+
 def _watch_stalls() -> None:
     """Serialize file maintenance and one-shot dumps off the heartbeat path."""
     global _last_arm
@@ -137,7 +148,7 @@ def _watch_stalls() -> None:
                 continue
         try:
             _write_stall_diagnostics(fd, check_size=check_size)
-        except (OSError, ValueError, RuntimeError):
+        except Exception:  # noqa: BLE001 - a failed sample must not stop later dumps
             logging.getLogger(__name__).warning("[Worker] could not write fault diagnostics", exc_info=True)
 
 
@@ -163,16 +174,18 @@ def arm_stall_dump(*, beat_age: float | None = None) -> None:
         return
     with _stall_changed:
         now = time.monotonic()
-        if not _enabled or (_last_arm is not None and now - _last_arm < interval):
+        if not _enabled:
             return
-        if _stall_thread is None:
+        if _stall_thread is None or not _stall_thread.is_alive():
             try:
-                thread = threading.Thread(target=_watch_stalls, name="worker-stall-dump", daemon=True)
+                thread = threading.Thread(target=_run_stall_sampler, name="worker-stall-dump", daemon=True)
                 thread.start()
             except (OSError, RuntimeError):
                 logging.getLogger(__name__).warning("[Worker] could not start fault diagnostics", exc_info=True)
                 return
             _stall_thread = thread
+        elif _last_arm is not None and now - _last_arm < interval:
+            return
         _last_arm = now
         _stall_changed.notify()
 
