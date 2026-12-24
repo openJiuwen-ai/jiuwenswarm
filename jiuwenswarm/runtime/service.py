@@ -2449,7 +2449,7 @@ class AgentRuntime:
         plan_state_ready = False
         execution_error: Exception | None = None
         cancellation: asyncio.CancelledError | None = None
-        readonly_goal_get = self._is_readonly_goal_get_request(request)
+        readonly_session = self._is_readonly_session_request(request)
         stateless = self._is_stateless_method_request(request)
         try:
             if activity_participants:
@@ -2476,7 +2476,7 @@ class AgentRuntime:
                 agent = await self._get_stateless_agent(channel_id)
             else:
                 prepare_kwargs: dict[str, Any] = {
-                    "sync_metadata": not readonly_goal_get
+                    "sync_metadata": not readonly_session
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
@@ -2490,7 +2490,7 @@ class AgentRuntime:
                 self._session_coordinator.bind_agent(
                     request.session_id or "default", request.request_id, agent,
                 )
-                if not readonly_goal_get and channel_id != "ag-ui":
+                if not readonly_session and channel_id != "ag-ui":
                     plan_result = await self._plan_controller.ensure_state(
                         request,
                         mode,
@@ -3275,7 +3275,7 @@ class AgentRuntime:
         foreground_started = False
         admission_started = False
         agent: Any = None
-        readonly_goal_get = self._is_readonly_goal_get_request(request)
+        readonly_session = self._is_readonly_session_request(request)
         stateless = self._is_stateless_method_request(request)
         error: Exception | None = None
         cancellation: asyncio.CancelledError | None = None
@@ -3317,7 +3317,7 @@ class AgentRuntime:
                 agent = await self._get_stateless_agent(channel_id)
             else:
                 prepare_kwargs: dict[str, Any] = {
-                    "sync_metadata": not readonly_goal_get
+                    "sync_metadata": not readonly_session
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
@@ -3331,7 +3331,7 @@ class AgentRuntime:
                 self._session_coordinator.bind_agent(
                     request.session_id or "default", request.request_id, agent,
                 )
-                if not readonly_goal_get and channel_id != "ag-ui":
+                if not readonly_session and channel_id != "ag-ui":
                     plan_result = await self._plan_controller.ensure_state(
                         request,
                         mode,
@@ -5850,7 +5850,12 @@ class AgentRuntime:
         return is_stateless_method_request(request)
 
     @staticmethod
-    def _is_readonly_goal_get_request(request: AgentRequest) -> bool:
+    def _is_readonly_session_request(request: AgentRequest) -> bool:
+        if request.req_method == ReqMethod.SESSION_ASSETS_LIST:
+            from jiuwenswarm.common.edition import is_enterprise
+
+            # Enterprise HTTP loads assets on session open, before ownership is confirmed.
+            return is_enterprise()
         if request.req_method != ReqMethod.COMMAND_GOAL:
             return False
         params = request.params if isinstance(request.params, dict) else {}
