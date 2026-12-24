@@ -1088,7 +1088,7 @@ documents:
       - quota-management
       reason: 故障历史追加前的企业工作区配额门禁；公共 Worker 故障处理保留。
   bugfix/observability/B_20261124_1602_issue-4327-observability.md:
-    source_sha256: ddea6372bb95ee2b9969ba2028817b4062bf285a6cbbd564ab48ded1e131b499
+    source_sha256: 05ef57cd18550600623955f947e5d9552f3a6751b406ffc9fbc23f1426d43a0a
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1442,8 +1442,8 @@ documents:
     - targets:
       - enterprise-policy
       reason: 提案中的企业模板优先与加载回退部分，保留提案状态。
-  features/F_20261027_1843_ttse-plugin-rail.md:
-    source_sha256: bbd1cf2cc5d1fbf75f657b2498a2c7bc94b19daf2567fa50a9bf91d6d7fe5d71
+  feature-impl/F_20261027_1843_ttse-plugin-rail.md:
+    source_sha256: 6f2e1639ee462929db027f1ba70848f82d577e0f44c85f50e55ea36186e4984a
     references:
       jiuwenswarm/resources/plugins/ttse:
         disposition: not-applicable
@@ -1475,8 +1475,8 @@ documents:
         targets:
         - web-gateway
         reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
-  features/F_20261103_1124_sdk-web-retrieval.md:
-    source_sha256: 6709e4218e6b8b2cd1e11166a11438a6525687d220b154f30e9395d92d77f256
+  feature-impl/F_20261103_1124_sdk-web-retrieval.md:
+    source_sha256: 56cb13f8c8132af070774fc983c2694bc6bc097237f9a64ded7e73998e151eb9
     references:
       jiuwenswarm/resources:
         disposition: not-applicable
@@ -1492,8 +1492,8 @@ documents:
         disposition: not-applicable
         targets: []
         reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261104_1225_npc-team-member-sessions.md:
-    source_sha256: e0369d555c283f2fb9d90eaffbd8387a838a538817e02250bbbce7c0633ae0f2
+  feature-impl/F_20261104_1225_npc-team-member-sessions.md:
+    source_sha256: 6cf4f1b71ad0a067eeb5a5ff4b1eefe695e6e539293186623f9aec97a664a8e2
     references:
       jiuwenswarm/runtime:
         disposition: mapped
@@ -1531,8 +1531,8 @@ documents:
         targets:
         - model-management
         reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
-  features/F_20261111_1528_unified-observability-config.md:
-    source_sha256: d771a76ccadad25c1548c63512e3d36e4ce3bc53ba4f02f8a2c153336d2e2d0a
+  feature-impl/F_20261111_1528_unified-observability-config.md:
+    source_sha256: e9a5ec732917d31642c916af7bf295a05ab6babe0dce7eb738903faf42dfc76f
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1552,8 +1552,8 @@ documents:
         disposition: not-applicable
         targets: []
         reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261111_1755_team-leader-goal.md:
-    source_sha256: 24714a7f0574076e3830be09ec6d89bbb92407169266e91254790aec15ff9626
+  feature-impl/F_20261111_1755_team-goal-config_team-leader-goal.md:
+    source_sha256: 06398ae997a6fd03d1fac73fe7ad6afedf7df300bc5b4ef291515f2c795d05a6
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1572,8 +1572,8 @@ documents:
         disposition: not-applicable
         targets: []
         reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261116_1710_web-session-mode-switch.md:
-    source_sha256: 71372e53a27faef2a11ad1fa211afe63fb7c2d03273ca1c8bdfe7846651839e8
+  feature-impl/F_20261116_1710_web-session-mode-switch.md:
+    source_sha256: 4eb01bac0705dfff1177f7ee207c930aeed60c5b468067b55f79b6684d449d8e
     references:
       jiuwenswarm/runtime:
         disposition: mapped
@@ -1588,8 +1588,8 @@ documents:
         - agent-runtime
         - session-management
         reason: 会话内模式状态切换明确属于现有 Runtime 执行及会话状态管理。
-  features/F_20261116_2021_local-req-method.md:
-    source_sha256: 3010e541fe091aa34c0dc620555e2ebafc2ed153ce953ed2759458f9b061e0b3
+  feature-impl/F_20261116_2021_local-req-method.md:
+    source_sha256: cc75e437b18ede1088f44d54951105affc6b68f1ec7be17d208e754ab5e7b1c0
     references:
       jiuwenswarm/common/schema:
         disposition: mapped
@@ -1629,8 +1629,8 @@ documents:
     - targets:
       - enterprise-access
       reason: 企业安装与项目绑定的已认证所有者约束；应用市场实现仍归 app-market。
-  features/F_20261119_1624_beta3-extensions-develop-port.md:
-    source_sha256: cd1a39f991f7ef378eeb3cf125560a355fff7cd1b66e2478947b7cf8a1232443
+  feature-impl/F_20261119_1624_beta3-extensions-develop-port.md:
+    source_sha256: ceb755940fd144c05febec7692b251805245e1034efff328ba6983f6a91b1b6d
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped
@@ -1687,8 +1687,8 @@ documents:
       - work-agent
       - code-agent
       reason: OPT-08：正文明确约定 Work/Code 的模式装配与共同契约，补充具体模式关联；原公共运行、Code、插件运行及其他历史关联均保留，不按适配器目录推广归属。
-  features/F_20261123_1801_team-worker-automatic-recovery.md:
-    source_sha256: 06d837f70580afb88e0a3dc2689cfbda4c554b1e6ad0965af7dfa7cad5e44586
+  feature-impl/F_20261123_1801_team-worker-automatic-recovery.md:
+    source_sha256: 1ea92a3f3b307f20cc81d99f93521c094448147eec8c767050b824477f67bb02
     references:
       jiuwenswarm/runtime:
         disposition: mapped
@@ -1722,8 +1722,8 @@ documents:
         disposition: not-applicable
         targets: []
         reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
-  features/F_20261125_1245_memory-portal-team-migration.md:
-    source_sha256: cb67321a2c30464589a966960074f28a489718f73662f4c307bcd0ed81cd78ff
+  feature-impl/F_20261125_1245_memory-portal-team-migration.md:
+    source_sha256: 491244ba31a09588ee05aa36c16f49cf8acd472ac3dd35673eb3f05650ae6c75
     references:
       jiuwenswarm/common/config_panel:
         disposition: mapped
@@ -1745,8 +1745,8 @@ documents:
         disposition: mapped
         targets: *id003
         reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
-  features/F_20261127_1419_enterprise-swarmflow-policy.md:
-    source_sha256: a3475cec38bc2ef032a10a3b70e49c73099e3ff20c75516906448ff971683b63
+  feature-impl/F_20261127_1419_enterprise-swarmflow-policy.md:
+    source_sha256: db4bc35d6837ef54d2f1611027ff8ef16f16ee6eed2bcb758c902cb616d229e7
     references:
       jiuwenswarm:
         disposition: mapped
@@ -1759,8 +1759,8 @@ documents:
       - enterprise-team
       - quota-management
       reason: 企业 Swarmflow 策略来源、模板套用、门禁与预算封顶。
-  features/F_20261129_2306_host-plugin-panel-auto-open.md:
-    source_sha256: 0daf856b335131343901ee51c575ec4a223e940f52c60021abf3ea45e1ecdd7f
+  feature-impl/F_20261129_2306_host-plugin-panel-auto-open.md:
+    source_sha256: 6203c19dddb41d47e88fb65d3bb9f35013ab92dd183843ee570d2abceaa33b30
     references:
       jiuwenswarm/extensions_v2/webui:
         disposition: mapped
@@ -1790,8 +1790,8 @@ documents:
         disposition: not-applicable
         targets: []
         reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261201_1515_enterprise-link-mtls.md:
-    source_sha256: a94e5749962f3bfeccdb7e93e2db326b94a2909a74a1a8daa8bc46e0cb3aa835
+  feature-impl/F_20261201_1515_enterprise-link-mtls.md:
+    source_sha256: ff575dd7f8d9d7ccac52416bcfb0cd9592d37f7503a86b8af5f691878d808522
     references:
       docker/jiuwenswarm-ee:
         disposition: not-applicable
@@ -1899,8 +1899,8 @@ documents:
     - targets:
       - enterprise-skills
       reason: 批量卸载中的企业 HTTP 接入部分；公共 SkillManager 保留原归属。
-  features/F_20261204_1150_tool-call-timeout.md:
-    source_sha256: 31b1fdeb1514f30e6e4046cc5c386100b6c5b68b660630d99ff6c8ff87b6d199
+  feature-impl/F_20261204_1150_tool-call-timeout.md:
+    source_sha256: f427d990d394988a5769a3c66366c9b20462ac0a536c09ffba567c21439c89d9
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1992,8 +1992,8 @@ documents:
         disposition: mapped
         targets: *id005
         reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
-  features/app-market-implementation.md:
-    source_sha256: b0f8736c04dcaba2901561df4e329f529ff968dff3fa68192ce8121a4c73eadb
+  feature-impl/F_20261103_1106_app-market-containers-and-editing.md:
+    source_sha256: a6760a07835a8831975fd4315981badbb8fdeec8b22b922cf889926780a43f11
     references:
       jiuwenswarm/channels/desktop/electron:
         disposition: mapped
@@ -2003,8 +2003,8 @@ documents:
         disposition: mapped
         targets: *id009
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
-  features/app-role-session.md:
-    source_sha256: e7128701bc824f4cfdcb9a0e9cc4c1f8c9a5f670a4660f50889975e5d38fed0e
+  feature-impl/F_20261103_1501_app-role-session.md:
+    source_sha256: 6e78bbeec7ba9285f89d552b7f7c262562d719ed39107a1623c94d08c1b46928
     references:
       jiuwenswarm/runtime:
         disposition: mapped
@@ -2056,7 +2056,7 @@ documents:
         reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
           runtime 根目录视为单一全局别名。
   specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md:
-    source_sha256: 9da2e7b071cd842b1de7de302bab38f6ed1874b792ee56837b497d7d28930259
+    source_sha256: cdfb5f5724c5a21fa4a85d3602b9e1ffea588169498e29a43ca45b07a3bf8ffb
     references:
       jiuwenswarm/common/config_panel:
         disposition: mapped
