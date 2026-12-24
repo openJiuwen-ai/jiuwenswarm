@@ -70,3 +70,11 @@ def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
         # 投影必须透传，否则 Web/网关消费方永远拿不到，标记只在后端日志生效。
         "metadata_corrupted": bool(meta.get("metadata_corrupted", False)),
     }
+
+
+def to_session_list_item(meta: dict[str, Any], *, raw: bool = False) -> dict[str, Any]:
+    """Include stored tags in session lists while preserving the TUI's raw fields."""
+    item = meta.copy() if raw else to_session_info(meta)
+    tags = meta.get("tags")
+    item["tags"] = tags.copy() if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags) else []
+    return item

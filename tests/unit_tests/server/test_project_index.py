@@ -40,6 +40,9 @@ def _views() -> tuple:
 
 
 def test_cold_build_then_page_only(root, monkeypatch):
+    for sid, tags in (("b", ["待处理", "Review"]), ("p", ["Pinned"])):
+        path = paths.get_agent_sessions_dir() / sid / "metadata.json"
+        lc.atomic_json(path, {**json.loads(path.read_bytes()), "tags": tags})
     with monkeypatch.context() as patch:
         patch.setattr(idx, "_rows", lambda directory: None)
         reference = _views()
@@ -51,6 +54,9 @@ def test_cold_build_then_page_only(root, monkeypatch):
     assert _views() == reference
     assert reference[3][0]["total"] == 2
     assert reference[3][0]["sessions"][0]["session_id"] == "b"
+    assert reference[2]["sessions"][0]["tags"] == ["Pinned"]
+    assert reference[3][0]["sessions"][0]["tags"] == ["待处理", "Review"]
+    assert reference[4][0]["sessions"][0]["tags"] == []
 
 
 def test_dirty_updates_and_logical_deletion(root, monkeypatch):

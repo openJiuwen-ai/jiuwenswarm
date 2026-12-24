@@ -97,12 +97,13 @@ Used by `ProjectInfo.git` and Git status-style responses.
 
 ### SessionInfo
 
-Returned by `project.get_sessions` / `project.pinned_sessions`.
+For Web clients, `project.get_sessions`, `project.pinned_sessions` and `session.list` return this structure for each session. It omits internal fields such as `delivery_context` and `channel_metadata` from `metadata.json`.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `session_id` | string | Unique session ID |
 | `title` | string | Session title |
+| `tags` | string[] | Session tags in stored order. Sessions without tags return `[]`. |
 | `created_at` | number | Creation timestamp |
 | `last_message_at` | number | Last message timestamp |
 | `message_count` | integer | Message count |
