@@ -31,8 +31,12 @@ def to_session_info(meta: dict[str, Any], *, for_tui: bool = False) -> dict[str,
     """Return public session fields, retaining the original metadata fields for TUI."""
     stored_tags = meta.get("tags")
     tags = []
-    if isinstance(stored_tags, list) and all(isinstance(tag, str) for tag in stored_tags):
-        tags = stored_tags.copy()
+    if isinstance(stored_tags, list) and stored_tags:
+        # Avoid loading the extension event types for untagged sessions.
+        from jiuwenswarm.extensions_v2.event_types.session_tags import valid_tags
+
+        if valid_tags(stored_tags):
+            tags = stored_tags.copy()
     if for_tui:
         return {**meta, "tags": tags}
 
