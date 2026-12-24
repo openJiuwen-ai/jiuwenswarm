@@ -195,6 +195,7 @@ async def test_delete_and_recreate_same_id_keeps_exec_serialized(tmp_path) -> No
     assert ref.phase.value == "ready"
     runtime.started["sb-a"] = asyncio.Event()
 
+    # The recreated sandbox must reuse the original lock and wait for first.
     second = asyncio.create_task(
         manager.exec_in_sandbox("sb-a", SandboxExecRequest(command=["second"])),
     )
