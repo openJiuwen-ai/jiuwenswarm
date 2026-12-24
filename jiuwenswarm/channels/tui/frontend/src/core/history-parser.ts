@@ -940,6 +940,14 @@ export function coalesceToolGroupEntries(entries: HistoryItem[]): HistoryItem[] 
   }
 
   // 重建条目列表
+  // 历史条目可达上万条、其中大半是 tool_group，这里必须用 Map 反查下标：
+  // 早先用 `toolGroupIndices.indexOf(i)` 是 O(toolGroups) 的线性扫，整体退化成 O(n²)，
+  // 实测 16980 个 tool_group 时单次调用 ~165ms，且每次 history flush 都会重跑。
+  const groupIndexByEntryIndex = new Map<number, number>();
+  for (let k = 0; k < toolGroupIndices.length; k++) {
+    groupIndexByEntryIndex.set(toolGroupIndices[k]!, k);
+  }
+
   const result: HistoryItem[] = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
@@ -948,8 +956,8 @@ export function coalesceToolGroupEntries(entries: HistoryItem[]): HistoryItem[] 
       continue;
     }
 
-    const toolGroupIndex = toolGroupIndices.indexOf(i);
-    if (toolGroupIndex === -1) {
+    const toolGroupIndex = groupIndexByEntryIndex.get(i);
+    if (toolGroupIndex === undefined) {
       result.push(entry);
       continue;
     }
