@@ -955,7 +955,11 @@ class SandboxManager:
                 self._mark_active(current)
 
     def _exec_lock_for(self, sandbox_id: str) -> asyncio.Lock:
-        """Return the per-sandbox execution lock, creating it lazily on the loop."""
+        """Return the per-sandbox execution lock, creating it lazily on the loop.
+
+        Entries are retained across delete/recreate so old and new executions
+        for the same sandbox_id continue to share the same lock.
+        """
         lock = self._exec_locks.get(sandbox_id)
         if lock is None:
             lock = asyncio.Lock()
