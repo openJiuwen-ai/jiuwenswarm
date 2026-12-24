@@ -2082,6 +2082,7 @@ def update_session_metadata(
     sync: bool = False,
     sync_write: bool = False,
     work_mode: str | None = None,
+    agent_memory_enabled: bool | None = None,
     session_equipment: dict[str, Any] | None = None,
     session_runtime_binding: dict[str, Any] | None = None,
     session_harness_checkpoint: dict[str, Any] | None = None,
@@ -2308,6 +2309,8 @@ def update_session_metadata(
         if touch_last_message_at:
             metadata["last_message_at"] = _current_timestamp()
 
+    if agent_memory_enabled is not None:
+        metadata["agent_memory_enabled"] = agent_memory_enabled
     if conversation_type == "chat" and session_type_from_metadata(metadata) == "group_chat":
         raise ValueError("a group session cannot be changed to ordinary chat")
     if conversation_type is not None:

@@ -31,9 +31,12 @@ from openjiuwen.core.extension.manifest import load_manifest
 from openjiuwen.core.extension.package_manager import PackageManager
 from openjiuwen.core.extension.versions import parse_version
 
+from jiuwenswarm.common.memory_config import bundled_memory_enabled, save_bundled_memory_enabled
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.extensions_v2.assembly import get_extension_manager
+from jiuwenswarm.extensions_v2.assembly import (
+    BUNDLED_MEMORY_ID, bundled_memory_root, get_extension_manager,
+)
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
 from jiuwenswarm.extensions_v2.config import resolve_examples_dir, resolve_install_dir
 from jiuwenswarm.extensions_v2.management import containers
@@ -240,6 +243,24 @@ class PackageManagementAdapter(GatewayAdapter):
             return _error_response(request, "Could not encode V2 package management result")
 
 
+def _bundled_memory_detail(manager: ExtensionManager, state: QueryResult, install_dir: Path) -> dict[str, Any]:
+    entry = entry_from_root(bundled_memory_root())
+    if entry is None:
+        raise PackageNotFound(BUNDLED_MEMORY_ID)
+    active = (manager.registry.runtime.get_active(BUNDLED_MEMORY_ID) is not None
+              and bundled_memory_enabled())
+    detail = project_detail(entry, state, install_dir=install_dir)
+    return {
+        **detail,
+        "source": "builtin",
+        "origin": "preset",
+        "installed": True,
+        "installedVersion": entry.version,
+        "active": active,
+        "enabled": active,
+        "canToggle": True,
+        "overallStatus": "enabled" if active else "disabled",
+    }
 def _in_use_message(error: Exception, locale: str) -> str | None:
     """Name the live consumer so the user can release it before removal."""
     if not isinstance(error, ExtensionFailure) or error.status.name != "EXTENSION_PACKAGE_IN_USE":
@@ -310,6 +331,19 @@ async def _dispatch(
     *,
     require_all_members: bool = False,
 ) -> dict[str, Any]:
+    if parsed.package_id == BUNDLED_MEMORY_ID:
+        if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+            if parsed.version:
+                raise ValueError("version is only supported for bundle packages")
+            enabled = parsed.enable is True
+            await asyncio.to_thread(save_bundled_memory_enabled, enabled)
+            return {"reports": [_success_report(BUNDLED_MEMORY_ID, "enable" if enabled else "disable")]}
+        if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
+            state = await manager.query()
+            return {"package": _bundled_memory_detail(manager, state, resolve_install_dir())}
+        if method in (ReqMethod.EXTENSIONS_V2_UNINSTALL.value, ReqMethod.EXTENSIONS_V2_RELOAD.value,
+                      ReqMethod.EXTENSIONS_V2_INSTALL.value):
+            raise PackageNotFound(parsed.package_id)
     if parsed.conflicts_only:
         return {
             "conflicts": await manager.conflict_snapshot(parsed.locale),
@@ -386,6 +420,12 @@ async def _dispatch(
                 if identity not in policy.reserved or card.get("installed"):
                     visible.append(card)
             packages = visible
+        packages = [
+            card for card in packages
+            if (card.get("packageId") or card.get("packageName") or card.get("id")) != BUNDLED_MEMORY_ID
+        ]
+        if parsed.scope == "mine":
+            packages.append(_bundled_memory_detail(manager, state, install_dir))
         return _finalize_system_catalog(packages, parsed, cache=cache, degraded=degraded)
     if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
         state = await manager.query()

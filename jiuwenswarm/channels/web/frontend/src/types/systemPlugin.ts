@@ -2,7 +2,7 @@ import type { LocalizedText } from './localized';
 
 export type { LocalizedText } from './localized';
 
-/** Where the card came from: bundled preset, installed locally or the SkillHub marketplace. */
+/** Whether the plugin ships with the app, is installed locally, or comes from SkillHub. */
 export type SystemPluginSource = 'builtin' | 'local' | 'hub';
 
 /** A standalone system plugin or a bundle that carries several members. */
@@ -27,6 +27,7 @@ export interface SystemPluginSummary {
   updateTime?: number;
   avatar: string | null;
   source?: SystemPluginSource;
+  canToggle?: boolean;
   origin?: 'hub' | 'user' | 'preset';
   kind?: SystemPluginKind;
   membersCount?: number;

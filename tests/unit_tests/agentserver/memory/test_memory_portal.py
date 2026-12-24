@@ -82,14 +82,16 @@ async def test_explicit_external_http_portal_keeps_existing_provider(config):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
-async def test_personal_local_portal_uses_operator_session(config, monkeypatch):
+async def test_personal_local_portal_uses_operator_session(config, monkeypatch, tmp_path):
     from unittest.mock import Mock, create_autospec
 
-    from jiuwen_memory_entry.local.home import resolve_home
+    from jiuwen_memory_entry.local.home import MemoryHome
     from jiuwen_memory_entry.local.portal_agents import operator_url
 
-    config['memory']['builtin']['jiuwen'].update(connection='local', install_id='jiuwenswarm-test')
+    home = MemoryHome(tmp_path / 'swarm-memory')
+    config['memory']['builtin']['jiuwen'].update(
+        mode='local', connection='local', install_id='jiuwenswarm-test', local_home=str(home.root),
+    )
     launch = create_autospec(
         operator_url,
         return_value='http://127.0.0.1:12345/portal/?tab=agents&source=swarm#access=operator-once',
@@ -112,7 +114,7 @@ async def test_personal_local_portal_uses_operator_session(config, monkeypatch):
         }
         assert provider.links == 0
         launch.assert_called_once_with(
-            resolve_home(),
+            home,
             target_install_id='jiuwenswarm-test',
             agent=agent_id,
         )

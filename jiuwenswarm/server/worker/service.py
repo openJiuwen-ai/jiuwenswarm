@@ -235,6 +235,14 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             if shutdown_conn is not None and fatal is None:
                 await shutdown_conn.send({"kind": KIND_SHUTDOWN_DONE, "ok": True})
         finally:
+            if fatal is not None:
+                # Dispatch/load timeouts bypass runtime.shutdown entirely.
+                from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+                try:
+                    local_memory_service.force_stop()
+                except Exception:
+                    logger.exception("[Worker] failed to stop owned LocalServer before forced exit")
             beat.close_tracking()
             if conn is not None:
                 await conn.close()

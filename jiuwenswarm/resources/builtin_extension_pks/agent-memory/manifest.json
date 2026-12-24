@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "agent-memory", "domain": "agentserver", "version": "2.0.0"},
+  "display": {
+    "name": {"zh": "记忆插件", "en": "Agent Memory"},
+    "description": {
+      "zh": "为 Work、Code 主 Agent 和 Team 成员召回相关记忆，从对话中提取可复用的信息，并提供搜索和写入记忆的工具。",
+      "en": "Recalls relevant memories for main Work and Code agents and Team members, extracts reusable information from conversations, and provides tools to search and save memories."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

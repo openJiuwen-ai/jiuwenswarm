@@ -8,7 +8,6 @@ import time
 from collections.abc import Iterable
 from concurrent.futures import Future
 from contextlib import closing
-from copy import deepcopy
 from dataclasses import dataclass, field
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -381,8 +380,10 @@ class ManagedMemoryHttp:
         self._revocation_lock = Lock()
         self._model_lock = Lock()
         self._model_queue_lock = Lock()
-        self._pending_model: tuple[_Listener | None, dict[str, Any]] | None = None
+        self._pending_model: tuple[_Listener, dict[str, Any]] | None = None
         self._model_worker: Thread | None = None
+        self._pending_local_model: dict[str, Any] | None = None
+        self._local_model_worker: Thread | None = None
         self._listener: _Listener | None = None
         self._portal_endpoint: PortalEndpoint | None = None
         self._closing: Future[None] | None = None
@@ -438,21 +439,87 @@ class ManagedMemoryHttp:
         return listener.identity_org, "", listener.identity_user
 
     def schedule_default_model(self, host_config: dict[str, Any]) -> None:
-        """Coalesce pending updates without waiting for Memory during chat reload."""
-        if not _default_model_settings(host_config):
+        """Coalesce model updates for the active managed or Local memory service."""
+        settings = _default_model_settings(host_config)
+        if not settings:
+            return
+        listener = self._listener
+        if listener is not None:
+            if listener.inherits_model:
+                with self._model_queue_lock:
+                    self._pending_model = (listener, settings)
+                    if self._model_worker is None:
+                        self._model_worker = Thread(target=self._drain_model_updates,
+                                                    name="managed-memory-model", daemon=True)
+                        try:
+                            self._model_worker.start()
+                        except Exception:
+                            self._model_worker = None
+                            self._pending_model = None
+                            raise
+            return
+        if not self._local_memory_sync_enabled(host_config):
             return
         with self._model_queue_lock:
-            # Connection resolution reads package configuration, so defer it too.
-            self._pending_model = (self._listener, deepcopy(host_config))
-            if self._model_worker is None:
-                self._model_worker = Thread(target=self._drain_model_updates,
-                                            name="managed-memory-model", daemon=True)
+            self._pending_local_model = settings
+            if self._local_model_worker is None:
+                self._local_model_worker = Thread(
+                    target=self._drain_local_model_updates,
+                    name="local-memory-model", daemon=True,
+                )
                 try:
-                    self._model_worker.start()
+                    self._local_model_worker.start()
                 except Exception:
-                    self._model_worker = None
-                    self._pending_model = None
+                    self._local_model_worker = None
+                    self._pending_local_model = None
                     raise
+
+    @staticmethod
+    def _local_memory_sync_enabled(host_config: dict[str, Any]) -> bool:
+        """Never start the Local service solely for model sync when its plugin is off."""
+        try:
+            from jiuwenswarm.agents.harness.common.memory.plugin import memory_plugin_default_enabled
+
+            if not memory_plugin_default_enabled():
+                return False
+            local = _bundled_local_access(host_config)
+            return local is not None and local["configured"] and local["supported"]
+        except (ImportError, KeyError, TypeError, ValueError):
+            return False
+
+    def _drain_local_model_updates(self) -> None:
+        while True:
+            with self._model_queue_lock:
+                settings = self._pending_local_model
+                self._pending_local_model = None
+                if settings is None:
+                    self._local_model_worker = None
+                    return
+            try:
+                self._sync_local_model_settings(settings)
+            except Exception as exc:  # noqa: BLE001 - Keep credentials out of logs.
+                logger.warning("Local memory model update failed (%s)", type(exc).__name__)
+
+    def _sync_local_model_settings(self, settings: dict[str, Any]) -> None:
+        host_config = get_config()
+        from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+            get_jiuwen_builtin_config, local_memory_install_id,
+        )
+        from jiuwen_memory_entry.local.client import ServiceClient
+        from jiuwen_memory_entry.local.discovery import ensure_service
+        from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
+        from jiuwen_memory_entry.local.install import swarm_installation_credentials_valid
+
+        if not self._local_memory_sync_enabled(host_config):
+            return
+        local = get_jiuwen_builtin_config(host_config)
+        install_id = local_memory_install_id(local)
+        home = MemoryHome(Path(local["home"]).expanduser().resolve()) if local.get("home") else resolve_home()
+        if not home.service_config.is_file() or not swarm_installation_credentials_valid(home, install_id):
+            return
+        token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
+        ServiceClient(ensure_service(home), token).update_model_defaults(settings)
+
 
     def _drain_model_updates(self) -> None:
         while True:
@@ -463,10 +530,7 @@ class ManagedMemoryHttp:
                     self._model_worker = None
                     return
             try:
-                if bundled_memory_uses_local(pending[1]):
-                    _sync_bundled_local_model(pending[1])
-                else:
-                    self._sync_model_settings(pending[0], _default_model_settings(pending[1]))
+                self._sync_model_settings(*pending)
             except Exception as exc:  # noqa: BLE001 - Isolate Memory failures and log only the exception type.
                 logger.warning("Memory default model update failed (%s)", type(exc).__name__)
 
@@ -679,33 +743,18 @@ class ManagedMemoryHttp:
 managed_memory_http = ManagedMemoryHttp()
 
 
-def _bundled_memory_plugin_settings(host: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-    from jiuwenswarm.server.runtime.extension_package_manager import (
-        bundled_memory_plugin_dir,
-        read_plugin_package_config,
-    )
-
-    package = read_plugin_package_config(bundled_memory_plugin_dir())
-    plugins = host.get("plugins", {})
-    overrides = plugins.get(MEMORY_PLUGIN_ID, {}) if isinstance(plugins, dict) else None
-    if not isinstance(overrides, dict):
-        raise ValueError("Plugin configuration must be a mapping")
-    return package, overrides
-
-
 def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
     """Resolve the same connection and identity options used by the bundled plugin."""
     from jiuwenswarm.agents.harness.common.memory.plugin import resolve_memory_plugin_options
 
-    return resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+    return resolve_memory_plugin_options(host)
 
 
 def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
     from jiuwenswarm.agents.harness.common.memory.plugin import memory_http_server_options
 
     host = get_config()
-    return host, memory_http_server_options(host, *_bundled_memory_plugin_settings(host))
+    return host, memory_http_server_options(host)
 
 
 async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
@@ -738,16 +787,14 @@ def _bundled_local_access(host: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
-        local_memory_install_id,
-        supports_local_memory,
+        get_jiuwen_builtin_config, local_memory_install_id, supports_local_memory,
     )
     from jiuwenswarm.agents.harness.common.memory.plugin import (
-        merge_memory_plugin_config,
+        mutable_config,
         plugin_uses_local_memory,
     )
 
-    package, overrides = _bundled_memory_plugin_settings(host)
-    settings = merge_memory_plugin_config(host, package, overrides)
+    settings = get_jiuwen_builtin_config(mutable_config(host))
     if not plugin_uses_local_memory(settings):
         return None
     return {
@@ -774,45 +821,14 @@ def bundled_memory_available(host: dict[str, Any]) -> bool:
     return uses_personal_memory_service() and managed_memory_http.status()["running"]
 
 
-def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
-    """Explain why the bundled memory plugin will not mount on this turn."""
-    if external_memory_enabled():
-        return "no valid external HTTP memory configuration"
-    local = _bundled_local_access(host)
-    if local is None:
-        return "the built-in memory HTTP service is not running"
-    if not local["configured"]:
-        return (
-            "memory.builtin.jiuwen.install_id is not configured; "
-            "run jiuwen-memory connect jiuwenswarm"
-        )
-    return "the installed jiuwenmemory package does not support Swarm Local memory"
-
-
 def start_bundled_memory_http() -> None:
     """Prepare Local credentials or start the legacy personal edition listener."""
     if uses_personal_memory_service():
         host, options = bundled_memory_http_config()
         if bundled_memory_uses_local(host):
-            connection = bundled_memory_plugin_options(host)
-            _sync_bundled_local_model(host, connection["install_id"])
-        else:
-            managed_memory_http.start(host, options)
-
-
-def _sync_bundled_local_model(host: dict[str, Any], install_id: str = "") -> None:
-    from jiuwenswarm.agents.harness.common.memory.local_connection import sync_local_memory_default_model
-
-    try:
-        if not install_id:
-            from jiuwenswarm.agents.harness.common.memory.plugin import memory_plugin_default_enabled
-
-            if not memory_plugin_default_enabled():
-                return
-            install_id = bundled_memory_plugin_options(host)["install_id"]
-        sync_local_memory_default_model(host, install_id)
-    except Exception as exc:  # Model failure must not disable an otherwise valid connection.
-        logger.warning("Local memory default model update failed (%s)", type(exc).__name__)
+            # The resident Worker's async owner starts Local after extensions load.
+            return
+        managed_memory_http.start(host, options)
 
 
 async def warm_bundled_memory_http() -> None:
@@ -838,10 +854,12 @@ async def warm_bundled_memory_http() -> None:
     if not memory_plugin_default_enabled():
         return
     host = get_config()
+    if bundled_memory_uses_local(host):
+        return
     provider = None
     try:
         options = await asyncio.to_thread(bundled_memory_plugin_options, host)
-        # Mirror the plugin Rail: select the builtin jiuwen memory and point it at the live listener.
+        # Use the same live listener as the system plugin.
         config = mutable_config(host)
         builtin = config.setdefault("memory", {}).setdefault("builtin", {})
         builtin["provider"] = "jiuwen"
@@ -877,13 +895,3 @@ async def warm_bundled_memory_http() -> None:
             await provider.shutdown()
         except Exception:  # noqa: BLE001 - cleanup must stay best effort
             logger.debug("Managed memory warm-up shutdown failed", exc_info=True)
-
-
-def public_memory_plugin_settings() -> dict[str, Any]:
-    try:
-        local = _bundled_local_access(get_config())
-        if local is not None:
-            return local
-    except ValueError:
-        logger.debug("Cannot resolve memory plugin settings for the status card")
-    return {"mode": "http", "managed_http": managed_memory_http.status()}

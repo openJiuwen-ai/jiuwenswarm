@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Verify JiuwenMemory tools and HTTP Portal in a frozen backend."""
+"""Verify JiuwenMemory tools, Portal, and the managed Local service in a frozen backend."""
 
 import argparse
 import asyncio
@@ -132,19 +132,19 @@ def verify_local_memory_bundle(root: Path, *, check_mcp: bool = False) -> None:
     home = MemoryHome(root / "local")
     init_home(
         home,
-        document_root=root / "documents",
+        document_root=home.root / "documents",
         model=ModelSettings(use_hashing_embedder=True),
+        swarm_managed=True,
     )
     if not home.service_config.is_file():
         raise RuntimeError("JiuwenMemory Local initialization did not create service.yaml")
     if not check_mcp:
         return
 
-    from jiuwen_memory_entry.local.cli import _stop
-    from jiuwen_memory_entry.local.discovery import ensure_service
     from jiuwen_memory_entry.local.hosts import HostInstall
     from jiuwen_memory_entry.local.install import step_connector, step_install_id, step_token
     from jiuwen_memory_entry.local.mcp_check import check_bridge
+    from jiuwen_memory_entry.local.swarm import SwarmLocalService
 
     # Prepare only an isolated service identity; never write a real host's configuration.
     install = step_install_id(
@@ -152,9 +152,10 @@ def verify_local_memory_bundle(root: Path, *, check_mcp: bool = False) -> None:
     )
     step_token(home, install)
     step_connector(home, install)
+    owner = SwarmLocalService(home)
     probe_error: BaseException | None = None
     try:
-        ensure_service(home)
+        owner.start()
         check_bridge(HostInstall(
             install_id=install.install_id, host="dsh", connector_id=install.connector_id,
             project=install.project, interpreter=sys.executable, memory_home=str(home.root),
@@ -164,8 +165,9 @@ def verify_local_memory_bundle(root: Path, *, check_mcp: bool = False) -> None:
         raise
     finally:
         try:
-            if _stop(home, force=True) != 0:
-                raise RuntimeError("JiuwenMemory bundle check could not stop its isolated service")
+            state = owner.close()["state"]
+            if state != "closed":
+                raise RuntimeError(f"JiuwenMemory Local cleanup was not confirmed (state={state})")
         except Exception as cleanup_error:
             if probe_error is None:
                 raise
@@ -173,7 +175,7 @@ def verify_local_memory_bundle(root: Path, *, check_mcp: bool = False) -> None:
             logging.warning("Isolated JiuwenMemory service cleanup failed: %s", cleanup_error)
 
 
-def run_isolated(executable: Path) -> int:
+def run_isolated(executable: Path, *, http_only: bool = False) -> int:
     """Set private paths before the executable imports user configuration."""
     executable = executable.resolve()
     with TemporaryDirectory(prefix="memory-bundle-check-") as directory:
@@ -197,8 +199,12 @@ def run_isolated(executable: Path) -> int:
             "AGENTOS_GATEWAY_LOG_DIR": str(root / "logs"),
         })
         env.pop("JIUWENSWARM_RUNTIME_WORKSPACE_READY", None)
+        env.pop("PYTHONPATH", None)
+        command = [str(executable), str(Path(__file__).resolve())]
+        if http_only:
+            command.append("--http-only")
         result = subprocess.run(
-            [str(executable), str(Path(__file__).resolve())],
+            command,
             cwd=root,
             env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -211,15 +217,23 @@ def run_isolated(executable: Path) -> int:
         return result.returncode
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if getattr(sys, "frozen", False):
+    frozen = getattr(sys, "frozen", False)
+    parser = argparse.ArgumentParser(description=__doc__)
+    if not frozen:
+        parser.add_argument("--executable", required=True, type=Path)
+    parser.add_argument("--http-only", action="store_true", help="Verify an HTTP-only bundle.")
+    args = parser.parse_args(argv)
+    if frozen:
         try:
             # Check the HTTP entry's flat imports even when the SDK hosts Portal directly.
             import_module("jiuwen_memory_entry.http_server.__main__")
             with TemporaryDirectory(prefix="memory-profile-check-") as directory:
                 root = Path(directory)
                 asyncio.run(verify_memory_runtime(root, check_portal=True))
+                if not args.http_only:
+                    verify_local_memory_bundle(root, check_mcp=True)
         except Exception:
             # Third-party imports can replace stderr and the exception hook.
             # Preserve diagnostics for the launcher independently of logging.
@@ -228,9 +242,7 @@ def main() -> int:
             return 1
         logging.info("JiuwenMemory frozen bundle verification passed")
         return 0
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--executable", required=True, type=Path)
-    return run_isolated(parser.parse_args().executable)
+    return run_isolated(args.executable, http_only=args.http_only)
 
 
 if __name__ == "__main__":

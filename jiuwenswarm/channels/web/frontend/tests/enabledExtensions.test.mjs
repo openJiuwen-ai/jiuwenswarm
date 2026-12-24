@@ -105,7 +105,7 @@ test('a response that arrives after the turn ends still does not apply a snapsho
 
 test('connector enabled in the welcome draft survives the first-turn metadata read', () => {
   restoreSessionEquipment('market-session', { plugin_names: [], mcp: ['netease-mail'] });
-  const createTimeSnapshot = { plugin_names: ['agent-memory-plugin'] };
+  const createTimeSnapshot = { plugin_names: ['example-plugin'] };
   const apply = shouldApplyEquipmentSnapshot({
     turnInFlight: true,
     turnInFlightAtRequest: false,

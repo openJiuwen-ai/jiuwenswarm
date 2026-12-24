@@ -1,7 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""The HTTP rollback must not initialize or connect to Local memory."""
+"""Explicit HTTP must not initialize or connect to Local memory."""
 
-import importlib.metadata
 
 import pytest
 
@@ -12,8 +11,8 @@ from jiuwenswarm.server.runtime import managed_memory_http as managed
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scene", ["agent", "code", "team"])
-async def test_legacy_local_settings_use_real_managed_http(tmp_path, monkeypatch, scene):
-    assert importlib.metadata.version("JiuwenMemory") == "0.2.2"
+async def test_explicit_http_uses_real_managed_http(tmp_path, monkeypatch, scene):
+
 
     def unexpected(*args, **kwargs):
         raise AssertionError("HTTP must not enter Local memory")
@@ -26,10 +25,9 @@ async def test_legacy_local_settings_use_real_managed_http(tmp_path, monkeypatch
     monkeypatch.setattr(local_connection, "sync_local_memory_default_model", unexpected)
     monkeypatch.setattr(managed, "_sync_bundled_local_model", unexpected)
     monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path / "memory")
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
     monkeypatch.setenv("JIUWEN_MEMORY_MODE", "local")
     config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {
-        "mode": "local", "connection": "local", "install_id": "old-install",
+        "mode": "http", "install_id": "old-install",
         "base_url": "http://127.0.0.1:1", "api_key": "stale-key", "agent_id": "main_agent",
         "sdk": {"embedder": {"default": "hashing"}, "globals": {"embedder_dim": 64},
                 "extractor": {"default": "keyword"}, "llm": {"default": "echo"}},
@@ -42,8 +40,7 @@ async def test_legacy_local_settings_use_real_managed_http(tmp_path, monkeypatch
         managed.start_bundled_memory_http()
         assert managed.bundled_memory_available(config)
         assert not managed.bundled_memory_uses_local(config)
-        assert managed.public_memory_plugin_settings()["mode"] == "http"
-        options = plugin.resolve_memory_plugin_options(config, {}, {})
+        options = plugin.resolve_memory_plugin_options(config)
         assert options["mode"] == "http"
         assert options["base_url"] == manager.status()["base_url"]
         assert options["api_key"] != "stale-key"

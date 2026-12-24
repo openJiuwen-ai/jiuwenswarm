@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -139,16 +140,19 @@ class MemoryPortalService:
                         get_jiuwen_builtin_mode(config) == "local" and not is_enterprise()
                     )
                     if local_operator:
-                        from jiuwen_memory_entry.local.home import resolve_home
+                        from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
                         from jiuwen_memory_entry.local.portal_agents import operator_url
 
                         agent_id = memory_provider_identity(config)["agent_id"]
-                        install_id = local_memory_install_id(get_jiuwen_builtin_config(config))
+                        settings = get_jiuwen_builtin_config(config)
+                        install_id = local_memory_install_id(settings)
                         if not install_id:
                             return {**result, "status": "unavailable", "code": "portal_unavailable"}
+                        configured_home = settings.get("local_home") or settings.get("home")
+                        home = MemoryHome(Path(configured_home).expanduser().resolve()) if configured_home else resolve_home()
                         result["agent"] = agent_id
                         url = await asyncio.to_thread(
-                            operator_url, resolve_home(),
+                            operator_url, home,
                             target_install_id=install_id,
                             agent=agent_id,
                         )
