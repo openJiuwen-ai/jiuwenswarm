@@ -789,6 +789,30 @@ def get_agent_workspace_dir(tenant_key: str | None = None) -> Path:
     return get_agent_root_dir(tenant_key) / "workspace"
 
 
+def resolve_mcp_workspace_dir(
+    personal_getter: Callable[[], Path] | None = None,
+) -> Path:
+    """Return the workspace root that owns ``mcp/``.
+
+    Personal edition keeps the process workspace (``get_workspace_dir()``) so
+    standalone installs and existing tests stay on the original layout.
+    Enterprise edition follows the bound tenant workspace, so personal
+    connectors cannot leak across organizations that share one AgentServer.
+
+    ``personal_getter`` should be the caller module's ``get_workspace_dir``
+    so unit tests that patch that name continue to isolate the personal path.
+
+    Lives in ``common`` so gateway/common callers can resolve the MCP root
+    without importing ``server`` (layering rule R1).
+    """
+    from jiuwenswarm.common.edition import is_enterprise
+
+    if is_enterprise():
+        return Path(get_agent_workspace_dir())
+    getter = personal_getter if personal_getter is not None else get_workspace_dir
+    return Path(getter())
+
+
 def get_agent_sessions_dir() -> Path:
     """
     获取会话轨迹目录（agent 根下 ``sessions/``）。
@@ -2232,6 +2256,7 @@ __all__ = [
     "get_user_home",
     "get_user_workspace_dir",
     "get_workspace_dir",
+    "resolve_mcp_workspace_dir",
     "get_workspace_root_dir",
     "get_xy_tmp_dir",
     "find_config_template_path",

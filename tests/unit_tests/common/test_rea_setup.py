@@ -2991,6 +2991,89 @@ def test_enhanced_install_skips_component_confirmed_by_live_mcp(
     assert written["mcp"]["rea"]["env"]["REA_CUTTER_COMMAND"] == "D:/tools/cutter.exe"
 
 
+def test_enhanced_install_default_workspace_keeps_mcp_state_on_tenant_root(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    process_workspace = tmp_path / "process-workspace"
+    tenant_workspace = tmp_path / "tenant-workspace"
+    tenant_state = tenant_workspace / "mcp" / "state.json"
+    tenant_state.parent.mkdir(parents=True)
+    tenant_state.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mcp": {
+                    "rea": {
+                        "transport": "stdio",
+                        "command": "node.exe",
+                        "args": ["rea-agents@6.8.0", "mcp"],
+                        "env": {"PATH": "C:/Windows"},
+                        "state": "connected",
+                    }
+                },
+                "mounts": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    components = {
+        "java": {
+            "id": "java",
+            "display_name": "Java",
+            "install_mode": "managed",
+            "default_selected": True,
+        },
+    }
+    seen: dict[str, object] = {"install": []}
+
+    monkeypatch.setattr(rea_setup, "get_workspace_dir", lambda: process_workspace)
+    monkeypatch.setattr(
+        rea_setup,
+        "resolve_mcp_workspace_dir",
+        lambda _getter=None: tenant_workspace,
+    )
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: components)
+    monkeypatch.setattr(rea_setup, "resolve_node_runtime", lambda *_args: object())
+
+    def fake_install(workspace=None, *_args, **_kwargs):
+        seen["install"].append(workspace)
+        seen["install_record"] = rea_setup.rea_mcp_record(workspace)
+        return {
+            "env": {"JAVA_HOME": "D:/tools/java"},
+            "results": [
+                {
+                    "id": "java",
+                    "ok": True,
+                    "state": "installed",
+                    "path": "D:/tools/java",
+                }
+            ],
+        }
+
+    def fake_scan(workspace=None, **_kwargs):
+        seen["scan"] = workspace
+        return {"ready": True, "workspace": str(workspace) if workspace else None}
+
+    monkeypatch.setattr(rea_setup, "install_managed_enhancements", fake_install)
+    monkeypatch.setattr(
+        rea_setup,
+        "_verify_component",
+        lambda *_args: {"ok": True, "detail": "verified"},
+    )
+    monkeypatch.setattr(rea_setup, "scan_rea_setup", fake_scan)
+
+    result = rea_setup.install_enhanced_components(selected_ids=["java"])
+
+    assert seen["install"] == [None]
+    assert isinstance(seen["install_record"], dict)
+    assert seen["scan"] is None
+    assert result["scan"]["ready"] is True
+    written = json.loads(tenant_state.read_text(encoding="utf-8"))
+    assert written["mcp"]["rea"]["env"]["JAVA_HOME"] == "D:/tools/java"
+    assert not (process_workspace / "mcp" / "state.json").exists()
+
+
 def test_enhanced_install_scopes_component_detection_to_registered_env(
     tmp_path: Path,
     monkeypatch,
