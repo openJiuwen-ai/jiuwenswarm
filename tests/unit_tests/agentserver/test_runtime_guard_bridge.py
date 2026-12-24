@@ -1327,7 +1327,8 @@ async def test_non_system_image_still_requires_approval(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_immutable_image_load_permanent_grant_survives_execution_restart(tmp_path):
+@pytest.mark.parametrize("actions", [["exec"], ["read", "exec"]])
+async def test_immutable_dll_execution_permanent_grant_survives_execution_restart(tmp_path, actions):
     target = tmp_path / "MsMpLics.dll"
     target.write_bytes(b"test image")
     result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
@@ -1337,7 +1338,7 @@ async def test_immutable_image_load_permanent_grant_survives_execution_restart(t
     async def emit(card):
         cards.append(card)
         registry.resolve("s", card["request_id"], PermissionConfirmResponse(
-            approved=True, auto_confirm=True, persist_allow=True, authorization_scope="exact",
+            approved=True, auto_confirm=True, persist_allow=True,
         ))
 
     def save_grant(_session_id, config, grant, *, permanent):
@@ -1357,15 +1358,20 @@ async def test_immutable_image_load_permanent_grant_survives_execution_restart(t
     current.session_grants = SessionResourceGrants()
     current.emit = emit
     operation.side_effect = lambda _name, _arguments, _pid, local, _config: local
-    subject = {"kind": "file", "accesses": [(str(target), "read"), (str(target), "exec")]}
+    subject = {"kind": "file", "accesses": [(str(target), action) for action in actions]}
     try:
         assert await current.check_resource(123, subject, event_name="file_read", event_arguments=str(target))
         assert len(cards) == 1 and cards[0]["resource"]["can_remember"] is True
         options = approval_card(cards[0])["questions"][0]["options"]
         assert [option["value"] for option in options] == ["approve", "session_allow", "always_allow", "reject"]
+        assert approval_card(cards[0])["questions"][0]["authorization_scopes"] == [
+            {"value": "exact", "label": "仅当前对象"},
+        ]
         current.persist.assert_called_once()
-        approved = json.loads(current.persist.call_args.args[2]["pattern"])["subject"]
-        assert set(map(tuple, approved["accesses"])) == {(str(target), "read"), (str(target), "exec")}
+        approved_payload = json.loads(current.persist.call_args.args[2]["pattern"])
+        assert approved_payload["scope"] == "exact"
+        approved = approved_payload["subject"]
+        assert set(map(tuple, approved["accesses"])) == set(map(tuple, subject["accesses"]))
         initial_operation_calls = operation.await_count
 
         assert await current.check_resource(123, subject, event_name="file_read", event_arguments=str(target))
@@ -1443,12 +1449,12 @@ async def test_other_ask_rules_are_not_overridden_by_trusted_system_image(tmp_pa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("actions,event_name,rememberable", [
     (["read"], "file_read", True),
-    (["exec"], "file_read", False),
+    (["exec"], "file_read", True),
     (["write"], "file_write", False),
     (["delete"], "file_delete", False),
     (["read", "exec", "write"], "file_write", False),
 ])
-async def test_trusted_system_image_only_covers_read_and_exec(tmp_path, actions, event_name, rememberable):
+async def test_immutable_file_action_memory_boundaries(tmp_path, actions, event_name, rememberable):
     target = Path(r"C:\Windows\System32\tzres.dll")
     result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
     path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
@@ -1464,6 +1470,27 @@ async def test_trusted_system_image_only_covers_read_and_exec(tmp_path, actions,
         execution.emit.assert_awaited_once()
         card = execution.emit.await_args.args[0]
         assert card["resource"]["can_remember"] is rememberable
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_immutable_non_dll_exec_only_stays_one_time(tmp_path):
+    target = tmp_path / "post-checkout"
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
+    execution.persist = Mock(return_value=True)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+        card = execution.emit.await_args.args[0]
+        assert card["resource"]["can_remember"] is False
     finally:
         await execution.close()
 

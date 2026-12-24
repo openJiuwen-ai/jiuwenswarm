@@ -6,7 +6,7 @@ from openjiuwen.harness.rails.security.tool_security_rail import PermissionInter
 from openjiuwen.harness.security.permission_engine.approve.operation_grants import scope_options
 
 from jiuwenswarm.server.runtime.runtime_guard_bridge import APPROVALS, RuntimeApprovalRequests
-from jiuwenswarm.server.runtime.runtime_guard_policy import resource_source
+from jiuwenswarm.server.runtime.runtime_guard_policy import resource_source, single_dll_execution
 from jiuwenswarm.server.runtime.runtime_guard_prompt import runtime_permission_prompt
 from jiuwenswarm.agents.harness.common.rails.interrupt.permission_prompt import (
     permission_approval_options, permission_scope_hint,
@@ -22,6 +22,8 @@ def approval_card(event: dict) -> dict:
     question = presentation["message"]
     can_remember = event["resource"].get("can_remember", False)
     scopes = scope_options(subject) if can_remember else []
+    if single_dll_execution(subject):
+        scopes = [scope for scope in scopes if scope["value"] == "exact"]
     options = permission_approval_options(can_remember=can_remember, with_values=True)
     if resource.get("git_replay"):
         scopes = [scope for scope in scopes if scope["value"] == "exact"]

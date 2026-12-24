@@ -30,7 +30,7 @@ from jiuwenswarm.server.request_context import await_request_cleanup
 from jiuwenswarm.server.runtime.runtime_guard_context import RuntimeGuardContext
 from jiuwenswarm.server.runtime.runtime_guard_policy import (
     remembered_resource, resource_grant, resource_source, evaluate_resource, canonical_domain,
-    LINKED_FILE_IDENTITIES, program_tool_args,
+    LINKED_FILE_IDENTITIES, program_tool_args, single_dll_execution,
     approved_bash_glob_read, approved_programs, url_domain_subject, git_program_replay_key,
     require_outside_workspace_delete_approval, is_outside_workspace_delete, SessionResourceGrants,
 )
@@ -1157,9 +1157,10 @@ class WindowsGuardExecution:
         single_file_image_load = (subject.get("kind") == "file"
                                   and len({path for path, _action in accesses}) == 1
                                   and set(actions) == {"read", "exec"})
+        single_file_dll_execute = single_dll_execution(subject)
         force_once = (bool(subject.get(LINKED_FILE_IDENTITIES))
                       or (result.matched_rule == "immutable_project_execution_config"
-                          and not single_file_read and not single_file_image_load)
+                          and not single_file_read and not single_file_image_load and not single_file_dll_execute)
                       or "del_guard" in (result.matched_rule or "") or subject["kind"] == "process")
         if subject.get("kind") == "file" and len(subject.get("accesses", [])) > 1:
             split = await self._split_remembered_file_accesses(
@@ -1405,6 +1406,8 @@ class WindowsGuardExecution:
             if (answer.authorization_mode not in (None, "allow", "allow_with_scope")
                     or answer.authorization_scope not in (None, "exact")):
                 return None
+            answer = replace(answer, authorization_mode="allow", authorization_scope="exact")
+        elif single_dll_execution(subject):
             answer = replace(answer, authorization_mode="allow", authorization_scope="exact")
         else:
             answer = PermissionInterruptRail.normalize_confirmation_scope(answer, subject)
