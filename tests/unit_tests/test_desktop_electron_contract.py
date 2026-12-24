@@ -1052,3 +1052,37 @@ def test_electron_module_map_matches_python_entry_points() -> None:
         assert electron_map[service] == module, (
             f"{service} module drift: electron {electron_map[service]!r} vs pyproject {module!r}"
         )
+
+
+def test_backend_pair_crash_restart_is_aligned_across_desktop_shells() -> None:
+    """后端对崩溃自愈须在 Python 与 Electron 两套桌面壳同时存在（#8895）。
+
+    Python 桌面此前只覆盖了恢复流程的显式重启，普通崩溃后 watcher 空转，
+    前端永久「连接已关闭」；Electron 侧 watchBackendPair 是同一份 paired-
+    lifecycle 逻辑，修复必须同步两侧，避免单侧静默落后（本文件的既有痛点）。
+    """
+    desktop_source = _read(DESKTOP_APP_PY)
+    main_source = _read(MAIN_CJS)
+
+    # Python 壳：watcher 内必须有自动冷重启与退避常量。
+    assert "_CRASH_RESTART_BACKOFF_MIN_SECONDS" in desktop_source
+    assert "_CRASH_RESTART_BACKOFF_MAX_SECONDS" in desktop_source
+    assert "backend pair is down; cold-restarting it" in desktop_source
+
+    # Electron 壳：watchBackendPair 必须接收 ports 并带退避调度冷重启，
+    # 常量与 Python 语义一致（1s 最小间隔 / 30s 封顶）。
+    assert "CRASH_RESTART_BACKOFF_MIN_MS = 1_000" in main_source
+    assert "CRASH_RESTART_BACKOFF_MAX_MS = 30_000" in main_source
+    assert "backend pair is down; cold-restarting it" in main_source
+    signature = main_source.index("function watchBackendPair(")
+    signature_end = main_source.index("async function consumeRecoveryRestartSignal()")
+    watcher_body = main_source[signature:signature_end]
+    assert "restartBackendServices(ports)" in watcher_body, (
+        "watchBackendPair must schedule the cold restart with the resolved ports"
+    )
+    for call in (
+        "watchBackendPair(agentProcess, gatewayProcess, ports)",
+    ):
+        assert main_source.count(call) >= 2, (
+            "both the recovery restart and the startup paths must re-arm the watcher with ports"
+        )

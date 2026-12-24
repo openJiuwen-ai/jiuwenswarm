@@ -196,6 +196,12 @@ let sessionPorts = null;
 let recoveryRestartSignalPath = '';
 let recoveryRestartWatcher = null;
 let backendRestartInProgress = false;
+// 后端对崩溃后的自动冷重启退避：失败指数增长（1s→2s→…→30s 封顶）；
+// 成功后保留 1s 最小间隔，避免"重启成功即旋即再崩"时形成零退避热循环。
+// 与 Python 桌面壳（desktop_app._watch_backend_pair）保持同一语义。
+const CRASH_RESTART_BACKOFF_MIN_MS = 1_000;
+const CRASH_RESTART_BACKOFF_MAX_MS = 30_000;
+let backendCrashRestartBackoffMs = 0;
 const intentionallyStoppedProcesses = new WeakSet();
 
 function repositoryRoot() {
@@ -504,10 +510,11 @@ function prepareRuntimeWorkspace() {
   ]);
 }
 
-function watchBackendPair(agentProcess, gatewayProcess) {
+function watchBackendPair(agentProcess, gatewayProcess, ports) {
   // Same paired-lifecycle rule as the Python desktop: if either backend exits
   // after startup, promptly stop its peer so it cannot keep ports, cron jobs,
-  // or the gateway singleton lock alive.
+  // or the gateway singleton lock alive. 与 Python 桌面壳一致：进程对双亡后
+  // 带指数退避地冷重启，否则前端永远停在「连接已关闭」（issue #8895）。
   const watcher = setInterval(() => {
     if (shuttingDown) {
       clearInterval(watcher);
@@ -537,6 +544,32 @@ function watchBackendPair(agentProcess, gatewayProcess) {
       void terminateService(agentProcess).catch(error =>
         console.error('[electron] background service cleanup incomplete', error));
     }
+    // Crash-restart: 对端终止后带退避冷重启（对端由 restartBackendServices
+    // 统一再终止/确认退出）。仅当登记表仍是这对已死进程时执行——恢复流程若
+    // 已换绑新进程对，则交由其自身路径处理。
+    const backoffMs = backendCrashRestartBackoffMs;
+    setTimeout(() => {
+      if (shuttingDown || backendRestartInProgress) return;
+      if (
+        serviceProcesses.get('agent') !== agentProcess
+        || serviceProcesses.get('gateway') !== gatewayProcess
+      ) return;
+      console.error('[electron] backend pair is down; cold-restarting it');
+      void restartBackendServices(ports).then(restarted => {
+        backendCrashRestartBackoffMs = restarted
+          ? CRASH_RESTART_BACKOFF_MIN_MS
+          : Math.min(
+              Math.max(backendCrashRestartBackoffMs * 2, CRASH_RESTART_BACKOFF_MIN_MS),
+              CRASH_RESTART_BACKOFF_MAX_MS,
+            );
+      }).catch(error => {
+        backendCrashRestartBackoffMs = Math.min(
+          Math.max(backendCrashRestartBackoffMs * 2, CRASH_RESTART_BACKOFF_MIN_MS),
+          CRASH_RESTART_BACKOFF_MAX_MS,
+        );
+        console.error('[electron] backend crash restart failed', error);
+      });
+    }, backoffMs);
   }, 250);
 }
 
@@ -592,7 +625,7 @@ async function restartBackendServices(ports) {
       waitForTcp(BACKEND_HOST, ports.gatewayApi, gatewayProcess),
     ]);
     if (shuttingDown) return false;
-    watchBackendPair(agentProcess, gatewayProcess);
+    watchBackendPair(agentProcess, gatewayProcess, ports);
     console.log('[electron] AgentServer and Gateway restarted after system plugin recovery');
     return true;
   } catch (error) {
@@ -917,7 +950,7 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   }
 
   if (shuttingDown) return;
-  watchBackendPair(agentProcess, gatewayProcess);
+  watchBackendPair(agentProcess, gatewayProcess, ports);
   watchRecoveryRestartRequests(ports);
   // 健康启动不产生 failure 记录, 删除空的会话诊断目录避免累积
   // (对齐 desktop_app; 非空目录保留)。
