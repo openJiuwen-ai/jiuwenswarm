@@ -943,7 +943,17 @@ def _strip_track_b_keys(env: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in env.items() if key not in blocked}
 
 
-def _build_subprocess_env(extra_env: dict[str, str] | None) -> dict[str, str]:
+# 同步路径的注入绑定解码假设：仅父侧按 UTF-8 严格解码的 bash/sh 注入；
+# cmd/powershell 走字节捕获 + _decode_child_output 单编码探测，不注入。
+_UTF8_DECODE_BOUND_SHELLS = frozenset({"bash", "sh"})
+
+
+def _build_subprocess_env(
+    extra_env: dict[str, str] | None,
+    *,
+    inject_utf8: bool = False,
+    shell_name: str | None = None,
+) -> dict[str, str]:
     """Merge skill-injected env vars into a copy of os.environ.
 
     ``os.environ`` 拷贝先按 Track B 黑名单过滤，再 merge ``extra_env``：skill
@@ -954,10 +964,38 @@ def _build_subprocess_env(extra_env: dict[str, str] | None) -> dict[str, str]:
     On Windows, also prepend common tool directories to subprocess PATH
     to mitigate PATH inconsistencies between the agent process and the
     spawned shell (python, officecli, etc.).
+
+    UTF-8 编码环境注入（issue #8758）默认关闭，仅 command_tools 的两条
+    spawn 路径显式开启，按解码假设绑定：
+
+    - ``inject_utf8=True`` 且 ``shell_name`` 落在 bash/sh（同步路径）：父侧
+      按 UTF-8 严格解码子进程输出，需要子进程同为 UTF-8——未声明编码的
+      Python 子进程在中文 locale (cp936) 下按 GBK 编码管道输出，正是中文
+      回显乱码的根源。
+    - cmd/powershell 同步路径不注入：父侧走字节捕获 +
+      ``_decode_child_output`` 单编码探测，注入会制造 cp936(内建/原生程序)
+      与 UTF-8(python 子进程) 混合流，Python 段被 GB18030 静默误解，而纯
+      cp936 流原本即可正确解码。
+    - ``shell_name=None``（background 路径）：stdout/stderr 走 DEVNULL，
+      无父侧解码假设，全部 shell 注入（后台子进程落盘/日志统一 UTF-8）。
+    - FlashBashTool 等共享调用方保持默认（不注入）：SDK bash 工具路径父侧
+      按 ``locale.getpreferredencoding`` (cp936) 解码，单方面注入会让
+      UTF-8 子进程输出被 cp936 静默误解（如「项目周报」→「椤圭洰鍛ㄦ姤」
+      且不触发 UTF-8 回退），须与 agent-core 解码策略配对修改后才可放开
+      （B_37 检视决策）。
+
+    ``setdefault`` 保证用户/父进程显式设置的值优先（含 ``extra_env`` 随后
+    merge 的覆盖）。注入仅影响 CPython 子进程（shell 自身与原生程序不读
+    这两个变量）。POSIX 不注入：父侧按 ``locale.getpreferredencoding`` 解
+    码，与子进程 locale 管道契约自洽，强注 UTF-8 反而会在 legacy locale
+    宿主上错位。
     """
     merged = _strip_track_b_keys(dict(os.environ))
-    if os.name == "nt":
+    if _host_is_windows():
         _prepend_windows_tool_paths(merged)
+        if inject_utf8 and (shell_name is None or shell_name in _UTF8_DECODE_BOUND_SHELLS):
+            merged.setdefault("PYTHONUTF8", "1")
+            merged.setdefault("PYTHONIOENCODING", "utf-8")
     if extra_env:
         merged.update(extra_env)
     return merged
@@ -1397,7 +1435,7 @@ def _run_command_sync(
             _jw_start_new_session = os.getenv("JW_START_NEW_SESSION", "true").strip().lower()
             if _jw_start_new_session not in ("0", "false", "no", "off"):
                 popen_kw["start_new_session"] = True
-        subprocess_env = _build_subprocess_env(extra_env)
+        subprocess_env = _build_subprocess_env(extra_env, inject_utf8=True, shell_name=shell_name)
         if requires_isolation_env:
             subprocess_env = _apply_pip_isolation_env(
                 subprocess_env, validate_target=validates_target_env
@@ -1523,7 +1561,7 @@ def _run_command_background(
             _jw_start_new_session = os.getenv("JW_START_NEW_SESSION", "true").strip().lower()
             if _jw_start_new_session not in ("0", "false", "no", "off"):
                 popen_kw["start_new_session"] = True
-        subprocess_env = _build_subprocess_env(extra_env)
+        subprocess_env = _build_subprocess_env(extra_env, inject_utf8=True)
         if requires_isolation_env:
             subprocess_env = _apply_pip_isolation_env(
                 subprocess_env, validate_target=validates_target_env
