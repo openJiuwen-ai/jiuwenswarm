@@ -3023,6 +3023,7 @@
     "placeholderCompacting": "Context compression in progress. Messages are temporarily disabled",
     "modelNotConfigured": "No model is configured yet. Configure one in Settings → Models, or sign in to get the limited-time free models.",
     "modelOutputLimit": "The model reached its output limit before completing the response. In Settings → Models, check and increase the model's maximum output per request, then try again.",
+    "modelEndpointMethodNotAllowed": "The model endpoint returned a webpage (HTTP 405). Check the API URL in Settings → Models or switch to another model.",
     "sseOutboundOverflow": "The reply arrived too quickly to display completely. Refresh the page to view the saved full result.",
     "modelApiKeyRejected": "The model provider rejected the API key. Check it in Settings → Models, then try again.",
     "modelNameAmbiguousHint": "Multiple model entries share this name, so the target model cannot be determined. For a conversation, re-select a specific model in the model picker. For a scheduled task, edit the task and re-pick its model, or delete and recreate the task (changing the model inside the run session does not update the task).",
@@ -7445,7 +7446,8 @@
       "modelError": {
         "loginRequired": "Your sign-in for the free models has expired. Sign in to your HUAWEI ID again and retry.",
         "rateLimited": "Too many requests to the free models. Please try again shortly.",
-        "unavailable": "The free model service is temporarily unavailable. Retry later, or switch to a configured model."
+        "unavailable": "The free model service is temporarily unavailable. Retry later, or switch to a configured model.",
+        "endpointError": "The free model endpoint is misconfigured. Switch to a configured model or contact support."
       },
       "quota": {
         "loading": "Checking…",
@@ -7458,11 +7460,15 @@
         "fetchFailedHint": "Credits are temporarily unavailable. Please try again later.",
         "meteringHint": "Credits are deducted by actual model usage.",
         "exhaustedHint": "Your free credits are used up. Switch to a configured model.",
-        "exhaustedUntil": "Your free credits are used up. They refresh {{date}}.",
+        "exhaustedUntil": "Your free credits are used up. They refresh {{date}}. Switch to a configured model or try again after the refresh.",
         "lowBalanceHint": "Running low",
         "resetDaily": "Credits refresh daily at {{time}}.",
+        "resetDailyPlain": "Credits refresh daily.",
         "resetWeekly": "Credits refresh every {{weekday}} at {{time}}.",
+        "resetWeeklyPlain": "Credits refresh weekly.",
         "resetMonthly": "Credits refresh monthly on day {{day}} at {{time}}.",
+        "resetMonthlyPlain": "Credits refresh monthly.",
+        "resetHourlyPlain": "Credits refresh hourly.",
         "resetEveryDays": "Credits refresh every {{count}} days. Next refresh: {{date}}.",
         "resetEveryDaysPlain": "Credits refresh every {{count}} days.",
         "resetEveryHours": "Credits refresh every {{count}} hours. Next refresh: {{date}}.",

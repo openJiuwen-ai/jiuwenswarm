@@ -9836,7 +9836,7 @@ class JiuWenSwarmDeepAdapter:
         # selection is only the group's first model as a direct client.
         if requested:
             self._last_requested_model_ref = requested
-        # 登录模型：Gateway 随请求带下凭据时优先构建，不进共享缓存（避免串号）。
+        # 选中登录模型时使用请求级凭据构建，不进共享缓存。
         scoped = self._request_scoped_login_model(request, requested)
         if scoped is not None:
             return scoped
@@ -9918,6 +9918,15 @@ class JiuWenSwarmDeepAdapter:
 
         return login_auth_from_params(request.params)
 
+    def _selected_login_auth(self, request: AgentRequest, requested: str) -> LoginAuth | None:
+        """Share model source selection between preflight and model construction."""
+        if requested.startswith(("model:", "model_group:")):
+            return None
+        auth = self._scoped_login_auth(request)
+        if auth is not None and (not requested or selects_login_model(requested, has_login_auth=True)):
+            return auth
+        return None
+
     def _switches_to_login_model(
         self,
         request: AgentRequest | None,
@@ -9925,7 +9934,7 @@ class JiuWenSwarmDeepAdapter:
         previous: dict[str, Any],
     ) -> bool:
         """Use Gateway credentials only for a switch away from the saved model."""
-        if request is None or self._scoped_login_auth(request) is None:
+        if request is None or self._selected_login_auth(request, model_name) is None:
             return False
 
         from agent_gateway.common.model_selection import ModelSelection
@@ -10050,12 +10059,13 @@ class JiuWenSwarmDeepAdapter:
         if cron_deleted_model is not None:
             return cron_deleted_model
         requested = self._requested_model_name(request)
-        uses_login_model = (
-            not requested.startswith(("model:", "model_group:"))
-            and self._scoped_login_auth(request) is not None
-        )
-        self._note_session_model(request, uses_login_model=uses_login_model)
-        if uses_login_model:
+        login_auth = self._selected_login_auth(request, requested)
+        self._note_session_model(request, uses_login_model=login_auth is not None)
+        if login_auth is not None:
+            if is_placeholder_api_base(login_auth.api_base):
+                from jiuwenswarm.common.auth.chat_model_errors import FREE_MODEL_ENDPOINT_ERROR
+
+                return FREE_MODEL_ENDPOINT_ERROR, "免费模型调用地址配置有误，请改用已配置的模型。"
             return None
         if self._is_uncredentialed_login_model(request, requested):
             return "login_required", self._login_required_message(request)
@@ -10068,7 +10078,7 @@ class JiuWenSwarmDeepAdapter:
     def _request_scoped_login_model(
         self, request: AgentRequest, requested: str
     ) -> Model | None:
-        """用 Gateway 随请求带下来的凭据构建模型；没带就返回 ``None``。
+        """用请求级凭据构建选中的登录模型；自配模型交给常规解析。
 
         **为什么不走 _model_cache。** 缓存是按模型名建的、进程内共享的；而这份凭据
         是**这一次调用、这一个用户**的。写进缓存就会串号——下一个用户的请求命中同名
@@ -10078,15 +10088,16 @@ class JiuWenSwarmDeepAdapter:
         ``login_credentials``）。所以 ``_last_resolved_model`` 被中断恢复等不带模型名的
         请求复用时，用的也总是最新登记的 token。
         """
-        if requested.startswith(("model:", "model_group:")):
-            return None
+        from jiuwenswarm.common.auth.login_credentials import bare_model_name
+        from jiuwenswarm.common.auth.model_catalog import build_model_entry
 
-        from jiuwenswarm.common.auth.login_credentials import build_login_model_entry
-
-        entry = build_login_model_entry(request.params, requested)
-        if entry is None:
+        bare_name = bare_model_name(requested)
+        if not bare_name:
             return None
-        bare_name = entry["model_client_config"]["model_name"]
+        auth = self._selected_login_auth(request, requested)
+        if auth is None:
+            return None
+        entry = build_model_entry(model_name=bare_name, api_base=auth.api_base, api_key=auth.api_key)
         client = entry["model_client_config"]
         mode = deprecate_mode(getattr(self, "_session_instance_mode", "agent") or "agent")
         if is_single_agent_mode(mode):
@@ -24717,8 +24728,13 @@ class JiuWenSwarmDeepAdapter:
         SUBAGENT_PROJECTION.persist_activity(projection)
 
     @staticmethod
-    def _execution_error_payload(payload: Any) -> dict[str, Any]:
-        fields = payload if isinstance(payload, dict) else {}
+    def _execution_error_payload(payload: Any, *, session_id: str | None = None) -> dict[str, Any]:
+        from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
+
+        fields = dict(payload) if isinstance(payload, dict) else {}
+        # Classify while the provider's model-call marker and business code
+        # are still present. The display summary deliberately removes them.
+        annotate_chat_model_error(fields, session_id)
         message = fields.get("message")
         if not isinstance(message, str) or not message.strip() or message == "execution error":
             message = (
@@ -24744,6 +24760,7 @@ class JiuWenSwarmDeepAdapter:
             "code": fields.get("code", "execution_error"),
             "message": message,
             "goal": fields.get("goal"),
+            **{key: fields[key] for key in ("upstream", "detail_key", "detail_params") if key in fields},
         }
 
     def _parse_stream_chunk_for_session(
@@ -24803,7 +24820,7 @@ class JiuWenSwarmDeepAdapter:
                     return JiuWenSwarmDeepAdapter._interaction_goal_updated_payload(payload)
 
                 if chunk_type == ERROR_EVENT_TYPE:
-                    return JiuWenSwarmDeepAdapter._execution_error_payload(payload)
+                    return JiuWenSwarmDeepAdapter._execution_error_payload(payload, session_id=_parent_session_id)
 
                 if chunk_type == "controller_output" and payload is not None:
                     if contains_permission_interaction(payload):
@@ -25176,7 +25193,9 @@ class JiuWenSwarmDeepAdapter:
                         chunk.get("payload")
                     )
                 if interaction_evt == ERROR_EVENT_TYPE:
-                    return JiuWenSwarmDeepAdapter._execution_error_payload(chunk.get("payload"))
+                    return JiuWenSwarmDeepAdapter._execution_error_payload(
+                        chunk.get("payload"), session_id=_parent_session_id,
+                    )
                 if interaction_evt == "controller_output":
                     error = task_failure_text(chunk.get("payload"))
                     if error is not None:

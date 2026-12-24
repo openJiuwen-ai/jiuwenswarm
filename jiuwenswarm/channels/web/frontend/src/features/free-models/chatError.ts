@@ -1,10 +1,23 @@
+import type { ModelQuota } from '../../services/authClient';
+import { describeQuotaExhausted, describeQuotaReset } from './quotaReset';
+
 type Translate = (key: string, params?: Record<string, unknown>) => string;
+
+type ChatErrorPayload = {
+  code?: unknown;
+  upstream?: unknown;
+  error?: unknown;
+  message?: unknown;
+  detail?: unknown;
+  detail_key?: unknown;
+  detail_params?: unknown;
+};
 
 const UPSTREAM_HINT_KEYS: Record<string, string> = {
   login_required: 'auth.huawei.modelError.loginRequired',
-  quota_exhausted: 'auth.huawei.quota.exhaustedHint',
   rate_limited: 'auth.huawei.modelError.rateLimited',
   free_model_unavailable: 'auth.huawei.modelError.unavailable',
+  free_model_endpoint_error: 'auth.huawei.modelError.endpointError',
 };
 
 const LIFECYCLE_ERROR_KEYS: Record<string, string> = {
@@ -28,6 +41,7 @@ const AMBIGUOUS_MODEL_SELECTION_MARKER = 'ambiguous legacy model name';
 // Core uses length for OpenAI and max_tokens for Anthropic output truncation.
 const MODEL_OUTPUT_LIMIT_PATTERN =
   /\[181001\] model call failed, reason: model hit its output limit \(finish_reason=(?:length|max_tokens),/i;
+const MODEL_ENDPOINT_405_PATTERN = /\bHTTP 405,\s*(?:HTML|XML) error page\b/i;
 
 // Only the generic free-model failure can safely fall back to the credits-used-up hint.
 // `_annotate_model_error` classifies only login (free) model sessions: `classify_model_error`
@@ -37,17 +51,30 @@ const MODEL_OUTPUT_LIMIT_PATTERN =
 // 402 must carry status-code context, mirroring backend `_STATUS_RE`; a bare number would also
 // match timeout seconds or token counts such as "request timed out after 402 seconds".
 const QUOTA_EXHAUSTED_PATTERN =
-  /insufficient[_\s-]*quota|quota[_\s-]*(has been\s*)?(exhausted|used up)|exhausted[_\s-]*quota|exceeded your current quota|out of (free\s*)?credits?|no (free\s*)?credits? (left|remaining)|免费(积分|额度)[^,。;；\n]{0,8}(用完|耗尽|不足)|(积分|额度)[^,。;；\n]{0,8}(已用完|已耗尽)|余额不足|(?:error[_\s-]?code|status(?:[_\s-]?code)?)\s*[:=]?\s*402\b/i;
+  /insufficient[_\s-]*(?:balance|quota)|budget_exceeded|budget has been exceeded|quota[_\s-]*(has been\s*)?(exhausted|used up)|exhausted[_\s-]*quota|exceeded your current quota|out of (free\s*)?credits?|no (free\s*)?credits? (left|remaining)|免费(积分|额度)[^,。;；\n]{0,8}(用完|耗尽|不足)|(积分|额度)[^,。;；\n]{0,8}(已用完|已耗尽)|余额不足|\b(?:http(?:\s+status)?|error[_\s-]?code|status(?:[_\s-]?code)?)\s*[:=]?\s*402\b/i;
 
 function withModelNameAmbiguousHint(message: string, t: Translate): string {
   if (!message.includes(AMBIGUOUS_MODEL_SELECTION_MARKER)) return message;
   return `${message}\n${t('chat.modelNameAmbiguousHint')}`;
 }
 
-function withQuotaExhaustedHint(message: string, t: Translate): string | null {
-  if (!QUOTA_EXHAUSTED_PATTERN.test(message)) return null;
-  console.warn('[free-models] quota exhaustion detected from raw error');
-  return t('auth.huawei.quota.exhaustedHint');
+export function isFreeModelQuotaError(payload: ChatErrorPayload, message: string): boolean {
+  if (typeof payload.detail_key === 'string' && payload.detail_key.trim()) return false;
+  if (payload.code === 'quota_exhausted') return true;
+  if (payload.code !== 'free_model_unavailable' || payload.upstream !== true) return false;
+  return [message, payload.error, payload.message, payload.detail].some(
+    (value) => typeof value === 'string' && QUOTA_EXHAUSTED_PATTERN.test(value),
+  );
+}
+
+export function describeFreeModelQuotaError(t: Translate, quota?: ModelQuota | null, locale = 'en'): string {
+  const hint = t('auth.huawei.quota.exhaustedHint');
+  if (!quota?.exhausted) return hint;
+
+  const next = describeQuotaExhausted(quota.reset_at, locale);
+  if (next) return t(next.key, next.params);
+  const cadence = describeQuotaReset(quota.reset_period, undefined, locale);
+  return cadence ? `${hint} ${t(cadence.key, cadence.params)}` : hint;
 }
 
 const MODEL_FAILURE = /^(?:\[181001\]|model (?:call|invoke) failed\b|模型调用失败)/i;
@@ -73,15 +100,7 @@ export function modelErrorText(
 }
 
 export function describeChatError(
-  payload: {
-    code?: unknown;
-    upstream?: unknown;
-    error?: unknown;
-    message?: unknown;
-    detail?: unknown;
-    detail_key?: unknown;
-    detail_params?: unknown;
-  },
+  payload: ChatErrorPayload,
   rawErrorMsg: string,
   t: Translate,
 ): string {
@@ -95,6 +114,7 @@ export function describeChatError(
         : undefined,
     );
   }
+  if (isFreeModelQuotaError(payload, rawErrorMsg)) return describeFreeModelQuotaError(t);
   rawErrorMsg = modelErrorText(payload, rawErrorMsg);
   if (MODEL_OUTPUT_LIMIT_PATTERN.test(rawErrorMsg)) return t('chat.modelOutputLimit');
   const code = typeof payload.code === 'string' ? payload.code : '';
@@ -108,10 +128,11 @@ export function describeChatError(
     return t('agent.quota.chatBlockBody');
   }
   const hintKey = UPSTREAM_HINT_KEYS[code];
-  if (!hintKey) return withModelNameAmbiguousHint(rawErrorMsg, t);
-  if (code === 'free_model_unavailable' && payload.upstream === true) {
-    const quotaHint = withQuotaExhaustedHint(rawErrorMsg, t);
-    if (quotaHint) return quotaHint;
+  if (!hintKey) {
+    if (MODEL_FAILURE.test(rawErrorMsg) && MODEL_ENDPOINT_405_PATTERN.test(rawErrorMsg)) {
+      return t('chat.modelEndpointMethodNotAllowed');
+    }
+    return withModelNameAmbiguousHint(rawErrorMsg, t);
   }
   if (code === 'login_required' && payload.upstream !== true) {
     return withModelNameAmbiguousHint(rawErrorMsg, t);

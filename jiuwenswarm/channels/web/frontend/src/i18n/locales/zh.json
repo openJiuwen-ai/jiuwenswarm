@@ -3023,6 +3023,7 @@
     "placeholderCompacting": "压缩进行中，暂时无法发送消息",
     "modelNotConfigured": "还没有配置可用的模型。请在「设置 → 模型」里配置一个模型，或登录获取限时免费模型。",
     "modelOutputLimit": "模型输出达到单次上限，回答未能完成。请在「设置 → 模型」中检查并适当调大该模型的「单次最大输出」，然后重试。",
+    "modelEndpointMethodNotAllowed": "模型地址返回了网页（HTTP 405）。请在「设置 → 模型」中核对 API 地址，或切换到其他模型。",
     "sseOutboundOverflow": "回复内容推送过快，当前显示可能不完整。请刷新页面查看已保存的完整结果。",
     "modelApiKeyRejected": "模型服务商拒绝了 API Key。请在「设置 → 模型」中检查密钥后重试。",
     "modelNameAmbiguousHint": "模型目录中存在多条同名配置，无法确定要使用哪一条。聊天会话：在模型选择器中重新选择具体模型即可恢复；定时任务：请编辑该任务并重新选择模型，或删除后重新创建（在执行会话里换模型不会更新任务配置）。",
@@ -7442,7 +7443,8 @@
       "modelError": {
         "loginRequired": "免费模型的登录已失效，请重新登录华为账号后重试。",
         "rateLimited": "免费模型请求太频繁，请稍后再试。",
-        "unavailable": "免费模型服务暂时不可用，请稍后重试，或改用已配置的模型。"
+        "unavailable": "免费模型服务暂时不可用，请稍后重试，或改用已配置的模型。",
+        "endpointError": "免费模型的调用地址有误，请改用已配置的模型，或联系支持人员。"
       },
       "quota": {
         "loading": "查询中…",
@@ -7455,11 +7457,15 @@
         "fetchFailedHint": "暂时查询不到额度",
         "meteringHint": "按模型实际用量扣减积分",
         "exhaustedHint": "免费积分已用完，请改用已配置的模型。",
-        "exhaustedUntil": "免费积分已用完，将于 {{date}} 刷新",
+        "exhaustedUntil": "免费积分已用完，将于 {{date}} 刷新。请改用已配置的模型，或在刷新后重试。",
         "lowBalanceHint": "积分所剩不多",
         "resetDaily": "每天 {{time}} 刷新积分",
+        "resetDailyPlain": "每天刷新一次积分",
         "resetWeekly": "每{{weekday}} {{time}} 刷新积分",
+        "resetWeeklyPlain": "每周刷新一次积分",
         "resetMonthly": "每月 {{day}} {{time}} 刷新积分",
+        "resetMonthlyPlain": "每月刷新一次积分",
+        "resetHourlyPlain": "每小时刷新一次积分",
         "resetEveryDays": "每 {{count}} 天刷新一次积分，下次刷新：{{date}}",
         "resetEveryDaysPlain": "每 {{count}} 天刷新一次积分",
         "resetEveryHours": "每 {{count}} 小时刷新一次积分，下次刷新：{{date}}",

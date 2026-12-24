@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import Any, AsyncIterator
 
 from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import USER_INTERACTION_EVENTS
+from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.common.schema.message import EventType
 from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
@@ -427,6 +428,7 @@ class StreamResponsePipeline:
                 }
                 if error_type:
                     error_payload["error_type"] = error_type
+                annotate_chat_model_error(error_payload, self.session_id)
                 await self.ports.run_history_io(
                     self.ports.append_history_record,
                     wait_for_write=True,
@@ -439,7 +441,7 @@ class StreamResponsePipeline:
                     timestamp=time.time(),
                     mode=self.request.params.get("mode", "unknown"),
                     extra=self.ports.with_heartbeat_history_metadata(
-                        {"error_type": error_type} if error_type else None,
+                        {key: error_payload[key] for key in ("error_type", "code", "upstream") if key in error_payload},
                         self.request.params,
                     ),
                 )
@@ -512,6 +514,10 @@ class StreamResponsePipeline:
             )
             if enriched_payload is not data.payload:
                 data = replace(data, payload=enriched_payload)
+            if payload_event_type == "chat.error":
+                error_payload = dict(data.payload)
+                annotate_chat_model_error(error_payload, self.session_id)
+                data = replace(data, payload=error_payload)
         if isinstance(data.payload, dict) and isinstance(
             data.payload.get("event_type"), str
         ):
@@ -883,6 +889,9 @@ class StreamResponsePipeline:
             or data
         )
         et = str(data.get("event_type"))
+        if et == "chat.error":
+            data = dict(data)
+            annotate_chat_model_error(data, self.session_id)
         if is_silent_evolution_tool_event(data, self._silent_evolution_tool_names()):
             if self._should_use_stream_sentinel_filter():
                 flushed = self._evolution_sentinel_filter.flush_buffered_delta()
