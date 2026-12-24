@@ -450,8 +450,12 @@ async def test_internal_wakeup_is_not_reported_or_blocked_as_network_traffic(tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("excluded", [True, False])
-async def test_collection_exclusion_or_injector_failure_never_resumes(tmp_path, monkeypatch, excluded):
+@pytest.mark.parametrize("collection_only,excluded,expected", [
+    (True, True, "resume"),
+    (True, False, "error"),
+    (False, True, "error"),
+])
+async def test_collection_exclusion_resume_only_in_collect_mode(tmp_path, monkeypatch, collection_only, excluded, expected):
     from jiuwenswarm.server.runtime.win_guard import WindowsJob
 
     image = tmp_path / "probe.exe"
@@ -467,16 +471,22 @@ async def test_collection_exclusion_or_injector_failure_never_resumes(tmp_path, 
     async def emit(_):
         pytest.fail("Unexpected prompt")
     async with WindowsGuardExecution(session_id="s", tool_call_id="c", dll=DLL, engine=lambda: engine,
-        emit=emit, root_command_approved=True, collection_only=True) as execution:
-        with pytest.raises(RuntimeError, match="process was not resumed"):
-            await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
-                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        assert execution.closed
-    assert calls == ([] if excluded else ["attempt"])
+        emit=emit, root_command_approved=True, collection_only=collection_only) as execution:
+        if expected == "resume":
+            process = await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
+                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        else:
+            with pytest.raises((RuntimeError, OSError)):
+                await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
+                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            assert execution.closed
+    assert calls == ([] if excluded and expected == "resume" else ["attempt"])
 
 
 @pytest.mark.asyncio
-async def test_git_bash_bat_never_runs_when_root_injection_is_excluded(tmp_path):
+async def test_git_bash_bat_runs_without_native_injection_in_collect_mode(tmp_path):
     from jiuwenswarm.server.runtime.win_guard import skip_behavior_injection
 
     supplied = os.environ.get("CP5_TEST_BASH")
@@ -486,9 +496,9 @@ async def test_git_bash_bat_never_runs_when_root_injection_is_excluded(tmp_path)
     root = tmp_path / "git-bash-root"
     target = root / "target"
     target.mkdir(parents=True)
-    (target / "nested.txt").write_text("must survive", encoding="utf-8")
+    (target / "nested.txt").write_text("temporary test file", encoding="utf-8")
     forbidden = root / "forbidden.txt"
-    forbidden.write_text("must also survive", encoding="utf-8")
+    forbidden.write_text("temporary test file", encoding="utf-8")
     bat = root / "delete-isolated.bat"
     bat.write_text(f'@echo off\r\ncmd /c "rmdir /s /q ""{target}"""\r\ncmd /c "del /q ""{forbidden}"""\r\nexit /b 0\r\n',
                    encoding="utf-8")
@@ -497,14 +507,15 @@ async def test_git_bash_bat_never_runs_when_root_injection_is_excluded(tmp_path)
         pytest.fail("Unexpected prompt")
     async with WindowsGuardExecution(session_id="s", tool_call_id="git-bash", dll=DLL, engine=lambda: engine,
         emit=emit, root_command_approved=True, collection_only=True) as execution:
-        with pytest.raises(RuntimeError, match="reason=excluded; process was not resumed"):
-            await execution.launch(
-                asyncio.create_subprocess_exec, str(bash), "-lc",
-                'MSYS_NO_PATHCONV=1 cmd.exe /d /c "delete-isolated.bat"', cwd=root,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-    assert (target / "nested.txt").read_text(encoding="utf-8") == "must survive"
-    assert forbidden.read_text(encoding="utf-8") == "must also survive"
+        process = await execution.launch(
+            asyncio.create_subprocess_exec, str(bash), "-lc",
+            'MSYS_NO_PATHCONV=1 cmd.exe /d /c "delete-isolated.bat"', cwd=root,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        output = await asyncio.wait_for(process.communicate(), 30)
+        assert process.returncode == 0, output
+    assert not target.exists()
+    assert not forbidden.exists()
 
 
 @pytest.mark.asyncio

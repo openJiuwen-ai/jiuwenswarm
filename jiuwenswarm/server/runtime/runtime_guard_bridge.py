@@ -434,7 +434,8 @@ class WindowsGuardExecution:
                 raise RuntimeError("Guard execution was closed during program authorization")
             reset = self.job.api("ResetEvent", wt.BOOL, wt.HANDLE)
             self.job.check_result(reset(self.ready), "ResetEvent")
-            injected = self.job.inject_and_resume(process.pid, self.dll, self.bootstrap)
+            injected = self.job.inject_and_resume(process.pid, self.dll, self.bootstrap,
+                                                  allow_excluded=self.collection_only)
             if injected is False:
                 logging.getLogger(__name__).warning(
                     "CP5 process runs without injection role=launched_root host_pid=%s root_pid=%s image=%s "
