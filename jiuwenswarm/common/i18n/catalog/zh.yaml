@@ -4,6 +4,9 @@ team.smart_permission.mixed_fallback: "本团队的成员或混合能力不支�
 
 tools.send_file.silent_forbidden: "静默模式禁止 send_file_to_user；请直接用文件写入工具生成 Skill 目录，不要投递文件给用户。"
 tools.send_file.submit_failed: "提交文件失败: {error}"
+tools.send_file.invalid_skill_header: "{file} 中的 SKILL.md 缺少有效的 YAML 文件头。请在文件开头用两行 --- 包围 YAML 键值对，重新打包后发送。"
+tools.send_file.invalid_skill_metadata: "请检查 {file} 中 SKILL.md 的 name 和 description。请填写合法的技能名和非空描述，两者都应是字符串。修复后请重新打包发送。"
+tools.send_file.invalid_skill_package: "无法读取 {file} 中的 SKILL.md。请检查 ZIP 格式，确保包中包含 SKILL.md 且文件大小未超限，重新打包后发送。"
 tools.send_file.team_copy_failed: "发送文件失败：无法将团队交付文件写入当前项目目录"
 tools.send_file.all_missing: "发送文件失败：所有文件均不存在"
 tools.send_file.duplicate_skipped: "文件已在本次会话发送过，跳过重复投递："
