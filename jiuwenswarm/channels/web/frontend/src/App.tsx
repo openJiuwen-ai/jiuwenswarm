@@ -555,6 +555,12 @@ function ErrorFallback({ error }: { error: Error | null }) {
   );
 }
 
+function ptcNativeUnavailable(error: unknown): boolean {
+  const failure = error as WebError | undefined;
+  const detail = failure?.payload as { detail_key?: string } | undefined;
+  return detail?.detail_key === 'chat.ptc.nativeUnavailable' || failure?.code === 'PTC_NATIVE_RUNTIME_UNAVAILABLE';
+}
+
 const SHARE_IMAGE_EXPORT_POLL_MS = 500;
 const SHARE_IMAGE_EXPORT_MAX_QUERY_FAILURES = 3;
 const SHARE_IMAGE_EXPORT_ERROR_KEYS: Record<string, string> = {
@@ -4610,7 +4616,11 @@ function AppContent({
               title: t('multiSession.errors.quotaExceededTitle'),
               kind: 'quota',
             }
-          : { title: t('multiSession.errors.create'), kind: 'generic' },
+          : {
+              title: t('multiSession.errors.create'),
+              message: ptcNativeUnavailable(error) ? t('chat.ptc.nativeUnavailable') : undefined,
+              kind: 'generic',
+            },
       );
       return null;
     } finally {
@@ -4922,7 +4932,10 @@ function AppContent({
                 kind: 'quota',
               }
             : {
-                title: t(jevConfigRequired ? 'chat.modelSelector.jevConfigurationRequired' : 'multiSession.errors.create'),
+                title: t(
+                  jevConfigRequired ? 'chat.modelSelector.jevConfigurationRequired' : 'multiSession.errors.create',
+                ),
+                message: ptcNativeUnavailable(error) ? t('chat.ptc.nativeUnavailable') : undefined,
                 kind: 'generic',
               },
         );

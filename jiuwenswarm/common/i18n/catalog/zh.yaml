@@ -104,3 +104,5 @@ symphony.route.direct: "直接使用选中的能力处理任务。除非用户�
 symphony.route.prepared: >-
   继续使用本次路由时，除非用户明确限定候选范围或任务已变化，否则省略 `candidate_ids`。
   之前选中的 ID 表示路由结果，不能用来缩小候选范围。请通过 `inputs` 补充其他资料。
+
+tools.ptc.native_unavailable: "PTC 运行组件暂不可用，请稍后重试。"

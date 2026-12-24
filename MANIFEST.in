@@ -16,6 +16,7 @@ include jiuwenswarm/server/runtime/agent_adapter/browser_runtime_network_guard.j
 include OPEN_SOURCE_SOFTWARE_NOTICE.md
 include scripts/build_config.py
 include scripts/release_dependencies.py
+include scripts/ptc_v8_release.py
 # Release validation also checks the transitive SDK when building from an sdist.
 include uv.lock
 include third_party/playwright-mcp/package.json

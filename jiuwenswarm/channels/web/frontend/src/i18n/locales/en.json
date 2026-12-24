@@ -3279,6 +3279,7 @@
       "disabledNotice": "PTC mode is disabled. Enable JIUWENSWARM_PTC_ENABLED or switch to another mode to send messages.",
       "requiresFullAccessBanner": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector below before sending.",
       "requiresFullAccessNotice": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector.",
+      "nativeUnavailable": "The PTC runtime is temporarily unavailable. Please try again later.",
       "status": {
         "running": "Running",
         "yielded": "Running (yielded)",

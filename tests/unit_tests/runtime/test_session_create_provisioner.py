@@ -132,6 +132,28 @@ def _install_product_hooks(
 
 
 @pytest.mark.asyncio
+async def test_ptc_create_preparation_failure_precedes_session_claim(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.agents.harness.ptc import config as ptc
+    from jiuwenswarm.common import ptc_native
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr(ptc, "validate_ptc_request_gate", lambda _: None)
+    prepare = AsyncMock(side_effect=ptc_native.NativePreparationError("internal diagnostic"))
+    monkeypatch.setattr(ptc_native, "prepare_native", prepare)
+
+    with pytest.raises(SessionProvisionError) as failure:
+        await _provisioner(state).prepare_session_create(_input(mode="ptc.work.normal"))
+
+    assert failure.value.code == ptc.PTC_NATIVE_RUNTIME_UNAVAILABLE
+    assert failure.value.detail_key == "chat.ptc.nativeUnavailable"
+    prepare.assert_awaited_once_with()
+    assert not state.events
+
+
+@pytest.mark.asyncio
 async def test_app_role_create_persists_configuration_and_disables_prewarm(monkeypatch, tmp_path):
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 

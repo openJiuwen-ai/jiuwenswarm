@@ -12,6 +12,8 @@ import type { WorkMode } from '../../features/workspace/projectTypes';
 export const SESSION_CREATE_TIMEOUT_MS = 60_000;
 /** Kept under the old export names for source compatibility. */
 export const SESSION_CREATE_METADATA_POLL_ATTEMPTS = 5;
+// A cold PTC component can require download and verification before the session exists.
+const PTC_SESSION_CREATE_TIMEOUT_ATTEMPTS = 6;
 export const SESSION_CREATE_METADATA_POLL_INTERVAL_MS = 500;
 
 /**
@@ -189,9 +191,11 @@ export async function createConversationSession(
   if (typeof createParams.create_token !== 'string' || !createParams.create_token.trim()) {
     throw new Error('session.create requires create_token');
   }
+  const mode = createParams.mode;
+  const ptcMode = typeof mode === 'string' && (mode === 'ptc' || mode.startsWith('ptc.'));
   const timeoutAttempts = Math.max(
     1,
-    options.metadataPollAttempts ?? SESSION_CREATE_METADATA_POLL_ATTEMPTS,
+    options.metadataPollAttempts ?? (ptcMode ? PTC_SESSION_CREATE_TIMEOUT_ATTEMPTS : SESSION_CREATE_METADATA_POLL_ATTEMPTS),
   );
   const timeoutIntervalMs = Math.max(
     0,

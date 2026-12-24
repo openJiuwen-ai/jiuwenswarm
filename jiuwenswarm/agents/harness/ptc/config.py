@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import logging
 from typing import Any
 
 try:
@@ -23,10 +24,14 @@ from jiuwenswarm.common.ptc_config import (
     is_ptc_store_enabled,
 )
 
+logger = logging.getLogger(__name__)
+
 PTC_MODE_DISABLED = "PTC_MODE_DISABLED"
 PTC_GATEWAY_UNAVAILABLE = "PTC_GATEWAY_UNAVAILABLE"
 PTC_REQUIRES_FULL_ACCESS = "PTC_REQUIRES_FULL_ACCESS"
 PTC_NATIVE_RUNTIME_UNAVAILABLE = "PTC_NATIVE_RUNTIME_UNAVAILABLE"
+PTC_NATIVE_UNAVAILABLE_DETAIL_KEY = "chat.ptc.nativeUnavailable"
+PTC_NATIVE_UNAVAILABLE_MESSAGE = "The PTC runtime is temporarily unavailable. Please try again later."
 
 PTC_GATEWAY_SUPPORTED = _gateway_is_ptc_mode is not None
 _PTC_MODE_ALIASES = frozenset(
@@ -48,10 +53,17 @@ _FALSE_STRINGS = frozenset({"0", "false", "no", "off", "disabled"})
 class PTCRequestGateError(ValueError):
     """Raised when a PTC session create or chat turn violates an entry gate."""
 
-    def __init__(self, message: str, *, code: str, status_code: int = 403) -> None:
+    def __init__(
+        self, message: str, *, code: str, status_code: int = 403,
+        detail_key: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.status_code = status_code
+        self.detail_key = detail_key
+
+    def wire_fields(self) -> dict[str, str]:
+        return {"detail_key": self.detail_key} if self.detail_key else {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +273,25 @@ def validate_ptc_request_gate(
     return None
 
 
+async def ensure_ptc_runtime_ready(mode: Any) -> None:
+    """Wait for the packaged component only after PTC entry has been admitted."""
+    if not is_ptc_mode(mode):
+        return
+
+    from jiuwenswarm.common.ptc_native import NativePreparationError, prepare_native
+
+    try:
+        await prepare_native()
+    except NativePreparationError as exc:
+        logger.warning("[PTC] native component unavailable at mode admission", exc_info=True)
+        raise PTCRequestGateError(
+            PTC_NATIVE_UNAVAILABLE_MESSAGE,
+            code=PTC_NATIVE_RUNTIME_UNAVAILABLE,
+            status_code=503,
+            detail_key=PTC_NATIVE_UNAVAILABLE_DETAIL_KEY,
+        ) from exc
+
+
 __all__ = [
     "PTCConfig",
     "PTCRequestGateError",
@@ -271,6 +302,8 @@ __all__ = [
     "PTC_GATEWAY_UNAVAILABLE",
     "PTC_MODE_DISABLED",
     "PTC_NATIVE_RUNTIME_UNAVAILABLE",
+    "PTC_NATIVE_UNAVAILABLE_DETAIL_KEY",
+    "PTC_NATIVE_UNAVAILABLE_MESSAGE",
     "PTC_REQUIRES_FULL_ACCESS",
     "PTC_REQUIRES_FULL_ACCESS_ENFORCED",
     "is_ptc_enabled",
@@ -278,4 +311,5 @@ __all__ = [
     "is_ptc_permission_satisfied",
     "load_ptc_config",
     "validate_ptc_request_gate",
+    "ensure_ptc_runtime_ready",
 ]

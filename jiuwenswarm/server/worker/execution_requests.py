@@ -3152,6 +3152,9 @@ class ExecutionRequests:
             code = source.get("code")
             if isinstance(code, str) and code:
                 error_payload["code"] = code
+            detail_key = source.get("detail_key")
+            if isinstance(detail_key, str) and detail_key:
+                error_payload["detail_key"] = detail_key
             mcp_names = source.get("mcp_names")
             if isinstance(mcp_names, list) and all(
                 isinstance(name, str) and name.strip() for name in mcp_names
@@ -3630,6 +3633,8 @@ class ExecutionRequests:
             payload = {"error": str(error)}
             if error.code is not None:
                 payload["code"] = error.code
+            if error.detail_key:
+                payload["detail_key"] = error.detail_key
             response = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

@@ -16,13 +16,17 @@ Invariants upheld:
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import logging
 import threading
+from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.agents.harness.ptc.config import PTC_NATIVE_RUNTIME_UNAVAILABLE
+from jiuwenswarm.agents.harness.ptc.config import (
+    PTC_NATIVE_RUNTIME_UNAVAILABLE,
+    PTC_NATIVE_UNAVAILABLE_MESSAGE,
+)
+from jiuwenswarm.common.ptc_native import NativePreparationError, load_native_module, prepare_native
 from jiuwenswarm.agents.harness.ptc.runtime.base import (
     ConsoleSink,
     PTCProgramStore,
@@ -56,6 +60,17 @@ class InProcessV8Runtime:
         self._native_mod: Any = native_module
         self._init_lock = threading.Lock()
         self._platform_initialized = False
+        self._component_path: Path | None = None
+
+    async def prepare(self) -> None:
+        """Prepare the packaged runtime without importing native code."""
+        if self._native_mod is not None:
+            return
+        try:
+            self._component_path = await prepare_native()
+        except NativePreparationError as exc:
+            logger.warning("[PTC] native component preparation failed", exc_info=True)
+            raise PTCNativeRuntimeUnavailableError(PTC_NATIVE_UNAVAILABLE_MESSAGE) from exc
 
     def _ensure_native_module(self) -> Any:
         if self._native_mod is not None and self._platform_initialized:
@@ -63,12 +78,10 @@ class InProcessV8Runtime:
         with self._init_lock:
             if self._native_mod is None:
                 try:
-                    self._native_mod = importlib.import_module("jiuwenswarm_ptc_v8")
-                except ImportError as exc:
-                    raise PTCNativeRuntimeUnavailableError(
-                        "In-process PTC V8 runtime (jiuwenswarm_ptc_v8) is not installed "
-                        "in this environment."
-                    ) from exc
+                    self._native_mod = load_native_module(self._component_path)
+                except (ImportError, OSError, NativePreparationError) as exc:
+                    logger.warning("[PTC] native component load failed", exc_info=True)
+                    raise PTCNativeRuntimeUnavailableError(PTC_NATIVE_UNAVAILABLE_MESSAGE) from exc
             if not self._platform_initialized:
                 init_fn = getattr(self._native_mod, "init_v8_platform", None)
                 if callable(init_fn):

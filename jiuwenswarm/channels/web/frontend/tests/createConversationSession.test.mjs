@@ -103,6 +103,26 @@ test('response-loss retry reuses the same create_token', async () => {
   ]);
 });
 
+test('cold PTC preparation uses the same token across an additional timeout window', async () => {
+  const calls = [];
+  const request = async (method, params) => {
+    calls.push(params.create_token);
+    if (calls.length <= 5) {
+      const error = new Error('timeout');
+      error.code = 'REQUEST_TIMEOUT';
+      throw error;
+    }
+    return { session_id: 'web_ptc' };
+  };
+  const created = await createConversationSession(
+    request,
+    { create_token: 'ptc-token', mode: 'ptc.work.normal' },
+    { metadataPollIntervalMs: 0 },
+  );
+  assert.equal(created.session_id, 'web_ptc');
+  assert.deepEqual(calls, Array(6).fill('ptc-token'));
+});
+
 test('requires create_token and does not swallow non-timeout errors', async () => {
   await assert.rejects(
     () => createConversationSession(async () => ({}), { mode: 'agent' }),
