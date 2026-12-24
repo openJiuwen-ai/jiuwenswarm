@@ -26,6 +26,16 @@ def resource_source(subject):
     return "file_resource" if subject["kind"] == "file" else "dll_runtime_" + subject["kind"]
 
 
+def single_dll_execution(subject):
+    accesses = subject.get("accesses", [])
+    if subject.get("kind") != "file" or not accesses or len({path for path, _action in accesses}) != 1:
+        return False
+    if not accesses[0][0].lower().endswith(".dll"):
+        return False
+    actions = {action for _path, action in accesses}
+    return actions in ({"exec"}, {"read", "exec"})
+
+
 COMMAND_TOOLS = frozenset({"bash", "powershell", "pwsh", "core.powershell", "mcp_exec_command"})
 
 

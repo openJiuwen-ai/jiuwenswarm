@@ -64,7 +64,13 @@ def test_shell_chain_is_listed_in_one_unchanged_approval_request():
     assert [option["value"] for option in question["options"]] == [option["value"] for option in options]
 
 
-def test_acp_shell_prompt_keeps_one_request_and_existing_option_ids(monkeypatch, tmp_path):
+@pytest.mark.parametrize("matched_rule,expected_options", [
+    ("tools.mcp_exec_command", ["allow-once", "allow-session", "allow-always", "reject-once"]),
+    ("immutable_project_execution_config", ["allow-once", "reject-once"]),
+    ("cloud:clarify", ["allow-once", "reject-once"]),
+])
+def test_acp_shell_prompt_keeps_one_request_and_existing_option_ids(
+        monkeypatch, tmp_path, matched_rule, expected_options):
     from openjiuwen.harness.security.host import PermissionConfirmationRequest
     from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
 
@@ -91,7 +97,7 @@ def test_acp_shell_prompt_keeps_one_request_and_existing_option_ids(monkeypatch,
     request = PermissionConfirmationRequest(
         ctx=SimpleNamespace(session=SimpleNamespace(session_id="acp-session")),
         tool_call=SimpleNamespace(id="original-call", name="mcp_exec_command", arguments=args),
-        result=PermissionResult(PermissionLevel.ASK, matched_rule="tools.mcp_exec_command", reason="需要确认目录访问"),
+        result=PermissionResult(PermissionLevel.ASK, matched_rule=matched_rule, reason="需要确认目录访问"),
         auto_confirm_key="original-key",
     )
     token = TOOL_PERMISSION_CHANNEL_ID.set("acp")
@@ -109,9 +115,7 @@ def test_acp_shell_prompt_keeps_one_request_and_existing_option_ids(monkeypatch,
     assert params["toolCall"]["toolCallId"] == "original-call"
     assert "cd .. &&\ndir" in params["toolCall"]["content"][0]["content"]["text"]
     assert "需要确认目录访问" in params["toolCall"]["content"][0]["content"]["text"]
-    assert [option["optionId"] for option in params["options"]] == [
-        "allow-once", "allow-session", "allow-always", "reject-once",
-    ]
+    assert [option["optionId"] for option in params["options"]] == expected_options
 
 
 def test_xiaoyi_receives_split_command_prompt_and_one_pending_approval():

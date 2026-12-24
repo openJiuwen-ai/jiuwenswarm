@@ -97,7 +97,7 @@ class WindowsJob:
         finally:
             self.close_handle(process)
 
-    def inject_and_resume(self, pid: int, dll: Path, config: bytes) -> bool:
+    def inject_and_resume(self, pid: int, dll: Path, config: bytes, *, allow_excluded=False) -> bool:
         process = self.open_process(pid, 0x1FFFFF)
         try:
             collecting = config[:4] == struct.pack("<I", 0x44474334)
@@ -105,14 +105,20 @@ class WindowsJob:
             image = Path(self.process_image(pid))
             try:
                 excluded = collecting and skip_behavior_injection(image)
-                if excluded:
+                if excluded and not allow_excluded:
                     logging.getLogger(__name__).info(
                         "CP5 injection skipped reason=excluded pid=%s image=%s dll=%s",
                         pid, image, dll,
                     )
                     raise RuntimeError("CP5 injection unavailable reason=excluded; process was not resumed")
-                self._inject_import(process, dll, config)
-                injected = True
+                if excluded:
+                    logging.getLogger(__name__).warning(
+                        "CP5 process resumed without injection reason=excluded pid=%s image=%s dll=%s",
+                        pid, image, dll,
+                    )
+                else:
+                    self._inject_import(process, dll, config)
+                    injected = True
             except InjectionRollbackError:
                 raise
             except (OSError, ValueError, UnicodeError) as exc:

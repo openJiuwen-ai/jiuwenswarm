@@ -188,6 +188,119 @@ async def test_powershell_trusted_system_images_skip_execution_prompts(tmp_path)
         await bridge.close()
 
 
+@pytest.mark.skipif(shutil.which("powershell.exe") is None or not Path(
+    r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\MsMpLics.dll",
+).is_file(), reason="Windows PowerShell and the verified Defender image are required")
+@pytest.mark.asyncio
+async def test_powershell_defender_image_load_skips_execution_prompt(tmp_path):
+    source = Path(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\MsMpLics.dll")
+    cards = []
+
+    async def desktop(request):
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"powershell": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path)
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-defender-image", "name": "powershell", "arguments": {"command": "Get-Date"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        cards.extend(card.get("resource", {}).get("accesses", []))
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    definition = (
+        '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] '
+        'public static extern IntPtr LoadLibrary(string fileName); '
+        '[DllImport("kernel32.dll")] public static extern bool FreeLibrary(IntPtr module);'
+    )
+    helper = tmp_path / "guard_native_loader.dll"
+    compile_command = (
+        f"Add-Type -Namespace GuardTest -Name NativeLoader -MemberDefinition '{definition}' "
+        f"-OutputAssembly '{helper}'"
+    )
+    compiler = await asyncio.create_subprocess_exec(shutil.which("powershell.exe"),
+        "-NoProfile", "-NonInteractive", "-Command", compile_command,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    compiler_output = await asyncio.wait_for(compiler.communicate(), 30)
+    assert compiler.returncode == 0, compiler_output
+    command = (
+        f"Add-Type -Path '{helper}'; "
+        f"$module = [GuardTest.NativeLoader]::LoadLibrary('{source}'); "
+        "if ($module -eq [IntPtr]::Zero) { exit 50 }; "
+        "[GuardTest.NativeLoader]::FreeLibrary($module)"
+    )
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-defender-image", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, shutil.which("powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command", command,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert not [path for path, action in cards if Path(path) == source and action == "exec"]
+    finally:
+        await bridge.close()
+
+
+@pytest.mark.skipif(not (Path(os.environ.get("SystemRoot", r"C:\Windows")) /
+                        "System32/tzres.dll").is_file(), reason="Windows timezone resource image is required")
+@pytest.mark.asyncio
+async def test_native_immutable_image_load_permanent_grant_skips_repeat_prompt(tmp_path):
+    source = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/tzres.dll"
+    target = tmp_path / ".git" / "hooks" / "MsMpLics.dll"
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(source, target)
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"bash": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}}}, workspace_root=tmp_path)
+    cards, permanent_grants = [], []
+    execution = None
+
+    async def emit(card):
+        accesses = card.get("resource", {}).get("accesses", [])
+        target_approval = any(path == str(target) and action == "exec" for path, action in accesses)
+        if target_approval:
+            cards.append(card)
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(
+            approved=True, auto_confirm=target_approval, persist_allow=target_approval,
+            authorization_scope="exact",
+        ))
+
+    def persist(_session_id, config, grant, *, permanent):
+        if permanent:
+            permanent_grants.append(grant)
+            config["approval_overrides"] = [*config.get("approval_overrides", []), grant]
+        return True
+
+    async def run_load():
+        nonlocal execution
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-image-load", dll=DLL,
+            engine=lambda: engine, emit=emit, root_command_approved=True, persist=persist) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, str(CLIENT), "--load", str(target),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+
+    await run_load()
+    assert len(cards) == 1 and cards[0]["resource"]["can_remember"] is True
+    assert len(permanent_grants) == 1
+    approved = json.loads(permanent_grants[0]["pattern"])["subject"]
+    assert set(map(tuple, approved["accesses"])) == {(str(target), "read"), (str(target), "exec")}
+
+    await run_load()
+    assert len(cards) == 1
+    assert len(permanent_grants) == 1
+
+
 @pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell is required")
 @pytest.mark.asyncio
 async def test_powershell_policy_probe_does_not_exempt_regular_file_writes_or_deletes(tmp_path):
@@ -400,8 +513,12 @@ async def test_internal_wakeup_is_not_reported_or_blocked_as_network_traffic(tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("excluded", [True, False])
-async def test_collection_exclusion_or_injector_failure_never_resumes(tmp_path, monkeypatch, excluded):
+@pytest.mark.parametrize("collection_only,excluded,expected", [
+    (True, True, "resume"),
+    (True, False, "error"),
+    (False, True, "error"),
+])
+async def test_collection_exclusion_resume_only_in_collect_mode(tmp_path, monkeypatch, collection_only, excluded, expected):
     from jiuwenswarm.server.runtime.win_guard import WindowsJob
 
     image = tmp_path / "probe.exe"
@@ -417,16 +534,22 @@ async def test_collection_exclusion_or_injector_failure_never_resumes(tmp_path, 
     async def emit(_):
         pytest.fail("Unexpected prompt")
     async with WindowsGuardExecution(session_id="s", tool_call_id="c", dll=DLL, engine=lambda: engine,
-        emit=emit, root_command_approved=True, collection_only=True) as execution:
-        with pytest.raises(RuntimeError, match="process was not resumed"):
-            await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
-                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        assert execution.closed
-    assert calls == ([] if excluded else ["attempt"])
+        emit=emit, root_command_approved=True, collection_only=collection_only) as execution:
+        if expected == "resume":
+            process = await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
+                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        else:
+            with pytest.raises((RuntimeError, OSError)):
+                await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
+                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            assert execution.closed
+    assert calls == ([] if excluded and expected == "resume" else ["attempt"])
 
 
 @pytest.mark.asyncio
-async def test_git_bash_bat_never_runs_when_root_injection_is_excluded(tmp_path):
+async def test_git_bash_bat_runs_without_native_injection_in_collect_mode(tmp_path):
     from jiuwenswarm.server.runtime.win_guard import skip_behavior_injection
 
     supplied = os.environ.get("CP5_TEST_BASH")
@@ -436,9 +559,9 @@ async def test_git_bash_bat_never_runs_when_root_injection_is_excluded(tmp_path)
     root = tmp_path / "git-bash-root"
     target = root / "target"
     target.mkdir(parents=True)
-    (target / "nested.txt").write_text("must survive", encoding="utf-8")
+    (target / "nested.txt").write_text("temporary test file", encoding="utf-8")
     forbidden = root / "forbidden.txt"
-    forbidden.write_text("must also survive", encoding="utf-8")
+    forbidden.write_text("temporary test file", encoding="utf-8")
     bat = root / "delete-isolated.bat"
     bat.write_text(f'@echo off\r\ncmd /c "rmdir /s /q ""{target}"""\r\ncmd /c "del /q ""{forbidden}"""\r\nexit /b 0\r\n',
                    encoding="utf-8")
@@ -447,14 +570,15 @@ async def test_git_bash_bat_never_runs_when_root_injection_is_excluded(tmp_path)
         pytest.fail("Unexpected prompt")
     async with WindowsGuardExecution(session_id="s", tool_call_id="git-bash", dll=DLL, engine=lambda: engine,
         emit=emit, root_command_approved=True, collection_only=True) as execution:
-        with pytest.raises(RuntimeError, match="reason=excluded; process was not resumed"):
-            await execution.launch(
-                asyncio.create_subprocess_exec, str(bash), "-lc",
-                'MSYS_NO_PATHCONV=1 cmd.exe /d /c "delete-isolated.bat"', cwd=root,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-    assert (target / "nested.txt").read_text(encoding="utf-8") == "must survive"
-    assert forbidden.read_text(encoding="utf-8") == "must also survive"
+        process = await execution.launch(
+            asyncio.create_subprocess_exec, str(bash), "-lc",
+            'MSYS_NO_PATHCONV=1 cmd.exe /d /c "delete-isolated.bat"', cwd=root,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        output = await asyncio.wait_for(process.communicate(), 30)
+        assert process.returncode == 0, output
+    assert not target.exists()
+    assert not forbidden.exists()
 
 
 @pytest.mark.asyncio

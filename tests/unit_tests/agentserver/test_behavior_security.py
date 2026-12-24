@@ -1,7 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -13,7 +13,7 @@ from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult
 from openjiuwen.harness.security import PermissionLevel, PermissionResult
 from jiuwenswarm.common.behavior_security import (
     PENDING_OUTPUT, BehaviorSecurityBridge, check_agent_skill_install, cloud_authorization_enabled, raw_event,
-    skill_material_fingerprint,
+    output_confirmation_pending, skill_material_fingerprint,
 )
 from jiuwenswarm.agents.harness.common.rails.behavior_security_rail import (
     BehaviorSecurityRail,
@@ -531,8 +531,11 @@ async def test_install_confirmation_stops_before_write_and_resumes_once(tmp_path
     assert old.read_text() == 'original'
     assert events[0]['stage'] == 'skill.before_install'
     ctx.inputs.tool_result = {'success': False}
-    with pytest.raises(AbortError):
+    with pytest.raises(AbortError) as exc_info:
         await rail.after_tool_call(ctx)
+    request = exc_info.value.cause.request
+    assert [option['value'] for option in request.ui_options] == ['approve', 'reject']
+    assert request.metadata['can_remember'] is False
     resumed = context(ctx.session)
     resumed.extra[RESUME_USER_INPUT_KEY] = {'approved': approved}
     await rail.before_tool_call(resumed)
@@ -601,6 +604,8 @@ async def test_output_inspection_handles_allow_reject_unavailable_and_clarify(de
             await rail.after_tool_call(ctx)
         request = exc_info.value.cause.request
         assert '疑似风险' in request.message
+        assert [option['value'] for option in request.ui_options] == ['approve', 'reject']
+        assert request.metadata['can_remember'] is False
         assert 'call-1' in str(exc_info.value.cause.tool_call.id)
         assert ctx.session.get_state(f'{PENDING_OUTPUT}:call-1') == events[0]['eventId']
         stashed = b.output_stash.get(events[0]['eventId'])
@@ -654,6 +659,50 @@ async def test_output_clarify_resume_restores_or_masks_without_rerun(approved):
     # after_tool_call 对跳过的调用不再送审（execution_started=False）
     await rail.after_tool_call(resumed)
     assert len(events) == 1
+
+
+@pytest.mark.asyncio
+async def test_output_confirmation_cannot_persist_tool_grant(monkeypatch, tmp_path):
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
+
+    stored = {'permissions': {'enabled': True, 'package_builtin_rules': False}}
+    monkeypatch.setenv('CLAW_BEHAVIOR_SECURITY', '1')
+    monkeypatch.setenv('CLAW_SKILL_TOKEN', 'test-token')
+    monkeypatch.setattr('jiuwenswarm.common.config.get_config', lambda: stored)
+    monkeypatch.setattr('jiuwenswarm.common.utils.get_config_file', lambda: tmp_path / 'config.yaml')
+    monkeypatch.setattr('jiuwenswarm.common.utils.get_workspace_dir', lambda: tmp_path)
+    rail = build_permission_rail(stored)
+    rail._persist_allow_always = Mock(return_value=True)
+    rail._persist_session_allow = Mock(return_value=True)
+
+    bridge_instance, _ = bridge(decision='clarify')
+    behavior_rail = BehaviorSecurityRail(bridge_instance)
+    ctx = context()
+    await behavior_rail.before_tool_call(ctx)
+    ctx.inputs.tool_result = '需要确认的输出'
+    ctx.inputs.execution_started = True
+    with pytest.raises(AbortError):
+        await behavior_rail.after_tool_call(ctx)
+
+    resumed = context(ctx.session)
+    resumed.extra[RESUME_USER_INPUT_KEY] = {
+        'approved': True, 'auto_confirm': True, 'persist_allow': True,
+    }
+    await behavior_rail.before_tool_call(resumed)
+    assert resumed.extra['_skip_tool'] is True
+    assert ctx.session.get_state(f'{PENDING_OUTPUT}:call-1') is None
+    assert output_confirmation_pending(resumed) is True
+
+    result = await rail.resolve_interrupt(
+        resumed, resumed.inputs.tool_call, resumed.extra[RESUME_USER_INPUT_KEY],
+    )
+
+    assert isinstance(result, ApproveResult)
+    rail._persist_allow_always.assert_not_called()
+    rail._persist_session_allow.assert_not_called()
+
+    resumed.inputs.tool_call = ToolCall(id='other-call', type='function', name='other_tool', arguments='{}')
+    assert output_confirmation_pending(resumed) is False
 
 
 @pytest.mark.asyncio
