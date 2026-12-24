@@ -7161,10 +7161,42 @@ class SkillManager:
         return parse_skill_frontmatter(text)
 
     @staticmethod
-    def _validate_skill_metadata(path: Path) -> dict[str, Any]:
+    def validate_skill_archive_metadata(path: Path) -> None:
+        """Check the packaged manifest before delivery without extracting other files.
+
+        Raises:
+            SkillRpcError: The manifest fails the importer's metadata checks.
+            ValueError: The manifest is missing or exceeds the import size limit.
+        """
+        with zipfile.ZipFile(path) as archive:
+            manifests = []
+            for entry in archive.infolist():
+                member = PurePosixPath(entry.filename.replace("\\", "/"))
+                if not entry.is_dir() and member.name.lower() == "skill.md":
+                    manifests.append((member, entry.filename))
+            if not manifests:
+                raise ValueError("missing SKILL.md")
+            # Match import's preference for a root SKILL.md over bundled references.
+            _, name = min(manifests, key=lambda item: (item[0].name != "SKILL.md", len(item[0].parts)))
+            limit = _SKILL_ZIP_MAX_SINGLE_FILE_BYTES
+            if archive.getinfo(name).file_size > limit:
+                raise ValueError("SKILL.md exceeds the import size limit")
+            with archive.open(name) as src:
+                data = src.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("SKILL.md exceeds the import size limit")
+            SkillManager._validate_skill_metadata(data)
+
+    @staticmethod
+    def _validate_skill_metadata(source: Path | bytes) -> dict[str, Any]:
         """在展示兜底前校验所有导入来源的元数据。"""
         try:
-            metadata, _ = SkillManager._parse_skill_frontmatter(_read_text_long(path))
+            if isinstance(source, bytes):
+                # Match the universal newlines used by the file-based importer.
+                text = source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            else:
+                text = _read_text_long(source)
+            metadata, _ = SkillManager._parse_skill_frontmatter(text)
         except (OSError, ValueError) as exc:
             # 已知的 frontmatter 解析失败走独立本地化 key，不透传中文原文（#8130）。
             frontmatter_key = _FRONTMATTER_ERROR_DETAIL_KEYS.get(getattr(exc, "reason", ""))

@@ -19,6 +19,7 @@ import os
 import shutil
 import time
 import zipfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -798,8 +799,30 @@ class SendFileToolkit:
             target_channels=target_channels,
         )
 
-    @staticmethod
+    def _validated_skill_packages(self, paths: list[str]) -> set[str]:
+        """Check the entire batch before uploading files or issuing download links."""
+        packages = [path for path in paths if looks_like_skill_package(path)]
+        if not packages:
+            return set()
+
+        from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError
+
+        for path in packages:
+            try:
+                SkillManager.validate_skill_archive_metadata(Path(path))
+            except SkillRpcError as exc:
+                key = (
+                    "tools.send_file.invalid_skill_header"
+                    if exc.detail_key.startswith("skills.errors.frontmatter")
+                    else "tools.send_file.invalid_skill_metadata"
+                )
+                raise ValueError(self._t(key, file=Path(path).name)) from None
+            except (EOFError, OSError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error):
+                raise ValueError(self._t("tools.send_file.invalid_skill_package", file=Path(path).name)) from None
+        return set(packages)
+
     def _build_files_payload(
+        self,
         envelope: _SendFileRuntimeEnvelope,
         *,
         valid_files: list[str],
@@ -808,6 +831,7 @@ class SendFileToolkit:
         files_payload: list[dict[str, Any]] = []
         from jiuwenswarm.enterprise import is_enterprise
 
+        skill_packages = self._validated_skill_packages(valid_files)
         if is_enterprise():
             from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
                 build_object_file_download_info,
@@ -818,7 +842,7 @@ class SendFileToolkit:
                  **build_object_file_download_info(
                      Path(file_path), envelope.session_id, envelope.user_id, metadata=envelope.metadata
                  ),
-                 "is_skill_package": looks_like_skill_package(file_path)}
+                 "is_skill_package": file_path in skill_packages}
                 for file_path in valid_files
             ]
 
@@ -835,11 +859,6 @@ class SendFileToolkit:
                     envelope.session_id,
                     envelope.user_id,
                 )
-                probe_path = (
-                    file_path
-                    if Path(file_path).is_file()
-                    else str(asset.sealed_path)
-                )
                 files_payload.append(
                     {
                         "path": asset.sealed_path.as_posix(),
@@ -848,7 +867,7 @@ class SendFileToolkit:
                         "mime_type": download_info["mime_type"],
                         "download_url": download_info["download_url"],
                         "download_token": download_info["download_token"],
-                        "is_skill_package": looks_like_skill_package(probe_path),
+                        "is_skill_package": file_path in skill_packages,
                     }
                 )
             return files_payload
@@ -874,7 +893,7 @@ class SendFileToolkit:
                         "mime_type": download_info["mime_type"],
                         "download_url": download_info["download_url"],
                         "download_token": download_info["download_token"],
-                        "is_skill_package": looks_like_skill_package(file_path),
+                        "is_skill_package": file_path in skill_packages,
                     }
                 )
         except Exception as download_err:
@@ -886,7 +905,7 @@ class SendFileToolkit:
                 {
                     "path": file_path,
                     "name": os.path.basename(file_path),
-                    "is_skill_package": looks_like_skill_package(file_path),
+                    "is_skill_package": file_path in skill_packages,
                 }
                 for file_path in valid_files
             ]
