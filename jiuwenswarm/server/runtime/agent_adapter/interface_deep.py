@@ -8538,6 +8538,7 @@ class JiuWenSwarmDeepAdapter:
         Only cards AbilityManager resolved as ``ToolExposure.DEFERRED``
         participate; the ``cards`` argument is ignored once the agent exists.
         """
+        from jiuwenswarm.common.tool_ownership import resolve_tool_exposure
 
         infos: list[ToolInfo] = []
         source_cards: list[Any]
@@ -8562,21 +8563,29 @@ class JiuWenSwarmDeepAdapter:
             # Pre-init (toolkit built inside _get_tool_cards): the agent does
             # not exist yet, so fall back to the cards passed in.
             source_cards = list(cards) if cards is not None else list(self._tool_cards or [])
+        resolved_cards = [
+            (card, resolve_tool_exposure(ability_manager, card))
+            for card in source_cards
+        ]
         logger.debug(
             "[JiuWenSwarmDeepAdapter] _collect_deferred_tool_infos "
             "| source=ability_manager=%s | total_cards=%d | deferred=%s",
             ability_manager is not None,
             len(source_cards),
-            sorted(c.name for c in source_cards if getattr(c, "exposure", None) is ToolExposure.DEFERRED),
+            sorted(
+                c.name
+                for c, exposure in resolved_cards
+                if exposure is ToolExposure.DEFERRED
+            ),
         )
-        for card in source_cards:
+        for card, exposure in resolved_cards:
             name = str(getattr(card, "name", "") or "").strip()
             if not name or name == "tool_search":
                 continue
             card_id = str(getattr(card, "id", "") or "")
             if card_id.startswith(mcp_prefixes) and card_id not in live_mcp_ids:
                 continue
-            if getattr(card, "exposure", None) is not ToolExposure.DEFERRED:
+            if exposure is not ToolExposure.DEFERRED:
                 continue
             try:
                 apply_discovery_metadata(card)
