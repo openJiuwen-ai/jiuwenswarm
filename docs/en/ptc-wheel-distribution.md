@@ -47,7 +47,7 @@ $env:JIUWENSWARM_PTC_ENABLED = 'true'
 .\scripts\build.ps1
 ```
 
-The manifest is embedded at `jiuwenswarm/resources/ptc-v8-manifest.json`. Frozen desktop packages retain their bundled native extension workflow. Development builds without a manifest retain support for the existing local V8 installation.
+The manifest is embedded at `jiuwenswarm/resources/ptc-v8-manifest.json`. Wheels with a manifest enable PTC by default. Environment settings override `ptc.enabled`, which overrides the manifest default. Ordinary wheel builds need no manifest or Rust toolchain. Frozen desktop builds enable PTC by default and can opt out with `JIUWENSWARM_PTC_ENABLED=0`.
 
 ## Offline delivery
 

@@ -47,7 +47,7 @@ $env:JIUWENSWARM_PTC_ENABLED = 'true'
 .\scripts\build.ps1
 ```
 
-清单写入 Wheel 的 `jiuwenswarm/resources/ptc-v8-manifest.json`。冻结桌面安装包继续使用原生扩展内置收集流程。未配置清单的普通开发构建仍支持原有本地 V8 安装方式。
+清单写入 Wheel 的 `jiuwenswarm/resources/ptc-v8-manifest.json`。内置清单的主包默认启用 PTC，优先级依次为环境变量、`ptc.enabled`、清单是否存在。普通 Wheel 构建无需清单或 Rust 工具链。冻结桌面构建默认启用 PTC，可用 `JIUWENSWARM_PTC_ENABLED=0` 关闭。
 
 ## 离线交付
 

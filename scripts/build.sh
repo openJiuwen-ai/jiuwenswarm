@@ -9,9 +9,9 @@ PROJECT_ROOT="$(cd "$(dirname "$(dirname "$0")")" && pwd)"
 echo "[build] 项目根目录: $PROJECT_ROOT"
 
 source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
-if { ptc_build_enabled || [[ -n "${JIUWENSWARM_PTC_V8_MANIFEST:-}" ]]; } &&
+if { { [[ -n "${JIUWENSWARM_PTC_ENABLED:-}" ]] && ptc_build_enabled; } || [[ -n "${JIUWENSWARM_PTC_V8_MANIFEST:-}" ]]; } &&
     [[ ! -f "${JIUWENSWARM_PTC_V8_MANIFEST:-}" ]]; then
-    echo "PTC-enabled wheel builds require JIUWENSWARM_PTC_V8_MANIFEST (see scripts/ptc_v8_release.py)." >&2
+    echo "PTC-enabled wheel builds require JIUWENSWARM_PTC_V8_MANIFEST. Set JIUWENSWARM_PTC_ENABLED=0 for a regular wheel (see scripts/ptc_v8_release.py)." >&2
     exit 1
 fi
 
@@ -57,7 +57,7 @@ fi
 echo "[build] 前端编译完成: $DIST_DIR"
 
 source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
-if ptc_build_enabled; then
+if [[ -n "${JIUWENSWARM_PTC_ENABLED:-}" ]] && ptc_build_enabled; then
     PTC_PYTHON_PATH="$(python -c 'import sys; print(sys.executable)')"
     build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"
 fi

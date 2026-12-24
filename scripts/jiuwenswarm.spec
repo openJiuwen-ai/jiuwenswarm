@@ -30,7 +30,7 @@ PTC_FALSE_VALUES = frozenset(("0", "false", "no", "off", "disabled"))
 def is_ptc_packaging_enabled():
     raw_value = os.environ.get("JIUWENSWARM_PTC_ENABLED", "").strip().lower()
     if not raw_value:
-        return False
+        return True
     if raw_value in PTC_TRUE_VALUES:
         return True
     if raw_value in PTC_FALSE_VALUES:

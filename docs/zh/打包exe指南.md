@@ -149,8 +149,8 @@ chmod +x scripts/build-macos.sh
 ### 构建支持 PTC 模式的 DMG
 
 PTC 模式需要在 PyInstaller 前编译并安装 `packages/ptc-v8-native` 的 Rust/V8
-扩展。两个 macOS 打包入口都读取 `JIUWENSWARM_PTC_ENABLED`；未设置时会保留
-普通构建行为，设置为真值后才会生成并收集 `jiuwenswarm_ptc_v8` 原生模块。
+扩展。两个 macOS 打包入口默认启用 PTC，生成并收集 `jiuwenswarm_ptc_v8`
+原生模块。设置 `JIUWENSWARM_PTC_ENABLED=0` 可跳过该步骤。
 
 ```bash
 # 构建 PTC 原生扩展并打包原生 PyInstaller DMG
