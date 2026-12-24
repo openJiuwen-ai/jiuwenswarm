@@ -1945,7 +1945,13 @@ class _PersistentAgentEventLoop:
             self._loop.run_forever()
         finally:
             try:
+                from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
+
                 pending = asyncio.all_tasks(self._loop)
+                # Let concurrent model-config evictions finish on this loop.
+                close_tasks = getattr(OpenAIModelClient, "close_tasks_for_loop", None)
+                if close_tasks is not None:
+                    pending -= close_tasks(self._loop)
                 for task in pending:
                     task.cancel()
                 if pending:
@@ -1953,6 +1959,10 @@ class _PersistentAgentEventLoop:
                         asyncio.gather(*pending, return_exceptions=True)
                     )
                 self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+                # Older core versions lack loop-scoped model cleanup.
+                close_model_clients = getattr(OpenAIModelClient, "aclose_current_loop", None)
+                if close_model_clients is not None:
+                    self._loop.run_until_complete(close_model_clients())
                 self._loop.run_until_complete(self._loop.shutdown_default_executor())
             finally:
                 self._loop.close()
