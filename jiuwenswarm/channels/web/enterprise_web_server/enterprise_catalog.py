@@ -182,9 +182,7 @@ class Catalog:
                     "allow_custom_connector": bool(
                         getattr(row, "allow_custom_connector", False)
                     ),
-                    "allow_local_expert_upload": bool(
-                        getattr(row, "upload_local_expert", False)
-                    ),
+                    "allow_local_expert_upload": bool(row.upload_local_expert),
                     "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
                 result.append(context)
