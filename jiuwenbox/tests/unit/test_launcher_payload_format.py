@@ -97,6 +97,7 @@ print("ok")
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Landlock is Linux-only")
 def test_process_launcher_file_rule_does_not_widen_to_parent() -> None:
+    """A file-granularity rule must only authorize the declared file itself."""
     base = Path("/var/tmp")
     if not base.is_dir() or not os.access(base, os.W_OK):
         pytest.skip("no writable /var/tmp for non-/tmp confinement probe")
