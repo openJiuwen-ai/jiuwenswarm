@@ -988,8 +988,11 @@ export class WebHttpClient {
         this.pendingInterrupts.set(chatSessionId, requestId);
       }
       const assetPublishing = method.startsWith('assets.publish.') || method === 'marketplace.auth_mode';
+      const identityParams = options.publishSessionId && method.startsWith('assets.publish.')
+        ? { ...params, session_id: options.publishSessionId }
+        : params ?? {};
       const headers: Record<string, string> = {
-        ...this.identityHeaders(requestId, params ?? {}, !assetPublishing),
+        ...this.identityHeaders(requestId, identityParams, !assetPublishing),
         Accept: assembled.kind === 'unary' ? 'application/json' : 'text/event-stream',
       };
       if (assembled.jsonBody) {
