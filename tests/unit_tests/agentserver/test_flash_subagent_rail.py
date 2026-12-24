@@ -14,18 +14,27 @@
 5. CR-1 回归：flash 适配器 ``_build_subagent_rail`` 必须接受 rail 表注册时
    传入的 ``config_base`` 关键字参数（与 ``_build_task_planning_rail`` 同理），
    否则冷启动经 ``_instantiate_rails`` 构建时抛 TypeError。
-6. 冷启动 gp 必须继承父级 ``inherit_to_subagents`` rail（含权限 rail），
-   与 agent 模式 / 热重载路径一致——否则 task_tool 派发的子代理 bash
-   调用不进安全引擎（子代理 shell 命令绕过安全引擎拦截）。
+6. 冷启动 gp 必须继承父级权限 rail（``PermissionInterruptRail``，含
+   ``FlashPermissionRail``）——否则 task_tool 派发的子代理 bash 调用不进
+   安全引擎（子代理 shell 命令绕过安全引擎拦截）。其余父级 rail 持有
+   Agent / PromptBuilder / 工具注册状态，按引用共享会被子代理 init 重绑
+   （评审 P1/P2 回归），刻意不下发；用真实 ``create_deep_agent`` +
+   ``create_subagent`` + ``ensure_initialized`` 锁定。
 """
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
+from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.runner import Runner
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+from openjiuwen.harness import create_deep_agent
 from openjiuwen.harness.prompts.sections import SectionName
+from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 from openjiuwen.harness.schema.config import SubAgentConfig
 
 from jiuwenswarm.agents.harness.flash import SlimSysOperationRail
@@ -323,7 +332,9 @@ class _ParentRailsFakeAgent(_FakeAgent):
 
 
 class _InheritableRail:
-    """默认 ``inherit_to_subagents=True`` 的父级 rail 替身（如 FlashPermissionRail）。"""
+    """默认 ``inherit_to_subagents=True`` 的普通父级 rail 替身（非权限类）。"""
+
+    inherit_to_subagents = True
 
     def __init__(self, tag: str) -> None:
         self.tag = tag
@@ -333,6 +344,19 @@ class _OptOutRail(_InheritableRail):
     """显式 ``inherit_to_subagents=False`` 的父级 rail（如 FlashStateRail）。"""
 
     inherit_to_subagents = False
+
+
+class _StatefulInheritableRail(_InheritableRail):
+    """init 时把 Agent / PromptBuilder 存到自身实例的父级 rail 替身。
+
+    对应评审 P1（``RuntimePromptRail``）/ P2（``SkillSelectionRail``）：这类 rail
+    被 agent-core ``create_subagent`` 按引用下发后，子代理 init 会把共享实例
+    的 Agent 绑定改写成子代理。
+    """
+
+    def init(self, agent) -> None:
+        self.bound_agent = agent
+        self.bound_builder = getattr(agent, "system_prompt_builder", None)
 
 
 class _BrokenRailsFakeAgent(_FakeAgent):
@@ -349,79 +373,68 @@ def _gp_rails(agent: _ParentRailsFakeAgent) -> list:
     return list(getattr(gp, "rails", None) or [])
 
 
+def _create_dummy_model() -> Model:
+    return Model(
+        model_client_config=ModelClientConfig(
+            client_provider="OpenAI",
+            api_key="test-key",
+            api_base="http://test-base",
+            verify_ssl=False,
+        ),
+        model_config=ModelRequestConfig(model="test-model"),
+    )
+
+
 class TestGpInheritsParentRails:
-    """冷启动 gp 继承父级可继承 rail（子代理绕过安全引擎的修复）。"""
+    """冷启动 gp 继承父级权限 rail（子代理绕过安全引擎的修复），且仅继承安全类。
 
-    def test_cold_start_gp_inherits_inheritable_parent_rails(self) -> None:
-        """deep_config.rails 为空 → gp 仍拿到父级可继承 rail。"""
-        from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+    agent-core ``DeepAgent.create_subagent`` 对未实现 ``fork_for_agent()`` 的
+    rail 按**引用**下发；``PermissionInterruptRail`` 明确支持这种共享（契约见
+    agent-core ``tool_security_rail.py`` 的 docstring）。其余父级 rail 在 init 时
+    持有 Agent / PromptBuilder / 工具注册状态，共享会让子代理把父级实例重绑
+    到自己（评审 P1/P2），因此只下发安全类 rail。
+    """
+
+    def test_cold_start_gp_inherits_only_security_rails(self) -> None:
+        """deep_config.rails 为空 → gp 拿到父级权限 rail，且不拿其它有状态 rail。"""
         from openjiuwen.harness.rails.subagent.subagent_rail import SubagentRail
-        from openjiuwen.harness.rails.task_completion_rail import TaskCompletionRail
 
-        permission = _InheritableRail("permission")
-        turn_finalizer = _InheritableRail("turn_finalizer")
+        class _ParentPermissionRail(PermissionInterruptRail):
+            """权限 rail 替身：只验证下发语义，不触发真实权限引擎。"""
+
+            def init(self, agent) -> None:
+                self.initialized_agents = getattr(self, "initialized_agents", [])
+                self.initialized_agents.append(agent)
+
+        permission = _ParentPermissionRail()
+        stateful = _StatefulInheritableRail("runtime_prompt")
+        plain = _InheritableRail("plain")
         opt_out = _OptOutRail("state")
-        progressive = ProgressiveToolRail(
-            config=SimpleNamespace(
-                progressive_tool_default_visible_tools=None,
-                progressive_tool_always_visible_tools=None,
-                progressive_tool_max_loaded_tools=10,
-            )
-        )
+        parent_slim = SlimSysOperationRail()
         agent = _ParentRailsFakeAgent(
             [],
             [
                 FlashSubagentRail(),  # 父级自身：不得下发（防递归）
-                SlimSysOperationRail(),  # 父级已有文件系统 rail → 复用，不再新建
-                permission,
+                parent_slim,
+                stateful,  # 评审 P1/P2：持有 Agent/PromptBuilder，不得共享
                 opt_out,
-                progressive,  # agent-core 按 gp 自身 config 自动注入
-                TaskCompletionRail(),  # 同上
-                turn_finalizer,
+                plain,
+                permission,
                 permission,  # 同一实例出现两次（pending/registered）
             ],
         )
 
         rails = _gp_rails(agent)
 
-        assert permission in rails
-        assert turn_finalizer in rails
-        assert opt_out not in rails
+        assert sum(r is permission for r in rails) == 1, "权限 rail 必须且只能下发一次（同一实例）"
+        assert all(r is not stateful for r in rails), "持有 Agent/PromptBuilder 的 rail 不得按引用下发"
+        assert all(r is not plain for r in rails), "非安全类 rail 不下发"
+        assert all(r is not opt_out for r in rails), "显式 opt-out 的 rail 不下发"
         assert not any(isinstance(r, SubagentRail) for r in rails), "SubagentRail 不得下发（递归）"
-        assert not any(isinstance(r, (ProgressiveToolRail, TaskCompletionRail)) for r in rails)
-        assert sum(r is permission for r in rails) == 1, "同一实例不得重复下发"
-        # 保持父级顺序
-        assert rails.index(permission) < rails.index(turn_finalizer)
-        # 文件系统 rail 复用父级实例，不重复构造
-        assert sum(isinstance(r, SlimSysOperationRail) for r in rails) == 1
-
-    def test_gp_spec_rails_match_agent_core_factory_inherit(self) -> None:
-        """与 agent-core 工厂的 inherit 过滤同语义：同一份父 rails 喂给
-        ``_inject_general_purpose_subagent(rails=...)``，gp rails 类型序列一致。"""
-        from openjiuwen.harness.factory import _inject_general_purpose_subagent
-
-        from jiuwenswarm.agents.harness.flash import SlimSysOperationRail
-
-        permission = _InheritableRail("permission")
-        opt_out = _OptOutRail("state")
-        slim = SlimSysOperationRail()
-        parent_rails = [slim, permission, opt_out]
-        agent = _ParentRailsFakeAgent([], parent_rails)
-
-        cold = _gp_rails(agent)
-        warm = _inject_general_purpose_subagent(
-            [],
-            add_general_purpose_agent=True,
-            resolved_language="cn",
-            rails=parent_rails,
-            system_prompt="",
-            tools=[],
-            mcps=None,
-            model=None,
-            skills=None,
-        )[0].rails
-
-        assert [id(r) for r in cold] == [id(r) for r in warm]
+        # 文件面 rail 必须为 gp 新建，不复用父实例（父 Slim 的 tools 会被子代理重绑）
+        slims = [r for r in rails if isinstance(r, SlimSysOperationRail)]
+        assert len(slims) == 1
+        assert slims[0] is not parent_slim
 
     def test_no_parent_rails_keeps_slim_only(self) -> None:
         """旧版 agent-core / 无 ``configured_rails`` 的 agent → 行为同修复前。"""
@@ -463,16 +476,27 @@ class TestGpInheritsParentRails:
 
         assert not issubclass(FlashPermissionRail, SubagentRail)
         assert getattr(FlashPermissionRail, "inherit_to_subagents", True)
+        # 收窄后的下发条件：必须是权限 rail（PermissionInterruptRail 子类）
+        assert issubclass(FlashPermissionRail, PermissionInterruptRail)
 
-    def test_real_flash_adapter_rails_give_gp_permission_rail(self) -> None:
-        """真实 flash 适配器的 rail 表 → 冷启动 gp 必须拿到 FlashPermissionRail。
+    def test_real_flash_adapter_rails_give_gp_only_security_rails(self) -> None:
+        """真实 flash 适配器的 rail 表 → 冷启动 gp 只拿到权限 rail + Slim。
 
         用 adapter 自己的 ``_build_agent_rails``（冷启动与热重载共用同一份）
-        作为父级 rails，锁定"冷启动 gp 的可继承 rail ⊇ 热重载路径"，
-        并防止 adapter 侧把权限 rail 换成 opt-out 的变体。
+        作为父级 rails，锁定"冷启动 gp 拿到 FlashPermissionRail"，并防止
+        adapter 侧把权限 rail 换成 opt-out 的变体；同时锁定评审 P1/P2 涉及的
+        有状态 rail 类型不被下发。
         """
+        from openjiuwen.harness.rails.skills.skill_use_rail import SkillUseRail
+
+        from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import (
+            RuntimePromptRail,
+        )
         from jiuwenswarm.agents.harness.flash.permissions.flash_permission_rail import (
             FlashPermissionRail,
+        )
+        from jiuwenswarm.agents.harness.flash.skill_selection.rail import (
+            SkillSelectionRail,
         )
         from jiuwenswarm.server.runtime.agent_adapter.interface_flash import (
             JiuwenSwarmFlashAdapter,
@@ -482,13 +506,90 @@ class TestGpInheritsParentRails:
         assert any(isinstance(r, FlashPermissionRail) for r in parent_rails), (
             "前提：flash 适配器 rail 表必须含 FlashPermissionRail"
         )
+        assert any(isinstance(r, RuntimePromptRail) for r in parent_rails), (
+            "前提：flash 适配器 rail 表必须含 RuntimePromptRail（评审 P1 场景）"
+        )
         agent = _ParentRailsFakeAgent([], parent_rails)
 
         rails = _gp_rails(agent)
 
-        assert any(isinstance(r, FlashPermissionRail) for r in rails), (
+        gp_perm = [r for r in rails if isinstance(r, FlashPermissionRail)]
+        assert len(gp_perm) == 1, (
             f"cold-start gp must inherit FlashPermissionRail, got {[type(r).__name__ for r in rails]}"
+        )
+        assert gp_perm[0] is next(r for r in parent_rails if isinstance(r, FlashPermissionRail)), (
+            "权限 rail 按 agent-core 契约以同一实例下发"
+        )
+        others = [type(r) for r in rails if type(r) is not FlashPermissionRail]
+        assert others == [SlimSysOperationRail], (
+            f"gp 只应拿到 SlimSysOperationRail + 权限 rail，got {[type(r).__name__ for r in rails]}"
         )
         # 子代理不得再拿到派发工具（递归）
         assert not any(isinstance(r, FlashSubagentRail) for r in rails)
+        # 评审 P1/P2：持有 Agent / PromptBuilder / 工具注册状态的 rail 不下发
+        assert not any(isinstance(r, RuntimePromptRail) for r in rails)
+        assert not any(isinstance(r, SkillSelectionRail) for r in rails)
+        assert not any(isinstance(r, SkillUseRail) for r in rails)
 
+    def test_real_subagent_does_not_rebind_parent_runtime_prompt_rail(self, tmp_path) -> None:
+        """评审 P1/P2 真实回归：真实 ``create_subagent`` + ``ensure_initialized`` 后，
+        父级 ``RuntimePromptRail`` 仍绑定父 Agent，下一轮主代理的提示词更新
+        只写进父级 builder；gp 拿不到父级的工具注册类 rail。"""
+
+        async def _run() -> None:
+            from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import (
+                RuntimePromptRail,
+            )
+            from jiuwenswarm.agents.harness.flash.permissions.flash_permission_rail import (
+                FlashPermissionRail,
+            )
+            from jiuwenswarm.agents.harness.flash.skill_selection.rail import (
+                SkillSelectionRail,
+            )
+
+            await Runner.start()
+            try:
+                permission = FlashPermissionRail.create()
+                runtime_rail = RuntimePromptRail()
+                parent = create_deep_agent(
+                    model=_create_dummy_model(),
+                    card=AgentCard(name="parent", description="test"),
+                    system_prompt="parent prompt A",
+                    workspace=str(tmp_path),
+                    rails=[FlashSubagentRail(), permission, runtime_rail],
+                    add_general_purpose_agent=False,
+                )
+                await parent.ensure_initialized()
+                parent_builder = parent.system_prompt_builder
+                assert runtime_rail._agent is parent  # 前提：父级已完成初始化
+
+                gp = parent.create_subagent("general-purpose", "sub-p1")
+                await gp.ensure_initialized()
+
+                # 评审 P1：子代理初始化不得重绑父级 RuntimePromptRail
+                assert runtime_rail._agent is parent
+                assert runtime_rail.system_prompt_builder is parent_builder
+                assert runtime_rail.system_prompt_builder is not gp.system_prompt_builder
+                gp_rails = gp.configured_rails()
+                assert not any(r is runtime_rail for r in gp_rails), (
+                    f"父级 RuntimePromptRail 不得下发，got {[type(r).__name__ for r in gp_rails]}"
+                )
+                # 安全修复不回退：gp 必须拿到父级权限 rail（同一实例）
+                assert any(r is permission for r in gp_rails)
+                # 评审 P2：gp 不得拿到父级工具注册类 rail（skill 检索）
+                assert not any(isinstance(r, SkillSelectionRail) for r in gp_rails)
+
+                # 下一轮：主代理的 per-request 提示词只进父级 builder
+                runtime_rail.set_request_system_prompt("REQUEST-PROMPT-B")
+                await runtime_rail.before_model_call(AgentCallbackContext(parent))
+                parent_section = parent_builder.get_section("request_system_prompt")
+                assert parent_section is not None, "主代理下一轮提示词必须更新"
+                assert "REQUEST-PROMPT-B" in str(parent_section.content)
+                # 最终系统提示词：主代理含新一轮提示，子代理不含
+                assert "REQUEST-PROMPT-B" in parent_builder.build()
+                assert "REQUEST-PROMPT-B" not in gp.system_prompt_builder.build()
+                assert gp.system_prompt_builder.get_section("request_system_prompt") is None
+            finally:
+                await Runner.stop()
+
+        asyncio.run(_run())
