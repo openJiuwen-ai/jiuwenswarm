@@ -18,7 +18,13 @@ export function findLastIndex<T>(
 
 export function isIgnorableHistoryRestoreError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return message.includes("invalid page_idx or session history not found");
+  // 索引分页的越界错误，以及游标分页在恢复期间快照/游标失效——都只是「停止翻页」，
+  // 已拉到的消息仍然有效，不应让整次恢复失败。
+  return (
+    message.includes("invalid page_idx or session history not found") ||
+    message.includes("history snapshot changed during restore") ||
+    message.includes("history cursor must be null or a string")
+  );
 }
 
 const TOOL_TIMEOUT_MS = 12_000_000;
