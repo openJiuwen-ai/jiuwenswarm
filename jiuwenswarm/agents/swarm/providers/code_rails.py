@@ -22,6 +22,7 @@ factories to avoid pulling the code adapter at module load.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from openjiuwen.agent_teams.harness.manifest import (
@@ -344,7 +345,11 @@ class _TeamPlanPermissionInterruptRail:
 )
 def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
     """Build the permission rail when the tool policy requires it."""
+    from openjiuwen.agent_teams.rails.team_context import get_permissions_override
+
     always_on_only = False
+    member_override_lookup_failed = False
+    member_override_active = False
     try:
         from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
             apply_permission_trusted_dirs,
@@ -367,6 +372,29 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
         always_on_only = not inp.permissions_config.get("enabled") and permission_rail_required(
             inp.permissions_config,
         )
+        role = getattr(getattr(ctx, "role", None), "value", getattr(ctx, "role", None))
+        member_permissions_override = None
+        member_id = None
+        if str(role or "").strip().lower() == "teammate":
+            try:
+                member_permissions_override = get_permissions_override(ctx)
+            except Exception:
+                member_override_lookup_failed = True
+                logger.exception(
+                    "[swarm.permission_interrupt] failed to read teammate permissions_override"
+                )
+                raise
+            if member_permissions_override is not None and not isinstance(
+                member_permissions_override, Mapping
+            ):
+                member_override_lookup_failed = True
+                raise TypeError("member_permissions_override_must_be_mapping")
+            member_id = str(
+                getattr(ctx, "member_card_id", None)
+                or getattr(ctx, "member_name", None)
+                or ""
+            ).strip() or None
+            member_override_active = bool(member_permissions_override)
         # Keep the member snapshot's a4p. Enterprise process get_config() often
         # still has a4p.enabled=False; the rail overlay is what cron checks use
         # when the host session gate was not bound.
@@ -382,6 +410,8 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             model_name=inp.model_name,
             session_id=getattr(ctx, "session_id", None) or None,
             channel_id=getattr(ctx, "channel_id", ""),
+            member_permissions_override=member_permissions_override,
+            member_id=member_id,
         )
         if rail is not None:
             apply_permission_trusted_dirs(
@@ -393,7 +423,7 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             return _TeamPlanPermissionInterruptRail(rail)
         return rail
     except Exception as exc:
-        if always_on_only:
+        if always_on_only or member_override_lookup_failed or member_override_active:
             raise
         logger.warning("[swarm.permission_interrupt] create failed: %s", exc)
         return None
