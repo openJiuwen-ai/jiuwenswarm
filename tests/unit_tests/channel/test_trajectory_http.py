@@ -38,6 +38,20 @@ from e2a.message import ReqMethod
 from jiuwenswarm.common.schema.message import ReqMethod as HostReqMethod
 
 
+@pytest.fixture(autouse=True)
+def _diagnosis_enabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads answer as if the diagnosis entry were on, unless a test opts out.
+
+    The test process has no user config, so the real switch would read False
+    and every read would 503. Recording is unconditional and irrelevant here;
+    this only pins the read gate the host consults.
+    """
+    monkeypatch.setattr(
+        "jiuwenswarm.observability.config.is_trajectory_diagnosis_enabled",
+        lambda config=None: True,
+    )
+
+
 def _fetch_via_host(settings, reader):
     from jiuwenswarm.server.trajectory.host import TrajectoryHost
 
@@ -1225,9 +1239,17 @@ async def test_http_prevents_cross_session_raw_access(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_http_reports_disabled_and_invalid_session(tmp_path: Path) -> None:
+async def test_http_reports_disabled_and_invalid_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Recording is unconditional; the read gate follows the diagnosis switch.
+    monkeypatch.setattr(
+        "jiuwenswarm.observability.config.is_trajectory_diagnosis_enabled",
+        lambda config=None: False,
+    )
     disabled = TrajectoryHttpService(
-        _settings(tmp_path / "trajectory.sqlite3", enabled=False),
+        _settings(tmp_path / "trajectory.sqlite3"),
         metadata_loader=_metadata_loader(),
     )
     enabled = TrajectoryHttpService(
@@ -1256,23 +1278,28 @@ async def test_http_follows_a_runtime_settings_toggle(
     session_path = session_database_path(store_root, "session-1")
     session_path.parent.mkdir(parents=True, exist_ok=True)
     _seed(session_path, session_id="session-1")
-    live = {"settings": _settings(store_root, enabled=False)}
+    live = {"diagnosis": False}
+    monkeypatch.setattr(
+        "jiuwenswarm.observability.config.is_trajectory_diagnosis_enabled",
+        lambda config=None: live["diagnosis"],
+    )
+    # Point the store at this test's databases; the enabled flag is always on.
     monkeypatch.setattr(
         "jiuwenswarm.observability.config.load_trajectory_store_settings",
-        lambda: live["settings"],
+        lambda config=None, **kwargs: _settings(store_root),
     )
     # No pinned snapshot: this is how the gateway mounts the service.
     service = TrajectoryHttpService(metadata_loader=_metadata_loader())
 
     disabled_response = await service.list_subjects("session-1", after_revision=0)
-    live["settings"] = _settings(store_root)
+    live["diagnosis"] = True
     enabled_response = await service.list_subjects("session-1", after_revision=0)
 
     assert disabled_response.status_code == 503
     assert _response_json(disabled_response)["code"] == "TRAJECTORY_DISABLED"
     assert enabled_response.status_code == 200
     assert len(_response_json(enabled_response)["items"]) == 1
-    test_logger.info("a mounted service follows the runtime trajectory toggle")
+    test_logger.info("a mounted service follows the runtime diagnosis toggle")
 
 
 @pytest.mark.asyncio

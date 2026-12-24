@@ -129,7 +129,6 @@ def capabilities() -> dict:
     level = mapping(core.get("logging")).get("level")
     output = mapping(core.get("logging")).get("output")
     levels = {"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL", "NOTSET"}
-    session = mapping(cfg.get("trajectory_ui"))
     files = log_files()
     roots = log_sources()
     root = paths.get_user_workspace_dir()
@@ -153,8 +152,9 @@ def capabilities() -> dict:
         "core_path_resolved": roots["core"] != paths.get_worker_logs_dir() and roots["core"].is_dir(),
         "core_dir_override": bool(os.environ.get("JW_DIAGNOSE_CORE_DIR")),
         "runtime_trace_configured": mapping(cfg.get("runtime_observability")).get("enabled") is True,
-        "session_trace_configured": any(str(session.get(key)).lower() in {"true", "yes", "1", "on"}
-                                        for key in ("enabled", "diagnosis_enabled")),
+        # The session trajectory data plane records unconditionally; the
+        # trajectory_ui switches only control the diagnosis entry.
+        "session_trace_configured": True,
         "tools": {name: bool(shutil.which(name)) for name in ("py-spy", "memray")},
         "modules_available": {name: util.find_spec(name) is not None
                               for name in ("tracemalloc", "faulthandler", "objgraph", "memray")},

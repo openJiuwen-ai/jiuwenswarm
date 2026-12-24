@@ -19,18 +19,18 @@ from jiuwenswarm.observability.config import (
 test_logger = logging.getLogger("tests.trajectory_config")
 
 
-def test_config_defaults_keep_legacy_installations_disabled(tmp_path: Path) -> None:
+def test_config_defaults_enable_the_unconditional_data_plane(tmp_path: Path) -> None:
     settings = load_trajectory_store_settings({}, workspace=tmp_path)
 
     assert settings == TrajectoryStoreSettings(
-        enabled=False,
+        enabled=True,
         database_path=tmp_path / ".trace" / "sessions",
         retention_days=7,
         queue_size=4096,
         batch_size=64,
         flush_interval_ms=500,
     )
-    test_logger.info("legacy configs require the packaged explicit trajectory opt-in")
+    test_logger.info("recording is on even for configs predating the trajectory switches")
 
 
 def test_config_resolves_relative_path_and_rejects_non_positive_limits(
@@ -48,7 +48,7 @@ def test_config_resolves_relative_path_and_rejects_non_positive_limits(
         workspace=tmp_path,
     )
 
-    assert settings.enabled is False
+    assert settings.enabled is True
     assert settings.database_path == tmp_path / "custom" / "trajectory.sqlite3"
     assert settings.queue_size == DEFAULT_QUEUE_SIZE
     assert settings.batch_size == 12
@@ -74,9 +74,14 @@ def test_discarding_ended_spans_frames_defaults_on_and_reads_loose_booleans(
     test_logger.info("frame discard defaults on and accepts the usual boolean spellings")
 
 
-def test_diagnosis_switch_turns_the_data_plane_on_without_the_trajectory_view(
+def test_trajectory_switches_no_longer_control_the_data_plane(
     tmp_path: Path,
 ) -> None:
+    """Recording is unconditional; the switches only drive presentation.
+
+    Toggling diagnosis or the legacy enabled key must not change the settings
+    the AgentServer compares to decide whether the writer restarts.
+    """
     diagnosis_only = load_trajectory_store_settings(
         {"trajectory_ui": {"enabled": False, "diagnosis_enabled": True}},
         workspace=tmp_path,
@@ -93,14 +98,17 @@ def test_diagnosis_switch_turns_the_data_plane_on_without_the_trajectory_view(
         {"trajectory_ui": {"enabled": False, "diagnosis_enabled": False}},
         workspace=tmp_path,
     )
+    legacy_absent = load_trajectory_store_settings(
+        {"trajectory_ui": {}},
+        workspace=tmp_path,
+    )
 
     assert diagnosis_only.enabled is True
     assert view_only.enabled is True
-    assert neither.enabled is False
-    # Toggling diagnosis while the view is on must not change the settings the
-    # AgentServer compares to decide whether the writer restarts.
-    assert both == view_only
-    test_logger.info("diagnosis switch enables recording independently of the view")
+    assert neither.enabled is True
+    assert legacy_absent.enabled is True
+    assert both == view_only == neither == legacy_absent
+    test_logger.info("all switch combinations resolve to the same always-on settings")
 
 
 def test_diagnosis_enabled_ignores_the_trajectory_view_switch() -> None:

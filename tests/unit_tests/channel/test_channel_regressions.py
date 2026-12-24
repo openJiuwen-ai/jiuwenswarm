@@ -106,7 +106,15 @@ class _UsageReader:
         }], "epoch-1")
 
 @pytest.mark.asyncio
-async def test_http_exposes_session_scoped_request_usage(tmp_path: Path) -> None:
+async def test_http_exposes_session_scoped_request_usage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No user config exists in tests; pin the diagnosis read gate on.
+    monkeypatch.setattr(
+        "jiuwenswarm.observability.config.is_trajectory_diagnosis_enabled",
+        lambda config=None: True,
+    )
     settings = TrajectoryStoreSettings(
         enabled=True,
         database_path=tmp_path,

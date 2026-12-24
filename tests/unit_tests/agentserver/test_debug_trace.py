@@ -632,7 +632,9 @@ class TestTeamParity:
 class TestAgentObservabilityForce:
     """sync_agent_observability(force=) pulls up OTel when config is off, and
     once force is used the provider stays up (sticky) to avoid init/shutdown
-    churn. The normal config-gated teardown still works when force was never used."""
+    churn. The always-on trajectory store holds a capture demand, so the
+    normal sync path keeps the provider up as well; teardown happens only
+    through the explicit owner shutdown."""
 
     @pytest.fixture(autouse=True)
     def isolate_policy_owners(self, monkeypatch):
@@ -656,6 +658,8 @@ class TestAgentObservabilityForce:
 
         monkeypatch.setattr(ao, "get_config", lambda: {"observability": {"enabled": False}})
         monkeypatch.setattr(ao, "acquire_observability", fake_acquire)
+        # Keep the always-on store demand from starting a real sink here.
+        monkeypatch.setattr(ao, "sync_trajectory_runtime", lambda *a, **kw: None)
         monkeypatch.setattr(
             ao, "shutdown_agent_observability",
             lambda: calls.__setitem__("shutdown", calls["shutdown"] + 1),
@@ -670,7 +674,7 @@ class TestAgentObservabilityForce:
         assert calls["shutdown"] == 0
         assert ao._agent_observability_active is True
 
-    def test_normal_path_still_tears_down_without_force(self, monkeypatch):
+    def test_normal_path_keeps_provider_for_always_on_store(self, monkeypatch):
         import jiuwenswarm.agents.harness.agent_observability as ao
         self._reset()
         calls = {"shutdown": 0}
@@ -679,11 +683,18 @@ class TestAgentObservabilityForce:
         ao._force_ever_enabled = False
         monkeypatch.setattr(ao, "get_config", lambda: {"observability": {"enabled": False}})
         monkeypatch.setattr(
+            ao, "acquire_observability", lambda _cfg, export=True: False,
+        )
+        monkeypatch.setattr(ao, "sync_trajectory_runtime", lambda *a, **kw: None)
+        monkeypatch.setattr(
             ao, "shutdown_agent_observability",
             lambda: calls.__setitem__("shutdown", calls["shutdown"] + 1),
         )
-        ao.sync_agent_observability()  # enabled off + active + never forced -> teardown
-        assert calls["shutdown"] == 1
+        ao.sync_agent_observability()
+        # Export is off, but the always-on trajectory store keeps a capture
+        # demand: the provider must not be torn down on the normal path.
+        assert calls["shutdown"] == 0
+        assert ao._agent_observability_active is True
         assert ao._force_ever_enabled is False
 
 
