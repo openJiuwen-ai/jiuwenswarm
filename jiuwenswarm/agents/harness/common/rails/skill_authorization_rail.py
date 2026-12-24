@@ -6,10 +6,11 @@ import logging
 
 import portalocker
 from openjiuwen.core.foundation.tool.base import ToolCard
+from openjiuwen.core.foundation.tool.schema import ToolOutput
 from openjiuwen.core.foundation.tool import ToolExposure
 from openjiuwen.core.foundation.tool.function.function import LocalFunction
 from openjiuwen.core.runner.callback.errors import AbortError
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentCallbackEvent
 from openjiuwen.harness.rails.skills.skill_authorization_rail import (
     SkillAuthorizationRail as CoreSkillAuthorizationRail,
 )
@@ -17,6 +18,7 @@ from openjiuwen.harness.rails.skills.skill_authorization_rail import (
 from .permissions.skill_authorization.model_scope import (
     bind_skill_history, ends_skill_step_batch, mark_step_tools, unscoped_call,
 )
+from .permissions.tool_permission_context import cron_approval_denial, is_unattended_cron_turn
 
 logger = logging.getLogger(__name__)
 _MODEL_SCOPE = "_swarm_skill_model_scope"
@@ -165,6 +167,17 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
                     ) from exc
 
     async def _run_approval_flow(self, call) -> None:
+        """Guard both local and delegated approvals before recording a pending request."""
+        if is_unattended_cron_turn(getattr(call, "session_id", None)):
+            reason = cron_approval_denial(call.manifest.skill_name)
+            self._apply_decision(call.ctx, call.tool_call, call.tool_name, self.reject(tool_result=reason))
+            # A string result with a nonempty message can look like a successful skill load.
+            call.ctx.inputs.tool_result = ToolOutput(success=False, error=reason)
+            call.ctx.extra["_cron_skill_denial"] = reason
+            return
+        await self._request_skill_approval(call)
+
+    async def _request_skill_approval(self, call) -> None:
         """Log the confirmation card and the later selection. No card means no log."""
         try:
             user_input = self._get_user_input(call.ctx, call.tool_call_id)
@@ -185,6 +198,16 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         except Exception:  # noqa: BLE001
             logger.warning("skill_authorize audit skipped", exc_info=True)
         await super()._run_approval_flow(call)
+
+    def callback_priority(self, event: AgentCallbackEvent) -> int:
+        if event == AgentCallbackEvent.BEFORE_MODEL_CALL:
+            # Both disclosure modes filter by registered name before we add skill_step__ aliases.
+            from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+
+            from .tool_retrieval_prompt_rail import ToolRetrievalPromptRail
+
+            return min(ProgressiveToolRail.priority, ToolRetrievalPromptRail.priority) - 1
+        return super().callback_priority(event)
 
     async def before_model_call(self, ctx):
         ctx.extra.pop(_MODEL_SCOPE, None)
@@ -237,4 +260,8 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
 
     async def after_tool_call(self, ctx):
         self._bind_session_files(ctx, sync_policy=False)
-        return await super().after_tool_call(ctx)
+        await super().after_tool_call(ctx)
+        reason = ctx.extra.pop("_cron_skill_denial", None)
+        if reason:
+            # Finish after the skipped tool has a result, before a model can retry via another tool.
+            ctx.request_force_finish({"output": reason, "result_type": "answer"})
