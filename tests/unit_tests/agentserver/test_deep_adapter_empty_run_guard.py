@@ -603,3 +603,27 @@ async def test_tool_only_zero_token_round_does_not_trigger_guard(monkeypatch):
     assert any(event.get("event_type") == "chat.tool_result" for event in events)
     assert not any(event.get("error_type") == "EmptyLLMRun" for event in events)
     assert any(event.get("event_type") == "chat.final" for event in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["auto", "noninteractive", "missing_checkpoint"])
+async def test_expired_web_approval_is_refused_before_dispatch(monkeypatch, reason):
+    from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import InteractiveInput
+
+    request = _chat_request()
+    request.params.update(query="", source="permission_interrupt", request_id="tool", interrupt_id="pause",
+                          answers=[{"selected_options": ["allow"]}])
+    request.approval_handoff = ()
+    adapter = _adapter_ready(monkeypatch)
+    monkeypatch.setattr(adapter, "_parent_session_id", request.session_id)
+    monkeypatch.setattr(adapter, "_enable_auto_permission", reason == "auto")
+    monkeypatch.setattr(adapter, "paused_interaction_events", lambda: [])
+    monkeypatch.setattr(adapter, "_loop_session_of_instance", lambda: Mock())
+    dispatch = AsyncMock()
+    monkeypatch.setattr(adapter, "_attach_and_send_inputs", dispatch)
+    query = "stale" if reason == "noninteractive" else InteractiveInput()
+    with pytest.raises(PermissionCardExpiredError, match="permission_card_expired"):
+        async for chunk in adapter.process_message_stream_impl(request, {"query": query}):
+            assert (chunk.payload or {}).get("event_type") != "chat.error"
+    dispatch.assert_not_awaited()

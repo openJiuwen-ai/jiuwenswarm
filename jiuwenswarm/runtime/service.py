@@ -58,6 +58,7 @@ from jiuwenswarm.runtime.session.model import (
     ExecutionCancelCause,
     ExecutionLifecycleContext,
     NoControlTargetError,
+    PermissionCardExpiredError,
     SessionExecutionSnapshot,
     SessionExecutionState,
     SessionLifecycleContext,
@@ -672,9 +673,18 @@ class AgentRuntime:
         return False
 
     async def _mark_pending_interaction(self, event: RuntimeEvent) -> None:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if event.event_type == "chat.ask_user_question_expired":
+            source = payload.get("source")
+            control_id = payload.get("request_id")
+            if not event.session_id or source not in ("subagent_skill_load", "subagent_tool_permission"):
+                return
+            if isinstance(control_id, str) and control_id.startswith(f"{source}_"):
+                self._session_coordinator.answered_interaction(event.session_id, control_id)
+                await self._clear_pending_interaction(event.session_id, control_id)
+            return
         if event.event_type not in USER_INTERACTION_EVENTS:
             return
-        payload = event.payload if isinstance(event.payload, dict) else {}
         await self._mark_pending_interaction_id(
             event.session_id or "default",
             str(payload.get("request_id") or ""),
@@ -2783,6 +2793,10 @@ class AgentRuntime:
                 _agent_execution=_agent_execution,
             )) as events:
                 async for event in events:
+                    if event.event_type == "chat.ask_user_question" and request.channel_id == "web":
+                        from jiuwenswarm.server.web_approval import remember_for_stream
+
+                        await remember_for_stream(request, event.payload, self._session_coordinator)
                     yield event
 
     async def _stream_under_tenant(
@@ -2835,9 +2849,19 @@ class AgentRuntime:
                 raise RuntimeStateError("session is closing or closed")
         await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
-        if (
-            work_kind is SessionWorkKind.CONTROL_INPUT
-            and self._defer_stale_ask_user_to_chat(request)
+        cold_approval = False
+        if (work_kind is SessionWorkKind.CONTROL_INPUT and request.channel_id == "web"
+                and request.params.get("source") == "permission_interrupt"):
+            from jiuwenswarm.server.web_approval import claim
+
+            control_ids = self._control_ids(request)
+            live = self._has_control_target(request.session_id, control_ids)
+            local = None
+            if live:
+                local = self._session_coordinator.local_web_approval(request.session_id, control_ids[0])
+            cold_approval = await asyncio.to_thread(claim, request, live=live, local=local)
+        if work_kind is SessionWorkKind.CONTROL_INPUT and (
+            cold_approval or self._defer_stale_ask_user_to_chat(request)
         ):
             work_kind = (
                 SessionWorkKind.CHAT_STREAM
@@ -3423,6 +3447,8 @@ class AgentRuntime:
                 raise end_error
         if cancellation is not None:
             raise cancellation
+        if isinstance(error, PermissionCardExpiredError):
+            raise error
         if error is not None:
             yield RuntimeEvent.error(
                 request_id=request.request_id,

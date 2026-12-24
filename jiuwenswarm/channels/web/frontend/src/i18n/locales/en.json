@@ -6207,6 +6207,7 @@
     "supplementFailed": "Supplement failed",
     "supplementAttachmentsUnsupported": "Messages with attachments cannot be sent immediately. Click \"Edit\" to remove the attachments, then send again.",
     "resumeFailed": "Resume failed",
+    "approvalTimeout": "Approval request timed out. Retry if the approval is still pending.",
     "submitAnswerFailed": "Failed to submit answer",
     "unknownError": "Unknown error",
     "errorPrefix": "Error: {{message}}"

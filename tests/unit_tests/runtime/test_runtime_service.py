@@ -1020,6 +1020,115 @@ async def test_permission_control_ack_precedes_continuation_completion(streaming
         await runtime.close()
 
 
+@pytest.mark.asyncio
+async def test_web_approval_snapshot_failure_keeps_only_the_live_pause_actionable(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from jiuwenswarm.runtime.session.model import NoControlTargetError
+    from jiuwenswarm.server import web_approval
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(web_approval, "is_enterprise", lambda: True)
+    sid = "approval-write-failure"
+    identity = {"source": "permission_interrupt", "request_id": "tool", "interrupt_id": "intr"}
+    deliveries = []
+
+    class WaitingAgent(FakeAgent):
+        async def process_message_stream(self, request):
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id="web",
+                payload=dict(identity, event_type="chat.ask_user_question", questions=[{"question": "allow?"}]),
+            )
+
+        async def deliver_control_input(self, request):
+            deliveries.append(request.request_id)
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id="web",
+                payload={"event_type": "chat.final", "content": "continued"}, is_complete=True,
+            )
+
+    manager = FakeAgentManager()
+    manager.agent = WaitingAgent()
+    runtime = AgentRuntime(agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController())
+    original = AgentRequest(
+        request_id="root", channel_id="web", session_id=sid, req_method=ReqMethod.CHAT_SEND,
+        is_stream=True, params={"mode": "agent.work.normal", "work_mode": "work", "query": "run"},
+    )
+    try:
+        with patch.object(web_approval, "remember", side_effect=OSError("disk full")) as save:
+            events = await _collect_events(runtime.stream(original, trigger_hook=False))
+            save.assert_called_once()
+        card, = [event.payload for event in events if event.event_type == "chat.ask_user_question"]
+        store = SessionExecutionStateStore()
+        store.apply(session_id=sid, execution_id=card["execution_id"], request_id="root",
+                    owner_instance="worker", channel_id="web", state="waiting_for_control")
+        with lifecycle.resource_lock("session", sid):
+            resource = lifecycle.state("session", sid)
+            resource["execution_state"]["web_approval"] = {
+                "claimed": True, "claimed_for": [card["execution_id"], "tool", "earlier-pause"],
+            }
+            lifecycle.save_locked("session", sid, resource)
+        params = dict(original.params, **identity, query="", answers=[{"selected_options": ["allow"]}])
+        answer = replace(original, request_id="answer", params=params)
+        with pytest.raises(NoControlTargetError):
+            web_approval.claim(answer, live=False)
+        wrong = replace(answer, params=dict(params, interrupt_id="different"))
+        with pytest.raises(NoControlTargetError):
+            await _collect_events(runtime.stream(wrong, trigger_hook=False))
+        with pytest.raises(NoControlTargetError):
+            await _collect_events(runtime.stream(replace(answer, user_id="other"), trigger_hook=False))
+        assert not deliveries
+        results = await asyncio.gather(*(
+            _collect_events(runtime.stream(replace(answer, request_id=rid), trigger_hook=False))
+            for rid in ("tab-a", "tab-b")
+        ), return_exceptions=True)
+        assert len(deliveries) == 1
+        assert sum(isinstance(result, NoControlTargetError) for result in results) == 1
+        success, = [result for result in results if isinstance(result, list)]
+        assert any(event.event_type == "chat.final" for event in success)
+        with pytest.raises(NoControlTargetError):
+            web_approval.claim(answer, live=False)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_web_approval_rejection_reaches_the_worker(monkeypatch):
+    from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
+    from jiuwenswarm.server import web_approval
+
+    class ExpiredAgent(FakeAgent):
+        async def process_message_stream(self, request):
+            if request.approval_handoff is not None:
+                raise PermissionCardExpiredError()
+            async for chunk in super().process_message_stream(request):
+                yield chunk
+
+    def claim(request, *, live, local):
+        assert not live and local is None
+        request.approval_handoff = ()
+        return True
+
+    monkeypatch.setattr(web_approval, "claim", claim)
+    manager = FakeAgentManager()
+    manager.agent = ExpiredAgent()
+    runtime = AgentRuntime(agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController())
+    answer = AgentRequest(
+        request_id="reply", channel_id="web", session_id="expired-web-pause", req_method=ReqMethod.CHAT_SEND,
+        is_stream=True, params={
+            "query": "", "mode": "agent.work.normal", "source": "permission_interrupt",
+            "request_id": "tool", "interrupt_id": "pause", "answers": [{"selected_options": ["allow"]}],
+        },
+    )
+    try:
+        with pytest.raises(PermissionCardExpiredError):
+            await _collect_events(runtime.stream(answer, trigger_hook=False))
+    finally:
+        await runtime.close()
+
+
 class AskUserAgent(FakeAgent):
     async def process_message(self, request: AgentRequest) -> AgentResponse:
         return AgentResponse(
@@ -6594,3 +6703,42 @@ async def test_chat_runtime_works_without_duplex_plugin(monkeypatch, streaming):
     assert events[-1].event_type == "chat.final"
     assert events[-1].is_complete
     assert manager.foreground_calls == ["begin", "end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["subagent_skill_load", "subagent_tool_permission"])
+async def test_expired_child_question_releases_only_its_own_wait(source: str) -> None:
+    control_id = f"{source}_probe"
+    admission = SessionRunAdmission()
+    session_id = "expiry-session"
+
+    class ExpiringAgent(FakeAgent):
+        async def process_message_stream(self, request: AgentRequest):
+            for event in ("chat.ask_user_question", "chat.ask_user_question_expired"):
+                yield AgentResponseChunk(
+                    request_id=request.request_id, channel_id=request.channel_id,
+                    payload={"event_type": event, "request_id": control_id, "source": source},
+                )
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id=request.channel_id,
+                payload={"event_type": "chat.final", "content": "timeout"}, is_complete=True,
+            )
+
+    manager = FakeAgentManager()
+    manager.agent = ExpiringAgent()
+    runtime = AgentRuntime(
+        agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController(),
+        admission_controller=admission,
+    )
+    request = AgentRequest(
+        request_id="expiring", channel_id="web", session_id=session_id, req_method=ReqMethod.CHAT_SEND,
+        params={"query": "ask", "mode": "agent", "work_mode": "work"}, is_stream=True,
+    )
+    try:
+        events = [event.event_type async for event in runtime.stream(request, trigger_hook=False)]
+        assert events[-2:] == ["chat.ask_user_question_expired", "chat.final"]
+        assert not admission.has_pending_interaction(session_id)
+        assert not runtime._session_coordinator.unanswered_interactions(session_id)
+        assert await admission.try_begin_heartbeat(session_id, "after-timeout")
+    finally:
+        await runtime.close()
