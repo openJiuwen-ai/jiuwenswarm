@@ -248,6 +248,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_1039_team-observer-round-state](bugfix/jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 | [B_20261218_1013_web-unanswered-clarification-admission](bugfix/jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
+| [B_20261223_2249_expert_import_skill_flag_rest](bugfix/jiuwenswarm/server/B_20261223_2249_expert_import_skill_flag_rest.md) | B | 企业版含技能专家包导入 403 与暂存包回收 404 | whds5279 | 无独立 D：移除企业版专家包导入对包内技能上传开关的校验，并按版本分流前端暂存包回收请求，沿用既有 assets.import 契约。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
