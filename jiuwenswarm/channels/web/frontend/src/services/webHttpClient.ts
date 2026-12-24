@@ -35,6 +35,7 @@ export {
 
 import { hasManagerSessionCredentials, getManagerAccessToken, managerAuthenticatedFetch } from '../auth/manager/authSession';
 import { isLoginAuthSimulateEnabled } from '../auth/config';
+import { classifyCronLiveEvent, waitForCronHistory } from '../features/cron/cronLiveEvent';
 import { setTeamSessionLive } from './sessionLive';
 import { useChatStore } from '../stores/chatStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -1555,7 +1556,9 @@ export class WebHttpClient {
       getGatewayHttpBase(),
       `/sessions/${encodeURIComponent(sessionId)}/live`,
     );
+    let receivedCronFrame = false;
     while (!controller.signal.aborted && generation === this.sessionLiveGeneration) {
+      const resuming = receivedCronFrame;
       const requestId = this.generateRequestId();
       let latestProcessing: boolean | null = null;
       try {
@@ -1574,7 +1577,8 @@ export class WebHttpClient {
         setTeamSessionLive(sessionId, true);
         // 订上或重连时用服务端 is_processing 校正本地标志。切走会漏掉
         // processing_status，工具仍在跑时应保持 true，回答结束后才变 false。
-        void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
+        let checkedHistory = false;
+        const recovery = this.recoverSessionLive(sessionId, controller, generation).catch(() => false);
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1587,6 +1591,17 @@ export class WebHttpClient {
           for (const frame of consumed.frames) {
             const event = sseFrameToWsEvent(frame);
             if (!event) continue;
+            if (event.payload.cron_session_stream === true) {
+              if (!resuming && !checkedHistory && event.payload.live_replay === true) {
+                checkedHistory = true;
+                if (await recovery) await waitForCronHistory(sessionId, controller.signal);
+                if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
+              }
+              const decision = classifyCronLiveEvent(sessionId, event, resuming);
+              if (decision === 'ignored') continue;
+              receivedCronFrame = true;
+              if (decision === 'duplicate') continue;
+            }
             if (
               event.event === 'chat.processing_status' &&
               typeof event.payload?.is_processing === 'boolean'
@@ -1614,7 +1629,7 @@ export class WebHttpClient {
     sessionId: string,
     controller: AbortController,
     generation: number,
-  ): Promise<void> {
+  ): Promise<boolean | void> {
     let latest: Record<string, unknown> | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
@@ -1656,6 +1671,8 @@ export class WebHttpClient {
       event: 'runtime.history_required',
       payload: { session_id: sessionId },
     });
+    return runtime.execution_state === 'succeeded' && runtime.is_processing === false &&
+      typeof runtime.revision === 'number' && Number.isSafeInteger(runtime.revision) && runtime.revision > 0;
   }
 
   /** 把定时任务监听流上的帧送进现有 chat.* 处理。 */
