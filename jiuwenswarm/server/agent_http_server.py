@@ -5,11 +5,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import re
 from contextlib import ExitStack, nullcontext
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any
 
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.startup_switches import http_mtls_required
 
@@ -69,6 +73,17 @@ def resolve_http_server_settings(
     return enabled, host, port
 
 
+class HTTPAuthConfigurationError(RuntimeError):
+    """The configured listener cannot authenticate its callers."""
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class AgentHTTPServer:
     """听一个 HTTP 端口。构造时只收工具箱。"""
 
@@ -81,16 +96,37 @@ class AgentHTTPServer:
         link_mtls: LinkMTLSConfig | None = None,
     ) -> None:
         self._app_services = app_services
-        self._host = host
+        # Pin the local alias to a numeric address so DNS cannot change the bind.
+        self._host = "127.0.0.1" if host.lower() in {"localhost", "localhost."} else host
         self._port = port
         self._link_mtls = link_mtls
         self._uvicorn: uvicorn.Server | None = None
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
+        enforced = self._link_mtls is not None and self._link_mtls.enforced
+        digest = None
+        if not enforced:
+            verifier = os.getenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256")
+            token = os.getenv("JIUWENSWARM_AGENT_RPC_TOKEN", "").strip()
+            if verifier is not None:
+                if token or not re.fullmatch(r"[0-9a-fA-F]{64}", verifier):
+                    raise HTTPAuthConfigurationError(
+                        "Configure only JIUWENSWARM_AGENT_RPC_TOKEN_SHA256 (64 hex digits)"
+                    )
+                digest = bytes.fromhex(verifier)
+            elif is_enterprise():
+                raise HTTPAuthConfigurationError("Enterprise HTTP requires JIUWENSWARM_AGENT_RPC_TOKEN_SHA256")
+            elif token or not _is_loopback(self._host):
+                if len(token) < 32 or not all("!" <= c <= "~" for c in token):
+                    raise HTTPAuthConfigurationError(
+                        "AgentServer HTTP requires JIUWENSWARM_AGENT_RPC_TOKEN (at least 32 visible ASCII characters)"
+                    )
+                digest = hashlib.sha256(token.encode("ascii")).digest()
+
         import uvicorn
 
-        from jiuwenswarm.server.agent_http_routes import build_http_app
+        from jiuwenswarm.server.agent_http_routes import AgentTokenMiddleware, build_http_app
         from jiuwenswarm.server.front.http import FrontHTTPServices
 
         services = self._app_services
@@ -98,7 +134,9 @@ class AgentHTTPServer:
             services = FrontHTTPServices(services)
         app = build_http_app(services)
         tls_options = {}
-        if self._link_mtls is not None:
+        if digest is not None:
+            app.add_middleware(AgentTokenMiddleware, digest=digest)
+        elif enforced:
             from openjiuwen_runtime.foundation.security.link_stream_guard import LinkBindingMiddleware
 
             app.add_middleware(LinkBindingMiddleware, authorize=self._link_mtls.authorize_request)
@@ -128,7 +166,7 @@ class AgentHTTPServer:
         self._task = task
         logger.info(
             "[AgentHTTPServer] listening: %s://%s:%s",
-            "https" if self._link_mtls is not None else "http", self._host, self._port,
+            "https" if enforced else "http", self._host, self._port,
         )
 
     async def _serve_bound(self, server: uvicorn.Server) -> None:

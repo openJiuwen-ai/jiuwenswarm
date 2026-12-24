@@ -238,6 +238,12 @@ class HttpSseAgentServerClient(AgentServerClient):
     def _request_headers(self, headers: dict[str, str] | None = None) -> dict[str, str]:
         merged = dict(headers or {})
         merged.update(self._link_config().binding_headers())
+        # Never forward a caller-supplied service credential.
+        merged = {k: v for k, v in merged.items() if k.lower() != "x-agent-rpc-token"}
+        if not self._link_config().enforced:
+            token = os.getenv("JIUWENSWARM_AGENT_RPC_TOKEN", "").strip()
+            if token:
+                merged["X-Agent-RPC-Token"] = token
         return merged
 
     def set_or_update_server_config(
