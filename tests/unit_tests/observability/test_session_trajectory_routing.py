@@ -293,6 +293,44 @@ def test_session_delete_waits_only_for_target_ingress(tmp_path: Path) -> None:
     test_logger.info("Session deletion did not join the process-wide ingress queue")
 
 
+def test_idle_retirement_waits_for_commit_but_not_for_another_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings(tmp_path / "sessions", flush_interval_ms=60_000)
+    router = TrajectorySessionSinkRouter(settings)
+    store = _ControlledStore(blocked=True)
+    sink = TrajectoryRecordSink(settings, store=store)
+    waiting_after_write = threading.Event()
+    wait = sink._work_available.wait
+
+    def observe_wait(timeout: float | None = None) -> bool:
+        if store.write_started.is_set():
+            waiting_after_write.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(sink._work_available, "wait", observe_wait)
+    sink.start()
+    try:
+        router._writers["session-a"] = _SessionWriter(
+            sink=sink,
+            last_activity=time.monotonic() - _SESSION_WRITER_IDLE_SECONDS - 1,
+        )
+        sink.consume(_record("session-a", "1" * 32, "2" * 16))
+        assert store.write_started.wait(timeout=5)
+        router._retire_idle_routes()
+        assert not router._writers["session-a"].stopping
+
+        store.release_write.set()
+        assert waiting_after_write.wait(timeout=5)
+        router._retire_idle_routes()
+        assert "session-a" not in router._writers
+        assert sink.stats().committed == 1
+    finally:
+        store.release_write.set()
+        assert sink.close(timeout=5)
+
+
 def test_idle_retirement_keeps_writer_registered_when_close_times_out(
     tmp_path: Path,
 ) -> None:
