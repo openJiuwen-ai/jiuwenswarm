@@ -447,6 +447,9 @@ def _setup_logger() -> logging.Logger:
 
 logger = _setup_logger()
 
+# 后端对崩溃后的自动冷重启退避上限（指数：1s→2s→…→30s 封顶）。
+_CRASH_RESTART_BACKOFF_MAX_SECONDS = 30.0
+
 
 def attachment_open_file_types() -> tuple[str, ...]:
     """pywebview OPEN dialog filters that hide blacklist extensions.
@@ -1513,7 +1516,13 @@ class DesktopRuntime:
             raise
 
     def _watch_backend_pair(self) -> None:
-        """Keep recovery restart handling alive after either backend exits."""
+        """Keep recovery restart handling alive after either backend exits.
+
+        运行期后端对崩溃退出时，若只依赖系统插件恢复的显式重启请求，普通崩溃
+        （OOM、未处理异常、端口被占）会让后端永久下线：web 进程仍在服务前端
+        页面，用户看到「连接已关闭」，点重试与刷新都连不回已死端口。这里在
+        进程对被弹出后带退避地冷重启，避免前端无限期不可用。
+        """
         from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
 
         recovery = SystemPluginRecovery()
@@ -1521,6 +1530,7 @@ class DesktopRuntime:
         failed_pair: tuple[
             subprocess.Popen[bytes], subprocess.Popen[bytes]
         ] | None = None
+        crash_restart_backoff_seconds = 0.0
         while True:
             with self._lock:
                 if self._is_shutting_down:
@@ -1555,7 +1565,22 @@ class DesktopRuntime:
                 time.sleep(0.25)
                 continue
             if agent is None or gateway is None:
-                time.sleep(0.25)
+                # Crash-restart: 上面的 failed_pair 分支在进程对双亡后会把它们
+                # 弹出 processes 字典；走到这里说明后端对当前不完整。带指数退
+                # 避（1s 起步、30s 封顶）冷重启，重启成功即清零；与恢复流程的
+                # 显式重启请求并存——重复冷重启一次是可接受的代价。
+                time.sleep(crash_restart_backoff_seconds)
+                logger.warning("[desktop] backend pair is down; cold-restarting it")
+                try:
+                    self._restart_backend_processes()
+                except Exception:  # noqa: BLE001 - 下一轮循环按退避继续重试
+                    logger.exception("[desktop] backend cold-restart failed")
+                    crash_restart_backoff_seconds = min(
+                        max(crash_restart_backoff_seconds * 2, 1.0),
+                        _CRASH_RESTART_BACKOFF_MAX_SECONDS,
+                    )
+                else:
+                    crash_restart_backoff_seconds = 0.0
                 continue
 
             current_pair = (agent, gateway)
