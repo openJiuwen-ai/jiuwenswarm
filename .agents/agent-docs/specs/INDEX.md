@@ -21,6 +21,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
 | [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
 | [jiuwenswarm/agents/harness/common/rails](#module-jiuwenswarm-agents-harness-common-rails) |
+| [jiuwenswarm/agents/harness/common/rails/permissions](#module-jiuwenswarm-agents-harness-common-rails-permissions) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/rsi](#module-jiuwenswarm-agents-harness-common-rsi) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
@@ -121,6 +122,14 @@ generated: true
 | [S_01_tool-discovery-language](jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 | [S_06_normal-evaluation](jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
+
+<a id="module-jiuwenswarm-agents-harness-common-rails-permissions"></a>
+
+## jiuwenswarm/agents/harness/common/rails/permissions
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 

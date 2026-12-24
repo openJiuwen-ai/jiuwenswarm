@@ -53,6 +53,16 @@ from jiuwenswarm.agents.harness.common.rails.permissions.openjiuwen_contract imp
 from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import (
     PolicyEvaluation,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+    HOST_USER_ORIGIN_EXTERNAL,
+    RootAskUserClarification,
+    RootDecisionContext,
+    RootIntentTurn,
+    RootIntentTurnKind,
+    append_root_clarification,
+    bind_root_decision_context,
+    reset_root_decision_context,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
     RootPermissionCard,
     RootPermissionQueue,
@@ -98,6 +108,86 @@ def _rail(
         auto_reviewer=AutoReviewer(client=reviewer),
     )
     return rail, policy, reviewer, base
+
+
+@pytest.mark.parametrize("size", [8001, 8940, 9823, 13_548, 15_999, 16_000, 16_001])
+async def test_team_intent_reaches_reviewer_only_within_budget(tmp_path, size):
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import TeamSmartPermissionSession
+
+    rail, _, reviewer, _ = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    session = TeamSmartPermissionSession("session-a", 1)
+    suffix = "Do not publish."
+    text = "x" * (size - len(suffix)) + suffix
+    session.accept("request", SimpleNamespace(origin_kind=HOST_USER_ORIGIN_EXTERNAL, text=text))
+    token = bind_root_decision_context(session.context)
+    try:
+        result = await rail.before_tool_call(
+            tool_name="read_file", tool_args={"file_path": str(tmp_path / "report.md")}, session_id="session-a",
+        )
+    finally:
+        reset_root_decision_context(token)
+        session.close()
+    if size > 16_000:
+        assert classify_permission_result(result) == "interrupt"
+        assert result["metadata"]["manual_reason_code"] == "intent_input_too_large"
+        assert not reviewer.requests
+    else:
+        assert result is None
+        assert len(reviewer.requests) == 1
+        turns = reviewer.requests[0].review_evidence["user_intent"]["trusted_user_turns"]
+        assert turns == [{"kind": "fresh", "text": text}]
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"intent_max_turn_chars": 9}, "intent_input_too_large"),
+    ({"intent_max_total_chars": 14}, "intent_history_window_truncated"),
+    ({"intent_max_turn_chars": 10, "intent_max_total_chars": 15}, ""),
+])
+async def test_installed_intent_limits_cover_history_without_mutating_context(tmp_path, options, reason):
+    policy = PolicyEvaluation(level="ask", reason="default_ask")
+    rail, _, reviewer, _ = _rail(tmp_path, policy)
+    other, _, other_reviewer, _ = _rail(tmp_path, policy)
+    config = {"enabled": True, "mode": "auto", "auto": dict(options)}
+    rail.update_config(config)
+    config["auto"].clear()
+    context = RootDecisionContext("session-a", "request", "web", (
+        RootIntentTurn("", RootIntentTurnKind.HISTORY, "h" * 10),
+        RootIntentTurn("request", RootIntentTurnKind.FRESH, "x" * 5),
+    ))
+    token = bind_root_decision_context(context)
+    try:
+        args = {"file_path": str(tmp_path / "report.md")}
+        result = await rail.before_tool_call(tool_name="read_file", tool_args=args, session_id="session-a")
+        assert await other.before_tool_call(tool_name="read_file", tool_args=args, session_id="session-a") is None
+    finally:
+        reset_root_decision_context(token)
+    assert len(other_reviewer.requests) == 1
+    assert len(other_reviewer.requests[0].review_evidence["user_intent"]["trusted_user_turns"]) == 2
+    if reason:
+        assert classify_permission_result(result) == "interrupt"
+        assert result["metadata"]["manual_reason_code"] == reason
+        assert not reviewer.requests
+    else:
+        assert result is None
+        assert len(reviewer.requests) == 1
+
+
+async def test_tighter_limits_preserve_missing_history_block(tmp_path):
+    rail, _, reviewer, _ = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    rail.update_config({"enabled": True, "mode": "auto", "auto": {"intent_max_turn_chars": 1}})
+    context = RootDecisionContext(
+        "session-a", "request", "web", (RootIntentTurn("request", RootIntentTurnKind.FRESH, "resume"),),
+        auto_review_block_reason="intent_history_not_recovered",
+    )
+    token = bind_root_decision_context(context)
+    try:
+        result = await rail.before_tool_call(
+            tool_name="read_file", tool_args={"file_path": str(tmp_path / "report.md")}, session_id="session-a",
+        )
+    finally:
+        reset_root_decision_context(token)
+    assert result["metadata"]["manual_reason_code"] == "intent_history_not_recovered"
+    assert not reviewer.requests
 
 
 async def test_task_tool_ask_is_control_silent_after_engine(tmp_path) -> None:
@@ -1044,6 +1134,32 @@ async def test_existing_eligible_core_state_is_consumed_before_reviewer(
     assert result is None
     assert len(policy.calls) == 1
     assert reviewer.requests == []
+
+
+async def test_clarification_over_installed_limit_blocks_session_auto_confirm(tmp_path):
+    rail, _, reviewer, base = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    rail.update_config({"enabled": True, "mode": "auto", "auto": {"intent_max_turn_chars": 100}})
+    _install_core_auto_confirm_contract(base)
+    session = _Session()
+    session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: {"edit_file": True}})
+    ctx = _runtime_ctx(session, tool_name="edit_file", tool_args={"file_path": str(tmp_path / "report.md")})
+    context = append_root_clarification(
+        RootDecisionContext("session-a", "request", "web", ()),
+        (RootAskUserClarification("q" * 100, ("yes",)),),
+    )
+    token = bind_root_decision_context(context)
+    try:
+        invocation = before_tool_module._extract_invocation((ctx,), {})
+        facts = build_tool_decision_facts(
+            "edit_file", ctx.inputs.tool_args, workspace_root=tmp_path, original_args_were_valid_object=True,
+        )
+        result = rail._consume_session_auto_confirm(facts, invocation=invocation, user_input=None, domain_route=None)
+        assert not result.handled
+        manual = await rail.before_tool_call(tool_name="edit_file", tool_args=ctx.inputs.tool_args, session_id="session-a")
+        assert manual["metadata"]["manual_reason_code"] == "intent_input_too_large"
+        assert not reviewer.requests
+    finally:
+        reset_root_decision_context(token)
 
 
 async def test_session_auto_confirm_cannot_bypass_unknown_manual_ceiling(
