@@ -12,6 +12,12 @@
   ``_find_subagent_spec`` 动态读取，注入即生效。开关由 flash 适配器按
   ``react.subagents.general_agent.enabled`` 传入（显式 true 才注入，
   对齐 stock ``_is_subagent_enabled`` 语义）。
+- **rail 下发对齐**：agent 模式与 flash 热重载路径下，agent-core 工厂按
+  ``inherit_to_subagents`` 把父级 rail 下发给 general-purpose（含权限
+  rail）。flash 冷启动时 ``deep_config.rails`` 为空，此前的自注入只给
+  gp 一个 ``SlimSysOperationRail``——子代理的 bash 调用不经过任何权限
+  rail，安全引擎被绕过。现在冷启动同样从父 agent 的
+  ``configured_rails()`` 取可继承 rail 下发，三条路径行为一致。
 - **系统提示段替换**：stock 段落的「读 2 篇及以上文档必须委派、不得
   read_file 自读」会把强模型的单干快路径（一次性读完技能规范后直接执行）
   拖成逐篇委派的冷启动串行；flash 版改为**按上下文压力判断**——中间结果
@@ -33,7 +39,10 @@ from __future__ import annotations
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
 from openjiuwen.harness.rails.subagent.subagent_rail import SubagentRail
+from openjiuwen.harness.rails.sys_operation_rail import SysOperationRail
+from openjiuwen.harness.rails.task_completion_rail import TaskCompletionRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.subagent import (
     FLASH_AVAILABLE_AGENTS,
@@ -63,6 +72,11 @@ class FlashSubagentRail(SubagentRail):
     模式同配置行为，修复「subagents 非空即静默丢 gp」）。
     派发侧 ``_find_subagent_spec`` 是动态读取，注入即生效。
     所有改动仅作用于 flash mode（本 rail 只被 flash 适配器构建）。
+
+    冷启动时 ``deep_config.rails`` 为空（rails 进 DeepAgent 的
+    ``_pending_rails``），gp 的 rail 改为从父 agent 的 ``configured_rails()``
+    取可继承部分下发（与 agent-core 工厂的 inherit 过滤同语义），见
+    ``_build_subagent_rails``。
     """
 
     def __init__(
@@ -78,8 +92,49 @@ class FlashSubagentRail(SubagentRail):
         language = getattr(self.system_prompt_builder, "language", None)
         return language if isinstance(language, str) and language else "cn"
 
-    def _build_subagent_rails(self):
-        """为 gp 子代理构造 flash 变体 rail 集合（CR-2）。
+    def _inheritable_parent_rails(self, agent) -> list:
+        """父 agent 中可下发给子代理的 rail（与 agent-core 工厂 inherit 过滤同语义）。
+
+        来源是 agent-core ``DeepAgent.configured_rails()``（pending + registered）。
+        过滤规则对齐 ``openjiuwen.harness.factory._inject_general_purpose_subagent``：
+        - 排除 ``SubagentRail``（含本 rail 自身，防递归派发）；
+        - 排除 ``inherit_to_subagents=False`` 的 rail（flash 的提示/状态/
+          流事件类 rail 多数显式 opt-out）；
+        - 排除 ``ProgressiveToolRail`` / ``TaskCompletionRail``：这两个由
+          agent-core 按各自 agent 的 config 自动注入，复用父实例会让父子
+          共享同一份状态；
+        - 按 ``id()`` 去重，保持父级顺序。
+
+        没有 ``configured_rails``（旧版 agent-core / 测试替身）或读取失败时
+        返回空列表，退回修复前行为（仅 SlimSysOperationRail）。
+        """
+        getter = getattr(agent, "configured_rails", None)
+        if not callable(getter):
+            return []
+        try:
+            parent_rails = list(getter() or [])
+        except Exception:
+            logger.warning(
+                "[FlashSubagentRail] reading parent configured_rails failed; "
+                "gp subagent falls back to SlimSysOperationRail only",
+                exc_info=True,
+            )
+            return []
+        inheritable = []
+        seen = set()
+        for rail in parent_rails:
+            if isinstance(rail, (SubagentRail, ProgressiveToolRail, TaskCompletionRail)):
+                continue
+            if not getattr(rail, "inherit_to_subagents", True):
+                continue
+            if id(rail) in seen:
+                continue
+            seen.add(id(rail))
+            inheritable.append(rail)
+        return inheritable
+
+    def _build_subagent_rails(self, agent=None):
+        """为 gp 子代理构造 flash 变体 rail 集合（CR-2 + 父级 rail 下发）。
 
         冷启动时 ``deep_config.rails`` 恒为 None（rails 进 DeepAgent 的
         ``_pending_rails``，不写 deep_config），直接依赖会走 agent-core
@@ -87,33 +142,45 @@ class FlashSubagentRail(SubagentRail):
         stock 文件工具（含 list_files/powershell），与主代理的 flash
         变体（SlimSysOperationRail，不含这两个）行为不一致。
 
-        这里主动构造 ``SlimSysOperationRail()`` 传入，确保 gp 的文件面
-        与主代理一致（FlashReadFileTool/FlashWriteFileTool 等）。构造
-        失败时返回 None，工厂 fallback 到 stock（降级可用）。
+        冷启动的 gp 还必须拿到父级的可继承 rail（含 ``FlashPermissionRail``），
+        否则子代理的 bash 调用不进安全引擎（task_tool 嵌入 shell 命令即可
+        绕过拦截）。agent 模式 / 热重载路径由 agent-core 工厂按
+        ``inherit_to_subagents`` 下发；这里用同一规则从 ``agent`` 取。
+
+        父级 rails 里已有文件系统 rail（SlimSysOperationRail）时直接复用，
+        否则主动构造一个 ``SlimSysOperationRail()``，确保 gp 的文件面
+        与主代理一致（FlashReadFileTool/FlashWriteFileTool 等）。Slim 构造
+        失败时文件面由工厂 fallback 到 stock（降级可用），父级可继承 rail
+        仍照常下发。
 
         刻意不在此挂 ``SubagentPermissionRail``：该 rail 需要
         ``agent_scope_id`` / session，只在 ``create_subagent`` 授权装配时
         才有；冷启动 inject 阶段尚无子会话。主 Agent 专属工具依赖装配期
         ``filter_excluded_spawn_tools``（及 factory inject patch）剔除。
         """
+        inheritable = self._inheritable_parent_rails(agent) if agent is not None else []
+        if any(isinstance(r, SysOperationRail) for r in inheritable):
+            return inheritable
         try:
             from jiuwenswarm.agents.harness.flash import SlimSysOperationRail
 
-            return [SlimSysOperationRail()]
+            return [SlimSysOperationRail(), *inheritable]
         except Exception:
             logger.warning(
                 "[FlashSubagentRail] SlimSysOperationRail construction failed; "
-                "gp subagent will fall back to stock SysOperationRail",
+                "gp subagent will fall back to stock SysOperationRail for filesystem tools",
                 exc_info=True,
             )
-            return None
+            # 文件面降级为 stock，但父级权限 rail 仍要下发，不能因文件 rail
+            # 构造失败而丢掉安全拦截。
+            return inheritable or None
 
-    def _inject_general_purpose_spec(self, cfg) -> bool:
+    def _inject_general_purpose_spec(self, cfg, agent=None) -> bool:
         """向 deep_config.subagents 注入 general-purpose spec（flash 专属路径）。
 
         复用 agent-core 的注入助手：rails 用 flash 变体（冷启动时
-        ``cfg.rails`` 恒 None，不能依赖——改为主动构造 SlimSysOperationRail，
-        确保 gp 子代理文件面与主代理一致，见 ``_build_subagent_rails``）；
+        ``cfg.rails`` 为空，不能依赖——改为从父 agent 取可继承 rail，
+        并保证文件面是 SlimSysOperationRail，见 ``_build_subagent_rails``）；
         tools/model/workspace/sys_operation 均取父配置。传入现有 specs
         （research/browser/自定义 agent 等冷启动产物）而非空列表，由助手
         按名去重——已含 general-purpose（如热重载路径注入过）原样保留，
@@ -122,13 +189,14 @@ class FlashSubagentRail(SubagentRail):
         from openjiuwen.harness.factory import _inject_general_purpose_subagent
 
         existing = list(getattr(cfg, "subagents", None) or [])
-        # CR-2: cfg.rails 冷启动恒 None（rails 进 _pending_rails 不写
-        # deep_config），不能直接依赖——改为主动构造 flash 变体 rail。
+        # CR-2: cfg.rails 冷启动为空（rails 进 _pending_rails 不写
+        # deep_config），不能直接依赖——改为从 agent 取父级可继承 rail。
         # 热重载路径 cfg.rails 可能有值（_make_deep_agent_config 传入），
-        # 优先使用；为空时走 _build_subagent_rails 的 flash fallback。
+        # 已含父级可继承 rail，优先使用；为空时走 _build_subagent_rails
+        # 从 agent 取父级 rail 下发。
         cfg_rails = getattr(cfg, "rails", None)
         if not cfg_rails:
-            cfg_rails = self._build_subagent_rails()
+            cfg_rails = self._build_subagent_rails(agent)
 
         from jiuwenswarm.agents.harness.common.tools.subagent_executor.excluded_spawn_tools import (
             filter_excluded_spawn_tools,
@@ -246,7 +314,7 @@ class FlashSubagentRail(SubagentRail):
         """
         cfg = getattr(agent, "deep_config", None)
         if self.inject_general_purpose and cfg is not None:
-            self._inject_general_purpose_spec(cfg)
+            self._inject_general_purpose_spec(cfg, agent)
         super().init(agent)
         self._apply_flash_descriptions(agent)
 

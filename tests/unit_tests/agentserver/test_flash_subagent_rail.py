@@ -14,6 +14,9 @@
 5. CR-1 回归：flash 适配器 ``_build_subagent_rail`` 必须接受 rail 表注册时
    传入的 ``config_base`` 关键字参数（与 ``_build_task_planning_rail`` 同理），
    否则冷启动经 ``_instantiate_rails`` 构建时抛 TypeError。
+6. 冷启动 gp 必须继承父级 ``inherit_to_subagents`` rail（含权限 rail），
+   与 agent 模式 / 热重载路径一致——否则 task_tool 派发的子代理 bash
+   调用不进安全引擎（子代理 shell 命令绕过安全引擎拦截）。
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.harness.prompts.sections import SectionName
 from openjiuwen.harness.schema.config import SubAgentConfig
 
+from jiuwenswarm.agents.harness.flash import SlimSysOperationRail
 from jiuwenswarm.agents.harness.flash.rails.flash_subagent_rail import (
     FlashSubagentRail,
 )
@@ -305,3 +309,186 @@ class TestRailTableConstruction:
         # 无参调用也应兼容（旧路径 / 测试直接构建）
         rail_no_args = adapter._build_subagent_rail()
         assert isinstance(rail_no_args, FlashSubagentRail)
+
+
+class _ParentRailsFakeAgent(_FakeAgent):
+    """带 ``configured_rails()`` 的父 agent 替身（agent-core DeepAgent 契约）。"""
+
+    def __init__(self, subagents: list, rails: list) -> None:
+        super().__init__(subagents)
+        self._rails = list(rails)
+
+    def configured_rails(self) -> list:
+        return list(self._rails)
+
+
+class _InheritableRail:
+    """默认 ``inherit_to_subagents=True`` 的父级 rail 替身（如 FlashPermissionRail）。"""
+
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+
+class _OptOutRail(_InheritableRail):
+    """显式 ``inherit_to_subagents=False`` 的父级 rail（如 FlashStateRail）。"""
+
+    inherit_to_subagents = False
+
+
+class _BrokenRailsFakeAgent(_FakeAgent):
+    """``configured_rails()`` 抛错的 agent 替身（降级路径）。"""
+
+    def configured_rails(self):
+        raise RuntimeError("boom")
+
+
+def _gp_rails(agent: _ParentRailsFakeAgent) -> list:
+    _make_rail(agent, inject=True)
+    specs = agent.deep_config.subagents
+    gp = next(s for s in specs if s.agent_card.name == "general-purpose")
+    return list(getattr(gp, "rails", None) or [])
+
+
+class TestGpInheritsParentRails:
+    """冷启动 gp 继承父级可继承 rail（子代理绕过安全引擎的修复）。"""
+
+    def test_cold_start_gp_inherits_inheritable_parent_rails(self) -> None:
+        """deep_config.rails 为空 → gp 仍拿到父级可继承 rail。"""
+        from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+        from openjiuwen.harness.rails.subagent.subagent_rail import SubagentRail
+        from openjiuwen.harness.rails.task_completion_rail import TaskCompletionRail
+
+        permission = _InheritableRail("permission")
+        turn_finalizer = _InheritableRail("turn_finalizer")
+        opt_out = _OptOutRail("state")
+        progressive = ProgressiveToolRail(
+            config=SimpleNamespace(
+                progressive_tool_default_visible_tools=None,
+                progressive_tool_always_visible_tools=None,
+                progressive_tool_max_loaded_tools=10,
+            )
+        )
+        agent = _ParentRailsFakeAgent(
+            [],
+            [
+                FlashSubagentRail(),  # 父级自身：不得下发（防递归）
+                SlimSysOperationRail(),  # 父级已有文件系统 rail → 复用，不再新建
+                permission,
+                opt_out,
+                progressive,  # agent-core 按 gp 自身 config 自动注入
+                TaskCompletionRail(),  # 同上
+                turn_finalizer,
+                permission,  # 同一实例出现两次（pending/registered）
+            ],
+        )
+
+        rails = _gp_rails(agent)
+
+        assert permission in rails
+        assert turn_finalizer in rails
+        assert opt_out not in rails
+        assert not any(isinstance(r, SubagentRail) for r in rails), "SubagentRail 不得下发（递归）"
+        assert not any(isinstance(r, (ProgressiveToolRail, TaskCompletionRail)) for r in rails)
+        assert sum(r is permission for r in rails) == 1, "同一实例不得重复下发"
+        # 保持父级顺序
+        assert rails.index(permission) < rails.index(turn_finalizer)
+        # 文件系统 rail 复用父级实例，不重复构造
+        assert sum(isinstance(r, SlimSysOperationRail) for r in rails) == 1
+
+    def test_gp_spec_rails_match_agent_core_factory_inherit(self) -> None:
+        """与 agent-core 工厂的 inherit 过滤同语义：同一份父 rails 喂给
+        ``_inject_general_purpose_subagent(rails=...)``，gp rails 类型序列一致。"""
+        from openjiuwen.harness.factory import _inject_general_purpose_subagent
+
+        from jiuwenswarm.agents.harness.flash import SlimSysOperationRail
+
+        permission = _InheritableRail("permission")
+        opt_out = _OptOutRail("state")
+        slim = SlimSysOperationRail()
+        parent_rails = [slim, permission, opt_out]
+        agent = _ParentRailsFakeAgent([], parent_rails)
+
+        cold = _gp_rails(agent)
+        warm = _inject_general_purpose_subagent(
+            [],
+            add_general_purpose_agent=True,
+            resolved_language="cn",
+            rails=parent_rails,
+            system_prompt="",
+            tools=[],
+            mcps=None,
+            model=None,
+            skills=None,
+        )[0].rails
+
+        assert [id(r) for r in cold] == [id(r) for r in warm]
+
+    def test_no_parent_rails_keeps_slim_only(self) -> None:
+        """旧版 agent-core / 无 ``configured_rails`` 的 agent → 行为同修复前。"""
+        rails = _gp_rails(_ParentRailsFakeAgent([], []))
+        assert [type(r) for r in rails] == [SlimSysOperationRail]
+
+        # 没有 configured_rails（修复前的 _FakeAgent）
+        legacy = _FakeAgent([])
+        _make_rail(legacy, inject=True)
+        assert [type(r) for r in legacy.deep_config.subagents[0].rails] == [SlimSysOperationRail]
+
+        # configured_rails 读取失败 → 降级，不影响 flash 会话启动
+        broken = _BrokenRailsFakeAgent([])
+        _make_rail(broken, inject=True)
+        assert [type(r) for r in broken.deep_config.subagents[0].rails] == [SlimSysOperationRail]
+
+    def test_warm_config_rails_take_precedence(self) -> None:
+        """热重载路径 cfg.rails 非空 → 仍用 cfg.rails，不读父 agent。"""
+        cfg_rail = _InheritableRail("from_cfg")
+        agent = _ParentRailsFakeAgent([], [_InheritableRail("from_agent")])
+        agent.deep_config.rails = [cfg_rail]
+
+        rails = _gp_rails(agent)
+
+        assert cfg_rail in rails
+        assert all(getattr(r, "tag", None) != "from_agent" for r in rails)
+
+    def test_real_flash_permission_rail_is_inheritable(self) -> None:
+        """真实 ``FlashPermissionRail`` 必须对子代理可继承。
+
+        防止将来有人给它加 ``inherit_to_subagents = False`` 而不更新
+        flash 冷启动路径——那会重新打开子代理绕过安全引擎的口子。
+        """
+        from openjiuwen.harness.rails.subagent.subagent_rail import SubagentRail
+
+        from jiuwenswarm.agents.harness.flash.permissions.flash_permission_rail import (
+            FlashPermissionRail,
+        )
+
+        assert not issubclass(FlashPermissionRail, SubagentRail)
+        assert getattr(FlashPermissionRail, "inherit_to_subagents", True)
+
+    def test_real_flash_adapter_rails_give_gp_permission_rail(self) -> None:
+        """真实 flash 适配器的 rail 表 → 冷启动 gp 必须拿到 FlashPermissionRail。
+
+        用 adapter 自己的 ``_build_agent_rails``（冷启动与热重载共用同一份）
+        作为父级 rails，锁定"冷启动 gp 的可继承 rail ⊇ 热重载路径"，
+        并防止 adapter 侧把权限 rail 换成 opt-out 的变体。
+        """
+        from jiuwenswarm.agents.harness.flash.permissions.flash_permission_rail import (
+            FlashPermissionRail,
+        )
+        from jiuwenswarm.server.runtime.agent_adapter.interface_flash import (
+            JiuwenSwarmFlashAdapter,
+        )
+
+        parent_rails = JiuwenSwarmFlashAdapter()._build_agent_rails({}, {}, mode="flash")
+        assert any(isinstance(r, FlashPermissionRail) for r in parent_rails), (
+            "前提：flash 适配器 rail 表必须含 FlashPermissionRail"
+        )
+        agent = _ParentRailsFakeAgent([], parent_rails)
+
+        rails = _gp_rails(agent)
+
+        assert any(isinstance(r, FlashPermissionRail) for r in rails), (
+            f"cold-start gp must inherit FlashPermissionRail, got {[type(r).__name__ for r in rails]}"
+        )
+        # 子代理不得再拿到派发工具（递归）
+        assert not any(isinstance(r, FlashSubagentRail) for r in rails)
+
