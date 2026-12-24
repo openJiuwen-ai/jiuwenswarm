@@ -239,19 +239,29 @@ async def test_pipe_close_releases_idle_reader_without_peer_close() -> None:
 
 def test_heartbeat_does_not_postpone_stalled_worker_stack_dump(monkeypatch) -> None:
     clock = SimpleNamespace(now=10.0)
-    calls = []
     monkeypatch.setattr(diagnostics, "time", SimpleNamespace(monotonic=lambda: clock.now))
     monkeypatch.setattr(diagnostics, "_enabled", True)
-    monkeypatch.setattr(diagnostics, "_last_arm", 0.0)
-    monkeypatch.setattr(diagnostics.faulthandler, "dump_traceback_later", calls.append)
-    diagnostics.arm_stall_dump(beat_age=0.0)
-    clock.now = 20.0
-    diagnostics.arm_stall_dump(beat_age=10.0)
-    clock.now = 30.0
-    diagnostics.arm_stall_dump(beat_age=20.0)
-    assert calls == [25.0]
-    diagnostics.arm_stall_dump(beat_age=0.0)
-    assert calls == [25.0, 25.0]
+    monkeypatch.setattr(diagnostics, "_last_arm", None)
+    monkeypatch.setattr(diagnostics.faulthandler, "disable", lambda: None)
+    try:
+        diagnostics.arm_stall_dump(beat_age=0.0)
+        sampler = diagnostics._stall_thread
+        assert sampler is not None and sampler.is_alive()
+        clock.now = 11.0
+        diagnostics.arm_stall_dump(beat_age=0.0)
+        clock.now = 20.0
+        diagnostics.arm_stall_dump(beat_age=10.0)
+        clock.now = 30.0
+        diagnostics.arm_stall_dump(beat_age=20.0)
+        assert diagnostics._last_arm == 10.0
+        diagnostics.arm_stall_dump(beat_age=0.0)
+        assert diagnostics._last_arm == 30.0
+        assert diagnostics._stall_thread is sampler
+        diagnostics.cancel_stall_dump()
+        assert diagnostics._last_arm is None
+    finally:
+        diagnostics.disable_worker_diagnostics()
+    assert not sampler.is_alive()
 
 
 @pytest.mark.asyncio
