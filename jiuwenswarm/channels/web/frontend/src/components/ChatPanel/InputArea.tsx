@@ -54,7 +54,7 @@ import { supportsPlanMode } from '../../features/planMode/wireMode';
 import { isModelGroupMoaToggleVisible } from '../../multi-session/state/conversationModelSelection';
 import { setConversationMoaModelEnabled } from '../../multi-session/state/modelSelectionActions';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
-import { isTeamExecuting } from '../../features/teamAgentActivity';
+import { isTeamExecuting, isTeamModelSwitchable } from '../../features/teamAgentActivity';
 import { applyPlanToggle, evaluatePlanToggle } from '../../features/planMode/planModeGate';
 import { applyGoalArm, evaluateGoalArm } from '../../features/goalMode/goalModeGate';
 import { queueOrAddGoalObjectiveMessage } from '../../features/goalPendingObjectiveBubble';
@@ -1304,10 +1304,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     !activeSession.team_name && !activeSession.cron_id && !activeSession.agent_group_name &&
     !organizationTeam && !isProcessing && !boundTeamPermission
   );
-  // 首条消息建队后，空闲时可以为会话团队选择下一轮模型。
-  const teamModelSwitchable = Boolean(
-    isTeamMode && hasHistory && !activeSession?.cron_id && (!organizationTeam || organizationTeam.is_owner),
-  );
+  // 首条消息建队后（含定时任务团队会话），空闲时可以为会话团队选择下一轮单模型；
+  // 模型组仍由 ChatModelSelector 与后端 session.selection.set 拦截。
+  const teamModelSwitchable = isTeamModelSwitchable({
+    isTeamMode,
+    hasHistory,
+    organizationTeam,
+  });
   // 集群模式下 leader 或任一成员在执行时不能切换模型。只看 isProcessing 不够：
   // leader 重试耗尽后它就是 false，而成员可能还在执行。
   const teamAgentsExecuting = useSessionStore((s) => {
