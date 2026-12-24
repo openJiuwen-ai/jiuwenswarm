@@ -33,11 +33,24 @@ def isolated_lifecycle(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel_id", ["web", "tui"])
-async def test_session_list_returns_stored_tags(monkeypatch: pytest.MonkeyPatch, channel_id: str) -> None:
+@pytest.mark.parametrize(
+    "bad_tags",
+    [
+        pytest.param("review", id="not-a-list"),
+        pytest.param(["Review", None], id="non-string"),
+        pytest.param(["Review", "\ud800"], id="invalid-unicode"),
+        pytest.param(["Review", "Review"], id="duplicate"),
+        pytest.param(["a" * 65], id="too-long"),
+        pytest.param([str(i) for i in range(33)], id="too-many"),
+    ],
+)
+async def test_session_list_returns_stored_tags(
+    monkeypatch: pytest.MonkeyPatch, channel_id: str, bad_tags: object,
+) -> None:
     sessions = [
         {"session_id": "sess-1", "tags": ["待处理", "Review"], "channel_metadata": {"git_branch": "main"}},
         {"session_id": "legacy"},
-        {"session_id": "bad-tags", "tags": "review"},
+        {"session_id": "bad-tags", "tags": bad_tags},
     ]
     monkeypatch.setattr(
         "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
@@ -55,6 +68,7 @@ async def test_session_list_returns_stored_tags(monkeypatch: pytest.MonkeyPatch,
     items[0]["tags"].clear()
     assert sessions[0]["tags"] == ["待处理", "Review"]
     assert "tags" not in sessions[1]
+    assert sessions[2]["tags"] == bad_tags
 
 
 @pytest.mark.asyncio

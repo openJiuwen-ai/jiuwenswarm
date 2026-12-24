@@ -103,7 +103,7 @@ For Web clients, `session.list`, `project.get_sessions`, `project.pinned_session
 |-------|------|-------------|
 | `session_id` | string | Unique session ID |
 | `title` | string | Session title |
-| `tags` | string[] | Session tags in stored order. Sessions without tags return `[]`. |
+| `tags` | string[] | Session tags in stored order. Missing or invalid tags yield `[]` for that session only. |
 | `created_at` | number | Creation timestamp |
 | `last_message_at` | number | Last message timestamp |
 | `message_count` | integer | Message count |
