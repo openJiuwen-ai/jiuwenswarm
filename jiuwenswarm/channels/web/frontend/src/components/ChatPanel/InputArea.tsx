@@ -1316,6 +1316,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const teamRuntime = s.runtimes[activeSessionId ?? ''];
     return teamRuntime?.mode === 'team' && isTeamExecuting(teamRuntime.teamLeader, teamRuntime.teamMembers);
   });
+  const supportsChatModelSelection = isAgentMode || canConfigureTeam || teamModelSwitchable;
+  const chatModelSelectorDisabled =
+    !supportsChatModelSelection || isProcessing || composerDisabled || teamAgentsExecuting;
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
@@ -6154,11 +6157,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <DesignerModelSelector sessionId={activeSessionId ?? undefined}
                     disabled={isProcessing || composerDisabled} readOnly={!isDesignLanding} />
                 ) : <ChatModelSelector
-                  disabled={
-                    isProcessing || composerDisabled
-                    || (!isAgentMode && !teamModelSwitchable && !canConfigureTeam)
-                    || teamAgentsExecuting
-                  }
+                  disabled={chatModelSelectorDisabled}
                   includeModelGroups={!isDesignLanding && !switchingSingleTeamModel}
                 />}
 
