@@ -27,6 +27,9 @@ class WebUIEvent(StrEnum):
     CLEAR = "ui.clear"
     OK = "ui.ok"
     CANCEL = "ui.cancel"
+    ARTIFACT_PREVIEWERS_LIST = "ui.artifact.previewers.list"
+    ARTIFACT_PREVIEW_OPEN = "ui.artifact.preview.open"
+    ARTIFACT_PREVIEW_CLOSE = "ui.artifact.preview.close"
 
 
 # Downstream frames consumed by the browser.
@@ -148,3 +151,12 @@ CODE_WEBUI_DISABLED: Final[str] = "WEBUI_UNAVAILABLE"
 CODE_NO_CONTRIBUTION: Final[str] = "NO_CONTRIBUTION"
 CODE_CONNECTION_REQUIRED: Final[str] = "CONNECTION_REQUIRED"
 CODE_CHANNEL_UNSUPPORTED: Final[str] = "CHANNEL_UNSUPPORTED"
+CODE_PREVIEW_TIMEOUT: Final[str] = "PREVIEW_TIMEOUT"
+CODE_FILE_TOO_LARGE: Final[str] = "FILE_TOO_LARGE"
+CODE_FILE_UNAVAILABLE: Final[str] = "FILE_UNAVAILABLE"
+CODE_FILE_VERSION_MISMATCH: Final[str] = "FILE_VERSION_MISMATCH"
+CODE_REF_INVALID: Final[str] = "REF_INVALID"
+CODE_REF_EXPIRED: Final[str] = "REF_EXPIRED"
+CODE_REF_REVOKED: Final[str] = "REF_REVOKED"
+CODE_PERMISSION_DENIED: Final[str] = "PERMISSION_DENIED"
+CODE_PLUGIN_INACTIVE: Final[str] = "PLUGIN_INACTIVE"

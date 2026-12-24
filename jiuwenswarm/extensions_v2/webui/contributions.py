@@ -13,10 +13,15 @@ import json
 from openjiuwen.core.extension import ActivePackageRecord
 
 from jiuwenswarm.extensions_v2.manifest_io import read_manifest_document
+from jiuwenswarm.extensions_v2.webui.artifact_preview import (
+    ARTIFACT_PREVIEWER_TYPE,
+    ArtifactPreviewerDeclaration,
+    parse_artifact_previewer,
+)
 from jiuwenswarm.extensions_v2.webui.constants import RENDERER_WEBUI_TREE, slot_spec
 from jiuwenswarm.extensions_v2.webui.settings import SETTINGS_SLOT, parse_settings
 
-_UI_TYPES = frozenset({"web.slot.contribution", "web.locale"})
+_UI_TYPES = frozenset({"web.slot.contribution", "web.locale", ARTIFACT_PREVIEWER_TYPE})
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +38,7 @@ class UiContribution:
     renderer: Mapping[str, Any] = field(default_factory=dict)
     resources: Mapping[str, str] = field(default_factory=dict)
     settings: Mapping[str, Any] = field(default_factory=dict)
+    previewer: ArtifactPreviewerDeclaration | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +66,27 @@ class UiCatalog:
         payload = {"items": [{"package_id": item.package_id, "id": item.id, **item.settings}
                              for item in self.items if item.slot == SETTINGS_SLOT], "errors": dict(self.errors)}
         revision = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        return {"revision": revision, **payload}
+
+    def artifact_previewers(self) -> tuple[ArtifactPreviewerDeclaration, ...]:
+        """Return all validated artifact previewer declarations in deterministic order."""
+        items = [
+            item.previewer
+            for item in self.items
+            if item.type == ARTIFACT_PREVIEWER_TYPE and item.previewer is not None
+        ]
+        items.sort(key=lambda d: (d.order, d.package_id, d.handler_id))
+        return tuple(items)
+
+    def artifact_previewers_payload(self) -> dict[str, Any]:
+        """Return public artifact previewer catalog metadata without leaking package paths."""
+        payload = {
+            "previewers": [item.to_public_payload() for item in self.artifact_previewers()],
+            "errors": dict(self.errors),
+        }
+        revision = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
         return {"revision": revision, **payload}
 
     def slots(self) -> frozenset[str]:
@@ -135,17 +162,26 @@ def load_package_ui(record: ActivePackageRecord) -> tuple[UiContribution, ...] |
     # Locales are collected first so slot contributions can reference them.
     locales: dict[str, UiContribution] = {}
     for raw_item in raw_items:
-        item = _parse_item(record, raw_item)
+        item = _parse_item(record, raw, raw_item)
         if item.type == "web.locale":
             if item.id in locales:
                 raise ValueError(f"duplicate web.locale id: {item.id}")
             locales[item.id] = item
 
     contributions: list[UiContribution] = []
+    previewer_items: list[UiContribution] = []
     seen: set[str] = set()
+    seen_previewers: set[str] = set()
+    declared_slots: set[str] = set()
     settings_targets: set[tuple[str, str]] = set()
     for raw_item in raw_items:
-        item = _parse_item(record, raw_item)
+        item = _parse_item(record, raw, raw_item)
+        if item.type == ARTIFACT_PREVIEWER_TYPE:
+            if item.id in seen_previewers:
+                raise ValueError(f"duplicate web.artifact.previewer id: {item.id}")
+            seen_previewers.add(item.id)
+            previewer_items.append(item)
+            continue
         if item.type != "web.slot.contribution":
             continue
         if item.id in seen:
@@ -163,6 +199,15 @@ def load_package_ui(record: ActivePackageRecord) -> tuple[UiContribution, ...] |
             if target in settings_targets:
                 raise ValueError(f"duplicate settings render target: {target}")
             settings_targets.add(target)
+        if item.slot:
+            declared_slots.add(item.slot)
+        contributions.append(item)
+
+    for item in previewer_items:
+        if item.previewer is not None and item.previewer.target_slot not in declared_slots:
+            raise ValueError(
+                f"artifact previewer {item.id!r} targets undeclared slot: {item.previewer.target_slot!r}"
+            )
         contributions.append(item)
 
     # Locale items are part of the catalog too, so callers can resolve titles.
@@ -170,7 +215,7 @@ def load_package_ui(record: ActivePackageRecord) -> tuple[UiContribution, ...] |
     return tuple(contributions)
 
 
-def _parse_item(record: ActivePackageRecord, raw: object) -> UiContribution:
+def _parse_item(record: ActivePackageRecord, manifest: Mapping[str, Any], raw: object) -> UiContribution:
     if not isinstance(raw, Mapping):
         raise ValueError("ui.items entry must be a mapping")
     item_type = raw.get("type")
@@ -192,6 +237,16 @@ def _parse_item(record: ActivePackageRecord, raw: object) -> UiContribution:
     if locale_id is not None and not isinstance(locale_id, str):
         raise ValueError("ui item localeId must be a string")
     resources = _parse_resources(record, raw.get("resources"))
+    if item_type == ARTIFACT_PREVIEWER_TYPE:
+        previewer = parse_artifact_previewer(record, manifest, raw)
+        return UiContribution(
+            package_id=record.package_id,
+            type=item_type,
+            id=previewer.handler_id,
+            slot=previewer.target_slot,
+            order=previewer.order,
+            previewer=previewer,
+        )
     settings = parse_settings(raw) if item_type == "web.slot.contribution" and raw.get("slot") == SETTINGS_SLOT else {}
     if "location" in raw and raw.get("slot") != SETTINGS_SLOT:
         raise ValueError("location is only supported by application.settings")

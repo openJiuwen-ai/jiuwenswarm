@@ -1,25 +1,15 @@
 import { useMemo } from 'react';
-import { needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
 import { Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { useChatStore } from '../../stores';
-import { executeDesktopSave, type DesktopSaveApiResult } from '../../utils/desktopSave';
 import { FileIcon } from '../FileIcon';
 import { buildArtifacts, type ArtifactItem } from './artifactCollection';
-import { artifactDownloadUrl } from './filePreviewModel';
+import { downloadArtifact } from './downloadArtifact';
 import { openFileInDesktopBrowser } from '../../features/desktopBrowserFile';
 
 export { fileArtifactId } from './artifactCollection';
 export { ArtifactExpandedPanel } from './ArtifactExpandedPanel';
-
-type DownloadCapableWindow = Window & {
-  pywebview?: {
-    api?: {
-      download_file?: (url: string, filename: string) => DesktopSaveApiResult;
-    };
-  };
-};
 
 export function useSessionArtifacts(): ArtifactItem[] {
   const activeSessionId = useChatStore(s => s.activeSessionId);
@@ -44,29 +34,9 @@ export function ArtifactList({
   const artifacts = useSessionArtifacts();
 
   const handleDownload = async (artifact: ArtifactItem) => {
-    const downloadUrl = artifactDownloadUrl(artifact);
-    if (!downloadUrl) return;
-    if (needsGatewayResource(downloadUrl)) {
-      try { await downloadGatewayResource(downloadUrl, artifact.name || 'download'); }
-      catch { window.alert(t('artifacts.downloadFailed', { name: artifact.name })); }
-      return;
-    }
-
-    const pywebviewApi = (window as DownloadCapableWindow).pywebview?.api;
-    if (pywebviewApi?.download_file) {
-      const outcome = await executeDesktopSave(() => pywebviewApi.download_file!(downloadUrl, artifact.name || 'download'));
-      if (outcome === 'failed') {
-        window.alert(t('artifacts.downloadFailed', { name: artifact.name }));
-      }
-      return;
-    }
-
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-    link.download = artifact.name || '';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    await downloadArtifact(artifact, (name) => {
+      window.alert(t('artifacts.downloadFailed', { name }));
+    });
   };
 
   return (
@@ -125,4 +95,3 @@ export function ArtifactList({
     </div>
   );
 }
-
