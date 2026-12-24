@@ -11,6 +11,8 @@
 
 ## 一次请求能查到什么
 
+单 Agent 模式下，先确认本轮有 Agent 根 Span。企业版通过统一遥测上报时，建议同时启用 `OTEL_ENABLED=true` 和 `agent_observability.enabled`。仅在本地查看时，`trajectory_ui.enabled` 也会启用单 Agent 追踪。团队模式另看 `team_observability.enabled`。详见[单 Agent 轨迹与记忆采集](../../../../../docs/zh/OpenTelemetry可观测性.md#agent-tracing)。
+
 在同一条轨迹中查看模型前的自动预取、模型选中的记忆工具、回答结束后的后台同步。每项操作的业务结果由插件在对应操作内补充。未上报的数量保持未知。
 
 旧版轨迹中自动预取的 Span 名为 `search_memory`。跨版本查询可按 `gen_ai.operation.name=search_memory` 筛选，再按 Span 名区分预取和插件内部检索。
