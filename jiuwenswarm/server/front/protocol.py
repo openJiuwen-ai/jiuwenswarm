@@ -120,6 +120,15 @@ def parse_raw_message(raw: str | bytes) -> AgentRequest | dict[str, Any]:
             channel_id="",
             message=f"JSON 解析失败: {exc}",
         )
+    if not isinstance(data, dict):
+        # 非对象 JSON 帧（数组/标量/null）无法构成请求：与 agent_ws_server 的
+        # _handle_message 同口径回单帧解析错误，不落入旧载荷分支
+        # （legacy.get 会抛 AttributeError，且 null 时 env 未绑定抛 NameError）。
+        return encode_json_parse_error_wire(
+            request_id="",
+            channel_id="",
+            message=f"JSON payload is not an object: {type(data).__name__}",
+        )
     try:
         env = E2AEnvelope.from_dict(data)
     except Exception as parse_err:

@@ -501,6 +501,27 @@ class AgentWebSocketServer(WorkerExecutionHost):
                 async with send_lock:
                     await send_wire_payload(ws, error_wire)
                 return
+        else:
+            # 非对象 JSON 帧（数组/标量/null）无法构成请求：按解析错误回单帧，
+            # 不再落入旧载荷分支（data.get 会抛 AttributeError 且无错误回包）。
+            wire = encode_json_parse_error_wire(
+                request_id="",
+                channel_id="",
+                message=f"JSON payload is not an object: {type(data).__name__}",
+            )
+            try:
+                async with send_lock:
+                    await send_wire_payload(ws, wire)
+            except WebSocketConnectionClosed as send_exc:
+                logger.info(
+                    "[AgentWebSocketServer] WebSocket 已关闭，非对象 JSON 错误未发送: %s",
+                    format_ws_diagnostics(
+                        {"payload_type": type(data).__name__},
+                        describe_ws_peer(ws),
+                        describe_ws_exception(send_exc),
+                    ),
+                )
+            return
         try:
             env = E2AEnvelope.from_dict(data)
         except Exception as parse_err:
