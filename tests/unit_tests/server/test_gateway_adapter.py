@@ -118,6 +118,7 @@ async def test_workspace_upload_chunks_stay_in_injected_user_dir(
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
 async def test_upload_chunk_rejects_unbound_resolved_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -201,7 +202,7 @@ async def test_upload_chunk_rejects_unbound_resolved_path(
     assert Path(first.payload["path"]).read_bytes() == b"head-tail"
 
 
-async def test_import_url_rejects_non_http_schemes(tmp_path, monkeypatch) -> None:
+def test_import_url_rejects_non_http_schemes(tmp_path, monkeypatch) -> None:
     """file:// 等本地地址必须拒绝：否则服务器任意文件可被导入进工作区。"""
     from jiuwenswarm.server.runtime.gateway_adapter import (
         workspace_file_adapter as module,
@@ -215,7 +216,7 @@ async def test_import_url_rejects_non_http_schemes(tmp_path, monkeypatch) -> Non
     assert not list(tmp_path.glob("*.txt")) or secret.read_text(encoding="utf-8") == "topsecret"
 
 
-async def test_import_url_rejects_path_traversal_name(tmp_path, monkeypatch) -> None:
+def test_import_url_rejects_path_traversal_name(tmp_path, monkeypatch) -> None:
     """落盘名携带目录成分时必须收敛为 basename，不得逃逸注入目录。"""
     import jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter as module
 
@@ -251,7 +252,28 @@ async def test_import_url_rejects_path_traversal_name(tmp_path, monkeypatch) -> 
     assert Path(result["path"]).name == "escaped.txt"
 
 
-async def test_import_url_size_cap_cleans_partial_file(tmp_path, monkeypatch) -> None:
+def test_import_url_overwrite_preserves_old_file_when_download_fails_pre_open(
+    tmp_path, monkeypatch,
+) -> None:
+    """urlopen 在 open() 之前失败时不得删除 overwrite 目标的既有文件。"""
+    import jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter as module
+
+    monkeypatch.setattr(module, "get_agent_workspace_dir", lambda: tmp_path)
+    target = tmp_path / "existing.txt"
+    target.write_text("keepme", encoding="utf-8")
+
+    def failing_urlopen(request, timeout):
+        raise OSError("dns resolution failed")
+
+    monkeypatch.setattr("urllib.request.urlopen", failing_urlopen)
+    with pytest.raises(OSError, match="dns resolution failed"):
+        module._import_url_file(
+            {"url": "http://x/y.txt", "filename": "existing.txt"}, overwrite=True,
+        )
+    assert target.read_text(encoding="utf-8") == "keepme"
+
+
+def test_import_url_size_cap_cleans_partial_file(tmp_path, monkeypatch) -> None:
     """超过导入上限必须中止并删除半成品，不留孤儿文件。"""
     import jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter as module
 

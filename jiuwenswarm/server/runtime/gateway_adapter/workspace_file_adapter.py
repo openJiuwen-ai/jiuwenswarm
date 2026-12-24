@@ -1045,9 +1045,14 @@ def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[s
     target = workspace_dir / filename if overwrite else unique_upload_path(workspace_dir / filename)
 
     req = urllib.request.Request(file_url, headers={"User-Agent": "jiuwenswarm-agent"})
+    opened = False
     try:
         with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
             with open(target, "wb") as out:
+                # 只有真正打开过落盘文件才需要清理：urlopen 在 open() 之前失败
+                # 时（DNS/超时/4xx/5xx），overwrite 目标的旧内容完好，删除会
+                # 无谓销毁用户既有文件。
+                opened = True
                 written = 0
                 while True:
                     chunk = upstream.read(65536)
@@ -1058,12 +1063,14 @@ def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[s
                         raise ValueError("imported file exceeds the 100 MiB import limit")
                     out.write(chunk)
     except BaseException:
-        # 失败不落半成品：非 overwrite 目标是新认领的唯一路径，删除无副作用；
-        # overwrite 目标的旧内容在打开瞬间已被截断，保留残片只会更误导。
-        try:
-            target.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if opened:
+            # 失败不落半成品：非 overwrite 目标是新认领的唯一路径，删除无副
+            # 作用；overwrite 目标的旧内容在打开瞬间已被截断，保留残片只会
+            # 更误导。
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
     size = 0
     try:
