@@ -17,6 +17,7 @@ import pytest
 
 from jiuwenswarm.observability.config import (
     TrajectoryStoreSettings,
+    database_files,
     session_database_path,
 )
 from jiuwenswarm.observability.models import (
@@ -34,6 +35,11 @@ from jiuwenswarm.observability.sink import (
 from jiuwenswarm.observability.store import AsyncTrajectoryReader, TrajectoryStore
 
 test_logger = logging.getLogger("tests.session_trajectory_routing")
+
+# The orphan-recycle grace period (one sweep interval, mirrored from the sink
+# module); a literal keeps this file importable on the unfixed tree, where the
+# sink does not define the constant yet.
+_ORPHAN_GRACE_SECONDS = 3600
 
 
 def _settings(database_root: Path, *, flush_interval_ms: int = 20) -> TrajectoryStoreSettings:
@@ -403,19 +409,145 @@ def test_forever_retention_keeps_stale_databases_and_sidecars(tmp_path: Path) ->
     test_logger.info("indefinite retention kept stale databases and WAL sidecars")
 
 
-def test_stale_sweep_keeps_schema_archives(tmp_path: Path) -> None:
-    """Schema archives survive sweeping even when ordinary retention is enabled."""
+def test_stale_sweep_deletes_schema_archives_with_database(tmp_path: Path) -> None:
+    """Schema archives follow their session database through the retention sweep."""
     root = tmp_path / "sessions"
     database = _session_database_with_age(root, "old-schema", age_days=999)
     archive_dir = database.with_name(f"{database.name}.schema-3.saved.archive")
     archive_dir.mkdir()
     archive = archive_dir / database.name
     archive.write_bytes(b"historical database")
-    stamp = time.time() - 999 * 86400
-    os.utime(archive, (stamp, stamp))
 
     router = TrajectorySessionSinkRouter(_settings(root))
     assert router.sweep_stale_databases() == 1
     assert not database.exists()
-    assert archive.read_bytes() == b"historical database"
-    test_logger.info("stale database sweeping left historical schema archives intact")
+    assert not archive_dir.exists()
+    assert not database.parent.exists()
+    test_logger.info("stale database sweeping recycled its historical schema archive")
+
+
+def test_stale_sweep_keeps_archives_of_retained_databases(tmp_path: Path) -> None:
+    """Archives of sessions the sweep retains are not touched."""
+    root = tmp_path / "sessions"
+    fresh = _session_database_with_age(root, "fresh-schema", age_days=1)
+    archive_dir = fresh.with_name(f"{fresh.name}.schema-2.fresh.archive")
+    archive_dir.mkdir()
+    (archive_dir / fresh.name).write_bytes(b"historical database")
+
+    router = TrajectorySessionSinkRouter(_settings(root))
+    assert router.sweep_stale_databases() == 0
+    assert fresh.exists()
+    assert (archive_dir / fresh.name).read_bytes() == b"historical database"
+    test_logger.info("sweeping kept the archive of a session within its retention window")
+
+
+def test_stale_sweep_recycles_orphan_schema_archives(tmp_path: Path) -> None:
+    """Archives whose session database no longer exists are recycled too."""
+    root = tmp_path / "sessions"
+    database = _session_database_with_age(root, "session-orphaned", age_days=1)
+    archive_dir = database.with_name(f"{database.name}.schema-3.saved.archive")
+    archive_dir.mkdir()
+    (archive_dir / database.name).write_bytes(b"historical database")
+    stamp = time.time() - 2 * _ORPHAN_GRACE_SECONDS
+    os.utime(archive_dir, (stamp, stamp))
+    for candidate in database_files(database):
+        candidate.unlink()
+    live = _session_database_with_age(root, "session-fresh", age_days=1)
+
+    router = TrajectorySessionSinkRouter(_settings(root))
+    assert router.sweep_stale_databases() == 0
+    assert not archive_dir.exists()
+    assert live.exists()
+    test_logger.info("orphaned schema archives without their session database were recycled")
+
+
+def test_stale_sweep_spares_orphan_archives_of_live_writers(tmp_path: Path) -> None:
+    """A schema-rebuild window looks orphaned but its writer owns the archive."""
+    root = tmp_path / "sessions"
+    database = session_database_path(root, "session-rebuilding")
+    database.parent.mkdir(parents=True)
+    archive_dir = database.with_name(f"{database.name}.schema-2.saved.archive")
+    archive_dir.mkdir()
+    (archive_dir / database.name).write_bytes(b"historical database")
+    stamp = time.time() - 2 * _ORPHAN_GRACE_SECONDS
+    os.utime(archive_dir, (stamp, stamp))
+
+    router = TrajectorySessionSinkRouter(_settings(root))
+    router._writers["session-rebuilding"] = _SessionWriter(
+        sink=SimpleNamespace(),
+        last_activity=time.monotonic(),
+    )
+
+    assert router.sweep_stale_databases() == 0
+    assert (archive_dir / database.name).read_bytes() == b"historical database"
+    test_logger.info("the archive of a rebuilding session with a live writer survived orphan recycling")
+
+
+def test_stale_sweep_spares_fresh_orphan_archives(tmp_path: Path) -> None:
+    """An archive written moments ago is left even without its database."""
+    root = tmp_path / "sessions"
+    database = session_database_path(root, "session-crashed")
+    database.parent.mkdir(parents=True)
+    archive_dir = database.with_name(f"{database.name}.schema-2.saved.archive")
+    archive_dir.mkdir()
+    (archive_dir / database.name).write_bytes(b"historical database")
+    live = _session_database_with_age(root, "session-fresh", age_days=1)
+
+    router = TrajectorySessionSinkRouter(_settings(root))
+    assert router.sweep_stale_databases() == 0
+    assert (archive_dir / database.name).read_bytes() == b"historical database"
+    assert live.exists()
+    test_logger.info("a fresh archive was left for a later sweep instead of being recycled")
+
+
+def test_commit_session_delete_reports_archive_removal_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed archive removal is logged, not swallowed silently."""
+    from jiuwenswarm.observability import config as trajectory_config
+
+    root = tmp_path / "sessions"
+    database = session_database_path(root, "session-closed")
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b"")
+    archive_dir = database.with_name(f"{database.name}.schema-2.saved.archive")
+    archive_dir.mkdir()
+    (archive_dir / database.name).write_bytes(b"historical database")
+
+    class _FailingShutil:
+        @staticmethod
+        def rmtree(path, *args, **kwargs) -> None:
+            raise PermissionError(13, "archive locked", str(path))
+
+    monkeypatch.setattr(trajectory_config, "shutil", _FailingShutil())
+
+    router = TrajectorySessionSinkRouter(_settings(root))
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.observability.config"):
+        router.commit_session_delete("session-closed")
+
+    assert not database.exists()
+    assert archive_dir.exists()
+    assert any(
+        "could not be removed" in record.getMessage() for record in caplog.records
+    )
+    test_logger.info("archive removal failure was reported without failing the deletion")
+
+
+def test_commit_session_delete_removes_schema_archives(tmp_path: Path) -> None:
+    """Committing a session delete also removes the session's schema archives."""
+    root = tmp_path / "sessions"
+    database = session_database_path(root, "session-closed")
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b"")
+    archive_dir = database.with_name(f"{database.name}.schema-2.saved.archive")
+    archive_dir.mkdir()
+    (archive_dir / database.name).write_bytes(b"historical database")
+
+    router = TrajectorySessionSinkRouter(_settings(root))
+    router.commit_session_delete("session-closed")
+
+    assert not database.exists()
+    assert not archive_dir.exists()
+    test_logger.info("committed session deletion recycled the session's schema archive")

@@ -232,6 +232,23 @@ def test_commit_without_backend_unlinks_session_database(tmp_path: Path) -> None
     test_logger.info("deletion without a running store still removed the database")
 
 
+def test_commit_without_backend_removes_schema_archives(tmp_path: Path) -> None:
+    root = tmp_path / "sessions"
+    database = session_database_path(root, "archived-session")
+    database.parent.mkdir(parents=True)
+    archive_dir = database.with_name(f"{database.name}.schema-2.saved.archive")
+    archive_dir.mkdir()
+    (archive_dir / database.name).write_bytes(b"historical database")
+    lifecycle = TrajectorySessionDeleteLifecycle()
+    lifecycle.set_database_root(root)
+
+    lifecycle.begin("archived-session")
+    lifecycle.commit("archived-session")
+
+    assert not archive_dir.exists()
+    test_logger.info("deletion without a running store still removed the schema archive")
+
+
 def test_committed_tombstones_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     from jiuwenswarm.observability import session_delete
 

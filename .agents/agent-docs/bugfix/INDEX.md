@@ -1092,6 +1092,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261124_1602_issue-4327-observability](observability/B_20261124_1602_issue-4327-observability.md) | B | issue 4327：统一可观测性配置并分离轨迹存储与导出 | hh0205 | 无独立 D：依据 GitCode jiuwenswarm issue 4327，统一 observability 开关并分离轨迹存储、演进采集和可观测性导出的职责，无独立 D 文档。 |
 | [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
+| [B_20261224_1147_trajectory-archive-recycle](observability/B_20261224_1147_trajectory-archive-recycle.md) | B | 会话轨迹库 schema 归档目录无删除路径导致磁盘只增不减 | xuxiangdong1 | 无独立 D：修复 observability schema 归档生命周期缺陷，无独立 D 文档。 |
 
 <a id="module-jiuwenswarm-office-word"></a>
 

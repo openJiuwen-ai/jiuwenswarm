@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import math
+import shutil
 import sqlite3
 import time
 import uuid
@@ -648,11 +649,12 @@ class TrajectoryStore:
         """Back up an incompatible database before replacing the active files.
 
         SQLite's backup API includes committed WAL contents in a standalone
-        database. Each archive has a unique sibling directory outside the
-        stale-database sweep's search depth. Backup errors propagate before
-        any active file is removed, preventing a failed archive from silently
-        losing history. Archives retain the original schema and are never
-        automatically expired.
+        database. Each archive has a unique sibling directory next to the
+        session database and follows its lifecycle: deleting or sweeping the
+        session database recycles the archive with it. Backup errors remove
+        the half-written archive directory before propagating, so a failed
+        archive leaves no residue and no active file is removed. Archives
+        retain the original schema for as long as their session lives.
 
         Args:
             connection: Open source connection, closed after backup succeeds.
@@ -664,11 +666,17 @@ class TrajectoryStore:
         )
         archive_dir.mkdir()
         archive_path = archive_dir / self.database_path.name
-        archive = sqlite3.connect(str(archive_path))
         try:
-            connection.backup(archive)
-        finally:
-            archive.close()
+            archive = sqlite3.connect(str(archive_path))
+            try:
+                connection.backup(archive)
+            finally:
+                archive.close()
+        except BaseException:
+            # The archive never became usable; remove the residue so a failed
+            # upgrade does not leave an unreadable directory behind.
+            shutil.rmtree(archive_dir, ignore_errors=True)
+            raise
         connection.close()
         logger.warning(
             "Trajectory database schema %s is not %s; archived before rebuild: path=%s archive=%s",

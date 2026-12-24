@@ -2009,6 +2009,42 @@ def test_failed_schema_archive_preserves_active_database(
     test_logger.info("archive failure at %s left original schema and history intact", failure_stage)
 
 
+def test_failed_schema_archive_removes_residual_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed backup leaves no half-written archive directory behind."""
+    database = tmp_path / "residual.sqlite3"
+    with sqlite3.connect(database) as connection:
+        connection.execute("PRAGMA user_version=3")
+        connection.execute("CREATE TABLE legacy_history (payload TEXT)")
+        connection.execute("INSERT INTO legacy_history VALUES ('keep me')")
+    connection.close()
+    store = TrajectoryStore(database)
+    original_connect = sqlite3.connect
+
+    class FailingBackupConnection(sqlite3.Connection):
+        """Source connection simulating an archive write failure."""
+
+        def backup(self, target: sqlite3.Connection) -> None:
+            """Fail before removing any source data."""
+            raise sqlite3.OperationalError("archive write failed")
+
+    monkeypatch.setattr(
+        store,
+        "_open_writer_connection",
+        lambda: original_connect(database, factory=FailingBackupConnection),
+    )
+    with pytest.raises(sqlite3.OperationalError, match="archive"):
+        store.initialize()
+
+    assert store._connection is None
+    assert list(tmp_path.glob("*.archive")) == []
+    with original_connect(database) as preserved:
+        assert preserved.execute("SELECT payload FROM legacy_history").fetchone() == ("keep me",)
+    test_logger.info("failed backup removed its half-written archive directory")
+
+
 def test_repeated_schema_rebuilds_keep_separate_archives(tmp_path: Path) -> None:
     """Subsequent upgrades never overwrite or expire previous schema archives."""
     database = tmp_path / "repeated.sqlite3"
