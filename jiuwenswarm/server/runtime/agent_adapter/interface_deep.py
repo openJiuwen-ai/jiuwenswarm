@@ -7206,7 +7206,9 @@ class JiuWenSwarmDeepAdapter:
         register; return True so the connect handler's apply_mcp_change
         succeeds instead of raising "register rejected".
         """
-        entry = get_mcp_server_config(name)
+        entry = await asyncio.to_thread(get_mcp_server_config, name)
+        if entry is None and name.startswith("jwapp_"):
+            return False
         if entry is None:
             # 企业合并快照兜底：企业下发的 MCP 只存在于适配器合并后的
             # _config_base_cache（mcp.servers），不在本地 config.yaml /
@@ -7316,6 +7318,16 @@ class JiuWenSwarmDeepAdapter:
         if not removed_any:
             logger.debug("[JiuWenSwarmDeepAdapter] unregister_mcp_by_name: '%s' not registered", name)
         return removed_any
+
+    def has_app_mcp_endpoint(self, name: str, entry: dict[str, Any]) -> bool:
+        """Check whether the registered app still points to the selected instance."""
+        prefix = entry.get("server_id")
+        for server_id, config in self._registered_mcp_servers.items():
+            if config.server_name != name or config.server_path != entry.get("url"):
+                continue
+            if not prefix or server_id.startswith(prefix):
+                return True
+        return False
 
     async def reconcile_session_mcp(
         self,
@@ -7451,10 +7463,22 @@ class JiuWenSwarmDeepAdapter:
                 for item in raw_mcp:
                     if isinstance(item, str) and item.strip():
                         caller_mcp.add(item.strip())
+        # A selected local service can stop or be replaced without a config reload.
+        for name in selected & needed_set:
+            if not name.startswith("jwapp_"):
+                continue
+            entry = await asyncio.to_thread(get_mcp_server_config, name)
+            if entry and child.has_app_mcp_endpoint(name, entry):
+                continue
+            await child.unregister_mcp_by_name(name)
+            selected.discard(name)
+            changed = True
         # Add: in needed but not yet self-loaded.
         for name in needed_set - selected:
             try:
-                await child.register_mcp_by_name(name)
+                registered = await child.register_mcp_by_name(name)
+                if name.startswith("jwapp_") and not registered:
+                    continue
                 selected.add(name)
                 changed = True
             except Exception as exc:  # noqa: BLE001
@@ -7471,7 +7495,7 @@ class JiuWenSwarmDeepAdapter:
                 if (
                     caller_did_not_list
                     and is_enterprise_preset
-                    and get_mcp_server_config(name) is None
+                    and await asyncio.to_thread(get_mcp_server_config, name) is None
                 ):
                     skipped_equipment_preset = True
                     logger.warning(
@@ -7539,7 +7563,7 @@ class JiuWenSwarmDeepAdapter:
                 for name in failed_names:
                     if (
                         name in enterprise_names
-                        and get_mcp_server_config(name) is None
+                        and await asyncio.to_thread(get_mcp_server_config, name) is None
                     ):
                         preset_names.append(name)
             preset_names.sort()
@@ -7750,7 +7774,7 @@ class JiuWenSwarmDeepAdapter:
         # drop the user's per-session selection.
         selected_entries = []
         for name in getattr(self, "_session_selected_mcp", set()):
-            entry = get_mcp_server_config(name)
+            entry = await asyncio.to_thread(get_mcp_server_config, name)
             if entry is not None:
                 selected_entries.append(entry)
         enabled_entries = yaml_entries + state_entries + selected_entries
@@ -27503,6 +27527,9 @@ class JiuWenSwarmDeepAdapter:
                 process_kernel,
             )
             signature = cfg.model_dump(exclude={"credential_resolver", "server_id"})
+            if str(cfg.server_name).startswith("jwapp_"):
+                # Two consecutive instances may reuse the same port.
+                signature["server_id"] = cfg.server_id
             key = ResourceKey(identity, "mcp", str(cfg.server_name),
                               identity_reference((cfg.client_type, cfg.server_path)),
                               identity_reference((getattr(cfg, "auth_headers", None),

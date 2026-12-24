@@ -659,7 +659,33 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
                 seen_names.add(name)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[mcp.registry] custom MCP list append failed: %s", exc)
+        from jiuwenswarm.extensions.app_market.app_mcp import chat_services
+
+        for app, entry in chat_services():
+            name = entry["name"]
+            if name in seen_names:
+                continue
+            out.append(_app_summary(app, name))
     return out
+
+
+def _app_summary(app: Any, name: str) -> dict[str, Any]:
+    from jiuwenswarm.extensions.app_market.manager import get_app_icon
+
+    return {
+        "name": name, "package_name": name, "id": name,
+        "display_name": app.name, "display_name_i18n": {"zh": app.name, "en": app.name},
+        "description": app.description, "description_i18n": {"zh": app.description, "en": app.description},
+        "category": "", "integration_type": "remote-mcp", "editable": False,
+        "connection_state": "connected", "source": "local", "has_bundled_skills": False,
+        "icon": get_app_icon(app) or None, "tags": [], "tags_i18n": [], "update_time": 0,
+    }
+
+
+def app_server_entry(name: str) -> dict[str, str] | None:
+    from jiuwenswarm.extensions.app_market.app_mcp import chat_entry
+
+    return chat_entry(name)
 
 
 def get_mcp(name: str) -> dict[str, Any] | None:
@@ -687,6 +713,12 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         rec = get_mcp_record(target)
     except Exception:  # noqa: BLE001
         rec = None
+    if rec is None and target.startswith("jwapp_"):
+        from jiuwenswarm.extensions.app_market.app_mcp import chat_services
+
+        for app, entry in chat_services():
+            if entry["name"] == target:
+                return {**_app_summary(app, target), "tools": get_mcp_tools(target), "skills": []}
     if rec is None or is_stale_marketplace_record(target, rec):
         return None
     itype = str(rec.get("integration_type", "") or "remote-mcp").strip() or "remote-mcp"

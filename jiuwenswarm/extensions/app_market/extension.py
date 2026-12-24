@@ -1,10 +1,14 @@
 """App Market extension — register as ApplicationPluginExtension."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-from pathlib import Path
+import time
 import uuid
+from contextlib import aclosing
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -29,6 +33,42 @@ def _invalid_app_id(app_id: Any) -> bool:
     if not isinstance(app_id, str) or not app_id:
         return True
     return "/" in app_id or "\\" in app_id or app_id in {".", ".."}
+
+
+def _register_market_http_routes() -> None:
+    """Contribute the market flow before Gateway builds its authenticated REST router."""
+    from agent_gateway.channel_manager.web.http_routes import mapped
+
+    # The pinned Gateway reads this table at listener startup, after plugin binding.
+    # Do not register another handler or derive the owner from a request body.
+    actions = (
+        "list",
+        "instances",
+        "mcp_tools",
+        "mcp_call",
+        "discover",
+        "set_access",
+        "market_list",
+        "market_detail",
+        "install_dir_default",
+        "pack",
+        "install",
+        "install_status",
+        "install_confirm",
+        "install_cancel",
+    )
+    existing = {route.rpc_method for route in mapped.MAPPED_ROUTES}
+    additions = tuple(
+        mapped.WebHttpMappedRoute(
+            "POST", f"/app-market/{action.replace('_', '-')}", f"app_market.{action}",
+            "app-market", f"App Market {action}", accept_body=True,
+        )
+        for action in actions if f"app_market.{action}" not in existing
+    )
+    if additions:
+        routes = mapped.MAPPED_ROUTES + additions
+        mapped.validate_mapped_routes(routes)
+        mapped.MAPPED_ROUTES = routes
 
 
 class AppMarketPlugin(ApplicationPluginExtension):
@@ -74,6 +114,15 @@ class AppMarketPlugin(ApplicationPluginExtension):
             from agent_gateway.channel_manager.web.web_connect import WebChannel
             return WebChannel.connection_user_id(ws) or ""
 
+        def access_tenant(ws) -> str:
+            from agent_gateway.common.tenant_key import build_tenant_key
+            from jiuwenswarm.enterprise.edition import is_enterprise
+
+            if not is_enterprise():
+                return ""
+            routing = getattr(ws, "_web_routing", None) or {}
+            return build_tenant_key(routing.get("group_id"), routing.get("bot_id"), owner(ws))
+
         def routed_request(user_id: str, label: str) -> CoreRequest:
             from agent_gateway.common.request_method import parse_request_method
             from agent_gateway.routing.e2a_proxy import fetch_agent_unary
@@ -82,6 +131,34 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 gateway_method = parse_request_method(method.value)
                 if gateway_method is None:
                     return False, {"code": "METHOD_NOT_FOUND", "error": f"Unknown Gateway method: {method.value}"}
+                if method == ReqMethod.CHAT_SEND:
+                    from agent_gateway.southbound.client import is_failed_agent_chunk
+                    from e2a.gateway_normalize import e2a_from_agent_fields
+
+                    envelope = e2a_from_agent_fields(
+                        request_id=uuid.uuid4().hex, channel_id=channel.channel_id,
+                        session_id=payload["session_id"], req_method=gateway_method, params=payload,
+                        is_stream=True, timestamp=time.time(), user_id=user_id or None,
+                    )
+                    final = None
+                    completed = False
+                    async with aclosing(services.agent_client.send_request_stream(envelope)) as stream:
+                        async for chunk in stream:
+                            data = chunk.payload or {}
+                            event = data.get("event_type")
+                            if event in {"chat.ask_user_question", "chat.ask_user", "chat.interrupt"}:
+                                if data.get("source") == "permission_interrupt":
+                                    return False, {"code": "instruction_approval_required"}
+                                return False, {"code": "instruction_interrupted"}
+                            if is_failed_agent_chunk(chunk) or event in {"chat.error", "chat.cancelled"}:
+                                return False, {}
+                            if event == "chat.final":
+                                final = data
+                            if chunk.is_complete:
+                                if data.get("completion_state", "completed") != "completed":
+                                    return False, {}
+                                completed = final is not None
+                    return (True, final) if completed and final is not None else (False, {})
                 return await fetch_agent_unary(
                     agent_client=services.agent_client,
                     req_method=gateway_method,
@@ -126,8 +203,16 @@ class AppMarketPlugin(ApplicationPluginExtension):
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
         async def handle_list(ws, req_id, params, session_id):  # noqa: ANN001
-            del params, session_id
+            del session_id
             result = self._manager.list_apps(owner(ws))
+            from jiuwenswarm.enterprise.edition import is_enterprise
+            if not is_enterprise() and (params or {}).get("include_mcp") is not False:
+                from jiuwenswarm.runtime.mcp_references import McpReferenceInventoryError, selectable_mcp_names
+                try:
+                    result["mcp_names"] = await asyncio.to_thread(selectable_mcp_names)
+                except McpReferenceInventoryError:
+                    logger.warning("Unable to load MCP inventory")
+                    result["mcp_names"] = []
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
         async def handle_editor_app(ws, req_id, params, session_id):
@@ -161,6 +246,63 @@ class AppMarketPlugin(ApplicationPluginExtension):
             await channel.send_response(
                 ws, req_id, ok=False, error=str(exc), code=code, payload=payload
             )
+
+        async def handle_discover(ws, req_id, params, session_id):
+            from .app_mcp import caller_app, discover
+
+            params = params if isinstance(params, dict) else {}
+            storage = self._manager.storage
+            try:
+                caller = caller_app(
+                    storage, owner(ws), params.get("instance_id"), params.get("instance_token"), access_tenant(ws),
+                )
+                services = await asyncio.to_thread(discover, storage, caller)
+            except PermissionError:
+                await channel.send_response(ws, req_id, ok=False, code="PERMISSION_DENIED", error="Access denied")
+                return
+            await channel.send_response(ws, req_id, ok=True, payload={"services": services})
+
+        async def handle_mcp(ws, req_id, params, session_id, *, call: bool):
+            from .app_mcp import caller_app, invoke_service
+
+            params = params if isinstance(params, dict) else {}
+            storage = self._manager.storage
+            tool = params.get("tool") if call else None
+            arguments = params.get("arguments", {})
+            valid_tool = isinstance(tool, str) and bool(tool.strip())
+            if call and (not valid_tool or not isinstance(arguments, dict)):
+                await channel.send_response(ws, req_id, ok=False, code="BAD_REQUEST", error="Invalid tool request")
+                return
+            try:
+                caller = caller_app(
+                    storage, owner(ws), params.get("instance_id"), params.get("instance_token"), access_tenant(ws),
+                )
+                result = await invoke_service(
+                    storage, caller, params.get("service_id"), tool, arguments, instance_id=params["instance_id"],
+                )
+            except PermissionError:
+                await channel.send_response(ws, req_id, ok=False, code="PERMISSION_DENIED", error="Access denied")
+                return
+            except Exception:
+                await channel.send_response(ws, req_id, ok=False, code="MCP_UNAVAILABLE", error="Service unavailable")
+                return
+            await channel.send_response(ws, req_id, ok=True, payload=result)
+
+        async def handle_access(ws, req_id, params, session_id):
+            params = params if isinstance(params, dict) else {}
+            if _invalid_app_id(params.get("app_id")):
+                await channel.send_response(ws, req_id, ok=False, code="BAD_REQUEST", error="Invalid app")
+                return
+            try:
+                result = await self._manager.set_app_access(
+                    params["app_id"], owner(ws), params.get("key"),
+                    params.get("selected_mcp") if params.get("key") == "selected_mcp" else params.get("enabled"),
+                    access_tenant(ws),
+                )
+            except (AppMarketError, OSError) as exc:
+                await send_market_error(ws, req_id, exc)
+                return
+            await channel.send_response(ws, req_id, ok=True, payload=result)
 
         async def handle_pin(ws, req_id, params, session_id):  # noqa: ANN001
             del session_id
@@ -210,6 +352,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                     owner_id,
                     run_consent if isinstance(run_consent, dict) else None,
                     project_request=routed_request(owner_id, "app_market.start"),
+                    access_tenant=access_tenant(ws),
                 )
             except AppMarketError as exc:
                 await send_market_error(ws, req_id, exc)
@@ -318,12 +461,38 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
+        async def handle_pack(ws, req_id, params, session_id):
+            params = params if isinstance(params, dict) else {}
+            user = owner(ws)
+            if _invalid_app_id(params.get("app_id")):
+                await channel.send_response(ws, req_id, ok=False, code="BAD_REQUEST", error="Invalid app")
+                return
+            try:
+                result = self._manager.start_pack(
+                    params["app_id"], user, params.get("digest"), routed_request(user, "app_market.pack"),
+                )
+            except AppMarketError as exc:
+                await send_market_error(ws, req_id, exc)
+                return
+            await channel.send_response(ws, req_id, ok=True, payload=result)
+
         async def handle_install_status(ws, req_id, params, session_id):  # noqa: ANN001
             del session_id
             params = params if isinstance(params, dict) else {}
             try:
                 result = self._manager.install_status(
                     str(params.get("job_id") or ""), owner(ws)
+                )
+            except AppMarketError as exc:
+                await send_market_error(ws, req_id, exc)
+                return
+            await channel.send_response(ws, req_id, ok=True, payload=result)
+
+        async def handle_install_confirm(ws, req_id, params, session_id):
+            params = params if isinstance(params, dict) else {}
+            try:
+                result = self._manager.confirm_install(
+                    str(params.get("job_id") or ""), owner(ws), params.get("digest"),
                 )
             except AppMarketError as exc:
                 await send_market_error(ws, req_id, exc)
@@ -433,12 +602,17 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
+        _register_market_http_routes()
         channel.register_method("app_market.edit_session", handle_edit_session)
         channel.register_method("app_market.editor_app", handle_editor_app)
         channel.register_method("app_market.convert_to_local", handle_convert_to_local)
         channel.register_method("app_market.publish", handle_publish)
         channel.register_method("app_market.list", handle_list)
         channel.register_method("app_market.ai_roles", handle_ai_roles)
+        channel.register_method("app_market.mcp_tools", partial(handle_mcp, call=False))
+        channel.register_method("app_market.mcp_call", partial(handle_mcp, call=True))
+        channel.register_method("app_market.discover", handle_discover)
+        channel.register_method("app_market.set_access", handle_access)
         channel.register_method("app_market.pin", handle_pin)
         channel.register_method("app_market.instances", handle_instances)
         channel.register_method("app_market.resources", handle_resources)
@@ -448,8 +622,10 @@ class AppMarketPlugin(ApplicationPluginExtension):
         channel.register_method("app_market.market_list", handle_market_list)
         channel.register_method("app_market.market_detail", handle_market_detail)
         channel.register_method("app_market.install_dir_default", handle_install_dir_default)
+        channel.register_method("app_market.pack", handle_pack)
         channel.register_method("app_market.install", handle_install)
         channel.register_method("app_market.install_status", handle_install_status)
+        channel.register_method("app_market.install_confirm", handle_install_confirm)
         channel.register_method("app_market.install_cancel", handle_install_cancel)
         channel.register_method("app_market.update", handle_update)
         channel.register_method("app_market.uninstall", handle_uninstall)

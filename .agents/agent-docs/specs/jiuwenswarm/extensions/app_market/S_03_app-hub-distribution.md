@@ -65,6 +65,10 @@ files:
 - 打包在独立快照完成，生成 `runtime.type=app` 的 `plugin.yaml`。根目录下旧的 HTML 入口在快照内提供 `index.html`，若与已有入口冲突则提示报错；入口声明的 `application-version` 同步为登记版本。工作目录中的 `data/`、Git 元数据、真实环境变量文件、已知凭据、日志文件和市场生成的启停脚本会从待上传制品排除。发布确认页展示包内文件及排除项。
 - 提交使用预览对应的快照和 SHA-256，上传沿用 `POST /api/v1/plugins`。App 的完整 multipart 请求体校验 512 MiB 上限，包使用 ZIP 存储模式以符合 Hub 压缩比限制。
 
+- 个人版确认后创建临时 work 项目，打包绑定独立输出目录，安装绑定解包后的应用目录。会话选择 `automatic` 并核对响应中的项目、目录及权限模式。工作目录绑定不提供操作系统级沙箱。任务结束时调用 `project.remove` 隐藏项目。同一应用有活动任务时拒绝重复打包。需额外授权、等待人工输入、工作目录绑定失败及超时分别返回 `instruction_approval_required`、`instruction_interrupted`、`instruction_workspace_failed` 和 `instruction_timeout`。
+- 个人版 `app_market.list` 默认带 `mcp_names`，安装轮询可传 `include_mcp:false` 省略该字段并复用已展示清单。聊天选择器仅列出无所有者及租户标识的本地共享应用。调用前重新核对授权及运行实例。
+- 本地应用根目录有 `PACK.md` 时，首次 prepare 返回 `pack_instructions`（正文与 SHA-256 摘要）。用户确认后，`app_market.pack` 按应用、所有者和摘要复核，创建普通会话，向独立目录输出。通过 `install_status/install_cancel` 查询和取消任务。成功后以 `metadata.pack_job_id` 再次 prepare，一次性消费与应用、所有者、源目录及摘要绑定的输出。快照仍需用户确认发布。无说明直接生成快照。输出从 ready 标记写入起有效 600 秒，领取时校验时限。启动时回收过期输出，并按剩余时间恢复定时清理。
+
 ## Hub 客户端与下载
 
 - `HubAssetKind` 含 `app`；`HubAssetQuery.version` 可固定版本，详情响应透传 `file_size`、`source_size`、`checksum_sha256`、`requires_project`、`permissions`、`has_server_script`。详情摘要来自 Hub 版本详情，不调用 artifact 接口，避免下载计量。
@@ -73,6 +77,8 @@ files:
 - 安装器新增可选 `version`、`expected_sha256` 与包根定位器；app 通过定位唯一 `<outer>/<package_name>/index.html` 找到内层目录，`state_store` 可为空，由 app_market 自行持久化 `install.json`。
 
 ## 安装与本地注册
+
+- 新装时仅检查内层应用根目录的 `INSTALL.md`。存在时任务进入 `awaiting_confirmation`，状态返回 `instructions.text/digest`。所有者在 180 秒内用 `app_market.install_confirm(job_id, digest)` 确认一次，复核通过后进入 `running_instructions`。普通会话在暂存目录执行，成功后重验入口与保留路径，再迁入并登记。无说明和更新不走该分支。打包及安装会话均限时 600 秒，须收到 `APP_OPERATION_OK` 及成功完成帧，流中断、运行时错误和后续错误帧均视为失败。取消或失败不继续提交，暂存目录外的变更无法自动回滚。
 
 - 安装根解析顺序：RPC `install_dir`（必须是服务端绝对路径）→ 环境变量 `APP_MARKET_INSTALL_ROOT` → `get_user_workspace_dir()/apps`。最终目录为 `<install_root>/<package_name>`；Windows 下安装路径长度超过 240 字符时预检失败。
 - 同一 Hub、资产和所有者最多有一份 Hub 安装。基础 ID 为 `hub-<asset_id 安全化>-<sha256(hub_url, asset_id, owner)[:24]>`。转为本地后可重新下载，基础 ID 已被占用时，新副本在基础 ID 后追加由目标目录派生的后缀。安装任务按基础 ID 合并重复请求。从确定新副本 ID 起，安装任务只阻止该副本的并发转换、删除、启动和编辑，原本地应用仍可操作。安装任务快照的 `app_id` 是基础 ID，实际副本 ID 见 `resolved_app_id`。安装完成后的实际副本 ID 以 `result.app_id` 为准。同版本摘要发生变化时可更新。更新前校验当前 Hub 与安装凭据的来源一致。
@@ -99,7 +105,9 @@ files:
 
 ## 生命周期 RPC
 
-- 新增 `app_market.market_list/market_detail/install_dir_default/install/install_status/install_cancel/update/uninstall`；安装与更新共用 `job_id`、`state`（`queued/running/done/failed/cancelled`）与 `phase`（`resolving/downloading/verifying/extracting/committing/registering/done`）。`app_market.pin` 按所有者切换应用的 `pinned` 状态并持久化到清单。
+- 在开启 HTTP 的网关上，插件绑定时将本阶段接口登记到现有 REST 路由表。以 `POST /api/v1/app-market/` 为前缀，支持 `list`、`instances`、`market-list`、`market-detail`、`install-dir-default`、`pack`、`install`、`install-status`、`install-confirm`、`install-cancel`。请求体使用同名 RPC 的参数，身份沿用网关连接。安装说明无效、确认时发生变化、执行失败分别使用 `install_instructions_invalid`、`install_instructions_changed`、`install_instructions_failed`，界面按错误码翻译。
+
+- 新增 `app_market.market_list/market_detail/install_dir_default/install/install_status/install_confirm/install_cancel/update/uninstall`；安装与更新共用 `job_id`、`state`（`queued/running/done/failed/cancelled`）与 `phase`（`resolving/downloading/verifying/extracting/awaiting_confirmation/running_instructions/committing/registering/done`）。`app_market.pin` 按所有者切换应用的 `pinned` 状态并持久化到清单。
 - 同一 Hub 副本存在进行中的安装或更新任务时，重复 `install/update` 返回现有 `job_id`。`install` 按基础 ID 查找安装任务，并按已安装副本的实际 ID 查找更新任务。启动安装或更新中的副本返回 `app_operation_conflict`。
 - 所有写操作按连接所有者校验；任务查询、取消、更新、卸载均拒绝跨所有者访问。提交点之后不再接受安装取消请求。安装任务在后续项目绑定期间被取消时，状态仍为 `done`，结果保留已提交的安装信息。
 - `app_market.list` 为每个应用返回 `work_dir_missing` 和 `pinned`；列表先展示置顶应用，再按 `created_at` 从新到旧排列。目录缺失时前端禁用启动/编辑，并为 Hub 来源提供“重新安装”（删除失效登记后回到市场）。本地应用保留登记，恢复原目录后可继续使用。

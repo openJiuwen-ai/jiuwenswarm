@@ -1352,6 +1352,7 @@ class AgentManager:
         execution_profile: str = "default",
         role_instructions: str = "",
         npc_team: dict | None = None,
+        role_selection: dict[str, list[str]] | None = None,
         npc_session: bool = False,
         mode: str | None = None,
     ):
@@ -1374,6 +1375,8 @@ class AgentManager:
             create_signature += ("npc_session",)
         if execution_profile != "default":
             create_signature += (execution_profile, role_instructions)
+            if role_selection:
+                create_signature += (tuple((key, tuple(names)) for key, names in sorted(role_selection.items())),)
             # The roster definition is part of the same
             # idempotent identity; bindings are host-internal and excluded.
             create_signature += (

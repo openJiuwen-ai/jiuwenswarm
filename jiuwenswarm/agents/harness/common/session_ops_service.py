@@ -679,7 +679,7 @@ def fork_session(
         if isinstance(source_moa_model_enabled, bool)
         else True
     )
-    for field in ("execution_profile", "role_instructions", "work_mode"):
+    for field in ("execution_profile", "role_instructions", "role_selection", "work_mode"):
         if field in source_meta:
             metadata[field] = source_meta[field]
     # NPC 主从 fork：leader 会话透传 roster 定义，并为 fork 级联

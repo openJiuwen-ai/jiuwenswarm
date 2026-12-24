@@ -3735,16 +3735,23 @@
    行高撑出来的比例）在这里显得头像和文字都小、行内空白却很多（用户 2026-08-18 反馈）。这里只加
    限定在 .chat-extension-picker__item 下的覆盖，不改共享基类，旧版技能下拉（InputArea.tsx 的
    .chat-skill-select__menu）不受影响。 */
+.chat-extension-picker__item .chat-skill-select__item-main {
+  display: flex;
+  align-items: center;
+}
+
 .chat-extension-picker__item .chat-skill-select__avatar {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 4px;
   font-size: 11px;
 }
 
 .chat-extension-picker__item .chat-skill-select__item-name {
+  min-width: 0;
   font-size: 13px;
-  display: inline-flex;
+  line-height: 20px;
+  display: flex;
   align-items: center;
   gap: 6px;
 }

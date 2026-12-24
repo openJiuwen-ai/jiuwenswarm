@@ -35,10 +35,17 @@ function request<T>(method: string, params: Record<string, unknown>, authMode: P
 export const assetPublishApi = {
   authMode: () => webRequest<{ auth_mode: PublishAuthMode }>('marketplace.auth_mode', {}, { timeoutMs: 8000 }),
   describe: (ref: AssetReference, authMode?: PublishAuthMode) => request<PublishDescription>('describe', ref, authMode),
-  prepare: (ref: AssetReference, metadata: PublishMetadata, targetAssetId: string, force: boolean, authMode?: PublishAuthMode) =>
-    request<PublishDraft>('prepare', {
+  prepare: (
+    ref: AssetReference,
+    metadata: PublishMetadata,
+    targetAssetId: string,
+    force: boolean,
+    authMode?: PublishAuthMode,
+    packJobId?: string,
+  ) =>
+    request<PublishDraft | { pack_instructions: { text: string; digest: string } }>('prepare', {
       ...ref,
-      metadata: { ...metadata, tags: metadata.tags.filter(Boolean) },
+      metadata: { ...metadata, tags: metadata.tags.filter(Boolean), ...(packJobId ? { pack_job_id: packJobId } : {}) },
       ...(targetAssetId.trim() ? { target_asset_id: targetAssetId.trim() } : {}),
       force,
     }, authMode),

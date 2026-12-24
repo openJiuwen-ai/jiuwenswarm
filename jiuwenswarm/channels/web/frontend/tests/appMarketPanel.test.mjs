@@ -8,6 +8,7 @@ import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
+dom.window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
 Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
@@ -36,7 +37,7 @@ await i18next
 const { AppMarketPanel } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/index.mjs');
 const { AppMarketPage } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/AppMarketPage.mjs');
 const { webClient } = await import('../node_modules/.cache/app-market-panel/services/webClient.mjs');
-const { WebHttpClient } = await import('../node_modules/.cache/app-market-panel/services/webHttpClient.mjs');
+const { WebHttpClient, assembleWebRest } = await import('../node_modules/.cache/app-market-panel/services/webHttpClient.mjs');
 const { AppMarketSessionPreview, AppMarketPreviewReload } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/AppMarketSessionPreview.mjs');
 const { useSessionStore } = await import('../node_modules/.cache/app-market-panel/stores/sessionStore.mjs');
 const { webAppViews } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/webAppViews.mjs');
@@ -209,6 +210,189 @@ for (const desktop of [false, true]) {
   });
 }
 
+test('app role MCP selection saves local and shared services without selecting itself', async () => {
+  const ctx = await mount((method, params) => {
+    if (method === 'app_market.list') {
+      return {
+        mcp_names: ['local-test'],
+        apps: [app, { ...app, app_id: 'news', name: 'News', has_mcp: true, allow_mcp_access: true }],
+      };
+    }
+    if (method === 'app_market.set_access') return { selected_mcp: params.selected_mcp };
+    return response(method);
+  });
+  try {
+    await click(card('gomoku'));
+    const options = [...document.querySelectorAll('fieldset')].at(-1).querySelectorAll('input');
+    assert.equal(options.length, 2);
+    await click(options[0]);
+    await click(options[1]);
+    assert.deepEqual(ctx.calls.filter(call => call.method === 'app_market.set_access').at(-1).params.selected_mcp,
+      ['local-test', 'app:news']);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('app access switches save independently on the installed detail page', async () => {
+  const saved = { allow_app_list: false, allow_mcp_access: false };
+  let saves = 0;
+  const ctx = await mount((method, params) => {
+    if (method === 'app_market.list') {
+      if (saves) throw new Error('list unavailable');
+      return { apps: [{ ...app, has_mcp: true, ...saved }] };
+    }
+    if (method === 'app_market.set_access') {
+      assert.equal(params.app_id, app.app_id);
+      if (++saves === 4) throw new Error('save failed');
+      saved[params.key] = params.enabled;
+      return { ...saved };
+    }
+    return response(method);
+  });
+  try {
+    await click(card('gomoku'));
+    const list = find('app-market-allow-app-list');
+    const share = find('app-market-allow-mcp-access');
+    const checked = element => element.getAttribute('aria-checked') === 'true';
+    assert.ok(!checked(list) && !checked(share));
+    await click(list);
+    assert.ok(checked(list) && !checked(share));
+    await click(share);
+    await click(list);
+    assert.ok(!checked(list) && checked(share));
+    assert.equal(actionNotice(), null);
+    await click(share);
+    assert.ok(!checked(list) && checked(share));
+    assert.ok(actionNotice().textContent.includes(i18next.t('appMarket.accessFailed')));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('market HTTP requests preserve job identity and instruction digests', () => {
+  for (const action of [
+    'list', 'instances', 'set_access', 'discover', 'mcp_call', 'mcp_tools', 'market_list', 'market_detail', 'install_dir_default',
+    'pack', 'install', 'install_status', 'install_confirm', 'install_cancel',
+  ]) {
+    const params = { job_id: 'job', digest: 'revision' };
+    const route = assembleWebRest(`app_market.${action}`, params, '/api/v1');
+    assert.equal(route.verb, 'POST');
+    assert.equal(route.url, `/api/v1/app-market/${action.replaceAll('_', '-')}`);
+    assert.deepEqual(route.jsonBody, params);
+  }
+});
+
+for (const [language, code, key] of [
+  ['zh', 'install_instructions_invalid', 'installInstructionsInvalid'],
+  ['en', 'install_instructions_changed', 'installInstructionsChanged'],
+]) {
+  test(`installation failure ${code} uses the ${language} interface language`, async () => {
+    await i18next.changeLanguage(language);
+    const ctx = await mount(method => {
+      if (method === 'app_market.market_list') {
+        return { total: 1, items: [{ asset_id: 'app', display_name: 'App', public_latest_version: '1', tags: [] }] };
+      }
+      if (method === 'app_market.market_detail') return { asset_id: 'app', version: '1' };
+      if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
+      if (method === 'app_market.install') return { job_id: 'job' };
+      if (method === 'app_market.install_status') {
+        return { state: 'failed', phase: 'extracting', error: { code, message: 'internal diagnostic' } };
+      }
+      return response(method);
+    });
+    try {
+      await click(document.querySelector('button[data-variant="market"]'));
+      await click(find('app-market-install'));
+      await click(find('app-market-install-dir').querySelector('button:last-child'));
+      assert.ok(document.body.textContent.includes(i18next.t(`appMarket.${key}`)));
+      assert.ok(!document.body.textContent.includes('internal diagnostic'));
+    } finally {
+      await ctx.close();
+      await i18next.changeLanguage('en');
+    }
+  });
+}
+
+test('install status reconnects without resubmitting or losing the pending confirmation', async () => {
+  let reads = 0;
+  const ctx = await mount(method => {
+    if (method === 'app_market.market_list') {
+      return { total: 1, items: [{ asset_id: 'app', display_name: 'App', public_latest_version: '1', tags: [] }] };
+    }
+    if (method === 'app_market.market_detail') return { asset_id: 'app', version: '1' };
+    if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
+    if (method === 'app_market.install') return { job_id: 'job' };
+    if (method === 'app_market.install_status') {
+      reads++;
+      if (reads === 2) {
+        return { state: 'running', phase: 'awaiting_confirmation', instructions: { text: 'Setup', digest: 'v1' } };
+      }
+      if (reads === 4) return { state: 'done', phase: 'done' };
+      throw Object.assign(new Error('offline'), { code: 'WS_DISCONNECTED', retriable: true });
+    }
+    if (method === 'app_market.install_confirm') return { accepted: true };
+    return response(method);
+  });
+  try {
+    await click(document.querySelector('button[data-variant="market"]'));
+    await click(find('app-market-install'));
+    await click(find('app-market-install-dir').querySelector('button:last-child'));
+    assert.match(find('app-market-install-progress').textContent, /Retrying/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    assert.ok(find('app-market-install-confirm'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    assert.match(find('app-market-install-progress').textContent, /Retrying/);
+    await click(find('app-market-install-confirm'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    assert.equal(find('app-market-install-progress'), null);
+    const requests = method => ctx.calls.filter(call => call.method === 'app_market.' + method);
+    assert.equal(requests('install').length, 1);
+    assert.equal(requests('install_confirm').length, 1);
+    assert.equal(requests('install_cancel').length, 0);
+    assert.deepEqual(requests('install_status').map(call => call.params.job_id), ['job', 'job', 'job', 'job']);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('INSTALL.md is plain text and confirmation is bound to the pending job', async () => {
+  let confirmed = false;
+  const ctx = await mount(method => {
+    if (method === 'app_market.market_list') {
+      return { total: 1, items: [{ asset_id: 'app', display_name: 'App', public_latest_version: '1', tags: [] }] };
+    }
+    if (method === 'app_market.market_detail') return { asset_id: 'app', version: '1' };
+    if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
+    if (method === 'app_market.install') return { job_id: 'job' };
+    if (method === 'app_market.install_status') {
+      return confirmed ? { state: 'done', phase: 'done' } : {
+        state: 'running', phase: 'awaiting_confirmation', instructions: { text: '<b>Setup</b>', digest: 'v1' },
+      };
+    }
+    if (method === 'app_market.install_confirm') {
+      confirmed = true;
+      return { accepted: true };
+    }
+    return response(method);
+  });
+  try {
+    await click(document.querySelector('button[data-variant="market"]'));
+    await click(find('app-market-install'));
+    await click(find('app-market-install-dir').querySelector('button:last-child'));
+    assert.match(find('app-market-install-progress').textContent, /v1/);
+    assert.equal(find('app-market-install-instructions').querySelector('pre').textContent, '<b>Setup</b>');
+    assert.equal(confirmed, false);
+    await click(find('app-market-install-confirm'));
+    assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.install_confirm')?.params, {
+      job_id: 'job', digest: 'v1',
+    });
+    assert.equal(find('app-market-install-instructions'), null);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('market reinstalls when the registered directory is missing', async () => {
   const ctx = await mount((method, params) => {
     if (method === 'app_market.market_list') {
@@ -237,7 +421,8 @@ test('market reinstalls when the registered directory is missing', async () => {
     await click(document.querySelector('button[data-variant="market"]'));
     assert.equal(find('app-market-install').textContent.trim(), i18next.t('appMarket.reinstall'));
     await click(find('app-market-install'));
-    await click(find('app-market-install-dir').querySelector('button:last-child'));
+    assert.equal(ctx.calls.some(call => call.method === 'app_market.delete'), false);
+    await click(find('app-market-install-approve'));
     const methods = ctx.calls.map(call => call.method);
     const deleted = methods.indexOf('app_market.delete');
     const installed = methods.indexOf('app_market.install');
@@ -534,7 +719,6 @@ test('install directory prompt remains usable after opening a market detail', as
 });
 
 test('install confirm prompt separates the version from a human-readable package size', async () => {
-  const prompts = [];
   let sourceSize = 4096;
   const ctx = await mount((method, params) => {
     if (method === 'app_market.market_list') {
@@ -549,24 +733,23 @@ test('install confirm prompt separates the version from a human-readable package
     if (method === 'app_market.market_detail') {
       return { asset_id: params.asset_id, display_name: 'Tiny App', version: '1.2.3', source_size: sourceSize };
     }
+    if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
     return response(method);
   });
   try {
-    window.confirm = (message) => {
-      prompts.push(message);
-      return false;
-    };
     await click(document.querySelector('button[data-variant="market"]'));
     await click(find('app-market-install'));
-    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3 4\.0 KB\?/);
+    assert.match(document.getElementById('app-install-title').textContent, /^Install Tiny App v1\.2\.3 4\.0 KB\?/);
     // Some Hub assets report no source size: the prompt must not keep a dangling separator.
+    await click(find('app-market-install-dir').querySelector('button'));
     sourceSize = 0;
     await click(find('app-market-install'));
-    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3\?/);
+    assert.match(document.getElementById('app-install-title').textContent, /^Install Tiny App v1\.2\.3\?/);
     // A size just below 1 MiB renders as 1.0 MB, never as the boundary "1024.0 KB".
+    await click(find('app-market-install-dir').querySelector('button'));
     sourceSize = 1048575;
     await click(find('app-market-install'));
-    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3 1\.0 MB\?/);
+    assert.match(document.getElementById('app-install-title').textContent, /^Install Tiny App v1\.2\.3 1\.0 MB\?/);
   } finally {
     await ctx.close();
   }
@@ -595,6 +778,7 @@ test('shows an app installed by another page after project binding finishes', as
     assert.equal(typeof poll, 'function');
     installing = false;
     await act(async () => poll());
+    assert.equal(ctx.calls.filter(call => call.method === 'app_market.list').at(-1).params.include_mcp, false);
     assert.ok(card(secondApp.app_id));
   } finally {
     window.setTimeout = originalTimeout;
@@ -798,13 +982,19 @@ test('updating from installed app details shows progress and allows cancelling',
       statusPolled.resolve();
       return terminal.promise;
     }
-    if (method === 'app_market.install_cancel') terminal.resolve({ state: 'cancelled', phase: 'downloading' });
+    if (method === 'app_market.install_cancel') {
+      terminal.resolve({ state: 'cancelled', phase: 'cancelled' });
+      return { accepted: true };
+    }
     return response(method);
   });
   try {
     await click(card('gomoku'));
     await click(find('app-market-more'));
     await click(find('app-market-update'));
+    assert.equal(find('app-market-install-dir-input'), null);
+    assert.equal(ctx.calls.some(call => call.method === 'app_market.update'), false);
+    await click(find('app-market-install-approve'));
     assert.ok(find('app-market-detail-page'));
     assert.equal(find('app-market-tabs'), null);
     assert.match(find('app-market-install-progress').textContent, /Downloading/);
