@@ -112,7 +112,7 @@ def test_process_launcher_file_rule_does_not_widen_to_parent() -> None:
     decoded = _decode_payload(encoded)
     assert str(allowed) in decoded["read_write"]
     script = r"""
-import errno, sys
+import sys
 sys.path.insert(0, sys.argv[1])
 from jiuwenbox.supervisor.landlock import detect_landlock_abi
 from jiuwenbox.supervisor.landlock_launcher import _decode_payload, apply_landlock
