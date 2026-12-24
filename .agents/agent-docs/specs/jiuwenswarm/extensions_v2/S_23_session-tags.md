@@ -15,7 +15,7 @@ files:
 
 # 当前会话标签规约
 
-修订日期：2026-12-16。实施记录分别为 [查询](../../../features/F_20261208_1630_session-tags.md) 和 [写入与重命名](../../../features/F_20261208_1630_session-tag.md)。
+修订日期为 2026-12-24。实施记录分别为 [查询](../../../features/F_20261208_1630_session-tags.md) 和 [写入与重命名](../../../features/F_20261208_1630_session-tag.md)。
 
 ## 1. 范围与公共接口
 
@@ -28,7 +28,7 @@ files:
 
 Event 输出也允许互斥 `{"deny":str}`；原因去首尾空白后 1～512 字符，Ops 抛 SessionTagDenied，code=DENIED。Ops 消费事件链最终返回值；USER 在 next 前拒绝可阻止默认写入，提交后的拒绝不撤销已经发生的写入。
 
-没有列表查询、按标签筛选、前端改造、新客户端 RPC、任意目标会话参数或 Core 改动。
+标签 Ops 仅面向当前会话。已有的 `project.get_sessions`、`project.pinned_sessions` 和 `session.list` 在每条会话上返回持久化的 `tags` 副本，缺少字段时返回 `[]`。列表读取不触发 `session.tags` 事件，也不支持按标签筛选。
 
 ## 2. 数据和身份
 

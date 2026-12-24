@@ -22,7 +22,7 @@ from jiuwenswarm.server.control.responses import (
     parse_int_param,
 )
 from jiuwenswarm.server.runtime.session.session_history import load_history_records
-from jiuwenswarm.server.runtime.session.session_info import to_session_info
+from jiuwenswarm.server.runtime.session.session_info import to_session_list_item
 from jiuwenswarm.server.runtime.session.session_metadata import (
     SessionPinReadError,
     SessionPinRejection,
@@ -131,7 +131,7 @@ def _load_list(request: AgentRequest) -> AgentResponse:
             )
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     channel_id = str(request.channel_id or "").strip().lower()
-    session_infos = sessions if channel_id == "tui" else [to_session_info(item) for item in sessions]
+    session_infos = [to_session_list_item(item, raw=channel_id == "tui") for item in sessions]
     return _ok(
         request,
         {"sessions": session_infos, "total": total, "limit": limit, "offset": offset},

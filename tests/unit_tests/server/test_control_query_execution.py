@@ -119,14 +119,15 @@ async def test_session_scan_and_projection_leave_front_loop_running(monkeypatch)
         assert (limit, offset) == (7, 3)
         return [{"session_id": "one"}], 11
 
-    def projection(metadata):
+    def projection(metadata, *, raw):
+        assert not raw
         projection_threads.append(threading.get_ident())
         started.set()
         release.wait(1)
         return {"session_id": metadata["session_id"], "title": "visible"}
 
     monkeypatch.setattr(session_repository, "get_all_sessions_metadata", scan)
-    monkeypatch.setattr(session_repository, "to_session_info", projection)
+    monkeypatch.setattr(session_repository, "to_session_list_item", projection)
     request = _request(ReqMethod.SESSION_LIST)
     request.params = {"limit": 7, "offset": 3}
     task = asyncio.create_task(session_repository.handle_session_request(request))
