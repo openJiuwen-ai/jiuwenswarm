@@ -81,7 +81,8 @@ async def test_agent_server_applies_the_pushed_update():
     assert lc._lookup(REF) is None
 
 
-_AUTH_FAILURE = "Error code: 401 - {'error_msg': 'Incorrect authentication information: frontend authorizer', 'error_code': 'APIG.0305'}"
+_MODEL_FAILURE = "[181001] model call failed, reason: "
+_AUTH_FAILURE = _MODEL_FAILURE + "Error code: 401 - {'error_msg': 'Incorrect authentication information: frontend authorizer', 'error_code': 'APIG.0305'}"
 
 
 def test_errors_are_classified_only_for_sessions_using_a_free_model():
@@ -104,6 +105,61 @@ def test_explicit_upstream_code_is_kept():
     payload = {"event_type": "chat.error", "error": _AUTH_FAILURE, "code": "model_not_configured"}
     AgentWebSocketServer._annotate_model_error(payload, "free-session")
     assert payload["code"] == "model_not_configured"
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "expected"),
+    [
+        ("HTTP 402, HTML error page", "quota_exhausted"),
+        ("Error code: 402 - APIG.9999", "quota_exhausted"),
+        ("免费积分已用完", "quota_exhausted"),
+        ("余额不足", "quota_exhausted"),
+        ('HTTP 405, HTML error page "Example Domain"', "free_model_endpoint_error"),
+        ("HTTP 429, 每分钟额度检查失败", "rate_limited"),
+        ("Error code: 429 - {'error_code': 'APIG.0305'}", "login_required"),
+        ("HTTP 405 - {'error_code': 'APIG.0316'}", "login_required"),
+        ("Error code: 402 - {'error_code': 'APIG.0319'}", "login_required"),
+        ("Error code: 402 - {'error_code': 'APIG.0305', 'message': 'insufficient_quota'}", "quota_exhausted"),
+        ("每分钟额度检查失败", "execution_error"),
+        ("request timed out after 402 seconds", "execution_error"),
+    ],
+)
+def test_generic_chat_model_error_uses_diagnostics_only_for_free_models(diagnostic, expected):
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.transports.http_sink import _annotate_model_error
+
+    lc.note_session_model("free-session", uses_login_model=True)
+    for annotate in (AgentWebSocketServer._annotate_model_error, _annotate_model_error):
+        payload = {"event_type": "chat.error", "code": "execution_error", "detail": _MODEL_FAILURE + diagnostic}
+        own = dict(payload)
+        annotate(payload, "free-session")
+        annotate(own, "own-model-session")
+        assert payload["code"] == expected
+        assert bool(payload.get("upstream")) == (expected != "execution_error")
+        assert own["code"] == "execution_error" and "upstream" not in own
+
+
+@pytest.mark.parametrize("payload", [
+    {"code": "execution_error", "error": "tool download failed: HTTP 429"},
+    {"error": "tool payment failed: status: 402, 余额不足"},
+    {"code": "execution_error", "error": _MODEL_FAILURE + "HTTP 405", "detail_key": "tool.error"},
+])
+def test_free_model_sessions_keep_unrelated_and_localized_business_errors(payload):
+    from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
+
+    lc.note_session_model("free-session", uses_login_model=True)
+    original = dict(payload)
+    annotate_chat_model_error(payload, "free-session")
+    assert payload == original
+
+
+def test_typed_model_call_failure_can_use_an_unwrapped_provider_diagnostic():
+    from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
+
+    lc.note_session_model("free-session", uses_login_model=True)
+    payload = {"code": "181001", "detail": "余额不足"}
+    annotate_chat_model_error(payload, "free-session")
+    assert payload == {"code": "quota_exhausted", "detail": "余额不足", "upstream": True}
 
 
 def test_switching_to_an_own_model_clears_the_flag():

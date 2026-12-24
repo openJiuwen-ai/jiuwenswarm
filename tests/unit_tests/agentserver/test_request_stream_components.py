@@ -92,6 +92,32 @@ def make_committer(write, request_id="request"):
 
 
 @pytest.mark.asyncio
+async def test_free_model_stream_failure_keeps_quota_code_in_history(monkeypatch):
+    from jiuwenswarm.common.auth import chat_model_errors
+
+    monkeypatch.setattr(chat_model_errors, "session_uses_login_model", lambda sid: sid == "free-session")
+    queue = asyncio.Queue()
+    queue.put_nowait(("error", RuntimeError("[181001] model call failed, reason: HTTP 402, free budget exhausted")))
+    done = asyncio.Event()
+    done.set()
+    write_history = AsyncMock()
+    pipeline = SimpleNamespace(
+        stream_queue=queue, stream_done=done, is_team_mode=False, rid="req-1", cid="web",
+        session_id="free-session", request=SimpleNamespace(params={"mode": "agent"}),
+        projector=SimpleNamespace(team_a2ui_tasks={}),
+        ports=SimpleNamespace(
+            append_history_record=object(), run_history_io=write_history,
+            with_heartbeat_history_metadata=lambda extra, _params: extra,
+        ),
+    )
+    [chunk] = [item async for item in StreamResponsePipeline._consume(pipeline)]
+    assert chunk.payload["code"] == "quota_exhausted"
+    assert write_history.await_args.kwargs["extra"] == {
+        "code": "quota_exhausted", "upstream": True, "error_type": "RuntimeError",
+    }
+
+
+@pytest.mark.asyncio
 async def test_closing_response_detaches_full_waiter_before_reasoning_write():
     manager = TeamManager()
     queue = asyncio.Queue(maxsize=1)

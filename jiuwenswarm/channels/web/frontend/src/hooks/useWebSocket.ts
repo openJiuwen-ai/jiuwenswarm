@@ -102,8 +102,14 @@ import {
   shouldClearPermissionQuestionsForLifecycleEvent,
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
-import { requestLogin } from '../stores/authStore';
-import { describeChatError, isFinishedTurnWorkerLifecycleError, modelErrorText } from '../features/free-models/chatError';
+import { requestLogin, useAuthStore } from '../stores/authStore';
+import {
+  describeChatError,
+  describeFreeModelQuotaError,
+  isFinishedTurnWorkerLifecycleError,
+  isFreeModelQuotaError,
+  modelErrorText,
+} from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -6260,14 +6266,33 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setSessionError(sessionId, errorMsg);
         // 本轮已失败：processing_status(false) 收尾时不得抹掉这条失败标记。
         roundFailureRef.current.add(sessionId);
+        const errorMessageId = isSessionBudgetExhausted ? sessionBudgetErrorId :
+          typeof payload.message_id === 'string' ? payload.message_id : prefixedMessageId('error-');
         useChatStore.getState().addMessage(sessionId, {
-          id: isSessionBudgetExhausted ? sessionBudgetErrorId :
-            typeof payload.message_id === 'string' ? payload.message_id : prefixedMessageId('error-'),
+          id: errorMessageId,
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
           turnError: errorMsg,
         });
+        const genericFreeModelFailure = payload.code === 'free_model_unavailable'
+          && payload.upstream === true && !payload.detail_key;
+        if (!isReplayedFrame(payload) && (genericFreeModelFailure || isFreeModelQuotaError(payload, rawErrorMsg))) {
+          void useAuthStore.getState().refreshQuota().then((quota) => {
+            if (!quota?.exhausted) return;
+            const chatStore = useChatStore.getState();
+            const message = chatStore.getRuntime(sessionId)?.messages.find((item) => item.id === errorMessageId);
+            if (message?.turnError !== errorMsg) return;
+
+            const updated = describeFreeModelQuotaError(t, quota, i18n.resolvedLanguage ?? i18n.language);
+            if (updated !== errorMsg) {
+              chatStore.updateMessage(sessionId, errorMessageId, {
+                content: t('network.errorPrefix', { message: updated }),
+                turnError: updated,
+              });
+            }
+          });
+        }
       }),
       webClient.on('chat.message_updated', ({ payload }) => {
         // before_chat_request 钩子改写 query/model_name 后的实时回推（issue #2792）。

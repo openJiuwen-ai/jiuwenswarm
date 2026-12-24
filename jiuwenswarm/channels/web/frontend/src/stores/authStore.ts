@@ -24,6 +24,7 @@ import {
   logout as logoutRequest,
   openAuthorizeUrl,
   openExternal,
+  readStoredSessionId,
   status as fetchStatus,
 } from '../services/authClient';
 import {
@@ -83,7 +84,7 @@ interface AuthState {
   quotaLoading: boolean;
 
   refresh: () => Promise<void>;
-  refreshQuota: () => Promise<void>;
+  refreshQuota: () => Promise<ModelQuota | null>;
   startLogin: () => Promise<void>;
   /** 开始换账号：退出本地会话，并把用户送去华为账号中心退出。 */
   switchAccount: () => Promise<void>;
@@ -113,6 +114,7 @@ let claimRequestedManually = false;
 let loginRun = 0;
 /** 正在进行的状态查询。多处 UI 同时发现「还没查过」时共用这一次，不各起一条退避重试。 */
 let refreshInflight: Promise<void> | null = null;
+let quotaInflight: { isCurrent: () => boolean; promise: Promise<ModelQuota | null> } | null = null;
 /** 换账号前的账号 id：登录回来还是它，就说明浏览器里的华为登录态没清掉。 */
 let accountBeforeSwitch: string | null = null;
 
@@ -220,24 +222,38 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   quotaError: false,
   quotaLoading: false,
 
-  async refreshQuota() {
+  refreshQuota() {
     // 没登录就没有额度可言，也别去打接口——未登录时它必然 401。
     if (!get().islogin) {
       set({ quota: null, quotaAvailable: false, quotaError: false });
-      return;
+      return Promise.resolve(null);
     }
+    if (quotaInflight?.isCurrent()) return quotaInflight.promise;
+
+    const userId = get().userId;
+    const sessionId = readStoredSessionId();
+    const run = loginRun;
+    const isCurrent = () => get().islogin && get().userId === userId
+      && loginRun === run && readStoredSessionId() === sessionId;
     set({ quotaLoading: true });
-    try {
-      const result = await fetchQuota();
-      set({ quota: result.quota, quotaAvailable: result.available, quotaError: false });
-    } catch (error) {
-      // 额度查不到不该冒泡成报错：它是个附加信息，对话功能完全不依赖它。留一条日志方便排查。
-      // quotaAvailable 保持原样：它回答的是"这套部署有没有额度"，一次抖动不该把答案改掉
-      console.warn('[auth] 查询免费额度失败', error);
-      set({ quota: null, quotaError: true });
-    } finally {
+    const promise: Promise<ModelQuota | null> = fetchQuota().then((result) => {
+      if (!isCurrent()) return null;
+      const quota = result.available ? result.quota : null;
+      set({ quota, quotaAvailable: result.available, quotaError: false });
+      return quota;
+    }).catch((error: unknown) => {
+      if (isCurrent()) {
+        console.warn('[auth] 查询免费额度失败', error);
+        set({ quota: null, quotaError: true });
+      }
+      return null;
+    }).finally(() => {
+      if (quotaInflight?.promise !== promise) return;
+      quotaInflight = null;
       set({ quotaLoading: false });
-    }
+    });
+    quotaInflight = { isCurrent, promise };
+    return promise;
   },
 
   refresh() {

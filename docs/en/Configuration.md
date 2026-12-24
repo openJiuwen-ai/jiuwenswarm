@@ -30,7 +30,9 @@ Place `AGENTS.md` in the project directory or in the working directory assigned 
 
 ## 2. Model Configuration
 
-> Before using JiuwenSwarm, you must obtain an API key from your chosen model provider. Visit the provider's official website and follow instructions to apply for an API key.
+To configure your own model, obtain an API key from your model provider.
+
+If your deployment offers free models with HUAWEI ID, open **Settings → Models → HUAWEI ID** to copy your OpenID for a quota adjustment. When your free credits run out, chat tells you to switch to a configured model. The message includes the next refresh time or cadence when the quota service provides it. If the free model endpoint rejects the request with HTTP 405, switch models or contact support.
 
 ### 2.1 Supported Model Types
 
