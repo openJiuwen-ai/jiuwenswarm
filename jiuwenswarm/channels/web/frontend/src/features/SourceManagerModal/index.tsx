@@ -97,7 +97,7 @@ export function SourceManagerModal({
       <button
         type="button"
         data-testid="source-manager-modal-backdrop-close"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t("sourceManager.closeAria")}
       />
@@ -132,7 +132,7 @@ export function SourceManagerModal({
                 className={`hidden flex-1 py-3 px-4 rounded-lg border  ${
                   selectedSource === "skillnet"
                     ? "border-text bg-[var(--color-source-selected-surface)] text-text"
-                    : "border-border bg-card text-text-muted hover:border-gray-400"
+                    : "border-border bg-card text-text-muted hover:border-border-hover"
                 }`}
               >
                 <div className="text-left">
@@ -148,7 +148,7 @@ export function SourceManagerModal({
                 className={`flex-1 py-3 px-4 rounded-lg border  ${
                   selectedSource === "clawhub"
                     ? "border-text bg-[var(--color-source-selected-surface)] text-text"
-                    : "border-border bg-card text-text-muted hover:border-gray-400"
+                    : "border-border bg-card text-text-muted hover:border-border-hover"
                 }`}
               >
                 <div className="text-left">
@@ -187,7 +187,7 @@ export function SourceManagerModal({
                     </div>
                     <div data-testid="source-manager-modal-clawhub-token-actions" className="flex items-center justify-between">
                       {hasToken && (
-                        <span data-testid="source-manager-modal-clawhub-token-status" data-variant="configured" className="text-xs text-green-600 flex items-center gap-1">
+                        <span data-testid="source-manager-modal-clawhub-token-status" data-variant="configured" className="text-xs text-ok flex items-center gap-1">
                           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                           </svg>
@@ -201,7 +201,7 @@ export function SourceManagerModal({
                         disabled={tokenSaving || (!hasToken && !clawhubToken.trim())}
                         className={`ml-auto w-[76px] h-[28px] rounded-[24px] text-sm  ${
                           tokenSaving || (!hasToken && !clawhubToken.trim())
-                            ? "bg-gray-300 text-gray-500 cursor-not-allowed"
+                            ? "bg-border-strong text-text-muted cursor-not-allowed"
                             : "bg-control-emphasis text-control-emphasis-foreground hover:bg-control-emphasis-hover"
                         }`}
                       >

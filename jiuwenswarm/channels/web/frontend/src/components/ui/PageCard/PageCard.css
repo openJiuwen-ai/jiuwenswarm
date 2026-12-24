@@ -22,7 +22,7 @@
 .page-card:hover,
 .page-card:focus-visible {
   border-color: transparent;
-  box-shadow: 0 8px 24px 0 rgba(0, 0, 0, 0.08);
+  box-shadow: var(--effect-shadow-md);
 }
 
 .page-card--interactive:focus-visible {
@@ -47,7 +47,7 @@
 .page-card--selected:hover,
 .page-card--selected:focus-visible {
   border-color: var(--color-chat-accent);
-  box-shadow: 0 8px 24px 0 rgba(0, 0, 0, 0.08);
+  box-shadow: var(--effect-shadow-md);
 }
 
 @media (min-width: 1600px) {
@@ -92,7 +92,7 @@
 }
 
 .page-card-action:disabled {
-  background: var(--color-skill-card-action-loading-surface, none);
+  background: var(--color-skill-card-action-hover-surface);
   cursor: not-allowed;
   opacity: 1;
 }

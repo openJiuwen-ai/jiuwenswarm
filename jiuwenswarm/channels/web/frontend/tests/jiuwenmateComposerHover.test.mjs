@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 const css = await readFile(new URL('../src/features/jiuwenmate/jiuwenmate.css', import.meta.url), 'utf8');
+const lightThemeCss = await readFile(new URL('../src/styles/themes/default/light.css', import.meta.url), 'utf8');
 
 const composerButton = '.jiuwenmate-composer__toolbar button:hover:not(:disabled)';
 const sendButtonHover = '.jiuwenmate-composer__toolbar .jiuwenmate-composer__send:hover:not(:disabled)';
@@ -41,10 +42,10 @@ const relativeLuminance = (hex) => {
 };
 
 test('composer send and stop buttons keep a dark background on hover', () => {
-  const token = css.match(/--jm-dark-hover:\s*(#[0-9a-f]{6});/);
-  assert.ok(token, 'jiuwenmate shell should define --jm-dark-hover');
+  const token = lightThemeCss.match(/--color-control-emphasis-hover-strong:\s*(#[0-9a-f]{6});/i);
+  assert.ok(token, 'light theme should define --color-control-emphasis-hover-strong');
   const body = ruleBody(sendButtonHover);
-  assert.match(body, /background:\s*var\(--jm-dark-hover\)/);
+  assert.match(body, /background:\s*var\(--color-control-emphasis-hover-strong\)/);
   assert.ok(
     compareSpecificity(specificity(sendButtonHover), specificity(composerButton)) > 0,
     `${sendButtonHover} must outrank ${composerButton}`,
@@ -52,12 +53,12 @@ test('composer send and stop buttons keep a dark background on hover', () => {
 });
 
 test('hover background keeps the white send icon readable', () => {
-  const token = css.match(/--jm-dark-hover:\s*(#[0-9a-f]{6});/);
+  const token = lightThemeCss.match(/--color-control-emphasis-hover-strong:\s*(#[0-9a-f]{6});/i);
   assert.ok(token);
   const contrast = 1.05 / (relativeLuminance(token[1]) + 0.05);
   assert.ok(contrast >= 4.5, `contrast against #fff is ${contrast.toFixed(2)}:1`);
 });
 
 test('other composer toolbar buttons keep the muted hover background', () => {
-  assert.match(ruleBody(composerButton), /background:\s*var\(--jm-muted\)/);
+  assert.match(ruleBody(composerButton), /background:\s*var\(--color-surface-hover\)/);
 });

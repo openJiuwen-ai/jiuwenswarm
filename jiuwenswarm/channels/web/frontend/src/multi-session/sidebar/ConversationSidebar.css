@@ -30,7 +30,7 @@
   top: 0;
   left: 0;
   z-index: 30;
-  box-shadow: var(--color-sidebar-shadow, 2px 0 8px rgba(0, 0, 0, 0.08));
+  box-shadow: var(--color-sidebar-shadow);
   transition:
     transform 0.25s ease,
     width 0.25s ease,
@@ -72,7 +72,7 @@
   position: absolute;
   inset: 0;
   z-index: 25;
-  background: rgba(25, 25, 25, 0.4);
+  background: rgba(var(--color-control-emphasis-rgb), 0.4);
   cursor: pointer;
 }
 

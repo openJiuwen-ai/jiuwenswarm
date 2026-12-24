@@ -263,7 +263,7 @@ function OffloadFileModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" data-testid="session-sidebar-offload-file-modal">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} data-testid="session-sidebar-offload-file-modal-backdrop" />
+      <div className="absolute inset-0 bg-backdrop-strong" onClick={onClose} data-testid="session-sidebar-offload-file-modal-backdrop" />
       <div
         className="relative w-full max-w-2xl max-h-[80vh] overflow-hidden rounded-xl animate-rise"
         style={{

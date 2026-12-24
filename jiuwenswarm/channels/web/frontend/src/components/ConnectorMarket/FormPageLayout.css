@@ -59,7 +59,7 @@
 
 .form-page-layout__footer {
   flex-shrink: 0;
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .form-page-layout__footer-inner {
@@ -125,6 +125,6 @@
 .form-page-layout__footer-btn-primary:disabled {
   background: var(--color-surface-card);
   border-color: var(--color-border-default);
-  color: var(--color-text-muted);
+  color: var(--color-text-meta);
   opacity: 1;
 }

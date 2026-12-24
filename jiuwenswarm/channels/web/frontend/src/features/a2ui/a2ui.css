@@ -42,7 +42,7 @@ body .a2ui-surface .a2ui-button > button:hover:not(:disabled) {
 .a2ui-horizontal-scroll {
   overflow-x: auto;
   scrollbar-width: thin;
-  scrollbar-color: #888 #f1f1f1;
+  scrollbar-color: var(--color-text-meta) var(--color-surface-muted);
 }
 
 .a2ui-horizontal-scroll::-webkit-scrollbar {
@@ -50,17 +50,17 @@ body .a2ui-surface .a2ui-button > button:hover:not(:disabled) {
 }
 
 .a2ui-horizontal-scroll::-webkit-scrollbar-track {
-  background: #f1f1f1;
+  background: var(--color-surface-muted);
   border-radius: 4px;
 }
 
 .a2ui-horizontal-scroll::-webkit-scrollbar-thumb {
-  background: #888;
+  background: var(--color-text-meta);
   border-radius: 4px;
 }
 
 .a2ui-horizontal-scroll::-webkit-scrollbar-thumb:hover {
-  background: #555;
+  background: var(--color-text-weak);
 }
 
 /* ─── Row component ─── */
@@ -79,7 +79,7 @@ body .a2ui-surface .a2ui-row > section {
   overflow-y: hidden;
   padding-bottom: 8px;
   scrollbar-width: thin;
-  scrollbar-color: #888 #f1f1f1;
+  scrollbar-color: var(--color-text-meta) var(--color-surface-muted);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -132,7 +132,7 @@ body .a2ui-surface .a2ui-list[data-direction="horizontal"] > section {
   overflow-y: hidden;
   padding-bottom: 8px;
   scrollbar-width: thin !important;
-  scrollbar-color: #888 #f1f1f1;
+  scrollbar-color: var(--color-text-meta) var(--color-surface-muted);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -150,19 +150,19 @@ body .a2ui-surface .a2ui-list[data-direction="horizontal"] > section::-webkit-sc
 
 body .a2ui-surface .a2ui-row > section::-webkit-scrollbar-track,
 body .a2ui-surface .a2ui-list[data-direction="horizontal"] > section::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.08);
+  background: var(--color-kbd-background);
   border-radius: 999px;
 }
 
 body .a2ui-surface .a2ui-row > section::-webkit-scrollbar-thumb,
 body .a2ui-surface .a2ui-list[data-direction="horizontal"] > section::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.28);
+  background: rgba(var(--color-backdrop-rgb), 0.28);
   border-radius: 999px;
 }
 
 body .a2ui-surface .a2ui-row > section::-webkit-scrollbar-thumb:hover,
 body .a2ui-surface .a2ui-list[data-direction="horizontal"] > section::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.38);
+  background: rgba(var(--color-backdrop-rgb), 0.38);
 }
 
 /* ─── TextField obscured type (password) ─── */
@@ -177,11 +177,11 @@ body .a2ui-surface .a2ui-list[data-direction="horizontal"] > section::-webkit-sc
    Use !important because the library injects styles at runtime via JS
    which can override static CSS imports. */
 body .a2ui-surface .a2ui-modal dialog {
-  background: var(--color-surface-card, #ffffff) !important;
-  border: 1px solid var(--color-border-default, #e0e0e0) !important;
+  background: var(--color-surface-card) !important;
+  border: 1px solid var(--color-border-default) !important;
   border-radius: 12px !important;
   padding: 24px !important;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18) !important;
+  box-shadow: var(--effect-shadow-lg) !important;
   max-width: 640px !important;
   width: calc(100% - 48px) !important;
   max-height: 80vh !important;
@@ -189,7 +189,7 @@ body .a2ui-surface .a2ui-modal dialog {
 }
 
 body .a2ui-surface .a2ui-modal dialog::backdrop {
-  background: rgba(0, 0, 0, 0.4) !important;
+  background: var(--color-backdrop) !important;
 }
 
 body .a2ui-surface .a2ui-modal dialog section #controls {

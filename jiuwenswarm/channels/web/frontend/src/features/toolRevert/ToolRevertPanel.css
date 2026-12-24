@@ -16,7 +16,7 @@
   align-items: flex-start;
   gap: 4px;
   padding: 16px 12px 12px 16px;
-  border-bottom: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-default);
 }
 
 .tool-revert-drawer__heading {
@@ -66,7 +66,7 @@
   align-items: flex-start;
   gap: 6px;
   padding: 10px 8px;
-  border-bottom: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-default);
 }
 
 .tool-revert-drawer__item-head {
@@ -131,7 +131,7 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 24px 20px;
-  border-top: 1px solid var(--color-border-subtle);
+  border-top: 1px solid var(--color-border-default);
 }
 
 .tool-revert-plan {
@@ -263,7 +263,7 @@
 
 .tool-revert-round {
   margin: 8px 0;
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--color-border-default);
   border-radius: var(--radius-lg);
   overflow: hidden;
 }
@@ -273,7 +273,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 8px 6px 10px;
-  border-bottom: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-default);
   background: var(--color-surface-muted);
 }
 
@@ -297,7 +297,7 @@
 }
 
 .tool-revert-op + .tool-revert-op {
-  border-top: 1px solid var(--color-border-subtle);
+  border-top: 1px solid var(--color-border-default);
 }
 
 .tool-revert-op--greyed {

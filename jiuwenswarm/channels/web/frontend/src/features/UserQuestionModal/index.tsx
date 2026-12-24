@@ -113,7 +113,7 @@ export function UserQuestionModal({ onSubmit }: UserQuestionModalProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" data-testid="user-question-modal">
       {/* 背景遮罩 */}
       <div
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={handleCancel}
         data-testid="user-question-modal-backdrop"
       />

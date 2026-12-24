@@ -49,24 +49,24 @@ export interface AgentModalState {
 }
 
 export const accentTextClass: Record<DetailAccent, string> = {
-  blue: 'text-blue-600 dark:text-blue-300',
-  amber: 'text-amber-600 dark:text-amber-300',
-  emerald: 'text-emerald-600 dark:text-emerald-300',
-  red: 'text-red-600 dark:text-red-300',
+  blue: 'text-accent',
+  amber: 'text-warn',
+  emerald: 'text-ok',
+  red: 'text-danger',
 };
 
 export const accentChipClass: Record<DetailAccent, string> = {
-  blue: 'border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20',
-  amber: 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 hover:bg-amber-500/20',
-  emerald: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20',
-  red: 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-300 hover:bg-red-500/20',
+  blue: 'border-accent/40 bg-accent-subtle text-accent hover:bg-accent/20',
+  amber: 'border-warn/40 bg-warn-subtle text-tag-warning hover:bg-warn/20',
+  emerald: 'border-ok/40 bg-ok-subtle text-tag-success hover:bg-ok/20',
+  red: 'border-danger/40 bg-danger-subtle text-tag-danger hover:bg-danger/20',
 };
 
 export const accentTabActiveClass: Record<DetailAccent, string> = {
-  blue: 'border-blue-500 text-blue-600 dark:text-blue-300 bg-blue-500/10',
-  amber: 'border-amber-500 text-amber-600 dark:text-amber-300 bg-amber-500/10',
-  emerald: 'border-emerald-500 text-emerald-600 dark:text-emerald-300 bg-emerald-500/10',
-  red: 'border-red-500 text-red-600 dark:text-red-300 bg-red-500/10',
+  blue: 'border-accent text-accent bg-accent-subtle',
+  amber: 'border-warn text-tag-warning bg-warn-subtle',
+  emerald: 'border-ok text-tag-success bg-ok-subtle',
+  red: 'border-danger text-tag-danger bg-danger-subtle',
 };
 
 /** 根据 agent 字段汇总可用的详情 section，标签与弹窗共用同一数据源。 */
@@ -173,7 +173,7 @@ function JsonNode({ name, value, depth }: { name?: string; value: unknown; depth
       <div className="py-0.5">
         {name !== undefined && (
           <>
-            <span className="text-blue-600 dark:text-blue-400">{name}</span>
+            <span className="text-accent">{name}</span>
             <span className="text-text-muted">: </span>
           </>
         )}
@@ -195,7 +195,7 @@ function JsonNode({ name, value, depth }: { name?: string; value: unknown; depth
         <span className="text-text-muted text-[10px] w-3 inline-block">{collapsed ? '▶' : '▼'}</span>
         {name !== undefined && (
           <>
-            <span className="text-blue-600 dark:text-blue-400">{name}</span>
+            <span className="text-accent">{name}</span>
             <span className="text-text-muted">: </span>
           </>
         )}
@@ -280,7 +280,7 @@ function CallRecordsSection({ source }: { source: CallRecordsSource }) {
             类型“工具调用”——后续扩展非工具活动时这里换成分组标题即可。 */}
         <span className="text-xs font-medium text-text">{t('swarmflow.sectionToolCalls')}</span>
         <span
-          className="ml-auto shrink-0 rounded bg-black/10 dark:bg-white/10 px-1 text-[10px] tabular-nums text-text-muted"
+          className="ml-auto shrink-0 rounded bg-text/10 px-1 text-[10px] tabular-nums text-text-muted"
           data-testid="team-area-swarmflow-detail-modal-call-records-count"
         >
           {callCount}
@@ -374,7 +374,7 @@ export function AgentDetailModal({ state, agentName, onClose, onTabChange, callR
     >
       <button
         type="button"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t('common.close')}
         data-testid="team-area-swarmflow-detail-modal-backdrop"
@@ -389,12 +389,16 @@ export function AgentDetailModal({ state, agentName, onClose, onTabChange, callR
                 const verdict = parseVerifyOutcome(content);
                 if (!verdict) return null;
                 const badgeClass = verdict.type === 'pass' 
-                  ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  ? 'bg-ok-subtle text-tag-success border-ok/30'
                   : verdict.type === 'fail'
-                  ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
-                  : 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800';
+                  ? 'bg-danger-subtle text-tag-danger border-danger/30'
+                  : 'bg-warn-subtle text-tag-warning border-warn/30';
                 return (
-                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${badgeClass}`}>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${badgeClass}`}
+                    data-testid="team-area-swarmflow-detail-modal-verdict"
+                    data-variant={verdict.type ?? 'undecided'}
+                  >
                     {verifyVoteText(t, verdict)}
                   </span>
                 );
@@ -452,7 +456,7 @@ export function AgentDetailModal({ state, agentName, onClose, onTabChange, callR
                 data-variant="formatted"
                 className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
                   !rawMode
-                    ? 'border-blue-500/50 bg-blue-500/10 text-blue-600 dark:text-blue-300'
+                    ? 'border-accent/50 bg-accent-subtle text-accent'
                     : 'border-border text-text-muted hover:text-text'
                 }`}
               >
@@ -465,7 +469,7 @@ export function AgentDetailModal({ state, agentName, onClose, onTabChange, callR
                 data-variant="raw"
                 className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
                   rawMode
-                    ? 'border-blue-500/50 bg-blue-500/10 text-blue-600 dark:text-blue-300'
+                    ? 'border-accent/50 bg-accent-subtle text-accent'
                     : 'border-border text-text-muted hover:text-text'
                 }`}
               >

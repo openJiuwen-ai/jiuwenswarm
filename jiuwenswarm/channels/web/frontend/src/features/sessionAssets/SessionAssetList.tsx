@@ -163,7 +163,7 @@ export function SessionAssetList({ hideTitle = false }: { hideTitle?: boolean })
         </ul>
       )}
       {error ? (
-        <p className="mt-1 text-xs text-red-500" role="alert" data-testid="session-asset-error">
+        <p className="mt-1 text-xs text-danger" role="alert" data-testid="session-asset-error">
           {error}
         </p>
       ) : null}

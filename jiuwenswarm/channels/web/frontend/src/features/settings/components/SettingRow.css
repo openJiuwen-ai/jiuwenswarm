@@ -2,7 +2,7 @@
   container: setting-row / inline-size;
   overflow: hidden;
   color: var(--color-text-primary);
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
   background: var(--color-surface-card);
 }
@@ -41,7 +41,7 @@
 }
 
 .setting-row__description {
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
@@ -100,7 +100,7 @@
   right: 16px;
   left: 16px;
   height: 1px;
-  background: var(--color-settings-border);
+  background: var(--color-border-subtle);
   content: '';
 }
 

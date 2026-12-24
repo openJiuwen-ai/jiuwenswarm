@@ -254,7 +254,7 @@ export function TeamSkillsHubModal({
                 className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
                 data-testid="team-skills-hub-modal-message-dismiss"
               >
-                <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -391,7 +391,7 @@ export function TeamSkillsHubModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" data-testid="team-skills-hub-modal" data-variant="modal">
       <button
         type="button"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t("common.close")}
         data-testid="team-skills-hub-modal-backdrop"
@@ -416,7 +416,7 @@ export function TeamSkillsHubModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-2xl text-sm text-text border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 "
+            className="px-4 py-2 rounded-2xl text-sm text-text border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 "
             data-testid="team-skills-hub-modal-close"
           >
             {t("common.close")}
@@ -438,7 +438,7 @@ export function TeamSkillsHubModal({
                 className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
                 data-testid="team-skills-hub-modal-message-dismiss"
               >
-                <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -463,7 +463,7 @@ export function TeamSkillsHubModal({
               type="button"
               onClick={() => void handleSearch()}
               disabled={loadState === "loading" || !query.trim()}
-              className={`px-4 py-2 rounded-2xl text-sm  border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 ${
+              className={`px-4 py-2 rounded-2xl text-sm  border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 ${
                 loadState === "loading" || !query.trim()
                   ? "text-text-muted cursor-not-allowed"
                   : "text-text"

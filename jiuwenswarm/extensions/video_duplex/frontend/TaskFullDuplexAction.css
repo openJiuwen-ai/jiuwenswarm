@@ -58,7 +58,7 @@
 /* No WebGL: layered gradients that still breathe with the voice level. */
 .task-full-duplex-orb__sphere[data-renderer='css'] {
   background:
-    radial-gradient(circle at 32% 28%, #ffffffd9 0 12%, transparent 42%),
+    radial-gradient(circle at 32% 28%, rgba(var(--color-text-inverse-rgb), 0.85) 0 12%, transparent 42%),
     radial-gradient(circle at 70% 75%, var(--color-duplex-orb-end) 0 20%, transparent 60%),
     linear-gradient(145deg, var(--color-duplex-orb-start), var(--color-duplex-orb-end));
 }
@@ -68,7 +68,7 @@
 }
 
 .task-full-duplex-orb__sphere[data-muted='true'] {
-  box-shadow: 0 6px 18px #0000001f;
+  box-shadow: 0 6px 18px rgba(var(--color-backdrop-rgb), 0.12);
 }
 
 .task-full-duplex-orb__sphere[data-renderer='css'][data-muted='true'] {

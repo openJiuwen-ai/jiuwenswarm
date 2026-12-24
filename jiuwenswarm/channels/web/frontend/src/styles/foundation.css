@@ -21,6 +21,21 @@
 
   /* State */
   --opacity-disabled: 0.55;
+  --opacity-agent-disabled: 0.45;
+  --opacity-agent-muted: 0.55;
+  --opacity-agent-hidden: 0;
+  --opacity-agent-visible: 1;
+
+  /* Agent group layout */
+  --space-agent-group-gutter: 32px;
+  --space-agent-group-control: 8px;
+  --space-agent-group-grid: 16px;
+  --size-agent-group-drawer-control: 28px;
+  --space-agent-group-upload-top: 100px;
+  --space-agent-group-upload-inset: 24px;
+  --size-agent-group-upload-dialog-width: 550px;
+  --size-agent-group-upload-drop-height: 200px;
+  --size-agent-group-upload-button-width: 84px;
 
   /* Shell layout */
   --shell-pad: 16px;

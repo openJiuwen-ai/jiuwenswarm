@@ -42,12 +42,12 @@ export function ArtifactExpandedPanel({
         <div
           className="flex h-[46px] w-full shrink-0 items-center gap-4 border-b border-border pl-6 pr-3"
           data-testid="artifact-preview-toolbar"
-          style={{ color: 'var(--color-artifact-toolbar-icon)' }}
+          style={{ color: 'var(--color-text-primary)' }}
         >
           <button type="button" className="shrink-0" data-testid="artifact-back" onClick={() => onSelectArtifact('')} style={{ display: 'flex' }}>
             <BackIcon width={16} height={16} />
           </button>
-          <div className="w-px h-4 shrink-0" style={{ backgroundColor: 'var(--color-artifact-toolbar-divider)' }} />
+          <div className="w-px h-4 shrink-0" style={{ backgroundColor: 'var(--color-border-card)' }} />
           <div className="flex min-w-0 flex-1 items-center gap-2" data-testid="artifact-preview-name">
             <span className="min-w-0 truncate text-sm font-medium text-text">{selectedArtifact.name}</span>
           </div>
@@ -58,7 +58,7 @@ export function ArtifactExpandedPanel({
             disabled={!hasPrev}
             onClick={() => hasPrev && onSelectArtifact(artifacts[selectedIndex - 1].id)}
             style={{
-              color: hasPrev ? 'var(--color-artifact-toolbar-icon)' : 'var(--color-artifact-toolbar-icon-disabled)',
+              color: hasPrev ? 'var(--color-text-primary)' : 'var(--color-text-disabled)',
               cursor: hasPrev ? 'pointer' : 'default',
               display: 'flex',
             }}
@@ -72,7 +72,7 @@ export function ArtifactExpandedPanel({
             disabled={!hasNext}
             onClick={() => hasNext && onSelectArtifact(artifacts[selectedIndex + 1].id)}
             style={{
-              color: hasNext ? 'var(--color-artifact-toolbar-icon)' : 'var(--color-artifact-toolbar-icon-disabled)',
+              color: hasNext ? 'var(--color-text-primary)' : 'var(--color-text-disabled)',
               cursor: hasNext ? 'pointer' : 'default',
               display: 'flex',
             }}

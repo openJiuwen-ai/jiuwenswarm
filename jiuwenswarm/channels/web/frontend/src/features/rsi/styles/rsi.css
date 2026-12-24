@@ -95,7 +95,7 @@
   position: absolute;
   inset: 0;
   z-index: 25;
-  background: var(--color-overlay-rsi-rail);
+  background: var(--color-backdrop);
   cursor: pointer;
 }
 
@@ -172,7 +172,7 @@
 
 .rsi-rail__body-header {
   font-size: 12px;
-  color: #777777;
+  color: var(--color-text-secondary);
   padding: 8px 4px 12px;
 }
 
@@ -317,7 +317,7 @@
 
 .rsi-detail__failure-trigger:hover,
 .rsi-detail__failure-trigger:focus-visible {
-  outline: 2px solid rgb(239, 68, 68, 0.35);
+  outline: 2px solid rgba(var(--color-feedback-danger-rgb), 0.35);
   outline-offset: 2px;
 }
 
@@ -329,11 +329,11 @@
   width: min(420px, calc(100vw - 48px));
   box-sizing: border-box;
   padding: 10px 12px;
-  border: 1px solid #f3b4ae;
+  border: 1px solid var(--color-rsi-failure-border);
   border-radius: 8px;
-  background: #fff8f7;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
-  color: #a1261c;
+  background: var(--color-rsi-failure-surface);
+  box-shadow: var(--effect-shadow-md);
+  color: var(--color-tag-danger-text);
   font-size: 12px;
   line-height: 18px;
   white-space: normal;
@@ -353,7 +353,7 @@
 .rsi-detail__divider {
   width: 1px;
   height: 12px;
-  background: var(--color-rsi-divider);
+  background: var(--color-border-input-strong);
   flex-shrink: 0;
 }
 
@@ -375,7 +375,7 @@
   max-width: 420px;
   font-size: 12px;
   line-height: 18px;
-  color: #d92d20;
+  color: var(--color-feedback-danger);
   text-align: right;
 }
 
@@ -387,12 +387,12 @@
   max-width: 420px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: #e6f2d5;
-  border: 1px solid #e6f2d5;
-  box-shadow: -2px 0px 12px 0px #00000028;
+  background: var(--color-rsi-action-success-surface);
+  border: 1px solid var(--color-rsi-action-success-surface);
+  box-shadow: var(--effect-shadow-md);
   font-size: 12px;
   line-height: 18px;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-detail__action-success-icon {
@@ -418,7 +418,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #191919;
+  color: var(--color-text-primary);
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -435,14 +435,14 @@
 }
 
 .rsi-detail__actions .rsi-btn--primary {
-  background: #191919;
-  color: #ffffff;
+  background: var(--color-control-emphasis);
+  color: var(--color-control-emphasis-text);
 }
 
 .rsi-detail__actions .rsi-detail__action--delete {
   background: transparent;
   border-color: transparent;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-detail__action-icon {
@@ -540,12 +540,12 @@
 
 .rsi-score__delta--up {
   color: var(--color-rsi-delta-up);
-  background: var(--color-rsi-delta-up-bg);
+  background: var(--color-feedback-success-subtle);
 }
 
 .rsi-score__delta--down {
   color: var(--color-rsi-delta-down);
-  background: var(--color-rsi-delta-down-bg);
+  background: var(--color-feedback-danger-subtle);
 }
 
 /* 最优产物行：flex 拆分前缀与产物名——前缀永不收缩，省略只发生在名称节点自身（button 是原子内联，靠父级 text-overflow 截断会整体消失变省略号） */
@@ -558,7 +558,7 @@
   font-weight: 400;
   line-height: 22px;
   white-space: nowrap;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 /* 前缀标签：flex 项固定不收缩 */
@@ -572,7 +572,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--color-text-link, #2563eb);
+  color: var(--color-text-link);
   font: inherit;
   cursor: pointer;
   overflow: hidden;
@@ -723,7 +723,7 @@
 .rsi-canvas-area__hint {
   padding: 6px 0px 0;
   font-size: 12px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-canvas-area__cost {
@@ -741,7 +741,7 @@
   display: flex;
   flex-direction: column;
   margin: 12px 0px 0px;
-  border: 1px solid var(--color-rsi-canvas-border);
+  border: 1px solid var(--color-border-card);
   border-radius: 16px;
   background-color: var(--color-rsi-canvas-bg);
   background-image: radial-gradient(var(--color-rsi-canvas-dot) 1px, transparent 1px);
@@ -759,7 +759,7 @@
   height: var(--rsi-canvas-statusbar-h);
   padding: 0 20px;
   background: var(--color-rsi-page-bg);
-  border-bottom: 1px solid var(--color-rsi-canvas-border);
+  border-bottom: 1px solid var(--color-border-card);
   flex-shrink: 0;
 }
 
@@ -814,7 +814,7 @@
 .rsi-canvas-statusbar__divider {
   width: 1px;
   height: 12px;
-  background: var(--color-rsi-divider);
+  background: var(--color-border-input-strong);
   flex-shrink: 0;
 }
 
@@ -824,7 +824,7 @@
   width: 40px;
   height: 6px;
   border-radius: 122.67px;
-  background: var(--color-rsi-progress-track);
+  background: var(--color-progress-track);
   overflow: hidden;
 }
 
@@ -892,7 +892,7 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   text-align: center;
 }
 
@@ -915,7 +915,7 @@
 
 .rsi-canvas-queued__sub {
   font-size: 13px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   line-height: 20px;
 }
 
@@ -934,7 +934,7 @@
 }
 
 .rsi-node:hover {
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--effect-shadow-md);
 }
 
 .rsi-node--selected {
@@ -954,8 +954,8 @@
   border: none;
   background: var(--color-surface-popover);
   box-shadow:
-    0 0 0 1px var(--color-rsi-border),
-    0 1px 3px rgba(0, 0, 0, 0.12);
+    0 0 0 1px var(--color-border-input-strong),
+    0 1px 3px rgba(var(--color-backdrop-rgb), 0.12);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -963,7 +963,7 @@
   font-weight: 400;
   line-height: 1;
   cursor: pointer;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   padding: 0;
   z-index: 3;
   opacity: 0;
@@ -985,7 +985,7 @@
   color: var(--color-text-primary);
   box-shadow:
     0 0 0 1.5px var(--color-rsi-node-selected-ring),
-    0 2px 6px rgba(0, 0, 0, 0.16);
+    0 2px 6px rgba(var(--color-backdrop-rgb), 0.16);
 }
 
 .rsi-node__toggle--collapsed {
@@ -1067,7 +1067,7 @@
   min-height: 42px;
   padding: 4px 8px;
   box-sizing: border-box;
-  background: #ffffff26;
+  background: var(--color-rsi-node-body-surface);
   overflow-y: auto;
   font-size: 12px;
   color: var(--color-text-primary);
@@ -1081,7 +1081,7 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #000000;
+  background: var(--color-control-emphasis);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1112,7 +1112,7 @@
   font-weight: 400;
   font-size: 12px;
   line-height: 14px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 /* 评测中/剪枝·结果不通过 的多行文本 */
@@ -1120,7 +1120,7 @@
   font-weight: 400;
   font-size: 14px;
   line-height: 24px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   word-break: break-word;
   max-height: 96px;
   overflow-y: auto;
@@ -1130,7 +1130,7 @@
   font-size: 11px;
   line-height: 16px;
   font-weight: 400;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1148,7 +1148,7 @@
 }
 
 .rsi-node__summary {
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-node__reason {
@@ -1158,7 +1158,7 @@
 
 /* 分数展开/收起：虚线分隔符 + 按钮 */
 .rsi-node__score-sep {
-  border-top: 1px dashed var(--color-rsi-border);
+  border-top: 1px dashed var(--color-border-input-strong);
   margin: 4px 0 2px;
 }
 
@@ -1176,7 +1176,7 @@
   font-weight: 400;
   font-size: 12px;
   line-height: 14px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 /* 树连线（SVG 覆盖层） */
@@ -1228,7 +1228,7 @@
 /* 排队中：状态条与图例置灰（保留彩色图例点的区分度） */
 .rsi-canvas-statusbar[data-queued] .rsi-canvas-statusbar__strong,
 .rsi-canvas-statusbar[data-queued] .rsi-canvas-statusbar__weak {
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-legend[data-queued] {
@@ -1237,7 +1237,7 @@
 }
 
 .rsi-canvas-statusbar[data-queued] .rsi-canvas-statusbar__progress-fill {
-  background: var(--color-rsi-canvas-border);
+  background: var(--color-border-card);
 }
 
 /* 缩放控制 */
@@ -1249,7 +1249,7 @@
   flex-direction: column;
   border-radius: 8px;
   background: var(--color-surface-popover);
-  border: 1px solid var(--color-rsi-canvas-border);
+  border: 1px solid var(--color-border-card);
   overflow: hidden;
 }
 
@@ -1263,7 +1263,7 @@
   color: var(--color-text-primary);
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--color-rsi-canvas-border);
+  border-bottom: 1px solid var(--color-border-card);
 }
 
 .rsi-zoom__btn:last-child {
@@ -1296,7 +1296,7 @@
   display: flex;
   flex-direction: column;
   z-index: 20;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--effect-shadow-md);
   overflow: hidden;
 }
 
@@ -1348,28 +1348,28 @@
 }
 
 .rsi-selected-info__status--best-path {
-  background: #d9f5df;
-  color: #176b31;
+  background: var(--color-status-success-surface);
+  color: var(--color-tag-success-text);
 }
 
 .rsi-selected-info__status--pending {
-  background: #fff0bd;
-  color: #805b00;
+  background: var(--color-rsi-status-pending-surface);
+  color: var(--color-tag-warning-text);
 }
 
 .rsi-selected-info__status--evaluated {
-  background: #e7edf7;
-  color: #4c5d77;
+  background: var(--color-rsi-status-evaluated-surface);
+  color: var(--color-rsi-status-evaluated-text);
 }
 
 .rsi-selected-info__status--failed {
-  background: #ffe0e0;
-  color: #9a3131;
+  background: var(--color-feedback-danger-banner);
+  color: var(--color-tag-danger-text);
 }
 
 .rsi-selected-info__status--pruned {
-  background: #ececec;
-  color: #666666;
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary-on-muted);
 }
 
 .rsi-selected-info__body {
@@ -1387,7 +1387,7 @@
   gap: 3px;
   font-size: 12px;
   line-height: 18px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-selected-info__stage {
@@ -1398,8 +1398,8 @@
   min-height: 24px;
   padding: 0 9px;
   border-radius: 6px;
-  background: #fff5d4;
-  color: #765400;
+  background: var(--color-rsi-status-pending-surface);
+  color: var(--color-tag-warning-text);
   font-size: 12px;
   font-weight: 600;
 }
@@ -1418,7 +1418,7 @@
 .rsi-selected-info__empty {
   font-size: 13px;
   line-height: 20px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-selected-info__section-label {
@@ -1426,7 +1426,7 @@
   font-weight: 400;
   line-height: 22px;
   margin-bottom: 8px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 .rsi-selected-info__chips {
@@ -1440,13 +1440,13 @@
   align-items: center;
   height: 18px;
   padding: 0 8px;
-  border: 1px solid var(--color-rsi-canvas-border);
+  border: 1px solid var(--color-border-card);
   border-radius: 2px;
-  background: var(--color-rsi-tag-bg);
+  background: var(--color-tag-neutral-surface);
   font-size: 12px;
   line-height: 18px;
   font-weight: 400;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   white-space: nowrap;
   max-width: 100%;
   overflow: hidden;
@@ -1456,7 +1456,7 @@
 .rsi-selected-info__chip--inherited {
   border-style: dashed;
   background: transparent;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-selected-info__desc {
@@ -1481,13 +1481,13 @@
   min-width: 0;
   padding: 8px 9px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.65);
+  background: var(--color-rsi-metric-card-surface);
 }
 
 .rsi-selected-info__metrics span {
   font-size: 11px;
   line-height: 16px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-selected-info__metrics strong {
@@ -1498,27 +1498,27 @@
 }
 
 .rsi-selected-info__metric-down {
-  color: #b83d3d;
+  color: var(--color-feedback-danger);
 }
 
 .rsi-selected-info__reason-section {
   padding: 10px 11px;
   border-radius: 8px;
-  background: rgba(255, 240, 240, 0.78);
+  background: var(--color-rsi-failure-surface);
 }
 
 .rsi-selected-info__reason-label {
   font-size: 13px;
   line-height: 20px;
   font-weight: 600;
-  color: #8f3535;
+  color: var(--color-tag-danger-text);
 }
 
 .rsi-selected-info__reason-detail {
   margin-top: 4px;
   font-size: 12px;
   line-height: 18px;
-  color: #6e5252;
+  color: var(--color-text-weak);
   word-break: break-word;
 }
 
@@ -1538,15 +1538,15 @@
 }
 
 .rsi-selected-info__technical {
-  border-top: 1px solid var(--color-rsi-divider);
+  border-top: 1px solid var(--color-border-input-strong);
   padding-top: 10px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   font-size: 12px;
 }
 
 .rsi-selected-info__technical summary {
   cursor: pointer;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-selected-info__technical>div {
@@ -1575,9 +1575,9 @@
 .rsi-selected-info__detail-btn {
   height: 28px;
   padding: 0 14px;
-  border: 1px solid #595959;
+  border: 1px solid var(--color-button-border);
   border-radius: 999px;
-  background: #ffffff;
+  background: var(--color-surface-card);
   font-size: 12px;
   font-weight: 400;
   cursor: pointer;
@@ -1591,7 +1591,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--color-backdrop);
 }
 
 .rsi-artifact-dialog__panel {
@@ -1603,8 +1603,8 @@
   flex-direction: column;
   border-radius: 16px;
   background: var(--color-surface-popover);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
-  color: #191919;
+  box-shadow: var(--effect-shadow-lg);
+  color: var(--color-text-primary);
 }
 
 .rsi-artifact-dialog__header {
@@ -1619,7 +1619,7 @@
   font-size: 18px;
   line-height: 28px;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-artifact-dialog__close {
@@ -1631,13 +1631,13 @@
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #595959;
+  color: var(--color-text-weak);
   cursor: pointer;
 }
 
 .rsi-artifact-dialog__close:hover {
-  background: #f5f5f5;
-  color: #191919;
+  background: var(--color-icon-btn-hover-surface);
+  color: var(--color-text-primary);
 }
 
 .rsi-artifact-dialog__body {
@@ -1645,7 +1645,7 @@
   margin-top: 16px;
   display: flex;
   min-height: 0;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--color-border-input-strong);
   border-radius: 16px;
   background: var(--color-surface-popover);
   overflow: hidden;
@@ -1658,7 +1658,7 @@
   padding: 16px;
   box-sizing: border-box;
   overflow: auto;
-  border-right: 1px solid #e8e8e8;
+  border-right: 1px solid var(--color-border-card);
 }
 
 .rsi-artifact-dialog__folder,
@@ -1670,7 +1670,7 @@
   gap: 6px;
   border: none;
   background: transparent;
-  color: #191919;
+  color: var(--color-text-primary);
   cursor: pointer;
   text-align: left;
 }
@@ -1689,11 +1689,11 @@
 }
 
 .rsi-artifact-dialog__file:hover {
-  background: #fafafa;
+  background: var(--color-surface-card-subtle);
 }
 
 .rsi-artifact-dialog__file--selected {
-  background: #f5f5f5;
+  background: var(--color-tag-neutral-surface);
 }
 
 .rsi-artifact-dialog__chevron--expanded {
@@ -1727,7 +1727,7 @@
   font-size: 16px;
   line-height: 24px;
   font-weight: 500;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-artifact-dialog__actions {
@@ -1745,19 +1745,19 @@
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #595959;
+  color: var(--color-text-weak);
   cursor: pointer;
 }
 
 .rsi-artifact-dialog__action:hover {
-  background: #f5f5f5;
-  color: #191919;
+  background: var(--color-icon-btn-hover-surface);
+  color: var(--color-text-primary);
 }
 
 .rsi-artifact-dialog__divider {
   height: 1px;
   margin: 16px 0;
-  background: #e8e8e8;
+  background: var(--color-border-card);
   flex-shrink: 0;
 }
 
@@ -1785,18 +1785,18 @@
 .rsi-latex-preview__tab {
   height: 26px;
   padding: 0 12px;
-  border: 1px solid #e8e8e8;
+  border: 1px solid var(--color-border-card);
   border-radius: 999px;
-  background: #ffffff;
-  color: #595959;
+  background: var(--color-surface-card);
+  color: var(--color-text-weak);
   font-size: 12px;
   line-height: 24px;
   cursor: pointer;
 }
 
 .rsi-latex-preview__tab--active {
-  border-color: #191919;
-  color: #191919;
+  border-color: var(--color-text-primary);
+  color: var(--color-text-primary);
   font-weight: 600;
 }
 
@@ -1810,14 +1810,14 @@
 
 .rsi-latex-preview__markdown {
   padding: 24px 32px;
-  background: #ffffff;
+  background: var(--color-surface-card);
 }
 
 .rsi-latex-preview__source {
   margin: 0;
   padding: 16px;
-  background: #ffffff;
-  color: #191919;
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   line-height: 20px;
@@ -1831,7 +1831,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #808080;
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
 }
@@ -1844,13 +1844,13 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #808080;
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
 }
 
 .rsi-artifact-dialog__error {
-  color: #d92d20;
+  color: var(--color-feedback-danger);
   font-size: 14px;
   line-height: 22px;
   word-break: break-word;
@@ -1858,7 +1858,7 @@
 
 .rsi-artifact-dialog__copy-state {
   margin-top: 8px;
-  color: #595959;
+  color: var(--color-text-weak);
   font-size: 12px;
   line-height: 18px;
 }
@@ -1911,8 +1911,8 @@
   height: 32px;
   border: none;
   border-radius: 999px;
-  background: #000000;
-  color: #ffffff;
+  background: var(--color-control-emphasis);
+  color: var(--color-control-emphasis-text);
   font-size: 12px;
   line-height: 22px;
   font-weight: 400;
@@ -2057,8 +2057,8 @@
 }
 
 .rsi-btn--primary {
-  background: var(--color-rsi-primary-btn-bg);
-  color: var(--color-rsi-primary-btn-text);
+  background: var(--color-control-emphasis);
+  color: var(--color-control-emphasis-text);
 }
 
 .rsi-btn--primary:hover {
@@ -2068,7 +2068,7 @@
 .rsi-btn--ghost {
   background: transparent;
   color: var(--color-text-primary);
-  border-color: #595959;
+  border-color: var(--color-button-border);
 }
 
 .rsi-btn--ghost:hover {
@@ -2100,7 +2100,7 @@
   box-sizing: border-box;
   height: 32px;
   padding: 0 10px;
-  border: 1px solid var(--color-rsi-border);
+  border: 1px solid var(--color-border-input-strong);
   border-radius: 6px;
   background: var(--color-rsi-page-bg);
   color: var(--color-text-primary);
@@ -2200,7 +2200,7 @@ dialog.rsi-config-dialog.rsi-create-drawer .ui-select__option--selected .ui-sele
 .rsi-select__badge {
   flex: 0 0 auto;
   font-size: 12px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 .rsi-input:focus {
@@ -2231,7 +2231,7 @@ dialog.rsi-config-dialog {
   overflow: hidden;
   border-radius: 12px;
   background: var(--color-surface-popover);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--effect-shadow-lg);
 }
 
 .rsi-config-dialog__header {
@@ -2247,7 +2247,7 @@ dialog.rsi-config-dialog {
   font-size: 18px;
   font-weight: 600;
   line-height: 28px;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-config-dialog__close {
@@ -2288,14 +2288,14 @@ dialog.rsi-config-dialog {
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 .rsi-config-dialog__value {
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
-  color: #191919;
+  color: var(--color-text-primary);
   word-break: break-all;
 }
 
@@ -2356,7 +2356,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  background: var(--color-rsi-info-bar-bg);
+  background: var(--color-tag-info-surface);
   border-radius: 8px;
   padding: 8px 12px;
   font-size: 12px;
@@ -2365,7 +2365,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 }
 
 .rsi-create-dialog__info-bar span {
-  color: #191919;
+  color: var(--color-text-primary);
   /* 替换为你想要的颜色值 */
 }
 
@@ -2401,7 +2401,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   border-radius: 0;
   /* Fully opaque: it replaces the page, whose nodes would show through the 97% popover surface. */
   background-color: var(--color-surface-panel-strong);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--effect-shadow-lg);
 }
 
 .rsi-fullscreen-canvas::backdrop {
@@ -2441,7 +2441,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   height: 100%;
   max-height: none;
   flex-shrink: 0;
-  border-left: 1px solid var(--color-rsi-canvas-border);
+  border-left: 1px solid var(--color-border-card);
 }
 
 @media (max-width: 900px) {
@@ -2514,8 +2514,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  background: #f5f5f5;
-  color: #595959;
+  background: var(--color-tag-neutral-surface);
+  color: var(--color-text-weak);
   font-size: 13px;
   font-weight: 400;
   cursor: pointer;
@@ -2525,14 +2525,14 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 }
 
 .rsi-create-dialog__branch-btn--active {
-  border-color: #1476ff;
-  background: #1476ff;
-  color: #fff;
+  border-color: var(--color-chat-accent);
+  background: var(--color-chat-accent);
+  color: var(--color-text-inverse);
 }
 
 .rsi-create-dialog__branch-btn:hover:not(.rsi-create-dialog__branch-btn--active) {
-  border-color: #1476ff;
-  color: #1476ff;
+  border-color: var(--color-chat-accent);
+  color: var(--color-chat-accent);
 }
 
 /* 路径输入：输入框右侧浮动文件夹图标 */
@@ -2556,7 +2556,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   justify-content: center;
   border: none;
   background: transparent;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   cursor: pointer;
   border-radius: 4px;
   padding: 0;
@@ -2564,13 +2564,13 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 }
 
 .rsi-create-dialog__path-btn:hover {
-  color: #1476ff;
+  color: var(--color-chat-accent);
 }
 
 .rsi-create-dialog__label-tip {
   display: inline-flex;
   align-items: center;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   line-height: 0;
   cursor: pointer;
 }
@@ -2602,7 +2602,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   font-size: 12px;
   font-weight: 600;
   line-height: 18px;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-create-dialog__rich-tip__copy {
@@ -2615,19 +2615,19 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #808080;
+  color: var(--color-text-meta);
   cursor: pointer;
 }
 
 .rsi-create-dialog__rich-tip__copy:hover {
-  background: #f0f0f0;
-  color: #191919;
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
 }
 
 .rsi-create-dialog__rich-tip__copy--copied,
 .rsi-create-dialog__rich-tip__copy--copied:hover {
-  background: #e5f6ef;
-  color: #099261;
+  background: var(--color-rsi-running-bg);
+  color: var(--color-rsi-delta-up);
 }
 
 .rsi-create-dialog__rich-tip pre {
@@ -2636,8 +2636,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   max-height: 320px;
   overflow: auto;
   border-radius: 6px;
-  background: #f7f8fa;
-  color: #333333;
+  background: var(--color-rsi-code-surface);
+  color: var(--color-text-chat);
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   font-size: 11px;
   line-height: 1.6;
@@ -2671,8 +2671,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   height: 6px;
   border-radius: 3px;
   background-image: linear-gradient(to right,
-      #1476ff var(--rsi-slider-pct, 0%),
-      var(--color-rsi-canvas-border) var(--rsi-slider-pct, 0%));
+      var(--color-chat-accent) var(--rsi-slider-pct, 0%),
+      var(--color-border-card) var(--rsi-slider-pct, 0%));
 }
 
 .rsi-segmented-slider__input::-webkit-slider-thumb {
@@ -2681,9 +2681,9 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
-  border: 2px solid var(--color-rsi-canvas-border);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  background: var(--color-control-thumb);
+  border: 2px solid var(--color-border-card);
+  box-shadow: var(--effect-control-shadow);
   cursor: grab;
   margin-top: -5px;
   transition: transform 0.1s ease;
@@ -2699,17 +2699,17 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   height: 6px;
   border-radius: 3px;
   background-image: linear-gradient(to right,
-      #1476ff var(--rsi-slider-pct, 0%),
-      var(--color-rsi-canvas-border) var(--rsi-slider-pct, 0%));
+      var(--color-chat-accent) var(--rsi-slider-pct, 0%),
+      var(--color-border-card) var(--rsi-slider-pct, 0%));
 }
 
 .rsi-segmented-slider__input::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fff;
-  border: 2px solid var(--color-rsi-canvas-border);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  background: var(--color-control-thumb);
+  border: 2px solid var(--color-border-card);
+  box-shadow: var(--effect-control-shadow);
   cursor: grab;
 }
 
@@ -2729,12 +2729,12 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   text-align: center;
   font-size: 12px;
   min-width: 16px;
-  color: var(--color-rsi-text-muted, #999);
+  color: var(--color-text-weak);
   transition: color 0.15s ease;
 }
 
 .rsi-segmented-slider__label--active {
-  color: #1476ff;
+  color: var(--color-chat-accent);
   font-weight: 600;
 }
 
@@ -2751,7 +2751,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   width: 100%;
   height: 32px;
   padding: 0 10px;
-  border: 1px solid var(--color-rsi-border);
+  border: 1px solid var(--color-border-input-strong);
   border-radius: 6px;
   background: var(--color-rsi-page-bg);
   color: var(--color-text-primary);
@@ -2777,14 +2777,14 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 }
 
 .rsi-model-select__placeholder {
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
 }
 
 .rsi-model-select__chevron {
   flex-shrink: 0;
   width: 16px;
   height: 16px;
-  color: var(--color-rsi-text-muted);
+  color: var(--color-text-weak);
   transition: transform 0.15s ease;
 }
 
@@ -2807,7 +2807,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--color-backdrop);
 }
 
 .rsi-confirm {
@@ -2815,21 +2815,21 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   padding: 24px;
   border-radius: 16px;
   background: var(--color-surface-popover);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--effect-shadow-lg);
 }
 
 .rsi-confirm__title {
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-confirm__body {
   margin-top: 8px;
   font-size: 14px;
   line-height: 22px;
-  color: #595959;
+  color: var(--color-text-weak);
 }
 
 .rsi-confirm__actions {

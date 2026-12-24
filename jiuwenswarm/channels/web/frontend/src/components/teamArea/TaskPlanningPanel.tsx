@@ -126,7 +126,7 @@ export function ProgressBar({
             >
               <span
                 className="text-xs"
-                style={{ color: 'var(--color-task-column-label)' }}
+                style={{ color: 'var(--color-text-meta)' }}
                 data-testid="team-area-task-planning-column-label"
               >
                 {t(column.key === 'progress' && progress.estimated ? 'team.planning.estimatedProgress' : column.labelKey)}
@@ -149,7 +149,7 @@ export function ProgressBar({
       <WorkflowAgentProgress runs={workflowRuns} />
       <div
         className={`h-1 rounded-full overflow-hidden mb-4 ${!sessionPaused && hasRunningTask(metricTasks, workflowRuns ?? [], sessionActive) ? 'animate-pulse motion-reduce:animate-none' : ''}`}
-        style={{ backgroundColor: 'var(--color-task-progress-track)' }}
+        style={{ backgroundColor: 'var(--color-progress-track)' }}
         data-testid="team-area-task-planning-progress-track"
       >
         {/* Width is tweened in JS so the bar eases between status changes
@@ -191,7 +191,7 @@ function CountProgressTrack({ tasks, runs, sessionActive, sessionPaused }: {
       </div>
       <div
         className={`h-1 rounded-full overflow-hidden ${running ? 'animate-pulse motion-reduce:animate-none' : ''}`}
-        style={{ backgroundColor: 'var(--color-task-progress-track)' }}
+        style={{ backgroundColor: 'var(--color-progress-track)' }}
         data-testid="team-area-task-planning-progress-track"
       >
         <div
@@ -697,7 +697,7 @@ function BoardTaskCard({
 
   return (
     <article
-      className="rounded-2xl border border-border bg-[var(--color-task-card-surface)] p-1 shadow-sm"
+      className="rounded-2xl border border-border bg-[var(--color-surface-card-subtle)] p-1 shadow-sm"
       data-testid="team-area-task-planning-board-task-card"
       data-variant={task.task_id}
     >
@@ -721,7 +721,7 @@ function BoardTaskCard({
         <TaskResourcePanel skills={task.skills} files={task.files} />
       </div>
       <div
-        className="mt-3 flex h-8 items-center bg-[var(--color-task-card-surface)] px-1 pb-1"
+        className="mt-3 flex h-8 items-center bg-[var(--color-surface-card-subtle)] px-1 pb-1"
         data-testid="team-area-task-planning-board-task-footer"
       >
         {!hideAssignee &&
@@ -760,7 +760,7 @@ function WorkflowWorkerAvatarStack({ workers }: { workers: WorkflowAgent[] }) {
       data-testid="team-area-task-planning-board-worker-stack"
     >
       {visible.map((worker, index) => (
-        <div key={worker.id} className={index > 0 ? '-ml-2 rounded-full ring-2 ring-[var(--color-task-card-surface)]' : 'rounded-full'}>
+        <div key={worker.id} className={index > 0 ? '-ml-2 rounded-full ring-2 ring-[var(--color-surface-card-subtle)]' : 'rounded-full'}>
           <TeamMemberAvatar
             member={workflowAgentAvatarName(worker)}
             identity={workflowAgentIdentity(worker)}
@@ -771,7 +771,7 @@ function WorkflowWorkerAvatarStack({ workers }: { workers: WorkflowAgent[] }) {
         </div>
       ))}
       {extra > 0 && (
-        <span className="-ml-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary text-xs text-text-muted ring-2 ring-[var(--color-task-card-surface)]">
+        <span className="-ml-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary text-xs text-text-muted ring-2 ring-[var(--color-surface-card-subtle)]">
           +{extra}
         </span>
       )}

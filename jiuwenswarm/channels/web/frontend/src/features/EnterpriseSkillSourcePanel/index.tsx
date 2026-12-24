@@ -630,8 +630,9 @@ export function EnterpriseSkillSourcePanel({
               <button
                 type="button"
                 onClick={() => void runSearch(1)}
+                data-testid="skill-panel-enterprise-search-btn"
                 disabled={loadState === 'loading' || !sourceId}
-                className={`px-4 py-1.5 rounded-2xl text-sm border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 ${
+                className={`px-4 py-1.5 rounded-2xl text-sm border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 ${
                   loadState === 'loading' || !sourceId ? 'text-text-muted cursor-not-allowed' : 'text-text'
                 }`}
               >
@@ -640,8 +641,9 @@ export function EnterpriseSkillSourcePanel({
               <button
                 type="button"
                 onClick={() => sourceId && void loadUpdates(sourceId, true)}
+                data-testid="skill-panel-enterprise-check-updates-btn"
                 disabled={!sourceId}
-                className={`px-4 py-1.5 rounded-2xl text-sm border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 ${
+                className={`px-4 py-1.5 rounded-2xl text-sm border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 ${
                   !sourceId ? 'text-text-muted cursor-not-allowed' : 'text-text'
                 }`}
               >

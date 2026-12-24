@@ -78,7 +78,7 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
             className="w-full rounded-md border border-border bg-card px-2 py-1 text-sm font-mono"
             data-testid="heartbeat-panel-cron-input"
           />
-          {cronError && <p className="text-xs text-red-500" data-testid="heartbeat-panel-cron-error">{t(cronError)}</p>}
+          {cronError && <p className="text-xs text-danger" data-testid="heartbeat-panel-cron-error">{t(cronError)}</p>}
           <SimpleSelect
             value={value.timezone}
             onChange={(v) => onChange({ ...value, timezone: v })}
@@ -99,7 +99,7 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
             <div className="min-w-0 flex-1">
               <label className="mb-1 block text-xs text-text-muted" data-testid="heartbeat-panel-once-date-label">
                 {t('heartbeat.schedule.once.dateLabel')}
-                <span className="text-red-500">*</span>
+                <span className="text-danger">*</span>
               </label>
               <DatePicker
                 value={value.onceDate}
@@ -111,7 +111,7 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
             <div className="w-32 shrink-0">
               <label className="mb-1 block text-xs text-text-muted" data-testid="heartbeat-panel-once-time-label">
                 {t('heartbeat.schedule.once.timeLabel')}
-                <span className="text-red-500">*</span>
+                <span className="text-danger">*</span>
               </label>
               <TimePicker
                 value={value.onceTime}

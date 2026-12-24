@@ -403,7 +403,7 @@ button.group-chat-member-row:hover:not(:disabled) { background: var(--color-surf
 .group-chat-ring circle { fill: none; stroke-width: 3; }
 .group-chat-mini-ring { flex-shrink: 0; }
 .group-chat-mini-ring circle { fill: none; stroke-width: 1.8; }
-.group-chat-ring-track { stroke: var(--color-task-progress-track); }
+.group-chat-ring-track { stroke: var(--color-progress-track); }
 .group-chat-ring-value { stroke: var(--color-feedback-success); stroke-linecap: round; transition: stroke-dashoffset .3s; }
 .group-chat-subtask-status.is-running b { position: relative; display: inline-flex; align-items: baseline; color: var(--color-text-primary); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .group-chat-subtask-status.is-running small { display: inline; margin: 0; color: inherit; font-size: 9px; }

@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   z-index: 10000;
-  background: rgb(0 0 0 / 30%);
+  background: var(--color-backdrop);
   display: flex;
   justify-content: flex-end;
 }
@@ -15,7 +15,7 @@
   border-left: 1px solid var(--color-border-default);
   display: flex;
   flex-direction: column;
-  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
+  box-shadow: var(--effect-drawer-shadow);
   font-size: 14px;
   line-height: 20px;
 }
@@ -79,7 +79,7 @@
   gap: 12px;
   padding: 16px 24px;
   flex-shrink: 0;
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .form-drawer__footer--slot {
@@ -120,7 +120,7 @@
 .form-drawer__btn--primary:disabled {
   background: var(--color-surface-card);
   border-color: var(--color-border-default);
-  color: var(--color-text-muted);
+  color: var(--color-text-meta);
   opacity: 1;
 }
 

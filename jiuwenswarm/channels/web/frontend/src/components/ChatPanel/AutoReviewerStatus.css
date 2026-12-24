@@ -36,7 +36,7 @@
   max-height: 168px;
   overflow: auto;
   padding: 8px 10px;
-  border: 1px solid var(--color-border-subtle, var(--color-border-default));
+  border: 1px solid var(--color-border-default);
   border-radius: 8px;
   background: var(--color-surface-muted);
   color: var(--color-text-secondary);

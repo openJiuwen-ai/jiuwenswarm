@@ -316,7 +316,7 @@ test('the composer send button keeps its dark fill and highlights on hover inste
   const css = readFileSync(new URL('../src/features/jiuwenmate/jiuwenmate.css', import.meta.url), 'utf8');
   const rule = css.match(/\.jiuwenmate-composer__toolbar \.jiuwenmate-composer__send:hover:not\(:disabled\) \{([^}]*)\}/);
   assert.ok(rule, 'send button needs its own hover rule that outranks the generic toolbar hover');
-  assert.match(rule[1], /background: #404040;/);
+  assert.match(rule[1], /background: var\(--color-control-emphasis-hover-strong\);/);
   assert.match(rule[1], /color: #fff;/);
 });
 

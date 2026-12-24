@@ -914,7 +914,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   setUninstallFallback(null);
                   void handleUninstall(target, next);
                 }}
-                className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-white hover:opacity-90"
+                className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-text-inverse hover:opacity-90"
                 data-testid="connector-market-system-plugin-uninstall-fallback-enable"
               >
                 {t('connectorMarket.systemPlugin.uninstallFallbackEnable', {
