@@ -796,26 +796,17 @@ def classify_probe_failure(reason: str) -> dict[str, str]:
     }
 
 
-async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """Create a temporary MCP connection from a config entry and list its tools.
-
-    Shared by the gateway-layer ``mcp.show`` (to fill ``detail.tools`` for a
-    connected MCP) and the agent server. Resolves ``${VAR}`` placeholders
-    so form-B (token) connectors connect with real credentials. The temp
-    client is disconnected in ``finally`` — no lingering process.
-
-    Returns ``[{id, name, description, parameters, server_name}]`` (the full
-    tool card shape). Empty when the entry is invalid, the server is
-    unreachable, or the MCP exposes no tools. Each failure mode is swallowed
-    and logged — a failed tools fetch must not break mcp.show.
-    """
+async def _fetch_mcp_tools_temp(
+    entry: dict[str, Any], *, swallow_errors: bool
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Temp-connect one MCP and return ``(connected, tools)``."""
     from openjiuwen.core.runner.resources_manager.tool_manager import ToolMgr
 
     name = str(entry.get("name", "")).strip()
     transport = str(entry.get("transport", "")).strip().lower()
     if not name or transport not in {"stdio", "sse", "http", "streamable-http", "streamable_http"}:
         logger.debug("[mcp-config] fetch skipped: name=%r transport=%r", name, transport)
-        return []
+        return False, []
 
     resolver = build_mcp_credential_resolver(name)
     # OAuth must retain its placeholder until the resource binding is checked.
@@ -830,7 +821,7 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
     cfg = build_mcp_server_config(entry, credential_resolver=resolver, resolve_node_launcher=True)
     if cfg is None:
         logger.debug("[mcp-config] fetch skipped: invalid entry name=%r", name)
-        return []
+        return False, []
     if (cfg.params or {}).get("host_oauth_binding"):
         from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
         apply_mcp_dynamic_token_patch()
@@ -838,7 +829,7 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
     try:
         connected = await client.connect()
         if not connected:
-            return []
+            return False, []
         cards = await client.list_tools()
         tools_info: list[dict[str, Any]] = []
         for card in (cards or []):
@@ -852,7 +843,7 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
                 "parameters": params_schema,
                 "server_name": name,
             })
-        return tools_info
+        return True, tools_info
     except BaseException as exc:  # noqa: BLE001
         # The mcp SDK's streamablehttp_client raises a BaseExceptionGroup
         # (containing the real HTTPStatusError + a GeneratorExit from
@@ -860,7 +851,13 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
         # an Exception subclass, so it would escape `except Exception` and
         # hang the caller. Coerce it back into a catchable Exception.
         from jiuwenswarm.common.mcp_exc_group import reraise_as_exception
-        reraise_as_exception(exc)
+        try:
+            reraise_as_exception(exc)
+        except Exception as coerced:  # noqa: BLE001
+            if not swallow_errors:
+                raise
+            logger.warning("[mcp-config] fetch failed for %s: %s", name, coerced)
+        return False, []
     finally:
         try:
             await client.disconnect()
@@ -880,6 +877,35 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
                     reraise_as_exception(exc)
                 except Exception as disc_exc:  # noqa: BLE001
                     logger.warning("[mcp-config] fetch disconnect failed: %s", disc_exc)
+
+
+async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Create a temporary MCP connection from a config entry and list its tools.
+
+    Shared by the gateway-layer ``mcp.show`` (to fill ``detail.tools`` for a
+    connected MCP) and the agent server. Resolves ``${VAR}`` placeholders
+    so form-B (token) connectors connect with real credentials. The temp
+    client is disconnected in ``finally`` — no lingering process.
+
+    Returns ``[{id, name, description, parameters, server_name}]`` (the full
+    tool card shape). Empty when the entry is invalid, the server is
+    unreachable, or the MCP exposes no tools. Coercible connection failures
+    are raised for callers that already wrap this in ``except Exception``.
+    """
+    _, tools = await _fetch_mcp_tools_temp(entry, swallow_errors=False)
+    return tools
+
+
+async def fetch_mcp_tools_with_status(entry: dict[str, Any]) -> tuple[bool, list[dict[str, Any]]]:
+    """Temp-connect one MCP and distinguish failure from an empty tool list.
+
+    Uses the same placeholder resolution, exception-group coercion and
+    disconnect cleanup as ``fetch_mcp_tools_via_temp_connection``.
+
+    - ``(False, [])``: invalid entry, connection failure or list error.
+    - ``(True, tools)``: connected; ``tools`` may be empty.
+    """
+    return await _fetch_mcp_tools_temp(entry, swallow_errors=True)
 
 
 async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
