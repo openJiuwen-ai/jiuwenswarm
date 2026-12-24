@@ -951,6 +951,18 @@ def skill_confirmation_pending(ctx: Any) -> bool:
     return bool(ctx.session and ctx.session.get_state(PENDING_SKILL + ":" + _event_id(ctx, "tool.before")))
 
 
+OUTPUT_CONFIRMATION_RESUME = "behavior.output_confirmation_resume"
+
+
+def output_confirmation_pending(ctx: Any) -> bool:
+    extra = getattr(ctx, "extra", {})
+    resumed = isinstance(extra, dict) and extra.get(OUTPUT_CONFIRMATION_RESUME)
+    tool_call = getattr(getattr(ctx, "inputs", None), "tool_call", None)
+    tool_call_id = str(getattr(tool_call, "id", "") or "")
+    pending = ctx.session and tool_call_id and ctx.session.get_state(f"{PENDING_OUTPUT}:{tool_call_id}")
+    return bool(resumed or pending)
+
+
 def skill_material_fingerprint(staged: Path) -> str:
     """Hash every installed file and its relative name; reject ambiguous links."""
     staged = Path(staged)

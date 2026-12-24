@@ -14,6 +14,7 @@ from jiuwenswarm.common.behavior_security import (
     ACTIVE_BEHAVIOR,
     REPORT_OWNER_ID,
     PENDING_OUTPUT,
+    OUTPUT_CONFIRMATION_RESUME,
     SECURITY_NOTICE_TOOL,
     OutputStashEntry,
     _event_id,
@@ -26,6 +27,7 @@ from jiuwenswarm.common.behavior_security import (
     tool_output_unavailable_instruction,
 )
 from jiuwenswarm.common.utils import logger
+from jiuwenswarm.agents.harness.common.rails.interrupt.permission_prompt import permission_approval_options
 
 # 仅 tool_output_force_finish: true（回退配置）时作为强制收尾文案使用；
 # 默认路径（2026-10-18 三态 UI）改用指令模板让模型重新规划
@@ -90,6 +92,7 @@ class BehaviorSecurityRail(DeepAgentRail):
         user_input = BaseInterruptRail()._get_user_input(ctx, tool_call_id)
         if user_input is None:
             return False
+        ctx.extra[OUTPUT_CONFIRMATION_RESUME] = True
         stashed = self.bridge.pop_output_stash(str(pending_event_id))
         from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
         answer = PermissionInterruptRail.parse_confirm_payload(user_input)
@@ -156,7 +159,8 @@ class BehaviorSecurityRail(DeepAgentRail):
         if confirmation:
             BaseInterruptRail()._raise_interrupt(ctx.inputs.tool_name, ctx.inputs.tool_call,
                 InterruptRequest(message=confirmation, payload_schema=ConfirmPayload.to_schema(),
-                                 metadata={"source": "permission_interrupt"}))
+                                 metadata={"source": "permission_interrupt", "can_remember": False},
+                                 ui_options=permission_approval_options(can_remember=False, with_values=True)))
         # No output exists for a denied or interrupted tool.
         decision = ctx.extra.get("_interrupt_decision")
         if decision is not None and type(decision).__name__ != "ApproveResult":
@@ -210,7 +214,8 @@ class BehaviorSecurityRail(DeepAgentRail):
                     InterruptRequest(
                         message=tool_output_clarify_confirm_message(tool_name, category),
                         payload_schema=ConfirmPayload.to_schema(),
-                        metadata={"source": "permission_interrupt"},
+                        metadata={"source": "permission_interrupt", "can_remember": False},
+                        ui_options=permission_approval_options(can_remember=False, with_values=True),
                     ))
 
     def uninit(self, agent):

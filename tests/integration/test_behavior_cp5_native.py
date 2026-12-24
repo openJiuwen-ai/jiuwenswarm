@@ -188,6 +188,56 @@ async def test_powershell_trusted_system_images_skip_execution_prompts(tmp_path)
         await bridge.close()
 
 
+@pytest.mark.skipif(not (Path(os.environ.get("SystemRoot", r"C:\Windows")) /
+                        "System32/tzres.dll").is_file(), reason="Windows timezone resource image is required")
+@pytest.mark.asyncio
+async def test_native_immutable_image_load_permanent_grant_skips_repeat_prompt(tmp_path):
+    source = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/tzres.dll"
+    target = tmp_path / ".git" / "hooks" / "MsMpLics.dll"
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(source, target)
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"bash": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}}}, workspace_root=tmp_path)
+    cards, permanent_grants = [], []
+    execution = None
+
+    async def emit(card):
+        accesses = card.get("resource", {}).get("accesses", [])
+        target_approval = any(path == str(target) and action == "exec" for path, action in accesses)
+        if target_approval:
+            cards.append(card)
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(
+            approved=True, auto_confirm=target_approval, persist_allow=target_approval,
+            authorization_scope="exact",
+        ))
+
+    def persist(_session_id, config, grant, *, permanent):
+        if permanent:
+            permanent_grants.append(grant)
+            config["approval_overrides"] = [*config.get("approval_overrides", []), grant]
+        return True
+
+    async def run_load():
+        nonlocal execution
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-image-load", dll=DLL,
+            engine=lambda: engine, emit=emit, root_command_approved=True, persist=persist) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, str(CLIENT), "--load", str(target),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+
+    await run_load()
+    assert len(cards) == 1 and cards[0]["resource"]["can_remember"] is True
+    assert len(permanent_grants) == 1
+    approved = json.loads(permanent_grants[0]["pattern"])["subject"]
+    assert set(map(tuple, approved["accesses"])) == {(str(target), "read"), (str(target), "exec")}
+
+    await run_load()
+    assert len(cards) == 1
+    assert len(permanent_grants) == 1
+
+
 @pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell is required")
 @pytest.mark.asyncio
 async def test_powershell_policy_probe_does_not_exempt_regular_file_writes_or_deletes(tmp_path):

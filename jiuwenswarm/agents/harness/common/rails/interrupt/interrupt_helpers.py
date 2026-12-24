@@ -310,7 +310,7 @@ def build_permission_rail(
 
     from jiuwenswarm.common.behavior_security import (
         ACTIVE_BEHAVIOR, cloud_authorization_enabled, desktop_security_active, runtime_permission_config,
-        skill_confirmation_pending, unmatched_tool_fallback,
+        skill_confirmation_pending, output_confirmation_pending, unmatched_tool_fallback,
     )
     from jiuwenswarm.common.permission_profile import current_permission_profile, resolve_permission_profile_rules
     from jiuwenswarm.common.config_snapshot import ConfigurationSnapshotCache
@@ -471,18 +471,22 @@ def build_permission_rail(
                 }, permission_config,
             )
 
+            options = [
+                {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+            ]
+            if not permission_rail._requires_one_time_approval(req.result):
+                options.extend([
+                    {"optionId": "allow-session", "name": "Allow in this session", "kind": "allow_always"},
+                    {"optionId": "allow-always", "name": "Always allow", "kind": "allow_always"},
+                ])
+            options.append({"optionId": "reject-once", "name": "Reject", "kind": "reject_once"})
             request_params: dict[str, Any] = {
                 "toolCall": {
                     **descriptor,
                     "title": title,
                     "content": [{"type": "content", "content": {"type": "text", "text": prompt}}],
                 },
-                "options": [
-                    {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
-                    {"optionId": "allow-session", "name": "Allow in this session", "kind": "allow_always"},
-                    {"optionId": "allow-always", "name": "Always allow", "kind": "allow_always"},
-                    {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
-                ],
+                "options": options,
             }
 
             try:
@@ -542,9 +546,11 @@ def build_permission_rail(
 
             perm_ctx = TOOL_PERMISSION_CONTEXT.get()
 
-            # Installation has already passed the tool-input checkpoint. Its
-            # confirmation belongs to the install barrier, not tool persistence.
-            if behavior_enabled and skill_confirmation_pending(inp.ctx):
+            # Installation and output review own their confirmations. Neither
+            # answer may become a tool-input session or permanent grant.
+            if behavior_enabled and (
+                skill_confirmation_pending(inp.ctx) or output_confirmation_pending(inp.ctx)
+            ):
                 return ("approve",)
 
             # issue #1976: ask_user has its own dedicated interrupt rail. The

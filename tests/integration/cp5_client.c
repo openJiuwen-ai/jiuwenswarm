@@ -33,6 +33,11 @@ done:
 }
 
 int wmain(int argc,wchar_t **argv) {
+    if(argc==3&&!wcscmp(argv[1],L"--load")){
+        HMODULE module=LoadLibraryW(argv[2]);
+        if(!module)return 50;
+        FreeLibrary(module);return 0;
+    }
     if(argc==2&&!wcscmp(argv[1],L"--wakeup"))return wakeup_pair();
     if(argc==2){if(wcscmp(argv[1],L"--exit"))Sleep(10000);return 0;}
     if(argc!=5)return 2;

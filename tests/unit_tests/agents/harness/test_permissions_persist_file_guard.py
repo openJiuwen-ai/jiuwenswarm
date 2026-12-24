@@ -174,6 +174,26 @@ def test_persist_merged_allow_rule_snapshot_appends_after_existing_overrides(
     assert [item["id"] for item in stored] == ["operation_first", "operation_second"]
 
 
+def test_dll_image_grant_persists_and_reloads(config_yaml, tmp_path):
+    pp = _load_permissions_persist()
+    from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse
+    from jiuwenswarm.common.config import _load_yaml_round_trip
+    from jiuwenswarm.server.runtime.runtime_guard_policy import resource_grant, resource_grant_matches
+
+    subject = {"kind": "file", "accesses": [
+        (str(tmp_path / "MsMpLics.dll"), "read"),
+        (str(tmp_path / "MsMpLics.dll"), "exec"),
+    ]}
+    grant = resource_grant(subject, PermissionConfirmResponse(approved=True))
+    assert pp.persist_merged_allow_rule_snapshot({}, approval_grants=[grant]) is True
+
+    stored = _load_yaml_round_trip(config_yaml)["permissions"]["approval_overrides"][0]
+    assert resource_grant_matches(stored, subject)
+    assert not resource_grant_matches(stored, {"kind": "file", "accesses": [
+        (str(tmp_path / "MsMpLics.dll"), "write"),
+    ]})
+
+
 def test_persist_merged_allow_rule_snapshot_saves_only_grant_batch(config_yaml):
     """列表中的本批永久授权可重读，快照中的会话授权和路径不得随写。"""
     pp = _load_permissions_persist()

@@ -1150,10 +1150,16 @@ class WindowsGuardExecution:
                 if name is not None:
                     result = engine.check_network_access(f"{name}:{subject['port']}")
                     via = f"resolved_domain:{name}"
-        single_file_read = (event_name == "file_read" and len(subject.get("accesses", [])) == 1
-                            and subject["accesses"][0][1] == "read")
+        accesses = subject.get("accesses", [])
+        actions = [action for _path, action in accesses]
+        single_file_read = (event_name == "file_read" and len(accesses) == 1
+                            and accesses[0][1] == "read")
+        single_file_image_load = (subject.get("kind") == "file"
+                                  and len({path for path, _action in accesses}) == 1
+                                  and set(actions) == {"read", "exec"})
         force_once = (bool(subject.get(LINKED_FILE_IDENTITIES))
-                      or (result.matched_rule == "immutable_project_execution_config" and not single_file_read)
+                      or (result.matched_rule == "immutable_project_execution_config"
+                          and not single_file_read and not single_file_image_load)
                       or "del_guard" in (result.matched_rule or "") or subject["kind"] == "process")
         if subject.get("kind") == "file" and len(subject.get("accesses", [])) > 1:
             split = await self._split_remembered_file_accesses(
@@ -1168,6 +1174,11 @@ class WindowsGuardExecution:
                 subject, result = split
                 result = require_outside_workspace_delete_approval(engine, subject, result, event_name=event_name)
                 outside_workspace_delete = is_outside_workspace_delete(result)
+        accesses = subject.get("accesses", [])
+        actions = [action for _path, action in accesses]
+        single_file_image_load = (subject.get("kind") == "file"
+                                  and len({path for path, _action in accesses}) == 1
+                                  and set(actions) == {"read", "exec"})
         git_key = None
         # Previously remembered local grants must be part of the local result
         # before CP5 reports it or asks the cloud. Outside-workspace deletion is
@@ -1236,10 +1247,7 @@ class WindowsGuardExecution:
                                           matches=result.matches, targets=result.targets)
                 via = "policy_probe"
         trusted_image_load = None
-        accesses = subject.get("accesses", [])
-        actions = [action for _path, action in accesses]
-        if (subject.get("kind") == "file" and not result.is_denied and len({path for path, _action in accesses}) == 1
-                and "read" in actions and "exec" in actions and all(action in {"read", "exec"} for action in actions)):
+        if single_file_image_load and not result.is_denied:
             trusted_image_load = await asyncio.to_thread(self._is_trusted_system_image_load, pid, subject, result)
             # Evidence lookup must not revive a verdict after a policy or process change.
             if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):
