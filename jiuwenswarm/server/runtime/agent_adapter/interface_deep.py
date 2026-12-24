@@ -451,14 +451,14 @@ from jiuwenswarm.agents.harness.common.tools.file_delivery_policy import (
 from jiuwenswarm.agents.harness.common.tools.heartbeat_policy import (
     is_heartbeat_supported,
 )
-from jiuwenswarm.agents.harness.common.tools.image_tools import generate_image
+from jiuwenswarm.agents.harness.common.tools.image_tools import (
+    create_generate_image_tool,
+    resolve_image_gen_runtime_config,
+)
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
-    apply_audio_model_config_from_yaml,
-    apply_image_gen_model_config_from_yaml,
-    apply_video_model_config_from_yaml,
-    apply_vision_model_config_from_yaml,
     complete_multimodal_model_configured,
     multimodal_model_enabled,
+    resolve_multimodal_connection,
 )
 from jiuwenswarm.agents.harness.common.tools.pdf_tools import read_pdf
 from jiuwenswarm.agents.harness.common.tools.pptx_tools import read_pptx
@@ -485,7 +485,10 @@ from jiuwenswarm.agents.harness.common.tools.video_gen_tools import (
     video_gen_configured,
     video_gen_enabled,
 )
-from jiuwenswarm.agents.harness.common.tools.video_tools import video_understanding
+from jiuwenswarm.agents.harness.common.tools.video_tools import (
+    create_video_understanding_tool,
+    resolve_video_runtime_config,
+)
 from jiuwenswarm.agents.harness.common.tools.visual_gen_tools import (
     generate_visual,
     visual_gen_configured,
@@ -3223,12 +3226,17 @@ class JiuWenSwarmDeepAdapter:
         self._retained_sys_operation_ids: list[str] = []
         self._vision_model_config: VisionModelConfig | None = None
         self._audio_model_config: AudioModelConfig | None = None
-        self._video_model_config: bool = False
-        self._image_gen_model_config: bool = False
+        self._video_model_config: Any = False
+        self._image_gen_model_config: Any = False
         self._video_gen_model_config: bool = False
         self._visual_gen_model_config: bool = False
         self._vision_tools: list[Any] = []
         self._audio_tools: list[Any] = []
+        self._video_tools: list[Any] = []
+        self._image_gen_tools: list[Any] = []
+        # 预热会话创建时可能还没有 request，企业模型要等第一次带 request
+        # 的配置合并后再应用。同一会话后续请求不再重复加载。
+        self._enterprise_session_models_applied = False
         self._instance_overrides: dict[str, Any] = {}
         self._session_instance_agent_definition: dict[str, Any] | None = None
         self._is_session_scoped_adapter: bool = False
@@ -7955,10 +7963,10 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] vision tools skipped: capability disabled or config incomplete"
             )
             return None
-        apply_vision_model_config_from_yaml(config_base)
-        api_key = str(os.getenv("VISION_API_KEY", "")).strip()
-        base_url = str(os.getenv("VISION_BASE_URL") or os.getenv("VISION_API_BASE") or "").strip()
-        model_name = str(os.getenv("VISION_MODEL") or os.getenv("VISION_MODEL_NAME") or "").strip()
+        resolved = resolve_multimodal_connection(config_base, "vision")
+        api_key = resolved["api_key"]
+        base_url = resolved["api_base"]
+        model_name = resolved["model_name"]
         if not api_key or not base_url or not model_name:
             logger.debug("[JiuWenSwarmDeepAdapter] vision tools skipped: incomplete config")
             return None
@@ -7982,18 +7990,15 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] audio tools skipped: capability disabled or config incomplete"
             )
             return None
-        apply_audio_model_config_from_yaml(config_base)
-        api_key = str(os.getenv("AUDIO_API_KEY", "")).strip()
-        base_url = str(os.getenv("AUDIO_BASE_URL") or os.getenv("AUDIO_API_BASE") or "").strip()
+        resolved = resolve_multimodal_connection(config_base, "audio")
+        api_key = resolved["api_key"]
+        base_url = resolved["api_base"]
+        audio_model_name = resolved["model_name"]
         if not api_key or not base_url:
             logger.debug("[JiuWenSwarmDeepAdapter] audio tools skipped: incomplete config")
             return None
-        transcription_model = str(
-            os.getenv("AUDIO_TRANSCRIPTION_MODEL") or os.getenv("AUDIO_MODEL_NAME") or ""
-        ).strip()
-        question_answering_model = str(
-            os.getenv("AUDIO_QUESTION_ANSWERING_MODEL") or os.getenv("AUDIO_MODEL_NAME") or ""
-        ).strip()
+        transcription_model = audio_model_name
+        question_answering_model = audio_model_name
         config_kwargs: dict[str, Any] = {
             "api_key": api_key,
             "base_url": base_url,
@@ -8022,7 +8027,7 @@ class JiuWenSwarmDeepAdapter:
     @staticmethod
     def _build_video_model_config(
         config_base: dict[str, Any],
-    ) -> bool:
+    ) -> Any:
         """Build DeepAgent video config from service config/env mapping."""
         if not (
             multimodal_model_enabled(config_base, "video")
@@ -8031,26 +8036,23 @@ class JiuWenSwarmDeepAdapter:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] video tools skipped: capability disabled or config incomplete"
             )
-            return False
-        apply_video_model_config_from_yaml(config_base)
-        video_api_key = str(os.getenv("VIDEO_API_KEY", "")).strip()
-        video_api_base = str(os.getenv("VIDEO_API_BASE", "")).strip()
-        video_model_name = str(os.getenv("VIDEO_MODEL_NAME", "")).strip()
-        if not video_api_key or not video_api_base or not video_model_name:
-            logger.debug("[JiuWenSwarmDeepAdapter] video tools skipped: incomplete config")
-            return False
-        return True
+            return None
+        runtime_config = resolve_video_runtime_config(config_base)
+        if runtime_config is None:
+            logger.info("[JiuWenSwarmDeepAdapter] video tools skipped: incomplete config")
+            return None
+        return runtime_config
 
     @staticmethod
     def _build_image_gen_model_config(
         config_base: dict[str, Any],
-    ) -> bool:
+    ) -> Any:
         """Build DeepAgent image generation config from service config/env mapping."""
-        apply_image_gen_model_config_from_yaml(config_base)
-        if not os.getenv("IMAGE_GEN_API_KEY"):
-            logger.debug("[JiuWenSwarmDeepAdapter] image_gen tool skipped: incomplete config")
-            return False
-        return True
+        runtime_config = resolve_image_gen_runtime_config(config_base)
+        if runtime_config is None:
+            logger.info("[JiuWenSwarmDeepAdapter] image_gen tool skipped: incomplete config")
+            return None
+        return runtime_config
 
     @staticmethod
     def _build_video_gen_model_config(
@@ -8108,6 +8110,10 @@ class JiuWenSwarmDeepAdapter:
             tool.vision_model_config = self._vision_model_config
         for tool in self._audio_tools:
             tool.audio_model_config = self._audio_model_config or AudioModelConfig()
+        for tool in self._video_tools:
+            tool.video_model_config = self._video_model_config or None
+        for tool in self._image_gen_tools:
+            tool.image_gen_config = self._image_gen_model_config or None
 
     def _sync_tool_group(
         self,
@@ -8879,15 +8885,21 @@ class JiuWenSwarmDeepAdapter:
                 exc_info=True,
             )
 
-    def _sync_multimodal_tools_for_runtime(self) -> None:
-        """Reconcile the same capability groups used by initial Spec/Work builds."""
+    def _sync_multimodal_tools_for_runtime(self) -> bool:
+        """Reconcile the same capability groups used by initial Spec/Work builds.
+
+        Returns whether every desired group was adopted. A failed factory or
+        registration leaves the applied flag unset so the next request retries.
+        """
         current_tools = self._get_multimodal_tools()
         desired_groups = self._build_multimodal_tool_groups(self._tool_owner_id())
         active: list[Any] = []
+        synced = True
         for label, names in MULTIMODAL_TOOL_GROUPS.items():
             current = [tool for tool in current_tools if tool.card.name in names]
             if label not in desired_groups:
                 active.extend(current)
+                synced = False
                 continue
             desired = desired_groups[label]
             if current and {tool.card.name for tool in current} != {tool.card.name for tool in desired}:
@@ -8901,8 +8913,11 @@ class JiuWenSwarmDeepAdapter:
                 create_fn=lambda group=desired: group,
                 warn_label=label,
             )
+            if {tool.card.name for tool in tools} != {tool.card.name for tool in desired}:
+                synced = False
             active.extend(tools)
         self._set_multimodal_runtime_state(active)
+        return synced
 
     def _invalidate_stale_paid_search_tool(self) -> None:
         """Re-register paid search when its configured-provider metadata changes."""
@@ -15627,6 +15642,7 @@ class JiuWenSwarmDeepAdapter:
         self._session_instance_config = dict(config or {}) if isinstance(config, dict) else None
         self._session_instance_mode = mode
         self._session_instance_sub_mode = sub_mode
+        self._enterprise_session_models_applied = False
         self._session_instance_agent_definition = (
             copy.deepcopy(agent_definition) if agent_definition is not None else None
         )
@@ -16045,6 +16061,15 @@ class JiuWenSwarmDeepAdapter:
             if self._capture_permission_version()[0] != self._permission_state.permission_epoch:
                 await self.reload_agent_config(config_base, reload_scopes={"permissions"})
         self._permission_state.clear_pending_permission()
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise() and self._is_session_scoped_adapter:
+            # 创建时已经按本次 request 合并企业模型，并注册了对应多模态工具。
+            if (
+                bootstrap_request is not None
+                and self._model_config_source == "enterprise_policy"
+            ):
+                self._enterprise_session_models_applied = True
 
     def _install_startup_tool_allowlist(self, agent_definition: dict[str, Any] | None) -> None:
         """Apply the requested tool boundary before initializing startup rails."""
@@ -26946,11 +26971,17 @@ class JiuWenSwarmDeepAdapter:
             ),
             (
                 "video tool", bool(self._video_model_config),
-                lambda: mark_stateless([video_understanding]),
+                lambda: [create_video_understanding_tool(
+                    self._video_model_config,
+                    agent_id=agent_id,
+                )],
             ),
             (
                 "generate_image tool", bool(self._image_gen_model_config),
-                lambda: mark_stateless([generate_image]),
+                lambda: [create_generate_image_tool(
+                    self._image_gen_model_config,
+                    agent_id=agent_id,
+                )],
             ),
             (
                 "generate_video tools", bool(self._video_gen_model_config),
@@ -27120,11 +27151,7 @@ class JiuWenSwarmDeepAdapter:
 
     def _get_multimodal_tools(self) -> list[Any]:
         """Return the live instances tracked by this adapter."""
-        tools = [*self._vision_tools, *self._audio_tools]
-        if self._video_tool_registered:
-            tools.append(video_understanding)
-        if self._image_gen_tool_registered:
-            tools.append(generate_image)
+        tools = [*self._vision_tools, *self._audio_tools, *self._video_tools, *self._image_gen_tools]
         if self._video_gen_tool_registered:
             tools.extend([generate_video, check_video_status])
         if self._visual_gen_tool_registered:
@@ -27179,8 +27206,14 @@ class JiuWenSwarmDeepAdapter:
         ]
         self._vision_tools_registered = bool(self._vision_tools)
         self._audio_tools_registered = bool(self._audio_tools)
-        self._video_tool_registered = "video_understanding" in by_name
-        self._image_gen_tool_registered = "generate_image" in by_name
+        self._video_tools = [
+            by_name[name] for name in MULTIMODAL_TOOL_GROUPS["video tool"] if name in by_name
+        ]
+        self._image_gen_tools = [
+            by_name[name] for name in ("generate_image",) if name in by_name
+        ]
+        self._video_tool_registered = bool(self._video_tools)
+        self._image_gen_tool_registered = bool(self._image_gen_tools)
         self._video_gen_tool_registered = all(
             name in by_name for name in MULTIMODAL_TOOL_GROUPS["generate_video tools"]
         )
@@ -27782,11 +27815,12 @@ class JiuWenSwarmDeepAdapter:
 
 
     async def _ensure_enterprise_models(self, request: AgentRequest) -> None:
-        """把本次请求对应的企业模型模板写入进程内模型缓存。
+        """确保这个会话已经应用过企业模型配置。
 
         列表接口读的是 Gateway 上的 ``model_template``；对话进程只在
         ``create_instance`` 时合并配置。预热出来的会话没有 request，缓存里仍是
-        本地空配置，这里在真正校验前按 routing 补一次。
+        本地空配置，这里在真正校验前按 routing 补一次主对话模型和多模态工具。
+        同一会话后续请求不再重复加载企业配置。
         """
         from jiuwenswarm.enterprise import is_enterprise
 
@@ -27797,41 +27831,65 @@ class JiuWenSwarmDeepAdapter:
             ModelSelectionError,
         )
 
+        # 1. 先处理主对话模型。这里只判断本次请求选中的文本模型是否可用。
         requested = self._requested_model_name(request)
+        chat_model_ready = False
         try:
-            if self._has_valid_model_config(requested):
-                return
+            chat_model_ready = self._has_valid_model_config(requested)
         except ModelSelectionError as exc:
-            # A prewarmed child may not yet have this tenant's model catalogue.
-            # Authorization/disabled-model errors must keep their normal path.
+            # 预热子会话可能还没有这个租户的模型目录，当作未就绪，后面再补配置。
+            # 无权限、模型禁用等错误继续抛出。
             if exc.code != MODEL_SELECTION_NOT_FOUND:
                 raise
-        base = self._config_base_cache if isinstance(self._config_base_cache, dict) else {}
-        try:
-            result = await self._load_enterprise_config(request, base=base)
-        except Exception:  # noqa: BLE001 — 读库失败时保持原有“未配置模型”提示
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] enterprise model load failed before chat",
-                exc_info=True,
-            )
+
+        models_applied = getattr(self, "_enterprise_session_models_applied", False)
+        if models_applied and chat_model_ready:
             return
-        loaded = getattr(result, "policy", None)
-        if loaded is None or not getattr(loaded, "models", None):
+
+        if not chat_model_ready:
+            base = self._config_base_cache if isinstance(self._config_base_cache, dict) else {}
+            try:
+                result = await self._load_enterprise_config(request, base=base)
+            except Exception:  # noqa: BLE001 — 读库失败时保持原有“未配置模型”提示
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] enterprise model load failed before chat",
+                    exc_info=True,
+                )
+                return
+            loaded = getattr(result, "policy", None)
+            if loaded is None or not getattr(loaded, "models", None):
+                return
+            config_base = result.config if isinstance(result.config, dict) else base
+            self._config_base_cache = dict(config_base)
+            # 预热会话首聊才补企业配置时，同步挂上/刷新权限 Rail（含 Manager 护栏）。
+            if not self._permission_state.permission_update_in_progress:
+                self._update_permission_rail(config_base)
+                await self._ensure_permission_rail_live_registered()
+                await self._ensure_skill_authorization_registered()
+            try:
+                self._create_model(config_base)
+            except ValueError:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] enterprise model entries are not usable",
+                    exc_info=True,
+                )
+
+        # 2. 企业模型配置已经应用到这个会话后，不再重复刷新多模态。
+        #    预热创建时没有 request，create_instance 合并不了租户模板，视频 / 生图
+        #    工具也挂不上。第一次对话时，MCP reconcile 或上面的主模型补齐会把
+        #    企业配置写入缓存；这里再刷新并同步工具。
+        if models_applied:
             return
-        config_base = result.config if isinstance(result.config, dict) else base
-        self._config_base_cache = dict(config_base)
-        # 预热会话首聊才补企业配置时，同步挂上/刷新权限 Rail（含 Manager 护栏）。
-        if not self._permission_state.permission_update_in_progress:
-            self._update_permission_rail(config_base)
-            await self._ensure_permission_rail_live_registered()
-            await self._ensure_skill_authorization_registered()
-        try:
-            self._create_model(config_base)
-        except ValueError:
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] enterprise model entries are not usable",
-                exc_info=True,
-            )
+        if self._model_config_source != "enterprise_policy":
+            return
+        if not isinstance(self._config_base_cache, dict):
+            return
+        self._refresh_multimodal_configs(self._config_base_cache)
+        synced = False
+        if self._instance is not None:
+            synced = self._sync_multimodal_tools_for_runtime()
+        if synced:
+            self._enterprise_session_models_applied = True
 
 
     async def _replace_rsi_harness_local(

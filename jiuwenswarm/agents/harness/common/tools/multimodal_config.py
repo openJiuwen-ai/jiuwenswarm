@@ -2,12 +2,12 @@
 """
 多模态工具配置管理模块
 
-配置优先级:
-1. models.{audio/vision/video}.model_config
-2. embed.{audio_model/video_model/vision_model} 和 embed.embed_api_key/embed_api_base
-3. 环境变量 MODEL_NAME, API_KEY, API_BASE
+运行时只读取已解析的配置，不再把凭据或能力开关写入、回读进程环境变量。
+`.env` 仍可作为配置来源，但只在加载 `config.yaml` 时做 `${VAR}` 插值。
+
+凭据只从 ``models.{audio/vision/video/image_gen}`` 读取，不再回退到
+``embed`` 段的向量模型配置。
 """
-import os
 from typing import Any
 
 
@@ -31,11 +31,6 @@ def _parse_bool(val: Any, default: bool = False) -> bool:
         return val
     s = str(val).strip().lower()
     return s in ("1", "true", "yes", "on")
-
-
-def _get_embed_config(config_base: dict[str, Any]) -> dict[str, Any]:
-    embed = config_base.get("embed", {})
-    return embed if isinstance(embed, dict) else {}
 
 
 def _get_model_config(config_base: dict[str, Any], model_type: str) -> dict[str, Any]:
@@ -74,13 +69,6 @@ def _get_model_config(config_base: dict[str, Any], model_type: str) -> dict[str,
     return {}
 
 
-_EMBED_MODEL_KEY_MAP = {
-    "audio": "audio_model",
-    "vision": "vision_model",
-    "video": "video_model",
-    "image_gen": "image_gen_model",
-}
-
 _MULTIMODAL_MODEL_TYPES = ("audio", "vision", "video")
 
 
@@ -108,23 +96,42 @@ def complete_multimodal_model_configured(
     return bool(api_key and api_base and model_name and provider)
 
 
+def _get_model_block(config_base: dict[str, Any] | None, model_type: str) -> dict[str, Any]:
+    if not isinstance(config_base, dict):
+        return {}
+    raw_models = config_base.get("models")
+    if isinstance(raw_models, dict):
+        block = raw_models.get(model_type)
+        return block if isinstance(block, dict) else {}
+    if not isinstance(raw_models, list):
+        return {}
+    for item in raw_models:
+        if isinstance(item, dict) and isinstance(item.get(model_type), dict):
+            return item[model_type]
+    return {}
+
+
 def multimodal_model_enabled(
     config_base: dict[str, Any] | None, model_type: str
 ) -> bool:
-    """Return the explicit capability switch, preserving complete legacy configs."""
+    """Return whether this capability is on in resolved config.
+
+    Personal edition reads ``models.{type}.enabled`` after yaml interpolation.
+    Enterprise edition ignores workspace switches and leftover yaml flags:
+    the current Agent template enables the capability by configuring a
+    complete model in that slot.
+    """
     if model_type not in _MULTIMODAL_MODEL_TYPES:
         return False
 
-    enabled_env = os.getenv(f"{model_type.upper()}_ENABLED")
-    if enabled_env is not None:
-        return _parse_bool(enabled_env)
+    from jiuwenswarm.enterprise import is_enterprise
 
-    if isinstance(config_base, dict):
-        raw_models = config_base.get("models")
-        if isinstance(raw_models, dict):
-            model_block = raw_models.get(model_type)
-            if isinstance(model_block, dict) and "enabled" in model_block:
-                return _parse_bool(model_block.get("enabled"))
+    if is_enterprise():
+        return complete_multimodal_model_configured(config_base, model_type)
+
+    model_block = _get_model_block(config_base, model_type)
+    if "enabled" in model_block:
+        return _parse_bool(model_block.get("enabled"))
 
     # Deterministic compatibility for workspaces created before explicit flags.
     return complete_multimodal_model_configured(config_base, model_type)
@@ -142,198 +149,32 @@ def get_enabled_multimodal_model_config(
     return _get_model_config(config_base, model_type)
 
 
-def _get_embed_model_name(embed_cfg: dict[str, Any], model_type: str) -> str:
-    """
-    从 embed 配置中获取指定类型的模型名称
+def resolve_multimodal_connection(
+    config_base: dict[str, Any] | None,
+    model_type: str,
+) -> dict[str, str]:
+    """Resolve one multimodal connection from already-interpolated config.
 
-    Args:
-        embed_cfg: embed 配置字典
-        model_type: 模型类型，如 'audio', 'vision', 'video'
-
-    Returns:
-        模型名称字符串
-    """
-    key = _EMBED_MODEL_KEY_MAP.get(model_type)
-    if key and isinstance(embed_cfg, dict):
-        return str(embed_cfg.get(key) or "").strip()
-    return ""
-
-
-def apply_audio_model_config_from_yaml(config_base: dict[str, Any] | None) -> None:
-    """
-    从 config.yaml 读取音频模型配置并设置环境变量
-
-    配置优先级:
-    1. models.audio.model_config
-    2. embed.audio_model + embed.embed_api_key/embed_api_base
-    3. 环境变量 MODEL_NAME, API_KEY, API_BASE
+    Process environment variables are not a runtime credential source;
+    ``.env`` values must already be interpolated into ``config.yaml``
+    placeholders by ``get_config()``.
     """
     if not isinstance(config_base, dict):
-        return
+        config_base = {}
 
-    mc = _get_model_config(config_base, "audio")
-    embed_cfg = _get_embed_config(config_base)
-
+    mc = _get_model_config(config_base, model_type)
     api_key = str(mc.get("api_key") or "").strip()
-    api_base = str(mc.get("api_base") or "").strip()
+    api_base = str(mc.get("api_base") or mc.get("base_url") or "").strip()
     model_name = str(mc.get("model_name") or mc.get("model") or "").strip()
     provider = _model_provider(mc)
-    strict = _parse_bool(mc.get("strict"), default=False)
 
-    if not strict:
-        if not api_key:
-            api_key = str(
-                embed_cfg.get("embed_api_key") or os.getenv("API_KEY", "")
-            ).strip()
-        if not api_base:
-            api_base = str(
-                embed_cfg.get("embed_api_base") or os.getenv("API_BASE", "")
-            ).strip()
-        if not model_name:
-            model_name = (
-                _get_embed_model_name(embed_cfg, "audio")
-                or os.getenv("MODEL_NAME", "").strip()
-            )
-        if not provider:
-            provider = os.getenv("MODEL_PROVIDER", "").strip()
-
-    if api_key:
-        os.environ["AUDIO_API_KEY"] = api_key
-    if api_base:
-        os.environ["AUDIO_API_BASE"] = api_base
-    if model_name:
-        os.environ["AUDIO_MODEL_NAME"] = model_name
-    if provider:
-        os.environ["AUDIO_PROVIDER"] = provider
-
-
-def apply_vision_model_config_from_yaml(config_base: dict[str, Any] | None) -> None:
-    """
-    从 config.yaml 读取图像模型配置并设置环境变量
-
-    配置优先级:
-    1. models.vision.model_config
-    2. embed.vision_model + embed.embed_api_key/embed_api_base
-    3. 环境变量 MODEL_NAME, API_KEY, API_BASE
-    """
-    if not isinstance(config_base, dict):
-        return
-
-    mc = _get_model_config(config_base, "vision")
-    embed_cfg = _get_embed_config(config_base)
-
-    api_key = str(mc.get("api_key") or "").strip()
-    api_base = str(mc.get("api_base") or "").strip()
-    model_name = str(mc.get("model_name") or mc.get("model") or "").strip()
-    provider = _model_provider(mc)
-    strict = _parse_bool(mc.get("strict"), default=False)
-
-    if not strict:
-        if not api_key:
-            api_key = str(
-                embed_cfg.get("embed_api_key") or os.getenv("API_KEY", "")
-            ).strip()
-        if not api_base:
-            api_base = str(
-                embed_cfg.get("embed_api_base") or os.getenv("API_BASE", "")
-            ).strip()
-        if not model_name:
-            model_name = (
-                _get_embed_model_name(embed_cfg, "vision")
-                or os.getenv("MODEL_NAME", "").strip()
-            )
-        if not provider:
-            provider = os.getenv("MODEL_PROVIDER", "").strip()
-
-    if api_key:
-        os.environ["VISION_API_KEY"] = api_key
-    if api_base:
-        os.environ["VISION_API_BASE"] = api_base
-    if model_name:
-        os.environ["VISION_MODEL_NAME"] = model_name
-    if provider:
-        os.environ["VISION_PROVIDER"] = provider
-
-
-def apply_video_model_config_from_yaml(config_base: dict[str, Any] | None) -> None:
-    """
-    从 config.yaml 读取视频模型配置并设置环境变量
-
-    配置优先级:
-    1. models.video.model_config
-    2. embed.video_model + embed.embed_api_key/embed_api_base
-    3. 环境变量 MODEL_NAME, API_KEY, API_BASE
-    """
-    if not isinstance(config_base, dict):
-        os.environ.pop("VIDEO_UNDERSTANDING_STRICT", None)
-        return
-
-    mc = _get_model_config(config_base, "video")
-    embed_cfg = _get_embed_config(config_base)
-
-    api_key = str(mc.get("api_key") or "").strip()
-    api_base = str(mc.get("api_base") or "").strip()
-    model_name = str(mc.get("model_name") or mc.get("model") or "").strip()
-    provider = _model_provider(mc)
-    strict = _parse_bool(mc.get("strict"), default=False)
-
-    if strict:
-        os.environ["VIDEO_UNDERSTANDING_STRICT"] = "1"
-    else:
-        os.environ.pop("VIDEO_UNDERSTANDING_STRICT", None)
-        if not api_key:
-            api_key = str(
-                embed_cfg.get("embed_api_key") or os.getenv("API_KEY", "")
-            ).strip()
-        if not api_base:
-            api_base = str(
-                embed_cfg.get("embed_api_base") or os.getenv("API_BASE", "")
-            ).strip()
-        if not model_name:
-            model_name = (
-                _get_embed_model_name(embed_cfg, "video")
-                or os.getenv("MODEL_NAME", "").strip()
-            )
-        if not provider:
-            provider = os.getenv("MODEL_PROVIDER", "").strip()
-
-    if api_key:
-        os.environ["VIDEO_API_KEY"] = api_key
-    if api_base:
-        os.environ["VIDEO_API_BASE"] = api_base
-    if model_name:
-        os.environ["VIDEO_MODEL_NAME"] = model_name
-    if provider:
-        os.environ["VIDEO_PROVIDER"] = provider
-
-
-def apply_image_gen_model_config_from_yaml(config_base: dict[str, Any] | None) -> None:
-    """
-    从 config.yaml 读取文生图模型配置并设置环境变量
-
-    配置优先级:
-    1. models.image_gen.model_config
-    2. embed.image_gen_model + embed.embed_api_key/embed_api_base
-    3. 环境变量 MODEL_NAME, API_KEY, API_BASE
-
-    Default provider: DashScope
-    Default api_base: https://dashscope.aliyuncs.com/api/v1
-    """
-    if not isinstance(config_base, dict):
-        return
-
-    mc = _get_model_config(config_base, "image_gen")
-
-    api_key = str(mc.get("api_key") or "").strip()
-    api_base = str(mc.get("api_base") or "").strip()
-    model_name = str(mc.get("model_name") or mc.get("model") or "").strip()
-    provider = str(mc.get("model_provider") or "").strip()
-
-    if api_key:
-        os.environ["IMAGE_GEN_API_KEY"] = api_key
-    if api_base:
-        os.environ["IMAGE_GEN_API_BASE"] = api_base
-    if model_name:
-        os.environ["IMAGE_GEN_MODEL_NAME"] = model_name
-    if provider:
-        os.environ["IMAGE_GEN_PROVIDER"] = provider
+    return {
+        "api_key": api_key,
+        "api_base": api_base,
+        "model_name": model_name,
+        "provider": provider,
+        "endpoint_profile": str(mc.get("endpoint_profile") or "").strip(),
+        "verify_ssl": mc.get("verify_ssl", True),
+        "ssl_cert": mc.get("ssl_cert"),
+        "timeout": mc.get("timeout", 1800),
+    }

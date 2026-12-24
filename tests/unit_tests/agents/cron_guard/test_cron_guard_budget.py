@@ -144,7 +144,8 @@ def test_ledger_lifecycle(tmp_path):
 
 def test_ledger_orphans(tmp_path):
     import sqlite3
-    import time as _time
+
+    from jiuwenswarm.common.cron_guard import ledger as ledger_mod
 
     led = CronRunLedger(tmp_path / "ledger.db")
     led.start_run("r1", "j1", "s1")
@@ -152,10 +153,12 @@ def test_ledger_orphans(tmp_path):
     led.finish_run("r1", STATE_FINISHED)
     # SF-4 semantics: only rows left ``running`` by a *previous* process
     # (started before this process imported the module) are orphans.
+    # Backdate from ``_PROCESS_START`` so a worker that imported this
+    # module during collection still treats the row as a previous-process leftover.
     conn = sqlite3.connect(tmp_path / "ledger.db")
     conn.execute(
         "UPDATE cron_runs SET started_at = ? WHERE run_id = 'r2'",
-        (_time.time() - 3600,),
+        (ledger_mod._PROCESS_START - 3600,),
     )
     conn.commit()
     conn.close()
