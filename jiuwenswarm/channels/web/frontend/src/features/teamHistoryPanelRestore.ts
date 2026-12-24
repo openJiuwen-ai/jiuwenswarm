@@ -768,6 +768,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         continue;
       }
       const memberEventType = pickString(event, ['type']);
+      const isExecutionChanged = memberEventType === 'team.member.execution_changed';
       const registered = memberEventType === 'team.member.registered' ||
         memberEventType === 'team.member.spawned' || memberEventType === 'team.member.restarted';
       if (
@@ -789,10 +790,13 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
       members.set(memberId, {
         id: `hist-member-${memberId}`,
         member_id: memberId,
-        status: pickString(event, ['status', 'new_status']) || 'idle',
+        // execution_changed 的 new_status 是执行态，不能覆盖成员生命周期状态；
+        // 否则取消/中途退出后回放会把成员永久恢复成 running。
+        status: pickString(event, isExecutionChanged ? ['status'] : ['status', 'new_status'])
+          || knownMember?.status || 'idle',
         timestamp: eventTimestamp,
         name: pickString(event, ['name']) || knownMember?.name || undefined,
-        execution_status: pickString(event, memberEventType === 'team.member.execution_changed'
+        execution_status: pickString(event, isExecutionChanged
           ? ['execution_status', 'new_status'] : ['execution_status']) || knownMember?.execution_status || undefined,
         mode: pickString(event, ['mode']) || knownMember?.mode || undefined,
         role: pickString(event, ['role']) || knownMember?.role || undefined,
