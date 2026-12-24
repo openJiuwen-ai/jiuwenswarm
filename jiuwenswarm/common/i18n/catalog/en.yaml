@@ -112,3 +112,5 @@ symphony.route.prepared: >-
   To continue this prepared route, omit `candidate_ids` unless the user explicitly restricts
   the candidates or the task changes. The previously selected IDs describe the result,
   not a new shortlist. Supply any additional materials through `inputs`.
+
+skills.hub_publish.invalid_name: "For Hub publishing, set the name in SKILL.md to at most {max_length} characters: lowercase ASCII letters and digits, with single hyphens between segments (for example, payment-check)."

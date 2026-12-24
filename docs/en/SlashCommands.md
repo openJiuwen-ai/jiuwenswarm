@@ -377,6 +377,12 @@ Working tree changes are obtained via `git diff HEAD` (tracked files only). The 
   - Changes are written to `config.yaml` under `mcp.servers`;
   - After write, Agent config reload is triggered, and runtime MCP server bindings are synced accordingly.
 
+### `/teamskills validate` (Hub Publishing Preflight)
+
+Use `/teamskills validate <path> --type skill` to check an ordinary Skill before publishing.
+The `name` in `SKILL.md` must be at most 64 characters, using lowercase ASCII letters and
+digits with optional single hyphens between segments. This rule does not change local imports.
+
 ### `/evolve*` (Skill Self-Evolution)
 
 These commands are registered and parsed by the TUI, then forwarded as slash text through the normal chat channel. The actual evolution logic runs on the Agent / Team backend:
