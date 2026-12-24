@@ -550,6 +550,59 @@ async def test_team_delete_drains_writes_and_fences_before_removing_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial_write_blocked", [False, True])
+async def test_team_delete_restores_write_fence_when_session_survives_failure(
+    env, monkeypatch, initial_write_blocked
+):
+    from jiuwenswarm.server.runtime.session import lifecycle, session_history, session_metadata
+
+    sid = "team-fail"
+    (env.root / sid).mkdir()
+    env.metadata.update(mode="team.work.normal", team_name="team-fail")
+    if initial_write_blocked:
+        lifecycle.fence_writes("session", sid)
+    monkeypatch.setattr(session_history, "flush_pending_writes", lambda timeout=10: True)
+    monkeypatch.setattr(session_metadata, "flush_pending_writes", lambda timeout=10: True)
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: env.root)
+
+    def fail_rmtree(_path):
+        raise OSError("session directory busy")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.session_provisioner.shutil.rmtree",
+        fail_rmtree,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
+        lambda: SimpleNamespace(
+            get=lambda _name: SimpleNamespace(session_ids=(sid,)),
+            delete=lambda _name: None,
+            unbind_session=lambda **_kwargs: None,
+        ),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
+        lambda: SimpleNamespace(
+            exists=lambda _name: True,
+            delete_team_directory=lambda _name: None,
+        ),
+    )
+
+    result = await env.runtime.delete_team(team_name="team-fail", channel_id="web")
+
+    assert result.ok is False
+    assert result.recovery_required is True
+    assert result.failed_session_ids == (sid,)
+    assert (env.root / sid).exists()
+    assert lifecycle.state("session", sid).get("write_blocked") is initial_write_blocked
+    if initial_write_blocked:
+        with pytest.raises(lifecycle.LifecycleError):
+            lifecycle.write_guard(sid)
+    else:
+        lifecycle.write_guard(sid)
+
+
+@pytest.mark.asyncio
 async def test_team_delete_cancellation_rolls_back_current_participant(
     env,
     monkeypatch,
