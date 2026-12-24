@@ -701,6 +701,9 @@ async def test_output_confirmation_cannot_persist_tool_grant(monkeypatch, tmp_pa
     rail._persist_allow_always.assert_not_called()
     rail._persist_session_allow.assert_not_called()
 
+    resumed.inputs.tool_call = ToolCall(id='other-call', type='function', name='other_tool', arguments='{}')
+    assert output_confirmation_pending(resumed) is False
+
 
 @pytest.mark.asyncio
 async def test_output_clarify_stale_marker_without_user_input_falls_through():

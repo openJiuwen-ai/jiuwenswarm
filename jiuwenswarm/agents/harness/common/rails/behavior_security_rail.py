@@ -92,7 +92,7 @@ class BehaviorSecurityRail(DeepAgentRail):
         user_input = BaseInterruptRail()._get_user_input(ctx, tool_call_id)
         if user_input is None:
             return False
-        ctx.extra[OUTPUT_CONFIRMATION_RESUME] = True
+        ctx.extra[OUTPUT_CONFIRMATION_RESUME] = tool_call_id
         stashed = self.bridge.pop_output_stash(str(pending_event_id))
         from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
         answer = PermissionInterruptRail.parse_confirm_payload(user_input)
