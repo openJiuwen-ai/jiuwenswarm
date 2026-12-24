@@ -36,6 +36,7 @@
     "back": "Back to sign in"
   },
   "enterpriseEntry": {
+    "chooseAgent": "Select the Agent for this conversation",
     "invalidIdentity": "Identity returned no user ID.",
     "emptyTitle": "No Agent Available",
     "backToLogin": "Back to Sign in",
