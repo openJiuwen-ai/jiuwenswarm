@@ -1189,6 +1189,36 @@ health_check:
     start: 08:00
     end: 22:00
 
+# Cloud-document co-editing (co-scribe): the agent joins shared Google and Feishu
+# documents as a collaborator. Off by default. A connection needs an account with
+# edit rights on its documents: with comment rights only, the platform hides the
+# revision id and the concurrency check has nothing to compare.
+clouddoc:
+  enabled: false
+  # One connection per account (a Google service-account key or a Feishu app key).
+  # A document belongs to one connection only. The older single-connection form,
+  # a top-level credentials_file plus documents, is still read.
+  connections: []
+  # - credentials_file: ""      # key file path; an empty path leaves the connection off
+  #   documents: []             # document ids or full links
+  # direct = editing without receipts and without unattended turns; mandate (the
+  # default) = the full machinery. Any other value is read as mandate.
+  mode: mandate
+  # The working-style file read on every turn. Empty = config/clouddoc-workmode.md
+  # in the workspace; the builtin template when that file is missing.
+  workmode_file: ""
+  # Open ids of other agents in the same documents. A Feishu comment carries a bare
+  # user id with no account type, so this list is how an agent's comment is told
+  # from a person's. Google service accounts are recognised by address.
+  agent_roster: []
+  # The range rail: limits enforced in code on every write.
+  rail:
+    adjacent_budget: 200
+    # Drive cuts a quoted anchor at about 418 characters; this is the backstop.
+    max_quote_chars: 400
+    max_insert_chars: 2000
+    max_edits: 10
+
 # 执行护栏：工具循环检测与主动中断
 execution_guard:
   # cron 失控防御（issue #5018）：仅对调度 run（带调度器签发 run_token 的请求）
@@ -1627,6 +1657,22 @@ permissions:
     heartbeat_run_now: allow
     heartbeat_cancel_run: allow
     acp_chat: ask
+    # Co-scribe. Listed so the write tools ask in chat instead of taking the "*"
+    # default. An unattended turn is decided by its closed set before this table
+    # is consulted; these values apply to chat turns.
+    clouddoc_read: allow
+    clouddoc_list_comments: allow
+    clouddoc_reply_comment: allow
+    clouddoc_list_documents: allow
+    clouddoc_workmode_get: allow
+    clouddoc_batch_edit: ask
+    clouddoc_write_region: ask
+    clouddoc_add_page: ask
+    clouddoc_create_document: ask
+    clouddoc_share_document: ask
+    clouddoc_trash_document: ask
+    clouddoc_apply_for_comment: ask
+    clouddoc_workmode_edit: ask
 
   rules:
     - id: shell_allow_dir

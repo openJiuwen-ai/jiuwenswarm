@@ -493,6 +493,8 @@ from jiuwenswarm.agents.harness.team.a2x.a2x_registry_runtime import (
     register_blank_agent_if_teammate,
     resolve_a2x_config,
 )
+from jiuwenswarm.clouddoc.host.agent import CloudDocSessionTools
+from jiuwenswarm.clouddoc.host.turn import install_default_request_context
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import (
     _get_ttse_config,
@@ -947,6 +949,14 @@ _CRON_TOOL_USER_ID: ContextVar[str | None] = ContextVar(
     "cron_tool_user_id",
     default=None,
 )
+
+
+def _clouddoc_request_context() -> tuple[bool, str | None, dict[str, Any] | None]:
+    """The request binding co-scribe reads to recognise an unattended turn."""
+    return bool(_CRON_TOOL_BOUND.get()), _CRON_TOOL_CHANNEL_ID.get(), _CRON_TOOL_METADATA.get()
+
+
+install_default_request_context(_clouddoc_request_context)
 
 
 
@@ -3373,6 +3383,9 @@ class JiuWenSwarmDeepAdapter:
         self._send_file_toolkit: SendFileToolkit | None = None
         self._session_messaging_toolkit: SessionMessagingToolkit | None = None
         self._session_messaging_route_rail: SessionMessagingRouteRail | None = None
+        # Co-scribe: the session's toolkit and this turn's authorization snapshot,
+        # per adapter because the adapter itself is cached per session.
+        self._clouddoc = CloudDocSessionTools()
         self._runtime_state_write_task: asyncio.Task[None] | None = None
         self._channel_id: str | None = None
         self._is_cron_execution: bool = False
@@ -13823,6 +13836,9 @@ class JiuWenSwarmDeepAdapter:
                     "browser_runtime_security_profile": self._browser_runtime_security_profile,
                     "trusted_search_urls": None,
                     "channel_id": getattr(self, "_channel_id", ""),
+                    # An unattended cloud-document turn has nobody to answer a
+                    # prompt, so the rail decides from the turn's snapshot instead.
+                    "unattended_clouddoc": self._clouddoc.turn_snapshot,
                 },
             )
         ]
@@ -14119,6 +14135,7 @@ class JiuWenSwarmDeepAdapter:
                 .get("model_name", "gpt-4"),
                 session_id=session_id,
                 channel_id=getattr(self, "_channel_id", ""),
+                unattended_clouddoc=self._clouddoc.turn_snapshot,
             )
             if self._permission_rail is not None:
                 self._bind_skill_read_roots()
@@ -14190,6 +14207,7 @@ class JiuWenSwarmDeepAdapter:
                 "browser_runtime_security_profile": self._browser_runtime_security_profile,
                 "channel_id": getattr(self, "_channel_id", ""),
                 "session_artifact_paths": artifact_paths if smart else None,
+                "unattended_clouddoc": self._clouddoc.turn_snapshot,
             },
             trusted_search_urls=self._trusted_search_urls if smart else None,
             queue=self._root_permission_queue, answer_claimed=self._permission_dispatch.close_claimed,
@@ -17081,6 +17099,19 @@ class JiuWenSwarmDeepAdapter:
                     language=send_file_language,
                 )
 
+        # Co-scribe: refresh the turn's snapshot, close the set on an unattended
+        # turn, register the tools. Last in this refresh, and on every request, so a
+        # chat turn empties the snapshot and a session cannot carry the previous
+        # turn's authority; tools added later in the turn are closed off again by
+        # _prepare_turn_runtime.
+        self._clouddoc.update(
+            self._instance,
+            session_id,
+            config_base=config_base,
+            register=lambda tool: self._register_agent_owned_tool(tool, self._tool_owner_id()),
+            unregister=self._remove_registered_tools,
+        )
+
     def _drop_heartbeat_tools(self, channel: str) -> None:
         """把已注册的心跳工具从模型可见工具集里摘掉（渠道不支持心跳）。
 
@@ -17363,6 +17394,16 @@ class JiuWenSwarmDeepAdapter:
             ),
             bind_request=False,
         )
+
+    async def _prepare_turn_runtime(self, runtime_config: "_RuntimeConfig") -> None:
+        """Apply this turn's runtime config, then close an unattended turn's tool set.
+
+        The close comes after the whole per-request refresh, in every adapter: the
+        code adapter adds ``user_todos`` and the memory step re-adds its write tools
+        after the co-scribe refresh, and either would widen the closed set.
+        """
+        await self._update_runtime_config(runtime_config)
+        self._clouddoc.enforce_closed_set(self._instance)
 
     async def _update_runtime_config(self, runtime_config: "_RuntimeConfig") -> None:
         """Register per-request tools for current agent execution.
@@ -21520,7 +21561,7 @@ class JiuWenSwarmDeepAdapter:
         )
         AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
         try:
-            await self._update_runtime_config(
+            await self._prepare_turn_runtime(
                 self._RuntimeConfig(
                     session_id=session_id,
                     mode=mode,
@@ -22578,7 +22619,7 @@ class JiuWenSwarmDeepAdapter:
                     agent=self._instance,
                 )
 
-            await self._update_runtime_config(
+            await self._prepare_turn_runtime(
                 self._RuntimeConfig(
                     session_id=session_id,
                     mode=mode,
@@ -23018,7 +23059,7 @@ class JiuWenSwarmDeepAdapter:
         )
         AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
         try:
-            await self._update_runtime_config(
+            await self._prepare_turn_runtime(
                 self._RuntimeConfig(
                     session_id=session_id,
                     mode=mode,
