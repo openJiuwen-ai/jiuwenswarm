@@ -24,12 +24,16 @@ generated: true
 | [agent-server](#module-agent-server) |
 | [code-agent](#module-code-agent) |
 | [deploy/yuanrong](#module-deploy-yuanrong) |
+| [desktop](#module-desktop) |
 | [docker/jiuwenswarm-ee](#module-docker-jiuwenswarm-ee) |
 | [docs](#module-docs) |
 | [docs/en](#module-docs-en) |
 | [docs/zh](#module-docs-zh) |
+| [enterprise](#module-enterprise) |
 | [enterprise-language-preferences](#module-enterprise-language-preferences) |
 | [extension-runtime](#module-extension-runtime) |
+| [extension-webui](#module-extension-webui) |
+| [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -38,6 +42,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/rails/permissions](#module-jiuwenswarm-agents-harness-common-rails-permissions) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
+| [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/desktop](#module-jiuwenswarm-channels-desktop) |
@@ -45,6 +50,7 @@ generated: true
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
+| [jiuwenswarm/channels/web/frontend/src/features/trajectory](#module-jiuwenswarm-channels-web-frontend-src-features-trajectory) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/common/e2a](#module-jiuwenswarm-common-e2a) |
@@ -54,6 +60,7 @@ generated: true
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/extensions_v2](#module-jiuwenswarm-extensions_v2) |
 | [jiuwenswarm/extensions_v2/webui](#module-jiuwenswarm-extensions_v2-webui) |
+| [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/resources](#module-jiuwenswarm-resources) |
 | [jiuwenswarm/resources/agent/workspace/plugins/agent_groups/designer](#module-jiuwenswarm-resources-agent-workspace-plugins-agent_groups-designer) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
@@ -70,11 +77,15 @@ generated: true
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [model-management](#module-model-management) |
 | [observability](#module-observability) |
+| [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
+| [symphony-integration](#module-symphony-integration) |
 | [team-agent](#module-team-agent) |
+| [tests](#module-tests) |
 | [tests/unit_tests](#module-tests-unit_tests) |
 | [tests/unit_tests/agentserver](#module-tests-unit_tests-agentserver) |
+| [web-channel](#module-web-channel) |
 | [web-ui](#module-web-ui) |
 | [work-agent](#module-work-agent) |
 | [worker-dispatch](#module-worker-dispatch) |
@@ -111,6 +122,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：2026-12-15 确认 chat.params 方案，2026-12-21 确认用 ops.request.params() 读取本次请求的最终扩展参数。 |
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 
 <a id="module-agent-server"></a>
@@ -120,6 +132,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
 
 <a id="module-code-agent"></a>
 
@@ -139,6 +152,15 @@ generated: true
 |---|---|---|---|---|
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
 
+<a id="module-desktop"></a>
+
+## desktop
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261215_2310_builtin_system_plugins](F_20261215_2310_builtin-system-plugins.md) | F | 内置系统插件交付与普通插件开关迁移 | lizhiyuan | 无独立 D：沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。 |
+| [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
+
 <a id="module-docker-jiuwenswarm-ee"></a>
 
 ## docker/jiuwenswarm-ee
@@ -154,6 +176,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D_20261104_1141_npc-team-member-sessions/design.md) |
+| [F_20261120_1707_multica_acp](F_20261120_1707_multica-acp-code_multica-acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | [D-20261211-1305-multica-acp-code](../designs/proposals/D_20261211_1305_multica-acp-code/design.md) |
 
 <a id="module-docs-en"></a>
 
@@ -171,6 +194,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261213_1744_first-turn-attribution](F_20261213_1744_first-turn-attribution.md) | F | 首轮配置复用、无项目目录扫描和性能归因 | kdgmpw | 无独立 D：按用户提供的分段归因方案直接实施，延续 F_20261212_1411_first-turn-performance，保留权限、检查点和框架装配顺序。 |
 
+<a id="module-enterprise"></a>
+
+## enterprise
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_1258_enterprise-web-compact](F_20261216_1258_enterprise-web-compact.md) | F | 企业版 Web 斜杠命令目录与 /compact（批次一） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
+
 <a id="module-enterprise-language-preferences"></a>
 
 ## enterprise-language-preferences
@@ -185,8 +216,32 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261214_1520_request-method](F_20261214_1520_request-method.md) | F | request.method / ops.request.method 自定义方法分发 | 刘瑜 | 无独立 D：用户明确要求在 develop 实现自定义方法命名空间；沿用既有 EventBus 与 Ops Builder，不另设独立架构设计或审批结论。 |
+| [F_20261214_1720_session-measure](F_20261214_1720_session-measure.md) | F | session.measure / ops.session.measure 会话用量变化通知 | 刘瑜 | 无独立 D：沿用会话用量读取和 EventBus 的现有设计，增加快照变化通知与无参检查，保留旧事件。 |
+| [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：2026-12-15 确认 chat.params 方案，2026-12-21 确认用 ops.request.params() 读取本次请求的最终扩展参数。 |
+| [F_20261215_2310_builtin_system_plugins](F_20261215_2310_builtin-system-plugins.md) | F | 内置系统插件交付与普通插件开关迁移 | lizhiyuan | 无独立 D：沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。 |
+| [F_20261219_1650_webui_plugin_conflicts](F_20261219_1650_webui_plugin_conflicts.md) | F | WebUI 系统插件冲突检测与处理 | lizhiyuan | 无独立 D：沿用系统插件冲突检测设计和 S_02 管理接口，补充 WebUI 独立插件的选版、处理及发布规则。 |
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+
+<a id="module-extension-webui"></a>
+
+## extension-webui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261215_2310_builtin_system_plugins](F_20261215_2310_builtin-system-plugins.md) | F | 内置系统插件交付与普通插件开关迁移 | lizhiyuan | 无独立 D：沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。 |
+| [F_20261219_1650_webui_plugin_conflicts](F_20261219_1650_webui_plugin_conflicts.md) | F | WebUI 系统插件冲突检测与处理 | lizhiyuan | 无独立 D：沿用系统插件冲突检测设计和 S_02 管理接口，补充 WebUI 独立插件的选版、处理及发布规则。 |
+| [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
+| [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
+
+<a id="module-gateway-channel_manager-web"></a>
+
+## gateway/channel_manager/web
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261031_1139_gateway-session-e2a](F_20261031_1139_gateway-session-e2a.md) | F | Web 会话管理统一经 E2A 交由 Server 执行 | ruiqiang2 | 无独立 D：用户确认的 Gateway 解耦任务 4.1，沿用 develop 个人版现有链路，无独立设计编号。 |
 
 <a id="module-jiuwenswarm"></a>
 
@@ -194,6 +249,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261030_2018_teammate-swarmflow-adaptation](F_20261030_2018_teammate-swarmflow-adaptation.md) | F | 集群模式teammate支持swarmflow工具（jiuwenswarm 侧适配） | @xiajing | 无独立 D：本仓侧为 teammate 接入 swarmflow 的适配与硬化，无独立设计文档。 |
 | [F_20261127_1419_enterprise-swarmflow-policy](F_20261127_1419_enterprise-swarmflow-policy.md) | F | 企业Swarmflow策略接入（expert_package_template.swarmflow） | @taoliankuan123 | 无独立 D：企业最小接入设计方案（外部文档 §4.2），仓内无独立设计文档；本文档为仓内行为契约的唯一维护位置。 |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
@@ -261,6 +317,17 @@ generated: true
 |---|---|---|---|---|
 | [F_20261027_2015_bilingual-progressive-tool-discovery](F_20261027_2015_bilingual-progressive-tool-discovery.md) | F | 中英文渐进式工具发现 | MengHan18 | 无独立 D：针对 Issue 5615 后续扩展的已确认实现，未建立独立仓内设计编号 |
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
+| [F_20261116_0500_office-document-reader-tools](F_20261116_0500_office-document-reader-tools.md) | F | 补齐结构化办公文档只读工具 (read_docx 与 read_spreadsheet) | zhuxiangju | 无独立 D：补齐办公文档 Word 与 Excel/CSV 结构化只读能力的工程落地。 |
+| [F_20261116_2130_safe-archive-tools](F_20261116_2130_safe-archive-tools.md) | F | 补齐安全归档与压缩包工具集 (inspect_archive 与 extract_archive) | zhuxiangju | 无独立 D：安全高效的压缩包预览与解压工具落地，严密防范路径穿越。 |
+| [F_20261116_2200_pptx-reading-tool](F_20261116_2200_pptx-reading-tool.md) | F | read_pptx PowerPoint Presentation Reading Tool | zhuxiangju | 无独立 D：Atomic tool addition for PowerPoint presentation ingestion |
+
+<a id="module-jiuwenswarm-agents-harness-ptc"></a>
+
+## jiuwenswarm/agents/harness/ptc
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261218_1559_ptc-helper-streaming](F_20261218_1559_ptc-helper-streaming.md) | F | PTC helpers 按完成顺序流式产出 | yangzequ | D-20261217-1531-ptc-mode-design（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-agents-harness-team"></a>
 
@@ -332,6 +399,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261111_1755_team-leader-goal](F_20261111_1755_team-goal-config_team-leader-goal.md) | F | 调度模式领导目标驱动设置实施与验证 | alan_cheng | [D-20261111-1722-team-goal-config](../designs/active/D_20261111_1722_team-goal-config/design.md) |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-features-trajectory"></a>
+
+## jiuwenswarm/channels/web/frontend/src/features/trajectory
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261112_1120_goal-assessment-view](F_20261112_1120_goal-assessment-view.md) | F | Goal 评估轨迹独立展示与回放隔离 | alan_cheng | agent-core:D-20261112-1120-goal-assessment-isolation（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -416,6 +491,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261129_2306_host-plugin-panel-auto-open](F_20261129_2306_host-plugin-panel-auto-open.md) | F | 宿主主动打开右侧栏插件页签与实时阶段信号自动唤起 | kusanagima | 无独立 D：对话内经全链路源码走读后确认的小范围协议信封与前端宿主导航演进，沿用既有 F_03 / F_06 / F_08 架构扩展，无独立 D 文档。 |
+
+<a id="module-jiuwenswarm-observability"></a>
+
+## jiuwenswarm/observability
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261112_1120_goal-assessment-view](F_20261112_1120_goal-assessment-view.md) | F | Goal 评估轨迹独立展示与回放隔离 | alan_cheng | agent-core:D-20261112-1120-goal-assessment-isolation（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-resources"></a>
 
@@ -579,6 +662,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261208_0202_logs-by-service-and-agentcore-handlers](F_20261208_0202_logs-by-service-and-agentcore-handlers.md) | F | 服务日志与配置 | hh0205 | 无独立 D：服务日志的目录、格式、轮转和配置方法见日志指南。 |
 
+<a id="module-packages-ptc-v8-native"></a>
+
+## packages/ptc-v8-native
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261218_1559_ptc-helper-streaming](F_20261218_1559_ptc-helper-streaming.md) | F | PTC helpers 按完成顺序流式产出 | yangzequ | D-20261217-1531-ptc-mode-design（非本仓或待定位） |
+
 <a id="module-scripts"></a>
 
 ## scripts
@@ -587,6 +678,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
+| [F_20261120_1707_multica_acp](F_20261120_1707_multica-acp-code_multica-acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | [D-20261211-1305-multica-acp-code](../designs/proposals/D_20261211_1305_multica-acp-code/design.md) |
 | [F_20261212_1411_first-turn-performance](F_20261212_1411_first-turn-performance.md) | F | Normal、Code、Work 首轮性能优化 | kdgmpw | 无独立 D：按用户确认的十二项实测优化直接实施，沿用现有架构、部署、回执和持久化契约。 |
 | [F_20261213_1744_first-turn-attribution](F_20261213_1744_first-turn-attribution.md) | F | 首轮配置复用、无项目目录扫描和性能归因 | kdgmpw | 无独立 D：按用户提供的分段归因方案直接实施，延续 F_20261212_1411_first-turn-performance，保留权限、检查点和框架装配顺序。 |
 
@@ -597,6 +689,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+
+<a id="module-symphony-integration"></a>
+
+## symphony-integration
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261221_1527_compose-experience](F_20261221_1527_compose-experience.md) | F | 接入 Symphony 统一路由和编排经验自动执行 | lin-xiaoyu | D-20261221-1454-compose-experience（非本仓或待定位） |
 
 <a id="module-team-agent"></a>
 
@@ -606,6 +707,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+
+<a id="module-tests"></a>
+
+## tests
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
 
 <a id="module-tests-unit_tests"></a>
 
@@ -623,12 +732,25 @@ generated: true
 |---|---|---|---|---|
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
 
+<a id="module-web-channel"></a>
+
+## web-channel
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
+| [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
+
 <a id="module-web-ui"></a>
 
 ## web-ui
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261216_1258_enterprise-web-compact](F_20261216_1258_enterprise-web-compact.md) | F | 企业版 Web 斜杠命令目录与 /compact（批次一） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
+| [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+| [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
+| [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
 
 <a id="module-work-agent"></a>

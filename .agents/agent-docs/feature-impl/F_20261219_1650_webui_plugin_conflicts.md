@@ -32,6 +32,24 @@ files:
   - tests/unit_tests/extensions_v2/management/test_webui_conflicts.py
 designs: []
 design_note: 沿用系统插件冲突检测设计和 S_02 管理接口，补充 WebUI 独立插件的选版、处理及发布规则。
+path_time: '16:50'
+path_time_note: 保留原稳定 ID 和原文件名的分钟精度。
+path_date_note: 保留原文件名、稳定 ID 或正文建档日期；固定 Git 原稿见 migration_revision / migration_blob。
+path_topic: webui_plugin_conflicts
+path_date: '2026-12-19'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261219_1650_webui_plugin_conflicts.md
+  migration_revision: 334c7e38a8123a24ea4d74da7678aec4b58f1491
+  migration_blob: 3f466e3cbcb7c93858b8d5a80c8cf5c119bacb84
+  migration_sha256: 72d5e30cc83f696ca6f136b2ca2ea6f021cc40297eff5c13efdfc7f0ee8826e1
+- migration_source: .agents/agent-docs/features/F_20261219_1650_webui_plugin_conflicts.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 3f466e3cbcb7c93858b8d5a80c8cf5c119bacb84
+  migration_sha256: 72d5e30cc83f696ca6f136b2ca2ea6f021cc40297eff5c13efdfc7f0ee8826e1
+migration_source: .agents/agent-docs/features/F_20261219_1650_webui_plugin_conflicts.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: 3f466e3cbcb7c93858b8d5a80c8cf5c119bacb84
+migration_sha256: 72d5e30cc83f696ca6f136b2ca2ea6f021cc40297eff5c13efdfc7f0ee8826e1
 ---
 
 # WebUI 系统插件冲突检测与处理

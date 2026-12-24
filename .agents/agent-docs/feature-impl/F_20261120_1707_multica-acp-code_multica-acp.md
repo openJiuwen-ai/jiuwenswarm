@@ -7,6 +7,25 @@ author_email: chengshuo5@huawei.com
 modules: [scripts, docs]
 files: ["scripts/run_multica_acp.sh", "docs/en/ACP_Client_Config.md", "docs/zh/ACP插件使用.md"]
 designs: [D-20261211-1305-multica-acp-code]
+path_time: '17:07'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261120_1707_multica_acp.md 的原日期；固定
+  Git 来源见 migration_revision / migration_blob。
+path_topic: multica-acp-code_multica-acp
+path_date: '2026-11-20'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261120_1707_multica_acp.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: fabb41a22e65597e6025a7a0ba0a86640daaba77
+  migration_sha256: d6c9305b44bc99d65626ee1ef1b381bef059d44469eaa037c6b63ab7500d8026
+- migration_source: .agents/agent-docs/features/F_20261120_1707_multica_acp.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: fabb41a22e65597e6025a7a0ba0a86640daaba77
+  migration_sha256: d6c9305b44bc99d65626ee1ef1b381bef059d44469eaa037c6b63ab7500d8026
+migration_source: .agents/agent-docs/features/F_20261120_1707_multica_acp.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: fabb41a22e65597e6025a7a0ba0a86640daaba77
+migration_sha256: d6c9305b44bc99d65626ee1ef1b381bef059d44469eaa037c6b63ab7500d8026
 ---
 
 # Multica 本地 ACP 运行时接入

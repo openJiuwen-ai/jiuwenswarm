@@ -55,6 +55,25 @@ files:
   - uv.lock
 designs: []
 design_note: 沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。
+path_time: '23:10'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261215_2310_builtin_system_plugins.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: builtin-system-plugins
+path_date: '2026-12-15'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261215_2310_builtin_system_plugins.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 38f250c17665800e0183d90e3f6e554ce83bb666
+  migration_sha256: 44a37082815d9d7830d88ad890400e68afac9d43d346850bb889258699e0dc16
+- migration_source: .agents/agent-docs/features/F_20261215_2310_builtin_system_plugins.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 38f250c17665800e0183d90e3f6e554ce83bb666
+  migration_sha256: 44a37082815d9d7830d88ad890400e68afac9d43d346850bb889258699e0dc16
+migration_source: .agents/agent-docs/features/F_20261215_2310_builtin_system_plugins.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: 31b6618032c6c8b75d51cd6588a53d2656275ccb
+migration_sha256: 577d0ccbc456e00af30d83cedd249883436e51275b317b7c755f14b036d2f58c
 ---
 
 # 内置系统插件交付与普通插件开关迁移

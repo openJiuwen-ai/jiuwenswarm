@@ -34,6 +34,10 @@ files:
   - tests/unit_tests/server/test_handler_dispatch_agents.py
 designs: []
 design_note: 无独立 D：按需求实施。
+migration_source: .agents/agent-docs/features/F_20261216_1258_enterprise-web-compact.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: cc5484353fe0922b1c68a9f0bd3b9b9c213652cf
+migration_sha256: 45d3790547c3a8c98d4a8dc5b397fcffbaadabad7794b56634852795fe6a56a5
 ---
 
 # 企业版 Web 斜杠命令目录与 /compact（批次一）

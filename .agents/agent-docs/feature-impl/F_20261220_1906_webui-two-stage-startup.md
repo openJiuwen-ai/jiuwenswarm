@@ -17,6 +17,10 @@ files:
   - scripts/build-electron-exe.ps1
 designs: []
 design_note: 按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。
+migration_source: .agents/agent-docs/features/F_20261220_1906_webui-two-stage-startup.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: e15617e262d7e1654e5b001e1978ff71538fe3cc
+migration_sha256: ef3fae75a9a4bb861686a5ddc2db09d232e1e5ad286d76a8ed681dfe6c721681
 ---
 
 # 桌面与 Web 的两阶段启动

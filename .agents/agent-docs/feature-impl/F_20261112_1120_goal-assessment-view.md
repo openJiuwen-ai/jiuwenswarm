@@ -17,6 +17,25 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/trajectory/trajectory/model.ts
   - jiuwenswarm/channels/web/frontend/src/features/trajectory/client/TrajectoryExplorer.tsx
 designs: [agent-core:D-20261112-1120-goal-assessment-isolation]
+path_time: '11:20'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261112_1120_goal-assessment-view.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: goal-assessment-view
+path_date: '2026-11-12'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261112_1120_goal-assessment-view.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: b0eb3d364385b3fb34002bfe64dc2322bd72f81f
+  migration_sha256: c1dfc058aee0a5023b551de27bdc42180729fadcba50a63bc1eab4fd2aa7277c
+- migration_source: .agents/agent-docs/features/F_20261112_1120_goal-assessment-view.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: b0eb3d364385b3fb34002bfe64dc2322bd72f81f
+  migration_sha256: c1dfc058aee0a5023b551de27bdc42180729fadcba50a63bc1eab4fd2aa7277c
+migration_source: .agents/agent-docs/features/F_20261112_1120_goal-assessment-view.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: b0eb3d364385b3fb34002bfe64dc2322bd72f81f
+migration_sha256: c1dfc058aee0a5023b551de27bdc42180729fadcba50a63bc1eab4fd2aa7277c
 ---
 
 # Goal 评估轨迹独立展示与回放隔离

@@ -26,6 +26,10 @@ files:
   - docs/zh/Symphony-技能编排与分发.md
 designs: [D-20261221-1454-compose-experience]
 design_note: 跨仓设计由 agent-core 维护。
+migration_source: .agents/agent-docs/features/F_20261221_1527_compose-experience.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: f64468a74d7c5a399051aa402cddbaea28839414
+migration_sha256: cf4b51ba2a5d5fb3d6c88d505875f6d27ed69969531b4e5244f274072f283149
 ---
 
 # 接入 Symphony 统一路由和编排经验自动执行
