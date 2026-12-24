@@ -269,7 +269,7 @@ class McpManagement:
             "name": name,
             # Missing key keeps the historical default (enabled); an explicit
             # null stays disabled, matching the old bool() semantics.
-            "enabled": coerce_config_bool(merged.get("enabled", True), False),
+            "enabled": coerce_config_bool(merged.get("enabled", True), True),
             "transport": transport,
         }
         if transport == "stdio":
@@ -498,7 +498,7 @@ class McpManagement:
                         logger.debug(
                             "[command.mcp] show tool_count from ToolMgr failed: %s", exc
                         )
-                    if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
+                    if tool_count == 0 and coerce_config_bool(item.get("enabled", True), True):
                         try:
                             tools = await host._fetch_mcp_tools_from_config(item)
                             tool_count = len(tools)
@@ -518,7 +518,7 @@ class McpManagement:
                     enabled_items = [
                         host._mask_sensitive_fields(item)
                         for item in get_mcp_servers()
-                        if coerce_config_bool(item.get("enabled", True), False)
+                        if coerce_config_bool(item.get("enabled", True), True)
                     ]
                     resp = AgentResponse(
                         request_id=request.request_id,
@@ -529,7 +529,7 @@ class McpManagement:
             elif action == "add":
                 server_payload = host._normalize_mcp_add_payload(params)
                 pre_check_failed = False
-                if coerce_config_bool(server_payload.get("enabled", True), False):
+                if coerce_config_bool(server_payload.get("enabled", True), True):
                     _need_pre_check = False
                     _transport = (
                         str(server_payload.get("transport", "") or "").strip().lower()
@@ -587,7 +587,7 @@ class McpManagement:
                 try:
                     old_item = get_mcp_server_config(name)
                     if old_item is not None:
-                        old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
+                        old_enabled = coerce_config_bool(old_item.get("enabled", True), True)
                 except Exception:
                     old_enabled = None
                 item = set_mcp_server_enabled(name, enabled)
@@ -660,7 +660,7 @@ class McpManagement:
             elif action == "update":
                 normalized = host._normalize_mcp_update_payload(params)
                 pre_check_failed = False
-                if coerce_config_bool(normalized.get("enabled", True), False):
+                if coerce_config_bool(normalized.get("enabled", True), True):
                     _transport = (
                         str(normalized.get("transport", "") or "").strip().lower()
                     )
@@ -757,7 +757,7 @@ class McpManagement:
                 if not tools_info:
                     try:
                         config_entry = get_mcp_server_config(name)
-                        if config_entry and coerce_config_bool(config_entry.get("enabled", True), False):
+                        if config_entry and coerce_config_bool(config_entry.get("enabled", True), True):
                             tools_info = await host._fetch_mcp_tools_from_config(
                                 config_entry
                             )

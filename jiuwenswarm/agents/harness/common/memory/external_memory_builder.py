@@ -109,7 +109,7 @@ def _build_mem0_provider(ext_cfg: Dict[str, Any]):
     agent_id = mem0_cfg.get("agent_id") or os.environ.get("MEM0_AGENT_ID", "jiuwenswarm")
     # Missing key keeps the provider default (True); an explicit null stays
     # disabled, matching the pre-coerce bool() semantics.
-    rerank = coerce_config_bool(mem0_cfg.get("rerank", True), False)
+    rerank = coerce_config_bool(mem0_cfg.get("rerank", True), True)
 
     provider = Mem0MemoryProvider(
         api_key=api_key,
@@ -244,7 +244,7 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
     mode = str(j_cfg.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "server")).strip().lower()
     tenant_id = j_cfg.get("tenant_id") or os.environ.get("JIUWEN_MEMORY_TENANT_ID", "default")
     user_id = j_cfg.get("user_id") or os.environ.get("JIUWEN_MEMORY_USER_ID", "")
-    infer_turns = coerce_config_bool(j_cfg.get("infer_turns", True), False)
+    infer_turns = coerce_config_bool(j_cfg.get("infer_turns", True), True)
     save_assistant_turns = coerce_config_bool(j_cfg.get("save_assistant_turns", False), False)
 
     if mode == "sdk":
