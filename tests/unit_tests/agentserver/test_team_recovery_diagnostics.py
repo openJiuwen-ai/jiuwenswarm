@@ -44,7 +44,8 @@ def stall_sampler(monkeypatch, tmp_path):
         diagnostics.disable_worker_diagnostics()
 
 
-def test_diagnostic_storage_error_does_not_break_worker_heartbeat(monkeypatch, stall_sampler):
+@pytest.mark.parametrize("error", [OSError, TypeError, MemoryError])
+def test_diagnostic_storage_error_does_not_break_worker_heartbeat(monkeypatch, stall_sampler, error):
     attempts = []
     finished = threading.Event()
 
@@ -52,7 +53,7 @@ def test_diagnostic_storage_error_does_not_break_worker_heartbeat(monkeypatch, s
         attempts.append(threading.current_thread())
         finished.set()
         if len(attempts) == 1:
-            raise OSError("disk unavailable")
+            raise error("sample failed")
 
     monkeypatch.setattr(stall_sampler.faulthandler, "dump_traceback", unavailable)
     for _ in range(2):
@@ -60,6 +61,24 @@ def test_diagnostic_storage_error_does_not_break_worker_heartbeat(monkeypatch, s
         stall_sampler.arm_stall_dump(beat_age=0.0)
         assert finished.wait(3)
     assert attempts == [stall_sampler._stall_thread] * 2
+
+
+@pytest.mark.parametrize("stale_reference", [False, True])
+def test_stall_sampler_restarts_after_early_exit(monkeypatch, stall_sampler, stale_reference):
+    with monkeypatch.context() as patch:
+        patch.setattr(stall_sampler, "_watch_stalls", lambda: None)
+        with stall_sampler._stall_changed:
+            stall_sampler.arm_stall_dump()
+            stopped = stall_sampler._stall_thread
+        stopped.join(timeout=3)
+    assert stall_sampler._stall_thread is None
+    if stale_reference:
+        monkeypatch.setattr(stall_sampler, "_stall_thread", stopped)
+
+    captured = threading.Event()
+    monkeypatch.setattr(stall_sampler.faulthandler, "dump_traceback", lambda **kwargs: captured.set())
+    stall_sampler.arm_stall_dump(beat_age=0.0)
+    assert captured.wait(3)
 
 
 def test_stall_dump_is_synchronous_one_shot_and_rearmable(monkeypatch, stall_sampler):
@@ -110,10 +129,14 @@ def test_shutdown_does_not_reuse_a_descriptor_during_a_slow_dump(monkeypatch, st
         stall_sampler.disable_worker_diagnostics()
         assert output.closed
         assert sampler.is_alive()
+        stall_sampler.enable_worker_diagnostics()
+        stall_sampler.arm_stall_dump()
+        replacement = stall_sampler._stall_thread
     finally:
         resume.set()
         sampler.join(timeout=3)
     assert not sampler.is_alive()
+    assert stall_sampler._stall_thread is replacement
     assert Path(output.name).read_bytes().endswith(b"sample complete")
 
 
