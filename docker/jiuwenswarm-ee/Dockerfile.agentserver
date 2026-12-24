@@ -15,6 +15,9 @@ ARG AGENT_SECURITY_REPOS=https://gitcode.com/openJiuwen/agent-security.git
 ARG AGENT_SECURITY_COMMIT
 ARG AGENT_GATEWAY_REPOS=https://gitcode.com/openJiuwen/agent-gateway.git
 ARG AGENT_GATEWAY_BRANCH=develop
+# EE needs collective member removal and explicit daily writes.
+ARG AGENT_MEMORY_REPOS=https://gitcode.com/openJiuwen/agent-memory.git
+ARG AGENT_MEMORY_COMMIT=54fa543c0f0bf6e82b21218d5339dadbe413b271
 ARG PIP_EXTRA_ARGS="-i https://mirrors.aliyun.com/pypi/simple/"
 
 # 业务用户 app(1000)
@@ -37,27 +40,16 @@ RUN chgrp -R 0 /app/jiuwenswarm && chmod -R g+rwX /app/jiuwenswarm
 # "openjiuwen @ git+AGENT_CORE_*" 静默丢掉，镜像构建成功但运行期
 # ModuleNotFoundError: No module named 'openjiuwen'。
 # 不匹配 openjiuwen-computeruse / openjiuwen-runtime-*（后面紧跟 -）。
-RUN sed -E -i \
-    -e '/^[[:space:]]*"openjiuwen(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*"e2a(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*"openjiuwen-e2a(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*"openjiuwen-security(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*"openjiuwen-runtime-foundation(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*"openjiuwen-runtime-management(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*"agent-gateway(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*openjiuwen[[:space:]]*=/d' \
-    -e '/^[[:space:]]*e2a[[:space:]]*=/d' \
-    -e '/^[[:space:]]*openjiuwen-e2a[[:space:]]*=/d' \
-    -e '/^[[:space:]]*openjiuwen-security[[:space:]]*=/d' \
-    -e '/^[[:space:]]*openjiuwen-runtime-foundation[[:space:]]*=/d' \
-    -e '/^[[:space:]]*openjiuwen-runtime-management[[:space:]]*=/d' \
-    -e '/^[[:space:]]*agent-gateway[[:space:]]*=/d' \
-    pyproject.toml \
- && if grep -Eq '^[[:space:]]*("(openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen-security|openjiuwen|e2a|agent-gateway)(\[|"| @ |[>=<!~;])|(openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen-security|openjiuwen|e2a|agent-gateway)[[:space:]]*=)' pyproject.toml; then \
-      echo "[docker] pyproject 仍钉着 CLI 注入包（openjiuwen/e2a|openjiuwen-e2a|openjiuwen-security/runtime-*/agent-gateway），构建参数会被 uv 丢掉" >&2; \
-      grep -nE 'openjiuwen|e2a|agent-gateway' pyproject.toml >&2 || true; \
-      exit 1; \
-    fi
+# Only strip single '=' source assignments. Leave unquoted '==' pins for the guard.
+RUN CLI_PACKAGES='openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen-security|openjiuwen|e2a|agent-gateway|JiuwenMemory' \
+    && sed -E -i \
+        -e "/^[[:space:]]*\"($CLI_PACKAGES)(\\[|\"| @ |[>=<!~;])/Id" \
+        -e "/^[[:space:]]*($CLI_PACKAGES)[[:space:]]*=[^=]/Id" \
+        pyproject.toml \
+    && if grep -Eino "^[[:space:]]*[\"']?($CLI_PACKAGES)(\\[|[\"']|[[:space:]]*[@>=<!~;])" pyproject.toml >&2; then \
+         echo "[docker] pyproject 仍钉着 CLI 注入包，构建参数会被 uv 丢掉或造成 URL 冲突" >&2; \
+         exit 1; \
+       fi
 RUN if [ -f packages/jiuwenclaw-ee/gateway/extensions/runtime_management_extension/pyproject.toml ]; then \
         sed -i '/openjiuwen_runtime_management/d' packages/jiuwenclaw-ee/gateway/extensions/runtime_management_extension/pyproject.toml; \
     fi
@@ -102,6 +94,7 @@ RUN fetch_source() { \
         "openjiuwen-runtime-foundation @ git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=foundation" \
         "openjiuwen-runtime-management @ git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=management" \
         /tmp/build/agent-gateway \
+        "JiuwenMemory @ git+${AGENT_MEMORY_REPOS}@${AGENT_MEMORY_COMMIT}" \
         "rich>=13.7.0" \
         ${PIP_EXTRA_ARGS} \
     && rm -rf /tmp/build
