@@ -1,43 +1,41 @@
-# manifest.json 字段规范
+# Agent template manifest
 
-manifest 是整个 agent 模板包的总清单，声明包的元信息、组件路径和展示字段。加载器读它来定位各组件。
+The loader uses `manifest.json` to locate the expert's components. The expert list and details page use the display fields.
 
+## Top-level fields
 
-## 顶层字段
+Every field below is required except `skills`, `tools` and `rails`. For bilingual objects, supply both `en` and `zh`.
 
-| 字段               | 类型 | 必填 | 说明 |
-|------------------|------|----|------|
-| `version`        | string | 是  | 版本号。`create` 固定 `"1.0.0"` |
-| `package_type`    | string | 是  | 固定 `"agent_template"` |
-| `name`            | string | 是  | 唯一标识，必须等于包目录名（agent-name，kebab-case） |
-| `description`     | string | 是  | 专家包的一句话描述 |
-| `persona`        | `{dir}` | 是  | persona 目录相对路径，固定 `{"dir": "./persona"}` |
-| `skills`         | array | 否  | 每项 `{"dir": "./skills/<name>", "mode": "all"}`。无则**整段省略** |
-| `tools`          | array | 否  | 每项见下方「tools / rails 条目」。无则**整段省略** |
-| `rails`          | array | 否  | 每项见下方「tools / rails 条目」。无则**整段省略** |
-| `display_name`    | `{en, zh}` | 是  | 专家列表/详情页标题 |
-| `display_description` | `{en, zh}` | 是  | 能力介绍；中文**建议** 40-50 字（非强制，偏离时 validate 仅 warning，不阻塞 register） |
-| `category`       | string | 是  | 专家分类；用于列表页筛选，见下方「category 取值」 |
-| `avatar`         | string | 是  | 头像路径；本 skill **固定写空字符串** `""`，不生成 `avatars/` 目录 |
-| `source`         | string | 是  | 来源标识，**固定** `"local"` |
-| `default_init_input` | `{en, zh}` | 是  | 首次对话引导语，须与 `quick_inputs` 第一条一致 |
-| `tags`           | `[{en,zh}]` | 是  | 擅长领域标签，固定 3 个 |
-| `quick_inputs`    | `[{en,zh}]` | 是  | 推荐提示词，固定 3 个 |
+| Field | Type | Requirement |
+| --- | --- | --- |
+| `version` | string | Start at `"1.0.0"`. Leave updates to `register_template.py --bump`. |
+| `package_type` | string | Always `"agent_template"`. |
+| `name` | string | Unique kebab-case ID identical to the package directory name. |
+| `description` | string | One sentence describing the expert. |
+| `persona` | object | Use `{"dir": "./persona"}`. |
+| `skills` | array | One entry per skill, e.g. `{"dir": "./skills/<name>", "mode": "all"}`. |
+| `tools`, `rails` | arrays | See the component entries below. |
+| `display_name` | bilingual object | Expert title in the list and details page. |
+| `display_description` | bilingual object | Describe the capabilities. Aim for 40–50 Chinese characters in `zh`. A length warning alone does not block registration. |
+| `category` | string | One category identifier for list filtering. |
+| `avatar` | string | Always `""`. Do not create an `avatars/` directory. |
+| `source` | string | Always `"local"`. |
+| `default_init_input` | bilingual object | First conversation prompt. Must match `quick_inputs[0]` exactly in both languages. |
+| `tags` | array of bilingual objects | Exactly three areas of expertise. |
+| `quick_inputs` | array of bilingual objects | Exactly three suggested prompts. |
 
-> `persona` **必填**。`skills` / `tools` / `rails` 没生成对应文件就**整段省略**，不要留空数组 `[]`，也不要声明指向不存在的路径。
+Declare only paths that exist in the package. Omit each unused component field entirely, including its empty array. Never generate or declare `agent_card`, `model`, `mcps` or `subagents`.
 
-> **本 skill 禁止生成或声明**：`agent_card`、`model`、`mcps`、`subagents`。
+## Tool and rail entries
 
-## tools / rails 条目
+Each entry needs all four fields. The loader uses `file` and `class`. The details page uses the two display fields for the capability card.
 
-声明了 `tools[]` / `rails[]` 时，**每一项**除加载字段外必须带前端展示字段（详情页能力卡片用）。加载器只消费 `file`/`class`，展示字段不影响热加载。
-
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|----|------|
-| `file` | string | 是 | 包内相对路径，如 `tools/<name>_tool.py` / `rails/<name>_rail.py` |
-| `class` | string | 是 | PascalCase，与 `.py` 中类名完全一致 |
-| `display_name` | `{en, zh}` | 是 | 卡片标题；优先与 `ToolCard.name` / rail 逻辑名一致（如 `content_analyzer`） |
-| `display_description` | `{en, zh}` | 是 | 卡片简介，中英各一句，说明用途 |
+| Field | Value |
+| --- | --- |
+| `file` | Package-relative file path such as `tools/<name>_tool.py` or `rails/<name>_rail.py`. |
+| `class` | PascalCase class name exactly as defined in the Python file. |
+| `display_name` | Bilingual title. Prefer the `ToolCard.name` or the rail's logical name. |
+| `display_description` | One sentence in each language explaining what the component does. |
 
 ```json
 {
@@ -51,31 +49,29 @@ manifest 是整个 agent 模板包的总清单，声明包的元信息、组件�
 }
 ```
 
-> **skills 不要写 `display_name` / `display_description`**：技能卡片名与简介来自各目录 `SKILL.md` frontmatter 的 `name` / `description`。
+Do not put `display_name` or `display_description` in a `skills[]` entry. The skill card uses `name` and `description` from that skill's `SKILL.md` frontmatter.
 
-## category 取值
+## Category
 
-`category` 为**单语字符串**，按专家领域择一，常用值：
+Choose one identifier. Use `Others` if none applies.
 
-| 值 | 适用场景 |
-|----|----------|
-| `Design` | 内容创作、视觉/文案、策划类 |
-| `Engineering` | 代码、架构、工程效率类 |
-| `Life` | 健康、生活、个人成长类 |
-| `IndustryConsultant` | 垂直行业顾问（如职场教练、法务、财务） |
+| Identifier | Typical use |
+| --- | --- |
+| `Design` | Content creation, visual design, copywriting and planning |
+| `Engineering` | Coding, architecture and engineering productivity |
+| `Life` | Health, daily life and personal growth |
+| `IndustryConsultant` | Specialist advice such as career coaching, legal or financial guidance |
 
-无合适枚举时直接使用 `Others`。
+## Minimal manifest
 
-## 最小模板
-
-`init_template.py` 生成展示字段 + persona 骨架（带 `[TODO]`）。`skills` / `tools` / `rails` 在填充阶段按需追加。
+The initializer creates the display fields and persona skeleton with `[TODO]` placeholders. Replace all placeholders before validation. Add optional components only after creating their files. Replace the first prompt and the initial prompt with exactly the same text for each language.
 
 ```json
 {
   "version": "1.0.0",
   "package_type": "agent_template",
   "name": "{agent-name}",
-  "description": "{一句话描述}",
+  "description": "{One-sentence description}",
   "persona": {
     "dir": "./persona"
   },
@@ -100,17 +96,9 @@ manifest 是整个 agent 模板包的总清单，声明包的元信息、组件�
     { "en": "{Tag3 EN}", "zh": "{标签3}" }
   ],
   "quick_inputs": [
-    { "en": "{Prompt1 EN}", "zh": "{提示词1}" },
+    { "en": "{English prompt}", "zh": "{中文引导语}" },
     { "en": "{Prompt2 EN}", "zh": "{提示词2}" },
     { "en": "{Prompt3 EN}", "zh": "{提示词3}" }
   ]
 }
 ```
-
-
-## 关键约束
-
-1. **`name` = 包目录名**
-2. **路径诚实**：`skills` / `tools` / `rails` 只声明已落盘路径；无则整段省略，禁止 `[]`
-3. **`default_init_input` 与 `quick_inputs[0]` 中英逐字一致**
-4. **填充后不得残留 `[TODO]`**
