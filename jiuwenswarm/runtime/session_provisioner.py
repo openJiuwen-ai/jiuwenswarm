@@ -17,10 +17,12 @@ import logging
 import os
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
+
+from agent_gateway.common.mode_matrix import is_team_mode
 
 from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation
@@ -30,6 +32,7 @@ from jiuwenswarm.runtime.app_role import (
     is_npc_session,
     normalize_execution_profile,
     normalize_npc_team,
+    normalize_role_selection,
 )
 from jiuwenswarm.runtime.session_delete import (
     TEAM_DELETION_GATE,
@@ -126,6 +129,7 @@ def _stored_profile_conflicts(
     role_instructions: str,
     npc_team: dict[str, Any] | None,
     npc_session: bool,
+    role_selection: dict[str, list[str]],
 ) -> bool:
     """Report whether a stored session profile differs from the requested one."""
     stored_identity = (
@@ -134,7 +138,10 @@ def _stored_profile_conflicts(
         normalize_npc_team(stored.get("npc_team")),
         is_npc_session(stored),
     )
-    return stored_identity != (execution_profile, role_instructions, npc_team, npc_session)
+    return (
+        stored_identity != (execution_profile, role_instructions, npc_team, npc_session)
+        or stored.get("role_selection", {}) != role_selection
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -175,6 +182,8 @@ class SessionCreateInput:
     role_instructions: str = ""
     npc_team: dict[str, Any] | None = None
     role_tools: list[str] | None = None
+    role_mcp: list[str] | None = None
+    role_app_instance: dict[str, str] | None = field(default=None, repr=False)
     npc_session: bool = False
 
     def __post_init__(self) -> None:
@@ -313,10 +322,11 @@ class SessionProvisionError(RuntimeError):
     include both coded validation failures and uncoded internal failures.
     """
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    def __init__(self, message: str, *, code: str | None = None, detail_key: str | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
+        self.detail_key = detail_key
 
 
 class SessionProvisionState(str, Enum):
@@ -686,8 +696,39 @@ class RuntimeSessionProvisioner:
                     provision_input.execution_profile, provision_input.role_instructions,
                 )
                 npc_team: dict[str, Any] | None = None
-                if provision_input.role_tools:
-                    raise ValueError("tools are not supported by app_role sessions")
+                try:
+                    role_selection = normalize_role_selection(provision_input.role_tools, provision_input.role_mcp)
+                    use_defaults = (
+                        execution_profile == APP_ROLE_PROFILE
+                        and provision_input.role_app_instance is not None
+                        and provision_input.role_mcp is None
+                    )
+                    supports_defaults = (
+                        provision_input.npc_team is None or provision_input.mode == "team"
+                        or is_team_mode(provision_input.mode)
+                    )
+                    if use_defaults and supports_defaults:
+                        from jiuwenswarm.extensions.app_market.app_mcp import role_defaults
+
+                        role_selection.update(role_defaults(provision_input.user_id, provision_input.role_app_instance))
+                    elif provision_input.role_app_instance is not None and any(
+                        name.startswith("app:") for name in role_selection.get("mcp", [])
+                    ):
+                        from jiuwenswarm.extensions.app_market.app_mcp import bind_role
+
+                        role_selection["app_instance"] = bind_role(
+                            provision_input.user_id, provision_input.role_app_instance,
+                        )
+                except ValueError as exc:
+                    raise SessionProvisionError(
+                        str(exc), code="BAD_REQUEST", detail_key="appMarket.roleSelectionInvalid",
+                    ) from exc
+                if role_selection and execution_profile != APP_ROLE_PROFILE:
+                    raise SessionProvisionError(
+                        "tool selection requires app_role",
+                        code="BAD_REQUEST",
+                        detail_key="appMarket.roleSelectionInvalid",
+                    )
                 if execution_profile == "app_role":
                     npc_team = normalize_npc_team(provision_input.npc_team)
                 elif provision_input.npc_team is not None:
@@ -763,10 +804,10 @@ class RuntimeSessionProvisioner:
                         code="CONFLICT",
                     )
                 persist_session = stored_persist
-                for field in ("project_id", "project_dir", "work_mode", "mode"):
-                    value = existing_metadata.get(field)
+                for key in ("project_id", "project_dir", "work_mode", "mode"):
+                    value = existing_metadata.get(key)
                     if isinstance(value, str):
-                        params[field] = value.strip()
+                        params[key] = value.strip()
                 params["cwd"] = str(existing_metadata.get("project_dir") or "")
             elif explicit_tui_session and not self._uses_projectless_workspace(
                 params, channel_id
@@ -874,7 +915,14 @@ class RuntimeSessionProvisioner:
             if ptc_gate_failure is not None:
                 gate_code, gate_message = ptc_gate_failure
                 raise SessionProvisionError(gate_message, code=gate_code)
+            from jiuwenswarm.enterprise import is_enterprise
+
             if execution_profile == APP_ROLE_PROFILE and is_swarm:
+                if role_selection and is_enterprise():
+                    raise SessionProvisionError(
+                        "app_role Team does not support tool selection", code="BAD_REQUEST",
+                        detail_key="appMarket.roleSelectionInvalid",
+                    )
                 from agent_gateway.common.mode_matrix import NEW_TEAM_CODE_NORMAL, NEW_TEAM_WORK_NORMAL
                 from openjiuwen.agent_teams.constants import RESERVED_MEMBER_NAMES
 
@@ -960,7 +1008,6 @@ class RuntimeSessionProvisioner:
                 if not create_token:
                     raise SessionProvisionError("create_token is required")
                 from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
-                from jiuwenswarm.enterprise import is_enterprise
 
                 chosen = provision_input.permissions_profile
                 permission_session = (
@@ -985,6 +1032,7 @@ class RuntimeSessionProvisioner:
                     execution_profile=execution_profile,
                     role_instructions=role_instructions,
                     npc_team=npc_team,
+                    role_selection=role_selection,
                     npc_session=npc_session,
                     **({"mode": NORMAL_MODE} if canonical_mode == NORMAL_MODE else {}),
                     **({"moa_enabled": True} if moa_enabled else {}),
@@ -1003,14 +1051,14 @@ class RuntimeSessionProvisioner:
             if metadata_exists and explicit_tui_session:
                 stored_profile = get_session_metadata(session_id)
                 if _stored_profile_conflicts(
-                    stored_profile, execution_profile, role_instructions, npc_team, npc_session,
+                    stored_profile, execution_profile, role_instructions, npc_team, npc_session, role_selection,
                 ):
                     raise SessionProvisionError("session execution profile cannot change")
             if metadata_exists and not explicit_tui_session:
                 self._agent_manager.activate_session_prewarm(session_id)
                 stored = get_session_metadata(session_id)
                 if _stored_profile_conflicts(
-                    stored, execution_profile, role_instructions, npc_team, npc_session,
+                    stored, execution_profile, role_instructions, npc_team, npc_session, role_selection,
                 ):
                     raise SessionProvisionError("create_token conflicts with the session execution profile")
                 result = SessionCreateResult(
@@ -1110,6 +1158,7 @@ class RuntimeSessionProvisioner:
                         execution_profile=execution_profile,
                         role_instructions=role_instructions,
                         npc_team=npc_team,
+                        role_selection=role_selection,
                         npc_member_sessions=member_sessions,
                         npc_session=npc_session,
                         permission_selection=permission_selection,
@@ -1348,8 +1397,6 @@ class RuntimeSessionProvisioner:
         previous_session_id: str,
         params: dict[str, object],
     ) -> tuple[SessionLifecycleTarget, SessionLifecycleTarget | None]:
-        from agent_gateway.common.mode_matrix import is_team_mode
-
         mode = str(params.get("mode") or "agent.plan")
         target_is_team = bool(params.get("team")) or is_team_mode(mode)
         target = SessionLifecycleTarget(
@@ -1506,7 +1553,6 @@ class RuntimeSessionProvisioner:
                 code="BAD_REQUEST",
             )
 
-        from agent_gateway.common.mode_matrix import is_team_mode
         from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
         _, _, resolved_mode = resolve_agent_request_mode(provision_input.mode)
@@ -1891,7 +1937,6 @@ class RuntimeSessionProvisioner:
         if checkpoint_error is not None:
             return checkpoint_error
 
-        from agent_gateway.common.mode_matrix import is_team_mode
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
         )
@@ -2253,7 +2298,6 @@ class RuntimeSessionProvisioner:
         *,
         binding_session_ids: tuple[str, ...],
     ) -> list[str]:
-        from agent_gateway.common.mode_matrix import is_team_mode
         from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,

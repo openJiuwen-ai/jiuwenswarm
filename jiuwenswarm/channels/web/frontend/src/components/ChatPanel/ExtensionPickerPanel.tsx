@@ -464,7 +464,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
                 />
                 <ItemDescCell text={connector.description ?? undefined} handlers={tooltipHandlers}>
                   <div className="chat-skill-select__item-name">
-                    {connector.displayName}
+                    <span className="truncate">{connector.displayName}</span>
                     {isPreset ? (
                       <span className="chat-extension-picker__preset-tag">
                         {t('connectorMarket.filters.preset', { defaultValue: '预置' })}

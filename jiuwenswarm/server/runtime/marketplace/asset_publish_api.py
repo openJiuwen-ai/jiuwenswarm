@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
+import shutil
 from pathlib import Path
 import re
 from typing import Callable
@@ -21,6 +23,7 @@ from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
 from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
+from jiuwenswarm.extensions.app_market.instructions import claim_pack, pack_binding, read_instructions
 
 from .asset_package_builder import PackageBuildError
 from .asset_publish_adapters import PublishValidationError
@@ -520,7 +523,7 @@ class AssetPublishAPI:
                 }
                 if kind == "app":
                     # Accept the flag sent by older publishers. The package always requires a project.
-                    allowed_fields.add("requires_project")
+                    allowed_fields.update({"requires_project", "pack_job_id"})
                 if set(metadata) - allowed_fields:
                     raise PublishAPIError("INVALID_METADATA")
                 version = metadata.get("version", "")
@@ -550,11 +553,25 @@ class AssetPublishAPI:
                 }
                 package_metadata["force"] = force
                 if isinstance(source, AppManifest):
+                    instructions = read_instructions(Path(source.work_dir), "PACK.md")
+                    job_id = package_metadata.pop("pack_job_id", None)
+                    root = Path(source.work_dir)
+                    if job_id is not None:
+                        if not instructions:
+                            raise PublishAPIError("INVALID_PACKAGE")
+                        binding = pack_binding(local_id, source.owner_id, root, instructions["digest"])
+                        root = claim_pack(get_app_market_dir(), job_id, binding)
+                    elif instructions is not None:
+                        return {"pack_instructions": instructions}
                     package_metadata["app_entry"] = source.page_entry_path or "index.html"
                     package_metadata["app_permissions"] = source.permissions
-                    prepared = await self.service.prepare_snapshot(
-                        scope, local_id, identity, package_metadata, Path(source.work_dir),
-                    )
+                    try:
+                        prepared = await self.service.prepare_snapshot(
+                            scope, local_id, identity, package_metadata, root,
+                        )
+                    finally:
+                        if job_id is not None:
+                            await asyncio.to_thread(shutil.rmtree, root.parent, ignore_errors=True)
                 else:
                     prepared = await self.service.prepare(scope, local_id, identity, package_metadata)
                 version_conflict = not force and any(

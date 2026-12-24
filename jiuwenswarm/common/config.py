@@ -4464,6 +4464,15 @@ def get_mcp_server_config(name: str) -> dict[str, Any] | None:
     for item in get_mcp_servers():
         if str(item.get("name", "")).strip() == target:
             return item
+    if target.startswith("jwapp_"):
+        from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
+
+        try:
+            resolve = getattr(provider("mcp_registry"), "app_server_entry", None)
+        except ExternalProviderUnregistered:
+            return None
+        if resolve:
+            return resolve(target)
     return None
 
 

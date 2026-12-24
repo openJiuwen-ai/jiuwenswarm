@@ -230,6 +230,21 @@ def _inventory_statuses(
     return statuses
 
 
+def selectable_mcp_names() -> list[str]:
+    """Return only names of configured MCP hosts, never commands or credentials."""
+    servers, state = _read_inventory(_load_config_servers, _load_runtime_state)
+    statuses = _inventory_statuses(servers, state)
+    records = state.get("mcp", {})
+    selectable = []
+    for name, status in statuses.items():
+        if status != McpReferenceStatus.READY:
+            continue
+        record = records.get(name)
+        if record is None or any(record.get(key) for key in ("transport", "url", "command")):
+            selectable.append(name)
+    return sorted(selectable)
+
+
 def validate_mcp_references(
     references: Iterable[str],
     *,

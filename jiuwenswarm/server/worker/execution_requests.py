@@ -3519,6 +3519,7 @@ class ExecutionRequests:
 
             runtime = self._execution_runtime()
             await runtime.start()
+            is_app_role = params.get("execution_profile") == "app_role"
             prepared = await runtime.prepare_session_create(
                 SessionCreateInput(
                     channel_id=channel_id,
@@ -3560,6 +3561,8 @@ class ExecutionRequests:
                     role_instructions=params.get("role_instructions", ""),
                     npc_team=params.get("npc_team"),
                     role_tools=params.get("tools"),
+                    role_mcp=params.get("mcp") if is_app_role else None,
+                    role_app_instance=params.get("app_instance") if is_app_role else None,
                     npc_session=params.get("npc_session", False),
                 )
             )
@@ -3634,6 +3637,8 @@ class ExecutionRequests:
             if response_delivered:
                 return
             payload = {"error": str(error)}
+            if error.detail_key:
+                payload["detail_key"] = error.detail_key
             if error.code is not None:
                 payload["code"] = error.code
             response = AgentResponse(

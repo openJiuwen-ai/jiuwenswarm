@@ -20,12 +20,14 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise.edition import is_enterprise
 
 from .app_ai_roles import load_ai_role_groups
+from .app_mcp import service_path
 from .app_icon import read_local_app_icon
 from .app_market.market_service import MarketService
 from .app_market.models import AppInstance, AppManifest, normalize_app_version
 from .app_market.run_consent import RunConsentStore
 from .app_market.storage import MarketStorage
 from .editor_sessions import AppEditorSessions, CoreRequest, EditorSessionError
+from .instructions import InstructionError, recover_packs
 from .resources import AppServiceResources, SystemResources
 
 logger = logging.getLogger(__name__)
@@ -80,7 +82,7 @@ def _confirmed_work_dir(manifest: AppManifest, confirm_work_dir: str) -> bool:
 class InstallJob:
     job_id: str
     owner_id: str
-    kind: str  # "install" | "update"
+    kind: str  # "install" | "update" | "pack"
     app_id: str = ""
     state: str = "queued"
     phase: str = "queued"
@@ -91,6 +93,8 @@ class InstallJob:
     result: dict[str, Any] | None = None
     task: asyncio.Task | None = field(default=None, repr=False)
     resolved_app_id: str | None = None
+    instructions: dict[str, str] | None = None
+    confirmation: asyncio.Future[bool] | None = field(default=None, repr=False)
 
     @property
     def is_active(self) -> bool:
@@ -109,6 +113,7 @@ class InstallJob:
             if self.error_code
             else None,
             "result": self.result,
+            **({"instructions": self.instructions} if self.instructions else {}),
         }
 
 
@@ -172,7 +177,7 @@ def get_app_description(app: AppManifest) -> str:
     return _metadata(entry)["description"]
 
 
-def _get_app_icon(app: AppManifest) -> str:
+def get_app_icon(app: AppManifest) -> str:
     """Resolve legacy Hub registrations from their installed files."""
     icon_url = app.icon_url or ""
     if icon_url.startswith("data:") or (app.source != "hub" and not app.app_id.startswith("hub-")):
@@ -227,6 +232,7 @@ class AppMarketManager:
         self._service.allow_hub_code = False
         self._operation_dir = Path(data_dir) / "install_ops"
         self._recover_interrupted_installs()
+        recover_packs(Path(data_dir))
 
     def _recover_interrupted_installs(self) -> None:
         """Clean crash leftovers for local installs after a restart."""
@@ -242,7 +248,7 @@ class AppMarketManager:
     def _reject_active_job(self, app_id: str) -> None:
         active = self._active_job(app_id)
         if active is not None:
-            action = "installing" if active.kind == "install" else "updating"
+            action = {"install": "installing", "pack": "packing"}.get(active.kind, "updating")
             raise AppMarketError(
                 "app_operation_conflict", f"Application is busy {action}",
             )
@@ -389,10 +395,14 @@ class AppMarketManager:
                 raise AppMarketError("app_operation_conflict", "Application changed during conversion")
             # Pinning can update the registration while Core or an instance is stopping.
             manifest.pinned = latest.pinned
+            manifest.access_tenant = latest.access_tenant
+            manifest.allow_app_list = latest.allow_app_list
+            manifest.allow_mcp_access = latest.allow_mcp_access
+            manifest.selected_mcp = list(latest.selected_mcp)
             record = self.storage.load_install_record(app_id)
             if record and (record.get("owner_id"), record.get("work_dir")) == (owner_id, manifest.work_dir):
                 manifest.local_release_id = str(record.get("release_id") or "")
-            manifest.icon_url = _get_app_icon(manifest)
+            manifest.icon_url = get_app_icon(manifest)
             manifest.source = "local"
             manifest.hub_asset_id = ""
             manifest.hub_url = ""
@@ -482,12 +492,16 @@ class AppMarketManager:
                     "name": a.name,
                     "version": a.version,
                     "description": get_app_description(a),
-                    "icon_url": _get_app_icon(a),
+                    "icon_url": get_app_icon(a),
                     "run_type": a.run_type,
                     "default_port": a.default_port,
                     "status_mode": a.status_mode,
                     "startup_timeout_seconds": a.startup_timeout_seconds,
                     "created_at": a.created_at,
+                    "allow_app_list": a.allow_app_list is True,
+                    "allow_mcp_access": a.allow_mcp_access is True,
+                    "has_mcp": bool(service_path(a)),
+                    "selected_mcp": list(a.selected_mcp),
                     "pinned": bool(a.pinned),
                     "source": a.source,
                     "installing": a.app_id in installing,
@@ -523,6 +537,45 @@ class AppMarketManager:
                     "startup_timeout_seconds": app.startup_timeout_seconds,
                 }
         return None
+
+    async def set_app_access(
+        self, app_id: str, owner_id: str, key: str, enabled: bool | list[str], access_tenant: str = "",
+    ) -> dict[str, Any]:
+        if key == "selected_mcp":
+            if is_enterprise() or not isinstance(enabled, list) or not all(isinstance(n, str) for n in enabled):
+                raise AppMarketError("invalid_access", "Invalid MCP selection")
+        elif key not in ("allow_app_list", "allow_mcp_access") or not isinstance(enabled, bool):
+            raise AppMarketError("invalid_access", "Invalid application access setting")
+        async with self._operation_lock(app_id):
+            app = self._service.get_app(app_id)
+            identity_required = _owner_identity_required()
+            missing_owner = identity_required and not owner_id
+            if not app or app.owner_id != owner_id or missing_owner:
+                raise AppMarketError("not_found", "Application not found")
+            tenant_mismatch = app.access_tenant and app.access_tenant != access_tenant
+            if tenant_mismatch or (identity_required and not access_tenant):
+                raise AppMarketError("permission_denied", "Application belongs to another tenant")
+            app.access_tenant = access_tenant
+            if key == "selected_mcp":
+                from jiuwenswarm.runtime.mcp_references import McpReferenceInventoryError, selectable_mcp_names
+                from .app_mcp import shared_path
+
+                try:
+                    names = set(selectable_mcp_names())
+                except McpReferenceInventoryError as exc:
+                    raise AppMarketError("invalid_access", "MCP inventory unavailable") from exc
+                names.update(f"app:{other.app_id}" for other in self.storage.list_apps() if shared_path(app, other))
+                if not set(enabled).issubset(names.union(app.selected_mcp)):
+                    raise AppMarketError("invalid_access", "Unknown MCP service")
+                app.selected_mcp = list(dict.fromkeys(enabled))
+                self.storage.save_manifest(app_id, app)
+                return {"selected_mcp": app.selected_mcp}
+            if key == "allow_app_list":
+                app.allow_app_list = enabled
+            else:
+                app.allow_mcp_access = enabled
+            self.storage.save_manifest(app_id, app)
+            return {"allow_app_list": app.allow_app_list, "allow_mcp_access": app.allow_mcp_access}
 
     def set_app_pinned(self, app_id: str, owner_id: str = "", pinned: bool = False) -> dict[str, Any]:
         """Pin or unpin one registration; the list order is recomputed on read."""
@@ -597,11 +650,14 @@ class AppMarketManager:
         owner_id: str = "",
         run_consent: dict[str, Any] | None = None,
         project_request: CoreRequest | None = None,
+        access_tenant: str = "",
     ) -> dict[str, Any] | None:
         self._reject_active_job(app_id)
         async with self._operation_lock(app_id):
             self._reject_active_job(app_id)
             manifest = self._service.get_app(app_id)
+            if manifest and manifest.access_tenant and manifest.access_tenant != access_tenant:
+                raise AppMarketError("permission_denied", "Application belongs to another tenant")
             if manifest is not None and manifest.owner_id and manifest.owner_id != owner_id:
                 # Empty owner is the local single-user identity, so a local app
                 # that records an owner stays startable there. Enterprise
@@ -638,6 +694,13 @@ class AppMarketManager:
                     if latest is None or latest.owner_id != manifest.owner_id or latest.work_dir != manifest.work_dir:
                         raise AppMarketError("app_operation_conflict", "Application changed while binding its project")
                     latest.project_id, latest.project_dir, latest.project_work_mode = current_context
+                    self.storage.save_manifest(app_id, latest)
+            if manifest and access_tenant:
+                latest = self.storage.load_manifest(app_id)
+                if not latest or latest.owner_id != owner_id or latest.access_tenant not in ("", access_tenant):
+                    raise AppMarketError("permission_denied", "Application belongs to another tenant")
+                if not latest.access_tenant:
+                    latest.access_tenant = access_tenant
                     self.storage.save_manifest(app_id, latest)
             instance = await self._service.start_app(app_id, owner_id=owner_id)
         if instance is None or instance.state != "running":
@@ -1079,6 +1142,71 @@ class AppMarketManager:
                 return job
         return None
 
+    def start_pack(self, app_id: str, owner_id: str, digest: str, request: CoreRequest) -> dict[str, Any]:
+        from .instructions import read_instructions
+
+        app = self._service.get_app(app_id)
+        if app is None or app.app_id != app_id or app.owner_id != owner_id:
+            raise AppMarketError("not_found", "Application not found")
+        if _owner_identity_required() and not owner_id:
+            raise AppMarketError("not_found", "Application not found")
+        if app.source != "local" or not app.work_dir or self.storage.contains_hub_install(Path(app.work_dir)):
+            raise AppMarketError("not_found", "Application not found")
+        try:
+            instructions = read_instructions(Path(app.work_dir), "PACK.md")
+        except (OSError, ValueError):
+            instructions = None
+        if not instructions or digest != instructions["digest"]:
+            raise AppMarketError("pack_changed", "PACK.md changed")
+        self._reject_active_job(app_id)
+        job = self._new_job("pack", owner_id, app_id)
+        job.task = asyncio.create_task(self._run_pack(job, app, instructions, request))
+        return job.snapshot()
+
+    async def _run_pack(
+        self, job: InstallJob, app: AppManifest, instructions: dict[str, str], request: CoreRequest,
+    ) -> None:
+        from .instructions import pack_binding, pack_directory, run_instructions, schedule_pack_expiry
+
+        root = Path(app.work_dir)
+        directory = pack_directory(Path(self._data_dir), job.job_id)
+        output = directory / "output"
+        job.state = "running"
+        job.phase = "packing"
+        try:
+            if job.cancel_requested:
+                raise asyncio.CancelledError
+            output.mkdir(parents=True)
+            entry = app.page_entry_path or "index.html"
+            sid = await run_instructions(request, root, output, instructions["text"], entry=entry)
+            if job.cancel_requested:
+                raise asyncio.CancelledError
+            packed_entry = output / entry
+            if not packed_entry.is_file() or not packed_entry.resolve().is_relative_to(output.resolve()):
+                raise ValueError("missing pack entry")
+            binding = pack_binding(app.app_id, job.owner_id, root, instructions["digest"])
+            (directory / "ready").write_text(binding, encoding="utf-8")
+            schedule_pack_expiry(directory)
+            job.result = {"session_id": sid}
+            job.state = "done"
+        except asyncio.CancelledError:
+            job.state = "cancelled"
+        except InstructionError as exc:
+            job.state = "failed"
+            job.error_code = exc.code
+        except TimeoutError:
+            job.state = "failed"
+            job.error_code = "instruction_timeout"
+        except Exception:
+            job.state = "failed"
+            logger.exception("Pack operation failed")
+            job.error_code = "pack_failed"
+        finally:
+            job.phase = job.state
+            job.cancellable = False
+            if job.state != "done":
+                await asyncio.to_thread(shutil.rmtree, directory, ignore_errors=True)
+
     def _new_job(self, kind: str, owner_id: str, app_id: str) -> InstallJob:
         if len(self._jobs) >= 100:
             finished = [
@@ -1105,6 +1233,16 @@ class AppMarketManager:
     def install_status(self, job_id: str, owner_id: str = "") -> dict[str, Any]:
         return self._get_job(job_id, owner_id).snapshot()
 
+    def confirm_install(self, job_id: str, owner_id: str, digest: str) -> dict[str, Any]:
+        job = self._get_job(job_id, owner_id)
+        if job.kind != "install" or job.cancel_requested or not job.instructions:
+            raise AppMarketError("app_artifact_changed", "Install confirmation is stale")
+        if job.instructions["digest"] != digest or not job.confirmation or job.confirmation.done():
+            raise AppMarketError("app_artifact_changed", "Install confirmation is stale")
+        job.confirmation.set_result(True)
+        job.instructions = None
+        return {"accepted": True}
+
     def cancel_install(self, job_id: str, owner_id: str = "") -> dict[str, Any]:
         job = self._get_job(job_id, owner_id)
         if job.state in ("done", "failed", "cancelled"):
@@ -1112,6 +1250,10 @@ class AppMarketManager:
         if not job.cancellable:
             return {"accepted": False, "job": job.snapshot()}
         job.cancel_requested = True
+        if job.confirmation and not job.confirmation.done():
+            job.confirmation.set_result(False)
+        if job.task and job.phase in {"packing", "running_instructions"}:
+            job.task.cancel()
         job.phase = "cancelling"
         return {"accepted": True, "job": job.snapshot()}
 
@@ -1148,6 +1290,39 @@ class AppMarketManager:
                     job.resolved_app_id = app_id
                     await locks.enter_async_context(self._operation_lock(app_id))
 
+                async def review_instructions(root: Path, instructions: dict[str, str]) -> None:
+                    from .hub_install import AppInstallCancelled
+                    from .instructions import read_instructions, run_instructions
+
+                    job.phase = "awaiting_confirmation"
+                    job.instructions = instructions
+                    job.confirmation = asyncio.get_running_loop().create_future()
+                    try:
+                        if not await asyncio.wait_for(job.confirmation, 180) or job.cancel_requested:
+                            raise AppInstallCancelled()
+                    except asyncio.TimeoutError:
+                        raise AppInstallCancelled() from None
+                    finally:
+                        job.instructions = None
+                        job.confirmation = None
+                    try:
+                        current = read_instructions(root, "INSTALL.md")
+                    except (OSError, ValueError):
+                        current = None
+                    if current != instructions:
+                        raise AppInstallError("install_instructions_changed", "INSTALL.md changed")
+                    if project_request is None:
+                        raise AppInstallError("install_instructions_failed", "Execution unavailable")
+                    job.phase = "running_instructions"
+                    try:
+                        await run_instructions(project_request, root, root, instructions["text"])
+                    except InstructionError as exc:
+                        raise AppInstallError(exc.code, "Instruction session stopped") from exc
+                    except TimeoutError as exc:
+                        raise AppInstallError("instruction_timeout", "Instruction session timed out") from exc
+                    except Exception as exc:
+                        raise AppInstallError("install_instructions_failed", "INSTALL.md failed") from exc
+
                 result = await install_hub_app(
                     manager=self,
                     asset_id=asset_id,
@@ -1163,6 +1338,7 @@ class AppMarketManager:
                     project_request=project_request,
                     on_committed=remember_commit,
                     on_app_id_resolved=lock_app,
+                    on_instructions=review_instructions,
                 )
             job.state = "done"
             job.phase = "done"
@@ -1375,7 +1551,7 @@ class AppMarketManager:
         for job in list(self._jobs.values()):
             if job.task is not None and not job.task.done():
                 if job.cancellable:
-                    job.cancel_requested = True
+                    self.cancel_install(job.job_id, job.owner_id)
                 tasks.append(job.task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

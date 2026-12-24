@@ -2755,7 +2755,14 @@ class TeamManager:
         if npc_team:
             from jiuwenswarm.agents.swarm.assembly import build_app_role_team_spec
 
-            return build_app_role_team_spec(spec, metadata)
+            role_spec = build_app_role_team_spec(spec, metadata)
+            if metadata.get("role_selection"):
+                from jiuwenswarm.server.runtime.agent_adapter.app_role_team_tools import attach_role_team_tools
+
+                await attach_role_team_tools(
+                    role_spec, metadata, config_base, session_id, lambda: self.active_round_request_id(session_id),
+                )
+            return role_spec
         if dispatch_mode is not None:
             spec.dispatch_mode = dispatch_mode
             if dispatch_mode != "scheduled":

@@ -67,7 +67,10 @@ def params(**kwargs):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("declares_roles", [False, True])
-async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_checks(tmp_path, monkeypatch, declares_roles):
+@pytest.mark.parametrize("use_pack", [False, True])
+async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_checks(
+    tmp_path, monkeypatch, declares_roles, use_pack,
+):
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.marketplace.asset_publish_api.get_app_market_dir",
         lambda: tmp_path / "app_market",
@@ -134,6 +137,13 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
         assert defaults["description"] == "Local app description"
         assert "requires_project" not in defaults
         metadata = defaults
+        instructions = app_dir / "PACK.md"
+        (app_dir / "INSTALL.md").write_text("Initialize", encoding="utf-8")
+        instructions.write_text("Copy the entry", encoding="utf-8")
+        preview = await server.call("prepare", params(**ref, metadata=metadata), gateway_user=owner)
+        assert preview["pack_instructions"]["text"] == "Copy the entry"
+        assert "draft_id" not in preview and not uploaded
+        instructions.unlink()
         overridden = await server.call(
             "prepare", params(**ref, metadata={**metadata, "version": "2.0"}), gateway_user=owner,
         )
@@ -144,11 +154,48 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
                 await server.call("prepare", params(**ref, metadata=metadata), gateway_user=owner)
             assert exc.value.field == "app-ai-roles.json"
             role_file.write_text(json.dumps(declaration), encoding="utf-8")
+        if use_pack:
+            from jiuwenswarm.extensions.app_market.manager import AppMarketError, AppMarketManager
+
+            instructions.write_text("Copy the entry", encoding="utf-8")
+            manager = AppMarketManager(str(tmp_path / "app_market"))
+
+            async def request(method, payload):
+                output = next((tmp_path / "app_market/pack_ops").glob("*/output"))
+                if method.value == "project.create":
+                    assert payload["project_dir"] == str(output)
+                    return True, {"project_id": "temp", "project_dir": str(output)}
+                if method.value == "project.remove":
+                    return True, {}
+                if method.value == "session.create":
+                    assert payload["mode"] == "agent.work.normal"
+                    assert payload["project_id"] == "temp" and payload["permissions_profile"] == "automatic"
+                    return True, {
+                        "session_id": "pack", "projectId": "temp", "projectDir": str(output),
+                        "permission_selection": {"profile": "automatic"},
+                    }
+                assert method.value == "chat.send" and "Copy the entry" in payload["query"]
+                (output / "main.htm").write_text(html, encoding="utf-8")
+                (output / "proof.txt").write_text("packed", encoding="utf-8")
+                if declares_roles:
+                    (output / role_file.name).write_bytes(role_file.read_bytes())
+                return True, {"content": "APP_OPERATION_OK"}
+
+            job = manager.start_pack("demo", owner, preview["pack_instructions"]["digest"], request)
+            with pytest.raises(AppMarketError) as conflict:
+                manager.start_pack("demo", owner, preview["pack_instructions"]["digest"], request)
+            assert conflict.value.code == "app_operation_conflict"
+            await manager._jobs[job["job_id"]].task
+            metadata = {**metadata, "pack_job_id": job["job_id"]}
         draft = await server.call("prepare", params(**ref, metadata=metadata), gateway_user=owner)
+        if use_pack:
+            assert not (tmp_path / "app_market/pack_ops" / job["job_id"]).exists()
+            with pytest.raises(PublishAPIError):
+                await server.call("prepare", params(**ref, metadata=metadata), gateway_user=owner)
         assert draft["can_submit"]
-        assert set(draft["excluded"]) == {
+        assert set(draft["excluded"]) == (set() if use_pack else {
             ".env", "data/", "scripts/start.sh", "app.log", "logs/runtime.log",
-        }
+        })
         assert uploaded == []
         operation = await server.call(
             "commit", params(draft_id=draft["draft_id"], request_id="app-publish"), gateway_user=owner,
@@ -169,6 +216,12 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
                 "demo--app/plugin.yaml", "demo--app/demo--app/index.html",
                 "demo--app/demo--app/main.htm", "demo--app/demo--app/out/bundle.js",
             }
+            if use_pack:
+                expected_files.remove("demo--app/demo--app/out/bundle.js")
+                expected_files.add("demo--app/demo--app/proof.txt")
+                assert archive.read("demo--app/demo--app/proof.txt") == b"packed"
+            else:
+                expected_files.add("demo--app/demo--app/INSTALL.md")
             if declares_roles:
                 bundled_roles = "demo--app/demo--app/app-ai-roles.json"
                 expected_files.add(bundled_roles)
@@ -784,3 +837,27 @@ async def test_keycloak_draft_and_records_belong_to_the_authenticated_owner(api)
         assert publisher.calls == 1
     finally:
         await server.close()
+
+
+@pytest.mark.asyncio
+async def test_expired_pack_cannot_be_claimed_after_restart(tmp_path):
+    import os
+    import time
+
+    from jiuwenswarm.extensions.app_market.instructions import PACK_TTL, claim_pack, pack_directory
+    from jiuwenswarm.extensions.app_market.manager import AppMarketManager
+
+    old = time.time() - PACK_TTL - 5
+    for key in ("a", "b", "c"):
+        directory = pack_directory(tmp_path, key * 32)
+        (directory / "output").mkdir(parents=True)
+        ready = directory / "ready"
+        ready.write_text("binding", encoding="utf-8")
+        if key != "c":
+            os.utime(ready, (old, old))
+    with pytest.raises(ValueError, match="expired"):
+        claim_pack(tmp_path, "a" * 32, "binding")
+    assert not pack_directory(tmp_path, "a" * 32).exists()
+    AppMarketManager(str(tmp_path))
+    assert not pack_directory(tmp_path, "b" * 32).exists()
+    assert claim_pack(tmp_path, "c" * 32, "binding").is_dir()

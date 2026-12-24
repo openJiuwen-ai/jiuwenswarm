@@ -723,6 +723,7 @@ async def install_hub_app(
     project_request: CoreRequest | None = None,
     on_committed: Callable[[dict[str, Any]], None] | None = None,
     on_app_id_resolved: Callable[[str], Awaitable[None]] | None = None,
+    on_instructions: Callable[[Path, dict[str, str]], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Register a Hub app and report its committed result before project binding."""
     asset = str(asset_id or "").strip()
@@ -788,6 +789,25 @@ async def install_hub_app(
             raise AppInstallCancelled()
         if result.destination.name != package_name:
             raise AppInstallError("app_artifact_changed", "Application package name changed")
+        from .instructions import read_instructions
+
+        try:
+            instructions = read_instructions(result.destination, "INSTALL.md")
+        except (OSError, ValueError) as exc:
+            raise AppInstallError("install_instructions_invalid", "Invalid INSTALL.md") from exc
+        if instructions:
+            if on_instructions is None:
+                raise AppInstallError("install_instructions_failed", "Confirmation unavailable")
+            root_before = result.destination.resolve()
+            await on_instructions(result.destination, instructions)
+            if cancel():
+                raise AppInstallCancelled()
+            if result.destination.resolve() != root_before or (result.destination / "index.html").is_symlink():
+                raise AppInstallError("install_instructions_failed", "Application entry changed")
+            try:
+                app_package_validator(result.destination, package_name)
+            except (OSError, AppInstallError) as exc:
+                raise AppInstallError("install_instructions_failed", "Invalid installation output") from exc
         record = {
             "schema_version": INSTALL_RECORD_SCHEMA_VERSION,
             "install_id": uuid.uuid4().hex,
@@ -1082,6 +1102,10 @@ async def update_hub_app(
         # Updating replaces the package, not the market registration: keep the
         # pinned flag, creation time and editor bindings owned by this copy.
         new_manifest.pinned = current.pinned
+        new_manifest.access_tenant = current.access_tenant
+        new_manifest.allow_app_list = current.allow_app_list
+        new_manifest.allow_mcp_access = current.allow_mcp_access
+        new_manifest.selected_mcp = list(current.selected_mcp)
         new_manifest.created_at = current.created_at
         new_manifest.editor_session_id = current.editor_session_id
         new_manifest.editor_create_token = current.editor_create_token

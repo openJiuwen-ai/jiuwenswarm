@@ -25,7 +25,7 @@ const { assetPublishApi, openAssetPublish } =
 const publishLocales = {};
 for (const language of ['en', 'zh']) {
   const locale = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
-  i18next.addResourceBundle(language, 'translation', { assetPublish: locale.assetPublish });
+  i18next.addResourceBundle(language, 'translation', { assetPublish: locale.assetPublish, appMarket: locale.appMarket });
   publishLocales[language] = locale;
 }
 const tick = () =>
@@ -359,6 +359,71 @@ test('app publishing previews the storefront identity and uses the default proje
   } finally {
     assetPublishApi.describe = describe;
     if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+for (const state of ['done', 'failed', 'approval']) {
+  test(`confirmed pack ${state} never uploads automatically`, async t => {
+    const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+    t.mock.method(assetPublishApi, 'describe', async () => description);
+    sessionStorage.setItem('marketplace_oauth_access_token', 'test-token');
+    sessionStorage.setItem('marketplace_oauth_provider', 'gitcode');
+    const prepare = t.mock.method(assetPublishApi, 'prepare', async (...args) =>
+      args[5] === 'job' ? draft : { pack_instructions: { text: 'Copy', digest: 'v1' } },
+    );
+    const commit = t.mock.method(assetPublishApi, 'commit', async () => ({}));
+    t.mock.method(webClient, 'request', async (method, params) => {
+      if (method === 'app_market.pack') {
+        assert.deepEqual(params, { app_id: 'pack-app', digest: 'v1' });
+        return { job_id: 'job' };
+      }
+      if (state === 'approval') return { state: 'failed', error: { code: 'instruction_approval_required' } };
+      return { state };
+    });
+    try {
+      await act(async () => openAssetPublish({ kind: 'app', local_id: 'pack-app' }));
+      await tick();
+      await act(async () =>
+        find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+      );
+      await act(async () => find('asset-publish-run-pack').click());
+      assert.equal(prepare.mock.callCount(), state === 'done' ? 2 : 1);
+      assert.ok(find(state === 'done' ? 'asset-publish-commit' : 'asset-publish-error'));
+      if (state === 'approval') {
+        assert.equal(find('asset-publish-error').textContent, i18next.t('appMarket.instructionApprovalRequired'));
+      }
+      assert.equal(commit.mock.callCount(), 0);
+    } finally {
+      await act(async () => find('asset-publish-close').click());
+      sessionStorage.removeItem('marketplace_oauth_access_token');
+      sessionStorage.removeItem('marketplace_oauth_provider');
+    }
+  });
+}
+
+test('PACK.md is displayed as text and leaving the review creates no draft', async t => {
+  t.mock.method(assetPublishApi, 'describe', async () => description);
+  t.mock.method(assetPublishApi, 'prepare', async () => ({
+    pack_instructions: { text: '<b>Copy the entry</b>', digest: 'v1' },
+  }));
+  const commit = t.mock.method(assetPublishApi, 'commit', async () => ({}));
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'pack-app' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    const review = find('asset-publish-pack-instructions');
+    assert.equal(review.querySelector('pre').textContent, '<b>Copy the entry</b>');
+    assert.equal(review.querySelector('b'), null);
+    assert.ok(find('asset-publish-run-pack'));
+    assert.equal(find('asset-publish-commit'), null);
+    assert.equal(find('asset-publish-review'), null);
+    await act(async () => find('asset-publish-edit').click());
+    assert.equal(find('asset-publish-pack-instructions'), null);
+    assert.equal(commit.mock.callCount(), 0);
+  } finally {
+    await act(async () => find('asset-publish-close').click());
   }
 });
 
