@@ -8,6 +8,29 @@ modules: [jiuwenswarm/server/runtime/agent_adapter, jiuwenswarm/agents/harness/c
 files: [jiuwenswarm/agents/harness/common/memory/plugin.py, jiuwenswarm/runtime/session_provisioner.py, jiuwenswarm/server/runtime/agent_adapter/plugin_runtime.py, tests/unit_tests/agentserver/memory/test_bundled_memory_plugin.py]
 designs: []
 design_note: 本文记录插件迁移的实现与决策；运行契约见仓内 S_04。
+path_time: '15:26'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261123_1526_bundled-agent-memory.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: bundled-agent-memory
+path_date: '2026-11-23'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261123_1526_bundled-agent-memory.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: cc246506b84dd33b058cfabe48ed0139b457efa3
+  migration_sha256: 21e7f5de95d5812431fc4cf424d99033322768e33faa3a7bafab1ca6f701576f
+- migration_source: .agents/agent-docs/features/F_20261123_1526_bundled-agent-memory.md
+  migration_revision: 334c7e38a8123a24ea4d74da7678aec4b58f1491
+  migration_blob: 3593ec0b746d7171ade2128300f7dec31fc21e19
+  migration_sha256: be3d62603b6b75439d206bb5df1bd043366372eff1afd2ea7a2f9596143048a0
+- migration_source: .agents/agent-docs/features/F_20261123_1526_bundled-agent-memory.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 3593ec0b746d7171ade2128300f7dec31fc21e19
+  migration_sha256: be3d62603b6b75439d206bb5df1bd043366372eff1afd2ea7a2f9596143048a0
+migration_source: .agents/agent-docs/features/F_20261123_1526_bundled-agent-memory.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 3593ec0b746d7171ade2128300f7dec31fc21e19
+migration_sha256: be3d62603b6b75439d206bb5df1bd043366372eff1afd2ea7a2f9596143048a0
 ---
 
 # 内置 Agent Memory 插件

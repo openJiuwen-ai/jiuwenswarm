@@ -20,6 +20,25 @@ files:
   - jiuwenswarm/channels/web/frontend/src/auth/manager/UserLoginPage.tsx
   - agent-runtime/applications/manager/identity_center/src/identity_center/core/federation/oidc/config.py
   - agent-runtime/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
+path_time: '14:41'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261203_1441_federation-session-expiry.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: federation-session-expiry
+path_date: '2026-12-03'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261203_1441_federation-session-expiry.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: f6fce2710b1fc82f8c2703b50b624ae1344ea7a7
+  migration_sha256: 9dba928e65de3e82900d42977ed5e20c5c8a3e66b6d4be1476ea496e615e89fe
+- migration_source: .agents/agent-docs/features/F_20261203_1441_federation-session-expiry.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: f6fce2710b1fc82f8c2703b50b624ae1344ea7a7
+  migration_sha256: 9dba928e65de3e82900d42977ed5e20c5c8a3e66b6d4be1476ea496e615e89fe
+migration_source: .agents/agent-docs/features/F_20261203_1441_federation-session-expiry.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: f6fce2710b1fc82f8c2703b50b624ae1344ea7a7
+migration_sha256: 9dba928e65de3e82900d42977ed5e20c5c8a3e66b6d4be1476ea496e615e89fe
 ---
 
 # 企业用户登录授权到期与静默续期

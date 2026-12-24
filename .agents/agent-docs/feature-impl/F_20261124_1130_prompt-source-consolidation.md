@@ -13,6 +13,25 @@ files:
 - jiuwenswarm/common/tool_display.py
 designs: []
 design_note: 依据用户明确授权的提交版整理任务及已确认的共享英文原地精简范围，无独立仓内设计编号。
+path_time: '11:30'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261124_1130_prompt-source-consolidation.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: prompt-source-consolidation
+path_date: '2026-11-24'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261124_1130_prompt-source-consolidation.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 4b3ad7d2f4900bf047ad77ed961d324b96a54517
+  migration_sha256: d64f3d0c40c13e78098711e70fe8d45beba837e99ac32197cdfb1bfc1b5b0736
+- migration_source: .agents/agent-docs/features/F_20261124_1130_prompt-source-consolidation.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 4b3ad7d2f4900bf047ad77ed961d324b96a54517
+  migration_sha256: d64f3d0c40c13e78098711e70fe8d45beba837e99ac32197cdfb1bfc1b5b0736
+migration_source: .agents/agent-docs/features/F_20261124_1130_prompt-source-consolidation.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 4b3ad7d2f4900bf047ad77ed961d324b96a54517
+migration_sha256: d64f3d0c40c13e78098711e70fe8d45beba837e99ac32197cdfb1bfc1b5b0736
 ---
 
 # 普通 Code 与共享英文提示词原地精简

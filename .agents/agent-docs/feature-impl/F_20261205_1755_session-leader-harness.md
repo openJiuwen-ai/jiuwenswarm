@@ -8,6 +8,25 @@ title: 会话级 Leader 引擎（harness）选择
 type: F
 modules: [jiuwenswarm/common, jiuwenswarm/server/runtime/agent_adapter, jiuwenswarm/agents/harness/team, jiuwenswarm/channels/web/frontend]
 files: [jiuwenswarm/common/team_leader_harness.py, jiuwenswarm/common/schema/chat_send.py, jiuwenswarm/common/config_panel/config_set_handlers.py, jiuwenswarm/server/control/config_service.py, jiuwenswarm/server/runtime/agent_adapter/team_helpers.py, jiuwenswarm/server/runtime/expert_team_batch.py, jiuwenswarm/agents/harness/team/team_manager.py, jiuwenswarm/channels/web/frontend/src/features/teamDispatch/leaderHarness.ts, jiuwenswarm/channels/web/frontend/src/components/ChatPanel/LeaderHarnessOption.tsx, jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx, jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts, jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts, jiuwenswarm/channels/web/frontend/src/App.tsx, jiuwenswarm/channels/web/frontend/src/stores/expertTeamBatchStore.ts, jiuwenswarm/channels/web/frontend/src/features/settings/services/useSettingsConfig.ts, tests/unit_tests/agentserver/test_team_leader_harness.py, jiuwenswarm/channels/web/frontend/tests/teamLeaderHarness.test.mjs, docs/zh/AgentTeam.md, docs/en/AgentTeam.md]
+path_time: '17:55'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261205_1755_session-leader-harness.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: session-leader-harness
+path_date: '2026-12-05'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261205_1755_session-leader-harness.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 88c63de9fa5f998545bbe327cd45d2681e957e30
+  migration_sha256: 98386fcfe116e0841dfb29e1ea2c15898d8347996413058f8e5ef3db46254b27
+- migration_source: .agents/agent-docs/features/F_20261205_1755_session-leader-harness.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 88c63de9fa5f998545bbe327cd45d2681e957e30
+  migration_sha256: 98386fcfe116e0841dfb29e1ea2c15898d8347996413058f8e5ef3db46254b27
+migration_source: .agents/agent-docs/features/F_20261205_1755_session-leader-harness.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 88c63de9fa5f998545bbe327cd45d2681e957e30
+migration_sha256: 98386fcfe116e0841dfb29e1ea2c15898d8347996413058f8e5ef3db46254b27
 ---
 
 # 会话级 Leader 引擎（harness）选择

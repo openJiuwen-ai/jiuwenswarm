@@ -16,6 +16,25 @@ files:
   - tests/unit_tests/server/test_turn_diff_history.py
   - tests/unit_tests/test_session_history_jsonl_read.py
 designs: [D-20261208-1641-server-memory-optimization]
+path_time: '16:50'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261208_1650_server-memory-equivalent-changes.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: server-memory-optimization_server-memory-equivalent-changes
+path_date: '2026-12-08'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261208_1650_server-memory-equivalent-changes.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 5f5d5f8538ebbc4d560eb3317405224134d739da
+  migration_sha256: 734f7b8eb56bd64eb3b4ef5199d004a05c2164d9979f58e80b37eaecaee2093b
+- migration_source: .agents/agent-docs/features/F_20261208_1650_server-memory-equivalent-changes.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 5f5d5f8538ebbc4d560eb3317405224134d739da
+  migration_sha256: 734f7b8eb56bd64eb3b4ef5199d004a05c2164d9979f58e80b37eaecaee2093b
+migration_source: .agents/agent-docs/features/F_20261208_1650_server-memory-equivalent-changes.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 5f5d5f8538ebbc4d560eb3317405224134d739da
+migration_sha256: 734f7b8eb56bd64eb3b4ef5199d004a05c2164d9979f58e80b37eaecaee2093b
 ---
 
 # Server 首批等价内存优化

@@ -7,6 +7,25 @@ author_email: weichenhao3@huawei.com
 modules: [jiuwenswarm/enterprise/team, jiuwenswarm/server/runtime, jiuwenswarm/server/jiuwenmate, jiuwenswarm/agents/swarm, jiuwenswarm/channels/web/frontend]
 files: [jiuwenswarm/server/jiuwenmate/swarmchat/bridge.py, jiuwenswarm/server/jiuwenmate/swarmchat/port.py, jiuwenswarm/server/jiuwenmate/swarmchat/delivery.py, jiuwenswarm/server/jiuwenmate/swarmchat/roster_tool.py, jiuwenswarm/channels/web/frontend/src/features/groupChat/MemberPicker.tsx]
 designs: [D-20261116-1201-colleague-swarmchat-membership]
+path_time: '17:52'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261117_1752_colleague-swarmchat.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: colleague-swarmchat
+path_date: '2026-11-17'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261117_1752_colleague-swarmchat.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e9fb262b5517f262a14c44184701a44bdd79b1ed
+  migration_sha256: 3398f4a7b321115cda3b48f73998346f97177fc4a2e40ef325b21c16fc41395d
+- migration_source: .agents/agent-docs/features/F_20261117_1752_colleague-swarmchat.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e9fb262b5517f262a14c44184701a44bdd79b1ed
+  migration_sha256: 3398f4a7b321115cda3b48f73998346f97177fc4a2e40ef325b21c16fc41395d
+migration_source: .agents/agent-docs/features/F_20261117_1752_colleague-swarmchat.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: e9fb262b5517f262a14c44184701a44bdd79b1ed
+migration_sha256: 3398f4a7b321115cda3b48f73998346f97177fc4a2e40ef325b21c16fc41395d
 ---
 
 # AI 同事接入 SwarmChat 实施记录

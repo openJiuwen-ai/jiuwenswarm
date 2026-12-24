@@ -68,6 +68,25 @@ files:
   - .agents/agent-docs/specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md
 designs:
   - D-20261202-1105-ptc-mode
+path_time: '16:05'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261202_1605_ptc-mode-p0.md 的原日期；固定
+  Git 来源见 migration_revision / migration_blob。
+path_topic: ptc-mode_ptc-mode-p0
+path_date: '2026-12-02'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261202_1605_ptc-mode-p0.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 1558afc9e7484429c6e10c096aefd11a6c985ca3
+  migration_sha256: 041cae0ead91b7c9e30c08614442b24209e3e86d2e89d54e98eaa89b4e5afbba
+- migration_source: .agents/agent-docs/features/F_20261202_1605_ptc-mode-p0.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 1558afc9e7484429c6e10c096aefd11a6c985ca3
+  migration_sha256: 041cae0ead91b7c9e30c08614442b24209e3e86d2e89d54e98eaa89b4e5afbba
+migration_source: .agents/agent-docs/features/F_20261202_1605_ptc-mode-p0.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 1558afc9e7484429c6e10c096aefd11a6c985ca3
+migration_sha256: 041cae0ead91b7c9e30c08614442b24209e3e86d2e89d54e98eaa89b4e5afbba
 ---
 
 # PTC 模式 P0 实施（I-01～I-04）

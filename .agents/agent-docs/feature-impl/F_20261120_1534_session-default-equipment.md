@@ -26,6 +26,25 @@ files:
 designs:
 - SDD-0030
 author_email: chensitong2@huawei.com
+path_time: '15:34'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261120_1534_session-default-equipment.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: session-default-equipment
+path_date: '2026-11-20'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261120_1534_session-default-equipment.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 7951237ed41d9712afa451719845648bf7ba1ba1
+  migration_sha256: 84dd912b26a7a5b200677f6c97955404f411a32e1935ab0d666575e9765e56a0
+- migration_source: .agents/agent-docs/features/F_20261120_1534_session-default-equipment.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 7951237ed41d9712afa451719845648bf7ba1ba1
+  migration_sha256: 84dd912b26a7a5b200677f6c97955404f411a32e1935ab0d666575e9765e56a0
+migration_source: .agents/agent-docs/features/F_20261120_1534_session-default-equipment.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 7951237ed41d9712afa451719845648bf7ba1ba1
+migration_sha256: 84dd912b26a7a5b200677f6c97955404f411a32e1935ab0d666575e9765e56a0
 ---
 
 # 全局默认装备（SDD-0030）：新会话自动挂载默认 MCP

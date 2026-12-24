@@ -22,6 +22,25 @@ designs: []
 design_note: 外部初始方案为 docs_HM_kvc/E前端开关打开/01 和 02；全局准入和交互按用户确认的 04 小白版文档替代，无仓库内 D 标识。
 created: '2026-11-10'
 updated: '2026-11-16'
+path_time: '20:26'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261110_2026_affinity-settings.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: affinity-settings
+path_date: '2026-11-10'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261110_2026_affinity-settings.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 4524e4c61017f72343e213671c29334369ec4161
+  migration_sha256: 6d8bf037632e52a6967cf7062d5d25e36baf38c9cf969a7ff20b9dd03215482d
+- migration_source: .agents/agent-docs/features/F_20261110_2026_affinity-settings.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 4524e4c61017f72343e213671c29334369ec4161
+  migration_sha256: 6d8bf037632e52a6967cf7062d5d25e36baf38c9cf969a7ff20b9dd03215482d
+migration_source: .agents/agent-docs/features/F_20261110_2026_affinity-settings.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 4524e4c61017f72343e213671c29334369ec4161
+migration_sha256: 6d8bf037632e52a6967cf7062d5d25e36baf38c9cf969a7ff20b9dd03215482d
 ---
 
 # 实验功能算力亲和开关与自定义模型能力接入

@@ -8,11 +8,20 @@ modules: [jiuwenswarm/server/runtime/session, jiuwenswarm/agents/harness/common/
 files: [jiuwenswarm/server/runtime/session/lifecycle.py, jiuwenswarm/agents/harness/common/rails/project_memory/files.py, tests/unit_tests/server/test_runtime_owner_identity.py, tests/unit_tests/agentserver/rails/test_project_memory_rail.py, jiuwenswarm/runtime/session_provisioner.py, jiuwenswarm/server/runtime/session/session_metadata.py, jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, tests/unit_tests/runtime/test_session_create_provisioner.py, tests/unit_tests/agentserver/test_eval_mode_assembly.py, tests/unit_tests/agentserver/test_deep_adapter_tool_ownership.py]
 designs: []
 design_note: 沿用现有生命周期、注册互斥与项目记忆契约，合并重复读取和相邻的注册锁申请，无独立设计。
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261213_1214_first-turn-read-dedup.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: afc646ffcaa856f27e339a1550a7321e39a18c39
+  migration_sha256: 8161eb9d7c7b4d81c905e0185cb2944869106bd9a382c335d4899b38b04f0ea5
+migration_source: .agents/agent-docs/features/F_20261213_1214_first-turn-read-dedup.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: c6856bca21a447d04a96586b419a9027953d92da
+migration_sha256: 9e88a22c2c2ca4d4bb1091d225b06e9ec8087ef6c84de150c0275409d1320b12
 ---
 
 # 首轮会话读取、共享工具注册与项目记忆 Git 查询去重
 
-延续 [首轮性能优化](../feature-impl/F_20261212_1411_first-turn-performance.md)，基线为 releases/0.2.10 的 80142eecbc。
+延续 [首轮性能优化](F_20261212_1411_first-turn-performance.md)，基线为 releases/0.2.10 的 80142eecbc。
 
 ## 实现与边界
 

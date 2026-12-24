@@ -13,6 +13,25 @@ files:
   - jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ProjectDirectoryList.tsx
   - tests/unit_tests/runtime/test_session_create_provisioner.py
 designs: [D-20261208-1508-multi-root-workspace]
+path_time: '17:01'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261210_1701_web-project-workspace-snapshot.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: web-project-workspace-snapshot
+path_date: '2026-12-10'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261210_1701_web-project-workspace-snapshot.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e2601d55e83593927b03e81ce71edc93c09c47d8
+  migration_sha256: ba0ea29481b360591423c29f4cf7f1891e4b40267a05367f3194b4b6dc68ade1
+- migration_source: .agents/agent-docs/features/F_20261210_1701_web-project-workspace-snapshot.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e2601d55e83593927b03e81ce71edc93c09c47d8
+  migration_sha256: ba0ea29481b360591423c29f4cf7f1891e4b40267a05367f3194b4b6dc68ade1
+migration_source: .agents/agent-docs/features/F_20261210_1701_web-project-workspace-snapshot.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: e2601d55e83593927b03e81ce71edc93c09c47d8
+migration_sha256: ba0ea29481b360591423c29f4cf7f1891e4b40267a05367f3194b4b6dc68ade1
 ---
 
 # Web 项目多目录与聊天目录快照

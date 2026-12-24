@@ -21,6 +21,15 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
 designs: []
 design_note: 依据跨仓开发稿《后台工具执行与会话通知详细设计方案》v1.0 与 ADR-0007，未登记正式 D 编号。
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261208_2115_web-background-notification.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 3c69496d1c01236d63b03233d14ad70179436d15
+  migration_sha256: 34510889f6900da260d6bf006025b7a7420b9bad494e9552aa76e0c045e85fa6
+migration_source: .agents/agent-docs/features/F_20261208_2115_web-background-notification.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 3c69496d1c01236d63b03233d14ad70179436d15
+migration_sha256: 34510889f6900da260d6bf006025b7a7420b9bad494e9552aa76e0c045e85fa6
 ---
 
 # Web 后台结果接流

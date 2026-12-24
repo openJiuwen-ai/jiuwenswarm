@@ -7,6 +7,24 @@ author_email: lishuqi4@huawei.com
 modules: [jiuwenswarm/resources/agent/workspace/skills, jiuwenswarm/common, jiuwenswarm/server/runtime/skill, jiuwenswarm/server/runtime/agent_adapter, jiuwenswarm/channels/web/frontend]
 files: [jiuwenswarm/common/builtin_skills.py, jiuwenswarm/common/utils.py, jiuwenswarm/server/runtime/skill/skill_manager.py, jiuwenswarm/server/runtime/agent_adapter/user_turn.py, tests/unit_tests/test_builtin_catalog.py]
 designs: [D-20261103-1123-builtin-skill-catalog]
+path_time: '11:49'
+path_time_note: 保留正式原稿稳定 ID 中的原分钟精度，不采用本次迁移时间。
+path_date_note: 原稿固定 Git 的 id 字段明确记录原日期与分钟；来源见 migration_revision / migration_blob。
+path_topic: builtin-skill-catalog
+path_date: '2026-11-03'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/builtin-skill-catalog.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 825f3fe7ba2b04e758544b6bb5955bccf56d7641
+  migration_sha256: c3a9ac08b5f855a0f5f6f461c1444dfa5a34f1d432f6a5a019e741b94b6de630
+- migration_source: .agents/agent-docs/features/builtin-skill-catalog.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 0eca501477eab40752e6dcf1de936d2cda0482bd
+  migration_sha256: 19fe4845e6714ec1880bb756314adcbd8eb765d6dd469b2181ef1fe8d721c18a
+migration_source: .agents/agent-docs/features/builtin-skill-catalog.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 0eca501477eab40752e6dcf1de936d2cda0482bd
+migration_sha256: 19fe4845e6714ec1880bb756314adcbd8eb765d6dd469b2181ef1fe8d721c18a
 ---
 
 # 内置能力总目录实施记录

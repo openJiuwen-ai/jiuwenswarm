@@ -8,6 +8,15 @@ designs: []
 design_note: 依据用户确认的完整实例预热池方向实施。
 modules: [jiuwenswarm/server/runtime, jiuwenswarm/server/worker, jiuwenswarm/runtime]
 files: [jiuwenswarm/server/runtime/agent_warm_pool.py, jiuwenswarm/server/runtime/agent_manager.py, jiuwenswarm/server/runtime/agent_adapter/interface.py, jiuwenswarm/server/runtime/agent_adapter/interface_minimal.py, jiuwenswarm/server/worker/capabilities.py, jiuwenswarm/runtime/session_provisioner.py]
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261211_0901_session-runtime-prewarm.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 5fb3d645141e09556657ed7457fdf3307f4472bd
+  migration_sha256: f463efe406d5d417969d25c70625fe35d128b1e9cfa51c01dc0f8556c26d50df
+migration_source: .agents/agent-docs/features/F_20261211_0901_session-runtime-prewarm.md
+migration_revision: 31d13681d06d48e2d8da86201a343159264760ee
+migration_blob: 5fb3d645141e09556657ed7457fdf3307f4472bd
+migration_sha256: f463efe406d5d417969d25c70625fe35d128b1e9cfa51c01dc0f8556c26d50df
 ---
 
 # Work、Code、Normal 新会话实例预热
