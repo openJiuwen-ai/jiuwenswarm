@@ -460,7 +460,7 @@ class ExtensionInstallState:
     def activate_with_updates(
         self, record: ExtensionInstallRecord, related_updates: Sequence[ExtensionInstallRecord],
     ) -> None:
-        """Activate a version and record other changes in the same WebUI publication."""
+        """Activate a version and record other changes in the same host publication."""
 
         def change(packages, bundles):
             for key, existing in list(packages.items()):
@@ -525,7 +525,7 @@ class ExtensionInstallState:
     def remove_with_updates(
         self, package_id: str, version: str, related_updates: Sequence[ExtensionInstallRecord],
     ) -> None:
-        """Remove selected copies and record other changes in the same WebUI publication."""
+        """Remove selected copies and record other changes in the same host publication."""
 
         def change(packages, bundles):
             kept = {
