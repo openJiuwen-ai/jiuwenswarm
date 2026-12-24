@@ -24,7 +24,8 @@ const { MessageItem } = await import(
   '../node_modules/.cache/mcp-command-card/components/ChatPanel/MessageItem.mjs'
 );
 const { webClient } = await import('../node_modules/.cache/mcp-command-card/services/webClient.mjs');
-const { useChatStore } = await import('../node_modules/.cache/mcp-command-card/stores/chatStore.mjs');
+const { useChatStore, conversationKey } = await import('../node_modules/.cache/mcp-command-card/stores/chatStore.mjs');
+const { TimelineAvatar } = await import('../node_modules/.cache/mcp-command-card/components/TeamMemberAvatar/index.mjs');
 
 function makeMessage(overrides = {}) {
   return {
@@ -327,6 +328,114 @@ test('/mcp show enabled rows open detail on click and replace the pending messag
         type: 'detail',
         item: { name: 'jira', transport: 'sse', enabled: true, tool_count: 1, tool_count_status: 'ok' },
         tools: [{ name: 'search_issues', description: '搜索 issue' }],
+      });
+    });
+  });
+});
+
+test('/mcp show row click routes to the owning session, not the active session (cross-session timeline)', async () => {
+  const owning = 'mcp-owner-session';
+  const other = 'mcp-active-other-session';
+  activateSession(other);
+  useChatStore.getState().ensureRuntime(owning);
+  const calls = [];
+  await withRequest(async (method, params) => {
+    calls.push([method, params]);
+    return { type: 'detail', item: { name: 'jira', transport: 'sse', enabled: true }, tools: [{ name: 'search_issues' }] };
+  }, async () => {
+    const container = document.getElementById('root');
+    const root = createRoot(container);
+    const message = makeMessage({
+      commandInput: '/mcp show',
+      content: '/mcp show',
+      mcpCommandResult: { type: 'list', items: [{ name: 'jira', transport: 'sse', enabled: true }] },
+    });
+    await act(async () => {
+      root.render(React.createElement(
+        TimelineAvatar.Provider,
+        { value: { team: false, state: 'idle', conversationId: conversationKey(owning) } },
+        React.createElement(MessageItem, { message, hideMeta: true, showAvatar: false }),
+      ));
+    });
+    try {
+      const rows = allByTestId('chat-panel-mcp-row');
+      assert.equal(rows[0].tagName, 'BUTTON');
+      await act(async () => {
+        rows[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], 'command.mcp');
+      assert.equal(calls[0][1].session_id, owning);
+      assert.equal(useChatStore.getState().runtimes[owning].messages.length, 1);
+      assert.equal(useChatStore.getState().runtimes[other].messages.length, 0);
+    } finally {
+      await act(async () => root.unmount());
+      container.innerHTML = '';
+    }
+  });
+});
+
+async function withEnterprise(fn) {
+  const prev = globalThis.window.__JIUWENSWARM_EDITION__;
+  globalThis.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try { await fn(); } finally {
+    if (prev === undefined) delete globalThis.window.__JIUWENSWARM_EDITION__;
+    else globalThis.window.__JIUWENSWARM_EDITION__ = prev;
+  }
+}
+
+const showListMessage = () => makeMessage({
+  commandInput: '/mcp show',
+  content: '/mcp show',
+  mcpCommandResult: { type: 'list', items: [{ name: 'jira', transport: 'sse', enabled: true }] },
+});
+
+test('/mcp show row click is blocked when the command catalog has not checked show', async () => {
+  const sessionId = 'mcp-gate-block-session';
+  activateSession(sessionId);
+  const calls = [];
+  await withEnterprise(async () => {
+    await withRequest(async (method, params) => {
+      calls.push([method, params]);
+      if (method === 'commands.list') return { commands: [{ name: 'mcp', allowed_args: ['list'] }] };
+      return { type: 'detail', item: { name: 'jira', transport: 'sse', enabled: true } };
+    }, async () => {
+      await withMessage(showListMessage(), async () => {
+        const rows = allByTestId('chat-panel-mcp-row');
+        await act(async () => {
+          rows[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        assert.ok(calls.some(([m]) => m === 'commands.list'));
+        assert.equal(calls.filter(([m]) => m === 'command.mcp').length, 0);
+        assert.equal(useChatStore.getState().runtimes[sessionId].messages.length, 0);
+      });
+    });
+  });
+});
+
+test('/mcp show row click fires when the command catalog has checked show', async () => {
+  const sessionId = 'mcp-gate-allow-session';
+  activateSession(sessionId);
+  const calls = [];
+  await withEnterprise(async () => {
+    await withRequest(async (method, params) => {
+      calls.push([method, params]);
+      if (method === 'commands.list') return { commands: [{ name: 'mcp', allowed_args: ['list', 'show'] }] };
+      return { type: 'detail', item: { name: 'jira', transport: 'sse', enabled: true }, tools: [{ name: 'search_issues' }] };
+    }, async () => {
+      await withMessage(showListMessage(), async () => {
+        const rows = allByTestId('chat-panel-mcp-row');
+        await act(async () => {
+          rows[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        const mcpCalls = calls.filter(([m]) => m === 'command.mcp');
+        assert.equal(mcpCalls.length, 1);
+        assert.deepEqual(mcpCalls[0][1], { session_id: sessionId, mode: 'agent', action: 'show', name: 'jira' });
       });
     });
   });

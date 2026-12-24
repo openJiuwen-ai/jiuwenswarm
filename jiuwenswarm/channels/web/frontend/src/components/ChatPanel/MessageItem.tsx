@@ -81,6 +81,11 @@ import {
   type McpCommandPayload,
   type McpToolItem,
 } from './slashCommands/registry';
+import {
+  shouldExecuteRegisteredSlashCommand,
+  supportsWebSlashCommands,
+  type SlashCommandExecutionOptions,
+} from './slashCommands/semantics';
 import { conversationKey, parseConversationKey, useChatStore } from '../../stores/chatStore';
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { resolveOrganizationTeamIdentity, resolveOrganizationTeamLabel } from '../../features/teamOrganization/teamIdentity';
@@ -247,19 +252,40 @@ function isMcpShowListCommand(command: string): boolean {
 function McpStructuredCommandOutput({
   payload,
   command,
+  sessionId,
 }: {
   payload: McpCommandPayload;
   command: string;
+  sessionId: string;
 }) {
   const { t } = useTranslation();
-  const allowOpenDetail = isMcpShowListCommand(command);
+  const mode = useSessionStore((s) => s.runtimes[sessionId]?.mode ?? 'agent');
+  const allowOpenDetail = isMcpShowListCommand(command) && supportsWebSlashCommands(mode, isEnterprise());
   const [pendingServer, setPendingServer] = useState<string | null>(null);
 
   const handleOpenDetail = useCallback(async (serverName: string) => {
     if (pendingServer) return;
-    const sessionId = useChatStore.getState().activeSessionId;
     if (!sessionId) return;
-    const mode = useSessionStore.getState().runtimes[sessionId]?.mode ?? 'agent';
+    const currentMode = useSessionStore.getState().runtimes[sessionId]?.mode ?? 'agent';
+    // 与 InputArea 提交链路同一套门控：个人版 team / 命令目录未勾选 show 时不触发请求。
+    const enterprise = isEnterprise();
+    let options: SlashCommandExecutionOptions = {};
+    if (enterprise) {
+      let allowedArgs: string[] | null | undefined;
+      try {
+        const catalog = await webRequest<{ commands?: { name: string; allowed_args?: string[] }[] }>(
+          'commands.list',
+          { work_mode: currentMode },
+          { timeoutMs: 15000 },
+        );
+        const meta = (catalog.commands ?? []).find((c) => c.name.toLowerCase() === 'mcp');
+        allowedArgs = meta ? meta.allowed_args : null;
+      } catch {
+        allowedArgs = undefined;
+      }
+      options = { enterprise: true, allowedArgs };
+    }
+    if (!shouldExecuteRegisteredSlashCommand('mcp', `show ${serverName}`, currentMode, options)) return;
     setPendingServer(serverName);
     try {
       await runMcpCommandWithFeedback(
@@ -268,14 +294,14 @@ function McpStructuredCommandOutput({
           updateMessage: useChatStore.getState().updateMessage,
         },
         sessionId,
-        mode,
+        currentMode,
         `/mcp show ${serverName}`,
         { action: 'show', name: serverName },
       );
     } finally {
       setPendingServer(null);
     }
-  }, [pendingServer]);
+  }, [pendingServer, sessionId]);
 
   const formatTransport = (transport?: string): string => {
     const normalized = (transport ?? '').trim().toLowerCase();
@@ -1360,7 +1386,7 @@ export const MessageItem = memo(function MessageItem({
 
       // 结构化 /mcp 结果卡片；旧历史无 payload 时继续走下面的纯文本分支。
       if (normalizedCommandName === 'mcp' && mcpCommandResult) {
-        return <McpStructuredCommandOutput payload={mcpCommandResult} command={command} />;
+        return <McpStructuredCommandOutput payload={mcpCommandResult} command={command} sessionId={identitySessionId} />;
       }
 
       return (
