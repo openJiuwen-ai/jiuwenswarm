@@ -228,6 +228,36 @@ def test_file_api_post_valid_ws_debug_config_returns_200(tmp_path: Path, monkeyp
     assert status == 200
 
 
+@pytest.mark.parametrize("path", ["/file-api/ws-debug-config", "/file-api/file-content"])
+@pytest.mark.parametrize("body", [b"\xff", b"[]", b"null"])
+def test_file_api_post_malformed_body_returns_400(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    body: bytes,
+) -> None:
+    """非 UTF-8 字节或顶层非对象的 JSON 必须与其他非法 JSON 一样返回 400。
+
+    ``raw.decode("utf-8")`` 抛出的 ``UnicodeDecodeError`` 不是 ``JSONDecodeError``
+    的子类，而 ``list`` / ``None`` 载荷在 ``payload.get`` 处抛 ``AttributeError``；
+    两者都会逃出 ``do_POST``，客户端只看到连接被断开。
+    """
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    handler = _make_handler(
+        tmp_path,
+        path,
+        command="POST",
+        headers={"Content-Length": str(len(body))},
+        body=body,
+    )
+
+    handler.do_POST()
+
+    status, payload = _last(handler)
+    assert status == 400
+    assert payload == {"error": "invalid_json"}
+
+
 def test_send_head_embedded_nul_returns_400(tmp_path: Path) -> None:
     """``/%00`` must not escape ``send_head``.
 
