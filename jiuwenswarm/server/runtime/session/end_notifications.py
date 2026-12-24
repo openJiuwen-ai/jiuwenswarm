@@ -33,6 +33,9 @@ SESSION_END_TIMEOUT_SECONDS = 1.5
 # Only explicit permanent-close reasons emit session_closed; RESUME,
 # PROMPT_INPUT_EXIT and OTHER (normal shutdown/resource release) must not wipe
 # saved right-panel tab preferences in the browser.
+# Note: Runtime callers currently emit OTHER by default and do not yet emit
+# CLEAR/LOGOUT; this branch is proactive wiring and takes effect once callers
+# start passing those explicit reasons.
 _WEBUI_DROP_SESSION_END_REASONS = frozenset({
     SessionRunEndReason.CLEAR,
     SessionRunEndReason.LOGOUT,
@@ -63,11 +66,7 @@ class ExtensionSessionEndParticipant:
 
     async def session_run_ended(self, event: SessionRunEndEvent) -> None:
         """Await bounded user cleanup before the original platform release."""
-        from jiuwenswarm.extensions_v2.assembly import (
-            drop_webui_session,
-            get_extension_bus,
-            get_extension_manager,
-        )
+        from jiuwenswarm.extensions_v2.assembly import get_extension_bus, get_extension_manager
 
         target = event.target
         if target.kind is not SessionKind.AGENT:
@@ -87,7 +86,7 @@ class ExtensionSessionEndParticipant:
             if self._release_attachments is not None:
                 await self._release_attachments(event)
             if drop_webui:
-                await drop_webui_session(session_id, permanent=False)
+                self._schedule_webui_drop(session_id)
             return
         value = SessionEndInput(
             reason=reason.value, sessionId=session_id, resume=SessionResume(session_id),
@@ -111,8 +110,9 @@ class ExtensionSessionEndParticipant:
             task.cancel()
             logger.warning("[ExtensionsV2] session.end timed out; Runtime release continues: session_id=%s", session_id)
             if drop_webui:
-                # A timed-out plugin may still hold a WebUI resource writer lock;
-                # run cleanup in the background so it cannot bypass the timeout.
+                # A plugin may still hold a WebUI resource writer lock; run
+                # cleanup in the background so it cannot bypass the timeout or
+                # hang Runtime release.
                 self._schedule_webui_drop(session_id)
             return
         try:
@@ -128,7 +128,7 @@ class ExtensionSessionEndParticipant:
                 exc_info=True,
             )
         if drop_webui:
-            await drop_webui_session(session_id, permanent=False)
+            self._schedule_webui_drop(session_id)
 
     def _schedule_webui_drop(self, session_id: str) -> None:
         from jiuwenswarm.extensions_v2.assembly import drop_webui_session

@@ -218,6 +218,8 @@ async def test_session_end_drops_webui_only_for_terminal_close_reasons(
 
     participant = ExtensionSessionEndParticipant(timeout_seconds=1.0)
     await participant.session_run_ended(_end_event("sess-a", reason))
+    if participant._tasks:
+        await asyncio.wait(tuple(participant._tasks), timeout=1.0)
 
     assert dropped == ([("sess-a", False)] if should_drop else [])
 
@@ -261,6 +263,8 @@ async def test_session_end_clear_still_drops_webui_after_handler_error_and_timeo
     monkeypatch.setattr(assembly, "get_extension_bus", lambda: _FailingBus())
     participant = ExtensionSessionEndParticipant(timeout_seconds=0.05)
     await participant.session_run_ended(_end_event("sess-err", SessionRunEndReason.CLEAR, generation=1))
+    if participant._tasks:
+        await asyncio.wait(tuple(participant._tasks), timeout=1.0)
     assert dropped == [("sess-err", False)]
 
     monkeypatch.setattr(assembly, "get_extension_bus", lambda: _BlockingBus())
@@ -399,3 +403,30 @@ async def test_batch_archive_and_cron_delete_drop_only_succeeded_sessions(
     await _drain_finalizers(service)
     assert cron_res["succeeded_count"] == 2
     assert dropped == [("cron_job1_ok", True)]
+
+
+@pytest.mark.asyncio
+async def test_session_end_normal_and_unavailable_paths_do_not_block_on_drop(monkeypatch: pytest.MonkeyPatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    dropped: list[tuple[str, bool]] = []
+
+    async def slow_drop(session_id: str, *, permanent: bool = True) -> None:
+        started.set()
+        await release.wait()
+        dropped.append((session_id, permanent))
+
+    monkeypatch.setattr(assembly, "drop_webui_session", slow_drop)
+    monkeypatch.setattr(assembly, "get_extension_bus", lambda: None)
+    monkeypatch.setattr(assembly, "get_extension_manager", lambda: None)
+
+    participant = ExtensionSessionEndParticipant(timeout_seconds=0.5)
+    await asyncio.wait_for(
+        participant.session_run_ended(_end_event("sess-unavail", SessionRunEndReason.CLEAR, generation=1)),
+        timeout=0.2,
+    )
+    await asyncio.wait_for(started.wait(), timeout=0.2)
+    assert dropped == []
+    release.set()
+    await asyncio.wait(tuple(participant._tasks), timeout=1.0)
+    assert dropped == [("sess-unavail", False)]

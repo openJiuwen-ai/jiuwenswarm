@@ -282,7 +282,7 @@ case and does not prove that a plugin was permanently removed.
 
 - `assembly.py` 创建 `RenderTransport` 和 `WebUIRuntime`，并把 AgentServer 的 `send_push` 注入传输层。
 - `WebUIRuntime.drop_package` 由包管理门面的 inactive 回调触发。
-- `WebUIRuntime.drop_session` 通过 `assembly.drop_webui_session`（best-effort、异常仅记录告警）接入会话删除/归档完成（含评测会话删除）与 `session.end` 的显式永久关闭原因（`clear`/`logout`）。`session.end` 使用 `permanent=False` 以免锁死同 ID 后续运行代，且超时分支转为后台任务执行以防阻塞释放；归档恢复（`unarchive`）通过 `reopen_webui_session` 解除资源关闭标记；`resume`/`prompt_input_exit`/`other`（含正常停机与资源释放）不触发 `session_closed`，避免误删已保存的右侧页签偏好。
+- `WebUIRuntime.drop_session` 通过 `assembly.drop_webui_session`（best-effort、异常仅记录告警）接入会话删除/归档完成（含评测会话删除）与 `session.end` 的显式永久关闭原因（`clear`/`logout`）。`session.end` 使用 `permanent=False` 以免锁死同 ID 后续运行代，且全部 3 条分支（`bus`/`manager` 不可用、超时、正常或失败完成）统一经 `_schedule_webui_drop` 后台调度以防插件遗留写锁挂起 `cleanup_session` / `Runtime.close()`；归档恢复（`unarchive`）通过 `reopen_webui_session` 解除资源关闭标记；`resume`/`prompt_input_exit`/`other`（含正常停机与资源释放）不触发 `session_closed`，避免误删已保存的右侧页签偏好。当前仓库内 `Runtime` 调用方默认仅发射 `other`，尚无 `clear`/`logout` 生产者，该分支属前瞻性接线。
 - Gateway 在断连钩子中发送内部 `webui.connection.closed` 通知，适配器调用 `WebUIRuntime.drop_connection`。
   清理不向已经关闭的浏览器发送帧；尚在等待的旧调用也不能重新创建该连接的实例。
 - 下行帧沿用 AgentServer 现有推送通道，Gateway 与 WebClient 只做转发，不解析渲染树。
@@ -337,7 +337,7 @@ python -m pytest -q -o addopts= tests/unit_tests/extensions_v2/webui/ tests/unit
 
 - 活跃实例只在进程内保存；AgentServer 重启后前端需要重新挂载并触发 `ui.ready`。
 - 重连重发未实现，断线重连后已渲染内容会丢失，直到插件再次触发渲染。
-- `SessionArchiveService` 与 `ExtensionSessionEndParticipant` 现已在会话删除/归档完成及 `clear`/`logout` 关闭原因下调用 `drop_webui_session`；多 AgentServer 进程仍只清理本进程登记表。
+- `SessionArchiveService` 已在会话删除/归档完成路径调用 `drop_webui_session`；`ExtensionSessionEndParticipant` 对 `clear`/`logout` 原因已前瞻接线，但当前 `Runtime` 调用方默认仅发射 `other`（尚无 `clear`/`logout` 生产者），仅靠 `other` 结束的运行代其 WebUI 实例仍会保留至归档、删除、容量淘汰或进程退出。多 AgentServer 进程仍只清理本进程登记表。
 - 帧大小按完整 JSON 计算，压缩后的传输量不在校验范围内。
 - 传输层默认使用 `WebSocketGatewayPushTransport`；单元测试注入替身，跨进程链路仍需联调。
 - 状态依赖和变更回调由当前 AgentServer 进程维护；其他进程直接写入同一状态目录不会触发本进程刷新。
