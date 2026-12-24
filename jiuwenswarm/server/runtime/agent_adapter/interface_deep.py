@@ -250,6 +250,7 @@ from jiuwenswarm.runtime.checkpointer import (
     ensure_persistent_checkpointer,
 )
 from jiuwenswarm.runtime.client_tools import client_tool_request_event
+from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
 from jiuwenswarm.server.client_attachments.registry import Capability, conversation_app
 from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import deferred
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
@@ -19479,6 +19480,12 @@ class JiuWenSwarmDeepAdapter:
             }})
         if is_client_tool_resume(request.params):
             validate_client_tool_answers(self._loop_session_of_instance(), inputs.get("query"))
+        if getattr(request, "approval_handoff", None) is not None:
+            from jiuwenswarm.server.web_approval import validate_checkpoint
+
+            if self._enable_auto_permission or not isinstance(inputs.get("query"), InteractiveInput):
+                raise PermissionCardExpiredError()
+            validate_checkpoint(request, self.paused_interaction_events(), self._loop_session_of_instance())
         if (self._enable_auto_permission
                 and str(request.params.get("source") or "").strip() == "permission_interrupt"):
             validate_permission_answer_items(request.params.get("answers"))
@@ -24274,9 +24281,11 @@ class JiuWenSwarmDeepAdapter:
             raise
         except Exception as exc:
             _run_exception = exc
-            logger.exception("[JiuWenSwarmDeepAdapter] 流式任务异常: %s", exc)
             if _debug_logger is not None:
                 _debug_logger.end_run(status="error", error=exc)
+            if isinstance(exc, PermissionCardExpiredError):
+                raise
+            logger.exception("[JiuWenSwarmDeepAdapter] 流式任务异常: %s", exc)
             if permission_prepare_rejected:
                 raise
             pending_usage = usage_projection.drain()

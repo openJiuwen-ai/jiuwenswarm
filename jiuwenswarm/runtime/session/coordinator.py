@@ -502,6 +502,23 @@ class RuntimeSessionCoordinator:
             record, request_id
         ) or self._control_parent(record, request_id) is not None
 
+    def retain_web_approval(self, session_id: str, entry: dict) -> None:
+        """Bind a failed snapshot write to the live execution that emitted the pause."""
+        record = self._sessions.get(session_id)
+        card = entry["card"]
+        owner = self._control_parent(record, card["request_id"]) if record else None
+        if owner is not None and self._in_execution_lineage(owner, card["execution_id"]):
+            identity = {key: card[key] for key in ("source", "execution_id", "request_id", "interrupt_id")}
+            owner.local_web_approvals[card["request_id"]] = {**entry, "card": identity}
+
+    def local_web_approval(self, session_id: str, control_id: str) -> dict | None:
+        """Never reuse a fallback from an earlier execution or an answer in flight."""
+        record = self._sessions.get(session_id)
+        if record is None or self._is_control_claimed(record, control_id):
+            return None
+        owner = self._control_parent(record, control_id)
+        return owner.local_web_approvals.get(control_id) if owner else None
+
     def recoverable_control(
         self, session_id: str, request_id: str, execution_id: str,
     ) -> SessionExecutionSnapshot | None:
@@ -721,6 +738,8 @@ class RuntimeSessionCoordinator:
         self, parent: SessionExecutionHandle, claimed: frozenset[str], *, was_waiting: bool
     ) -> None:
         parent.waiting_control_ids -= claimed
+        for control_id in claimed:
+            parent.local_web_approvals.pop(control_id, None)
         if was_waiting or parent.state is SessionExecutionState.WAITING_FOR_CONTROL:
             if parent.waiting_control_ids:
                 self._registry.mark_waiting(parent)
