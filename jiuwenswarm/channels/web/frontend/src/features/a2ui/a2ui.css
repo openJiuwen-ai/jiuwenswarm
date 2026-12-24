@@ -34,6 +34,11 @@ body .a2ui-surface .a2ui-button > button {
   border-radius: var(--radius-full);
 }
 
+body .a2ui-surface .a2ui-button > button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 body .a2ui-surface .a2ui-button > button:hover:not(:disabled) {
   background-color: var(--color-control-emphasis-hover);
 }

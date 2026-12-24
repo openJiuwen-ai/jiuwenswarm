@@ -276,6 +276,8 @@ import {
   buildA2UIClientEventContent,
   setA2UIActionHandler,
 } from './features/a2ui/actionBridge';
+import { actionKey } from './features/a2ui/actionDefaults';
+import { submitForTurn, syncSubmissionTurns } from './features/a2ui/submission';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
 import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
@@ -5034,14 +5036,24 @@ function AppContent({
   }, [persistDocuments, t]);
 
   useEffect(() => {
+    syncSubmissionTurns(useChatStore.getState());
+    return useChatStore.subscribe(syncSubmissionTurns);
+  }, []);
+
+  useEffect(() => {
     return setA2UIActionHandler((message) => {
-      const currentSessionId = sessionIdRef.current;
-      if (!currentSessionId || currentSessionId === NEW_CONVERSATION_ID) return;
-      return sendStructuredChatContent(
-        buildA2UIClientEventContent(message),
-        currentSessionId,
+      const sid = sessionIdRef.current;
+      if (!sid || sid === NEW_CONVERSATION_ID) return;
+      const send = () => sendStructuredChatContent(buildA2UIClientEventContent(message), sid);
+      const action = message.userAction;
+      if (!action?.surfaceId || !action.sourceComponentId || !action.name) return send();
+      return submitForTurn(
+        sid,
+        actionKey(action.surfaceId, action.sourceComponentId, action.name),
+        send,
+        () => useChatStore.getState().getRuntime(sid),
       );
-    });
+    }, () => sessionIdRef.current);
   }, [sendStructuredChatContent]);
 
   useEffect(() => setMcpAppMessageHandler(async (targetSessionId, content) => {

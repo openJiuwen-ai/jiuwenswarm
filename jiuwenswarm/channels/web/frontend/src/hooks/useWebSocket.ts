@@ -2799,6 +2799,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       teamCancelLiveSuppressRef.current.delete(sessionId);
       useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
+      const submittedTurn = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       useChatStore.getState().setThinking(sessionId, true);
       useChatStore.getState().clearInterruptSettled(sessionId);
 
@@ -2851,8 +2852,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().clearAgentSelectionIntent(sessionId, agentSelectionIntent);
       } catch (error) {
         const webError = error as WebError;
-        useChatStore.getState().setProcessing(sessionId, false);
-        useChatStore.getState().setThinking(sessionId, false);
+        if (useChatStore.getState().getRuntime(sessionId)?.turnRevision === submittedTurn) {
+          useChatStore.getState().setProcessing(sessionId, false);
+          useChatStore.getState().setThinking(sessionId, false);
+        }
         if (agentGroupSelectionPayload.agent_group_name) {
           clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
         }

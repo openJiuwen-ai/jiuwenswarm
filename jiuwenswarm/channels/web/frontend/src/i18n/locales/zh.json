@@ -157,6 +157,8 @@
     }
   },
   "a2ui": {
+    "submitting": "提交中…",
+    "processing": "处理中…",
     "generating": "A2UI 界面生成中...",
     "unavailable": "界面内容暂时无法显示，请稍后重试或重新生成结果。",
     "unavailableTitle": "界面内容暂时无法显示",
