@@ -53,6 +53,24 @@ def test_unrelated_context_execution_error_is_not_rewritten():
         assert localize_execution_guard_user_error(other) == other
 
 
+def test_model_call_failed_without_reason_uses_plain_copy():
+    with bind_preferred_language_memo(user_id=None, language="zh", preference_language="zh"):
+        assert localize_execution_guard_user_error("[181001] model call failed") == (
+            "[181001] 模型调用失败"
+        )
+        assert localize_execution_guard_user_error("Model call failed") == "模型调用失败"
+        assert localize_execution_guard_user_error("模型调用失败") == "模型调用失败"
+        assert localize_execution_guard_user_error("[181001] model call failed:") == (
+            "[181001] 模型调用失败"
+        )
+
+    with bind_preferred_language_memo(user_id=None, language="en", preference_language="en"):
+        assert localize_execution_guard_user_error("[181001] model call failed") == (
+            "[181001] model call failed"
+        )
+        assert localize_execution_guard_user_error("模型调用失败") == "model call failed"
+
+
 def test_chat_error_payload_is_localized():
     payload = {
         "event_type": "chat.error",
