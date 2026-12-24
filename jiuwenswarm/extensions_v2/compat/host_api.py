@@ -21,7 +21,7 @@ import time
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -1102,8 +1102,9 @@ async def notify_session_end(session_id: str, *, reason: str = "clear") -> bool:
             enable_writeback=False,
         )
         project_dir = session_metadata.get("project_dir") if isinstance(session_metadata, dict) else None
-        if isinstance(project_dir, str) and project_dir and Path(project_dir).is_absolute():
-            metadata["project_root"] = project_dir
+        if isinstance(project_dir, str) and project_dir:
+            if Path(project_dir).is_absolute() or PureWindowsPath(project_dir).is_absolute():
+                metadata["project_root"] = project_dir
     except Exception:
         logger.debug("[ExtensionsV2] session.end metadata unavailable", exc_info=True)
     value = SessionEndInput(
@@ -1119,10 +1120,11 @@ async def notify_session_end(session_id: str, *, reason: str = "clear") -> bool:
     try:
         with bind_end_invocation(state):
             try:
-                result = await asyncio.wait_for(
-                    bus.trigger(Event(SESSION_END_EVENT, state.original), context),
-                    timeout=1.5,
-                )
+                # wait_for creates a child task on Python 3.11, which would
+                # break the task-scoped end-invocation validator. Use timeout()
+                # to keep the trigger in the current task under the same bound.
+                async with asyncio.timeout(1.5):
+                    result = await bus.trigger(Event(SESSION_END_EVENT, state.original), context)
             except asyncio.TimeoutError:
                 state.active = False
                 logger.warning(

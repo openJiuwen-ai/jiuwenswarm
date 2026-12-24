@@ -18,6 +18,7 @@ from jiuwenswarm.server.handlers import bootstrap as bootstrap_handlers
 from jiuwenswarm.server.handlers import chat as chat_handlers
 from jiuwenswarm.server.handlers import commands as commands_handlers
 from jiuwenswarm.server.handlers import extensions as extensions_handlers
+from jiuwenswarm.server.handlers import extensions_v2 as extensions_v2_handlers
 from jiuwenswarm.server.handlers import file_transfer as file_transfer_handlers
 from jiuwenswarm.server.handlers import long_horizon as long_horizon_handlers
 from jiuwenswarm.server.handlers import mcp as mcp_handlers
@@ -170,6 +171,17 @@ HANDLERS: dict[ReqMethod, HandlerSpec] = {
     ReqMethod.EXTENSIONS_IMPORT: HandlerSpec(fn=extensions_handlers.handle_extensions_import),
     ReqMethod.EXTENSIONS_DELETE: HandlerSpec(fn=extensions_handlers.handle_extensions_delete),
     ReqMethod.EXTENSIONS_TOGGLE: HandlerSpec(fn=extensions_handlers.handle_extensions_toggle),
+    # --- Extensions V2 包管理 ---
+    ReqMethod.EXTENSIONS_V2_QUERY: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_CATALOG: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_SHOW: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_IMPORT: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_INSTALL: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_UNINSTALL: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_RELOAD: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_SET_ENABLED: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_FILE_LIST: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
+    ReqMethod.EXTENSIONS_V2_FILE_READ: HandlerSpec(fn=extensions_v2_handlers.handle_extensions_v2_management),
     ReqMethod.HOOKS_LIST: HandlerSpec(fn=extensions_handlers.handle_hooks_list),
     ReqMethod.HARNESS_PACKAGES_GET: HandlerSpec(fn=extensions_handlers.handle_harness_packages_get),
     ReqMethod.HARNESS_PACKAGES_SCAN: HandlerSpec(fn=extensions_handlers.handle_harness_packages_scan),
