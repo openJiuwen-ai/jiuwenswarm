@@ -480,15 +480,15 @@ wheels = [
 
 [[package]]
 name = "asyncssh"
-version = "2.23.1"
+version = "2.24.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a4/95/212d3d394f2a6ccb3f95056d3b9a7ce13c2f58503cbd6a38d037ef48cb13/asyncssh-2.23.1.tar.gz", hash = "sha256:d9dc3bc0206f3e4b5d80d1c0e6a24af2b4ad4beb556884c41fb2ad1c7ca3f44f", size = 542883, upload-time = "2026-06-07T14:15:18.832Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/c5/41a0d5477865c48cee65050586092dc3ba3fc1c52e29b47fba08d3a44581/asyncssh-2.24.1.tar.gz", hash = "sha256:efcd36e9b35f79873535b06444a7c9b0a3c61d97081b208c7fdd3fd8a40f1eca", size = 558085, upload-time = "2026-10-04T02:48:24.913Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/94/9aa81bde40627af70388d634152e7c53e7533788e662b8093047501a1473/asyncssh-2.23.1-py3-none-any.whl", hash = "sha256:f68e55476d41253d785bcac9a90834ae5fdea0f417bd6d7182608bda248de88e", size = 376054, upload-time = "2026-06-07T14:15:17.375Z" },
+    { url = "https://files.pythonhosted.org/packages/07/e5/8bc721f04ff545c5a84c9c23fbf788fbb56960bb57a86c6366bc35be0f66/asyncssh-2.24.1-py3-none-any.whl", hash = "sha256:fc560b4f43be0f0c602d184783e5e3876f5d24d933a25359d86e5a50a5f46fe5", size = 382514, upload-time = "2026-10-04T02:48:23.676Z" },
 ]
 
 [[package]]
@@ -3457,6 +3457,11 @@ dependencies = [
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f5/8f/2efa4fe8262f5a845565364b07d44f49894eceff2b775f2d1f3393784289/openjiuwen_agent_gateway-0.1.1-py3-none-any.whl", hash = "sha256:c5fc95714b573c198c44238c396ab9d880876e95d27423719e3b1c42f8957c10", size = 2177560, upload-time = "2026-12-04T14:09:49.503Z" },
+]
+
+[package.optional-dependencies]
+ssh = [
+    { name = "asyncssh" },
 ]
 
 [[package]]
@@ -6498,14 +6503,14 @@ harmony = [
     { name = "wecom-aibot-sdk" },
 ]
 ssh = [
-    { name = "asyncssh" },
+    { name = "openjiuwen-agent-gateway", extra = ["ssh"] },
 ]
 test = [
     { name = "a2a-sdk", extra = ["http-server"] },
-    { name = "asyncssh" },
     { name = "coverage" },
     { name = "cryptography" },
     { name = "httpx2" },
+    { name = "openjiuwen-agent-gateway", extra = ["ssh"] },
     { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -6525,13 +6530,13 @@ tui = [
 [package.dev-dependencies]
 dev = [
     { name = "a2a-sdk", extra = ["http-server"] },
-    { name = "asyncssh" },
     { name = "codespell" },
     { name = "coverage" },
     { name = "cryptography" },
     { name = "httpx", extra = ["socks"] },
     { name = "httpx2" },
     { name = "mypy" },
+    { name = "openjiuwen-agent-gateway", extra = ["ssh"] },
     { name = "packaging" },
     { name = "pylint" },
     { name = "pytest" },
@@ -6555,10 +6560,10 @@ lint = [
 ]
 test = [
     { name = "a2a-sdk", extra = ["http-server"] },
-    { name = "asyncssh" },
     { name = "coverage" },
     { name = "cryptography" },
     { name = "httpx2" },
+    { name = "openjiuwen-agent-gateway", extra = ["ssh"] },
     { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -6584,8 +6589,6 @@ requires-dist = [
     { name = "aiosqlite", marker = "extra == 'harmony'", specifier = ">=0.22.1" },
     { name = "anthropic", specifier = ">=0.40.0,<1.0.0" },
     { name = "asyncpg", specifier = ">=0.29,<1" },
-    { name = "asyncssh", marker = "extra == 'ssh'", specifier = ">=2.14.0,<2.24" },
-    { name = "asyncssh", marker = "extra == 'test'", specifier = ">=2.14.0,<2.24" },
     { name = "certifi", specifier = ">=2024.8.30,<2027" },
     { name = "chromadb", specifier = ">=1.5.0,<2" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.7.1" },
@@ -6640,6 +6643,8 @@ requires-dist = [
     { name = "openjiuwen", extras = ["postgres", "zmq"], marker = "extra == 'distribute'", specifier = "==0.1.22" },
     { name = "openjiuwen-agent-gateway", specifier = "==0.1.1" },
     { name = "openjiuwen-agent-gateway", marker = "extra == 'harmony'", specifier = "==0.1.1" },
+    { name = "openjiuwen-agent-gateway", extras = ["ssh"], marker = "extra == 'ssh'" },
+    { name = "openjiuwen-agent-gateway", extras = ["ssh"], marker = "extra == 'test'" },
     { name = "openjiuwen-computeruse", specifier = "==0.1.0b1" },
     { name = "openjiuwen-e2a", specifier = "==0.3.1" },
     { name = "openjiuwen-e2a", marker = "extra == 'harmony'", specifier = "==0.3.1" },
@@ -6713,13 +6718,13 @@ provides-extras = ["harmony", "a2a", "ssh", "desktop", "dev", "tui", "distribute
 [package.metadata.requires-dev]
 dev = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = "==1.0.0" },
-    { name = "asyncssh", specifier = ">=2.14.0,<2.24" },
     { name = "codespell", specifier = ">=2.2.4" },
     { name = "coverage", specifier = ">=7.7.1" },
     { name = "cryptography", specifier = ">=44.0.0" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.28.1" },
     { name = "httpx2", specifier = ">=2.0.0" },
     { name = "mypy", specifier = ">=1.12.0" },
+    { name = "openjiuwen-agent-gateway", extras = ["ssh"] },
     { name = "packaging", specifier = ">=23.0" },
     { name = "pylint", specifier = ">=3.0.0" },
     { name = "pytest", specifier = ">=8.3.5" },
@@ -6743,10 +6748,10 @@ lint = [
 ]
 test = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = "==1.0.0" },
-    { name = "asyncssh", specifier = ">=2.14.0,<2.24" },
     { name = "coverage", specifier = ">=7.7.1" },
     { name = "cryptography", specifier = ">=44.0.0" },
     { name = "httpx2", specifier = ">=2.0.0" },
+    { name = "openjiuwen-agent-gateway", extras = ["ssh"] },
     { name = "packaging", specifier = ">=23.0" },
     { name = "pytest", specifier = ">=8.3.5" },
     { name = "pytest-asyncio", specifier = ">=1.0.0" },
