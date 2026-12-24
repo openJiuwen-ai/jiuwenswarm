@@ -32,6 +32,32 @@ def isolated_lifecycle(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_session_list_isolates_invalid_numeric_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [
+        {"session_id": "bad-count", "message_count": None, "pin_order": 2},
+        {"session_id": "bad-order", "message_count": 7, "pin_order": "unknown"},
+        {"session_id": "legacy", "message_count": "12", "pin_order": "3"},
+    ]
+    monkeypatch.setattr(
+        "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
+        lambda limit, offset, channel_id: (sessions, len(sessions)),
+    )
+
+    response = await handle_session_request(_request(ReqMethod.SESSION_LIST))
+
+    assert response.ok is True
+    assert response.payload["total"] == 3
+    items = response.payload["sessions"]
+    assert [(item["session_id"], item["message_count"], item["pin_order"]) for item in items] == [
+        ("bad-count", 0, 2),
+        ("bad-order", 7, 0),
+        ("legacy", 12, 3),
+    ]
+    assert sessions[0]["message_count"] is None
+    assert sessions[1]["pin_order"] == "unknown"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("channel_id", ["web", "tui"])
 @pytest.mark.parametrize(
     "bad_tags",
