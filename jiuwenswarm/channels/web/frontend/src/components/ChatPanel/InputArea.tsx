@@ -1304,9 +1304,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     !activeSession.team_name && !activeSession.cron_id && !activeSession.agent_group_name &&
     !organizationTeam && !isProcessing && !boundTeamPermission
   );
-  // 首条消息建队后，空闲时可以为会话团队选择下一轮模型。
+  // 空闲的集群会话（含定时任务的执行会话）可以为下一轮选择模型。
   const teamModelSwitchable = Boolean(
-    isTeamMode && hasHistory && !activeSession?.cron_id && (!organizationTeam || organizationTeam.is_owner),
+    isTeamMode && hasHistory && (!organizationTeam || organizationTeam.is_owner),
   );
   // 集群模式下 leader 或任一成员在执行时不能切换模型。只看 isProcessing 不够：
   // leader 重试耗尽后它就是 false，而成员可能还在执行。
