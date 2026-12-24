@@ -33,7 +33,8 @@ from agent_gateway.extensions.agentos.agentos_router.config import RegistryConfi
 from agent_gateway.extensions.agentos.agentos_router.backend import AgentFileError
 from agent_gateway.routing.container_files import AgentFileDownloadChunk
 from agent_gateway.southbound.control.managed import SandboxInfo
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+
+from tests._support.gateway_client import offline_local_client
 
 
 class _FakeRegistry:
@@ -680,7 +681,7 @@ async def test_register_web_handlers_binds_container_file_client_for_agentos_rou
     assert "file.raw.write" not in router_channel.handlers
     assert "file.content.write" not in router_channel.handlers
 
-    ws_client = WebSocketAgentServerClient()
+    ws_client = offline_local_client()
     plain_channel = _RecordingChannel()
     app_web_handlers._register_web_handlers(  # noqa: SLF001 - test helper
         app_web_handlers.WebHandlersBindParams(

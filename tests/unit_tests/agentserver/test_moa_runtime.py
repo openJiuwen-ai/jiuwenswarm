@@ -559,7 +559,6 @@ async def test_web_status_rpc_dispatches_through_e2a(monkeypatch, moa_config, re
         WebHandlersBindParams,
         _register_web_handlers,
     )
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
 
     from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
@@ -573,6 +572,7 @@ async def test_web_status_rpc_dispatches_through_e2a(monkeypatch, moa_config, re
 
     class Client:
         server_ready = True
+        shared_directory_layout = not remote
 
         async def send_request(self, envelope):
             request = e2a_to_agent_request(envelope)
@@ -583,10 +583,7 @@ async def test_web_status_rpc_dispatches_through_e2a(monkeypatch, moa_config, re
             received.append(request)
             return await registry.get(request.req_method.value).handle(request)
 
-    client = Client() if remote else WebSocketAgentServerClient()
-    if not remote:
-        client._server_ready = True
-        monkeypatch.setattr(client, "send_request", Client().send_request)
+    client = Client()
     channel = SimpleNamespace(
         channel_id="web", methods={}, send_response=AsyncMock(),
         on_connect=lambda _: None, on_disconnect=lambda _: None,
@@ -609,13 +606,13 @@ async def test_web_status_rpc_requires_available_agent_server(monkeypatch, missi
         WebHandlersBindParams,
         _register_web_handlers,
     )
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+    from tests._support.gateway_client import offline_local_client
 
     def unexpected_config_read():
         raise AssertionError("Gateway must not read local MoA configuration")
 
     monkeypatch.setattr("jiuwenswarm.common.config.get_config", unexpected_config_read)
-    client = None if missing_client else WebSocketAgentServerClient()
+    client = None if missing_client else offline_local_client()
     send_request = AsyncMock(side_effect=AssertionError("Unavailable client must not receive requests"))
     if client is not None:
         monkeypatch.setattr(client, "send_request", send_request)

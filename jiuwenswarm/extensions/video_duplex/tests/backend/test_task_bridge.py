@@ -463,7 +463,7 @@ async def test_checkpoint_ack_can_finish_while_session_is_closing(routed_task, m
 async def test_checkpoint_roundtrip_over_websocket_without_shared_task_database(routed_task, monkeypatch):
     """Use the production client/dispatcher; only server startup and model work are omitted."""
     from websockets.legacy.server import serve
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+    from agent_gateway.southbound.orchestration.static.client import build_static_client
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
 
@@ -482,13 +482,8 @@ async def test_checkpoint_roundtrip_over_websocket_without_shared_task_database(
         async for raw in ws:
             await server._handle_message(ws, raw, send_lock)  # pylint: disable=protected-access
 
-    client = WebSocketAgentServerClient()
-    r.handler.agent_client = client
-
     async def on_push(wire):
         await MessageHandler._handle_agent_server_push(r.handler, wire)  # pylint: disable=protected-access
-
-    client.set_server_push_handler(on_push)
 
     async def push(message):
         ws = await connected
@@ -498,8 +493,12 @@ async def test_checkpoint_roundtrip_over_websocket_without_shared_task_database(
 
     monkeypatch.setattr(bridge, "send_runtime_push", push)
     async with serve(connection, "127.0.0.1", 0) as listener:
+        uri = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}"
+        client = build_static_client(uri)
+        r.handler.agent_client = client
+        client.set_server_push_handler(on_push)
         try:
-            await client.connect(f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}")
+            await client.connect(uri)
             async with asyncio.timeout(5):
                 remote = bridge.RemoteTaskEndpoint(r.request)
                 await remote.call("bind")

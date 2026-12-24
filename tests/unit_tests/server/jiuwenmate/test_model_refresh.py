@@ -134,10 +134,9 @@ async def test_adapter_can_refresh_again_after_runtime_close():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remote", [False, True])
-async def test_status_is_proxied_to_owning_worker_in_both_gateway_modes(monkeypatch, remote):
+async def test_status_is_proxied_to_owning_worker_in_both_gateway_modes(remote):
     from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
     from agent_gateway.channel_manager.web.app_web_handlers import WebHandlersBindParams, _register_web_handlers
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
 
     adapter = JiuwenMateWebAdapter()
@@ -150,6 +149,7 @@ async def test_status_is_proxied_to_owning_worker_in_both_gateway_modes(monkeypa
 
     class Client:
         server_ready = True
+        shared_directory_layout = not remote
 
         async def send_request(self, envelope):
             request = e2a_to_agent_request(envelope)
@@ -159,10 +159,7 @@ async def test_status_is_proxied_to_owning_worker_in_both_gateway_modes(monkeypa
             received.append(request)
             return await registry.get(request.req_method.value).handle(request)
 
-    client = Client() if remote else WebSocketAgentServerClient()
-    if not remote:
-        client._server_ready = True
-        monkeypatch.setattr(client, "send_request", Client().send_request)
+    client = Client()
     channel = SimpleNamespace(
         channel_id="web", methods={}, send_response=AsyncMock(),
         on_connect=lambda _: None, on_disconnect=lambda _: None,

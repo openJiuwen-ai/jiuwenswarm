@@ -31,6 +31,7 @@ from agent_gateway.channel_manager.web.web_connect import WebChannel
 from agent_gateway.heartbeat import HeartbeatServiceUnavailableError
 from agent_gateway.runtime.cron import factory as _cron_factory_module
 
+from tests._support.gateway_client import offline_local_client
 from tests.unit_tests.gateway.config_routing_harness import (
     make_config_routing_client,
     make_legacy_config_routing_client,
@@ -57,7 +58,6 @@ from jiuwenswarm.server.runtime.mcp import registry as _mcp_registry_module
 
 _register_test_provider("cron_store_factory", _cron_factory_module)
 _register_test_provider("mcp_registry", _mcp_registry_module)
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient  # pylint: disable=wrong-import-order
 from agent_gateway.routing.keys import AgentRef, RoutingKey  # pylint: disable=wrong-import-order
 
 
@@ -630,7 +630,7 @@ async def test_session_management_unavailable_without_server(
     """Offline session operations must never access Gateway's local session data."""
     monkeypatch.setattr("agent_gateway.enterprise.is_enterprise", lambda: enterprise)
     clients = {
-        "legacy": WebSocketAgentServerClient(),
+        "legacy": offline_local_client(),
         "remote": _OfflineRemoteAgentClient(),
         "missing": None,
     }

@@ -14,9 +14,9 @@ from agent_gateway.channel_manager.tui.tui_connect import (
     build_cli_route_binding,
     register_cli_handlers,
 )
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient
 from agent_gateway.heartbeat import HeartbeatServiceUnavailableError
 
+from tests._support.gateway_client import offline_local_client
 from tests.unit_tests.gateway.config_routing_harness import make_config_routing_client
 from jiuwenswarm.common.config_panel import tui_models_handlers as _server_tui_models_handlers
 from jiuwenswarm.common.opencode_go import (
@@ -681,7 +681,7 @@ async def test_command_model_delete_matches_by_name_when_index_drifted(monkeypat
     register_cli_handlers(
         CliHandlersBindParams(
             channel=server,
-            agent_client=_offline_local_client(),
+            agent_client=offline_local_client(),
             force_local_config=True,
             message_handler=None,
             on_config_saved=None,
@@ -767,7 +767,7 @@ async def test_command_model_delete_rejects_when_index_and_name_mismatch(monkeyp
     register_cli_handlers(
         CliHandlersBindParams(
             channel=server,
-            agent_client=_offline_local_client(),
+            agent_client=offline_local_client(),
             force_local_config=True,
             message_handler=None,
             on_config_saved=None,
@@ -817,7 +817,7 @@ async def test_command_model_lists_agentos_models_without_defaults(monkeypatch):
     register_cli_handlers(
         CliHandlersBindParams(
             channel=server,
-            agent_client=_offline_local_client(),
+            agent_client=offline_local_client(),
             force_local_config=True,
             message_handler=None,
             on_config_saved=None,
@@ -880,7 +880,7 @@ async def _call_command_model(server, req_id, params):
         req_id,
         params,
         "tui_session_1",
-        agent_client=_offline_local_client(),
+        agent_client=offline_local_client(),
     )
 
 
@@ -1175,11 +1175,6 @@ def test_model_meta_index_field_matches_raw_defaults_position():
 # ── 单用户 AgentServer 不可达时的本地回落（P2 遗留修复回归） ──────────────────
 # Front 控制面 RPC（session.list/color_set/preview）离线时不得由 Gateway 顶替。
 
-def _offline_local_client() -> WebSocketAgentServerClient:
-    """server_ready=False 的本地 WebSocketAgentServerClient（共享目录单用户）。"""
-    return WebSocketAgentServerClient()  # server_ready defaults to False
-
-
 def _assert_control_method_unavailable(server: FakeGatewayServer) -> None:
     resp = server.responses[-1]
     assert resp["ok"] is False
@@ -1195,7 +1190,7 @@ async def test_session_color_set_unavailable_when_agent_offline(
     register_cli_handlers(
         CliHandlersBindParams(
             channel=server,
-            agent_client=_offline_local_client(),
+            agent_client=offline_local_client(),
             message_handler=None,
             on_config_saved=None,
             path="/tui",
@@ -1222,7 +1217,7 @@ async def test_session_list_unavailable_when_agent_offline(
     register_cli_handlers(
         CliHandlersBindParams(
             channel=server,
-            agent_client=_offline_local_client(),
+            agent_client=offline_local_client(),
             message_handler=None,
             on_config_saved=None,
             path="/tui",
@@ -1252,7 +1247,7 @@ async def test_session_preview_unavailable_when_agent_offline(
     register_cli_handlers(
         CliHandlersBindParams(
             channel=server,
-            agent_client=_offline_local_client(),
+            agent_client=offline_local_client(),
             message_handler=None,
             on_config_saved=None,
             path="/tui",
@@ -1280,7 +1275,7 @@ async def test_session_delete_unavailable_when_agent_offline() -> None:
     register_cli_handlers(
         CliHandlersBindParams(
             channel=server,
-            agent_client=_offline_local_client(),
+            agent_client=offline_local_client(),
             message_handler=None,
             on_config_saved=None,
             path="/tui",
