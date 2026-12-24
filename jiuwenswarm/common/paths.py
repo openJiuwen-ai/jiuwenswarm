@@ -180,6 +180,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import logging
+import ntpath
 import os
 import re
 import shutil
@@ -194,6 +195,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import portalocker
+
+from jiuwenswarm.common.filesystem_paths import extended_path
 
 if sys.platform == "win32":
     # Junction 创建（免 SeCreateSymbolicLinkPrivilege，标准用户零提权）
@@ -1524,7 +1527,7 @@ def _win32_processes_locking_files(paths: Sequence[Path]) -> list[tuple[int, str
     """
     if sys.platform != "win32":
         return []
-    files = [str(p) for p in paths if p is not None]
+    files = [str(extended_path(p)) for p in paths if p is not None]
     if not files:
         return []
     try:
@@ -1673,6 +1676,63 @@ def _dir_has_real_entries(directory: Path, depth: int) -> bool:
     return False
 
 
+def _skip_link_like_entry(entry: os.DirEntry[str]) -> bool:
+    """判断目录项是否为重解析点或迁移链接，命中则不再向下遍历。
+
+    Windows 的 junction / 符号链接都带 ``FILE_ATTRIBUTE_REPARSE_POINT``；
+    其他平台没有该属性（默认 0），退化为 ``is_migration_link`` 的 lstat 判断。
+    """
+    attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT) or is_migration_link(
+        Path(entry.path)
+    )
+
+
+def _iter_legacy_tree_files(root: Path, limit: int) -> list[Path]:
+    """按扩展长度路径遍历旧布局树，遇到不可访问的子树跳过而不中止启动。
+
+    ``Path.rglob`` 在 Windows 上不使用 ``\\\\?\\`` 前缀，历史团队工作区里
+    超过 MAX_PATH 的目录会抛 ``WinError 3`` 让整个迁移失败。这里改用
+    ``os.scandir`` 配合 ``extended_path``，并把单目录的 ``OSError`` 降级为
+    告警（该子树不含本次启动必须迁移的文件，保留原位不影响一致性）。
+    """
+    if limit <= 0:
+        return []
+    files: list[Path] = []
+    pending = [extended_path(root)]
+    while pending and len(files) < limit:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as iterator:
+                for entry in iterator:
+                    if len(files) >= limit:
+                        break
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if not _skip_link_like_entry(entry):
+                                pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            if not _skip_link_like_entry(entry):
+                                plain = entry.path
+                                if plain.startswith("\\\\?\\UNC\\"):
+                                    plain = ntpath.join("\\\\", plain[8:])
+                                elif plain.startswith("\\\\?\\"):
+                                    plain = plain[4:]
+                                files.append(Path(plain))
+                    except OSError:
+                        logger.warning(
+                            "[Migration] skip unreadable entry during lock scan: %s",
+                            entry.path, exc_info=True,
+                        )
+        except OSError as exc:
+            logger.warning(
+                "[Migration] skip unreadable directory during lock scan: %s (%s), "
+                "continuing without aborting startup",
+                current, exc,
+            )
+    return files
+
+
 def _win32_release_workspace_locks(root: Path) -> None:
     """迁移前清场：扫描数据根内被其他进程占用的文件并强杀占用进程。
 
@@ -1692,14 +1752,8 @@ def _win32_release_workspace_locks(root: Path) -> None:
                 continue
         except OSError:
             continue
-        for entry in legacy_dir.rglob("*"):
-            try:
-                if entry.is_file() and not is_migration_link(entry):
-                    files.append(entry)
-            except OSError:
-                continue
-            if len(files) >= _RM_SCAN_FILE_LIMIT:
-                break
+        for entry in _iter_legacy_tree_files(legacy_dir, _RM_SCAN_FILE_LIMIT - len(files)):
+            files.append(entry)
         if len(files) >= _RM_SCAN_FILE_LIMIT:
             break
     if not files:
