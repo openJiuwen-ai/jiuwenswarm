@@ -21,6 +21,7 @@ from jiuwenswarm.server.runtime.mcp.paths import (
     has_skill_file as _has_skill_file,
     load_json,
     package_roots as _ordered_package_roots,
+    resolve_mcp_workspace_dir,
 )
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
     McpPackageManifest,
@@ -164,7 +165,7 @@ _load_json = load_json
 
 def _mcp_root() -> Path:
     """<workspace>/mcp/ — unified MCP data root."""
-    return get_workspace_dir() / _MCP_ROOT
+    return resolve_mcp_workspace_dir(get_workspace_dir) / _MCP_ROOT
 
 
 def _packages_dir() -> Path:
