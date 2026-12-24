@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -426,6 +428,46 @@ async def test_shipped_agent_creator_localizes_display_and_keeps_english_instruc
             assert summary in item["description"]
         assert card["description"] == detail["description"]
         assert detail["content"].startswith("# Create or update a JiuwenSwarm agent template")
+        preview = await manager.handle_skills_files_get({"name": name, "path": "references/fill-package.md"})
+        assert preview["content"].startswith("# Step 3.")
+
+
+def test_agent_creator_english_guides_and_bilingual_scaffold(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(skill_manager, "_ENTERPRISE_BUILTIN_AUTO_INSTALL", frozenset({"agent-creator"}))
+    SkillManager(workspace_dir=str(tmp_path))
+    root = tmp_path / "skills" / "agent-creator"
+    guide = (root / "SKILL.md").read_text(encoding="utf-8")
+    for topic in ("fill-package", "manifest-spec", "persona-spec", "skill-spec", "tool-spec", "rail-spec", "code-quality"):
+        path = f"references/{topic}.md"
+        assert path in guide
+        heading = (root / path).read_text(encoding="utf-8").splitlines()[0]
+        assert heading.startswith("# ") and heading.isascii()
+
+    def run_script(script):
+        return subprocess.run(
+            [sys.executable, "-B", str(root / "scripts" / script), "meeting-notes"],
+            cwd=tmp_path,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+
+    initialized = run_script("init_template.py")
+    assert initialized.returncode == 0, initialized.stderr
+    package = tmp_path / "plugins" / "agent_templates" / "local" / "meeting-notes"
+    assert "## Core capabilities" in (package / "README.md").read_text(encoding="utf-8")
+    assert "## 工作流程" in (package / "persona/zh/meeting-notes.md").read_text(encoding="utf-8")
+    assert "## Workflow" in (package / "persona/en/meeting-notes.md").read_text(encoding="utf-8")
+    invalid = run_script("validate_template.py")
+    assert invalid.returncode == 1 and "RESULT: FAIL" in invalid.stdout
+    assert "unresolved [TODO]" in invalid.stdout and "L2=SKIP" in invalid.stdout
+    rejected = run_script("register_template.py")
+    assert rejected.returncode == 1 and "Replace the remaining [TODO]" in rejected.stdout
+    assert not (package.parent.parent / "marketplace.json").exists()
 
 
 def test_marketplace_scan_uses_configured_display_language(monkeypatch, tmp_path, preferred_language):

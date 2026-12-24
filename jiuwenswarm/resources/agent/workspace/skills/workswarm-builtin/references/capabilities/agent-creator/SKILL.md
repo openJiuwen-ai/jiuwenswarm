@@ -15,6 +15,8 @@ description_cn: |
 
 Turn the user's request into an agent template package that JiuwenSwarm can discover and load as an expert.
 
+Use the conversation language for questions, progress updates and the final report. Explain script diagnostics in that language and preserve identifiers, paths and status codes. Keep both language versions of the expert's display fields and personas regardless of the conversation language.
+
 ## 1. Package layout
 
 ```text
@@ -38,6 +40,8 @@ The scripts resolve the workspace from the installed skill's location. See `scri
 
 Choose the mode and confirm the request. Initialize new packages only. Then fill in or edit the package, validate it and register it, in that order.
 
+Run the commands below from the current workspace, outside the installed skill directory. Use the absolute path to the skill for `<skill_dir>`. The `-B` flag avoids writing Python bytecode into the skill directory.
+
 ### Step 1. Confirm the request
 
 #### 1.1 Choose a mode
@@ -59,7 +63,7 @@ Establish all three items in **both Chinese and English**.
 2. The expert's role and area of expertise.
 3. Detailed descriptions of three to five core capabilities.
 
-If any detail is missing or unclear, ask for the missing information and wait for confirmation.
+If any detail is missing or unclear, ask for it and wait for confirmation. Propose bilingual wording when useful. Ask about the desired behavior and choose the implementation components yourself.
 
 #### 1.3 Locate the expert and confirm the scope for `update`
 
@@ -77,7 +81,7 @@ See section 4 and `references/manifest-spec.md` for identity and display fields.
 Use a kebab-case ID for `<agent-name>`. It must match the directory name and the top-level `name` in `manifest.json`.
 
 ```bash
-python3 <skill_dir>/scripts/init_template.py <agent-name>
+python3 -B <skill_dir>/scripts/init_template.py <agent-name>
 ```
 
 The script creates the package, prints its path and leaves `[TODO]` placeholders for step 3. Do not create the directory manually or override its location.
@@ -95,7 +99,7 @@ Read and follow `@references/fill-package.md`.
 Run the following command with the Python interpreter from the JiuwenSwarm environment.
 
 ```bash
-python3 <skill_dir>/scripts/validate_template.py <agent-name>
+python3 -B <skill_dir>/scripts/validate_template.py <agent-name>
 ```
 
 The validator checks package quality (L0), static structure (L1) and actual hot loading (L2), in order. **Register only after the validator reports `RESULT: PASS`.** If L2 fails or is skipped, stop before registration. Warnings marked `!` do not block registration when the result is PASS. Do not rerun validation solely for warnings.
@@ -106,10 +110,10 @@ Run only the command for the selected mode.
 
 ```bash
 # create
-python3 <skill_dir>/scripts/register_template.py <agent-name>
+python3 -B <skill_dir>/scripts/register_template.py <agent-name>
 
 # update
-python3 <skill_dir>/scripts/register_template.py <agent-name> --bump
+python3 -B <skill_dir>/scripts/register_template.py <agent-name> --bump
 ```
 
 Registration adds or updates the entry in `marketplace.json` and sets `installed=true`. For an already installed expert, `--bump` increments the patch version in `manifest.json`. The task is complete only after registration succeeds.
