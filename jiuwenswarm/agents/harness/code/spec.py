@@ -425,6 +425,7 @@ def convert_code_config_to_deep_agent_spec(
         project_dir=project_dir,
     )
     subagent_event_kwargs: dict[str, Any] = {}
+    rail_event_kwargs: dict[str, Any] = {}
     subagent_specs = None
     if not eval_mode:
         try:
@@ -432,8 +433,13 @@ def convert_code_config_to_deep_agent_spec(
 
             from jiuwenswarm.agents.swarm.registry import (
                 EVENT_SUBAGENT_TYPES,
+                RAIL_REGISTRATION_MODE,
                 SUBAGENT_REGISTRATION_MODE,
                 supports_subagent_registration_event,
+            )
+            from jiuwenswarm.server.runtime.agent_adapter.rail_registration import (
+                build_rail_registration_meta,
+                resolve_rail_registration_bus,
             )
 
             extension_bus = Runner.get_extension_bus()
@@ -443,9 +449,21 @@ def convert_code_config_to_deep_agent_spec(
                     "subagent_registration_mode": SUBAGENT_REGISTRATION_MODE,
                     "event_subagent_types": list(EVENT_SUBAGENT_TYPES),
                 }
+            rail_bus = resolve_rail_registration_bus(eval_mode=eval_mode)
+            if rail_bus is not None:
+                if context.extension_bus is None:
+                    context.extension_bus = rail_bus
+                rail_event_kwargs = {
+                    "rail_registration_mode": RAIL_REGISTRATION_MODE,
+                    "rail_registration_meta": build_rail_registration_meta(
+                        mode,
+                        is_code_agent=True,
+                    ),
+                }
         except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
-            # An older local agent-core keeps the existing static subagent path.
+            # An older local agent-core keeps the existing static subagent/rail paths.
             subagent_event_kwargs = {}
+            rail_event_kwargs = {}
         subagent_specs = _declare_code_subagents(context, model, subagent_factory_kwargs, str(card.id))
         if subagent_specs is None:
             subagent_specs = [
@@ -501,6 +519,7 @@ def convert_code_config_to_deep_agent_spec(
             enabled=get_progressive_tool_enabled(config_snapshot)
         ),
         **subagent_event_kwargs,
+        **rail_event_kwargs,
     )
     return spec, context
 
