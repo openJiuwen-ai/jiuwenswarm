@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from jiuwenbox.models.sandbox import BackgroundExecResult, ExecResult, SandboxSpec
 from jiuwenbox.server.policy_engine import PolicyEngine
 from jiuwenbox.server.routes.sandbox import ExecRequest
+from jiuwenbox.server.runtime.errors import PolicyValidationError
 from jiuwenbox.server.sandbox_manager import (
     SandboxBackgroundExecRequest,
     SandboxExecRequest,
@@ -196,6 +197,45 @@ async def test_delete_and_recreate_same_id_keeps_exec_serialized(tmp_path) -> No
     runtime.started["sb-a"] = asyncio.Event()
 
     # The recreated sandbox must reuse the original lock and wait for first.
+    second = asyncio.create_task(
+        manager.exec_in_sandbox("sb-a", SandboxExecRequest(command=["second"])),
+    )
+    await asyncio.sleep(0.05)
+    assert not runtime.started["sb-a"].is_set()
+    assert runtime.exec_order == ["first"]
+
+    runtime.gates["sb-a"].set()
+    await asyncio.gather(first, second)
+    assert runtime.exec_order == ["first", "second"]
+    assert runtime.max_active["sb-a"] == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_recreate_rollback_keeps_exec_lock(tmp_path) -> None:
+    """A rolled-back registration must not replace the lock held by an old exec."""
+    runtime = FakeRuntime()
+    runtime.gates["sb-a"] = asyncio.Event()
+    runtime.started["sb-a"] = asyncio.Event()
+    manager = await _manager_with(tmp_path, runtime, ["sb-a"])
+
+    first = asyncio.create_task(
+        manager.exec_in_sandbox("sb-a", SandboxExecRequest(command=["first"])),
+    )
+    await runtime.started["sb-a"].wait()
+
+    await manager.delete_sandbox("sb-a")
+    with pytest.raises(PolicyValidationError):
+        await manager.create_sandbox(
+            SandboxSpec(
+                sandbox_id="sb-a",
+                sandbox_runtime="conch",
+                stdout=str(tmp_path / "out.log"),
+            ),
+        )
+    ref = await manager.create_sandbox(SandboxSpec(sandbox_id="sb-a"))
+    assert ref.phase.value == "ready"
+    runtime.started["sb-a"] = asyncio.Event()
+
     second = asyncio.create_task(
         manager.exec_in_sandbox("sb-a", SandboxExecRequest(command=["second"])),
     )

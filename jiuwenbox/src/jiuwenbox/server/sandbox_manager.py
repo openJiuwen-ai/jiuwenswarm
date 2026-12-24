@@ -1136,7 +1136,6 @@ class SandboxManager:
             return
         self._sandboxes.pop(ref.id, None)
         self._policies.pop(ref.id, None)
-        self._exec_locks.pop(ref.id, None)
         self._delete_state(ref.id)
         try:
             self.policy_engine.delete_sandbox_policy(ref.id)
