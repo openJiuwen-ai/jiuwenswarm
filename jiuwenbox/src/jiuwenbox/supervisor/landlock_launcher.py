@@ -218,7 +218,11 @@ def _fail_or_continue(payload: dict, message: str) -> bool:
 
 
 def _rule_anchor_path(path: str) -> str:
-    """Anchor the exact declared object; a file must not authorize its parent."""
+    """Anchor the exact declared object; a file must not authorize its parent.
+
+    Shared by Lite write-only confinement and the ProcessRuntime launcher
+    payload, so file-granularity rules never widen to the parent directory.
+    """
     return path
 
 
