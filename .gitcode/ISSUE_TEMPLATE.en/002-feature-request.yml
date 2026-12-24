@@ -11,7 +11,6 @@ body:
     options:
       - The community is responsible for handling it
       - The issue author handles it themselves
-    default: 0
   validations:
     required: true
 - type: textarea
