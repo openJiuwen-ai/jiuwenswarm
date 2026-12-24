@@ -46,6 +46,7 @@ _TRUSTED_SYSTEM_IMAGE_FILES = {
     "c:/windows/system32/version.dll",
     "c:/windows/system32/rpcss.dll",
     "c:/windows/system32/cryptsp.dll",
+    "c:/windows/system32/tzres.dll",
 }
 _TRUSTED_SYSTEM_IMAGE_ROOTS = (
     "c:/windows/system32/", "c:/windows/microsoft.net/", "c:/windows/winsxs/",
