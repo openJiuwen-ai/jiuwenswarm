@@ -468,6 +468,167 @@ class TestBuildSubprocessEnvTrackBFilter:
         assert "JIUWENCLAW_DISABLED_SKILLS" not in merged
 
 
+class TestBuildSubprocessEnvUtf8Defaults:
+    """mcp_exec_command 子进程 UTF-8 编码环境注入（issue #8758 回归钉）。
+
+    中文 locale (cp936) 下未声明编码的 Python 子进程管道输出按 GBK 编码，
+    与 bash 路径的 UTF-8 严格解码假设冲突 → 中文回显乱码。注入按解码
+    假设绑定，用户/调用方显式设置的值保持优先。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_utf8_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # conftest 会 setdefault PYTHONUTF8=1，逐用例清掉以验证注入来源。
+        monkeypatch.delenv("PYTHONUTF8", raising=False)
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+
+    def test_windows_injects_utf8_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: True)
+        merged = _build_subprocess_env(None, inject_utf8=True)
+        assert merged["PYTHONUTF8"] == "1"
+        assert merged["PYTHONIOENCODING"] == "utf-8"
+
+    def test_windows_preserves_existing_user_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 用户/父进程显式设置的值优先，不覆盖（含显式关闭 UTF-8 模式的选择）。
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: True)
+        monkeypatch.setenv("PYTHONUTF8", "0")
+        monkeypatch.setenv("PYTHONIOENCODING", "gbk")
+        merged = _build_subprocess_env(None, inject_utf8=True)
+        assert merged["PYTHONUTF8"] == "0"
+        assert merged["PYTHONIOENCODING"] == "gbk"
+
+    def test_windows_extra_env_wins_over_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # extra_env 是调用方显式传入（skill 凭证注入等）的最高优先级出口。
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: True)
+        merged = _build_subprocess_env({"PYTHONIOENCODING": "latin-1"}, inject_utf8=True)
+        assert merged["PYTHONIOENCODING"] == "latin-1"
+        assert merged["PYTHONUTF8"] == "1"
+
+    def test_posix_does_not_inject_utf8(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # POSIX 沿用系统 locale 管道契约（父侧同样按 locale 解码，自洽）；
+        # 强注 UTF-8 会让 legacy locale 宿主的子进程输出与父侧解码错位。
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: False)
+        merged = _build_subprocess_env(None, inject_utf8=True)
+        assert "PYTHONUTF8" not in merged
+        assert "PYTHONIOENCODING" not in merged
+
+    def test_windows_default_build_not_injected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # FlashBashTool 等共享调用方走默认参数：SDK bash 工具路径父侧按
+        # locale (cp936) 解码子进程输出，共享构造器不得单方面注入，否则
+        # UTF-8 子进程输出被 cp936 静默误解且不触发 UTF-8 回退（检视 Must Fix）。
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: True)
+        merged = _build_subprocess_env(None)
+        assert "PYTHONUTF8" not in merged
+        assert "PYTHONIOENCODING" not in merged
+
+    @pytest.mark.parametrize("shell_name,plan,use_shell", [
+        ("cmd", "echo ok", True),
+        ("powershell", ["powershell-exe", "-NoProfile", "-Command", "echo ok"], False),
+    ])
+    def test_windows_sync_cmd_powershell_not_injected(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+        shell_name: str, plan: object, use_shell: bool,
+    ) -> None:
+        # 检视 Medium：cmd/powershell 同步路径走字节捕获 + _decode_child_output
+        # 单编码探测；注入会制造 cp936(内建/原生) 与 UTF-8(python) 混合流，
+        # Python 段被 GB18030 静默误解，纯 cp936 流原本可正确解码。
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: True)
+        monkeypatch.setattr(
+            command_tools,
+            "_resolve_execution_plans",
+            lambda command, shell_type: ((plan, use_shell, shell_name),),
+        )
+        captured: dict[str, dict] = {}
+
+        class FakeProc:
+            pid = 1
+            returncode = 0
+            stdout = None
+            stdin = None
+            stderr = None
+
+            def poll(self) -> int:
+                return 0
+
+            def communicate(self, timeout=None):
+                return b"ok", b""
+
+        def fake_popen(p, **kwargs):
+            captured["env"] = kwargs.get("env") or {}
+            return FakeProc()
+
+        monkeypatch.setattr(command_tools.subprocess, "Popen", fake_popen)
+        result, resolved = command_tools._run_command_sync("echo ok", 5, tmp_path, shell_name)
+        assert resolved == shell_name
+        assert "PYTHONUTF8" not in captured["env"]
+        assert "PYTHONIOENCODING" not in captured["env"]
+
+    def test_both_spawn_paths_pass_utf8_env_to_popen(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # issue #8758 的原始指控：_run_command_background 缺注入导致补丁不一致。
+        # 两条 spawn 路径共用 _build_subprocess_env，此处钉住 env 确实透传到 Popen。
+        monkeypatch.setattr(command_tools, "_host_is_windows", lambda: True)
+        monkeypatch.setattr(
+            command_tools,
+            "_resolve_execution_plans",
+            lambda command, shell_type: ((["bash-exe", "-lc", command], False, "bash"),),
+        )
+        captured: dict[str, dict] = {}
+
+        class FakeSyncProc:
+            pid = 1
+            returncode = 0
+            stdout = None
+            stdin = None
+            stderr = None
+
+            def poll(self) -> int:
+                return 0
+
+            def communicate(self, timeout=None):
+                return "ok", ""
+
+        class FakeBgProc:
+            pid = 2
+
+            def wait(self, timeout=None) -> int:
+                return 0
+
+        def fake_popen_sync(plan, **kwargs):
+            captured["sync"] = kwargs.get("env") or {}
+            return FakeSyncProc()
+
+        def fake_popen_bg(plan, **kwargs):
+            captured["background"] = kwargs.get("env") or {}
+            return FakeBgProc()
+
+        monkeypatch.setattr(command_tools.subprocess, "Popen", fake_popen_sync)
+        command_tools._run_command_sync("echo ok", 5, tmp_path, "bash")
+        assert captured["sync"]["PYTHONUTF8"] == "1"
+        assert captured["sync"]["PYTHONIOENCODING"] == "utf-8"
+
+        monkeypatch.setattr(command_tools.subprocess, "Popen", fake_popen_bg)
+        pid, resolved, error = command_tools._run_command_background("echo ok", tmp_path, "bash")
+        assert pid == 2
+        assert error is None
+        assert captured["background"]["PYTHONUTF8"] == "1"
+        assert captured["background"]["PYTHONIOENCODING"] == "utf-8"
+
+        # background 无父侧解码（stdout/stderr DEVNULL），全 shell 注入：
+        # 后台子进程落盘/日志统一 UTF-8，不受同步路径的 shell 绑定约束。
+        monkeypatch.setattr(
+            command_tools,
+            "_resolve_execution_plans",
+            lambda command, shell_type: (("echo ok", True, "cmd"),),
+        )
+        monkeypatch.setattr(command_tools.subprocess, "Popen", fake_popen_bg)
+        pid, resolved, error = command_tools._run_command_background("echo ok", tmp_path, "cmd")
+        assert pid == 2
+        assert error is None
+        assert captured["background"]["PYTHONUTF8"] == "1"
+
+
 def test_mcp_exec_command_default_output_limit_is_bounded() -> None:
     """mcp_exec_command 的默认 max_output_chars 不能是 0（无界）。
 
