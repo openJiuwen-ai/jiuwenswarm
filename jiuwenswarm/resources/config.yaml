@@ -1566,6 +1566,10 @@ permissions:
     urls:
   # manual keeps the existing approval flow; auto enables Smart Approval.
   mode: manual
+  # Optional Smart Approval character limits. Lower values tighten review eligibility.
+  auto:
+    intent_max_turn_chars: 16000
+    intent_max_total_chars: 48000
 
   defaults:
     "*": "allow"

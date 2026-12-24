@@ -19,9 +19,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     RootAskUserOption,
     RootDecisionContext,
     append_root_clarification,
-    root_intent_turn_text,
-    RootIntentTurn,
-    RootIntentTurnKind,
+    root_clarification_text,
 )
 
 ASK_USER_TOOL_NAME = "ask_user"
@@ -166,12 +164,7 @@ def prepare_ask_user_resume(
         clarifications.append(
             RootAskUserClarification(question.question, values, question.options)
         )
-    turn = RootIntentTurn(
-        continuation.context.request_id,
-        RootIntentTurnKind.ASK_USER_CLARIFICATION,
-        clarifications=tuple(clarifications),
-    )
-    if len(root_intent_turn_text(turn, include_question=True)) > ROOT_INTENT_MAX_TURN_CHARS:
+    if len(root_clarification_text(clarifications, include_question=True)) > ROOT_INTENT_MAX_TURN_CHARS:
         return RootAskUserResume(
             continuation,
             None,
