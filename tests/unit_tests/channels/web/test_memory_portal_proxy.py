@@ -471,6 +471,7 @@ def test_liveness_check_failure_contract(tmp_path, monkeypatch, caplog, broken_m
     assert endpoints.read_portal_port() == 8137
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="owner probe fixtures rely on POSIX sleep/procfs/ps")
 def test_stale_record_is_removed_when_owner_is_gone_and_republish_recovers(tmp_path):
     """A crashed publisher's record must not keep discovery broken forever."""
     import psutil
@@ -490,6 +491,7 @@ def test_stale_record_is_removed_when_owner_is_gone_and_republish_recovers(tmp_p
     assert endpoints.read_portal_port() == 8237
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="owner probe fixtures rely on POSIX sleep/procfs/ps")
 def test_psutil_claims_dead_os_confirms_then_discards(tmp_path, monkeypatch, caplog):
     """psutil 报 NoSuchProcess 且 OS 确认死亡：残留记录被清理。"""
     import logging
@@ -516,6 +518,7 @@ def test_psutil_claims_dead_os_confirms_then_discards(tmp_path, monkeypatch, cap
     assert "Removed stale" in caplog.text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="owner probe fixtures rely on POSIX sleep/procfs/ps")
 def test_psutil_claims_dead_but_os_unavailable_keeps_record(tmp_path, monkeypatch):
     """psutil 报 NoSuchProcess 但 OS 探测不可用：保守拒绝且保留记录，不误删。"""
     import psutil
@@ -538,6 +541,7 @@ def test_psutil_claims_dead_but_os_unavailable_keeps_record(tmp_path, monkeypatc
     assert path.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="owner probe fixtures rely on POSIX sleep/procfs/ps")
 def test_zombie_owner_record_is_removed_after_os_confirmation(tmp_path):
     """zombie owner（已死未收割）经 OS 确认后清理残留记录。"""
     import psutil
@@ -565,6 +569,7 @@ def test_zombie_owner_record_is_removed_after_os_confirmation(tmp_path):
         sleeper.wait()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="owner probe fixtures rely on POSIX sleep/procfs/ps")
 def test_psutil_broken_live_owner_is_rescued_by_os_probe(tmp_path, monkeypatch, caplog):
     """The Mode-2 outage: psutil unusable in-process while the listener lives.
 
