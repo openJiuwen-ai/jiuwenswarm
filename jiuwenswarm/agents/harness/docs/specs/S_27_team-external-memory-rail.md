@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_27 / team-external-memory-rail |
 | 关联模块 | `jiuwenswarm/agents/swarm/providers/external_memory.py`、`jiuwenswarm/agents/swarm/registry.py`、`jiuwenswarm/agents/swarm/config_specs.py`、`jiuwenswarm/agents/harness/common/memory/{external_memory_builder,external_memory_config,team_provider_facade}.py`、`jiuwenswarm/server/runtime/agent_adapter/team_helpers.py`、`jiuwenswarm/resources/config.yaml` |
-| 最近一次修订日期 | 2026-12-22 |
+| 最近一次修订日期 | 2026-12-24 |
 | 关联 feature | F_04_team-external-memory-rail.md、F_08_memory-provider-observability.md |
 
 ## 范围 / 边界
@@ -45,8 +45,9 @@ provider 实现（agent-core 仓）；团队本地记忆 `TeamMemoryManager`/TEA
 - **N7（团队角色策略）** 只由 `TeamScopedProviderFacade` 实现。agent-core 的
   `ExternalMemoryRail` 和 `MemoryProvider` 接口不承载团队角色语义。
 - **N8（跳过原因采集）** 预取或同步被策略跳过时，包装层只在当前 Span 由记忆追踪器
-  创建、仍在记录且操作名与本次调用相符（预取 `search_memory`、同步
-  `jiuwen.memory.sync_turn`）时追加 `jiuwen.memory.skipped` 及原因。无法识别时
+  创建、仍在记录且名称与本次调用相符时，才追加 `jiuwen.memory.skipped` 及原因。
+  预取匹配 `jiuwen.memory.prefetch` 或旧名 `search_memory`，同步匹配
+  `jiuwen.memory.sync_turn`。无法识别时
   （含旧版 SDK 缺少记忆追踪器常量）跳过采集。采集不改变 N1 的挂载条件、
   N2/N3 的角色策略和 N4 的身份参数，底层插件仍不被调用。
 
@@ -93,9 +94,8 @@ prefetch/sync 遇到真实用户文本时更新（每轮覆盖，防串扰）。
 其余（name/is_available/initialize/get_tool_schemas/handle_tool_call/
 system_prompt_block/shutdown/on_session_end）全部委托 inner。
 
-五处跳过调用统一走 `_record_skip(reason, operation)`：预取用 `search_memory`，
-同步用 `jiuwen.memory.sync_turn`。方法只写原生事件，不持有上报对象；采集失败或
-无法识别当前操作时不影响返回值与角色策略（N8）。
+五处跳过调用统一走 `_record_skip(reason, span_names)`。采集失败或无法识别当前操作时，
+返回值与角色策略保持不变（N8）。
 
 ## 数据结构
 

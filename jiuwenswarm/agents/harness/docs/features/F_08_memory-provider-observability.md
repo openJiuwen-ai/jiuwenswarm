@@ -13,10 +13,12 @@
 
 在同一条轨迹中查看模型前的自动预取、模型选中的记忆工具、回答结束后的后台同步。每项操作的业务结果由插件在对应操作内补充。未上报的数量保持未知。
 
+旧版轨迹中自动预取的 Span 名为 `search_memory`。跨版本查询可按 `gen_ai.operation.name=search_memory` 筛选，再按 Span 名区分预取和插件内部检索。
+
 | 查看位置 | 可以确认的事实 |
 |---|---|
 | 请求根 | 作为预取和保存的父级，提供请求编号、会话编号和 Agent 模式 |
-| `search_memory` | 每个预取任务一条。重试共用同一条，记录整个任务耗时和状态，设置 `gen_ai.operation.name=search_memory` |
+| `jiuwen.memory.prefetch` | 每个预取任务一条。重试共用同一条，记录整个任务耗时和状态，设置 `gen_ai.operation.name=search_memory` |
 | 已有的 `tool.external_memory_search` | 工具执行耗时。插件按 `get_current_tool_span()` 查找并校验工具 Span 后，可看到召回数、过滤后条数，以及其自行创建的检索子 span |
 | `jiuwen.memory.sync_turn` | 从实际调用开始计时，直到返回、报错或取消。保存结果由插件根据服务回执补充 |
 | 团队的 `jiuwen.memory.skipped` | 包装层根据角色或消息来源跳过了预取或同步。跳过时不会调用底层插件 |
