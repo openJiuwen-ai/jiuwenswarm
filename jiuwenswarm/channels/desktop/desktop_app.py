@@ -1569,8 +1569,9 @@ class DesktopRuntime:
             if agent is None or gateway is None:
                 # Crash-restart: 上面的 failed_pair 分支在进程对双亡后会把它们
                 # 弹出 processes 字典；走到这里说明后端对当前不完整。带指数退
-                # 避（1s 起步、30s 封顶）冷重启，重启成功即清零；与恢复流程的
-                # 显式重启请求并存——重复冷重启一次是可接受的代价。
+                # 避（失败 1s 起步、30s 封顶）冷重启，成功后保留 1s 最小间隔，
+                # 防止"重启成功即旋即再崩"的零退避热循环；与恢复流程的显式重
+                # 启请求并存——重复冷重启一次是可接受的代价。
                 time.sleep(crash_restart_backoff_seconds)
                 logger.warning("[desktop] backend pair is down; cold-restarting it")
                 try:
