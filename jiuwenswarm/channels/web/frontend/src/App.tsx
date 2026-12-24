@@ -674,6 +674,8 @@ const CLIENT_CONTEXT_AUTH_RETRY_MS = 300;
  */
 const HISTORY_AUTO_RETRY_DELAY_MS = 800;
 const HISTORY_AUTO_RETRY_LIMIT = 2;
+/** 企业版 session.switch 可能要等 Pod 冷启动完成，15s 默认超时不够；与会话创建的超时对齐。 */
+const SESSION_SWITCH_TIMEOUT_MS = 60_000;
 
 /**
  * 首屏或刚重连时插件会拒绝还没有注入请求凭证的请求（AUTH_REQUIRED），
@@ -5221,18 +5223,41 @@ function AppContent({
       }
       if (previousSessionId && previousSessionId !== targetSessionId) {
         try {
-          await requestWithClientContextRetry(request, 'session.switch', {
-            session_id: targetSessionId,
-            previous_session_id: previousSessionId,
-            previous_mode: previousMode,
-            mode: resolvedMode,
-            view_id: sessionViewIdRef.current,
-          });
+          await requestWithClientContextRetry(
+            (method, params) => request(method, params, { timeoutMs: SESSION_SWITCH_TIMEOUT_MS }),
+            'session.switch',
+            {
+              session_id: targetSessionId,
+              previous_session_id: previousSessionId,
+              previous_mode: previousMode,
+              mode: resolvedMode,
+              view_id: sessionViewIdRef.current,
+            },
+          );
         } catch (error) {
           if (isTeamAgentMode(resolvedMode)) {
             releasePendingSessionEvents(targetSessionId);
             console.error('Failed to switch team session:', error);
-            window.alert(t('sessions.errors.switchSession'));
+            // window.alert 会停住整页脚本，连接紧张时每次重试都再弹一次，页面就此卡死。
+            // 改成带重试的 toast；重试仍走恢复队列，和其它切换保持串行。
+            toast.open({
+              id: 'app-session-switch-failed',
+              content: t('sessions.errors.switchSession'),
+              variant: 'error',
+              duration: 10,
+              testId: 'app-session-switch-failed-toast',
+              actions: [{
+                label: t('common.retry'),
+                onClick: () => {
+                  const queued = sessionRestoreQueueRef.current
+                    .catch(() => undefined)
+                    .then(() => performSessionRestore(
+                      targetSessionId, targetMode, targetSession, seedUserMessage, options,
+                    ));
+                  sessionRestoreQueueRef.current = queued.catch(() => undefined);
+                },
+              }],
+            });
             return;
           }
           console.warn('Session switch lifecycle hook failed; continuing restore:', error);
