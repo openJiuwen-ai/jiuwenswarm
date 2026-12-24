@@ -36,22 +36,12 @@ _CRON_CHECKPOINT_MARKERS = (
 
 
 def _ui_language(explicit: str | None = None) -> str:
-    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.common.i18n import resolved_ui_language, to_runtime_language
 
     mapped = to_runtime_language(explicit)
     if mapped in {"cn", "en"}:
         return mapped
-    try:
-        from jiuwenswarm.enterprise.config.preferred_language import (
-            resolve_team_notice_language,
-        )
-
-        mapped = to_runtime_language(resolve_team_notice_language())
-        if mapped in {"cn", "en"}:
-            return mapped
-    except Exception:  # noqa: BLE001
-        pass
-    return "en"
+    return to_runtime_language(resolved_ui_language()) or "en"
 
 
 def _catalog_language(runtime_language: str) -> str:
