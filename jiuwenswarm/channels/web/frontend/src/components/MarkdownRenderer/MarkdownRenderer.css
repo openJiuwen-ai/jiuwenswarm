@@ -315,3 +315,35 @@
 .chat-markdown .katex-display > .katex {
   min-width: max-content;
 }
+
+.markdown-code-block {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  margin: 1em 0;
+  padding-right: 4px;
+  border-radius: var(--radius-md);
+  background: var(--tw-prose-pre-bg);
+}
+
+.markdown-code-block > pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.markdown-code-block > button {
+  flex: none;
+  margin-top: 4px;
+}
+
+.markdown-code-block > [role='status']:not(:empty) {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+}

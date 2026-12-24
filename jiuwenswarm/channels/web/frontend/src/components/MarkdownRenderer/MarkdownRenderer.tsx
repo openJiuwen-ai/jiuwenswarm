@@ -3,6 +3,7 @@ import { GatewayImage } from '../../features/webui/client/GatewayResources';
 import ReactMarkdown from 'react-markdown';
 import type { Element as HastElement } from 'hast';
 import { unescapeLiteralNewlines } from '../../utils/finalContent';
+import { CopyableCodeBlock } from './codeBlocks/CopyableCodeBlock';
 import { getFencedCodeBlock } from './codeBlocks/fencedCode';
 import { getFencedCodeAdapter } from './codeBlocks/registry';
 import {
@@ -18,6 +19,7 @@ interface MarkdownRendererProps {
   className?: string;
   testId?: string;
   isStreaming?: boolean;
+  copyCodeBlocks?: boolean;
   mermaidCanvasMinHeight?: number;
   /** 拦截非锚点链接点击。返回 true 表示已处理（阻止默认导航/新开标签）。 */
   onLinkClick?: (href: string, event: React.MouseEvent<HTMLAnchorElement>) => boolean | void;
@@ -72,7 +74,7 @@ function MarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTMLAnc
 
 type MarkdownPreProps = HTMLAttributes<HTMLPreElement> & { node?: HastElement };
 
-function MarkdownPre({ children, node, ...props }: MarkdownPreProps): JSX.Element {
+function MarkdownPre({ children, node, copyCodeBlocks, ...props }: MarkdownPreProps & { copyCodeBlocks?: boolean }): JSX.Element {
   const contentLines = useContext(MarkdownContentLinesContext);
   const isStreaming = useContext(MarkdownStreamingContext);
   const mermaidCanvasMinHeight = useContext(MermaidCanvasMinHeightContext);
@@ -83,6 +85,11 @@ function MarkdownPre({ children, node, ...props }: MarkdownPreProps): JSX.Elemen
       const Renderer = adapter.Renderer;
       return <Renderer code={codeBlock.code} complete={codeBlock.complete} isStreaming={isStreaming} canvasMinHeight={mermaidCanvasMinHeight} />;
     }
+  }
+
+  // An unfinished Mermaid fence still belongs to the diagram renderer.
+  if (copyCodeBlocks && codeBlock?.language !== 'mermaid') {
+    return <CopyableCodeBlock {...props}>{children}</CopyableCodeBlock>;
   }
 
   return <pre {...props}>{children}</pre>;
@@ -103,7 +110,21 @@ const MARKDOWN_COMPONENTS = {
   table: MarkdownTable,
 };
 
-export function MarkdownRenderer({ content, className, testId, isStreaming = false, mermaidCanvasMinHeight, onLinkClick, plainLink }: MarkdownRendererProps): JSX.Element {
+const CHAT_MARKDOWN_COMPONENTS = {
+  ...MARKDOWN_COMPONENTS,
+  pre: (props: MarkdownPreProps) => <MarkdownPre {...props} copyCodeBlocks />,
+};
+
+export function MarkdownRenderer({
+  content,
+  className,
+  testId,
+  isStreaming = false,
+  copyCodeBlocks,
+  mermaidCanvasMinHeight,
+  onLinkClick,
+  plainLink,
+}: MarkdownRendererProps): JSX.Element {
   const markdown = useMemo(() => repairCollapsedGfmTables(unescapeLiteralNewlines(content)), [content]);
   const contentLines = useMemo(() => markdown.split(/\r\n|\n|\r/), [markdown]);
   const includeMathML = useContext(MarkdownIncludeMathMLContext);
@@ -118,7 +139,7 @@ export function MarkdownRenderer({ content, className, testId, isStreaming = fal
                 <ReactMarkdown
                   remarkPlugins={MARKDOWN_REMARK_PLUGINS}
                   rehypePlugins={includeMathML ? MARKDOWN_REHYPE_PLUGINS : MARKDOWN_REHYPE_HTML_ONLY_PLUGINS}
-                  components={MARKDOWN_COMPONENTS}
+                  components={copyCodeBlocks ? CHAT_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
                 >
                   {markdown}
                 </ReactMarkdown>
