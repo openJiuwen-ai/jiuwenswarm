@@ -15,6 +15,7 @@ from jiuwenswarm.extensions_v2.event_types.package_events import register_packag
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
 from jiuwenswarm.extensions_v2.event_types.request_method import register_request_method_event
 from jiuwenswarm.extensions_v2.event_types.session_attach import register_session_attach_event
+from jiuwenswarm.extensions_v2.event_types.session_create import register_session_create_event
 from jiuwenswarm.extensions_v2.event_types.session_detach import register_session_detach_event
 from jiuwenswarm.extensions_v2.event_types.session_end import register_session_end_event
 from jiuwenswarm.extensions_v2.event_types.session_history import register_session_history_events
@@ -57,6 +58,7 @@ def register_event_types(
     register_prompt_context_events(bus)
     register_request_method_event(bus)
     register_session_history_events(bus)
+    register_session_create_event(bus)
     register_session_start_event(bus)
     register_session_end_event(bus)
     register_session_attach_event(bus)
@@ -91,6 +93,7 @@ def register_handlers(
     register_session_query_handlers(bus)
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
                          authorization_service=authorization_service, tag_service=tag_service,
+                         invocation_guard=request_invocation_guard,
                          measurement_service=measurement_service, surface_reader=surface_reader)
     register_authorization_lifecycle_handlers(bus, authorization_service)
     register_request_ops(bus, invocation_guard=request_invocation_guard)

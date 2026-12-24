@@ -22,6 +22,8 @@ from jiuwenswarm.extensions_v2.session_authorization.service import Authorizatio
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
 from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
 from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
+from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
+from jiuwenswarm.extensions_v2.event_types.session_create import SESSION_CREATE_EVENT, creation_handler
 from jiuwenswarm.extensions_v2.event_types.session_measure import SESSION_MEASURE_EVENT
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
 from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
@@ -41,10 +43,11 @@ logger = logging.getLogger(__name__)
 
 
 class _AgentServerEventBus(SessionStartEventBus):
-    """Track live measurement subscriptions through the public registration API."""
+    """Track live subscriptions used to skip unnecessary work before dispatch."""
 
     def __init__(self) -> None:
         self._measure_handlers: set[HandlerId] = set()
+        self._create_handlers: dict[HandlerId, MatchPattern] = {}
         super().__init__()
 
     def register_event_handler(
@@ -56,21 +59,35 @@ class _AgentServerEventBus(SessionStartEventBus):
         *,
         package_metadata: PackageMetadata | None = None,
     ) -> HandlerId:
+        if event_type == SESSION_CREATE_EVENT:
+            if set(match_pattern) - {"mode", "work_mode"}:
+                raise ValueError("session.create supports mode and work_mode matchers")
+            handler = creation_handler(handler)
         handler_id = super().register_event_handler(
             event_type, handler, match_pattern, handler_level, package_metadata=package_metadata,
         )
         if event_type == SESSION_MEASURE_EVENT:
             self._measure_handlers.add(handler_id)
+        elif event_type == SESSION_CREATE_EVENT:
+            self._create_handlers[handler_id] = dict(match_pattern)
         return handler_id
 
     def unregister_event_handler(self, handler_id: HandlerId) -> None:
         super().unregister_event_handler(handler_id)
         self._measure_handlers.discard(handler_id)
+        self._create_handlers.pop(handler_id, None)
 
     def unregister_event_type(self, event_type: EventType) -> None:
         super().unregister_event_type(event_type)
         if event_type == SESSION_MEASURE_EVENT:
             self._measure_handlers.clear()
+        elif event_type == SESSION_CREATE_EVENT:
+            self._create_handlers.clear()
+
+    def has_create_subscribers(self, mode: str, work_mode: str) -> bool:
+        """Check for matching creation hooks before serializing requests with the same token."""
+        fields = {"mode": mode, "work_mode": work_mode}
+        return any(match_pattern_subset(fields, pattern) for pattern in self._create_handlers.values())
 
     def has_measure_subscribers(self) -> bool:
         return bool(self._measure_handlers)
@@ -80,7 +97,7 @@ class _AgentServerEventBus(SessionStartEventBus):
 class ExtensionAssembly:
     """Objects owned by one AgentServer process for the lifetime of the runtime."""
 
-    bus: ExtensionEventBus
+    bus: _AgentServerEventBus
     manager: ExtensionManager
     webui: WebUIRuntime
     transport: RenderTransport
@@ -268,7 +285,7 @@ def get_extension_manager() -> ExtensionManager | None:
     return _ASSEMBLY.manager if _ASSEMBLY is not None else None
 
 
-def get_extension_bus() -> ExtensionEventBus | None:
+def get_extension_bus() -> _AgentServerEventBus | None:
     return _ASSEMBLY.bus if _ASSEMBLY is not None else None
 
 

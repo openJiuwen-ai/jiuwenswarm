@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+import pytest_asyncio
 
 from jiuwenswarm.common import paths
 from jiuwenswarm.runtime import AgentRuntime, RuntimeStateError
@@ -129,6 +130,112 @@ def _install_product_hooks(
         "_is_prewarm_model_eligible",
         staticmethod(lambda _model, _selection, _config: True),
     )
+
+
+@pytest_asyncio.fixture
+async def creation_policy(monkeypatch, tmp_path):
+    from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event
+
+    from jiuwenswarm.extensions_v2 import assembly
+    from jiuwenswarm.extensions_v2.event_types.session_create import register_session_create_event
+    from jiuwenswarm.extensions_v2.handler_ops.session_ops import register_session_ops
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    bus = assembly._AgentServerEventBus()
+    register_session_create_event(bus)
+    register_session_ops(bus, invocation_guard=lambda ops: True)
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    monkeypatch.setattr(assembly, "get_extension_bus", lambda: bus)
+    return bus, _provisioner(state), tmp_path / "created-session" / "metadata.json"
+
+
+@pytest.mark.asyncio
+async def test_create_hook_runs_before_persistence_on_prewarm_hit(creation_policy):
+    bus, provisioner, path = creation_policy
+    calls = []
+
+    async def observe(event, ops, next_handler):
+        await ops.session.update_metadata({"title": {"label": "Review"}, "stage": "pending"})
+        decision = await next_handler(event)
+        await ops.session.update_metadata({"stage": "ready"})
+        calls.append((ops.session_context.session_id, path.exists(), decision))
+        return decision
+
+    bus.register_event_handler("session.create", observe, {"work_mode": "work"})
+    prepared = await provisioner.prepare_session_create(_input(title="Original"))
+    assert prepared.result.prewarm_hit
+    assert calls == [("created-session", False, True)]
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["title"] == "Original" and "stage" not in stored
+    assert stored["extension_data"] == {"title": {"label": "Review"}, "stage": "ready"}
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,work_mode", [
+    ("team.work.normal", "work"), ("team", "code"), ("team.code.plan", "code"),
+])
+async def test_team_create_hook_precedes_metadata_and_team_prepare(creation_policy, monkeypatch, mode, work_mode):
+    from jiuwenswarm.agents.harness import team as team_package
+
+    bus, provisioner, path = creation_policy
+    calls = []
+
+    async def mark(event, ops, next_handler):
+        calls.append((event.event_input.mode, path.exists()))
+        await ops.session.update_metadata({"review_stage": "pending"})
+        return await next_handler(event)
+
+    class TeamManager:
+        async def prepare_session_switch(self, *_args, **_kwargs):
+            calls.append(json.loads(path.read_text(encoding="utf-8"))["extension_data"]["review_stage"])
+
+    monkeypatch.setattr(team_package, "get_team_manager", lambda _channel: TeamManager())
+    expected_mode = "team.code.normal" if mode == "team" else mode
+    bus.register_event_handler("session.create", mark, {"mode": expected_mode})
+    prepared = await provisioner.prepare_session_create(_input(mode=mode, work_mode=work_mode))
+    assert calls == [(expected_mode, False), "pending"]
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["agent", "agent.work.plan", "normal"])
+async def test_create_hook_runs_once_on_concurrent_retry(creation_policy, mode):
+    bus, provisioner, path = creation_policy
+    calls = []
+
+    async def observe(event, ops, next_handler):
+        calls.append((ops.session_context.session_id, event.event_input.work_mode))
+        await asyncio.sleep(0)
+        return await next_handler(event)
+
+    bus.register_event_handler("session.create", observe, {})
+    request = _input(mode=mode)
+    first, retry = await asyncio.gather(
+        provisioner.prepare_session_create(request), provisioner.prepare_session_create(request),
+    )
+    assert calls == [("created-session", "work")]
+    assert "extension_data" not in json.loads(path.read_text(encoding="utf-8"))
+    await provisioner.abort_session_provision(retry)
+    await provisioner.abort_session_provision(first)
+
+
+@pytest.mark.asyncio
+async def test_create_denial_releases_claim_without_writing(creation_policy):
+    from jiuwenswarm.extensions_v2.event_types.session_create import SessionCreateDenied
+
+    bus, provisioner, path = creation_policy
+
+    async def deny(event, ops, next_handler):
+        await ops.session.update_metadata({"stage": "pending"})
+        return SessionCreateDenied("not allowed")
+
+    bus.register_event_handler("session.create", deny, {})
+    with pytest.raises(SessionProvisionError, match="not allowed"):
+        await provisioner.prepare_session_create(_input())
+    assert not path.exists()
+    assert provisioner._agent_manager.state.released == ["created-session"]
 
 
 @pytest.mark.asyncio

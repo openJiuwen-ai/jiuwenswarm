@@ -22,7 +22,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
 
-from agent_gateway.common.mode_matrix import is_team_mode
+from agent_gateway.common.mode_matrix import deprecate_mode, is_team_mode
 
 from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.eval_mode import NORMAL_MODE
@@ -65,6 +65,7 @@ _LEGACY_WORK_MODE_MISMATCH_SEPARATOR = " " * 37
 # even when more than one Runtime instance exists. Weak values avoid retaining
 # one lock for every historical Session after no operation references it.
 _EXTERNAL_CREATE_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_CREATE_TOKEN_LOCKS: WeakValueDictionary[tuple[int, str, str], asyncio.Lock] = WeakValueDictionary()
 _DELETE_RESULT_CACHE_MAX_ENTRIES = 256
 _DELETE_RESULT_CACHE_TTL_SECONDS = 60.0
 
@@ -164,6 +165,7 @@ class SessionCreateInput:
     previous_mode: str | None = None
     is_swarm: bool = False
     team_hint: bool = False
+    is_group_chat: bool = False
     project_id: str = ""
     project_dir: str = ""
     cwd: str = ""
@@ -200,6 +202,7 @@ class SessionCreateInput:
         _require_bool("persist_session_supplied", self.persist_session_supplied)
         _require_bool("is_swarm", self.is_swarm)
         _require_bool("team_hint", self.team_hint)
+        _require_bool("is_group_chat", self.is_group_chat)
         _require_bool("npc_session", self.npc_session)
         _require_optional_bool("moa_enabled", self.moa_enabled)
         _require_optional_bool("moa_model_enabled", self.moa_model_enabled)
@@ -688,6 +691,7 @@ class RuntimeSessionProvisioner:
 
         external_lock: asyncio.Lock | None = None
         external_lock_acquired = False
+        token_lock: asyncio.Lock | None = None
         claimed_session_id: str | None = None
         created_id: str | None = None
         try:
@@ -999,6 +1003,14 @@ class RuntimeSessionProvisioner:
                 and self._is_prewarm_model_eligible(provision_input.model_name, selection, config_snapshot)
             )
 
+            before_create = None
+            if not provision_input.is_group_chat:
+                from jiuwenswarm.server.runtime.session.create_events import select_create_handler
+
+                # Normalize legacy Team aliases for matching without changing routing or prewarm.
+                event_mode = deprecate_mode(canonical_mode) if resolved.is_team else canonical_mode
+                before_create = select_create_handler(provision_input, event_mode, final_work_mode)
+
             if explicit_tui_session:
                 session_id = requested_session_id
                 prewarm_hit = False
@@ -1020,6 +1032,12 @@ class RuntimeSessionProvisioner:
                 profile_claim = {
                     "permission_create_intent": (str(provision_input.user_id or ""), chosen)
                 } if permission_session else {}
+                if before_create is not None:
+                    # The claim alone does not cover the await before the first metadata write.
+                    key = (id(self._agent_manager), channel_id, create_token)
+                    lock = _CREATE_TOKEN_LOCKS.setdefault(key, asyncio.Lock())
+                    await lock.acquire()
+                    token_lock = lock
                 claim = await self._agent_manager.claim_prewarmed_session(
                     channel_id=channel_id,
                     project_id=project_id,
@@ -1088,6 +1106,7 @@ class RuntimeSessionProvisioner:
             session_created = not metadata_exists
             if session_created:
                 created_id = session_id
+                extension_data = await before_create(session_id, project_dir) if before_create is not None else None
                 permission_selection = None
                 if not explicit_tui_session and permission_session:
                     from jiuwenswarm.common.config import get_config
@@ -1150,6 +1169,7 @@ class RuntimeSessionProvisioner:
                         npc_member_sessions=member_sessions,
                         npc_session=npc_session,
                         permission_selection=permission_selection,
+                        extension_data=extension_data,
                     )
                     if member_sessions:
                         leader_user_id = str(provision_input.user_id or "").strip()
@@ -1254,6 +1274,9 @@ class RuntimeSessionProvisioner:
                 if external_lock_acquired and external_lock is not None:
                     external_lock.release()
             raise
+        finally:
+            if token_lock is not None:
+                token_lock.release()
 
     def _stage_create_result(
         self,

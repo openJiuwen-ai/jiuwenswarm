@@ -9,12 +9,13 @@ from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
-from openjiuwen.core.events import SessionContext
+from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event, SessionContext
 
 from jiuwenswarm.common import paths, version
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
+from jiuwenswarm.extensions_v2.handler_ops.session_ops import register_session_ops
 from jiuwenswarm.runtime.session_lifecycle import (
     SessionDescriptor, SessionForegroundEvent, SessionKind, SessionLifecycleTarget,
 )
@@ -38,6 +39,27 @@ def saved(tmp_path, monkeypatch):
         "permission_selection": {"profile": "private"}, "model_selection": {"id": "private"},
     }), encoding="utf-8")
     return path
+
+
+@pytest.mark.asyncio
+async def test_update_metadata_merges_only_shared_extension_fields(saved):
+    bus = assembly._AgentServerEventBus()
+    register_session_ops(bus, invocation_guard=lambda ops: True)
+    builder = await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    ops = builder.build(session_context=SessionContext("session-a"))
+    original = json.loads(saved.read_text(encoding="utf-8"))
+    await ops.session.update_metadata({})
+    assert json.loads(saved.read_text(encoding="utf-8")) == original
+
+    await ops.session.update_metadata({
+        "title": {"label": "Review"}, "review": {"step": 1, "old": True}, "note": "draft",
+    })
+    stale = json.loads(saved.read_text(encoding="utf-8"))
+    await ops.session.update_metadata({"review": {"step": 2}, "note": None})
+    expected = {"title": {"label": "Review"}, "review": {"step": 2}, "note": None}
+    assert json.loads(saved.read_text(encoding="utf-8")) == {**original, "extension_data": expected}
+    session_metadata._write_metadata_sync("session-a", stale)
+    assert json.loads(saved.read_text(encoding="utf-8"))["extension_data"] == expected
 
 
 def test_metadata_uses_bound_session_and_returns_public_copy(saved):
