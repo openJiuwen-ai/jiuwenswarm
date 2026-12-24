@@ -501,3 +501,45 @@ def test_timeout_key_table_matches_agent_core_order() -> None:
     assert TIMEOUT_ARG_KEYS == (
         am_mod._TIMEOUT_ARG_KEYS_MS + am_mod._TIMEOUT_ARG_KEYS_SECONDS
     )
+
+
+# ── wiring: the adapter constructor must install the patch ──────────────────
+
+
+def test_adapter_init_applies_the_deadline_patch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Constructing ``JiuWenSwarmDeepAdapter`` must install the deadline patch.
+
+    Every other test calls ``apply_web_flash_deadline_patch`` directly, so none
+    of them can notice the ``__init__`` wiring line being dropped - which would
+    silently revert nested declarations to the 300s outer deadline. Monkeypatch
+    the patch module's apply function with a recorder and run the real
+    constructor, so the wiring itself is pinned (same construction pattern as
+    ``test_memory_init_patch.py``).
+    """
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as deep_mod
+    from jiuwenswarm.agents.harness.flash.tools import web_flash_deadline_patch
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        web_flash_deadline_patch,
+        "apply_web_flash_deadline_patch",
+        lambda: calls.append("web_flash_deadline"),
+    )
+    # Same isolation as the memory-init construction tests: stub the other
+    # process patches and heavy dependencies, let only the wiring line run.
+    monkeypatch.setattr(deep_mod, "is_enterprise", lambda: False)
+    monkeypatch.setattr(deep_mod, "ensure_mcp_transport_patches", lambda: None)
+    monkeypatch.setattr(
+        deep_mod, "apply_deepagent_task_plan_binding_patch", lambda: None
+    )
+    monkeypatch.setattr(deep_mod, "apply_memory_init_patch", lambda: None)
+    monkeypatch.setattr(deep_mod, "apply_context_read_patch", lambda: None)
+    monkeypatch.setattr(deep_mod, "get_agent_workspace_dir", lambda: "/tmp/ws")
+    monkeypatch.setattr(
+        deep_mod, "collapse_nested_agent_workspace_dir", lambda path: path
+    )
+
+    adapter = deep_mod.JiuWenSwarmDeepAdapter.__new__(deep_mod.JiuWenSwarmDeepAdapter)
+    deep_mod.JiuWenSwarmDeepAdapter.__init__(adapter)
+
+    assert calls == ["web_flash_deadline"]

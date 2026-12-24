@@ -100,10 +100,15 @@ stale_todo_cleanup_helpers / todo_close_text_hold 两件与铁律 5（todo 代�
 
 1. **`__init__` 的 patch 必须保持幂等**。MCP 超时和 HTTP 鉴权由
    `ensure_mcp_transport_patches` 统一装配，首次远程预取也会调用该函数。
-   其余无条件进程级补丁（`apply_mcp_apps_patch` /
+   其余无条件进程级补丁（`apply_web_flash_deadline_patch` /
+   `apply_mcp_apps_patch` /
    `apply_mcp_tool_list_refresh_patch` / `apply_deepagent_task_plan_binding_patch` /
    `apply_memory_init_patch`）+ 1 个仅企业版（`apply_context_read_patch`，`is_enterprise()`
-   分支内）。adapter 每会话重建，patch 只允许打一次——新增 patch 必须带
+   分支内）。`apply_web_flash_deadline_patch` 本体在
+   `agents/harness/flash/tools/web_flash_deadline_patch.py`（包装 agent-core
+   参数超时解析器，让 web_flash 嵌套 fetch 超时对外层 deadline 生效，见
+   [B_36](../../../agents/harness/docs/bugfix/B_36_web-flash-nested-timeout-deadline.md)）。
+   adapter 每会话重建，patch 只允许打一次——新增 patch 必须带
    `_PATCHED` 守卫并挂进 `__init__` 的同一编排。
 2. **HITL 中断卡片双轨活性注册表**（interface_deep.py:2653 起 4 个结构）：
    `_hitl_card_instances`（final_id→base tcid）/ `_hitl_base_live_instance`
