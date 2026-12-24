@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from jiuwenswarm.server.supervisor.diagnostics import dump_runtime_state, process_resources
+from jiuwenswarm.server.supervisor.diagnostics import process_resources
 
 
 def test_resource_collection_failure_is_not_a_supervisor_failure(monkeypatch):
@@ -39,10 +39,22 @@ def test_diagnostic_storage_error_does_not_break_worker_heartbeat(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_supervisor_dump_contains_resource_evidence(tmp_path):
-    snapshot = {"reason": "runtime worker closed", "resources": process_resources(os.getpid())}
-    path = dump_runtime_state(tmp_path, snapshot)
+async def test_supervisor_dump_contains_resource_evidence(monkeypatch):
+    from jiuwenswarm.server.lifecycle import Readiness
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    monkeypatch.delenv("JIUWEN_WORKER_LOG_DIR", raising=False)
+    data = Path(os.environ["JIUWENSWARM_DATA_DIR"])
+    config = data / "config" / "config.yaml"
+    config.write_text("logging:\n  worker:\n    dir: .trace/worker-logs\n", encoding="utf-8")
+    supervisor = RuntimeSupervisor(Readiness(), socket_path=str(data / "ipc" / "worker"))
+    supervisor._worker_pid = os.getpid()
+
+    supervisor._write_diagnostics("runtime worker closed")
+
+    path, = (data / ".trace" / "worker-logs" / "worker").glob("supervisor-*.txt")
     first = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    assert first["reason"] == "runtime worker closed"
     assert first["resources"]["rss"] > 0
     assert first["resources"]["threads"] > 0
     assert "command_line" not in first["resources"]

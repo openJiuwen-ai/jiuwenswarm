@@ -23,7 +23,7 @@ Runtime layout:
 - <root>/agent/.checkpoint
 - <root>/logs（日志，一个服务一个目录，各目录由 ``common/paths.py`` 的 ``get_*_logs_dir`` 给出：
   launcher/ 启动器、gateway/ 网关进程、server/ AgentServer、worker/ Worker、channel/ 网页端、
-  命令行和桌面端、runtime/ openjiuwen_runtime、video/ 全双工与语音、async_dump/ 现场快照。
+  命令行和桌面端、video/ 全双工与语音、async_dump/ 现场快照。Runtime SDK 由各进程写到所属服务目录。
   gateway.log 默认在 logs/gateway/，可通过环境变量 AGENTOS_GATEWAY_LOG_DIR 指定独立目录，
   如 Linux 部署的 /var/log/agentos）
 
@@ -49,6 +49,7 @@ from pathlib import Path
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Literal, Optional, Sequence
+from weakref import WeakSet
 import logging
 from logging.handlers import RotatingFileHandler
 
@@ -72,6 +73,7 @@ from jiuwenswarm.common.paths import logger
 _LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
 _LOG_FILE_BACKUP_COUNT = 20
 _JSONL_LOG_LOCK = threading.Lock()
+_rotation_configured_handlers: WeakSet[RotatingFileHandler] = WeakSet()
 
 # gateway 支持独立的日志目录（与其余组件日志分离），轮转归档文件同样落在该目录下。
 # 默认 gateway.log 写在 logs/gateway/，由环境变量 AGENTOS_GATEWAY_LOG_DIR 可改到别处，
@@ -199,7 +201,6 @@ class TrackCopyDiff:
 class LoggingLevels:
     """Container for logging level configuration."""
 
-    logger: int
     console: int
     gateway: int
     channel: int
@@ -208,6 +209,10 @@ class LoggingLevels:
     # permissions.log has a level of its own in config.yaml; it follows agent_server when none is written.
     permissions: int
     permissions_own: bool = False
+
+    @property
+    def logger(self) -> int:
+        return min(self.console, self.gateway, self.channel, self.agent_server, self.full, self.permissions)
 
 
 def _parse_log_level(name: str, default: int = logging.INFO) -> int:
@@ -229,6 +234,7 @@ _JIUWEN_LOG_SINKS: dict[str, str] = {
     "agent_server": "jiuwenswarm_log.agent_server",
     "permissions": "jiuwenswarm_log.permissions",
 }
+_JIUWEN_LOG_SERVICES = {"gateway": "gateway", "channel": "channel", "agent_server": "server", "permissions": "server"}
 
 # agentcore 的权限检查结果用名为 common 的 logger 打出，每行以这段文字开头。
 _PERMISSION_ENGINE_PREFIX = "[PermissionEngine]"
@@ -301,8 +307,43 @@ def _load_logging_config_from_yaml() -> dict[str, Any]:
         # importing this module parse the entire config on the Front startup path.
         return _paths.parse_logging_section(cf.read_text(encoding="utf-8"))
     except Exception as e:
-        logger.warning("load logging config failed, caused by=%s", e)
+        _paths.warn_logging_config("load logging config failed, caused by=%s", e)
     return {}
+
+
+def _configured_log_rotation(
+    service: str | None, *, path: Path | None = None, section: dict[str, Any] | None = None,
+) -> dict[str, int]:
+    from openjiuwen.core.common.logging import LogManager
+
+    if path is not None:
+        service = _paths.log_service_for_path(path, fallback=service)
+    if section is None:
+        section = _load_logging_config_from_yaml()
+    return LogManager.resolve_file_rotation(section, service, warn=_paths.warn_logging_config)
+
+
+def create_service_log_handler(
+    path: Path,
+    service: str,
+    *,
+    level: int | None = None,
+    formatter: logging.Formatter | None = None,
+) -> logging.FileHandler:
+    """Use the application's file policy for a standard-library logger."""
+    from openjiuwen.core.common.logging import LogManager
+
+    if level is None:
+        level = _paths.log_level_for_file(path, fallback=service)
+    handler = LogManager.create_file_handler(
+        path,
+        level=level,
+        formatter=formatter,
+        lock_on_log_file=True,
+        **_configured_log_rotation(service, path=path),
+    )
+    handler.addFilter(SensitiveDataFilter())
+    return handler
 
 
 def _resolve_logging_levels(
@@ -318,30 +359,28 @@ def _resolve_logging_levels(
 
     configured = resolve_log_levels(_load_logging_config_from_yaml())
 
-    def _level(directory: str, name: str, fallback: int) -> int:
-        return configured.levels.get((directory, name), fallback)
-
     console = configured.console
     env_console = os.getenv("LOG_LEVEL")
     if env_console:
         console = _parse_log_level(env_console, console)
 
-    gateway = _level("gateway", "gateway", configured.default)
-    channel = _level("channel", "channel", configured.default)
-    agent_server = _level("server", "agent_server", configured.default)
-    permissions = _level("server", "permissions", agent_server)
-    permissions_own = ("server", "permissions") in configured.levels
+    services = {
+        category: _paths.log_service_for_path(path, fallback=_JIUWEN_LOG_SERVICES[category])
+        for category, path in _jiuwen_log_files().items()
+    }
+    gateway = configured.of(services["gateway"], "gateway")
+    channel = configured.of(services["channel"], "channel")
+    agent_server = configured.of(services["agent_server"], "agent_server")
+    permissions_key = (services["permissions"], "permissions")
+    permissions_own = permissions_key in configured.levels
+    permissions = configured.levels.get(permissions_key, configured.of(services["permissions"], "agent_server"))
     full = configured.default
 
     if log_level_override is not None:
         v = _parse_log_level(log_level_override)
         console = gateway = channel = agent_server = full = permissions = v
         permissions_own = False
-        logger_level = v
-    else:
-        logger_level = min(gateway, channel, agent_server, full, console)
-
-    return LoggingLevels(logger_level, console, gateway, channel, agent_server, full, permissions, permissions_own)
+    return LoggingLevels(console, gateway, channel, agent_server, full, permissions, permissions_own)
 
 
 
@@ -3249,34 +3288,38 @@ def append_jsonl_log(
             handler.close()
 
 
-def configure_openjiuwen_runtime_logging() -> None:
-    """Point openjiuwen_runtime file logs at ``logs/runtime``.
-
-    The SDK resolves its file handler relative to the process cwd. Call this
-    before the first ``get_logger()``. Failures are logged and swallowed.
-    """
+def configure_openjiuwen_runtime_logging(*, service: Literal["server", "worker"]) -> None:
+    """Write Runtime SDK and E2A records to the current service's runtime log."""
     try:
         from openjiuwen_runtime.foundation.log import setup_logging
 
-        log_file = _paths.get_runtime_logs_dir() / "openjiuwen_runtime.log"
-        setup_logging(log_file=str(log_file))
-        # The package decides the level of its own log; the level configured for this file is set afterwards.
-        _set_file_handlers_level(log_file, _paths.configured_log_levels().of("runtime", "openjiuwen_runtime"))
+        from jiuwenswarm.common.background_logging import unwrap_log_handlers, wrap_log_handlers
+
+        setup_logging(log_file="disabled")
+        runtime_logger = logging.getLogger("openjiuwen_runtime")
+        e2a_logger = logging.getLogger("e2a")
+        previous_handlers: list[logging.Handler] = []
+        for handler in runtime_logger.handlers:
+            for target in getattr(handler, "handlers", (handler,)):
+                if target.get_name() == "openjiuwen_runtime.file":
+                    previous_handlers.append(target)
+        previous = tuple(previous_handlers)
+        formatter = logging.Formatter(
+            "%(asctime)s.%(msecs)03d | %(levelname)s | %(name)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+        handler = create_service_log_handler(_paths.get_runtime_log_file(service), service, formatter=formatter)
+        handler.set_name("openjiuwen_runtime.file")
+        for source in (runtime_logger, e2a_logger):
+            unwrap_log_handlers(source, previous)
+            source.addHandler(handler)
+            if handler.level != logging.NOTSET and handler.level < source.getEffectiveLevel():
+                source.setLevel(handler.level)
+            wrap_log_handlers(source)
+        for previous_handler in previous:
+            previous_handler.close()
     except Exception as exc:  # noqa: BLE001
         logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)
-
-
-def _set_file_handlers_level(log_file: Path, level: int) -> None:
-    """Set the level of the file handlers on the root logger that write ``log_file``.
-
-    A handler may sit inside the background queue of the Worker, so the handlers of a wrapper are looked at too.
-    """
-    target = os.path.normcase(os.path.abspath(os.fspath(log_file)))
-    for handler in logging.getLogger().handlers:
-        for candidate in getattr(handler, "handlers", (handler,)):
-            base = getattr(candidate, "baseFilename", None)
-            if base and os.path.normcase(os.path.abspath(base)) == target:
-                candidate.setLevel(level)
 
 
 def _jiuwen_log_files() -> dict[str, Path]:
@@ -3311,15 +3354,15 @@ def _jiuwen_log_files() -> dict[str, Path]:
 
 def _jiuwen_log_sink_entries() -> dict[str, dict[str, Any]]:
     """Return the four jiuwenswarm logs as openjiuwen logging categories, each with its own file."""
+    settings = _load_logging_config_from_yaml()
     return {
-        _JIUWEN_LOG_SINKS[category]: {"log_file": str(path), "output": ["file"]}
+        _JIUWEN_LOG_SINKS[category]: {
+            "log_file": str(path),
+            "output": ["file"],
+            **_configured_log_rotation(_JIUWEN_LOG_SERVICES[category], path=path, section=settings),
+        }
         for category, path in _jiuwen_log_files().items()
     }
-
-
-def _openjiuwen_lock_dir() -> str:
-    """Return the directory of openjiuwen's log rotation lock files (``run/``)."""
-    return f"{_paths.get_run_dir()}/"
 
 
 def _packaged_core_logging_yaml() -> Path:
@@ -3350,42 +3393,53 @@ def _build_openjiuwen_log_config(
     log_file: str,
     output: Sequence[str],
     level: str | int,
+    service: str | None = None,
 ) -> dict[str, Any]:
     """Return openjiuwen's logging configuration for this process.
 
-    Besides the settings of openjiuwen's own logs, it always carries the four
-    jiuwenswarm logs with their files, and the directory of the rotation lock
-    files.
+    Include the four JiuwenSwarm log files and the active-file locking policy.
     """
+    loggers = _jiuwen_log_sink_entries()
+    browser_log = log_dir / "browser_agent.log"
+    browser_level = _paths.log_level_for_file(browser_log, fallback=service)
+    if browser_level is not None:
+        loggers["browser_agent"] = {
+            "level": browser_level,
+            **_configured_log_rotation(service, path=browser_log),
+        }
     return load_default_core_logging_config({
         "level": level,
         "log_path": f"{log_dir}/",
         "log_file": log_file,
         "output": list(output),
-        "loggers": _jiuwen_log_sink_entries(),
-        "lock_path": _openjiuwen_lock_dir(),
+        **_configured_log_rotation(service, path=log_dir / log_file),
+        "loggers": loggers,
+        "lock_on_log_file": True,
     })
 
 
 def _apply_openjiuwen_log_config(config: dict[str, Any]) -> None:
     """Apply a built-in openjiuwen logging configuration.
 
-    An older openjiuwen does not know the ``lock_path`` key, nor a file of a
-    category in ``loggers``. The configuration is then applied without these
-    two keys: the four jiuwenswarm logs get their file handlers built directly
-    instead (see :func:`_jiuwen_file_handler`).
+    Core versions that reject the file categories or locking keys use the
+    default configuration. JiuwenSwarm then creates its four file handlers
+    directly (see :func:`_jiuwen_file_handler`).
     """
     from openjiuwen.core.common.logging.log_config import configure_log_config
 
     try:
         configure_log_config(config)
     except Exception:  # noqa: BLE001 - retried without the keys an older openjiuwen rejects
-        configure_log_config({key: value for key, value in config.items() if key not in ("lock_path", "loggers")})
+        configure_log_config({
+            key: value for key, value in config.items()
+            if key not in ("lock_path", "lock_on_log_file", "loggers")
+        })
 
 
 def configure_openjiuwen_logging(
     log_dir: Path,
     *,
+    service: str | None = None,
     log_file: str = "jiuwen.log",
     output: Sequence[str] = ("console", "file"),
     harness_level: str | None = None,
@@ -3401,6 +3455,7 @@ def configure_openjiuwen_logging(
 
     Args:
         log_dir: Directory of openjiuwen's own logs in this process.
+        service: Fallback service for a file outside the configured log directories.
         log_file: File name of openjiuwen's common category.
         output: Where openjiuwen's own logs go: any of ``console`` and ``file``.
         harness_level: Validated level from the service's enterprise logging policy.
@@ -3438,7 +3493,7 @@ def configure_openjiuwen_logging(
         if not user_managed:
             try:
                 _apply_openjiuwen_log_config(_build_openjiuwen_log_config(
-                    log_dir, log_file=log_file, output=output, level=harness_level or "INFO",
+                    log_dir, service=service, log_file=log_file, output=output, level=harness_level or "INFO",
                 ))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("openjiuwen core logging bootstrap failed: %s", exc)
@@ -3449,7 +3504,7 @@ def configure_openjiuwen_logging(
             for core_logger in LogManager.get_all_loggers().values():
                 if getattr(core_logger, "log_type", None) not in jiuwen_sinks:
                     core_logger.set_level(suppress_level)
-        _set_openjiuwen_file_levels_of_existing_loggers()
+        _set_openjiuwen_file_settings_of_existing_loggers()
         return user_managed
 
 
@@ -3538,7 +3593,7 @@ def _wait_for_jiuwen_log_files() -> None:
 
 def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> bool:
     """Point openjiuwen's logs at the Worker's log directory when the Worker starts."""
-    return configure_openjiuwen_logging(_paths.get_worker_logs_dir(), suppress_level=suppress_level)
+    return configure_openjiuwen_logging(_paths.get_worker_logs_dir(), service="worker", suppress_level=suppress_level)
 
 
 # The file handler of each jiuwenswarm log, built by openjiuwen for that log, and the openjiuwen
@@ -3547,6 +3602,7 @@ _jiuwen_file_handlers: dict[str, logging.Handler] = {}
 _jiuwen_sink_loggers: dict[str, Any] = {}
 # Level of each jiuwenswarm log from config.yaml, applied to its handlers.
 _jiuwen_log_levels: dict[str, int] = dict.fromkeys(_JIUWEN_LOG_SINKS, logging.INFO)
+_jiuwen_log_level_workspace: Path | None = None
 
 # Only one thread at a time sets up the four jiuwenswarm logs. A service can configure
 # openjiuwen's logging from one thread while another thread writes the first
@@ -3562,22 +3618,29 @@ def _jiuwen_file_handler(sink: str) -> tuple[logging.Handler, Any]:
     """Return the file handler openjiuwen's LogManager has for one jiuwenswarm log.
 
     The handler comes from the logger openjiuwen built for the category, as long
-    as that logger writes to the file the log has now. Otherwise the logger is
-    built directly with that file.
+    as that logger writes to the file the log has now and uses default archive
+    names. Otherwise the logger is built directly with those settings.
     """
     from openjiuwen.core.common.logging import LogManager
     from openjiuwen.core.common.logging.log_config import get_log_config_snapshot, log_config
 
-    log_file = str(_jiuwen_log_sink_entries()[sink]["log_file"])
+    category = next(name for name, configured_sink in _JIUWEN_LOG_SINKS.items() if configured_sink == sink)
+    log_path = _jiuwen_log_files()[category]
+    log_file = str(log_path)
+    rotation = _configured_log_rotation(_JIUWEN_LOG_SERVICES[category], path=log_path)
     sink_logger = None
     handler = None
-    entry = (get_log_config_snapshot().get("loggers") or {}).get(sink)
-    if isinstance(entry, dict) and "log_file" in entry:
+    config = get_log_config_snapshot()
+    entry = (config.get("loggers") or {}).get(sink)
+    if isinstance(entry, dict) and "log_file" in entry and not config.get("backup_file_pattern"):
         sink_logger = LogManager.get_logger(sink)
         handler = _file_handler_of(sink_logger)
     if handler is not None and os.path.normcase(os.path.abspath(handler.baseFilename)) == os.path.normcase(
         os.path.abspath(log_file)
     ):
+        if isinstance(handler, RotatingFileHandler):
+            handler.maxBytes = rotation["max_bytes"]
+            handler.backupCount = rotation["backup_count"]
         return handler, sink_logger
 
     # Build the logger directly: either the active configuration cannot hold this
@@ -3591,7 +3654,9 @@ def _jiuwen_file_handler(sink: str) -> tuple[logging.Handler, Any]:
         backend="default",
         log_file=log_file,
         output=["file"],
-        lock_path=_openjiuwen_lock_dir(),
+        **rotation,
+        lock_on_log_file=True,
+        backup_file_pattern=None,
     ))
     LogManager.register_logger(sink, sink_logger)
     handler = _file_handler_of(sink_logger)
@@ -3660,6 +3725,7 @@ def _attach_jiuwen_file_handlers() -> None:
         # the whole set, so a line being written in another thread is not affected.
         _jiuwen_file_handlers = built
         _jiuwen_sink_loggers = owners
+        _set_openjiuwen_file_settings_of_existing_loggers()
 
         # openjiuwen 的权限检查结果打在名为 common 的 logger 上。openjiuwen 上面初始化时会重建这个 logger，
         # 所以在这里再把它挂到中转 logger 下面；permissions 的 handler 在中转 logger 上。
@@ -3693,10 +3759,9 @@ def _restore_jiuwen_log_sinks() -> None:
             loggers = dict(config.get("loggers") or {})
             # The four logs always follow the directories of the current workspace.
             loggers.update(_jiuwen_log_sink_entries())
-            lock_dir = _openjiuwen_lock_dir()
-            if loggers != config.get("loggers") or config.get("lock_path") != lock_dir:
+            if loggers != config.get("loggers") or config.get("lock_on_log_file") is not True:
                 try:
-                    log_config.load_from_dict({**config, "loggers": loggers, "lock_path": lock_dir})
+                    log_config.load_from_dict({**config, "loggers": loggers, "lock_on_log_file": True})
                 except Exception:  # noqa: BLE001 - an older openjiuwen rejects these keys
                     pass  # Its configuration stays as it is; the file handlers are built directly.
         _attach_jiuwen_file_handlers()
@@ -3708,7 +3773,7 @@ def _install_jiuwen_log_reset_guard() -> None:
     """Make the four jiuwenswarm logs survive every reconfiguration of openjiuwen's logging."""
     from openjiuwen.core.common.logging.manager import LogManager
 
-    _install_openjiuwen_file_level_guard()
+    _install_openjiuwen_file_settings_guard()
 
     original_reset = LogManager.reset
     if getattr(original_reset, "jiuwen_log_sinks_guard", False):
@@ -3770,31 +3835,58 @@ def keep_permission_results_out_of_the_common_file() -> None:
         logger.warning("the results of permission checks could not be kept out of jiuwen.log", exc_info=True)
 
 
-def _set_openjiuwen_file_level(log_type: str, core_logger: Any) -> None:
-    """Give the file handler of one openjiuwen logger the level its log file has in config.yaml.
-
-    The level is looked up by the file the handler writes to, not by the name of the category: the same
-    category writes different files in different processes. It is set on the file handler only, so the
-    console output of the logger does not change. The four jiuwenswarm logs are left alone here; their
-    level is set by ``_attach_jiuwen_file_handlers``.
-    """
+def _set_openjiuwen_file_settings(log_type: str, core_logger: Any) -> None:
+    """Apply the owner directory's policy to the actual Core file."""
     if log_type in _JIUWEN_LOG_SINKS.values():
         return
     try:
         handler = _file_handler_of(core_logger)
         if handler is None:
             return
-        from jiuwenswarm.common.paths import log_level_for_file
+        file_path = Path(handler.baseFilename)
+        service = _paths.log_service_for_path(file_path)
+        if service is None:
+            return
+        configured = _paths.configured_log_levels()
+        level = configured.of(service, file_path.stem)
+        if file_path.stem == "permissions":
+            level = configured.levels.get((service, "permissions"), configured.of(service, "agent_server"))
 
-        level = log_level_for_file(handler.baseFilename)
-        if level is not None:
-            handler.setLevel(level)
+        if isinstance(handler, RotatingFileHandler) and handler not in _rotation_configured_handlers:
+            rotation = _configured_log_rotation(service)
+            handler.maxBytes = rotation["max_bytes"]
+            handler.backupCount = rotation["backup_count"]
+            if getattr(handler, "_lock_on_log_file", False):
+                handler.backup_file_pattern = None
+            _rotation_configured_handlers.add(handler)
+
+        # Management updates apply to every writer of the file in this workspace.
+        if _jiuwen_log_level_workspace == _paths.get_user_workspace_dir():
+            target = os.path.realpath(file_path)
+            for category, shared in _jiuwen_file_handlers.items():
+                if category in _jiuwen_log_handlers and os.path.realpath(shared.baseFilename) == target:
+                    level = shared.level
+                    break
+        handler.setLevel(level)
+        source = core_logger.logger()
+        current_level = source.getEffectiveLevel()
+        for sink in source.handlers:
+            targets = getattr(sink, "handlers", None)
+            for target_handler in (sink,) if targets is None else targets:
+                if level < current_level and target_handler is not handler and isinstance(
+                    target_handler, logging.StreamHandler,
+                ):
+                    target_handler.setLevel(max(current_level, target_handler.level))
+            if targets:
+                sink.setLevel(min(target_handler.level for target_handler in targets))
+        if level < current_level:
+            source.setLevel(level)
     except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
         pass
 
 
-def _install_openjiuwen_file_level_guard() -> None:
-    """Give every openjiuwen logger its file level when the logger is built.
+def _install_openjiuwen_file_settings_guard() -> None:
+    """Apply file settings to each openjiuwen logger when it is built.
 
     openjiuwen builds a logger the first time its category is used, so the levels cannot all be set when
     its logging is configured. ``LogManager.get_logger()`` is wrapped instead: the file handler gets its
@@ -3804,24 +3896,24 @@ def _install_openjiuwen_file_level_guard() -> None:
     from openjiuwen.core.common.logging.manager import LogManager
 
     original = LogManager.get_logger.__func__
-    if getattr(original, "jiuwen_file_level_guard", False):
+    if getattr(original, "jiuwen_file_settings_guard", False):
         return
 
     @functools.wraps(original)
     def get_logger(cls: type, log_type: str) -> Any:
         core_logger = original(cls, log_type)
-        _set_openjiuwen_file_level(log_type, core_logger)
+        _set_openjiuwen_file_settings(log_type, core_logger)
         if log_type == "common":
             _keep_permission_results_out_of(core_logger)
         return core_logger
 
-    get_logger.jiuwen_file_level_guard = True
+    get_logger.jiuwen_file_settings_guard = True
     LogManager.get_logger = classmethod(get_logger)  # type: ignore[method-assign]
-    _set_openjiuwen_file_levels_of_existing_loggers()
+    _set_openjiuwen_file_settings_of_existing_loggers()
 
 
-def _set_openjiuwen_file_levels_of_existing_loggers() -> None:
-    """Give the file handlers of the openjiuwen loggers that exist now their level.
+def _set_openjiuwen_file_settings_of_existing_loggers() -> None:
+    """Apply file settings to the openjiuwen loggers that already exist.
 
     Loggers are usually built through ``LogManager.get_logger()``. The ones openjiuwen built itself when it was
     initialized are handled here, so this runs after its logging was configured and when the guard is installed.
@@ -3836,7 +3928,7 @@ def _set_openjiuwen_file_levels_of_existing_loggers() -> None:
         return
     try:
         for log_type, core_logger in LogManager.get_all_loggers().items():
-            _set_openjiuwen_file_level(log_type, core_logger)
+            _set_openjiuwen_file_settings(log_type, core_logger)
     except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
         pass
 
@@ -4119,6 +4211,10 @@ def _sanitize_log_text(text: str) -> str:
     """
     decoder = None
     start_pattern = re.compile(r'[\{\[]')
+    # Repeated SDK diagnostics can contain thousands of identical fragments.
+    # Keep these results local to one message so raw values do not outlive it.
+    sanitize_plain = functools.lru_cache(maxsize=128)(_sanitize_plain_log_text)
+    sanitized_json: dict[str, str] = {}
     chunks: list[str] = []
     copy_from = 0
     search_from = 0
@@ -4143,10 +4239,15 @@ def _sanitize_log_text(text: str) -> str:
             continue
         if not isinstance(value, (dict, list)):
             continue
-        chunks.append(_sanitize_plain_log_text(text[copy_from:start]))
-        chunks.append(
-            json.dumps(_sanitize_log_value(value), ensure_ascii=False, separators=(",", ":"))
-        )
+        plain = text[copy_from:start]
+        chunks.append(sanitize_plain(plain) if len(plain) <= 512 else _sanitize_plain_log_text(plain))
+        fragment = text[start:end] if end - start <= 512 else None
+        sanitized = sanitized_json.get(fragment) if fragment is not None else None
+        if sanitized is None:
+            sanitized = json.dumps(_sanitize_log_value(value), ensure_ascii=False, separators=(",", ":"))
+            if fragment is not None and len(sanitized_json) < 128:
+                sanitized_json[fragment] = sanitized
+        chunks.append(sanitized)
         copy_from = end
         search_from = end
         candidates = 0
@@ -4466,6 +4567,8 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
     # httpx 等），在 LogRecord 创建时统一脱敏，保证任何来源的 api_key 都不明文落盘。
     install_source_record_masking()
 
+    global _jiuwen_log_level_workspace
+    _jiuwen_log_level_workspace = _paths.get_user_workspace_dir()
     _jiuwen_log_levels.update(
         gateway=levels.gateway,
         channel=levels.channel,
@@ -4496,6 +4599,8 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
 
 def _apply_jiuwen_log_levels(level_by_category: dict[str, int]) -> None:
     """Set the level of each jiuwenswarm log on its handler, its file handler and in openjiuwen's LogManager."""
+    global _jiuwen_log_level_workspace
+    _jiuwen_log_level_workspace = _paths.get_user_workspace_dir()
     for category, level in level_by_category.items():
         _jiuwen_log_levels[category] = level
         handler = _jiuwen_log_handlers.get(category)
@@ -4507,6 +4612,7 @@ def _apply_jiuwen_log_levels(level_by_category: dict[str, int]) -> None:
         sink_logger = _jiuwen_sink_loggers.get(category)
         if sink_logger is not None:
             sink_logger.set_level(level)
+    _set_openjiuwen_file_settings_of_existing_loggers()
 
 
 def update_log_levels(
@@ -4532,11 +4638,8 @@ def update_log_levels(
     if full is not None:
         levels = replace(levels, full=_parse_log_level(full, levels.full))
     if not levels.permissions_own:
-        # Without a level in config.yaml, permissions.log follows agent_server, including updates made here.
+        # permissions.log follows the agent_server level unless configured separately.
         levels = replace(levels, permissions=levels.agent_server)
-
-    logger_level = min(levels.gateway, levels.channel, levels.agent_server, levels.full, levels.console)
-    levels = replace(levels, logger=logger_level)
 
     root = logging.getLogger("jiuwenswarm")
     root.setLevel(levels.logger)

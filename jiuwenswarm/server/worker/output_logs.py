@@ -308,7 +308,7 @@ class WorkerLogRotation:
         """Archive bounded chunks, then truncate the same inherited file."""
         if self.path.stat().st_size < self.max_bytes:
             return
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.datetime.now(datetime.timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
         with self.path.open("r+b", buffering=0) as source:
             size = os.fstat(source.fileno()).st_size
             # Each intermediate UTF-8 boundary can move back by three bytes.
@@ -362,10 +362,11 @@ class WorkerLogRotation:
         """Keep the current Worker's immutable archives within their budget."""
         # The current file's archives are immutable and safe to prune without
         # process inspection. This budget applies immediately, even under bursts.
-        archives = sorted(
+        archives = [
             path for path in self.path.parent.glob(f"{self.path.stem}_*{self.path.suffix}")
             if _LOG_NAME.fullmatch(path.name) and not path.is_symlink()
-        )
+        ]
+        archives.sort(key=lambda path: int(path.stem.rsplit("_", 1)[-1]))
         for old in archives[:-self.backup_count]:
             try:
                 old.unlink(missing_ok=True)
@@ -421,15 +422,22 @@ def start_worker_log_rotation(
     except (AttributeError, OSError, ValueError):
         logger.warning("[Worker] output log rotation could not start: stderr validation failed", exc_info=True)
         return None
-    from jiuwenswarm.common.utils import (
-        _LOG_FILE_BACKUP_COUNT,
-        _LOG_FILE_MAX_BYTES,
-    )
+    if max_bytes is None or backup_count is None:
+        from jiuwenswarm.common.utils import _configured_log_rotation
+
+        rotation_settings = _configured_log_rotation("worker", path=path)
+
+        if max_bytes is None:
+            # Stderr archives preserve complete UTF-8 characters of up to four bytes.
+            max_bytes = max(4, rotation_settings["max_bytes"])
+        if backup_count is None:
+            backup_count = rotation_settings["backup_count"]
+    if backup_count == 0:
+        return None
 
     try:
         rotation = WorkerLogRotation(
-            path, max_bytes=_LOG_FILE_MAX_BYTES if max_bytes is None else max_bytes,
-            backup_count=_LOG_FILE_BACKUP_COUNT if backup_count is None else backup_count,
+            path, max_bytes=max_bytes, backup_count=backup_count,
             interval=interval, retention_interval=retention_interval,
         )
         rotation.start()
