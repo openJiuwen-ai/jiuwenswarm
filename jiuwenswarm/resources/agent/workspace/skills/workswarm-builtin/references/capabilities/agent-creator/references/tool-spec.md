@@ -58,4 +58,12 @@ A rail observes lifecycle events and maintains state. A tool queries that state 
 - Get the session ID with `kwargs["session"].get_session_id()`. Use `get_workspace()` as the state root and report an error if it is unavailable. Keep sessions separate. Write atomically with a temporary file and `os.replace`.
 - Use module globals only for disposable caches. The state file is authoritative.
 
+## Key constraints
+
+1. Import the tool classes with `from openjiuwen.core.foundation.tool import Tool, ToolCard`.
+2. Use PascalCase for the class and snake_case for the filename. The manifest's `tools[].class` must match the class name exactly.
+3. Catch exceptions in `invoke` and return a failure dictionary. Do not let exceptions propagate to the caller.
+
+## Code quality
+
 Follow `@references/code-quality.md` for Python code.

@@ -102,3 +102,10 @@ The initializer creates the display fields and persona skeleton with `[TODO]` pl
   ]
 }
 ```
+
+## Key constraints
+
+1. Set `name` to the exact package directory name.
+2. Declare only existing paths in `skills`, `tools` and `rails`. Omit each unused field entirely. Never set it to `[]`.
+3. For both `zh` and `en`, `default_init_input` must match `quick_inputs[0]` character for character in that language.
+4. Replace every `[TODO]` placeholder before validation.
