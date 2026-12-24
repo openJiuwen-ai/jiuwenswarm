@@ -143,6 +143,23 @@ def test_t_without_language_defaults_to_en():
     assert not any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
+def test_resolved_ui_language_falls_back_to_yaml_then_en(monkeypatch):
+    from jiuwenswarm.common.i18n import resolved_ui_language
+
+    monkeypatch.setattr(translate_mod, "_ui_language_provider", None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "zh"},
+    )
+    assert resolved_ui_language() == "zh"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {},
+    )
+    assert resolved_ui_language() == "en"
+
+
 def test_t_with_resolved_preferred_language_follows_memo(monkeypatch):
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.edition.is_enterprise",

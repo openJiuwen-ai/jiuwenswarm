@@ -17,21 +17,14 @@ def resolve_ui_runtime_language(explicit: str | None = None) -> str:
 
     Prefers an explicit UI language, then the current interface preference.
     """
-    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.common.i18n import resolved_ui_language, to_runtime_language
 
     mapped = to_runtime_language(explicit)
     if mapped is not None:
         return mapped
-    try:
-        from jiuwenswarm.enterprise.config.preferred_language import (
-            configured_preferred_language,
-        )
-
-        mapped = to_runtime_language(configured_preferred_language())
-        if mapped is not None:
-            return mapped
-    except Exception:  # noqa: BLE001
-        logger.debug("resolve UI language for model anomaly rail failed", exc_info=True)
+    mapped = to_runtime_language(resolved_ui_language())
+    if mapped is not None:
+        return mapped
     return "en"
 
 
