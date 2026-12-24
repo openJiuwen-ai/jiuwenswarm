@@ -45,7 +45,7 @@ export function MemberPicker({ group, onClose, onSaved }: {
     async function load() {
       const results = await Promise.allSettled([
         createAgentManagementClient().listCatalog({ filter: 'mine', includeTeamCompatibility: true }),
-        createAgentGroupManagementClient().listGroups({ filter: 'all' }),
+        createAgentGroupManagementClient().listGroups({ filter: 'local' }),
         ...(SHOW_COLLEAGUE_PICKER
           ? [createJiuwenMateApi((method, params) => webRequest(method, params)).loadColleagues()]
           : []),
