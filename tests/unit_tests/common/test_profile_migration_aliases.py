@@ -4,6 +4,8 @@
 
 import os
 import pathlib
+import stat as stat_mod
+from types import SimpleNamespace
 
 import pytest
 
@@ -182,6 +184,30 @@ def test_legacy_tree_scan_skips_unreadable_subtree(tmp_path, monkeypatch, caplog
 
     assert [entry.name for entry in found] == ["ok.txt"]
     assert any("skip unreadable directory during lock scan" in record.message for record in caplog.records)
+
+
+def test_skip_link_like_entry_detects_reparse_point_attribute(tmp_path):
+    """重解析点属性命中即跳过，不依赖路径能否 lstat（junction 可能已失效）。"""
+    entry = SimpleNamespace(
+        path=str(tmp_path / "junc"),
+        stat=lambda follow_symlinks=False: SimpleNamespace(
+            st_file_attributes=stat_mod.FILE_ATTRIBUTE_REPARSE_POINT
+        ),
+    )
+
+    assert paths._skip_link_like_entry(entry)
+
+
+def test_skip_link_like_entry_allows_plain_directory(tmp_path):
+    """普通目录（无重解析点属性、非链接）不被跳过。"""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    entry = SimpleNamespace(
+        path=str(plain),
+        stat=lambda follow_symlinks=False: SimpleNamespace(st_file_attributes=0),
+    )
+
+    assert not paths._skip_link_like_entry(entry)
 
 
 def test_profile_migration_reclaims_runtime_state_for_rollback(tmp_path, monkeypatch):

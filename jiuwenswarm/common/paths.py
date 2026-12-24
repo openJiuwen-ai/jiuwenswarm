@@ -1676,6 +1676,18 @@ def _dir_has_real_entries(directory: Path, depth: int) -> bool:
     return False
 
 
+def _skip_link_like_entry(entry: os.DirEntry[str]) -> bool:
+    """判断目录项是否为重解析点或迁移链接，命中则不再向下遍历。
+
+    Windows 的 junction / 符号链接都带 ``FILE_ATTRIBUTE_REPARSE_POINT``；
+    其他平台没有该属性（默认 0），退化为 ``is_migration_link`` 的 lstat 判断。
+    """
+    attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT) or is_migration_link(
+        Path(entry.path)
+    )
+
+
 def _iter_legacy_tree_files(root: Path, limit: int) -> list[Path]:
     """按扩展长度路径遍历旧布局树，遇到不可访问的子树跳过而不中止启动。
 
@@ -1697,12 +1709,10 @@ def _iter_legacy_tree_files(root: Path, limit: int) -> list[Path]:
                         break
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-                            if not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT and not is_migration_link(Path(entry.path)):
+                            if not _skip_link_like_entry(entry):
                                 pending.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
-                            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-                            if not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT and not is_migration_link(Path(entry.path)):
+                            if not _skip_link_like_entry(entry):
                                 plain = entry.path
                                 if plain.startswith("\\\\?\\UNC\\"):
                                     plain = ntpath.join("\\\\", plain[8:])
