@@ -84,7 +84,7 @@ model_retry.notice: "Model call failed; retrying{counter}. Reason: {reason}"
 model_retry.notice_plain: "Model call failed; retrying{counter}."
 task.failure: "Task failed"
 
-execution_guard.tool_loop_abort: "context execution execution error, reason: Detected that the model fell into repeated tool calls; this task has been automatically aborted."
+execution_guard.tool_loop_abort: "context execution error, reason: Detected that the model fell into repeated tool calls; this task has been automatically aborted."
 execution_guard.model_call_failed: "model call failed, reason: {reason}"
 execution_guard.model_call_failed_plain: "model call failed"
 execution_guard.repeat_stream: "Detected repeated model output; retries have stopped."

@@ -14,7 +14,7 @@ def setup_function() -> None:
 
 def test_tool_loop_abort_follows_ui_language():
     english = (
-        "[153001] context execution execution error, reason: "
+        "[153001] context execution error, reason: "
         "Detected that the model fell into repeated tool calls; "
         "this task has been automatically aborted."
     )
@@ -46,7 +46,7 @@ def test_repeat_and_timeout_errors_follow_ui_language():
 
 def test_unrelated_context_execution_error_is_not_rewritten():
     other = (
-        "[153001] context execution execution error, reason: "
+        "[153001] context execution error, reason: "
         "some other context failure"
     )
     with bind_preferred_language_memo(user_id=None, language="zh", preference_language="zh"):
