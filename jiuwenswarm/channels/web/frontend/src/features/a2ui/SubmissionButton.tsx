@@ -1,7 +1,7 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import type { ComponentProps } from 'react';
-import { Button, classMapToString, useA2UIComponent } from '@a2ui/react';
+import { Button, classMapToString, stylesToObject, useA2UIComponent } from '@a2ui/react';
 import { useTranslation } from 'react-i18next';
 import { actionKey } from './actionDefaults';
 import { hostWeightStyle } from './fieldBinding';
@@ -19,6 +19,7 @@ export function SubmissionButton(props: ComponentProps<typeof Button>) {
       <button
         type="button"
         className={classMapToString(theme.components.Button)}
+        style={stylesToObject(theme.additionalStyles?.Button)}
         disabled
         aria-busy="true"
         data-testid="a2ui-button-pending"

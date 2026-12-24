@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { A2UIProvider } from '@a2ui/react';
+import { A2UIProvider, defaultTheme } from '@a2ui/react';
 import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -182,20 +182,27 @@ test('a submitted button stays disabled after acknowledgement until the foregrou
       await new Promise(resolve => { acknowledge = resolve; });
     }, () => runtime);
   });
+  const theme = {
+    ...defaultTheme,
+    additionalStyles: { ...defaultTheme.additionalStyles, Button: { 'padding-inline': '19px' } },
+  };
   const button = () => container.querySelector('.a2ui-button > button');
   try {
-    await act(async () => root.render(createElement(A2UIProvider, { onAction: dispatchA2UIAction },
+    await act(async () => root.render(createElement(A2UIProvider, { onAction: dispatchA2UIAction, theme },
       createElement(I18nextProvider, { i18n: createI18n() },
         createElement(A2UIMessageContent, { content: BUTTON_CONTENT, messageId: 'form1' })))));
     assert.equal(button().textContent, 'Save');
+    assert.equal(button().style.paddingInline, '19px');
     await act(async () => {
       for (let i = 0; i < 10; i++) button().click();
     });
     assert.equal(sends, 1);
     assert.equal(button().disabled, true);
     assert.equal(button().textContent, 'Submitting…');
+    assert.equal(button().style.paddingInline, '19px');
     await act(async () => acknowledge());
     assert.equal(button().textContent, 'Processing…');
+    assert.equal(button().style.paddingInline, '19px');
     await act(async () => {
       button().click();
       await dispatchA2UIAction(lastMessage);
