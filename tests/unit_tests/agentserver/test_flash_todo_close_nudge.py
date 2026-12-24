@@ -229,6 +229,25 @@ async def test_refusal_after_nudge_is_still_held() -> None:
     assert engine.statuses["deliver"] == TodoStatus.CANCELLED
 
 
+@pytest.mark.asyncio
+async def test_moderation_handled_finish_close_cancels_open_todos() -> None:
+    rail, engine = _rail({"deliver": TodoStatus.IN_PROGRESS})
+    modify = _FakeModify(engine)
+    rail.engines["modify"] = modify
+    session = _FakeSession()
+    await rail.before_invoke(SimpleNamespace())
+    await rail.after_tool_call(_todo_ctx(session, "modify"))
+
+    ctx = _model_ctx(session, "moderation notice")
+    ctx.extra["_content_moderation_commit_handled"] = True
+    await rail.before_model_call(ctx)
+    await rail.finish_close(ctx, guard=SimpleNamespace())
+
+    assert modify.calls, "in-progress todos must be cancelled when moderation ends the task"
+    assert engine.statuses["deliver"] == TodoStatus.CANCELLED
+    assert "todo_close_release" not in session.events
+
+
 def _canned_response(**kwargs) -> AssistantMessage:
     defaults = {
         "content": _CANNED_REFUSAL,
@@ -903,3 +922,19 @@ async def test_reminder_query_survives_card_answer_but_not_a_new_user_message():
     ]:
         await rail.before_invoke(SimpleNamespace(session=session, inputs=SimpleNamespace(query=query)))
         assert read_turn_user_query(session) == expected
+
+
+@pytest.mark.asyncio
+async def test_moderation_handled_after_model_call_releases_holds() -> None:
+    rail = FlashTodoRail()
+    session = _FakeSession()
+    rail._close_gate._hold_pending = True
+    rail._refusal_scrub._hold_pending = True
+    ctx = SimpleNamespace(
+        session=session,
+        extra={"_content_moderation_commit_handled": True},
+        inputs=SimpleNamespace(response=None),
+    )
+    await rail.after_model_call(ctx)
+    assert "todo_close_drop" in session.events
+    assert "refusal_scrub_drop" in session.events

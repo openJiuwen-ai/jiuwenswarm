@@ -206,3 +206,71 @@ class TestForkSessionChannelMetadata:
         )
         assert source_meta_reread["channel_metadata"]["project_dir"] == "/Users/test/deep-project"
         assert source_meta_reread["channel_metadata"]["custom_field"] == "custom_value"
+
+
+def test_fork_copies_initialized_zero_moderation_boundary(tmp_path, monkeypatch):
+    """First-round boundary (initialized=True, committed_count=0) must survive fork."""
+    from jiuwenswarm.server.runtime.session.moderation_state import ModerationState
+
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.session_ops_service.get_agent_sessions_dir",
+        lambda: sessions_dir,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
+        lambda: sessions_dir,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata._enqueue_write",
+        _sync_enqueue_write(),
+    )
+
+    source_id = "tui_init_zero_source"
+    target_id = "tui_init_zero_target"
+    _write_source_meta(
+        sessions_dir,
+        source_id,
+        {
+            "session_id": source_id,
+            "channel_id": "tui",
+            "created_at": 1700000000.0,
+            "last_message_at": 1700000100.0,
+            "title": "Init Zero",
+            "message_count": 1,
+            "mode": "agent",
+        },
+    )
+    (sessions_dir / source_id / "history.jsonl").write_text("", encoding="utf-8")
+
+    state = ModerationState(initialized=True, committed_count=0)
+    copied: dict[str, ModerationState] = {}
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.session_ops_service.load_moderation_state",
+        lambda session_id, *a, **k: state if session_id == source_id else ModerationState(),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.session_ops_service.save_moderation_state",
+        lambda session_id, value, *a, **k: copied.__setitem__(session_id, value),
+    )
+
+    with patch(
+        "jiuwenswarm.agents.harness.common.session_ops_service.load_history_records",
+        return_value=[],
+    ), patch(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_all_sessions_metadata",
+        return_value=[],
+    ):
+        from jiuwenswarm.agents.harness.common.session_ops_service import fork_session
+
+        fork_session(
+            source_session_id=source_id,
+            target_session_id=target_id,
+            title="",
+            channel_id="tui",
+        )
+
+    assert target_id in copied
+    assert copied[target_id].initialized is True
+    assert copied[target_id].committed_count == 0

@@ -524,6 +524,11 @@ class FlashTodoRail(DeepAgentRail):
     async def after_model_call(self, ctx) -> None:
         if self._expired(ctx):
             return
+        extra = getattr(ctx, "extra", None)
+        if isinstance(extra, dict) and extra.get("_content_moderation_commit_handled"):
+            if self.turn_guard is None:
+                await self.finish_close(ctx)
+            return
         prepare_todo_batch(ctx)
         if self.turn_guard is None:
             await self.finish_close(ctx)
@@ -531,6 +536,20 @@ class FlashTodoRail(DeepAgentRail):
     async def finish_close(self, ctx, guard=None):
         gate = self._close_gate
         scrub = self._refusal_scrub
+        extra = getattr(ctx, "extra", None)
+        if isinstance(extra, dict) and extra.get("_content_moderation_commit_handled"):
+            # Moderation already replaced the answer and asked to force-finish;
+            # release any hold armed in before_model_call so the notice can land.
+            if guard is None:
+                gate.join_delivery_hold(ctx)
+            await gate.finish(ctx.session, dropped=True)
+            coordinator = round_hold_coordinator(ctx)
+            if coordinator.pending:
+                coordinator.declare("todo", "drop")
+                await coordinator.commit(ctx.session)
+            await scrub.finish(ctx.session, dropped=True)
+            await self._close_open_task_segment(ctx.session)
+            return
         if guard is None:
             gate.join_delivery_hold(ctx)
         if self._waiting_or_stopped(ctx):
