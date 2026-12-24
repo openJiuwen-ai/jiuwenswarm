@@ -124,19 +124,50 @@ function hasSavedOutput(messages: Message[], name: string, payload: Record<strin
   });
 }
 
-/** A successful metadata query schedules history loading. Wait once for the page, never indefinitely. */
+/** History restore paints the saved answer, then releases held live frames.
+ * Classify replay only after that restore finishes, otherwise the same final is drawn twice.
+ * A scheduled history load may start slightly later; give it 1500ms. An in-flight restore
+ * can take longer than that, so keep waiting until it ends, capped by the restore timeout. */
+const CRON_HISTORY_WAIT_MS = 1500;
+const CRON_HISTORY_RESTORE_WAIT_MS = 30_000;
+
 export function waitForCronHistory(sessionId: string, signal: AbortSignal): Promise<void> {
-  if (signal.aborted || useChatStore.getState().getRuntime(sessionId)?.historyPagerMeta) return Promise.resolve();
+  const runtime = () => useChatStore.getState().getRuntime(sessionId);
+  if (signal.aborted || (runtime()?.historyPagerMeta && !runtime()?.isLoadingHistory)) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
+    let sawLoading = Boolean(runtime()?.isLoadingHistory);
+    const started = Date.now();
     const finish = () => {
       clearTimeout(timer);
       unsubscribe();
       signal.removeEventListener('abort', finish);
       resolve();
     };
-    const timer = setTimeout(finish, 1500);
-    const unsubscribe = useChatStore.subscribe((state) => {
-      if (state.getRuntime(sessionId)?.historyPagerMeta) finish();
+    const ready = () => {
+      const current = runtime();
+      if (current?.isLoadingHistory) {
+        sawLoading = true;
+        return false;
+      }
+      return Boolean(current?.historyPagerMeta) || sawLoading;
+    };
+    const tick = () => {
+      if (signal.aborted || ready()) {
+        finish();
+        return;
+      }
+      const budget = sawLoading ? CRON_HISTORY_RESTORE_WAIT_MS : CRON_HISTORY_WAIT_MS;
+      if (Date.now() - started >= budget) {
+        finish();
+        return;
+      }
+      timer = setTimeout(tick, 50);
+    };
+    let timer = setTimeout(tick, 50);
+    const unsubscribe = useChatStore.subscribe(() => {
+      if (ready()) finish();
     });
     signal.addEventListener('abort', finish, { once: true });
   });

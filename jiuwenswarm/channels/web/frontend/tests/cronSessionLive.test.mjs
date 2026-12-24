@@ -430,6 +430,73 @@ test('replay checks output order within a request, independently of live_seq', (
   assert.deepEqual(received.map(item => item.payload.content), ['tail', 'answer']);
 }));
 
+test('replay arriving while history is restoring is filtered after the stored answer is shown', () => fixture(async control => {
+  const { sid, streams, received } = control;
+  const previousRequest = webClient.request;
+  // Finished cron refresh: history is restored even when metadata does not set history_required.
+  webClient.request = async () => ({
+    runtime: { revision: 4, execution_state: 'succeeded', is_processing: false },
+  });
+  try {
+    useChatStore.getState().setLoadingHistory(sid, true);
+    const release = webClient.suspendSessionEvents(sid);
+    webClient.ensureSessionLive(sid);
+    await settle();
+    const replay = { session_id: sid, live_replay: true, cron_session_stream: true };
+    streams[0].send('chat.delta', { ...replay, content: 'stored answer', live_seq: 1 });
+    streams[0].send('chat.final', { ...replay, content: 'stored answer', live_seq: 2 });
+    streams[0].send('chat.processing_status', {
+      ...replay, is_processing: false, runtime_state_revision: 4, live_seq: 3,
+    });
+    await settle();
+    assert.deepEqual(received, []);
+    useChatStore.getState().addMessage(sid, {
+      id: 'stored-answer', role: 'assistant', content: 'stored answer', timestamp: new Date().toISOString(),
+    });
+    control.showHistory();
+    useChatStore.getState().setLoadingHistory(sid, false);
+    release();
+    await settle();
+    assert.deepEqual(received.map(event => event.event), ['chat.processing_status']);
+    assert.equal(received[0].payload.is_processing, false);
+  } finally {
+    webClient.closeSessionLive();
+    webClient.request = previousRequest;
+  }
+}));
+
+test('history restore longer than 1500ms still filters the saved final', () => fixture(async control => {
+  const { sid, streams, received } = control;
+  const previousRequest = webClient.request;
+  webClient.request = async () => ({
+    runtime: { revision: 4, execution_state: 'succeeded', is_processing: false, history_required: true },
+  });
+  try {
+    useChatStore.getState().setLoadingHistory(sid, true);
+    const release = webClient.suspendSessionEvents(sid);
+    webClient.ensureSessionLive(sid);
+    await settle();
+    const replay = { session_id: sid, live_replay: true, cron_session_stream: true };
+    streams[0].send('chat.final', { ...replay, content: 'stored answer', live_seq: 1 });
+    streams[0].send('chat.processing_status', {
+      ...replay, is_processing: false, runtime_state_revision: 4, live_seq: 2,
+    });
+    await new Promise(resolve => setTimeout(resolve, 1700));
+    assert.deepEqual(received, []);
+    useChatStore.getState().addMessage(sid, {
+      id: 'stored-answer', role: 'assistant', content: 'stored answer', timestamp: new Date().toISOString(),
+    });
+    control.showHistory();
+    useChatStore.getState().setLoadingHistory(sid, false);
+    release();
+    await settle();
+    assert.deepEqual(received.map(event => event.event), ['chat.processing_status']);
+  } finally {
+    webClient.closeSessionLive();
+    webClient.request = previousRequest;
+  }
+}));
+
 test('closing a session cancels a pending replay without dispatching its old frames', () => fixture(async control => {
   const { sid, streams, received } = control;
   const previousRequest = webClient.request;
