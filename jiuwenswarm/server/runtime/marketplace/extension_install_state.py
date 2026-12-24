@@ -247,13 +247,19 @@ class ExtensionInstallState:
     other's records.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, install_dir: Path | None = None) -> None:
         self.path = Path(path)
+        self.install_dir = (
+            Path(install_dir).expanduser().resolve() if install_dir is not None else None
+        )
 
     @classmethod
     def for_install_dir(cls, install_dir: Path) -> "ExtensionInstallState":
         root = Path(install_dir).expanduser().resolve()
-        return cls(root.parent / "extension" / "system_plugin_install_state.json")
+        return cls(
+            root.parent / "extension" / "system_plugin_install_state.json",
+            install_dir=root,
+        )
 
     # ── last active versions ──────────────────────────────────────────────
     #
@@ -714,7 +720,7 @@ class ExtensionInstallState:
         """Return the one instance marked active for a package id, if any."""
 
         candidates: list[tuple[tuple[bool, bool, str], ActiveInstance]] = []
-        install_dir = self.path.resolve().parents[1]
+        install_dir = self.install_dir or self.path.resolve().parents[1]
         for record in self.packages():
             if record.package_id != package_id or not record.active:
                 continue
