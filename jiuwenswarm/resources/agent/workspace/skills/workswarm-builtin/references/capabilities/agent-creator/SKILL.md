@@ -1,6 +1,10 @@
 ---
 name: agent-creator
-description: |
+description: >-
+  Create a JiuwenSwarm agent template package from a plain-language request or update an existing custom expert.
+  Use this skill whenever the user asks to build an agent, create an expert, or change a custom expert's behavior.
+  This includes requests such as "create agent template", "scaffold agent", "modify expert", and "update expert".
+description_cn: |
   Agent 模板包的创建与更新器：从自然语言创建可被 JiuwenSwarm 加载的 agent 模板包，或在同一流程的 update mode 下修改已有自定义专家。
   触发词：创建 agent模板包、创建模板包、生成 agent 模板、新建 agent、做一个 agent、create agent template、建一个专家、做一个专家、agent 脚手架、scaffold agent、修改专家、编辑专家、更新专家、调整专家、modify expert、update expert。当用户说「帮我做一个能 XX 的 agent」「创建一个 XX 专家」「改一下 XX 专家」「更新已有专家」时，务必使用本 skill。
 ---

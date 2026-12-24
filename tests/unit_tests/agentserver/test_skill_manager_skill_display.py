@@ -382,6 +382,9 @@ async def test_skills_list_and_detail_follow_config_changes_without_recreating_m
 
 @pytest.mark.asyncio
 async def test_shipped_agent_creator_localizes_display_and_keeps_english_instructions(monkeypatch, tmp_path):
+    from openjiuwen.harness.prompts import SystemPromptBuilder
+    from openjiuwen.harness.rails import SkillUseRail
+
     from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
     from jiuwenswarm.server.runtime.skill import skill_manager
 
@@ -393,8 +396,19 @@ async def test_shipped_agent_creator_localizes_display_and_keeps_english_instruc
     manager = SkillManager(workspace_dir=str(tmp_path))
     installed = SkillManager._parse_skill_md(tmp_path / "skills" / name / "SKILL.md")
     assert installed is not None
-    assert "修改专家" in installed["description"]
+    assert "修改专家" not in installed["description"]
+    assert "create agent template" in installed["description"]
     assert "update expert" in installed["description"]
+    assert "创建一个 XX 专家" in installed["description_cn"]
+    assert "修改专家" in installed["description_cn"]
+
+    # The model uses cn, while the UI uses zh. Exercise both on the same installation.
+    rail = SkillUseRail(skills_dir=str(tmp_path / "skills"))
+    for language, key in (("en", "description"), ("cn", "description_cn"), ("en", "description")):
+        rail.system_prompt_builder = SystemPromptBuilder(language=language)
+        await rail.reload_skills()
+        (skill,) = [skill for skill in rail.skills if skill.name == name]
+        assert skill.description == installed[key].strip()
 
     for language, title, summary in (
         ("en", "Agent Creator", "custom expert"),
