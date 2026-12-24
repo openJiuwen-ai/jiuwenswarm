@@ -13,7 +13,7 @@ function Get-PtcBuildEnabled {
         $Value = [Environment]::GetEnvironmentVariable($script:PtcEnabledEnvironmentVariable)
     }
     if ([string]::IsNullOrWhiteSpace($Value)) {
-        return $false
+        return $true
     }
 
     $Normalized = $Value.Trim().ToLowerInvariant()

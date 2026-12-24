@@ -46,8 +46,11 @@ def test_importing_ptc_config_never_imports_native_v8():
 
 
 def test_is_ptc_enabled_env_overrides_config(monkeypatch):
+    from jiuwenswarm.common import ptc_config
+
+    monkeypatch.setattr(ptc_config, "PTC_DEFAULT_ENABLED", True)
     monkeypatch.delenv(PTC_ENABLED_ENV_VAR, raising=False)
-    assert is_ptc_enabled({}) is False
+    assert is_ptc_enabled({}) is True
     assert is_ptc_enabled({"ptc": {"enabled": True}}) is True
 
     monkeypatch.setenv(PTC_ENABLED_ENV_VAR, "false")
@@ -57,10 +60,15 @@ def test_is_ptc_enabled_env_overrides_config(monkeypatch):
     assert is_ptc_enabled({"ptc": {"enabled": False}}) is True
 
 
-def test_ptc_default_switch_is_disabled(monkeypatch):
+def test_ptc_default_switch_follows_packaged_manifest(monkeypatch):
+    from pathlib import Path
+
     monkeypatch.delenv(PTC_ENABLED_ENV_VAR, raising=False)
 
-    assert PTC_DEFAULT_ENABLED is False
+    from jiuwenswarm.common import ptc_config
+
+    manifest = Path(ptc_config.__file__).resolve().parents[1] / "resources" / "ptc-v8-manifest.json"
+    assert PTC_DEFAULT_ENABLED is manifest.is_file()
     assert load_ptc_config({}).enabled is PTC_DEFAULT_ENABLED
 
 

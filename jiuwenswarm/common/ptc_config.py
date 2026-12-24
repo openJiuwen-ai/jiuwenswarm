@@ -13,7 +13,9 @@ from jiuwenswarm.common.permission_mode import permission_profile
 
 PTC_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_ENABLED"
 PTC_STORE_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_STORE_ENABLED"
-PTC_DEFAULT_ENABLED = False
+PTC_DEFAULT_ENABLED = (
+    Path(__file__).resolve().parents[1] / "resources" / "ptc-v8-manifest.json"
+).is_file()
 
 # P0 hard gate (Plan A): PTC requires full_access until P2 lands.
 PTC_REQUIRES_FULL_ACCESS_ENFORCED = True

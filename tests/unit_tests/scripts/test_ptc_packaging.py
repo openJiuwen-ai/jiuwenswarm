@@ -75,7 +75,7 @@ def _resolve_macos_ptc_switch(value: str | None) -> subprocess.CompletedProcess[
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        (None, "false"),
+        (None, "true"),
         ("false", "false"),
         ("0", "false"),
         ("true", "true"),

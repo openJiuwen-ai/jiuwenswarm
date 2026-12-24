@@ -6,7 +6,7 @@ ptc_build_enabled() {
     local value="${JIUWENSWARM_PTC_ENABLED:-}"
     value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
     case "$value" in
-        1|true|yes|on|enabled) return 0 ;;
+        ''|1|true|yes|on|enabled) return 0 ;;
         *) return 1 ;;
     esac
 }
