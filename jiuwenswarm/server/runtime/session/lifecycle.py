@@ -614,6 +614,14 @@ def fence_writes(kind: str, resource_id: str) -> None:
                         save_locked("session", path.name, child)
 
 
+def restore_write_fence(kind: str, resource_id: str, *, write_blocked: bool) -> None:
+    """Restore ``write_blocked`` when a fenced cleanup fails and the resource survives."""
+    with resource_lock(kind, resource_id):
+        value = state(kind, resource_id)
+        value["write_blocked"] = bool(write_blocked)
+        save_locked(kind, resource_id, value)
+
+
 def write_guard(session_id: str, generation: int | None = None) -> None:
     """Permit accepted drain writes until shutdown and its FIFO barriers finish."""
     value = state("session", session_id)

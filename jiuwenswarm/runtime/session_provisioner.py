@@ -2236,6 +2236,11 @@ class RuntimeSessionProvisioner:
         gate_lock: asyncio.Lock,
         created_marker: bool,
     ) -> TeamDeleteResult:
+        from jiuwenswarm.server.runtime.session import lifecycle as session_lifecycle
+        from jiuwenswarm.server.runtime.session import (
+            session_history,
+            session_metadata,
+        )
         from jiuwenswarm.server.runtime.session.lifecycle import session_paths
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
@@ -2378,7 +2383,40 @@ class RuntimeSessionProvisioner:
         for result, target, entered in operations:
             active_path, archived_path = session_paths(result.session_id)
             session_dir = archived_path if archived_path.exists() else active_path
+            fence_attempted = False
+            delete_committed = False
+            previous_write_blocked = False
             try:
+                flushed_history = await asyncio.to_thread(
+                    session_history.flush_pending_writes, 10
+                )
+                # History writes also refresh metadata, so drain metadata after
+                # history. Then fence writers so a late queued write cannot
+                # recreate the deleted Session directory (and legacy binding).
+                flushed_metadata = await asyncio.to_thread(
+                    session_metadata.flush_pending_writes, 10
+                )
+                if not (flushed_history and flushed_metadata):
+                    logger.warning(
+                        "Runtime Team delete proceeding with pending writes: "
+                        "session_id=%s history_flushed=%s metadata_flushed=%s",
+                        result.session_id,
+                        flushed_history,
+                        flushed_metadata,
+                    )
+                current_lifecycle = await asyncio.to_thread(
+                    session_lifecycle.state, "session", result.session_id
+                )
+                previous_write_blocked = bool(
+                    current_lifecycle.get(
+                        "write_blocked",
+                        current_lifecycle.get("blocked", False),
+                    )
+                )
+                fence_attempted = True
+                await asyncio.to_thread(
+                    session_lifecycle.fence_writes, "session", result.session_id
+                )
                 if session_dir.exists():
                     shutil.rmtree(session_dir)
                 if result.session_id in lifecycle_prepared:
@@ -2397,10 +2435,28 @@ class RuntimeSessionProvisioner:
                     deleted=True,
                 )
                 self.commit_session_delete(committed)
+                delete_committed = True
                 controller.delete_committed(target)
                 await self._notify_delete_committed(entered, target)
                 succeeded.append(result.session_id)
             except Exception as exc:
+                if fence_attempted and not delete_committed and session_dir.exists():
+                    # The directory survived a failed destructive step, so restore
+                    # the prior write gate instead of leaving the Session inert.
+                    try:
+                        await asyncio.to_thread(
+                            session_lifecycle.restore_write_fence,
+                            "session",
+                            result.session_id,
+                            write_blocked=previous_write_blocked,
+                        )
+                    except Exception as restore_exc:
+                        logger.warning(
+                            "Runtime Team delete failed to restore write fence: "
+                            "session_id=%s error=%s",
+                            result.session_id,
+                            restore_exc,
+                        )
                 logger.warning(
                     "Runtime Team Session storage/commit failed: "
                     "session_id=%s error=%s",

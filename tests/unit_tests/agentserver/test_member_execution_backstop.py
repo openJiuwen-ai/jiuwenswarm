@@ -245,6 +245,11 @@ async def test_paused_members_publish_includes_execution_companion(monkeypatch):
         "TeamMonitorHandler.get_member_list_from_db",
         AsyncMock(return_value=members),
     )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.handlers.team_monitor_handler."
+        "TeamMonitorHandler.get_team_leader_member_name_from_db",
+        AsyncMock(return_value=""),
+    )
 
     pushed: list[dict[str, Any]] = []
 
