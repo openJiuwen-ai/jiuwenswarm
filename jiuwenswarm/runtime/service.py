@@ -544,6 +544,7 @@ class AgentRuntime:
         self._started = False
         self._closed = False
         self._closing = False
+        self._session_adapter_sweeper = None
         self.set_admission_controller(admission_controller)
 
     @property
@@ -836,6 +837,13 @@ class AgentRuntime:
                 # 默认 Manager 已在 __init__ 同步 put 进池并交给 Provisioner；
                 # 有请求时 Provisioner 经 get_current_agent_manager() 覆盖。
                 self._started = True
+                try:
+                    self._start_session_adapter_sweeper()
+                except Exception:
+                    logger.warning(
+                        "session adapter sweeper failed to start",
+                        exc_info=True,
+                    )
             except BaseException as start_error:
                 try:
                     await self._rollback_start()
@@ -4745,6 +4753,7 @@ class AgentRuntime:
                     "commit or abort them before close"
                 )
             self._closing = True
+            await self._stop_session_adapter_sweeper()
             # Include every accepted claim in the coordinator shutdown snapshot.
             for finished in tuple(self._pending_session_registrations):
                 await finished.wait()
@@ -4874,6 +4883,25 @@ class AgentRuntime:
             self._closed = True
             if cleanup_errors:
                 raise cleanup_errors[0]
+
+    def _start_session_adapter_sweeper(self) -> None:
+        """Start the Worker-side idle session-adapter sweep after Runtime is up."""
+        from jiuwenswarm.server.runtime.session_adapter_sweeper import (
+            SessionAdapterSweeper,
+        )
+
+        sweeper = SessionAdapterSweeper(self)
+        sweeper.start()
+        self._session_adapter_sweeper = sweeper
+
+    async def _stop_session_adapter_sweeper(self) -> None:
+        sweeper = self._session_adapter_sweeper
+        self._session_adapter_sweeper = None
+        if sweeper is None:
+            return
+        stop = getattr(sweeper, "stop", None)
+        if callable(stop):
+            await stop()
 
     def _require_started(self) -> None:
         if self._closed:
