@@ -380,6 +380,40 @@ async def test_skills_list_and_detail_follow_config_changes_without_recreating_m
         assert (skill_dir / filename).read_bytes() == original
 
 
+@pytest.mark.asyncio
+async def test_shipped_agent_creator_localizes_display_and_keeps_english_instructions(monkeypatch, tmp_path):
+    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    name = "agent-creator"
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    # Exercise the real catalog installation without copying unrelated builtins.
+    assert name in skill_manager._ENTERPRISE_BUILTIN_AUTO_INSTALL
+    monkeypatch.setattr(skill_manager, "_ENTERPRISE_BUILTIN_AUTO_INSTALL", frozenset({name}))
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    installed = SkillManager._parse_skill_md(tmp_path / "skills" / name / "SKILL.md")
+    assert installed is not None
+    assert "修改专家" in installed["description"]
+    assert "update expert" in installed["description"]
+
+    for language, title, summary in (
+        ("en", "Agent Creator", "custom expert"),
+        ("zh", "专家创建与编辑", "自定义专家"),
+        ("en", "Agent Creator", "custom expert"),
+    ):
+        with bind_preferred_language_memo(user_id="test", language=language, preference_language=language):
+            listed = await manager.handle_skills_list({})
+            detail = await manager.handle_skills_get({"name": name})
+        (card,) = [item for item in listed["skills"] if item["name"] == name]
+        for item in (card, detail):
+            assert item["name"] == name
+            assert item["source_type"] == "builtin"
+            assert item["display_name"] == title
+            assert summary in item["description"]
+        assert card["description"] == detail["description"]
+        assert detail["content"].startswith("# Create or update a JiuwenSwarm agent template")
+
+
 def test_marketplace_scan_uses_configured_display_language(monkeypatch, tmp_path, preferred_language):
     manager = _init_manager(monkeypatch, tmp_path / "skills", tmp_path / "builtin")
     manager._state["marketplaces"] = [{
