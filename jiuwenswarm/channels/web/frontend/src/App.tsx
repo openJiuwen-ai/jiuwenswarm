@@ -1157,13 +1157,8 @@ function AppContent({
     useSubagentStore.getState().hydrateRuntime(sessionId);
   }, [sessionId]);
 
-  // 企业版 cron 结果不走长连接，改订 /sessions/{id}/live。
-  // 任务还在跑时要盯（含切走后的后台会话 / 带 cron_id 的统一会话），
-  // 否则转圈停不掉、蓝点也标不上。
-  // 整趟结束后关掉，人还在这个页面上也关。接着聊天不走这条连接。
-  // 不要在 isProcessing 从灭到亮时拆掉重订：中间段 chat.final 也会闪灯，
-  // 重订会把还在说的后半段当成回放丢掉。下一趟定时任务是新会话号，
-  // sessionId / lastRunSessionId 变化就会订新的 /live。
+  // Enterprise foreground runs share the session listener. Keep watching
+  // background jobs until they settle, independently of intermediate finals.
   const activeCronId = useSessionStore((state) =>
     state.currentSession?.session_id === sessionId
       ? state.currentSession.cron_id
@@ -2034,6 +2029,16 @@ function AppContent({
     }
   }, [restoreSubagentHistory]);
 
+  // Restoring team metadata changes the panel setter. Restarting history.get
+  // mid-stream would let the first response's done frame truncate the next.
+  const historyPanelTabRef = useRef(setSingleAgentPanelActiveTab);
+  useLayoutEffect(() => {
+    historyPanelTabRef.current = setSingleAgentPanelActiveTab;
+  }, [setSingleAgentPanelActiveTab]);
+  const openRecoveredSubagents = useCallback((sid: string) => {
+    historyPanelTabRef.current('subagents', sid);
+  }, []);
+
   const applyRecoveredSubagentToolHistory = useCallback((sid: string, items: HistoryToolReplayItem[]) => {
     const subagentStore = useSubagentStore.getState();
     const mergedToolReplay = mergeHistoryToolReplayItems(
@@ -2074,10 +2079,10 @@ function AppContent({
       }
     }
     if (recoveredItems.length > 0 && !getWebUIPluginPanelTabsStore('conversation.panel.right', sid).getPreference().panelId) {
-      setSingleAgentPanelActiveTab('subagents', sid);
+      openRecoveredSubagents(sid);
     }
     restoreSubagentHistory(sid);
-  }, [restoreSubagentHistory, setSingleAgentPanelActiveTab]);
+  }, [restoreSubagentHistory, openRecoveredSubagents]);
 
   const applyHistoryBatchResult = useCallback((
     sid: string,
