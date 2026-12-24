@@ -148,7 +148,6 @@ generated: true
 | [tests/unit_tests/personal_context](#module-tests-unit_tests-personal_context) |
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
-| [web-gateway](#module-web-gateway) |
 | [web-ui](#module-web-ui) |
 | [未分类](#module-unclassified) |
 
@@ -197,7 +196,6 @@ generated: true
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
-| [B_20261223_2249_expert_import_skill_flag_rest](jiuwenswarm/server/B_20261223_2249_expert_import_skill_flag_rest.md) | B | 企业版含技能专家包导入 403 与暂存包回收 404 | whds5279 | 无独立 D：移除企业版专家包导入对包内技能上传开关的校验，并按版本分流前端暂存包回收请求，沿用既有 assets.import 契约。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -1673,14 +1671,6 @@ generated: true
 |---|---|---|---|---|
 | [B_20261031_1006_ttse-runtime-fixture](tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
 
-<a id="module-web-gateway"></a>
-
-## web-gateway
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [B_20261223_2249_expert_import_skill_flag_rest](jiuwenswarm/server/B_20261223_2249_expert_import_skill_flag_rest.md) | B | 企业版含技能专家包导入 403 与暂存包回收 404 | whds5279 | 无独立 D：移除企业版专家包导入对包内技能上传开关的校验，并按版本分流前端暂存包回收请求，沿用既有 assets.import 契约。 |
-
 <a id="module-web-ui"></a>
 
 ## web-ui
@@ -1691,7 +1681,6 @@ generated: true
 | [B_20261222_1604_rsi-rea-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1604_rsi-rea-theme-background.md) | B | 主题壁纸下 RSI 与逆向工程页面不显示背景，抽屉和全屏画布透出下层内容 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，只把两个页面写死的颜色改为读取已有的表面变量，无独立 D。 |
 | [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
 | [B_20261222_1818_capacity-notice-on-session-create](jiuwenswarm/channels/web/frontend/B_20261222_1818_capacity-notice-on-session-create.md) | B | 并发名额已满时新建对话只提示创建失败，不给容量原因 | wangmingqi | 无独立 D：只在 Web 界面给已有的容量类错误补一条可辨认的提示，不改前后端契约，无独立设计。 |
-| [B_20261223_2249_expert_import_skill_flag_rest](jiuwenswarm/server/B_20261223_2249_expert_import_skill_flag_rest.md) | B | 企业版含技能专家包导入 403 与暂存包回收 404 | whds5279 | 无独立 D：移除企业版专家包导入对包内技能上传开关的校验，并按版本分流前端暂存包回收请求，沿用既有 assets.import 契约。 |
 
 <a id="module-unclassified"></a>
 
