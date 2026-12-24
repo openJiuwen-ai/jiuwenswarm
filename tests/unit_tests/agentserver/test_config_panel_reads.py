@@ -280,12 +280,116 @@ def test_get_panel_community_omits_gate_key(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 控制面 CONFIG_GET 按请求身份叠加门禁（front 路由 MethodRouter 派
+# config_service——web config.get 的实际生效入口；get_panel 结果进入
+# _PANEL_READS 合并缓存，per-user 解析只能在此请求级叠加，issue #8769）
+# ---------------------------------------------------------------------------
+
+
+def _config_request(request_id: str, user_id: str = "") -> AgentRequest:
+    return AgentRequest(
+        request_id=request_id,
+        channel_id="web",
+        req_method=ReqMethod.CONFIG_GET,
+        params={},
+        user_id=user_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_config_request_resolves_gate_with_request_identity(tmp_path, monkeypatch):
+    """控制面 CONFIG_GET 把原始请求透传给策略解析（web 路径身份透传回归）。
+
+    web 首屏的 swarmflow_allowed 由本入口产出，条件策略命中要求解析拿到
+    真实 request（身份在 envelope user_id）；本用例替换控制面响应，与
+    worker overlay 用例互为补充。
+    """
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    seen = []
+
+    async def _resolve(request):
+        seen.append(request)
+        return {"allowed": True}
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _resolve)
+    monkeypatch.setattr(service, "get_panel", lambda: {"app_version": "x"})
+    request = _config_request("cfg-1", user_id="u1")
+    response = await service.handle_config_request(request)
+    assert response.ok is True
+    assert response.payload["swarmflow_allowed"] == "true"
+    assert seen == [request]
+
+
+@pytest.mark.asyncio
+async def test_config_request_overrides_shared_panel_gate_per_request(tmp_path, monkeypatch):
+    """共享面板的空身份基线被请求级叠加覆盖，且不污染共享 dict。
+
+    get_panel（进 _PANEL_READS 合并）以空身份发射基线键；控制面响应按
+    请求身份重解析并覆盖，共享面板本身保持身份无关。
+    """
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    shared = {"swarmflow_allowed": "false"}
+    monkeypatch.setattr(service, "get_panel", lambda: dict(shared))
+
+    async def _resolve(request):
+        return {"allowed": True}
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _resolve)
+    response = await service.handle_config_request(_config_request("cfg-2", user_id="u1"))
+    assert response.payload["swarmflow_allowed"] == "true"
+    assert shared == {"swarmflow_allowed": "false"}
+
+
+@pytest.mark.asyncio
+async def test_config_request_gate_resolve_error_fails_closed(tmp_path, monkeypatch):
+    """控制面策略解析异常：覆盖共享基线，响应 fail-closed 为 false。"""
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _patch_swarmflow_resolve(monkeypatch, error=RuntimeError("team_swarmflow_policy unavailable"))
+    monkeypatch.setattr(service, "get_panel", lambda: {"swarmflow_allowed": "true"})
+    response = await service.handle_config_request(_config_request("cfg-3"))
+    assert response.ok is True
+    assert response.payload["swarmflow_allowed"] == "false"
+
+
+@pytest.mark.asyncio
+async def test_config_request_community_skips_gate_overlay(tmp_path, monkeypatch):
+    """个人版不叠加门禁：不解析策略、不新增键（前端按缺失即放行）。"""
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    called = []
+
+    async def _resolve(request):
+        called.append(request)
+        return {"allowed": True}
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _resolve)
+    response = await service.handle_config_request(_config_request("cfg-4"))
+    assert response.ok is True
+    assert called == []
+    assert "swarmflow_allowed" not in response.payload
+
+
+# ---------------------------------------------------------------------------
 # server 层 swarmflow 门禁/缺省信号叠加（R1 禁止 common 层 import enterprise）
 # ---------------------------------------------------------------------------
 
 
 def _gate_channel(payload: dict) -> SimpleNamespace:
     return SimpleNamespace(response={"ok": True, "payload": payload})
+
+
+def _gate_request(user_id: str = "") -> SimpleNamespace:
+    """config.get 代理请求形态：身份承载在 envelope user_id（gateway 契约）。"""
+    return SimpleNamespace(metadata={}, params={}, user_id=user_id)
 
 
 @pytest.mark.asyncio
@@ -303,7 +407,7 @@ async def test_overlay_swarmflow_gate_states(monkeypatch, resolved, expected_all
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     _patch_swarmflow_resolve(monkeypatch, payload=resolved)
     channel = _gate_channel({"app_version": "x"})
-    await adapter.overlay_swarmflow_gate(channel)
+    await adapter.overlay_swarmflow_gate(channel, _gate_request("u1"))
     payload = channel.response["payload"]
     assert payload["swarmflow_allowed"] == expected_allowed
     if expected_default is None:
@@ -320,8 +424,66 @@ async def test_overlay_swarmflow_gate_resolve_error_fails_closed(monkeypatch):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     _patch_swarmflow_resolve(monkeypatch, error=RuntimeError("team_swarmflow_policy unavailable"))
     channel = _gate_channel({"app_version": "x"})
-    await adapter.overlay_swarmflow_gate(channel)
+    await adapter.overlay_swarmflow_gate(channel, _gate_request("u1"))
     assert channel.response["payload"]["swarmflow_allowed"] == "false"
+
+
+def _stub_run_team_store(monkeypatch) -> None:
+    """把团队库调用桩成进程内直调：隔离部署 DB 配置（GATEWAY_DB_TYPE）对单测的影响。"""
+    import jiuwenswarm.infrastructure.db.team_store_actor as store_actor
+
+    async def _direct(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(store_actor, "run_team_store", _direct)
+
+
+@pytest.mark.asyncio
+async def test_overlay_swarmflow_gate_hits_conditional_policy_for_matched_user(monkeypatch):
+    """企业版条件策略按请求身份命中：user_id in ('test') 对 test 用户放行（issue #8769）。
+
+    桩到 store 层（get_team_swarmflow_policy_service），真实走
+    resolve_enterprise_swarmflow 的身份解析——metadata 空 → envelope user_id 回退。
+    """
+    from jiuwenswarm.server.runtime.gateway_adapter import config_adapter as adapter
+    from jiuwenswarm.enterprise.team import swarmflow_policy as policy_module
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            if identity.user_id == "test":
+                return {"allowed": True, "default_enabled": True}
+            return None
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(policy_module, "get_team_swarmflow_policy_service", lambda: _Store())
+    _stub_run_team_store(monkeypatch)
+    channel = _gate_channel({"app_version": "x"})
+    await adapter.overlay_swarmflow_gate(channel, _gate_request("test"))
+    payload = channel.response["payload"]
+    assert payload["swarmflow_allowed"] == "true"
+    assert payload["swarmflow_default_enabled"] == "true"
+
+
+@pytest.mark.asyncio
+async def test_overlay_swarmflow_gate_denies_user_outside_conditional_policy(monkeypatch):
+    """条件策略不命中时 fail-closed：allowed=false 且不下发 default 键。"""
+    from jiuwenswarm.server.runtime.gateway_adapter import config_adapter as adapter
+    from jiuwenswarm.enterprise.team import swarmflow_policy as policy_module
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            if identity.user_id == "test":
+                return {"allowed": True, "default_enabled": True}
+            return None
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(policy_module, "get_team_swarmflow_policy_service", lambda: _Store())
+    _stub_run_team_store(monkeypatch)
+    channel = _gate_channel({"app_version": "x"})
+    await adapter.overlay_swarmflow_gate(channel, _gate_request("other"))
+    payload = channel.response["payload"]
+    assert payload["swarmflow_allowed"] == "false"
+    assert "swarmflow_default_enabled" not in payload
 
 
 @pytest.mark.asyncio
@@ -331,7 +493,7 @@ async def test_overlay_swarmflow_gate_community_noop(monkeypatch):
 
     monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     channel = _gate_channel({"app_version": "x"})
-    await adapter.overlay_swarmflow_gate(channel)
+    await adapter.overlay_swarmflow_gate(channel, _gate_request("u1"))
     assert "swarmflow_allowed" not in channel.response["payload"]
 
 
@@ -342,5 +504,5 @@ async def test_overlay_swarmflow_gate_skips_failed_response(monkeypatch):
 
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     channel = SimpleNamespace(response={"ok": False, "payload": {}})
-    await adapter.overlay_swarmflow_gate(channel)
+    await adapter.overlay_swarmflow_gate(channel, _gate_request("u1"))
     assert channel.response["payload"] == {}
