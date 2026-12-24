@@ -261,11 +261,18 @@ async def test_mcp_spawn_keeps_permission_and_unmounts_on_cancel(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fallback_forwards_only_completed_call_progress_to_outer_session(monkeypatch):
+@pytest.mark.parametrize("mcp_request", [None, ("session", "request", ("docs",))], ids=["plain", "mcp"])
+async def test_fallback_forwards_only_completed_call_progress_to_outer_session(monkeypatch, mcp_request):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+
+    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
+        FallbackMcpToolsRail,
+        FallbackProgressRail,
+    )
     from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
         _parse_stream_chunk,
     )
@@ -275,6 +282,7 @@ async def test_fallback_forwards_only_completed_call_progress_to_outer_session(m
     )
 
     adapter = _make_adapter()
+    adapter._instance.ability_manager = SimpleNamespace()
     rails = []
     child = _FakeSubagent(rails)
     child.add_rail = rails.append
@@ -288,11 +296,15 @@ async def test_fallback_forwards_only_completed_call_progress_to_outer_session(m
     async def invoke(subagent, **kwargs):
         assert kwargs["session"] is turbo
         outer.write_stream.assert_not_awaited()
-        progress, = rails
+        progress, = [rail for rail in rails if isinstance(rail, FallbackProgressRail)]
+        assert sum(isinstance(rail, FallbackMcpToolsRail) for rail in rails) == int(mcp_request is not None)
+        callbacks = progress.get_callbacks()
+        after_model = callbacks[AgentCallbackEvent.AFTER_MODEL_CALL]
+        after_tool = callbacks[AgentCallbackEvent.AFTER_TOOL_CALL]
         inner = SimpleNamespace(output="private", tool_call_id="inner-id")
-        await progress.after_model_call(inner)
+        await after_model(inner)
         assert outer.write_stream.await_count == 1
-        await progress.after_tool_call(inner)
+        await after_tool(inner)
         assert outer.write_stream.await_count == 2
         for call in outer.write_stream.await_args_list:
             assert _parse_stream_chunk(call.args[0]) == {
@@ -302,16 +314,17 @@ async def test_fallback_forwards_only_completed_call_progress_to_outer_session(m
                 "status": "in_progress",
             }
         outer.write_stream.side_effect = OSError("closed")
-        await progress.after_tool_call(inner)
+        await after_tool(inner)
         outer.write_stream.side_effect = asyncio.CancelledError()
         with pytest.raises(asyncio.CancelledError):
-            await progress.after_model_call(inner)
+            await after_model(inner)
         return {"output": "done"}
 
     monkeypatch.setattr("jiuwenswarm.server.runtime.debug_trace.invoke_subagent_with_trace", invoke)
     bind_skill_turbo_context(ctx, request_metadata={}, parent_session=outer)
     try:
-        assert await adapter.spawn_fallback("generate", parent_session=turbo) == "done"
+        result = await adapter.spawn_fallback("generate", parent_session=turbo, mcp_request=mcp_request)
+        assert result == "done"
         turbo.write_stream.assert_not_awaited()
     finally:
         reset_skill_turbo_context(ctx)
