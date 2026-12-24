@@ -510,6 +510,50 @@ function prepareRuntimeWorkspace() {
   ]);
 }
 
+function nextCrashRestartBackoff(currentMs) {
+  return Math.min(
+    Math.max(currentMs * 2, CRASH_RESTART_BACKOFF_MIN_MS),
+    CRASH_RESTART_BACKOFF_MAX_MS,
+  );
+}
+
+function scheduleBackendCrashRestart(agentProcess, gatewayProcess, ports) {
+  // 失败也必须继续重排下一次尝试：Python 壳的 watcher 是 while True 无限退
+  // 避重试，Electron 侧只排一个 setTimeout 的话，一次失败（waitForTcp 超时/
+  // 端口被占/Gateway 单例锁未释放/启动崩溃）就会让重试链断裂，前端回退到
+  // #8895 的永久「连接已关闭」。
+  const backoffMs = backendCrashRestartBackoffMs;
+  setTimeout(() => {
+    if (shuttingDown) return;
+    if (backendRestartInProgress) {
+      // 恢复流程正在重启：让位，按 250ms 例行节奏重查（其失败遗留的死对
+      // 仍登记在册时，由本链路接手重启）。
+      setTimeout(() => scheduleBackendCrashRestart(agentProcess, gatewayProcess, ports), 250);
+      return;
+    }
+    if (
+      serviceProcesses.get('agent') !== agentProcess
+      || serviceProcesses.get('gateway') !== gatewayProcess
+    ) {
+      // 进程对已被其他流程换绑/清理：新进程对有自己的 watcher，本链结束。
+      return;
+    }
+    console.error('[electron] backend pair is down; cold-restarting it');
+    void restartBackendServices(ports).then(restarted => {
+      backendCrashRestartBackoffMs = restarted
+        ? CRASH_RESTART_BACKOFF_MIN_MS
+        : nextCrashRestartBackoff(backendCrashRestartBackoffMs);
+      if (!restarted) {
+        scheduleBackendCrashRestart(agentProcess, gatewayProcess, ports);
+      }
+    }).catch(error => {
+      backendCrashRestartBackoffMs = nextCrashRestartBackoff(backendCrashRestartBackoffMs);
+      console.error('[electron] backend crash restart failed', error);
+      scheduleBackendCrashRestart(agentProcess, gatewayProcess, ports);
+    });
+  }, backoffMs);
+}
+
 function watchBackendPair(agentProcess, gatewayProcess, ports) {
   // Same paired-lifecycle rule as the Python desktop: if either backend exits
   // after startup, promptly stop its peer so it cannot keep ports, cron jobs,
@@ -545,31 +589,9 @@ function watchBackendPair(agentProcess, gatewayProcess, ports) {
         console.error('[electron] background service cleanup incomplete', error));
     }
     // Crash-restart: 对端终止后带退避冷重启（对端由 restartBackendServices
-    // 统一再终止/确认退出）。仅当登记表仍是这对已死进程时执行——恢复流程若
-    // 已换绑新进程对，则交由其自身路径处理。
-    const backoffMs = backendCrashRestartBackoffMs;
-    setTimeout(() => {
-      if (shuttingDown || backendRestartInProgress) return;
-      if (
-        serviceProcesses.get('agent') !== agentProcess
-        || serviceProcesses.get('gateway') !== gatewayProcess
-      ) return;
-      console.error('[electron] backend pair is down; cold-restarting it');
-      void restartBackendServices(ports).then(restarted => {
-        backendCrashRestartBackoffMs = restarted
-          ? CRASH_RESTART_BACKOFF_MIN_MS
-          : Math.min(
-              Math.max(backendCrashRestartBackoffMs * 2, CRASH_RESTART_BACKOFF_MIN_MS),
-              CRASH_RESTART_BACKOFF_MAX_MS,
-            );
-      }).catch(error => {
-        backendCrashRestartBackoffMs = Math.min(
-          Math.max(backendCrashRestartBackoffMs * 2, CRASH_RESTART_BACKOFF_MIN_MS),
-          CRASH_RESTART_BACKOFF_MAX_MS,
-        );
-        console.error('[electron] backend crash restart failed', error);
-      });
-    }, backoffMs);
+    // 统一再终止/确认退出）。失败会持续重排下一次尝试（见
+    // scheduleBackendCrashRestart），与 Python 壳的无限退避重试语义一致。
+    scheduleBackendCrashRestart(agentProcess, gatewayProcess, ports);
   }, 250);
 }
 

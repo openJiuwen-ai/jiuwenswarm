@@ -1077,7 +1077,7 @@ def test_backend_pair_crash_restart_is_aligned_across_desktop_shells() -> None:
     signature = main_source.index("function watchBackendPair(")
     signature_end = main_source.index("async function consumeRecoveryRestartSignal()")
     watcher_body = main_source[signature:signature_end]
-    assert "restartBackendServices(ports)" in watcher_body, (
+    assert "scheduleBackendCrashRestart(agentProcess, gatewayProcess, ports)" in watcher_body, (
         "watchBackendPair must schedule the cold restart with the resolved ports"
     )
     for call in (
@@ -1086,3 +1086,11 @@ def test_backend_pair_crash_restart_is_aligned_across_desktop_shells() -> None:
         assert main_source.count(call) >= 2, (
             "both the recovery restart and the startup paths must re-arm the watcher with ports"
         )
+    # 失败链路必须持续重排下一次尝试（对齐 Python 壳 while True 无限退避重试），
+    # 否则一次冷重启失败（waitForTcp 超时/端口被占）就永久放弃自愈。
+    assert "function scheduleBackendCrashRestart(" in main_source
+    assert main_source.count(
+        "scheduleBackendCrashRestart(agentProcess, gatewayProcess, ports)"
+    ) >= 3, (
+        "the failure paths (.then(restarted=false) and .catch) must reschedule the retry"
+    )
