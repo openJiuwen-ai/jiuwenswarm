@@ -27,6 +27,7 @@ from jiuwenswarm.agents.harness.ptc.bridge import PTCSubCallBridge, SubCallExecu
 from jiuwenswarm.agents.harness.ptc.config import PTCConfig, load_ptc_config
 from jiuwenswarm.agents.harness.ptc.runtime.base import (
     PTCProgramStore,
+    PTCPreparableRuntime,
     PTCExecutionSession,
     PTCScriptRuntime,
     ScriptExecutionOutcome,
@@ -679,17 +680,22 @@ class PTCScriptRunManager:
                 )
 
             try:
+                if isinstance(self._runtime, PTCPreparableRuntime):
+                    await self._runtime.prepare()
                 exec_session = self._runtime.create_session(
                     memory_limit_mb=cfg.v8_hard_memory_limit_mb,
                     oom_headroom_mb=cfg.v8_oom_headroom_mb,
                     max_tool_result_bytes=cfg.max_tool_result_bytes,
                 )
             except PTCNativeRuntimeUnavailableError as exc:
+                from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+                error_message = t("tools.ptc.native_unavailable", language=resolved_runtime_language())
                 return PTCOuterResult(
                     ok=False,
                     run_id="",
                     status=ScriptRunStatus.FAILED,
-                    rendered_text=f"[PTC Error: {exc.code}] {exc}",
+                    rendered_text=f"[PTC Error: {exc.code}] {error_message}",
                     error_code=exc.code,
                 )
 

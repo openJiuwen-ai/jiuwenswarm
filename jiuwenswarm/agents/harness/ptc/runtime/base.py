@@ -221,6 +221,14 @@ class PTCExecutionSession(Protocol):
 
 
 @runtime_checkable
+class PTCPreparableRuntime(Protocol):
+    """Optional asynchronous component preparation before session creation."""
+
+    async def prepare(self) -> None:
+        ...
+
+
+@runtime_checkable
 class PTCScriptRuntime(Protocol):
     """Process-level singleton factory producing isolated per-run sessions."""
 

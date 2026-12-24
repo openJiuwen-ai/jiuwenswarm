@@ -396,6 +396,10 @@ async def test_tui_ptc_gate_preserves_session_project(monkeypatch, environment, 
         return None if allowed else (ptc.PTC_MODE_DISABLED, "PTC is disabled")
 
     monkeypatch.setattr(ptc, "validate_ptc_request_gate", gate)
+    from jiuwenswarm.common import ptc_native
+
+    prepare = AsyncMock()
+    monkeypatch.setattr(ptc_native, "prepare_native", prepare)
     request = AgentRequest(
         request_id="ptc", session_id="tui-ptc", channel_id="tui",
         req_method=ReqMethod.CHAT_SEND,
@@ -415,12 +419,14 @@ async def test_tui_ptc_gate_preserves_session_project(monkeypatch, environment, 
         assert request.params["cwd"] == ""
         assert not request.params.get("project_dir")
         assert sync.call_args.args[1:3] == (None, mode)
+        prepare.assert_awaited_once_with()
     else:
         with pytest.raises(ptc.PTCRequestGateError) as error:
             await prepare_chat_turn(manager, request, "tui", metadata_sync=sync)
         assert error.value.code == ptc.PTC_MODE_DISABLED
         sync.assert_not_called()
         manager.get_agent_for_request.assert_not_awaited()
+        prepare.assert_not_awaited()
     assert checked == [mode]
 
 

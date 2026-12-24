@@ -23,6 +23,9 @@ files:
   - jiuwenswarm/agents/harness/ptc/rail.py
   - jiuwenswarm/agents/harness/ptc/runtime/base.py
   - jiuwenswarm/agents/harness/ptc/runtime/inprocess_v8_runtime.py
+  - jiuwenswarm/common/ptc_native_manifest.py
+  - jiuwenswarm/common/ptc_native.py
+  - scripts/ptc_v8_release.py
   - packages/ptc-v8-native/src/lib.rs
   - packages/ptc-v8-native/src/v8_engine.rs
   - packages/ptc-v8-native/src/allocator.rs
@@ -69,6 +72,13 @@ files:
   2. `BoundedArrayBufferAllocator`：所有 `ArrayBuffer` / `TypedArray` 外部内存累计上限默认与 Isolate 内存上限对齐（可独立配置 `max_array_buffer_bytes`）；超限拒绝时返回空指针并经 `quota_rejected` 协同标志由 V8 抛可捕获的 JS `RangeError`（重复恶意分配超阈值仍由软终止拦截）。
   3. 单次工具回传字节上限 `4 MB`（`max_single_result_bytes`），超限由 Python 侧直接拒绝为 `TOOL_RESULT_TOO_LARGE`，防止大对象撑爆 V8 堆。
 - 死锁检测：当微任务队列已空且 `pending_resolvers` 为空，但顶层 Promise 仍处于 `Pending` 时，引擎主动以 `DeadlockError` 终止，防止脚本永久挂起。
+
+### 2.1 Native 组件分发与就绪
+
+- 支持 PTC 的通用主 WHL 内置 `resources/ptc-v8-manifest.json`（schema 1），固定副包版本、完整 Wheel 文件名、大小、SHA-256 和 HTTPS 下载地址。按执行解释器的 `sys_tags()` 优先级选取兼容的 `cp311-abi3` 制品；未内置清单的开发与既有冻结桌面构建沿用本地原生模块。
+- 真实 Worker 启动在最小就绪后调度后台准备任务，PTC 会话创建及聊天回合在权限闸门通过后等待共享任务，`run_code` 管理器有独立的异步准备兜底。预热只在 PTC 配置允许时运行，不修改 PTC 开关和权限；宿主首次 `run_code` 才加载 V8。
+- 缓存位于机器数据根 `cache/ptc-v8/`，优先复用版本/哈希隔离的已验收安装目录，再使用 `wheels/` 中匹配的离线制品，最后按内置清单下载。下载校验长度、SHA-256、Wheel 元数据，通过 uv 仅安装目标本地 Wheel；独立解释器确认导入及来源路径后原子提交就绪记录。进程内准备共享 Future，跨进程按缓存键持有文件锁；失败不提交 ready，后续请求可重试。
+- 加载路径与当前制品清单绑定，拒绝已经从其他组件目录加载的同名模块。缓存版本和安装 generation 并存，用于 Worker 重启后的升级及回滚；普通服务启动不等待组件。不可恢复时 PTC 返回 `PTC_NATIVE_RUNTIME_UNAVAILABLE`，Web 和工具反馈双语。
 
 ## 3. 编排器、工具面与 Prompt 契约
 

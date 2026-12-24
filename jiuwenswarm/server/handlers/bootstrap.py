@@ -348,6 +348,8 @@ async def handle_session_create(ctx: RequestContext) -> None:
         payload = {"error": str(error)}
         if error.code is not None:
             payload["code"] = error.code
+        if error.detail_key:
+            payload["detail_key"] = error.detail_key
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

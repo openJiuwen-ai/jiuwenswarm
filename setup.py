@@ -40,6 +40,10 @@ class BuildPy(build_py):
             Path(self.build_lib) / "jiuwenswarm" / "_worker_build_identity.json",
             source_root,
         )
+        ptc_release = runpy.run_path(str(source_root / "scripts" / "ptc_v8_release.py"))
+        ptc_release["stage_manifest"](
+            Path(self.build_lib) / "jiuwenswarm" / "resources" / "ptc-v8-manifest.json",
+        )
 
 
 class BdistWheel(bdist_wheel):

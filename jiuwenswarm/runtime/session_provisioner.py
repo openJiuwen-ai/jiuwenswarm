@@ -313,10 +313,17 @@ class SessionProvisionError(RuntimeError):
     include both coded validation failures and uncoded internal failures.
     """
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    def __init__(
+        self, message: str, *, code: str | None = None,
+        detail_key: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
+        self.detail_key = detail_key
+
+    def wire_fields(self) -> dict[str, str]:
+        return {"detail_key": self.detail_key} if self.detail_key else {}
 
 
 class SessionProvisionState(str, Enum):
@@ -868,12 +875,22 @@ class RuntimeSessionProvisioner:
             )
             canonical_mode = resolved.canonical_mode
             is_swarm = provision_input.is_swarm or resolved.is_team
-            from jiuwenswarm.agents.harness.ptc.config import validate_ptc_request_gate
+            from jiuwenswarm.agents.harness.ptc.config import (
+                PTCRequestGateError,
+                ensure_ptc_runtime_ready,
+                validate_ptc_request_gate,
+            )
 
             ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
             if ptc_gate_failure is not None:
                 gate_code, gate_message = ptc_gate_failure
                 raise SessionProvisionError(gate_message, code=gate_code)
+            try:
+                await ensure_ptc_runtime_ready(canonical_mode)
+            except PTCRequestGateError as exc:
+                raise SessionProvisionError(
+                    str(exc), code=exc.code, detail_key=exc.detail_key,
+                ) from exc
             if execution_profile == APP_ROLE_PROFILE and is_swarm:
                 from agent_gateway.common.mode_matrix import NEW_TEAM_CODE_NORMAL, NEW_TEAM_WORK_NORMAL
                 from openjiuwen.agent_teams.constants import RESERVED_MEMBER_NAMES

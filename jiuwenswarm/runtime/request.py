@@ -521,6 +521,7 @@ async def prepare_chat_turn(
     if request.req_method in CHAT_TURN_METHODS:
         from jiuwenswarm.agents.harness.ptc.config import (
             PTCRequestGateError,
+            ensure_ptc_runtime_ready,
             validate_ptc_request_gate,
         )
 
@@ -528,6 +529,7 @@ async def prepare_chat_turn(
         if gate_failure is not None:
             gate_code, gate_message = gate_failure
             raise PTCRequestGateError(gate_message, code=gate_code)
+        await ensure_ptc_runtime_ready(canonical_mode or mode)
     agent_mode = "agent" if mode == "auto_harness" else mode
     requested_project_dir = resolve_request_project_dir(
         request,

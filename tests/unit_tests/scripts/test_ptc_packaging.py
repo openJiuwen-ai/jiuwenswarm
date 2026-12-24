@@ -51,6 +51,9 @@ def _resolve_ptc_switch(value: str | None) -> subprocess.CompletedProcess[str]:
 
 
 def _resolve_macos_ptc_switch(value: str | None) -> subprocess.CompletedProcess[str]:
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash is required to verify the macOS packaging helper")
     env = os.environ.copy()
     if value is None:
         env.pop(PTC_ENV_VAR, None)
@@ -61,7 +64,7 @@ def _resolve_macos_ptc_switch(value: str | None) -> subprocess.CompletedProcess[
         "if ptc_build_enabled; then echo true; else echo false; fi"
     )
     return subprocess.run(
-        ["bash", "-c", command],
+        [bash, "-c", command],
         check=False,
         capture_output=True,
         text=True,
@@ -117,7 +120,8 @@ def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
     spec = (PROJECT_ROOT / "scripts" / "jiuwenswarm.spec").read_text(encoding="utf-8")
 
     assert "Get-PtcBuildEnabled" in build_script
-    assert "Invoke-PtcNativeBuild" in build_script
+    assert "JIUWENSWARM_PTC_V8_MANIFEST" in build_script
+    assert "Invoke-PtcNativeBuild" not in build_script
     assert "Get-PtcBuildEnabled" in build_exe_script
     assert "Invoke-PtcNativeBuild" in build_exe_script
     assert "uv run --no-sync pyinstaller" in build_exe_script

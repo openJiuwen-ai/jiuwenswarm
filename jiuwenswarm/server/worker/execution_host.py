@@ -613,6 +613,22 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
         preparation.register("tokenizers", _prepare_tokenizers)
 
+        async def _warm_ptc_native() -> None:
+            from jiuwenswarm.common.ptc_config import is_ptc_enabled
+
+            config = await asyncio.to_thread(get_config)
+            if not is_ptc_enabled(config):
+                return
+            from jiuwenswarm.agents.harness.ptc.config import validate_ptc_request_gate
+            from jiuwenswarm.common.ptc_native import NativePreparationError, prepare_native
+
+            if validate_ptc_request_gate("ptc.work.normal", config) is not None:
+                return
+            try:
+                await prepare_native()
+            except NativePreparationError:
+                logger.warning("[PTC] optional native component warmup failed", exc_info=True)
+
         # 端口已 listen, 后台预热 checkpointer, 不阻塞启动与握手.
         # _checkpointer_warmup_task 供 shutdown 时 cancel, 避免任务悬挂.
         async def _start_runtime() -> None:
@@ -673,6 +689,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 # Optional imports, downloads and recovery may start only after
                 # the required Runtime/Heartbeat initialization succeeded.
                 preparation.mark_minimum_ready()
+                self.spawn_background(_warm_ptc_native(), name="ptc-native-warmup")
 
                 from jiuwenswarm.server.runtime.managed_memory_http import (
                     warm_bundled_memory_http,

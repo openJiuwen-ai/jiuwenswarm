@@ -770,3 +770,34 @@ async def test_stream_control_event_does_not_consume_chunk_sequence() -> None:
     server.send_push.assert_awaited_once()
     assert len(ws.sent) == 1
     assert json.loads(ws.sent[0])["sequence"] == 0
+
+
+@pytest.mark.asyncio
+async def test_ptc_preparation_error_preserves_detail_key_in_both_transports() -> None:
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.agents.harness.ptc.config import PTCRequestGateError
+    from jiuwenswarm.server.transports.http_sink import deliver_runtime_event
+
+    error = PTCRequestGateError(
+        "The PTC runtime is temporarily unavailable.",
+        code="PTC_NATIVE_RUNTIME_UNAVAILABLE",
+        detail_key="chat.ptc.nativeUnavailable",
+    )
+    event = RuntimeEvent.error(
+        request_id="runtime-ptc-error", channel_id="web", session_id="session-1", error=error,
+    )
+    server = agent_ws_server.AgentWebSocketServer.__new__(
+        agent_ws_server.AgentWebSocketServer
+    )
+    ws = FakeWebSocket()
+    await server._send_runtime_event(ws, event, asyncio.Lock(), streaming=True, sequence=0)
+    decoded = parse_agent_server_wire_chunk(json.loads(ws.sent[0]))
+    assert decoded.payload["detail_key"] == error.detail_key
+    assert decoded.payload["code"] == error.code
+
+    sink = AsyncMock()
+    await deliver_runtime_event(sink, event, streaming=True, sequence=0)
+    response = sink.send_response.await_args.args[0]
+    assert response.payload["detail_key"] == error.detail_key
+    assert response.payload["code"] == error.code
