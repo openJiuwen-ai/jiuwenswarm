@@ -28,7 +28,7 @@ def _isolated_worker_data(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "_workspace_base_dir", None)
 
 
-def test_worker_stderr_follows_overridden_socket_directory(tmp_path, monkeypatch):
+def test_worker_stderr_keeps_owner_token_with_custom_socket(tmp_path, monkeypatch):
     monkeypatch.delenv("JIUWEN_WORKER_LOG_DIR", raising=False)
     owner = "a" * 32
     monkeypatch.setattr(output_logs, "_local_log_owner", lambda: owner)
@@ -36,7 +36,7 @@ def test_worker_stderr_follows_overridden_socket_directory(tmp_path, monkeypatch
 
     process = process_module.WorkerProcess(str(socket), host="127.0.0.1", port=18092)
 
-    assert process.stderr_path.parent == socket.parent / "worker-logs"
+    assert process.stderr_path.parent == tmp_path / "isolated-data" / "logs" / "worker"
     assert process.diagnostic_path.parent == process.stderr_path.parent
     assert output_logs._LOG_NAME.fullmatch(process.stderr_path.name).group("owner") == owner
 
@@ -673,27 +673,36 @@ raise RuntimeError('original exception after rotation')
 
 
 @pytest.mark.asyncio
-async def test_real_worker_entrypoint_rotates_at_application_default_limit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit, archive_count", [(20 * 1024 * 1024, 2), (4096, 1)])
+async def test_real_worker_entrypoint_uses_worker_rotation_settings(tmp_path, monkeypatch, limit, archive_count):
+    if limit != 20 * 1024 * 1024:
+        config = Path(os.environ["JIUWENSWARM_DATA_DIR"]) / "config" / "config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            f"logging:\n  worker:\n    max_bytes: {limit}\n    backup_count: {archive_count}\n",
+            encoding="utf-8",
+        )
     script = """
 import asyncio, os, sys
 from pathlib import Path
 from jiuwenswarm.server.worker import main, stub
 from jiuwenswarm.server.worker.output_logs import STDERR_LOG_ENV
+limit = int(sys.argv.pop(1))
 async def serve(*args, **kwargs):
-    os.write(2, b'x' * (20 * 1024 * 1024 + 1024))
+    os.write(2, b'x' * (limit + 1024))
     path = Path(os.environ[STDERR_LOG_ENV])
     deadline = asyncio.get_running_loop().time() + 10
-    while path.stat().st_size >= 20 * 1024 * 1024 and asyncio.get_running_loop().time() < deadline:
+    while path.stat().st_size >= limit and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.05)
-    assert path.stat().st_size < 20 * 1024 * 1024
-    os.write(2, b'default rotation completed\\n')
+    assert path.stat().st_size < limit
+    os.write(2, b'rotation completed\\n')
 stub.serve_stub = serve
 sys.argv = ['worker', '--socket', 'unused.pipe', '--stub', *sys.argv[1:]]
 main.main()
 """
     monkeypatch.setattr(
         process_module, "build_worker_command",
-        lambda *_args, **_kwargs: [sys.executable, "-c", script],
+        lambda *_args, **_kwargs: [sys.executable, "-c", script, str(limit)],
     )
     process = process_module.WorkerProcess(str(tmp_path / "worker.pipe"), host="127.0.0.1", port=18092)
     try:
@@ -701,10 +710,9 @@ main.main()
         result = await process.wait(timeout=25)
         assert result == 0, process.stderr_path.read_text(encoding="utf-8", errors="replace")[-4000:]
         archives = list(process.stderr_path.parent.glob("*.stderr_*.log"))
-        assert len(archives) == 2
-        assert max(path.stat().st_size for path in archives) == 20 * 1024 * 1024
-        assert all(path.stat().st_size <= 20 * 1024 * 1024 for path in archives)
-        assert b'default rotation completed' in process.stderr_path.read_bytes()
+        assert len(archives) == archive_count
+        assert max(path.stat().st_size for path in archives) == limit
+        assert b'rotation completed' in process.stderr_path.read_bytes()
     finally:
         await process.stop()
 

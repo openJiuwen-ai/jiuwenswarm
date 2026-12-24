@@ -441,7 +441,8 @@ async def test_reference_log_is_written_and_preserved_by_snapshot_archive(tmp_pa
     finally:
         logger.close()
     assert logfile.is_file()
-    text = logfile.read_text()
+    contents = logfile.read_bytes()
+    text = contents.decode("utf-8")
     events = [json.loads(line[line.index("{"):]) for line in text.splitlines()]
     assert [event["metadata"]["event"] for event in events] == ["start", "attempt_start", "attempt_terminal", "terminal"]
     assert "actual_parameters" in events[0]["metadata"]["missing_fields"]
@@ -467,4 +468,4 @@ async def test_reference_log_is_written_and_preserved_by_snapshot_archive(tmp_pa
     buffer.seek(0)
     with tarfile.open(fileobj=buffer) as archive:
         archived = archive.extractfile("results/case/.jiuwenswarm/logs/moa_reference.log")
-        assert archived.read().decode() == text
+        assert archived.read() == contents
