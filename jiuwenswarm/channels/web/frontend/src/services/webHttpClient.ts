@@ -23,6 +23,7 @@ import {
   isChatSseTerminal,
   isSteerReceiptSseTerminal,
   isSteerSessionInputParams,
+  selectReplyStreamsToYield,
 } from './webHttpSseLifecycle';
 
 export {
@@ -64,6 +65,11 @@ function turnOffLiveLamp(sessionId: string): void {
 
 const MAX_RECONNECT_ATTEMPTS = 5;
 const DEFAULT_TIMEOUT_MS = 15000;
+/**
+ * 后台会话可同时持有的回复连接数。HTTP/1.1 对同一域名只给 6 条连接：后台最多 2 条，
+ * 前台会话的回复连接和 /live 各 1 条，剩下至少 2 条留给普通请求或别的标签页。
+ */
+const MAX_BACKGROUND_REPLY_STREAMS = 2;
 
 /** 企业版刷新/关页会 abort 进行中的 SSE；此时勿发 interrupt，让 Agent 后台继续。 */
 let pageUnloading = false;
@@ -740,8 +746,10 @@ export class WebHttpClient {
     controller: AbortController;
     sessionId: string;
     permissionId?: string;
+    /** 服务端已就本流开始回应；此后中止不会被当成发送失败。 */
+    accepted?: boolean;
   }>();
-  /** 被后续 chat.send 顶掉的 SSE，abort 后不得再发 interrupt / 不得当发送失败。 */
+  /** 被后续 chat.send 顶掉、或为连接额度让位的 SSE，abort 后不得再发 interrupt / 不得当发送失败。 */
   private sseSuperseded = new Set<string>();
   /** Only a pending interrupt for the current turn may update its session. */
   private pendingInterrupts = new Map<string, string>();
@@ -750,6 +758,8 @@ export class WebHttpClient {
   /** 企业版团队会话订阅。不进 sseInflight，chat.send 不会把它中止。 */
   private sessionLiveGeneration = 0;
   private sessionLive: { sessionId: string; controller: AbortController } | null = null;
+  /** 最近一次订直播的会话，也就是前台会话。直播因等用户输入而关闭时它仍然有效。 */
+  private foregroundSessionId = '';
   private connectAbort: AbortController | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
@@ -957,6 +967,7 @@ export class WebHttpClient {
           controller,
           sessionId: chatSessionId ?? '',
         });
+        this.yieldBackgroundReplyStreams(chatSessionId);
       }
       if (method === 'chat.interrupt' && chatSessionId) {
         this.pendingInterrupts.set(chatSessionId, requestId);
@@ -1256,6 +1267,10 @@ export class WebHttpClient {
       // synchronously ahead of the request() microtask (avoids delivery-less bubbles).
       this.dispatchEvent(event);
       this.resolveRuntimeAckPending(event, requestId);
+      const stream = this.sseInflight.get(requestId);
+      if (stream && stream.accepted !== true && !this.runtimeAckPending.has(requestId)) {
+        stream.accepted = true;
+      }
       // processing_status(false) 或 STEER 短回执终态都算「正常结束」：
       // 后者必须抬 sawTaskEnd，否则 finally 会误判异常 EOF 并 interrupt(cancel) 父任务。
       sawTaskEnd ||= waitingForPermission ||
@@ -1497,6 +1512,7 @@ export class WebHttpClient {
 
   /** 企业版团队页订上这个会话。同一会话已在订就不动。 */
   ensureSessionLive(sessionId: string): void {
+    this.foregroundSessionId = sessionId;
     const current = this.sessionLive;
     if (current && current.sessionId === sessionId && !current.controller.signal.aborted) {
       return;
@@ -1785,6 +1801,21 @@ export class WebHttpClient {
       const entry = this.sseInflight.get(id);
       this.sseInflight.delete(id);
       this.sseSuperseded.add(id);
+      entry?.controller.abort();
+    }
+  }
+
+  /**
+   * 企业版后台会话的回复流超过上限时，让最早接收的那几条让出浏览器连接。
+   * 走 sseSuperseded 收尾：不发 interrupt，也不算发送失败，团队仍在后台运行。
+   */
+  private yieldBackgroundReplyStreams(sendingSessionId?: string): void {
+    if (!isEnterprise()) return;
+    const keepSessionIds = new Set([sendingSessionId ?? '', this.foregroundSessionId]);
+    for (const requestId of selectReplyStreamsToYield(this.sseInflight, keepSessionIds, MAX_BACKGROUND_REPLY_STREAMS)) {
+      const entry = this.sseInflight.get(requestId);
+      this.sseInflight.delete(requestId);
+      this.sseSuperseded.add(requestId);
       entry?.controller.abort();
     }
   }
