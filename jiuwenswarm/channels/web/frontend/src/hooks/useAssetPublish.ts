@@ -43,6 +43,7 @@ export function useAssetPublish(
   mode: PublishAuthMode | null = 'gitcode',
   owner?: string,
   workspace?: string,
+  publishSessionId?: string,
 ) {
   const readScope = useCallback(() => authScope(mode, owner, workspace), [mode, owner, workspace]);
   const [metadata, setMetadata] = useState<PublishMetadata>(
@@ -117,7 +118,7 @@ export function useAssetPublish(
     const version = generation.current;
     try {
       if (!description || !description.can_publish) {
-        const next = await assetPublishApi.describe(reference, mode);
+        const next = await assetPublishApi.describe(reference, mode, publishSessionId);
         if (!current(version)) return;
         setDescription(next);
         if (!edited.current) {
@@ -128,7 +129,7 @@ export function useAssetPublish(
         setError('');
         return;
       }
-      const result = await assetPublishApi.records(reference, mode);
+      const result = await assetPublishApi.records(reference, mode, publishSessionId);
       if (!current(version)) return;
       setRecords(result.records || []);
       const active = activeSubmission.current;
@@ -146,7 +147,7 @@ export function useAssetPublish(
     } catch (failure) {
       if (current(version)) setError(publishFailureKey(failure));
     }
-  }, [reference.kind, reference.local_id, current, description, mode, updateSubmission]);
+  }, [reference.kind, reference.local_id, current, description, mode, publishSessionId, updateSubmission]);
   useEffect(() => {
     generation.current++;
     setDraft(null);
@@ -165,7 +166,7 @@ export function useAssetPublish(
     const version = generation.current;
     if (!mode || readScope() !== scope) return;
     assetPublishApi
-      .describe(reference, mode)
+      .describe(reference, mode, publishSessionId)
       .then((result) => {
         if (!current(version)) return;
         setDescription(result);
@@ -179,7 +180,7 @@ export function useAssetPublish(
       .catch((failure) => {
         if (current(version)) setError(publishFailureKey(failure));
       });
-  }, [scope, reference.kind, reference.local_id, current, mode, readScope, updateSubmission]);
+  }, [scope, reference.kind, reference.local_id, current, mode, publishSessionId, readScope, updateSubmission]);
   useEffect(() => {
     if (description) return;
     return webClient.onStateChange((connection) => {
@@ -193,7 +194,7 @@ export function useAssetPublish(
     const version = generation.current;
     const poll = async () => {
       try {
-        const next = await assetPublishApi.status(record.operation_id, mode);
+        const next = await assetPublishApi.status(record.operation_id, mode, publishSessionId);
         if (!stopped && current(version)) {
           updateSubmission(next);
           setError('');
@@ -209,7 +210,7 @@ export function useAssetPublish(
       stopped = true;
       clearTimeout(timer);
     };
-  }, [record?.operation_id, record?.execution_status, record?.stage, retryUncertain, current, mode, updateSubmission]);
+  }, [record?.operation_id, record?.execution_status, record?.stage, retryUncertain, current, mode, publishSessionId, updateSubmission]);
   const invalidate = () => {
     if (activeSubmission.current || busyRef.current) return false;
     edited.current = true;
@@ -236,7 +237,7 @@ export function useAssetPublish(
     attempt.current = null;
     const version = generation.current;
     try {
-      const result = await assetPublishApi.prepare(reference, metadata, targetAssetId, force, mode);
+      const result = await assetPublishApi.prepare(reference, metadata, targetAssetId, force, mode, publishSessionId);
       if (current(version)) setDraft(result);
     } catch (failure) {
       if (current(version)) setError(publishFailureKey(failure));
@@ -257,7 +258,7 @@ export function useAssetPublish(
     if (!attempt.current) {
       const draftId = draft.draft_id;
       attempt.current = createCommitAttempt(generateUuidV4(), (requestId) =>
-        assetPublishApi.commit(draftId, requestId, mode),
+        assetPublishApi.commit(draftId, requestId, mode, publishSessionId),
       );
     }
     busyRef.current = true;
