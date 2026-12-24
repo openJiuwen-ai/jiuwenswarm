@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, type ReactNode } from 'react';
 import { useFullscreenPanel } from '../../hooks';
-import { useSessionArtifactsCount } from '../ArtifactsPanel';
-import { ArtifactExpandedPanel } from '../ArtifactsPanel';
+import { resolvePreviewableArtifact } from '../ArtifactsPanel/artifactPreviewRegistry';
+import { ArtifactExpandedPanel, useSessionArtifactsCount } from '../ArtifactsPanel';
 import { ExpandedPanelTabs, useExpandedPanelTabs, type PanelTabAddAction, type PanelTabItem } from './ExpandedPanelTabs';
 import { OrgInfoPanel } from './OrgInfoPanel';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
@@ -25,7 +25,7 @@ export interface ExpandedPanelProps {
   middleTab: { key: string; label: string; icon: ReactNode };
   showMiddleTab: boolean;
   showBrowserTab?: boolean;
-  resolveActiveTab: (activeTab: string, artifactsCount: number, reviewPanel?: ReactNode) => string;
+  resolveActiveTab: (activeTab: string, reviewPanel?: ReactNode) => string;
   renderMiddleTabContent: () => ReactNode;
   renderPlanningContent: () => ReactNode;
   renderBrowserContent?: () => ReactNode;
@@ -62,7 +62,8 @@ export function ExpandedPanel({
   const mode = useSessionStore((state) => state.runtimes[activeSessionId ?? '']?.mode);
   const showOrganization = organizationUiEnabled && mode === 'team';
   const tabPanelId = useId();
-  const artifactsCount = useSessionArtifactsCount();
+  const previewAsset = resolvePreviewableArtifact(activeSessionId, selectedArtifactId);
+  const showArtifacts = useSessionArtifactsCount() > 0 || !!previewAsset;
   const {
     ref: fullscreenRef,
     isFullscreen,
@@ -88,10 +89,14 @@ export function ExpandedPanel({
   }, [shouldFullscreen, onCollapse, toggleFullscreen]);
 
   const selectedPanel = additionalPanels.find((panel) => panel.key === activeTab);
-  const resolvedTab = additionalTab?.key === activeTab ? activeTab : selectedPanel?.key ?? (activeTab === 'organization' && showOrganization ? 'organization' :
-    resolveActiveTab(activeTab === 'organization' ? 'planning' : activeTab, artifactsCount, reviewPanel));
+  let resolvedTab = activeTab;
+  if (!selectedPanel && additionalTab?.key !== activeTab) {
+    if (activeTab === 'artifacts') resolvedTab = showArtifacts ? activeTab : 'planning';
+    else if (activeTab === 'organization') resolvedTab = showOrganization ? activeTab : 'planning';
+    else resolvedTab = resolveActiveTab(activeTab, reviewPanel);
+  }
 
-  const tabs = useExpandedPanelTabs({ middleTab, showMiddleTab, artifactsCount, reviewPanel, showBrowserTab });
+  const tabs = useExpandedPanelTabs({ middleTab, showMiddleTab, showArtifacts, reviewPanel, showBrowserTab });
   if (additionalTab) tabs.push(additionalTab);
   if (showOrganization) tabs.push({
     key: 'organization',
@@ -132,6 +137,7 @@ export function ExpandedPanel({
         ) : resolvedTab === 'artifacts' ? (
           <ArtifactExpandedPanel
             selectedArtifactId={selectedArtifactId}
+            previewAsset={previewAsset}
             onSelectArtifact={onArtifactSelect ?? (() => {})}
           />
         ) : resolvedTab === 'review' && reviewPanel ? (

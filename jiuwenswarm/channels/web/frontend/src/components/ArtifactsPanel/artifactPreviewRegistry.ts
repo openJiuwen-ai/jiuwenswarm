@@ -9,13 +9,14 @@ import type { ArtifactItem } from './artifactCollection';
  *
  * 只做内存映射，刷新页面即失效——刷新后素材要么已经在产物里，要么重新点一次即可。
  */
-const previewableById = new Map<string, ArtifactItem>();
+// Panel selection survives a session switch. Only resolve the asset in its own session.
+const previewBySession = new Map<string, ArtifactItem>();
 
-export function registerPreviewableArtifact(item: ArtifactItem): void {
-  previewableById.set(item.id, item);
+export function registerPreviewableArtifact(sessionId: string, item: ArtifactItem): void {
+  previewBySession.set(sessionId, item);
 }
 
-export function resolvePreviewableArtifact(id: string | undefined): ArtifactItem | null {
-  if (!id) return null;
-  return previewableById.get(id) ?? null;
+export function resolvePreviewableArtifact(sessionId: string | null, id?: string): ArtifactItem | null {
+  const item = sessionId ? previewBySession.get(sessionId) : undefined;
+  return item && item.id === id ? item : null;
 }
