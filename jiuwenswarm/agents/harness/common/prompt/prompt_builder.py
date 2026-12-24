@@ -72,6 +72,16 @@ def _thinking_discipline_prompt(language: str) -> PromptSection:
 4. **决策 = 结论 + 一句理由**：方案取舍（如表头设计、列数据选择）、约束核对（模糊词查询、日期排算）仍要思考，但每项一两行给出结论即可，不展开成文。
 5. **思考预算**：单轮思考一般不超过 20 行。下一步动作已明确时，压缩到几行直接发起工具调用。
 
+## 规划与执行边界
+
+规划阶段只保留方案结论、必要理由和仍未解决的约束。不要在思考中完整复述已知上下文，也不要起草将交给工具的内容。
+
+当素材、方案和约束已经确定，且本轮只执行一个已确定的动作时，简要说明动作目标并立即发起工具调用。如果仍存在方案选择、约束不确定或需要诊断，不适用本规则。
+
+## 错误与校验失败
+
+工具失败、校验失败或检查未通过时，只定位当前错误及其影响。只读取解决该错误所需的信息，优先采用最小修复，保留已经确认且未受影响的决策，修复后重新验证。禁止无效地复述完整上下文或重新设计已确认的方案。
+
 ## 写文件轮（强制）
 
 本轮的动作是：直接调用写文件类工具（write_file / edit_file）产出文件。素材、模板与方案均已在前文确定。
@@ -104,6 +114,16 @@ Both the thinking process and tool-call arguments are fully persisted and billed
    - Wrong: [Core summary: This week finished the phase-3 review for customer A and confirmed the delivery scope of 3 core modules...] (that moves artifact copy into thinking)
 4. **Decision = conclusion + one reason**: Tradeoffs (headers, column choices) and constraint checks (fuzzy-term lookup, date arithmetic) still belong in thinking, but one or two lines per item—do not expand into prose.
 5. **Thinking budget**: Keep a single turn of thinking to about 20 lines. When the next action is already clear, compress to a few lines and issue the tool call.
+
+## Planning and execution boundary
+
+During planning, keep only the decision, the necessary reason, and unresolved constraints. Do not fully restate known context or draft content that will be given to a tool.
+
+When the materials, plan, and constraints are settled and this turn only executes one settled action, briefly state the action goal and issue the tool call immediately. This rule does not apply while a choice remains open, a constraint is uncertain, or diagnosis is needed.
+
+## Errors and validation failures
+
+When a tool fails, validation fails, or a check does not pass, identify the current error and its impact. Read only the information needed to resolve it, prefer the smallest repair, preserve confirmed decisions that are unaffected, and validate again after the repair. Do not needlessly restate the full context or redesign a confirmed plan.
 
 ## Write-file turn (mandatory)
 

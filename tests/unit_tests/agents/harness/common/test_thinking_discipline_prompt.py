@@ -44,6 +44,14 @@ def test_thinking_discipline_cn_write_file_turn_section():
     assert content.index("# 思考纪律") < content.index("## 写文件轮")
 
 
+def test_thinking_discipline_cn_has_generic_planning_and_failure_boundaries():
+    content = _thinking_discipline_prompt("cn").content["cn"]
+    assert "## 规划与执行边界" in content
+    assert "## 错误与校验失败" in content
+    assert "如果仍存在方案选择、约束不确定或需要诊断，不适用本规则" in content
+    assert "优先采用最小修复" in content
+
+
 def test_thinking_discipline_en_write_file_turn_section():
     # en 「Write-file turn」mirrors the verified cn v2 structure (see prompt_builder comments)
     content = _thinking_discipline_prompt("en").content["en"]
@@ -51,6 +59,14 @@ def test_thinking_discipline_en_write_file_turn_section():
     assert "TOC structure and anchor-id mapping" in content
     assert "read_file" in content
     assert content.index("# Thinking discipline") < content.index("## Write-file turn")
+
+
+def test_thinking_discipline_en_has_generic_planning_and_failure_boundaries():
+    content = _thinking_discipline_prompt("en").content["en"]
+    assert "## Planning and execution boundary" in content
+    assert "## Errors and validation failures" in content
+    assert "This rule does not apply while a choice remains open" in content
+    assert "prefer the smallest repair" in content
 
 
 def test_thinking_discipline_en_covers_hard_rules():
