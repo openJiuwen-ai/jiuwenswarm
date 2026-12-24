@@ -447,7 +447,9 @@ def _setup_logger() -> logging.Logger:
 
 logger = _setup_logger()
 
-# 后端对崩溃后的自动冷重启退避上限（指数：1s→2s→…→30s 封顶）。
+# 后端对崩溃后的自动冷重启退避：失败指数增长（1s→2s→…→30s 封顶）；
+# 成功后保留 1s 最小间隔，避免"重启成功即旋即再崩"时形成零退避热循环。
+_CRASH_RESTART_BACKOFF_MIN_SECONDS = 1.0
 _CRASH_RESTART_BACKOFF_MAX_SECONDS = 30.0
 
 
@@ -1576,11 +1578,13 @@ class DesktopRuntime:
                 except Exception:  # noqa: BLE001 - 下一轮循环按退避继续重试
                     logger.exception("[desktop] backend cold-restart failed")
                     crash_restart_backoff_seconds = min(
-                        max(crash_restart_backoff_seconds * 2, 1.0),
+                        max(crash_restart_backoff_seconds * 2, _CRASH_RESTART_BACKOFF_MIN_SECONDS),
                         _CRASH_RESTART_BACKOFF_MAX_SECONDS,
                     )
                 else:
-                    crash_restart_backoff_seconds = 0.0
+                    # 保留最小间隔：若新进程对旋即再次崩溃，下一轮重试仍有
+                    # ≥1s 间隔，不形成零退避热循环。
+                    crash_restart_backoff_seconds = _CRASH_RESTART_BACKOFF_MIN_SECONDS
                 continue
 
             current_pair = (agent, gateway)
