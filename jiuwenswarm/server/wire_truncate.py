@@ -147,6 +147,7 @@ _HISTORY_COLLAPSE_KEEP_KEYS = {
     "command_name",
     "command_input",
     "mcp_error_code",
+    "mcp_payload",
 }
 
 _WORKFLOW_LIST_SUMMARY_KEEP_KEYS = (

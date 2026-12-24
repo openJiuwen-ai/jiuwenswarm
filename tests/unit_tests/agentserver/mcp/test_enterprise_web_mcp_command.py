@@ -486,6 +486,25 @@ async def test_management_personal_show_returns_tools(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_management_personal_show_rejects_disabled(monkeypatch):
+    """Personal McpManagement show rejects disabled items, matching the handler path."""
+    from jiuwenswarm.server.management import mcp as management_mcp
+
+    monkeypatch.setattr(management_mcp, "is_enterprise", lambda: False)
+    monkeypatch.setattr(
+        management_mcp,
+        "get_mcp_server_config",
+        lambda name: {"name": name, "transport": "stdio", "enabled": False},
+    )
+    management, sent = _make_management()
+    await _run_management(management, _req("show", "demo"))
+
+    resp = sent[0]
+    assert resp.ok is False
+    assert resp.payload["code"] == "MCP_NOT_FOUND"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("enterprise", "channel"),
     [(False, "web"), (True, "tui")],

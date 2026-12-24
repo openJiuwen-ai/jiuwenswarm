@@ -473,7 +473,7 @@ class McpManagement:
                 name = str(params.get("name", "")).strip()
                 if name:
                     item = get_mcp_server_config(name)
-                    if item is None:
+                    if item is None or not coerce_config_bool(item.get("enabled", True), False):
                         raise KeyError(f"MCP server '{name}' not found")
                     masked = host._mask_sensitive_fields(item)
                     from jiuwenswarm.server.handlers.mcp import _collect_mcp_server_tools
