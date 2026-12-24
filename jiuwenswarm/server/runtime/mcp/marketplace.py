@@ -1194,30 +1194,16 @@ async def show_mcp_with_hub(
 ) -> dict[str, Any] | None:
     target = registry.validate_mcp_name_path(identifier)
     local = registry.get_mcp(target)
-    if local is not None:
-        record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
-            target
-        )
-        if record is not None and record.update_time:
-            local = {**local, "update_time": record.update_time}
-        if record is not None and local.get("source") == "hub":
-            return {
-                **local,
-                "id": record.asset_id,
-                "package_name": record.package_id,
-                "source": "hub",
-                "source_id": normalize_install_source_id(record.source_id),
-                "installed": True,
-                "version": record.version,
-                "installedVersion": record.version,
-            }
+    if local is not None and local.get("source") != "hub":
         return {**local, "id": target, "package_name": target, "installed": True}
 
-    record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
-        target
-    )
+    # A package name alone cannot identify the requested catalogue source.
+    record = _hub_mcp_record(target, source_id=source_id)
+    if record is None and local is not None and not str(source_id or "").strip():
+        return {**local, "id": target, "package_name": target, "installed": True}
+
     if record is not None and (_hub_root() / record.package_id).is_dir():
-        detail = registry.get_mcp(record.package_id)
+        detail = local if record.package_id == target else registry.get_mcp(record.package_id)
         if detail is not None:
             return {
                 **detail,
