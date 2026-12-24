@@ -13,9 +13,14 @@ from jiuwenswarm.common.permission_mode import permission_profile
 
 PTC_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_ENABLED"
 PTC_STORE_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_STORE_ENABLED"
-PTC_DEFAULT_ENABLED = (
-    Path(__file__).resolve().parents[1] / "resources" / "ptc-v8-manifest.json"
-).is_file()
+_PTC_MANIFEST = Path(__file__).resolve().parents[1] / "resources" / "ptc-v8-manifest.json"
+
+
+def _default_ptc_enabled() -> bool:
+    return _PTC_MANIFEST.is_file()
+
+
+PTC_DEFAULT_ENABLED = _default_ptc_enabled()
 
 # P0 hard gate (Plan A): PTC requires full_access until P2 lands.
 PTC_REQUIRES_FULL_ACCESS_ENFORCED = True
@@ -54,7 +59,7 @@ def is_ptc_enabled(config: Mapping[str, Any] | None = None) -> bool:
     """Return whether PTC mode is enabled from env or resolved config."""
     env_raw = os.getenv(PTC_ENABLED_ENV_VAR)
     if env_raw is not None and env_raw.strip():
-        return _parse_bool(env_raw, default=PTC_DEFAULT_ENABLED)
+        return _parse_bool(env_raw, default=False)
     root = _resolve_root_config(config)
     ptc_section = root.get("ptc")
     if isinstance(ptc_section, Mapping):
@@ -70,7 +75,7 @@ def is_ptc_store_enabled(config: Mapping[str, Any] | None = None) -> bool:
     """
     env_raw = os.getenv(PTC_STORE_ENABLED_ENV_VAR)
     if env_raw is not None and env_raw.strip():
-        return _parse_bool(env_raw, default=True)
+        return _parse_bool(env_raw, default=False)
     root = _resolve_root_config(config)
     ptc_section = root.get("ptc")
     if isinstance(ptc_section, Mapping):

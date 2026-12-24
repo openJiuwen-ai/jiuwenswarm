@@ -60,16 +60,25 @@ def test_is_ptc_enabled_env_overrides_config(monkeypatch):
     assert is_ptc_enabled({"ptc": {"enabled": False}}) is True
 
 
-def test_ptc_default_switch_follows_packaged_manifest(monkeypatch):
-    from pathlib import Path
-
+def test_ptc_default_switch_follows_packaged_manifest(monkeypatch, tmp_path):
     monkeypatch.delenv(PTC_ENABLED_ENV_VAR, raising=False)
 
     from jiuwenswarm.common import ptc_config
 
-    manifest = Path(ptc_config.__file__).resolve().parents[1] / "resources" / "ptc-v8-manifest.json"
-    assert PTC_DEFAULT_ENABLED is manifest.is_file()
+    manifest = tmp_path / "ptc-v8-manifest.json"
+    monkeypatch.setattr(ptc_config, "_PTC_MANIFEST", manifest)
+    assert not ptc_config._default_ptc_enabled()
+    manifest.write_text("{}", encoding="utf-8")
+    assert ptc_config._default_ptc_enabled()
     assert load_ptc_config({}).enabled is PTC_DEFAULT_ENABLED
+
+
+def test_unknown_ptc_environment_values_disable_features(monkeypatch):
+    monkeypatch.setenv(PTC_ENABLED_ENV_VAR, "sometimes")
+    monkeypatch.setenv(PTC_STORE_ENABLED_ENV_VAR, "sometimes")
+    config = load_ptc_config({"ptc": {"enabled": True, "store_enabled": True}})
+    assert not config.enabled
+    assert not config.store_enabled
 
 
 def test_store_ablation_environment_overrides_ptc_config(monkeypatch):

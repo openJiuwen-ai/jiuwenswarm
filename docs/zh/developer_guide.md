@@ -296,10 +296,10 @@ bash scripts/build.sh
 产物输出到以下目录：
 - `./dist/workswarm-<version>-py3-none-any.whl`（主包）
 
-如需 PTC，请先安装 Rust 和 Cargo，在 Python 虚拟环境中运行
-`JIUWENSWARM_PTC_ENABLED=true bash scripts/build.sh`。脚本会额外构建并验证
-`dist/ptc-v8-native/` 下的平台专用 wheel。部署时将它与主包一起安装到目标环境，
-并在启动时设置 `JIUWENSWARM_PTC_ENABLED=true`。默认构建跳过 Rust/V8。
+普通主包构建无需 Rust/V8。需要在主包内启用 PTC 时，提供已验证的
+`JIUWENSWARM_PTC_V8_MANIFEST` 并显式设置 `JIUWENSWARM_PTC_ENABLED=true`。
+Shell 构建还需要 Rust 和 Cargo。内置清单的主包默认启用 PTC，启动时可用
+`JIUWENSWARM_PTC_ENABLED=0` 禁用。清单生成与发布见 [PTC 分发指南](ptc-wheel-distribution.md)。
 
 **在 Apple Silicon Mac 上生成四平台 PTC 全包**
 

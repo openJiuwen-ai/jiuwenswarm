@@ -10,9 +10,9 @@ $PtcManifestPath = $env:JIUWENSWARM_PTC_V8_MANIFEST
 
 Write-Host "[build] 项目根目录: $ProjectRoot" -ForegroundColor Cyan
 Write-Host "[build] PTC 制品清单已提供: $([bool]$PtcManifestPath)" -ForegroundColor Gray
-if (($PtcBuildEnabled -or $PtcManifestPath) -and
+if (((-not [string]::IsNullOrWhiteSpace($env:JIUWENSWARM_PTC_ENABLED) -and $PtcBuildEnabled) -or $PtcManifestPath) -and
     (-not $PtcManifestPath -or -not (Test-Path -LiteralPath $PtcManifestPath -PathType Leaf))) {
-    throw "PTC-enabled wheel builds require JIUWENSWARM_PTC_V8_MANIFEST (see scripts/ptc_v8_release.py)."
+    throw "PTC-enabled wheel builds require JIUWENSWARM_PTC_V8_MANIFEST. Set JIUWENSWARM_PTC_ENABLED=0 for a regular wheel (see scripts/ptc_v8_release.py)."
 }
 
 uv sync --all-extras
