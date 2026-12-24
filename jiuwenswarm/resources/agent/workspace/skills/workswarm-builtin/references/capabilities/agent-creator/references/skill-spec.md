@@ -72,3 +72,12 @@ Use `assets/{template}` for fixed deliverables.
 ```
 
 Include only decisions that affect the outcome. Point to detailed material with `@references/xxx.md`. When a tool is required, specify when to call it, the call order and prohibited actions. Do not simulate code execution in the instructions. Scripts must run directly with `python3 scripts/xxx.py` and meet `@references/code-quality.md`.
+
+## Key constraints
+
+1. Name the entry file `SKILL.md` with exactly this capitalization.
+2. Set `name` to the exact skill directory name.
+3. State when to trigger the skill in `description`. A generic capability label is insufficient.
+4. Keep long lookup tables out of the main instructions. Link to details with `@references/xxx.md`.
+5. Scripts must run directly with `python3 scripts/xxx.py` and follow `@references/code-quality.md`.
+6. Omit README files, installation guides, changelogs and other documents unrelated to running the skill.

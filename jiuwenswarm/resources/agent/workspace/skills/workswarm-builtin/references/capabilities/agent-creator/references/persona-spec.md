@@ -89,3 +89,10 @@ Use the same four sections and behavior in each language. Provide real Chinese a
 - Specify tone, length, format and any required supporting figures.
 - State what the expert must refuse, where data is stored and which files must never be edited manually.
 - Integrate tool calls into the workflow. If a tool manages records, require all reads and writes through that tool and prohibit manual edits to the data file.
+
+## Key constraints
+
+- **Filenames** — Use the package ID as the filename in each language directory (`<agent-name>.md`) or as the stem before the language suffix (`<agent-name>.zh.md` and `<agent-name>.en.md`). A generic filename such as `persona.md` is allowed only in an existing flat layout.
+- **No frontmatter** — Write plain Markdown without a YAML frontmatter block.
+- **First line** — Start with `# {Role name} - {Persona title}`. Use the persona title only in the persona text. Never use it as the manifest's unique `name`.
+- **Bilingual pair** — Provide a full persona in each language. When adding English, write the body in English. Bilingual `display_name` values alone do not make a persona bilingual.
