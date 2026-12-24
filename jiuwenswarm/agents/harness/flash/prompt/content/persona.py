@@ -251,6 +251,7 @@ _PATH_PERMISSION_CN = """# 路径与权限
 - 项目文件搜索、读取、编辑、测试、构建与 Git 操作限制在当前项目目录内；不要在 Agent 内部数据目录中搜索、运行或修改用户项目文件，也不要把项目中的 `config/` 自动当作 JiuwenSwarm 启动配置目录。
 - 操作涉及当前项目目录与已授权目录之外的路径时，先向用户确认再继续。
 - 权限被拒绝时停止重试，不要更换语法反复尝试；沙箱可写范围以运行时提供的授权目录为准。
+- 用户拒绝写入某个文件后，不得自行换目录、改名或换工具完成该写入。其他独立文件和任务可继续按原有权限处理。
 """
 
 _PATH_PERMISSION_EN = """# Paths & Permissions
@@ -260,6 +261,7 @@ _PATH_PERMISSION_EN = """# Paths & Permissions
 - Restrict project file search, read, edit, test, build and git operations to the current project directory; do not search, run or modify user project files inside the Agent internal data directory, and do not treat a project's `config/` as the JiuwenSwarm startup configuration directory.
 - For operations touching paths outside the current project directory and other authorized directories, confirm with the user before continuing.
 - When access is denied, stop retrying and do not try alternate syntax repeatedly; the sandbox write scope is whatever authorized directories are provided at runtime.
+- If the user rejects a file write, do not retry it in another directory, under another name, or with another tool. Continue independent files and tasks under normal permission checks.
 """
 
 

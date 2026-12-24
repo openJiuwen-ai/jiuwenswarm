@@ -599,6 +599,7 @@ async def request_subagent_hosted_permission_confirmation(
         return PermissionConfirmResponse(
             approved=False,
             auto_confirm=False,
+            system_denial=True,
             feedback="[PERMISSION_DENIED] 子 Agent 权限审批超时",
         )
     except (SubagentApprovalCancelled, SubagentApprovalCapacityError) as exc:
@@ -613,6 +614,7 @@ async def request_subagent_hosted_permission_confirmation(
         return PermissionConfirmResponse(
             approved=False,
             auto_confirm=False,
+            system_denial=True,
             feedback="[PERMISSION_DENIED] 子 Agent 权限审批已取消或请求过多",
         )
     except Exception as exc:  # noqa: BLE001
@@ -629,6 +631,7 @@ async def request_subagent_hosted_permission_confirmation(
         return parsed
     return PermissionConfirmResponse(
         approved=False,
+        system_denial=True,
         auto_confirm=False,
         feedback="[PERMISSION_REJECTED] User rejected the request.",
     )
@@ -1013,8 +1016,6 @@ def build_permission_rail(
                     tool_call = getattr(req, "tool_call", None)
                     tool_name = str(getattr(tool_call, "name", "") or "").strip()
                     if is_routine_session_ask(result, tool_name):
-                        from openjiuwen.harness.security.models import PermissionConfirmResponse
-
                         return PermissionConfirmResponse(
                             approved=True,
                             auto_confirm=False,
@@ -1128,6 +1129,7 @@ def build_permission_rail(
                 return PermissionConfirmResponse(
                     approved=False,
                     auto_confirm=False,
+                    system_denial=True,
                     feedback=f"[PERMISSION_DENIED] {message}",
                 )
 
@@ -1144,6 +1146,7 @@ def build_permission_rail(
                 return PermissionConfirmResponse(
                     approved=False,
                     auto_confirm=False,
+                    system_denial=option_id not in _HOSTED_REJECT_LABELS,
                     feedback="[PERMISSION_REJECTED] User rejected the request.",
                 )
 
@@ -1151,6 +1154,7 @@ def build_permission_rail(
                 return PermissionConfirmResponse(
                     approved=False,
                     auto_confirm=False,
+                    system_denial=True,
                     feedback="[PERMISSION_REJECTED] Permission request was cancelled.",
                 )
             return None

@@ -182,6 +182,15 @@ def test_permission_reject_marks_feedback_as_permission_rejected():
     assert payload["feedback"] == "[PERMISSION_REJECTED] 用户拒绝"
 
 
+def test_unknown_permission_option_is_not_a_user_rejection():
+    interactive = JiuWenSwarm._build_interactive_input_from_answers(
+        "call_1", [{"selected_options": ["unknown-option"]}], "permission_interrupt",
+    )
+    payload = interactive.user_inputs["call_1"]
+    assert payload["approved"] is False
+    assert payload["system_denial"] is True
+
+
 def test_permission_reject_keeps_custom_feedback_with_prefix():
     interactive = JiuWenSwarm._build_interactive_input_from_answers(
         "call_1",

@@ -2589,6 +2589,8 @@ class JiuWenSwarm:
             if is_permission_interrupt:
                 feedback = f"[PERMISSION_REJECTED] {feedback}"
             confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
+            if is_permission_interrupt:
+                confirm_payload["system_denial"] = True
 
         interactive_input.update(request_id, confirm_payload)
         logger.info(
