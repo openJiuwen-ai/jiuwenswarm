@@ -58,12 +58,8 @@ def resolve_jiuwenbox_home(env: Mapping[str, str] | None = None) -> Path:
     path = _fallback_home()
     path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
-    if (
-        not stat.S_ISDIR(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or stat.S_IMODE(info.st_mode) != 0o700
-        or not _writable_directory(path)
-    ):
+    is_private_directory = stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+    if not is_private_directory or info.st_uid != os.geteuid() or not _writable_directory(path):
         raise PermissionError(f"Unsafe JiuwenBox fallback state directory: {path}")
     return path
 
