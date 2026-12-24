@@ -158,10 +158,12 @@ def localize_parsed_guard_payload(parsed: Any) -> Any:
 
 
 def _model_failure_reason(body: str) -> str:
-    text = re.sub(
+    stripped = re.sub(
         r"^(?:model (?:call|invoke) failed|模型调用失败)(?:\s*[,，]\s*(?:reason|原因))?\s*[:：]\s*",
         "",
         body,
         flags=re.I,
-    ).strip()
-    return text
+    )
+    if stripped == body:
+        return ""
+    return stripped.strip()
