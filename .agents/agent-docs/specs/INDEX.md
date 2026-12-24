@@ -20,6 +20,7 @@ generated: true
 | [agent-server](#module-agent-server) |
 | [extension-runtime](#module-extension-runtime) |
 | [extension-webui](#module-extension-webui) |
+| [extension-runtime](#module-extension-runtime) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -116,6 +117,7 @@ generated: true
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
+| [S_28_server-end](jiuwenswarm/extensions_v2/S_28_server-end.md) | S | Worker Server 结束事件 | y00841611 | — |
 
 <a id="module-extension-runtime"></a>
 
@@ -133,6 +135,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+| [S_28_server-end](jiuwenswarm/extensions_v2/S_28_server-end.md) | S | Worker Server 结束事件 | y00841611 | — |
 
 <a id="module-gateway-channel_manager-web"></a>
 

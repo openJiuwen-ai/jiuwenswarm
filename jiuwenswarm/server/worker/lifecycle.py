@@ -280,7 +280,28 @@ async def _start_worker_runtime(
         raise RuntimeError("Runtime construction did not publish its cleanup owner")
     from jiuwenswarm.extensions_v2.assembly import install_extensions
 
-    await install_extensions(server)
+    assembly = await install_extensions(server)
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        get_jiuwen_builtin_config, resolve_jiuwen_memory_mode,
+    )
+    from jiuwenswarm.common.config import get_config
+
+    from jiuwenswarm.common.memory_config import external_memory_enabled, uses_personal_memory_service
+
+    memory_host_config = await asyncio.to_thread(get_config)
+    memory_settings = get_jiuwen_builtin_config(memory_host_config)
+    if (uses_personal_memory_service() and not external_memory_enabled()
+            and resolve_jiuwen_memory_mode(memory_settings) == "local"
+            and memory_host_config.get("memory", {}).get("plugin", {}).get("enabled", True) is True
+            and memory_host_config.get("memory", {}).get("plugin", {}).get("default_enabled", True) is True
+            and assembly is not None
+            and any(r.package_id == "agent-memory" for r in assembly.manager.active_packages())):
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+        try:
+            await local_memory_service.prepare(memory_host_config, memory_settings)
+        except Exception as exc:
+            logger.warning("Local memory startup failed (%s)", type(exc).__name__)
     log_startup_stage("extensions_loaded")
     measurements.stage("extensions_v2_installed")
     runtime_bootstrap.bind_runtime_signals(server, signals)

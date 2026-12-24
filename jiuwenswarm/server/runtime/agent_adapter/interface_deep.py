@@ -3952,16 +3952,15 @@ class JiuWenSwarmDeepAdapter:
         self, request: AgentRequest
     ) -> AgentResponse | None:
         """Apply agent_template / plugin equipment for the upcoming turn."""
-        from jiuwenswarm.agents.harness.common.memory.plugin import (
-            MEMORY_PLUGIN_ID,
-            default_memory_plugins,
-        )
+        from jiuwenswarm.server.runtime.extension_package_manager import _RETIRED_AGENT_PLUGINS
 
         params = dict(request.params) if isinstance(request.params, dict) else {}
         external_binding = getattr(self, "_external_harness_binding", None)
         if external_binding is not None:
             plugin_names = params.get("plugin_names")
-            if plugin_names not in (None, [], [MEMORY_PLUGIN_ID]):
+            if plugin_names is not None and (not isinstance(plugin_names, list) or any(
+                not isinstance(item, str) or item not in _RETIRED_AGENT_PLUGINS for item in plugin_names
+            )):
                 return self._equipment_error_response(
                     request,
                     "External Harness agent_template does not support plugins",
@@ -4041,7 +4040,6 @@ class JiuWenSwarmDeepAdapter:
                 else ""
             )
         explicit_plugin_selection = "plugin_names" in params
-        saved_plugins = None
         try:
             saved_equipment = {}
             if request.session_id and (
@@ -4053,10 +4051,7 @@ class JiuWenSwarmDeepAdapter:
 
                 saved_equipment = get_session_equipment(request.session_id, cache_bust=True)
             if not explicit_plugin_selection:
-                params["plugin_names"] = default_memory_plugins(
-                    request.session_id, params, self._current_plugin_names(),
-                    saved_equipment=saved_equipment,
-                )
+                params["plugin_names"] = saved_equipment.get("plugin_names", self._current_plugin_names())
             agent_template_name = params.get("agent_template_name")
             if isinstance(agent_template_name, str) and agent_template_name.strip():
                 params["agent_template_name"] = equipment.resolve_equipment_runtime_id(
@@ -4069,6 +4064,7 @@ class JiuWenSwarmDeepAdapter:
                     if isinstance(item, str) and item.strip()
                     else item
                     for item in plugin_names
+                    if not isinstance(item, str) or item not in _RETIRED_AGENT_PLUGINS
                 ]
                 if request.session_id:
                     saved_plugins = saved_equipment.get("plugin_names")
@@ -4091,45 +4087,7 @@ class JiuWenSwarmDeepAdapter:
         if connector_error is not None:
             return self._equipment_error_response(request, connector_error)
 
-        selected_plugins = params["plugin_names"]
         non_fresh_turn = self._wants_attach_goal(params) or self._has_conflicting_inflight_turn(request.session_id)
-        mounted_plugins = self._current_plugin_names()
-        memory_selected_before = MEMORY_PLUGIN_ID in (mounted_plugins if saved_plugins is None else saved_plugins)
-        check_memory_selection = non_fresh_turn and explicit_plugin_selection and isinstance(selected_plugins, list)
-        if (
-            check_memory_selection
-            and memory_selected_before != (MEMORY_PLUGIN_ID in selected_plugins)
-            and equipment.is_plugin_allowed(MEMORY_PLUGIN_ID)
-        ):
-            return self._equipment_error_response(
-                request, "equipment change rejected at non-fresh turn: plugin set changed",
-            )
-        keep_memory_binding = False
-        if isinstance(selected_plugins, list) and MEMORY_PLUGIN_ID in selected_plugins:
-            from jiuwenswarm.server.runtime.managed_memory_http import (
-                bundled_memory_available,
-            )
-
-            try:
-                config = self._config_base_cache or get_config()
-                memory_available = bundled_memory_available(config)
-            except ValueError as exc:
-                return self._equipment_error_response(request, str(exc))
-            if non_fresh_turn:
-                keep_memory_binding = MEMORY_PLUGIN_ID in mounted_plugins
-                if not keep_memory_binding:
-                    params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-            elif not memory_available:
-                from jiuwenswarm.server.runtime.managed_memory_http import (
-                    bundled_memory_unavailable_reason,
-                )
-
-                params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-                logger.warning(
-                    "Agent Memory is unavailable (%s); continuing the turn without memory",
-                    bundled_memory_unavailable_reason(config),
-                )
-
         # Rule3: can only load package at fresh turn(no peer in-flight turn / goal attached).
         # The current chat.send may already be reserved as busy for permission reload;
         # that self-reservation is not a conflicting turn.
@@ -4146,7 +4104,6 @@ class JiuWenSwarmDeepAdapter:
         try:
             async with get_plugin_runtime_manager(self).transition(
                 params, request.session_id or self._parent_session_id or "default",
-                keep_memory_binding=keep_memory_binding,
             ) as unchanged_runtime:
                 skip_plugin_mount = unchanged_runtime is True and not (
                     would_change or params["agent_template_name"] or app_package is not None
@@ -4171,7 +4128,7 @@ class JiuWenSwarmDeepAdapter:
         await asyncio.to_thread(save_session_equipment,
             request.session_id or "",
             agent_template_name=params.get("agent_template_name"),
-            plugin_names=selected_plugins,
+            plugin_names=params["plugin_names"],
             mcp=params.get("mcp"),
             **(
                 {"preset_mcp_applied": params.get("preset_mcp_applied")}
@@ -17789,32 +17746,7 @@ class JiuWenSwarmDeepAdapter:
     async def _prepare_speculative_rails(
         self, session_id: str, mode: str, project_dir: str | None,
     ) -> None:
-        """Mount default session Rails without opening a turn or saving equipment."""
-        if is_eval_mode():
-            return
-        from jiuwenswarm.agents.harness.common.memory.plugin import (
-            MEMORY_PLUGIN_ID,
-            memory_plugin_selected_by_default,
-        )
-        from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
-        from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
-
-        params = {"mode": mode, "plugin_names": [MEMORY_PLUGIN_ID]}
-        try:
-            if not memory_plugin_selected_by_default(params) or not managed_memory_http.status()["running"]:
-                return
-            with use_plugins([MEMORY_PLUGIN_ID]):
-                manager = self.get_plugin_runtime_manager()
-                async with manager.transition(params, session_id) as unchanged:
-                    if not unchanged:
-                        await self._load_plugins_for_request(params)
-                binding = manager.bindings.get(MEMORY_PLUGIN_ID)
-                for rail in binding.runtime.resources if binding else ():
-                    prepare_provider = getattr(rail, "prepare_provider", None)
-                    if callable(prepare_provider):
-                        await prepare_provider()
-        except Exception:
-            logger.debug("Optional memory Rail prewarm failed: session_id=%s", session_id, exc_info=True)
+        """Allow profiles to preload their session resources."""
 
     async def prepare_kernel(self, *, config_base: dict[str, Any] | None = None) -> Any:
         """Prepare shared model resources without an artificial session/Agent."""
@@ -21987,6 +21919,7 @@ class JiuWenSwarmDeepAdapter:
             names.extend(name for name in selected if isinstance(name, str))
         return list(dict.fromkeys(
             equipment.resolve_equipment_runtime_id("plugin_packages", name) for name in names
+            if name not in equipment._RETIRED_AGENT_PLUGINS
         ))
 
     async def _process_stream_with_plugin_reservation(
@@ -27126,23 +27059,12 @@ class JiuWenSwarmDeepAdapter:
 
     def get_plugin_runtime_host(self) -> PluginRuntimeHost:
         """Expose a fresh dependency snapshot without exposing adapter internals."""
-        from jiuwenswarm.agents.harness.common.memory.plugin import host_memory_context
         from jiuwenswarm.server.runtime.agent_adapter.plugin_runtime import (
             PluginRuntimeHost,
         )
 
         active_config = getattr(self, "_active_code_config", None)
         config = active_config() if callable(active_config) else self._config_base_cache or get_config()
-        builder = getattr(self._instance, "system_prompt_builder", None)
-        unified_memory_prompt = (
-            deprecate_mode(getattr(self, "_session_instance_mode", None))
-            in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_CODE_NORMAL)
-            and getattr(self, "_session_instance_agent_definition", None) is None
-            and not getattr(self, "_custom_code_spec_active", False)
-            and self._client_app_package(self._parent_session_id) is None
-            and builder is not None
-            and builder.has_section("agent_role")
-        )
         return PluginRuntimeHost(
             instance=self._instance,
             loaded_plugins=self._loaded_plugins,
@@ -27152,13 +27074,7 @@ class JiuWenSwarmDeepAdapter:
             config=config,
             has_conflicting_turn=self._has_conflicting_inflight_turn,
             wants_attach_goal=self._wants_attach_goal,
-            memory_context=host_memory_context(
-                config,
-                agent_name=getattr(self, "_agent_name", None),
-                project_dir=getattr(self, "_memory_project_dir", None) or getattr(self, "_project_dir", None),
-                sdk_media_globals=self._jiuwen_memory_media_globals,
-                unified_memory_prompt=unified_memory_prompt,
-            ),
+            project_dir=getattr(self, "_memory_project_dir", None) or getattr(self, "_project_dir", None),
         )
 
 

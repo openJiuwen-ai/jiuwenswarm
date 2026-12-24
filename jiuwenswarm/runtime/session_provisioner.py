@@ -1057,18 +1057,6 @@ class RuntimeSessionProvisioner:
             session_created = not metadata_exists
             if session_created:
                 created_id = session_id
-                from jiuwenswarm.agents.harness.common.memory.plugin import (
-                    MEMORY_PLUGIN_ID,
-                    memory_plugin_selected_by_default,
-                )
-
-                memory_params = {**params, "mode": canonical_mode}
-                initial_equipment = (
-                    {"session_equipment": {"plugin_names": [MEMORY_PLUGIN_ID]}}
-                    if not is_single_use_evaluation(canonical_mode)
-                    and execution_profile == "default" and (not is_swarm or resolved.is_team)
-                    and memory_plugin_selected_by_default(memory_params) else {}
-                )
                 permission_selection = None
                 if not explicit_tui_session and permission_session:
                     from jiuwenswarm.common.config import get_config
@@ -1130,7 +1118,6 @@ class RuntimeSessionProvisioner:
                         npc_member_sessions=member_sessions,
                         npc_session=npc_session,
                         permission_selection=permission_selection,
-                        **initial_equipment,
                     )
                     if member_sessions:
                         leader_user_id = str(provision_input.user_id or "").strip()

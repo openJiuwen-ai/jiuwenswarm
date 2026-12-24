@@ -32,7 +32,7 @@ Deploy a separate Agent Memory HTTP service with persistent storage for each bus
 
 Bind each key on the server to a regular user with `org=group_id` and `user=tenant_key`. Limit each user to their own data. Keep credentials out of sessions, plugin settings and container template values. Use protected transport and production authentication. Provision the identity and key file before initializing a new tenant workspace.
 
-The shared `profile/` volume must support file locking across Pods so that only one Pod installs `agent-memory-plugin` when a configured tenant workspace is initialized. To keep tenant keys unambiguous, group, bot and user IDs must not contain `::` or start or end with `:`.
+To keep tenant keys unambiguous, group, bot and user IDs must not contain `::` or start or end with `:`.
 
 New single-agent Work and Code sessions follow `memory.plugin.default_enabled`. Existing opt-outs and uninstalls are preserved. Missing credentials or tenant identity disable the integration. If credentials become unavailable after the initial check, the turn continues without memory and the session keeps its plugin selection. Sessions for the same tenant and project can recall memories across Pods after writeback completes. Explicit project keys depend on the path, so use consistent mount paths across Pods. Team sessions, automated service deployment and Manager Web credential management are outside this integration.
 

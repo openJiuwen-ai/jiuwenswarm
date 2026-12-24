@@ -1,31 +1,21 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Fresh memory Rail/Provider per Team responder; coordinates come from the entry."""
+"""Bind each Team member's trusted coordinates to the memory system plugin."""
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
-from dataclasses import replace
-from types import SimpleNamespace
 from typing import Any
 
 from agent_gateway.common.mode_matrix import is_code_profile_mode
 from openjiuwen.agent_teams.harness.manifest import ElementKind, harness_element
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import _initial_sdk_media_globals
-from jiuwenswarm.agents.harness.common.memory.plugin import (
-    MEMORY_PLUGIN_ID,
-    host_memory_context,
-    team_memory_plugin_enabled,
-)
 from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import MemoryForbiddenRail
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.common.team_memory_binding import (
     resolve_expert_memory_subject,
     uses_jiuwen_team_memory,
 )
-from jiuwenswarm.extensions.sdk.plugin_runtime import PluginRuntimeServices
 
 logger = logging.getLogger(__name__)
 
@@ -45,84 +35,72 @@ def _team_identity(ctx: SwarmBuildContext) -> tuple[str, dict[str, str]]:
     }
 
 
-def _build_plugin_rail(ctx: SwarmBuildContext, agent: Any, enabled: Callable[[], bool]) -> Any:
-    from openjiuwen.harness.manifest.meta_elements import _load_class_from_file
-    from jiuwenswarm.server.runtime import extension_package_manager as packages
+class TeamMemoryMount(DeepAgentRail):
+    """Bind trusted member coordinates for the system memory extension."""
 
-    package = packages.resolve_plugin_runtime_dir(MEMORY_PLUGIN_ID).resolve()
-    manifest = packages.read_package_manifest(package) or {}
-    entry, = manifest["rails"]
-    path = (package / entry["file"]).resolve()
-    if not path.is_relative_to(package):
-        raise ValueError("Plugin Rail must stay inside the package")
-    factory = _load_class_from_file(path, entry["class"], package_root=package)
-    config = ctx.config or {}
-    options = config.get("plugins", {}).get(MEMORY_PLUGIN_ID, {})
-    host = host_memory_context(config, agent_name=ctx.member_name, project_dir=ctx.project_dir,
-                               sdk_media_globals=_initial_sdk_media_globals)
-    subject, binding = _team_identity(ctx)
-    host = replace(host, team_project=ctx.memory_project, team_agent=subject,
-                   team_enabled=enabled, team_binding=binding)
-    runtime = PluginRuntimeServices(
-        plugin_id=MEMORY_PLUGIN_ID, session_id=ctx.session_id, member_card_id=str(agent.card.id),
-        profile="team", services={"memory_context": host}, host_config=config,
-        package_config=packages.read_plugin_package_config(package), options=options,
-    )
-    runtime = runtime.with_options(factory.prepare_plugin_context(runtime))
-    return factory.from_plugin_context(params={}, context=SimpleNamespace(extras={"plugin_runtime": runtime}))
-
-
-class TeamMemoryPluginMount(DeepAgentRail):
     def __init__(self, context: SwarmBuildContext) -> None:
         super().__init__()
         self._context = context
-        self._rail: Any = None
-        self._lock = asyncio.Lock()
-        self._close_pending = False
 
-    def _enabled(self) -> bool:
-        return team_memory_plugin_enabled(self._context.session_id, self._context.config or {})
+    def init(self, agent: Any) -> None:
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import bind_team_memory_agent
+
+        bind_team_memory_agent(agent, self._context)
+
+    def uninit(self, agent: Any) -> None:
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import unbind_team_memory_agent
+
+        unbind_team_memory_agent(agent)
 
     async def before_invoke(self, ctx: Any) -> None:
-        async with self._lock:
-            try:
-                if not self._enabled():
-                    await self._close_rail()
-                    return
-                if self._close_pending or getattr(self._rail, "closing", False):
-                    await self._close_rail()
-                    if self._rail is not None or not self._enabled():
-                        return
-            except Exception as exc:
-                logger.warning("[TeamMemory] plugin selection failed: %s", type(exc).__name__)
-                return
-            try:
-                if self._rail is None or self._rail.closed:
-                    self._rail = _build_plugin_rail(self._context, ctx.agent, self._enabled)
-                if ctx.agent not in self._rail.attached_agents:
-                    await ctx.agent.register_rail(self._rail)
-            except Exception as exc:
-                logger.warning("[TeamMemory] plugin attachment failed: %s", type(exc).__name__)
-                await self._close_rail()
-                return
-            rail = self._rail
-        await rail.before_invoke(ctx)
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import begin_team_memory_turn
 
-    async def _close_rail(self) -> None:
-        if self._rail is None:
+        active = getattr(ctx.agent, "active_round", None)
+        turn = getattr(active, "turn", None)
+        native_round = active if turn is not None and active.task is asyncio.current_task() else None
+        begin_team_memory_turn(ctx, native_round=native_round)
+        if native_round is None:
             return
-        self._close_pending = True
+        from openjiuwen.core.events.builtins.event_types.turn import TURN_START, TurnStartInput
+
+        # NativeHarness drives the task loop directly and skips DeepAgent's turn events.
+        # A continuation reuses the original turn and must not recall using its resume payload.
+        if native_round.turn_opened:
+            await self._notify(ctx, TURN_START, TurnStartInput(turn.turn_id, str(ctx.inputs.query)))
+
+    async def after_invoke(self, ctx: Any) -> None:
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import end_team_memory_turn
+
         try:
-            await self._rail.aclose()
-        except Exception as exc:
-            logger.warning("[TeamMemory] plugin cleanup failed: %s", type(exc).__name__)
-        else:
-            self._rail = None
-            self._close_pending = False
+            active = getattr(ctx.agent, "active_round", None)
+            turn = getattr(active, "turn", None)
+            result = getattr(ctx.inputs, "result", None)
+            if (
+                turn is not None and active.task is asyncio.current_task()
+                and isinstance(result, dict) and result.get("result_type") == "answer"
+                and isinstance(answer := result.get("output"), str) and answer.strip()
+            ):
+                from openjiuwen.core.events.builtins.event_types.turn import TURN_COMPLETE, TurnCompleteInput
+
+                await self._notify(ctx, TURN_COMPLETE, TurnCompleteInput(turn.turn_id, "completed", answer))
+        finally:
+            end_team_memory_turn(ctx)
+
+    @staticmethod
+    async def _notify(ctx: Any, event_type: str, payload: Any) -> None:
+        from openjiuwen.core.events import Event
+        from openjiuwen.core.runner import Runner
+
+        bus = Runner.get_extension_bus()
+        if bus is not None and ctx.session is not None:
+            try:
+                await bus.trigger(Event(event_type, payload), ctx.session)
+            except Exception:
+                logger.exception("[TeamMemory] dispatch failed for %s", event_type)
 
 
 @harness_element(kind=ElementKind.RAIL, name=TEAM_MEMORY,
-                 description="Jiuwen Team document memory with host-bound identity and coordinates.")
+                 description="Bind a Team member to the Agent Memory system extension.")
 def build_team_memory(_params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
     config = ctx.config or {}
     # Provider selection enables Team memory independently of legacy memory gates.
@@ -135,7 +113,5 @@ def build_team_memory(_params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
         return None
     if ctx.extras.get("team.memory_members_ready") is False:
         return None
-    rail = TeamMemoryPluginMount(ctx)
-    # code_agent is part of this responder, not a separate Team member.
-    ctx.extras["_coding_memory_rail"] = rail
+    rail = TeamMemoryMount(ctx)
     return [MemoryForbiddenRail(), rail]

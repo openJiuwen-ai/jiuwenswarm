@@ -5044,6 +5044,7 @@ def migrate_config_from_template(
         # 必须在 _deep_merge 之前执行，否则旧子节点会被静默丢弃而非迁移。
         _migrate_legacy_agent_submode_memory(user_data)
         _migrate_legacy_kv_cache_affinity_config(user_data)
+        legacy_memory_transport_migrated = _migrate_legacy_memory_transport(user_data)
         legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data)
         # team_observability / agent_observability（以及旧的两个 team/agent 开关）
         # -> observability.enabled
@@ -5090,6 +5091,8 @@ def migrate_config_from_template(
         if legacy_observability_migrated:
             changes += 1
         if legacy_symphony_migrated:
+            changes += 1
+        if legacy_memory_transport_migrated:
             changes += 1
 
         # Guard against an empty result overwriting a valid user config
@@ -5187,6 +5190,25 @@ def _get_agentos_model(models: dict[str, Any], name: str) -> dict[str, Any] | No
         if name in (entry_name, alias):
             return entry
     return None
+
+
+def _migrate_legacy_memory_transport(user_data: dict[str, Any]) -> bool:
+    """Switch the bundled Jiuwen memory connection to Worker-owned Local."""
+    memory = user_data.get("memory")
+    builtin = memory.get("builtin") if isinstance(memory, dict) else None
+    settings = builtin.get("jiuwen") if isinstance(builtin, dict) else None
+    if not isinstance(settings, dict):
+        return False
+
+    mode = settings.get("mode")
+    normalized = mode.strip().lower() if isinstance(mode, str) else ""
+    legacy_template_value = normalized.startswith("${jiuwen_memory_mode")
+    if normalized in {"sdk", "http"} or legacy_template_value:
+        settings["mode"] = "local"
+        settings["managed"] = True
+        return True
+
+    return False
 
 
 
