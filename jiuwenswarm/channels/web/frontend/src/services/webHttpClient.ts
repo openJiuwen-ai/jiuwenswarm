@@ -1594,7 +1594,11 @@ export class WebHttpClient {
             if (event.payload.cron_session_stream === true) {
               if (!resuming && !checkedHistory && event.payload.live_replay === true) {
                 checkedHistory = true;
-                if (await recovery) await waitForCronHistory(sessionId, controller.signal);
+                const recovered = await recovery;
+                // Refresh restores history even when metadata does not ask for it.
+                // Wait through that restore before classifying the replay.
+                const restoring = Boolean(useChatStore.getState().getRuntime(sessionId)?.isLoadingHistory);
+                if (recovered || restoring) await waitForCronHistory(sessionId, controller.signal);
                 if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
               }
               const decision = classifyCronLiveEvent(sessionId, event, resuming);
