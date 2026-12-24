@@ -3964,18 +3964,13 @@ class JiuWenSwarmDeepAdapter:
     _SKIP_EXTENSION_MODES: "frozenset[str]" = frozenset({"auto_harness"})
 
     @staticmethod
-    def _equipment_error_response(
-        request: AgentRequest, message: str, *, detail_key: str | None = None
-    ) -> AgentResponse:
+    def _equipment_error_response(request: AgentRequest, message: str) -> AgentResponse:
         """Build a terminal chat.error AgentResponse for equipment failures."""
-        payload: dict[str, str] = {"event_type": "chat.error", "error": message}
-        if isinstance(detail_key, str) and detail_key.strip():
-            payload["detail_key"] = detail_key.strip()
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=False,
-            payload=payload,
+            payload={"event_type": "chat.error", "error": message},
             metadata=request.metadata,
         )
 
@@ -4150,12 +4145,7 @@ class JiuWenSwarmDeepAdapter:
             if app_package is not None:
                 await self._load_client_app_template(app_package)
         except (ValueError, RuntimeError, AgentError, OSError, RsiError) as exc:
-            detail_key = getattr(exc, "detail_key", None)
-            return self._equipment_error_response(
-                request,
-                str(exc),
-                detail_key=detail_key if isinstance(detail_key, str) else None,
-            )
+            return self._equipment_error_response(request, str(exc))
         from jiuwenswarm.server.runtime.session.session_metadata import (
             save_session_equipment,
         )

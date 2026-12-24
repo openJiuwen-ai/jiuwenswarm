@@ -183,7 +183,6 @@ function getFriendlyErrorMessage(
       const pending = payload?.pending_connectors;
       if (Array.isArray(pending) && pending.length) return translate(key, { connectors: pending.join(', ') });
     }
-    if (payload?.detail_key) return translate(payload.detail_key);
   }
   if (code === 'AGENT_GROUP_MEMBER_NOT_FOUND' || code === 'AGENT_GROUP_TEMPLATE_INVALID' || code === 'AGENT_GROUP_MEMBER_INCOMPATIBLE' || code === 'AGENT_GROUP_MEMBER_AGENT_MD') {
     return translate('agentManagement.group.states.memberUnavailable');

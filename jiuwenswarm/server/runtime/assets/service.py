@@ -240,7 +240,7 @@ def export_asset(
 _ENTERPRISE_IMPORT_KINDS = frozenset({AssetKind.AGENT_TEMPLATE, AssetKind.AGENT_GROUP})
 
 
-def import_asset(params: Any, *, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+def import_asset(params: Any) -> dict[str, Any]:
     """执行 assets.import，返回 ``{kind, id, pending_connectors?}``。"""
     parsed = parse_import_params(params)
     staged_path = _resolve_upload_path(Path(parsed["path"]))
@@ -255,7 +255,7 @@ def import_asset(params: Any, *, metadata: dict[str, Any] | None = None) -> dict
                 "资产包必须为单层根目录结构（<id>/…）",
             )
         package_dir = work_dir / "unpacked" / extracted.root_name
-        kind = _resolve_import_kind(kind_hint, package_dir, metadata)
+        kind = _resolve_import_kind(kind_hint, package_dir)
         adapter = get_asset_adapter(kind)
         if adapter is None:
             # kind 显式给定但未注册（如预留的 plugin）：包本身合法，
@@ -391,7 +391,6 @@ def _resolve_upload_path(raw_path: Path) -> Path:
 def _resolve_import_kind(
     kind_hint: AssetKind | None,
     package_dir: Path,
-    metadata: dict[str, Any] | None,
 ) -> AssetKind:
     from jiuwenswarm.enterprise import is_enterprise
 

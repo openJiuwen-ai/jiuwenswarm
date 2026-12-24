@@ -75,11 +75,7 @@ async def handle_assets_import(ctx: RequestContext) -> None:
     """assets.import：从受控上传暂存导入资产包。"""
     request = ctx.request
     try:
-        payload = await asyncio.to_thread(
-            service.import_asset,
-            request.params or {},
-            metadata=request.metadata if isinstance(request.metadata, dict) else None,
-        )
+        payload = await asyncio.to_thread(service.import_asset, request.params or {})
     except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
         await _finish(ctx, "assets.import", False, converge_error_payload(exc))
         return

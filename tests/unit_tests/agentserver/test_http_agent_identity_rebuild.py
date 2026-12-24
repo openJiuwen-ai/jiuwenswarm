@@ -8,10 +8,8 @@ Gateway 到 AgentServer 的 REST 正文只有业务参数，模板引用走独�
 
 from __future__ import annotations
 
-import pytest
 from starlette.requests import Request
 
-from jiuwenswarm.server import agent_http_routes
 from jiuwenswarm.server.agent_http_routes import _rebuild_identity_from_headers
 
 _AGENT_ID = "EyMFedy4mZ0b8btF1gxJFjsq4FOl7Pj6m2EYP3Ecmu7"

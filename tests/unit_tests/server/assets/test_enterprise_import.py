@@ -112,10 +112,7 @@ def test_enterprise_import_allows_package_with_skills(
         "expert",
     )
     isolated_registry.register_asset_adapter(_FakeAdapter())
-    payload = service.import_asset(
-        {"path": zip_path.as_posix(), "kind": "agent_template"},
-        metadata={},
-    )
+    payload = service.import_asset({"path": zip_path.as_posix(), "kind": "agent_template"})
     assert payload["id"] == "expert"
 
 
