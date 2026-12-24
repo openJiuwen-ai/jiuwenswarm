@@ -29,6 +29,25 @@ files:
   - tests/unit_tests/server/jiuwenmate/test_web_private_chat.py
 designs: []
 design_note: 基于既有 Web 私聊与权限契约补录已实现的展示能力；本次展示旁路没有独立 D 文档，本文不作为事前设计批准记录。
+path_time: '14:29'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261202_1429_private-web-reasoning-and-tool-activity.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: private-web-reasoning-and-tool-activity
+path_date: '2026-12-02'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261202_1429_private-web-reasoning-and-tool-activity.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 5bda80d9d78ea959c45f18e780fd0d2b12b8ca18
+  migration_sha256: 2edccc6d507adf23a4856a2368a643994972b5e4556fa2b28d0080dc9f3f0526
+- migration_source: .agents/agent-docs/features/F_20261202_1429_private-web-reasoning-and-tool-activity.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 5bda80d9d78ea959c45f18e780fd0d2b12b8ca18
+  migration_sha256: 2edccc6d507adf23a4856a2368a643994972b5e4556fa2b28d0080dc9f3f0526
+migration_source: .agents/agent-docs/features/F_20261202_1429_private-web-reasoning-and-tool-activity.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 5bda80d9d78ea959c45f18e780fd0d2b12b8ca18
+migration_sha256: 2edccc6d507adf23a4856a2368a643994972b5e4556fa2b28d0080dc9f3f0526
 ---
 
 # Web 私聊原生思考、工具活动与审批等待展示

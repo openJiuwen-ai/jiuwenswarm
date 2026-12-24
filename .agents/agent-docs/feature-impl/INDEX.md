@@ -38,7 +38,9 @@ generated: true
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
+| [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
 | [jiuwenswarm/agents/harness/common/rails](#module-jiuwenswarm-agents-harness-common-rails) |
+| [jiuwenswarm/agents/harness/common/rails/interrupt](#module-jiuwenswarm-agents-harness-common-rails-interrupt) |
 | [jiuwenswarm/agents/harness/common/rails/permissions](#module-jiuwenswarm-agents-harness-common-rails-permissions) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
@@ -47,17 +49,22 @@ generated: true
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/desktop](#module-jiuwenswarm-channels-desktop) |
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
+| [jiuwenswarm/channels/process_cli](#module-jiuwenswarm-channels-process_cli) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
+| [jiuwenswarm/channels/web/frontend/src/applicationPlugins](#module-jiuwenswarm-channels-web-frontend-src-applicationPlugins) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
 | [jiuwenswarm/channels/web/frontend/src/features/trajectory](#module-jiuwenswarm-channels-web-frontend-src-features-trajectory) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/common/e2a](#module-jiuwenswarm-common-e2a) |
 | [jiuwenswarm/common/schema](#module-jiuwenswarm-common-schema) |
+| [jiuwenswarm/enterprise](#module-jiuwenswarm-enterprise) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
+| [jiuwenswarm/extensions/runtime_management_extension](#module-jiuwenswarm-extensions-runtime_management_extension) |
 | [jiuwenswarm/extensions/sdk](#module-jiuwenswarm-extensions-sdk) |
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
+| [jiuwenswarm/extensions/video_duplex/frontend](#module-jiuwenswarm-extensions-video_duplex-frontend) |
 | [jiuwenswarm/extensions_v2](#module-jiuwenswarm-extensions_v2) |
 | [jiuwenswarm/extensions_v2/webui](#module-jiuwenswarm-extensions_v2-webui) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
@@ -65,16 +72,25 @@ generated: true
 | [jiuwenswarm/resources/agent/workspace/plugins/agent_groups/designer](#module-jiuwenswarm-resources-agent-workspace-plugins-agent_groups-designer) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
 | [jiuwenswarm/resources/plugins/ttse](#module-jiuwenswarm-resources-plugins-ttse) |
+| [jiuwenswarm/resources/rea](#module-jiuwenswarm-resources-rea) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
+| [jiuwenswarm/runtime/session](#module-jiuwenswarm-runtime-session) |
+| [jiuwenswarm/runtime/tool_calls](#module-jiuwenswarm-runtime-tool_calls) |
 | [jiuwenswarm/server](#module-jiuwenswarm-server) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
+| [jiuwenswarm/server/front](#module-jiuwenswarm-server-front) |
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/management](#module-jiuwenswarm-server-management) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
+| [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
+| [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
+| [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
+| [jiuwenswarm/server/sandbox](#module-jiuwenswarm-server-sandbox) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
+| [mcpApps](#module-mcpApps) |
 | [model-management](#module-model-management) |
 | [observability](#module-observability) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
@@ -260,6 +276,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261027_1843_ttse-plugin-rail](F_20261027_1843_ttse-plugin-rail.md) | F | TTSE 以插件 Rail 接入主 Coding Agent | xinyang_bali | 无独立 D：用户确认执行 D:/files/自演进/方案/ttse适配code agent 中的外部适配方案，该资料没有仓内 D 标识。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
+| [F_20261117_2300_conflict-free-tool-registry](F_20261117_2300_conflict-free-tool-registry.md) | F | 内置工具声明式自发现注册表与文档索引无冲突合并机制 | zhuxiangju | 无独立 D：架构级消除多分支并行开发工具与文档时的中心注册表及索引冲突热点。 |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | Swarm 单工具超时配置接入 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分及会话最终确认实施；旧未提交提案不作为本次提交内容。 |
 
 <a id="module-jiuwenswarm-agents-harness-common"></a>
@@ -282,6 +299,14 @@ generated: true
 | [F-20261118-1150-team-document-memory](F_20261118_1150_team-document-memory.md) | F | Team 接入 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据 D-20261113-2017-jiuwen-memory-team-upgrade 及已确认的跨仓 Team 方案。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
 
+<a id="module-jiuwenswarm-agents-harness-common-prompt"></a>
+
+## jiuwenswarm/agents/harness/common/prompt
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
+
 <a id="module-jiuwenswarm-agents-harness-common-rails"></a>
 
 ## jiuwenswarm/agents/harness/common/rails
@@ -291,7 +316,17 @@ generated: true
 | [F-20261107-1700-coding-document-memory](F_20261107_1700_coding-document-memory.md) | F | Coding 接入 agent-memory 文档记忆 | Wang Tao | 无独立 D：依据已确认的跨仓 Coding 文档记忆方案；无独立仓内 D 文档。 |
 | [F_20261027_2015_bilingual-progressive-tool-discovery](F_20261027_2015_bilingual-progressive-tool-discovery.md) | F | 中英文渐进式工具发现 | MengHan18 | 无独立 D：针对 Issue 5615 后续扩展的已确认实现，未建立独立仓内设计编号 |
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
+| [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
+| [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
+
+<a id="module-jiuwenswarm-agents-harness-common-rails-interrupt"></a>
+
+## jiuwenswarm/agents/harness/common/rails/interrupt
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_0808_swarm-shield-cutover](F_20261204_0808_swarm-shield-cutover.md) | F | JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾） | GYHHelloworld | 无独立 D：方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计， 本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-rails-permissions"></a>
 
@@ -299,6 +334,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261204_0808_swarm-shield-cutover](F_20261204_0808_swarm-shield-cutover.md) | F | JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾） | GYHHelloworld | 无独立 D：方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计， 本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。 |
 | [F_20261207_1125_always-on-tool-permissions](F_20261207_1125_always-on-tool-permissions.md) | F | 接入工具权限常驻组件 | NickFuryXXX | 无独立 D：沿用 OfficeAce 的常驻组件配置，并将相同组件选择语义接入本地 DLL 运行时。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
@@ -365,6 +401,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261103_1106_app-market-containers-and-editing](F_20261103_1106_app-market-containers-and-editing.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
+| [F_20261126_1110_presentation-team-companion](F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
+
+<a id="module-jiuwenswarm-channels-process_cli"></a>
+
+## jiuwenswarm/channels/process_cli
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_0808_swarm-shield-cutover](F_20261204_0808_swarm-shield-cutover.md) | F | JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾） | GYHHelloworld | 无独立 D：方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计， 本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。 |
 
 <a id="module-jiuwenswarm-channels-web"></a>
 
@@ -374,7 +419,9 @@ generated: true
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261130_1549_tool-undo-drawer](F_20261130_1549_tool-undo-drawer.md) | F | 工具撤销清单的摘要与命令详情 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [F_20261201_1515_enterprise-link-mtls](F_20261201_1515_enterprise-link-mtls.md) | F | 企业 full 部署的内部链路 mTLS | Haoqiang Wang | 无独立 D：根据已确认的企业 full、HTTP/SSE 和共用 19000 范围迁移 dev-stable 的链路能力。 |
+| [F_20261205_1817_user-backend-passthrough](F_20261205_1817_user-backend-passthrough.md) | F | 企业版 user-backend 的数据路径改为原样转发 | yechenzhen | 无独立 D：依据跨仓设计实施，设计在 agent-gateway 仓库 D-20261205-1646-enterprise-user-plane-auth（.agents/agent-docs/designs/active/D-20261205-1646-enterprise-user-plane-auth/design.md）及其二期实现计划 G2 到 G6、W1，本仓不另建设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
@@ -387,10 +434,28 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261116_1710_web-session-mode-switch](F_20261116_1710_web-session-mode-switch.md) | F | Web 会话内模式切换（mode.set / mode.get） | Yanqing-Shi | 无独立 D：无独立 D。本次在服务端新增 mode.set / mode.get，只受理 Web 通道，方案在开发会话中与用户确认，未单独立项设计。 |
 | [F_20261117_1730_diff-files-tool](F_20261117_1730_diff-files-tool.md) | F | 新增跨平台文件与文本结构化差异对比工具 (diff_files) | zhuxiangju | 无独立 D：新增基于标准库 difflib 的跨平台文件与文本差异比对工具 diff_files，无独立前置设计文档。 |
+| [F_20261119_1039_app-hub](F_20261119_1039_app-hub.md) | F | Hub 应用分发与本地安装实施 | kdgmpw | 无独立 D：设计输入为仓库外部的《App Hub 应用资产方案设计》与《App Hub 双仓实施方案》，未在 .agents/agent-docs/designs 建立 D 记录。 |
 | [F_20261121_0906_swarmchat-auto-reply](F_20261121_0906_swarmchat-auto-reply.md) | F | SwarmChat 群成员自动判断回复实施记录 | weichenhao | [D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D_20261120_1701_swarmchat-auto-reply/design.md) |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261126_1110_presentation-team-companion](F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
 | [F_20261129_2306_host-plugin-panel-auto-open](F_20261129_2306_host-plugin-panel-auto-open.md) | F | 宿主主动打开右侧栏插件页签与实时阶段信号自动唤起 | kusanagima | 无独立 D：对话内经全链路源码走读后确认的小范围协议信封与前端宿主导航演进，沿用既有 F_03 / F_06 / F_08 架构扩展，无独立 D 文档。 |
+| [F_20261202_1429_private-web-reasoning-and-tool-activity](F_20261202_1429_private-web-reasoning-and-tool-activity.md) | F | Web 私聊原生思考、工具活动与审批等待展示 | cycong_1 | 无独立 D：基于既有 Web 私聊与权限契约补录已实现的展示能力；本次展示旁路没有独立 D 文档，本文不作为事前设计批准记录。 |
+| [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261204_1022_session-hitt-toggle](F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
+| [F_20261204_1044_my-skills-batch-uninstall](F_20261204_1044_my-skills-batch-uninstall.md) | F | 我的技能批量卸载实施记录 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md) |
+| [F_20261204_1551_skills-list-page](F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](../designs/active/D_20261204_1537_skills-list-page/design.md) |
+| [F_20261207_0143_external-cli-history-and-hint-fixes](F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+| [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
+
+## jiuwenswarm/channels/web/frontend/src/applicationPlugins
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_1130_duplex-error-coverage](F_20261204_1130_duplex-error-coverage.md) | F | 补齐全双工错误展示入口与诊断详情 | yzdnh123 | 无独立 D：根据本次会话确认的分域状态诊断、普通用户原因说明和默认展开技术详情要求完善。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -399,6 +464,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261111_1755_team-leader-goal](F_20261111_1755_team-goal-config_team-leader-goal.md) | F | 调度模式领导目标驱动设置实施与验证 | alan_cheng | [D-20261111-1722-team-goal-config](../designs/active/D_20261111_1722_team-goal-config/design.md) |
+| [F_20261202_2305_vllm-omni-duplex-protocol](F_20261202_2305_vllm-omni-duplex-protocol.md) | F | vLLM-Omni Web 双工与服务端工具执行 | chickeyton | [D-20261202-2112-vllm-omni-duplex-protocol](../designs/proposals/D_20261202_2112_vllm-omni-duplex-protocol/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-trajectory"></a>
 
@@ -418,8 +484,17 @@ generated: true
 | [F_20261111_1755_team-leader-goal](F_20261111_1755_team-goal-config_team-leader-goal.md) | F | 调度模式领导目标驱动设置实施与验证 | alan_cheng | [D-20261111-1722-team-goal-config](../designs/active/D_20261111_1722_team-goal-config/design.md) |
 | [F_20261116_1710_web-session-mode-switch](F_20261116_1710_web-session-mode-switch.md) | F | Web 会话内模式切换（mode.set / mode.get） | Yanqing-Shi | 无独立 D：无独立 D。本次在服务端新增 mode.set / mode.get，只受理 Web 通道，方案在开发会话中与用户确认，未单独立项设计。 |
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261202_2305_vllm-omni-duplex-protocol](F_20261202_2305_vllm-omni-duplex-protocol.md) | F | vLLM-Omni Web 双工与服务端工具执行 | chickeyton | [D-20261202-2112-vllm-omni-duplex-protocol](../designs/proposals/D_20261202_2112_vllm-omni-duplex-protocol/design.md) |
+| [F_20261203_1735_macos-hopper-manual-configuration](F_20261203_1735_macos-hopper-manual-configuration.md) | F | macOS Hopper 改为手动下载与配置 | xiaotian077 | 无独立 D：这是 REA 安装页局部行为调整，目标是移除 macOS 上不可控的 Hopper 自动下载，不引入跨模块架构变更。 |
+| [F_20261204_1044_my-skills-batch-uninstall](F_20261204_1044_my-skills-batch-uninstall.md) | F | 我的技能批量卸载实施记录 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md) |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | Swarm 单工具超时配置接入 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分及会话最终确认实施；旧未提交提案不作为本次提交内容。 |
+| [F_20261204_1551_skills-list-page](F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](../designs/active/D_20261204_1537_skills-list-page/design.md) |
+| [F_20261204_1654_mcp-server-tls](F_20261204_1654_mcp-server-tls.md) | F | AgentServer 的 MCP 服务端证书配置 | hemxzp | 无独立 D：按公仓 issue 7795 确认的范围直接实施。 |
+| [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
+| [F_20261207_0143_external-cli-history-and-hint-fixes](F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
+| [F_20261209_1900_browser-query-deadlines](F_20261209_1900_browser-query-deadlines.md) | F | 通过用户配置调整浏览器整任务时限 | ShowHsiang | 无独立 D：两仓按已确认方案直接实施，无独立设计文档。 |
 | [F_20261212_1411_first-turn-performance](F_20261212_1411_first-turn-performance.md) | F | Normal、Code、Work 首轮性能优化 | kdgmpw | 无独立 D：按用户确认的十二项实测优化直接实施，沿用现有架构、部署、回执和持久化契约。 |
+| [F_20261212_1940_permission-policy-core-builtin-data](F_20261212_1940_permission-policy-core-builtin-data.md) | F | 控制面改读 core 新内置数据模块 | GYHHelloworld | 无独立 D：无独立 D：延续 F_20261204_0808_swarm-shield-cutover 的控制面只读保护语义，仅随 core 侧模块迁移改 import 目标。 |
 | [F_20261213_1744_first-turn-attribution](F_20261213_1744_first-turn-attribution.md) | F | 首轮配置复用、无项目目录扫描和性能归因 | kdgmpw | 无独立 D：按用户提供的分段归因方案直接实施，延续 F_20261212_1411_first-turn-performance，保留权限、检查点和框架装配顺序。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
 
@@ -432,6 +507,7 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1755_team-leader-goal](F_20261111_1755_team-goal-config_team-leader-goal.md) | F | 调度模式领导目标驱动设置实施与验证 | alan_cheng | [D-20261111-1722-team-goal-config](../designs/active/D_20261111_1722_team-goal-config/design.md) |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261207_0143_external-cli-history-and-hint-fixes](F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
 
 <a id="module-jiuwenswarm-common-e2a"></a>
 
@@ -448,7 +524,17 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261116_2021_local-req-method](F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
+| [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
+
+<a id="module-jiuwenswarm-enterprise"></a>
+
+## jiuwenswarm/enterprise
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261126_0957_enterprise-execution-guard](F_20261126_0957_enterprise-execution-guard.md) | F | 企业级执行护栏改为独立模板槽位 | hanjiahui | 无独立 D：2026-11-25 已确认的企业执行护栏配置方案。本仓没有对应 D 编号。 |
+| [F_20261130_enterprise-advanced-config](F_20261130_enterprise-advanced-config.md) | F | 企业级高级配置改为独立模板槽位（四开关） | hanjiahui | 无独立 D：2026-11 企业高级配置模板方案（Manager/Gateway/本仓三仓）；本仓无对应 D 编号。工作区设计说明见仓库外「高级配置企业配置设计」。 |
 
 <a id="module-jiuwenswarm-extensions-app_market"></a>
 
@@ -459,6 +545,16 @@ generated: true
 | [F_20261103_1106_app-market-containers-and-editing](F_20261103_1106_app-market-containers-and-editing.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
 | [F_20261103_1501_app-role-session](F_20261103_1501_app-role-session.md) | F | 保留基础系统提示的轻量 NPC 会话 | kdgmpw | [D-20261103-1444-app-role-session](../designs/active/D_20261103_1444_app-role-session/design.md) |
 | [F_20261116_2021_local-req-method](F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
+| [F_20261119_1039_app-hub](F_20261119_1039_app-hub.md) | F | Hub 应用分发与本地安装实施 | kdgmpw | 无独立 D：设计输入为仓库外部的《App Hub 应用资产方案设计》与《App Hub 双仓实施方案》，未在 .agents/agent-docs/designs 建立 D 记录。 |
+
+<a id="module-jiuwenswarm-extensions-runtime_management_extension"></a>
+
+## jiuwenswarm/extensions/runtime_management_extension
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_1044_my-skills-batch-uninstall](F_20261204_1044_my-skills-batch-uninstall.md) | F | 我的技能批量卸载实施记录 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md) |
+| [F_20261204_1551_skills-list-page](F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](../designs/active/D_20261204_1537_skills-list-page/design.md) |
 
 <a id="module-jiuwenswarm-extensions-sdk"></a>
 
@@ -475,6 +571,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261116_2021_local-req-method](F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
+| [F_20261202_2305_vllm-omni-duplex-protocol](F_20261202_2305_vllm-omni-duplex-protocol.md) | F | vLLM-Omni Web 双工与服务端工具执行 | chickeyton | [D-20261202-2112-vllm-omni-duplex-protocol](../designs/proposals/D_20261202_2112_vllm-omni-duplex-protocol/design.md) |
+
+<a id="module-jiuwenswarm-extensions-video_duplex-frontend"></a>
+
+## jiuwenswarm/extensions/video_duplex/frontend
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_1130_duplex-error-coverage](F_20261204_1130_duplex-error-coverage.md) | F | 补齐全双工错误展示入口与诊断详情 | yzdnh123 | 无独立 D：根据本次会话确认的分域状态诊断、普通用户原因说明和默认展开技术详情要求完善。 |
 
 <a id="module-jiuwenswarm-extensions_v2"></a>
 
@@ -508,6 +613,8 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
+| [F_20261207_1110_windows-dll-soft-delete](F_20261207_1110_windows-dll-soft-delete.md) | F | Windows DLL Guard 软删除接入 | NickFuryXXX | 无独立 D：沿用已核实的 OfficeAce 配置与小艺 Work 的子进程归档传递方式。 |
+| [F_20261209_1900_browser-query-deadlines](F_20261209_1900_browser-query-deadlines.md) | F | 通过用户配置调整浏览器整任务时限 | ShowHsiang | 无独立 D：两仓按已确认方案直接实施，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-resources-agent-workspace-plugins-agent_groups-designer"></a>
 
@@ -534,6 +641,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261027_1843_ttse-plugin-rail](F_20261027_1843_ttse-plugin-rail.md) | F | TTSE 以插件 Rail 接入主 Coding Agent | xinyang_bali | 无独立 D：用户确认执行 D:/files/自演进/方案/ttse适配code agent 中的外部适配方案，该资料没有仓内 D 标识。 |
 
+<a id="module-jiuwenswarm-resources-rea"></a>
+
+## jiuwenswarm/resources/rea
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261203_1735_macos-hopper-manual-configuration](F_20261203_1735_macos-hopper-manual-configuration.md) | F | macOS Hopper 改为手动下载与配置 | xiaotian077 | 无独立 D：这是 REA 安装页局部行为调整，目标是移除 macOS 上不可控的 Hopper 自动下载，不引入跨模块架构变更。 |
+
 <a id="module-jiuwenswarm-runtime"></a>
 
 ## jiuwenswarm/runtime
@@ -544,8 +659,27 @@ generated: true
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D_20261104_1141_npc-team-member-sessions/design.md) |
 | [F_20261116_1710_web-session-mode-switch](F_20261116_1710_web-session-mode-switch.md) | F | Web 会话内模式切换（mode.set / mode.get） | Yanqing-Shi | 无独立 D：无独立 D。本次在服务端新增 mode.set / mode.get，只受理 Web 通道，方案在开发会话中与用户确认，未单独立项设计。 |
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
+| [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
+| [F_20261204_0808_swarm-shield-cutover](F_20261204_0808_swarm-shield-cutover.md) | F | JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾） | GYHHelloworld | 无独立 D：方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计， 本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。 |
+| [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
 | [F_20261212_1411_first-turn-performance](F_20261212_1411_first-turn-performance.md) | F | Normal、Code、Work 首轮性能优化 | kdgmpw | 无独立 D：按用户确认的十二项实测优化直接实施，沿用现有架构、部署、回执和持久化契约。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
+
+<a id="module-jiuwenswarm-runtime-session"></a>
+
+## jiuwenswarm/runtime/session
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+
+<a id="module-jiuwenswarm-runtime-tool_calls"></a>
+
+## jiuwenswarm/runtime/tool_calls
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261202_2305_vllm-omni-duplex-protocol](F_20261202_2305_vllm-omni-duplex-protocol.md) | F | vLLM-Omni Web 双工与服务端工具执行 | chickeyton | [D-20261202-2112-vllm-omni-duplex-protocol](../designs/proposals/D_20261202_2112_vllm-omni-duplex-protocol/design.md) |
 
 <a id="module-jiuwenswarm-server"></a>
 
@@ -557,6 +691,9 @@ generated: true
 | [F_20261116_1710_web-session-mode-switch](F_20261116_1710_web-session-mode-switch.md) | F | Web 会话内模式切换（mode.set / mode.get） | Yanqing-Shi | 无独立 D：无独立 D。本次在服务端新增 mode.set / mode.get，只受理 Web 通道，方案在开发会话中与用户确认，未单独立项设计。 |
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 | [F_20261201_1515_enterprise-link-mtls](F_20261201_1515_enterprise-link-mtls.md) | F | 企业 full 部署的内部链路 mTLS | Haoqiang Wang | 无独立 D：根据已确认的企业 full、HTTP/SSE 和共用 19000 范围迁移 dev-stable 的链路能力。 |
+| [F_20261204_1044_my-skills-batch-uninstall](F_20261204_1044_my-skills-batch-uninstall.md) | F | 我的技能批量卸载实施记录 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md) |
+| [F_20261204_1551_skills-list-page](F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](../designs/active/D_20261204_1537_skills-list-page/design.md) |
+| [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
 
@@ -569,6 +706,15 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1755_team-leader-goal](F_20261111_1755_team-goal-config_team-leader-goal.md) | F | 调度模式领导目标驱动设置实施与验证 | alan_cheng | [D-20261111-1722-team-goal-config](../designs/active/D_20261111_1722_team-goal-config/design.md) |
 
+<a id="module-jiuwenswarm-server-front"></a>
+
+## jiuwenswarm/server/front
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+
 <a id="module-jiuwenswarm-server-jiuwenmate"></a>
 
 ## jiuwenswarm/server/jiuwenmate
@@ -576,6 +722,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261121_0906_swarmchat-auto-reply](F_20261121_0906_swarmchat-auto-reply.md) | F | SwarmChat 群成员自动判断回复实施记录 | weichenhao | [D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D_20261120_1701_swarmchat-auto-reply/design.md) |
+| [F_20261202_1429_private-web-reasoning-and-tool-activity](F_20261202_1429_private-web-reasoning-and-tool-activity.md) | F | Web 私聊原生思考、工具活动与审批等待展示 | cycong_1 | 无独立 D：基于既有 Web 私聊与权限契约补录已实现的展示能力；本次展示旁路没有独立 D 文档，本文不作为事前设计批准记录。 |
+| [F_20261204_0808_swarm-shield-cutover](F_20261204_0808_swarm-shield-cutover.md) | F | JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾） | GYHHelloworld | 无独立 D：方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计， 本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。 |
 
 <a id="module-jiuwenswarm-server-management"></a>
 
@@ -595,7 +743,9 @@ generated: true
 | [F_20261121_0906_swarmchat-auto-reply](F_20261121_0906_swarmchat-auto-reply.md) | F | SwarmChat 群成员自动判断回复实施记录 | weichenhao | [D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D_20261120_1701_swarmchat-auto-reply/design.md) |
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261130_1549_tool-undo-drawer](F_20261130_1549_tool-undo-drawer.md) | F | 工具撤销清单的摘要与命令详情 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | Swarm 单工具超时配置接入 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分及会话最终确认实施；旧未提交提案不作为本次提交内容。 |
+| [F_20261207_1110_windows-dll-soft-delete](F_20261207_1110_windows-dll-soft-delete.md) | F | Windows DLL Guard 软删除接入 | NickFuryXXX | 无独立 D：沿用已核实的 OfficeAce 配置与小艺 Work 的子进程归档传递方式。 |
 | [F_20261207_1125_always-on-tool-permissions](F_20261207_1125_always-on-tool-permissions.md) | F | 接入工具权限常驻组件 | NickFuryXXX | 无独立 D：沿用 OfficeAce 的常驻组件配置，并将相同组件选择语义接入本地 DLL 运行时。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 | [F_20261212_1411_first-turn-performance](F_20261212_1411_first-turn-performance.md) | F | Normal、Code、Work 首轮性能优化 | kdgmpw | 无独立 D：按用户确认的十二项实测优化直接实施，沿用现有架构、部署、回执和持久化契约。 |
@@ -616,8 +766,30 @@ generated: true
 | [F_20261103_1501_app-role-session](F_20261103_1501_app-role-session.md) | F | 保留基础系统提示的轻量 NPC 会话 | kdgmpw | [D-20261103-1444-app-role-session](../designs/active/D_20261103_1444_app-role-session/design.md) |
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D_20261104_1141_npc-team-member-sessions/design.md) |
 | [F_20261111_1755_team-leader-goal](F_20261111_1755_team-goal-config_team-leader-goal.md) | F | 调度模式领导目标驱动设置实施与验证 | alan_cheng | [D-20261111-1722-team-goal-config](../designs/active/D_20261111_1722_team-goal-config/design.md) |
+| [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
+| [F_20261202_1533_managed-chat-chrome](F_20261202_1533_managed-chat-chrome.md) | F | 外部 Chrome 按单 Agent 会话并行 | ShowHsiang | 无独立 D：用户明确选择每个会话独立进程和登录态，复用已有 SDK 实例机制，无独立设计文档。 |
+| [F_20261204_0808_swarm-shield-cutover](F_20261204_0808_swarm-shield-cutover.md) | F | JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾） | GYHHelloworld | 无独立 D：方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计， 本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。 |
+| [F_20261204_1022_session-hitt-toggle](F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
+| [F_20261205_1142_openjiuwen-security-jiuwenbox](F_20261205_1142_openjiuwen-security-jiuwenbox.md) | F | Swarm 本机 JiuwenBox 切换至 openjiuwen-security | NickFuryXXX | 无独立 D：本次按已确认的本地启动和调用范围迁移，沿用 sandbox 配置契约。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
+| [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
+
+<a id="module-jiuwenswarm-server-runtime-marketplace"></a>
+
+## jiuwenswarm/server/runtime/marketplace
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261119_1039_app-hub](F_20261119_1039_app-hub.md) | F | Hub 应用分发与本地安装实施 | kdgmpw | 无独立 D：设计输入为仓库外部的《App Hub 应用资产方案设计》与《App Hub 双仓实施方案》，未在 .agents/agent-docs/designs 建立 D 记录。 |
+
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 
@@ -627,7 +799,28 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1501_app-role-session](F_20261103_1501_app-role-session.md) | F | 保留基础系统提示的轻量 NPC 会话 | kdgmpw | [D-20261103-1444-app-role-session](../designs/active/D_20261103_1444_app-role-session/design.md) |
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D_20261104_1141_npc-team-member-sessions/design.md) |
+| [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
+| [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
+| [F_20261209_0920_committed-history-memory](F_20261209_0920_server-memory-optimization_committed-history-memory.md) | F | 已提交会话历史的读取峰值优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D_20261208_1641_server-memory-optimization/design.md) |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
+
+<a id="module-jiuwenswarm-server-runtime-skill"></a>
+
+## jiuwenswarm/server/runtime/skill
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_1044_my-skills-batch-uninstall](F_20261204_1044_my-skills-batch-uninstall.md) | F | 我的技能批量卸载实施记录 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md) |
+| [F_20261204_1551_skills-list-page](F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](../designs/active/D_20261204_1537_skills-list-page/design.md) |
+
+<a id="module-jiuwenswarm-server-sandbox"></a>
+
+## jiuwenswarm/server/sandbox
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261205_1142_openjiuwen-security-jiuwenbox](F_20261205_1142_openjiuwen-security-jiuwenbox.md) | F | Swarm 本机 JiuwenBox 切换至 openjiuwen-security | NickFuryXXX | 无独立 D：本次按已确认的本地启动和调用范围迁移，沿用 sandbox 配置契约。 |
 
 <a id="module-jiuwenswarm-server-supervisor"></a>
 
@@ -636,6 +829,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
+| [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 
 <a id="module-jiuwenswarm-server-worker"></a>
 
@@ -644,7 +839,18 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
+| [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261205_1142_openjiuwen-security-jiuwenbox](F_20261205_1142_openjiuwen-security-jiuwenbox.md) | F | Swarm 本机 JiuwenBox 切换至 openjiuwen-security | NickFuryXXX | 无独立 D：本次按已确认的本地启动和调用范围迁移，沿用 sandbox 配置契约。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [F_20261213_1744_first-turn-attribution](F_20261213_1744_first-turn-attribution.md) | F | 首轮配置复用、无项目目录扫描和性能归因 | kdgmpw | 无独立 D：按用户提供的分段归因方案直接实施，延续 F_20261212_1411_first-turn-performance，保留权限、检查点和框架装配顺序。 |
+
+<a id="module-mcpApps"></a>
+
+## mcpApps
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261211_1650_generic-host-oauth](F_20261211_1650_generic-host-oauth.md) | F | 声明式远程 MCP OAuth 与令牌生命周期 | DuHu | 无独立 D：维护者要求以原生 OAuth 为基础补齐通用能力；契约在 specs/mcpApps/host-oauth-lifecycle.md。 |
 
 <a id="module-model-management"></a>
 

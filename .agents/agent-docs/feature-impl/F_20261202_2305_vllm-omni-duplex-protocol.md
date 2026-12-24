@@ -21,6 +21,25 @@ files:
   - jiuwenswarm/common/multimodal_store.py
   - jiuwenswarm/channels/web/frontend/src/features/settings/modules/models/RealtimeModelDialog.tsx
   - jiuwenswarm/extensions/video_duplex/extension.py
+path_time: '23:05'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261202_2305_vllm-omni-duplex-protocol.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: vllm-omni-duplex-protocol
+path_date: '2026-12-02'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261202_2305_vllm-omni-duplex-protocol.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 1cb8aa9d8241b428d6b5f972f88f21367b6bf0b3
+  migration_sha256: 97e6ab13edcec6b8dcf07a99edead48042d709fbb583d7ea315b9b0cdbf1a558
+- migration_source: .agents/agent-docs/features/F_20261202_2305_vllm-omni-duplex-protocol.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 1cb8aa9d8241b428d6b5f972f88f21367b6bf0b3
+  migration_sha256: 97e6ab13edcec6b8dcf07a99edead48042d709fbb583d7ea315b9b0cdbf1a558
+migration_source: .agents/agent-docs/features/F_20261202_2305_vllm-omni-duplex-protocol.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 1cb8aa9d8241b428d6b5f972f88f21367b6bf0b3
+migration_sha256: 97e6ab13edcec6b8dcf07a99edead48042d709fbb583d7ea315b9b0cdbf1a558
 ---
 
 # vLLM-Omni Web 双工与服务端工具执行

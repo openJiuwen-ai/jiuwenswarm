@@ -38,6 +38,25 @@ files:
 designs: []
 design_note: 方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计，
   本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。
+path_time: 08:08
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261204_0808_swarm-shield-cutover.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: swarm-shield-cutover
+path_date: '2026-12-04'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261204_0808_swarm-shield-cutover.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 2dee56039f8d860e4d6f999f69b12dd18224f61e
+  migration_sha256: b10c9457382c4050d4dbfa69a98adb59f4c11d36d7d60c7ffbad5b223f569b91
+- migration_source: .agents/agent-docs/features/F_20261204_0808_swarm-shield-cutover.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 2dee56039f8d860e4d6f999f69b12dd18224f61e
+  migration_sha256: b10c9457382c4050d4dbfa69a98adb59f4c11d36d7d60c7ffbad5b223f569b91
+migration_source: .agents/agent-docs/features/F_20261204_0808_swarm-shield-cutover.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 2dee56039f8d860e4d6f999f69b12dd18224f61e
+migration_sha256: b10c9457382c4050d4dbfa69a98adb59f4c11d36d7d60c7ffbad5b223f569b91
 ---
 
 # JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾）

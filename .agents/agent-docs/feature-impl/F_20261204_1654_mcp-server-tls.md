@@ -10,6 +10,25 @@ files:
   - jiuwenswarm/common/mcp_config.py
 designs: []
 design_note: 按公仓 issue 7795 确认的范围直接实施。
+path_time: '16:54'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261204_1654_mcp-server-tls.md 的原日期；固定
+  Git 来源见 migration_revision / migration_blob。
+path_topic: mcp-server-tls
+path_date: '2026-12-04'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261204_1654_mcp-server-tls.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 65a0e08cb014355730c6dddc87b15a3f0f3dd204
+  migration_sha256: 5d6a9a79ecfdb31e6f845ebc655e95310bde3b5afa26e3a694a30b4af7d15b34
+- migration_source: .agents/agent-docs/features/F_20261204_1654_mcp-server-tls.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 65a0e08cb014355730c6dddc87b15a3f0f3dd204
+  migration_sha256: 5d6a9a79ecfdb31e6f845ebc655e95310bde3b5afa26e3a694a30b4af7d15b34
+migration_source: .agents/agent-docs/features/F_20261204_1654_mcp-server-tls.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 65a0e08cb014355730c6dddc87b15a3f0f3dd204
+migration_sha256: 5d6a9a79ecfdb31e6f845ebc655e95310bde3b5afa26e3a694a30b4af7d15b34
 ---
 
 # AgentServer 的 MCP 服务端证书配置

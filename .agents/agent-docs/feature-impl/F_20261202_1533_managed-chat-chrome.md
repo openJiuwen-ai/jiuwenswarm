@@ -8,6 +8,25 @@ title: 外部 Chrome 按单 Agent 会话并行
 type: F
 modules: [jiuwenswarm/server/runtime/agent_adapter]
 files: [jiuwenswarm/agents/harness/common/session_browser.py, jiuwenswarm/common/playwright_mcp_runtime.py, jiuwenswarm/resources/runtime/playwright-mcp/session-cwd.cjs, jiuwenswarm/server/handlers/ops.py, tests/integration/test_managed_chat_chrome.py, tests/unit_tests/agents/harness/test_managed_session_browser.py]
+path_time: '15:33'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261202_1533_managed-chat-chrome.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: managed-chat-chrome
+path_date: '2026-12-02'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261202_1533_managed-chat-chrome.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e494cc3a5bbefa32b61b41b518600c88664ecd7e
+  migration_sha256: 3e02984495373e143c11e8c3db248d0e4e6004f7572238a27dea2f0325ec2d54
+- migration_source: .agents/agent-docs/features/F_20261202_1533_managed-chat-chrome.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e494cc3a5bbefa32b61b41b518600c88664ecd7e
+  migration_sha256: 3e02984495373e143c11e8c3db248d0e4e6004f7572238a27dea2f0325ec2d54
+migration_source: .agents/agent-docs/features/F_20261202_1533_managed-chat-chrome.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: e494cc3a5bbefa32b61b41b518600c88664ecd7e
+migration_sha256: 3e02984495373e143c11e8c3db248d0e4e6004f7572238a27dea2f0325ec2d54
 ---
 
 # 外部 Chrome 按单 Agent 会话并行

@@ -12,6 +12,25 @@ files:
   - jiuwenswarm/channels/web/enterprise_backend.py
   - jiuwenswarm/channels/web/enterprise_catalog.py
   - tests/unit_tests/channels/web/test_web_enterprise_passthrough.py
+path_time: '18:17'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261205_1817_user-backend-passthrough.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: user-backend-passthrough
+path_date: '2026-12-05'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261205_1817_user-backend-passthrough.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 22325e4166f44a314872b925f95e0bbb2759dde4
+  migration_sha256: 19e7aacf9b1e6c9ddb2868faff9cb32ebf42161da098a8252b357f5e43aaad2a
+- migration_source: .agents/agent-docs/features/F_20261205_1817_user-backend-passthrough.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 22325e4166f44a314872b925f95e0bbb2759dde4
+  migration_sha256: 19e7aacf9b1e6c9ddb2868faff9cb32ebf42161da098a8252b357f5e43aaad2a
+migration_source: .agents/agent-docs/features/F_20261205_1817_user-backend-passthrough.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 22325e4166f44a314872b925f95e0bbb2759dde4
+migration_sha256: 19e7aacf9b1e6c9ddb2868faff9cb32ebf42161da098a8252b357f5e43aaad2a
 ---
 
 # 企业版 user-backend 的数据路径改为原样转发

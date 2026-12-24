@@ -22,6 +22,25 @@ files:
   - tests/unit_tests/runtime/test_client_execution.py
 designs: []
 design_note: 本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。
+path_time: '14:19'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261130_1419_ag-ui-host-execution.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: ag-ui-host-execution
+path_date: '2026-11-30'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261130_1419_ag-ui-host-execution.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: d11ba6502c4e67f16de5bd846220de52bc70c30b
+  migration_sha256: ac8ccaeb8e23d4f551ab8a99a970016b483aa57038b304ad1f2f518725fb15e3
+- migration_source: .agents/agent-docs/features/F_20261130_1419_ag-ui-host-execution.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: d11ba6502c4e67f16de5bd846220de52bc70c30b
+  migration_sha256: ac8ccaeb8e23d4f551ab8a99a970016b483aa57038b304ad1f2f518725fb15e3
+migration_source: .agents/agent-docs/features/F_20261130_1419_ag-ui-host-execution.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: d11ba6502c4e67f16de5bd846220de52bc70c30b
+migration_sha256: ac8ccaeb8e23d4f551ab8a99a970016b483aa57038b304ad1f2f518725fb15e3
 ---
 
 # AG-UI 应用调用与客户端工具恢复

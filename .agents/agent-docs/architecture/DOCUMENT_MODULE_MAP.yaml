@@ -637,7 +637,7 @@ documents:
         - app-market
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/B_20261124_1429_local-app-removal-and-conversion.md:
-    source_sha256: 12778de32d09c83fcaa4560948ae1dac3b7ddd526ed148d723a5e406256ed35f
+    source_sha256: 38ccd91a8bb68fbcdbf969461e2c856c88bc7743f62e3636bc162623544a17d8
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
@@ -1310,7 +1310,7 @@ documents:
       - enterprise-skills
       reason: 企业技能批量卸载的协议接缝设计部分。
   designs/active/D_20261204_1537_skills-list-page/design.md:
-    source_sha256: bfef6f21bb708ae987d6d6f33d938fa56a2df9782800ca27bfc1a13ac6754cd3
+    source_sha256: 43be3ace50fce21893533f21fefceec55b9261f1ed3a217b0e8b23fc75de6407
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1618,8 +1618,8 @@ documents:
         - enterprise-team
         - quota-management
         disposition: mapped
-  features/F_20261119_1039_app-hub.md:
-    source_sha256: 76b7f52455c3545c218a52c5e0353480363a52572f78ae93caae3bacddbead66
+  feature-impl/F_20261119_1039_app-hub.md:
+    source_sha256: 20d3c1459583a8ca1a187acd651d6edbd5528e033f826de8ec62f4fa31f1243e
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
@@ -1730,16 +1730,16 @@ documents:
         targets: &id016
         - memory-portal
         reason: 新增 memory-portal，父级 agent-server，承接 Swarm 记忆管理页面开关、服务绑定、授权链接获取和同源代理接入；Memory 业务自身保持外部归属。
-  features/F_20261126_0957_enterprise-execution-guard.md:
-    source_sha256: 8dad10f4787d902494fd2da4cf64744f761ca31d3453ea69385f010b1ce56a3a
+  feature-impl/F_20261126_0957_enterprise-execution-guard.md:
+    source_sha256: 9aa82d83df67944351955e624e5abacb007b745c9fd4272d85e38765234521bb
     references:
       jiuwenswarm/enterprise:
         disposition: mapped
         targets: &id015
         - enterprise-policy
         reason: 新增 enterprise-policy，父级 agent-server，承接企业策略模板读取、校验、生效配置套用和默认回退；执行护栏与高级配置两篇文档关联本模块。
-  features/F_20261126_1110_presentation-team-companion.md:
-    source_sha256: 271f52d90f0d8cb210956f59b1f483a9e57cc2a821d148a65acf4b4d91557e70
+  feature-impl/F_20261126_1110_presentation-team-companion.md:
+    source_sha256: 80e906375a50f4c59fdd764f978b8ec3769b736e4de058e0dbf171bd28dcfb7a
     references:
       jiuwenswarm/channels/desktop/electron:
         disposition: mapped
@@ -1766,8 +1766,8 @@ documents:
         disposition: mapped
         targets: *id014
         reason: 新增 extension-webui，父级 extension-runtime，承接插件界面的后端渲染协议、实例与槽位管理、前端宿主挂载及交互路由；现有公共 web-ui 关联保留。
-  features/F_20261130_1419_ag-ui-host-execution.md:
-    source_sha256: ac8ccaeb8e23d4f551ab8a99a970016b483aa57038b304ad1f2f518725fb15e3
+  feature-impl/F_20261130_1419_ag-ui-host-execution.md:
+    source_sha256: bde9ca34cba2d0a6f479a424a8582c53f837cd2731ea82d32f81ddb707afd011
     references:
       jiuwenswarm/runtime:
         disposition: mapped
@@ -1776,8 +1776,8 @@ documents:
         - session-management
         reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
           runtime 根目录视为单一全局别名。
-  features/F_20261130_enterprise-advanced-config.md:
-    source_sha256: d3ea1e370780b17ec84e65d9f1060cd63c5a15964e50eff9262965bb449d4432
+  feature-impl/F_20261130_enterprise-advanced-config.md:
+    source_sha256: ce3224b4f2d40d522bf6574ee90e025055597027734aca20b438a17255138d82
     references:
       jiuwenswarm/enterprise:
         disposition: mapped
@@ -1835,8 +1835,8 @@ documents:
         disposition: mapped
         targets: *id002
         reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
-  features/F_20261202_2305_vllm-omni-duplex-protocol.md:
-    source_sha256: 97e6ab13edcec6b8dcf07a99edead48042d709fbb583d7ea315b9b0cdbf1a558
+  feature-impl/F_20261202_2305_vllm-omni-duplex-protocol.md:
+    source_sha256: b6057a38f4f02476fa3f3683b0b335a91d551924ce57a3b44b8cef503cde3302
     references:
       jiuwenswarm/extensions/video_duplex:
         disposition: mapped
@@ -1864,8 +1864,8 @@ documents:
     - targets:
       - enterprise-access
       reason: 本仓企业登录态、联邦续期和过期退出；外仓身份中心仍保留外仓归属。
-  features/F_20261203_1735_macos-hopper-manual-configuration.md:
-    source_sha256: 5d96a472196d25c836929d6753f4606cd19cdb2e94f2bce1a8289296926ab82c
+  feature-impl/F_20261203_1735_macos-hopper-manual-configuration.md:
+    source_sha256: a6d1ae2c927979bc821961c122c35d670e19128d18bb783afd684cf3d54369c6
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1875,15 +1875,15 @@ documents:
         disposition: not-applicable
         targets: []
         reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
-  features/F_20261204_1022_session-hitt-toggle.md:
-    source_sha256: 7c79f9553dabf430af11643c884b09c0b14544c7f902c96f4c96af2bd8fe1998
+  feature-impl/F_20261204_1022_session-hitt-toggle.md:
+    source_sha256: c409bb576e323bf18a2c2832d9e7bd35a4272097a7c5da9a7f7f366ac0aa9927
     references: {}
     associations:
     - targets:
       - enterprise-team
       reason: 会话 HITT 开关与企业团队席位补充的契约接缝，公共会话开关保留。
-  features/F_20261204_1044_my-skills-batch-uninstall.md:
-    source_sha256: dfa70c2e80a63be93d3d0c482366483dc47f4fb11a6c4f023ec67471b57b0036
+  feature-impl/F_20261204_1044_my-skills-batch-uninstall.md:
+    source_sha256: c4d7a461b8ee5ce73bfbe6f91a28fa6533dfc995838143ade10c65edae9eef62
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1911,8 +1911,8 @@ documents:
         disposition: not-applicable
         targets: []
         reason: 本文是单工具超时配置，designer 目录为配置/模板载体；保留代码范围，功能关联由 agent-harness 承担，不为模板目录新增业务模块。
-  features/F_20261204_1551_skills-list-page.md:
-    source_sha256: 1cb5c9ccb3639862a5f10ec93e7df8ec84b9ce1aa06788b78d0d24133e6171c5
+  feature-impl/F_20261204_1551_skills-list-page.md:
+    source_sha256: 625b7259bb71dcf511b04ebe63614df836e50fc94ddea2fc87a2888243d5c2bc
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1928,8 +1928,8 @@ documents:
     - targets:
       - enterprise-skills
       reason: 分页契约中的企业候选集规则和 HTTP 接入部分。
-  features/F_20261204_1654_mcp-server-tls.md:
-    source_sha256: 5d6a9a79ecfdb31e6f845ebc655e95310bde3b5afa26e3a694a30b4af7d15b34
+  feature-impl/F_20261204_1654_mcp-server-tls.md:
+    source_sha256: bc95c0de95dc54c9173a659bcc3a805631940fa9eb18ffd84c57cc3419a14f90
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1941,8 +1941,8 @@ documents:
     - targets:
       - enterprise-policy
       reason: 企业模板和自定义连接器的 MCP TLS 配置套用；公共 MCP 能力保留。
-  features/F_20261205_0004_session-model-mode.md:
-    source_sha256: 9b2edc897b965bf134571e517d69365b9a41c8dde8dde62675aec80d23232ef3
+  feature-impl/F_20261205_0004_session-model-mode.md:
+    source_sha256: 17985db91edee4f8a4dfb1b44e1d5a09d251a70404ab100b985e8b937f03112f
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1965,15 +1965,15 @@ documents:
         - team-agent
         - session-management
         reason: 会话级 Leader 引擎选择，正文明确为 Team 配置与会话状态，可做文档级关联。
-  features/F_20261205_1817_user-backend-passthrough.md:
-    source_sha256: 19e7aacf9b1e6c9ddb2868faff9cb32ebf42161da098a8252b357f5e43aaad2a
+  feature-impl/F_20261205_1817_user-backend-passthrough.md:
+    source_sha256: e18d5fab79eb032f6479298ee13e567fa455b528b08d28392e0c1c8d2a8f91bf
     references: {}
     associations:
     - targets:
       - enterprise-access
       reason: 企业用户面认证归一、实例准入和 Gateway 认证交接。
-  features/F_20261207_0143_external-cli-history-and-hint-fixes.md:
-    source_sha256: 288435b5be6b0326af20fab3bcb0d1af5303cafcb997488a9b9c8226404801e5
+  feature-impl/F_20261207_0143_external-cli-history-and-hint-fixes.md:
+    source_sha256: b9a38b1944264577eb50b5eb2facd32e5ded92144e6d7ab54480d30e37d80608
     references:
       jiuwenswarm/common:
         disposition: mapped
