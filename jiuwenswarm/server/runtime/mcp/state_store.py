@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ _MCP_ROOT = "mcp"
 
 def _mcp_root() -> Path:
     """<workspace>/mcp/ — unified MCP data root."""
-    return get_workspace_dir() / _MCP_ROOT
+    return resolve_mcp_workspace_dir(get_workspace_dir) / _MCP_ROOT
 
 # Serialize all state.json mutations; reload reads are concurrent-safe (a
 # stale snapshot at worst yields a "not yet connected" result, which a retry

@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from jiuwenswarm.common.paths import get_workspace_dir
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 from jiuwenswarm.extensions.sdk.connector_source import (
     ConnectorCandidate,
     ConnectorRef,
@@ -68,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 
 def _mcp_root() -> Path:
-    return get_workspace_dir() / "mcp"
+    return resolve_mcp_workspace_dir(get_workspace_dir) / "mcp"
 
 
 def _builtin_root() -> Path:

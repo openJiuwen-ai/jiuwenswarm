@@ -14,9 +14,10 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import urlencode, urlsplit
 from urllib.request import parse_http_list, parse_keqv_list
 
@@ -27,6 +28,7 @@ import httpx
 from jiuwenswarm.common.mcp_oauth import McpOAuthError
 from jiuwenswarm.common.paths import get_workspace_dir
 from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
 
 _FLOW_TTL_S = 10 * 60
@@ -79,6 +81,8 @@ class OAuthFlow:
     created_at: float
     status: str = "pending"
     result: dict[str, Any] | None = None
+    workspace: str = ""
+    tenant_key: str = ""
 
 
 @dataclass
@@ -274,7 +278,9 @@ def load_oauth_credentials(name: str) -> OAuthCredentials | None:
     n = str(name or "").strip()
     if not n:
         return None
-    stored = CredentialStore(workspace_dir=get_workspace_dir()).get_all(n)
+    stored = CredentialStore(
+        workspace_dir=resolve_mcp_workspace_dir(get_workspace_dir)
+    ).get_all(n)
     access_token = stored.get("OAUTH_ACCESS_TOKEN", "")
     client_id = stored.get("OAUTH_CLIENT_ID", "")
     if not access_token or not client_id:
@@ -419,13 +425,34 @@ class OAuthFlowManager:
         time_fn: Callable[[], float] | None = None,
         http_client: Callable[[], httpx.Client] | None = None,
     ):
-        self._workspace_dir = workspace_dir if workspace_dir is not None else get_workspace_dir()
+        self._explicit_workspace = (
+            Path(workspace_dir) if workspace_dir is not None else None
+        )
         self._time_fn = time_fn or _current_time
         self._lock = threading.Lock()
-        self._flows: dict[str, OAuthFlow] = {}
+        self._flows_by_root: dict[str, dict[str, OAuthFlow]] = {}
         self._client_factory = http_client
-        self._flow_path = self._workspace_dir / "mcp" / "oauth_flows.json"
-        self._load_flows()
+        if self._explicit_workspace is not None:
+            self._load_flows()
+
+    @property
+    def _workspace_dir(self) -> Path:
+        if self._explicit_workspace is not None:
+            return self._explicit_workspace
+        return resolve_mcp_workspace_dir(get_workspace_dir)
+
+    @property
+    def _flow_path(self) -> Path:
+        return self._workspace_dir / "mcp" / "oauth_flows.json"
+
+    @property
+    def _flows(self) -> dict[str, OAuthFlow]:
+        key = str(self._workspace_dir)
+        bucket = self._flows_by_root.get(key)
+        if bucket is None:
+            bucket = {}
+            self._flows_by_root[key] = bucket
+        return bucket
 
     def _load_flows(self) -> None:
         try:
@@ -455,6 +482,8 @@ class OAuthFlowManager:
                         created_at=float(payload["created_at"]),
                         status=str(payload.get("status") or "pending"),
                         result=payload.get("result"),
+                        workspace=str(payload.get("workspace") or ""),
+                        tenant_key=str(payload.get("tenant_key") or ""),
                     )
                 except (KeyError, TypeError, ValueError) as exc:
                     logger.warning("[MCP OAuth] Skipping an invalid persisted flow (%s)", type(exc).__name__)
@@ -476,6 +505,8 @@ class OAuthFlowManager:
                     "created_at": flow.created_at,
                     "status": flow.status,
                     "result": flow.result,
+                    "workspace": flow.workspace,
+                    "tenant_key": flow.tenant_key,
                 }
                 for flow_id, flow in self._flows.items()
             },
@@ -485,8 +516,51 @@ class OAuthFlowManager:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
         tmp.replace(self._flow_path)
 
-    def _store(self) -> CredentialStore:
-        return CredentialStore(workspace_dir=self._workspace_dir)
+    def _store(self, workspace_dir: Path | None = None) -> CredentialStore:
+        return CredentialStore(workspace_dir=workspace_dir or self._workspace_dir)
+
+    def _bound_enterprise_tenant_key(self) -> str:
+        if self._explicit_workspace is not None:
+            return ""
+        from jiuwenswarm.common.edition import is_enterprise
+
+        if not is_enterprise():
+            return ""
+        try:
+            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+        except ImportError:
+            return ""
+        return str(TenantContext.current_tenant_key() or "").strip()
+
+    def _new_oauth_state(self) -> str:
+        nonce = secrets.token_urlsafe(32)
+        tenant_key = self._bound_enterprise_tenant_key()
+        if not tenant_key:
+            return nonce
+        return f"{tenant_key}.{nonce}"
+
+    def _tenant_key_from_state(self, state: str) -> str:
+        if self._explicit_workspace is not None:
+            return ""
+        from jiuwenswarm.common.edition import is_enterprise
+
+        if not is_enterprise():
+            return ""
+        tenant_key, separator, nonce = str(state or "").rpartition(".")
+        if not separator or not tenant_key or not nonce:
+            return ""
+        return tenant_key
+
+    @contextmanager
+    def _callback_tenant_scope(self, state: str) -> Iterator[None]:
+        tenant_key = self._tenant_key_from_state(state)
+        if not tenant_key:
+            yield
+            return
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+        with TenantContext.scoped(tenant_key):
+            yield
 
     def _client(self) -> httpx.Client:
         if self._client_factory is not None:
@@ -541,7 +615,7 @@ class OAuthFlowManager:
 
         provider = self._provider(n)
         flow_id = secrets.token_urlsafe(24)
-        state = secrets.token_urlsafe(32)
+        state = self._new_oauth_state()
         verifier, challenge = _make_pkce()
         redirect_uri = f"http://127.0.0.1:{port}/mcp/oauth/callback"
         if n == "canva" and not provider.get("package_oauth"):
@@ -577,6 +651,8 @@ class OAuthFlowManager:
             state=state,
             code_verifier=verifier,
             created_at=self._time_fn(),
+            workspace=str(self._workspace_dir),
+            tenant_key=self._bound_enterprise_tenant_key(),
         )
         store = self._store()
         with _grant_lock(store, n):
@@ -585,6 +661,7 @@ class OAuthFlowManager:
             stored["OAUTH_GENERATION"] = provider["generation"]
             store.replace_all(n, stored)
         with self._lock:
+            self._load_flows()
             self._prune_locked()
             self._flows[flow_id] = flow
             self._save_flows()
@@ -641,6 +718,10 @@ class OAuthFlowManager:
 
     def complete(self, query: dict[str, Any]) -> bool:
         """Validate the callback and exchange the authorization code for tokens."""
+        with self._callback_tenant_scope(str(query.get("state") or "")):
+            return self._complete_bound(query)
+
+    def _complete_bound(self, query: dict[str, Any]) -> bool:
         flow_id = str(query.get("flow") or "")
         state = str(query.get("state") or "")
         if flow_id:
@@ -706,7 +787,8 @@ class OAuthFlowManager:
 
     def _persist_grant(self, flow: OAuthFlow, body: dict[str, Any]) -> None:
         """Reject superseded callbacks while holding the credential lock."""
-        store = self._store()
+        workspace = Path(flow.workspace) if flow.workspace else self._workspace_dir
+        store = self._store(workspace)
         with _grant_lock(store, flow.name):
             existing = store.get_all(flow.name)
             generation = flow.provider.get("generation")

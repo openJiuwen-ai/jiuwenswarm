@@ -11,6 +11,7 @@ are not required for base readiness.
 from __future__ import annotations
 
 import copy
+import contextvars
 import json
 import hashlib
 import os
@@ -39,7 +40,7 @@ from urllib.parse import urlsplit
 
 import portalocker
 
-from jiuwenswarm.common.paths import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir, resolve_mcp_workspace_dir
 
 REA_PACKAGE_NAME = "rea-agents"
 REA_PACKAGE_VERSION = "6.8.0"
@@ -558,8 +559,20 @@ def _workspace_path(workspace: str | Path | None = None) -> Path:
     return Path(workspace).expanduser().resolve() if workspace is not None else get_workspace_dir()
 
 
+def _mcp_state_workspace(workspace: str | Path | None = None) -> Path:
+    """Return the workspace that owns ``mcp/state.json``.
+
+    Explicit workspaces stay as given so tests and callers can isolate a
+    directory. The default follows the MCP runtime: personal edition keeps
+    the process workspace, enterprise edition uses the bound tenant workspace.
+    """
+    if workspace is not None:
+        return Path(workspace).expanduser().resolve()
+    return resolve_mcp_workspace_dir(get_workspace_dir)
+
+
 def _state_file(workspace: str | Path | None = None) -> Path:
-    return _workspace_path(workspace) / "mcp" / "state.json"
+    return _mcp_state_workspace(workspace) / "mcp" / "state.json"
 
 
 _STATE_THREAD_LOCKS: dict[Path, threading.RLock] = {}
@@ -4071,7 +4084,7 @@ def install_managed_enhancements(
     """Install manifest-declared managed components and return their env."""
 
     workspace_path = _workspace_path(workspace)
-    record_env = _record_env(rea_mcp_record(workspace_path)) | (seed_env or {})
+    record_env = _record_env(rea_mcp_record(workspace)) | (seed_env or {})
     env: dict[str, str] = {}
     results: list[dict[str, Any]] = []
     selected = set(selected_ids) if selected_ids is not None else None
@@ -4935,7 +4948,7 @@ def enhanced_component_plan(
 
 
 def _persist_rea_env(
-    workspace_path: Path,
+    workspace: str | Path | None,
     component_env: dict[str, str],
 ) -> None:
     """Merge component environment without changing MCP connection state."""
@@ -4949,7 +4962,7 @@ def _persist_rea_env(
             return
         record["env"] = _record_env(record) | component_env
 
-    _update_state(workspace_path, update)
+    _update_state(workspace, update)
 
 
 def persist_detected_component_env(
@@ -4984,7 +4997,7 @@ def persist_detected_component_env(
         if value is not None
     }
     if component_env:
-        _persist_rea_env(_workspace_path(workspace), component_env)
+        _persist_rea_env(workspace, component_env)
     return component_env
 
 
@@ -5033,7 +5046,7 @@ def _install_enhanced_components(
     """Install enhanced components without changing base installation semantics."""
 
     workspace_path = _workspace_path(workspace)
-    record = rea_mcp_record(workspace_path)
+    record = rea_mcp_record(workspace)
     if not record:
         raise RuntimeError("请先完成基础 REA 安装和 MCP 验证")
     runtime = resolve_node_runtime(str(record.get("command") or ""))
@@ -5159,7 +5172,7 @@ def _install_enhanced_components(
     for component_id, (component_env, version) in live_available.items():
         component = _manifest_components()[component_id]
         managed_env.update(component_env)
-        _persist_rea_env(workspace_path, component_env)
+        _persist_rea_env(workspace, component_env)
         result = {
             "id": component_id,
             "label": str(component.get("display_name") or component_id),
@@ -5244,8 +5257,9 @@ def _install_enhanced_components(
         ) as executor:
             futures = {
                 executor.submit(
+                    contextvars.copy_context().run,
                     install_managed_enhancements,
-                    workspace_path,
+                    workspace,
                     parallel_progress if progress_callback is not None else None,
                     [component_id],
                     record_env | managed_env,
@@ -5293,7 +5307,7 @@ def _install_enhanced_components(
                 }
                 managed_env.update(component_env)
                 if component_env:
-                    _persist_rea_env(workspace_path, component_env)
+                    _persist_rea_env(workspace, component_env)
                 component_results = [
                     item
                     for item in phase_result.get("results", [])
@@ -5445,7 +5459,7 @@ def _install_enhanced_components(
         "env": installed_env,
         "plan": plan,
         "results": results,
-        "scan": scan_rea_setup(workspace_path),
+        "scan": scan_rea_setup(workspace),
         "summary": {
             "installed": sum(item.get("state") == "installed" for item in results),
             "reused": sum(item.get("state") == "reused" for item in results),
@@ -5701,7 +5715,7 @@ def install_rea_base(
         raise RuntimeError("REA 要求 macOS 12 或更高版本")
     _report_progress(progress_callback, "node_npx", 3, "检查或准备兼容的 Node.js")
     workspace_path = _workspace_path(workspace)
-    record = rea_mcp_record(workspace_path)
+    record = rea_mcp_record(workspace)
     preferred_node = str(record.get("command") or "") if record else None
 
     def node_download_progress(fraction: float, detail: dict[str, Any]) -> None:
@@ -5767,10 +5781,10 @@ def install_rea_base(
                     record["env"][key] = value
         payload.setdefault("mcp", {})[REA_MCP_NAME] = record
 
-    _update_state(workspace_path, update)
+    _update_state(workspace, update)
     _raise_if_cancelled(cancel_check)
     _report_progress(progress_callback, "base_snapshot", 84, "正在生成基础环境快照")
-    scan = scan_rea_setup(workspace_path)
+    scan = scan_rea_setup(workspace)
     scan["enhanced_install_results"] = []
     return scan
 
@@ -5783,9 +5797,9 @@ def reset_rea_setup(workspace: str | Path | None = None) -> dict[str, Any]:
     def update(payload: dict[str, Any]) -> Any:
         return payload.get("mcp", {}).pop(REA_MCP_NAME, None)
 
-    removed_record = _update_state(workspace_path, update)
+    removed_record = _update_state(workspace, update)
 
-    for backup in (workspace_path / "mcp").glob("state.json.rea-setup-*.bak"):
+    for backup in _state_file(workspace).parent.glob("state.json.rea-setup-*.bak"):
         backup.unlink(missing_ok=True)
 
     managed_root = workspace_path / "rea"
