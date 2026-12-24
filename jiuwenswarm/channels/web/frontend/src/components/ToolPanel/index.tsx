@@ -577,8 +577,7 @@ export function ToolPanel({
               content: <AppMarketSessionPreview key={`${resolvedSessionId}:${appMarketPreview.instanceId}`}
                 sessionId={resolvedSessionId} preview={appMarketPreview} />,
             } : undefined}
-            resolveActiveTab={(tab, count, review) => {
-              if (tab === 'artifacts' && count > 0) return 'artifacts';
+            resolveActiveTab={(tab, review) => {
               if (tab === 'browser') return showBrowserTab ? 'browser' : 'planning';
               if (isTeam) return tab === 'review' && !review ? 'planning' : tab;
               if (tab === 'subagents' && subagentCount > 0) return 'subagents';
