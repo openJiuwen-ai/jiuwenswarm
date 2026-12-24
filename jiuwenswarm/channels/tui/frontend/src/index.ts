@@ -6,6 +6,11 @@ import { CliPiAppState } from "./app-state.js";
 import { CommandService } from "./core/commands/CommandService.js";
 import { createBuiltinCommands, isHarmonyOSCommandsEnabled } from "./core/commands/registry.js";
 import { WsClient } from "./core/ws-client.js";
+import {
+  probeSlow,
+  RESTORE_PROBE_ENABLED,
+  startEventLoopWatch,
+} from "./core/restore-probe.js";
 import { AppScreen } from "./ui/app-screen.js";
 import { HandoffPortImpl } from "./core/supervision/handoff-port.js";
 import { ReauthenticationPortImpl } from "./core/supervision/reauth-port.js";
@@ -117,6 +122,27 @@ const supervisionEnv = readSupervisionEnv();
 
 const terminal = new ProcessTerminal();
 const tui = new TUI(terminal);
+
+// 恢复期性能探针（默认关闭，需显式设置 JIUWENSWARM_TUI_RESTORE_PROBE）。
+// render() 只是把组件树摊成行，真正可能阻塞主线程的是 doRender 里的差分比较与终端写；
+// 直接包住 doRender，才能把「渲染阻塞」与「网络/协议等待」区分开。
+if (RESTORE_PROBE_ENABLED) {
+  // doRender/previousLines 在 pi-tui 的 d.ts 里是 private，探针只做只读计时与取样，
+  // 用结构化断言绕过可见性检查，避免为了诊断去改第三方包。
+  const probeTui = tui as unknown as {
+    doRender: () => void;
+    previousLines?: string[];
+  };
+  const originalDoRender = probeTui.doRender.bind(tui);
+  probeTui.doRender = (): void => {
+    const startedAt = performance.now();
+    originalDoRender();
+    probeSlow("do_render", performance.now() - startedAt, {
+      prevLines: probeTui.previousLines?.length ?? null,
+    });
+  };
+  startEventLoopWatch();
+}
 
 let closed = false;
 let screen: AppScreen | null = null;
