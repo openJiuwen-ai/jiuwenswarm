@@ -86,6 +86,7 @@ class AgentRequest:
     is_stream: bool = False
     timestamp: float = 0.0
     metadata: dict[str, Any] | None = None
+    user_id: str = ""
     enable_memory: bool | None = None
     permission_context: PermissionContext | None = None
     # V2: AgentRef(mode, id)，全链路透传供响应侧回带（设计 §6.3/§5.2）。

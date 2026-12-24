@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
 
+TEAM_ATTACH_ONLY_PARAM = "attach_only"
+
 
 class ReqMethod(Enum):
     INITIALIZE = "initialize"
@@ -244,6 +246,18 @@ class ReqMethod(Enum):
     EXTENSIONS_IMPORT = "extensions.import"
     EXTENSIONS_DELETE = "extensions.delete"
     EXTENSIONS_TOGGLE = "extensions.toggle"
+
+    # Extensions V2 management requests
+    EXTENSIONS_V2_QUERY = "extensions.v2.query"
+    EXTENSIONS_V2_CATALOG = "extensions.v2.catalog"
+    EXTENSIONS_V2_SHOW = "extensions.v2.show"
+    EXTENSIONS_V2_IMPORT = "extensions.v2.import"
+    EXTENSIONS_V2_INSTALL = "extensions.v2.install"
+    EXTENSIONS_V2_UNINSTALL = "extensions.v2.uninstall"
+    EXTENSIONS_V2_RELOAD = "extensions.v2.reload"
+    EXTENSIONS_V2_SET_ENABLED = "extensions.v2.set_enabled"
+    EXTENSIONS_V2_FILE_LIST = "extensions.v2.file.list"
+    EXTENSIONS_V2_FILE_READ = "extensions.v2.file.read"
 
     HOOKS_LIST = "hooks.list"
 

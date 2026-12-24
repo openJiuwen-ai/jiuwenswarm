@@ -1,0 +1,1 @@
+"""Gateway adapter compatibility layer."""

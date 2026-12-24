@@ -1857,6 +1857,18 @@ extensions:
   # 扩展包搜索目录（字符串），用 ';' 分割多个目录：
   # EXTENSION_DIRS="E:/a;D:/b"
   extension_dirs: ${EXTENSION_DIRS:-jiuwenswarm/extensions}
+  # V2 扩展包安装目录；相对路径相对于用户工作目录。
+  install_dir: ${EXTENSION_INSTALL_DIR:-extension_pkgs}
+  # V2 extension runtime data；报告文件名由宿主固定。
+  data_dir: ${EXTENSION_DATA_DIR:-extension}
+  install_report:
+    poll_interval_ms: 500
+    dependency_timeout_seconds: 300
+    lock_timeout_seconds: 5
+  store_dir: ${EXTENSION_STORE_DIR:-extension/store}
+  state_dir: ${EXTENSION_STATE_DIR:-extension/state}
+  v2:
+    enabled: true
 
 # ============================================================
 # Hooks 配置
