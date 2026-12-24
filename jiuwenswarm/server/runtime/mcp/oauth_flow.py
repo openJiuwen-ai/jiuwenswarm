@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import secrets
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -551,16 +552,71 @@ class OAuthFlowManager:
             return ""
         return tenant_key
 
+    @staticmethod
+    def _oauth_states_match(left: str, right: str) -> bool:
+        left_bytes = str(left or "").encode("utf-8")
+        right_bytes = str(right or "").encode("utf-8")
+        if len(left_bytes) != len(right_bytes):
+            return False
+        return hmac.compare_digest(left_bytes, right_bytes)
+
+    def _validated_callback_tenant_key(self, tenant_key: str) -> str:
+        try:
+            from jiuwenswarm.enterprise.tenant.tenant_paths import _require_tenant_key
+        except ImportError as exc:
+            raise McpOAuthError("OAuth flow is unknown or expired") from exc
+        try:
+            return _require_tenant_key(tenant_key)
+        except ValueError as exc:
+            raise McpOAuthError("OAuth flow is unknown or expired") from exc
+
+    def _persisted_enterprise_flow_matches(self, tenant_key: str, state: str) -> bool:
+        from jiuwenswarm.common.paths import get_agent_workspace_dir
+
+        workspace = Path(get_agent_workspace_dir(tenant_key))
+        flow_path = workspace / "mcp" / "oauth_flows.json"
+        if not workspace.is_dir() or not flow_path.is_file():
+            return False
+        try:
+            raw = json.loads(flow_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return False
+        flows = raw.get("flows") if isinstance(raw, dict) else None
+        if not isinstance(flows, dict):
+            return False
+        for payload in flows.values():
+            if not isinstance(payload, dict):
+                continue
+            persisted_tenant = str(payload.get("tenant_key") or "").strip()
+            if persisted_tenant and persisted_tenant != tenant_key:
+                continue
+            if self._oauth_states_match(str(payload.get("state") or ""), state):
+                return True
+        return False
+
     @contextmanager
     def _callback_tenant_scope(self, state: str) -> Iterator[None]:
         tenant_key = self._tenant_key_from_state(state)
         if not tenant_key:
             yield
             return
+        tenant_key = self._validated_callback_tenant_key(tenant_key)
+        if not self._persisted_enterprise_flow_matches(tenant_key, state):
+            raise McpOAuthError("OAuth flow is unknown or expired")
         from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
-        with TenantContext.scoped(tenant_key):
+        scope = TenantContext.scoped(tenant_key)
+        try:
+            scope.__enter__()
+        except ValueError as exc:
+            raise McpOAuthError("OAuth flow is unknown or expired") from exc
+        try:
             yield
+        except BaseException:
+            if not scope.__exit__(*sys.exc_info()):
+                raise
+        else:
+            scope.__exit__(None, None, None)
 
     def _client(self) -> httpx.Client:
         if self._client_factory is not None:

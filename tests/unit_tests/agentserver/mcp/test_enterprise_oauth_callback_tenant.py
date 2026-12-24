@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from jiuwenswarm.common.paths import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir, get_profile_data_dir
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
@@ -136,3 +136,34 @@ def test_callback_rejects_unknown_state_after_tenant_restore(enterprise_edition)
         "",
     }
     assert state.startswith("tenant-a.")
+
+
+def test_callback_unknown_tenant_does_not_create_workspace(enterprise_edition):
+    forged_key = "forgedtenant"
+    profile = get_profile_data_dir() / f"profile_{forged_key}"
+    assert not profile.exists()
+
+    with pytest.raises(McpOAuthError, match="OAuth flow is unknown or expired"):
+        _manager().complete({"state": f"{forged_key}.nonce", "code": "code-1"})
+
+    assert not profile.exists()
+    assert TenantContext.current_tenant_key() is None
+
+
+@pytest.mark.parametrize("state", ["bad/key.nonce", "..nonce", ".nonce", "bad\\key.nonce"])
+def test_callback_illegal_tenant_key_raises_oauth_error(enterprise_edition, state):
+    with pytest.raises(McpOAuthError, match="OAuth flow is unknown or expired"):
+        _manager().complete({"state": state, "code": "code-1"})
+    assert TenantContext.current_tenant_key() is None
+
+
+def test_personal_callback_does_not_restore_tenant(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    manager = OAuthFlowManager(http_client=lambda: _FakeClient(_ROUTES))
+    started = manager.start("canva", "http://127.0.0.1:19000/")
+    state = parse_qs(urlsplit(started["auth_url"]).query)["state"][0]
+    assert not state.startswith("tenant-")
+    assert manager.complete({"state": state, "code": "code-1"}) is True
+    stored = CredentialStore().get_all("canva")
+    assert stored["OAUTH_ACCESS_TOKEN"] == "tenant-a-access"
+    assert TenantContext.current_tenant_key() is None
