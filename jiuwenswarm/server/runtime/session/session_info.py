@@ -27,16 +27,20 @@ def session_type_from_metadata(meta: dict[str, Any]) -> str:
     return "chat"
 
 
-def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
-    """将会话元数据投影为 SessionInfo（排除内部字段，补齐兜底值）。
+def to_session_info(meta: dict[str, Any], *, for_tui: bool = False) -> dict[str, Any]:
+    """Return public session fields, retaining the original metadata fields for TUI."""
+    stored_tags = meta.get("tags")
+    tags = []
+    if isinstance(stored_tags, list) and all(isinstance(tag, str) for tag in stored_tags):
+        tags = stored_tags.copy()
+    if for_tui:
+        return {**meta, "tags": tags}
 
-    与 Web fallback ``_to_session_info`` 输出完全一致，确保迁移后
-    单机模式 ``session.list`` 的外部接口行为不变。
-    """
     lum = meta.get("last_user_message_at")
     return {
         "session_id": str(meta.get("session_id", "")),
         "title": str(meta.get("title", "")),
+        "tags": tags,
         "created_at": meta.get("created_at", 0),
         "last_message_at": meta.get("last_message_at", 0),
         "message_count": int(meta.get("message_count", 0)),
@@ -70,11 +74,3 @@ def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
         # 投影必须透传，否则 Web/网关消费方永远拿不到，标记只在后端日志生效。
         "metadata_corrupted": bool(meta.get("metadata_corrupted", False)),
     }
-
-
-def to_session_list_item(meta: dict[str, Any], *, raw: bool = False) -> dict[str, Any]:
-    """Include stored tags in session lists while preserving the TUI's raw fields."""
-    item = meta.copy() if raw else to_session_info(meta)
-    tags = meta.get("tags")
-    item["tags"] = tags.copy() if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags) else []
-    return item

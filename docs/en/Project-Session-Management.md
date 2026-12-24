@@ -97,7 +97,7 @@ Used by `ProjectInfo.git` and Git status-style responses.
 
 ### SessionInfo
 
-For Web clients, `project.get_sessions`, `project.pinned_sessions` and `session.list` return this structure for each session. It omits internal fields such as `delivery_context` and `channel_metadata` from `metadata.json`.
+For Web clients, `session.list`, `project.get_sessions`, `project.pinned_sessions` and `project.get_cron_sessions` return this structure for each session. `session.archived.list` adds archive details to each entry. These lists omit internal fields such as `delivery_context` and `channel_metadata`.
 
 | Field | Type | Description |
 |-------|------|-------------|
