@@ -22,6 +22,24 @@ files:
   - tests/unit_tests/extensions_v2/test_session_start.py
 designs: []
 design_note: 沿用会话用量读取和 EventBus 的现有设计，增加快照变化通知与无参检查，保留旧事件。
+path_time: '17:20'
+path_time_note: 保留原稳定 ID 和原文件名的分钟精度。
+path_date_note: 保留原文件名、稳定 ID 或正文建档日期；固定 Git 原稿见 migration_revision / migration_blob。
+path_topic: session-measure
+path_date: '2026-12-14'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261214_1720_session-measure.md
+  migration_revision: 334c7e38a8123a24ea4d74da7678aec4b58f1491
+  migration_blob: b4f0aaaf3052a6be055f0af6a91c893f4372c790
+  migration_sha256: 16dc6b4af26cf7508e50deaa892db9f2e9cea77089fc1310ee626d5c659f4943
+- migration_source: .agents/agent-docs/features/F_20261214_1720_session-measure.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: b4f0aaaf3052a6be055f0af6a91c893f4372c790
+  migration_sha256: 16dc6b4af26cf7508e50deaa892db9f2e9cea77089fc1310ee626d5c659f4943
+migration_source: .agents/agent-docs/features/F_20261214_1720_session-measure.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: b4f0aaaf3052a6be055f0af6a91c893f4372c790
+migration_sha256: 16dc6b4af26cf7508e50deaa892db9f2e9cea77089fc1310ee626d5c659f4943
 ---
 
 # session.measure / ops.session.measure 特性说明

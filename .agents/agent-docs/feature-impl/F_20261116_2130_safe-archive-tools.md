@@ -17,6 +17,25 @@ files:
   - tests/unit_tests/agents/test_archive_tools.py
 designs: []
 design_note: 安全高效的压缩包预览与解压工具落地，严密防范路径穿越。
+path_time: '21:30'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261116_2130_safe-archive-tools.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: safe-archive-tools
+path_date: '2026-11-16'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261116_2130_safe-archive-tools.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e0148094ba983a9d8ed5b348e090970517513856
+  migration_sha256: 31c1454e12354eb7498ed23f8a260fdccf333a31aa7c2f23556ae682422a5495
+- migration_source: .agents/agent-docs/features/F_20261116_2130_safe-archive-tools.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e0148094ba983a9d8ed5b348e090970517513856
+  migration_sha256: 31c1454e12354eb7498ed23f8a260fdccf333a31aa7c2f23556ae682422a5495
+migration_source: .agents/agent-docs/features/F_20261116_2130_safe-archive-tools.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: e0148094ba983a9d8ed5b348e090970517513856
+migration_sha256: 31c1454e12354eb7498ed23f8a260fdccf333a31aa7c2f23556ae682422a5495
 ---
 
 # 补齐安全归档与压缩包工具集 (inspect_archive 与 extract_archive)

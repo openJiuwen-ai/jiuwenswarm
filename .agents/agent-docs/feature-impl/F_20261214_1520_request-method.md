@@ -21,6 +21,25 @@ files:
   - examples/extensions_v2/request_method/manifest.json
 designs: []
 design_note: 用户明确要求在 develop 实现自定义方法命名空间；沿用既有 EventBus 与 Ops Builder，不另设独立架构设计或审批结论。
+path_time: '15:20'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261214_1520_request-method.md 的原日期；固定
+  Git 来源见 migration_revision / migration_blob。
+path_topic: request-method
+path_date: '2026-12-14'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261214_1520_request-method.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: b2627f0e56d8762b648bf79cb777084b9bb44302
+  migration_sha256: d009f32ef840cba48ddb1be1812bad1cad1db42f70cafdb07a30a90dc5efa6e4
+- migration_source: .agents/agent-docs/features/F_20261214_1520_request-method.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: b2627f0e56d8762b648bf79cb777084b9bb44302
+  migration_sha256: d009f32ef840cba48ddb1be1812bad1cad1db42f70cafdb07a30a90dc5efa6e4
+migration_source: .agents/agent-docs/features/F_20261214_1520_request-method.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: b2627f0e56d8762b648bf79cb777084b9bb44302
+migration_sha256: d009f32ef840cba48ddb1be1812bad1cad1db42f70cafdb07a30a90dc5efa6e4
 ---
 
 # request.method / ops.request.method 特性设计与实施

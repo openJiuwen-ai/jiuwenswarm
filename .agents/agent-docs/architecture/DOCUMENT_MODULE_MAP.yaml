@@ -1459,16 +1459,16 @@ documents:
         targets:
         - agent-plugin-runtime
         reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
-  features/F_20261030_2018_teammate-swarmflow-adaptation.md:
-    source_sha256: 70e553b53417d006749ed2159c016af918393be1ddf2f059909e96280360cd0c
+  feature-impl/F_20261030_2018_teammate-swarmflow-adaptation.md:
+    source_sha256: 4a9d1684c09fbeb96e8e9a1d06a49f1997d0048f82b8e3e5446bb111b15c8655
     references:
       jiuwenswarm:
         disposition: mapped
         targets:
         - team-agent
         reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
-  features/F_20261031_1139_gateway-session-e2a.md:
-    source_sha256: f6d0e448e7cb229c7d7bac18440f31065e4f9cb5a832767e49b001737d710467
+  feature-impl/F_20261031_1139_gateway-session-e2a.md:
+    source_sha256: 4c818b3c5e6396c97d5f5e5dd3490db6af793619d89a8a8ab15ec0cc1a061d08
     references:
       gateway/channel_manager/web:
         disposition: mapped
@@ -1565,8 +1565,8 @@ documents:
         targets:
         - team-agent
         reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
-  features/F_20261113_1040_del-ut-slim.md:
-    source_sha256: 096e3b51f78a5823efb79548aae369b93061bcab57b1a86f47fc906af58885cb
+  feature-impl/F_20261113_1040_del-ut-slim.md:
+    source_sha256: 59c25cbb6f9861573036118293fad5932e554ff9ab896f979236c2a89e3e1a00
     references:
       tests:
         disposition: not-applicable
@@ -1654,8 +1654,8 @@ documents:
         - agent-runtime
         - session-management
         reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
-  features/F_20261120_1707_multica_acp.md:
-    source_sha256: d6c9305b44bc99d65626ee1ef1b381bef059d44469eaa037c6b63ab7500d8026
+  feature-impl/F_20261120_1707_multica-acp-code_multica-acp.md:
+    source_sha256: 3527e4aced2505316b88413bf2ddce1785d73426caee34e68a623ca55a4d346f
     references:
       scripts:
         disposition: mapped
@@ -1993,7 +1993,7 @@ documents:
         targets: *id005
         reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
   feature-impl/F_20261103_1106_app-market-containers-and-editing.md:
-    source_sha256: a6760a07835a8831975fd4315981badbb8fdeec8b22b922cf889926780a43f11
+    source_sha256: 12d1499dacd36506a37a8d86dfd1ff679c8ff75f4d9624ca5ab41f9ed047cadf
     references:
       jiuwenswarm/channels/desktop/electron:
         disposition: mapped

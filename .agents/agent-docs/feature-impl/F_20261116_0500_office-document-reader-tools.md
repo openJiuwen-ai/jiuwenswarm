@@ -19,6 +19,25 @@ files:
   - tests/unit_tests/agents/test_spreadsheet_tools.py
 designs: []
 design_note: 补齐办公文档 Word 与 Excel/CSV 结构化只读能力的工程落地。
+path_time: 05:00
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261116_0500_office-document-reader-tools.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: office-document-reader-tools
+path_date: '2026-11-16'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261116_0500_office-document-reader-tools.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 7b194476275645a2a1ebd4b9fef3ce68fe18f918
+  migration_sha256: 70adf9edbecd7be0412362cf2bb0bf46c3730a5687f54ed3251e27c270f8271f
+- migration_source: .agents/agent-docs/features/F_20261116_0500_office-document-reader-tools.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 7b194476275645a2a1ebd4b9fef3ce68fe18f918
+  migration_sha256: 70adf9edbecd7be0412362cf2bb0bf46c3730a5687f54ed3251e27c270f8271f
+migration_source: .agents/agent-docs/features/F_20261116_0500_office-document-reader-tools.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: 7b194476275645a2a1ebd4b9fef3ce68fe18f918
+migration_sha256: 70adf9edbecd7be0412362cf2bb0bf46c3730a5687f54ed3251e27c270f8271f
 ---
 
 # 补齐结构化办公文档只读工具 (read_docx 与 read_spreadsheet)

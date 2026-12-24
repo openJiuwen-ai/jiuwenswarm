@@ -18,6 +18,10 @@ files:
   - tests/unit_tests/channels/web/test_webui_service_requests.py
 designs: []
 design_note: 根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。
+migration_source: .agents/agent-docs/features/F_20261220_2330_webui-service-requests.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: 446bc6b2a2bd0300f6b0e0759eb437eb20ce5996
+migration_sha256: 0012228f792331b1867880d6162e6fe6fbc31d2d36fe550f1c290748b3a65261
 ---
 
 # 页内插件的单次 HTTP 服务请求

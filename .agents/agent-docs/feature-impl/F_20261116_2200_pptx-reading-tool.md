@@ -17,6 +17,25 @@ files:
   - jiuwenswarm/agents/harness/common/rails/permissions/tool_capabilities.py
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/toolCategory.ts
   - tests/unit_tests/agents/test_pptx_tools.py
+path_time: '22:00'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261116_2200_pptx-reading-tool.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: pptx-reading-tool
+path_date: '2026-11-16'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261116_2200_pptx-reading-tool.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 67d0608b33123769390bae74e6f74513a89527f4
+  migration_sha256: ef2e36f6e123988af09d60b1f2f93c0ba84f670751a6fd6399b3b41a2d3a0e03
+- migration_source: .agents/agent-docs/features/F_20261116_2200_pptx-reading-tool.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 67d0608b33123769390bae74e6f74513a89527f4
+  migration_sha256: ef2e36f6e123988af09d60b1f2f93c0ba84f670751a6fd6399b3b41a2d3a0e03
+migration_source: .agents/agent-docs/features/F_20261116_2200_pptx-reading-tool.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: 67d0608b33123769390bae74e6f74513a89527f4
+migration_sha256: ef2e36f6e123988af09d60b1f2f93c0ba84f670751a6fd6399b3b41a2d3a0e03
 ---
 
 # read_pptx PowerPoint Presentation Reading Tool

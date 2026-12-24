@@ -22,6 +22,24 @@ files:
   - jiuwenswarm/server/runtime/session/lifecycle.py
   - tests/unit_tests/server/test_project_index.py
 designs: [D-20261217-1148-project-session-index]
+path_time: '11:48'
+path_time_note: 原稳定 ID 已声明分钟。
+path_date_note: 保留最新 develop 原稿日期和分钟精度。
+path_topic: project-session-index
+path_date: '2026-12-17'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261217_1148_project-session-index.md
+  migration_revision: c560431139f2b45edff6225410cdd8821db5a784
+  migration_blob: 1998c736f4940b664bb8f0cd6968d89f937b3fc3
+  migration_sha256: 3121cc307999d0f502d801c2caef843519560b0243fc32e57744606e311b8f0f
+- migration_source: .agents/agent-docs/features/F_20261217_1148_project-session-index.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 1998c736f4940b664bb8f0cd6968d89f937b3fc3
+  migration_sha256: 3121cc307999d0f502d801c2caef843519560b0243fc32e57744606e311b8f0f
+migration_source: .agents/agent-docs/features/F_20261217_1148_project-session-index.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: 1998c736f4940b664bb8f0cd6968d89f937b3fc3
+migration_sha256: 3121cc307999d0f502d801c2caef843519560b0243fc32e57744606e311b8f0f
 ---
 
 # 项目会话索引首次构建与查询回退

@@ -11,6 +11,25 @@ files:
 designs: []
 design_note: 用户确认的 Gateway 解耦任务 4.1，沿用 develop 个人版现有链路，无独立设计编号。
 author_email: renruiqiang@huawei.com
+path_time: '11:39'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261031_1139_gateway-session-e2a.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: gateway-session-e2a
+path_date: '2026-10-31'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261031_1139_gateway-session-e2a.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 38b3271ff2f7624ec1d934820ddb596f01dc706e
+  migration_sha256: f6d0e448e7cb229c7d7bac18440f31065e4f9cb5a832767e49b001737d710467
+- migration_source: .agents/agent-docs/features/F_20261031_1139_gateway-session-e2a.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 38b3271ff2f7624ec1d934820ddb596f01dc706e
+  migration_sha256: f6d0e448e7cb229c7d7bac18440f31065e4f9cb5a832767e49b001737d710467
+migration_source: .agents/agent-docs/features/F_20261031_1139_gateway-session-e2a.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: 38b3271ff2f7624ec1d934820ddb596f01dc706e
+migration_sha256: f6d0e448e7cb229c7d7bac18440f31065e4f9cb5a832767e49b001737d710467
 ---
 
 # Web 会话管理统一经 E2A

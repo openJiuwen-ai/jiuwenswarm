@@ -16,6 +16,24 @@ files:
   - .agents/agent-docs/specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md
 designs:
   - D-20261217-1531-ptc-mode-design
+path_time: '15:59'
+path_time_note: 保留原稳定 ID 和原文件名的分钟精度。
+path_date_note: 保留原文件名、稳定 ID 或正文建档日期；固定 Git 原稿见 migration_revision / migration_blob。
+path_topic: ptc-helper-streaming
+path_date: '2026-12-18'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261218_1559_ptc-helper-streaming.md
+  migration_revision: 334c7e38a8123a24ea4d74da7678aec4b58f1491
+  migration_blob: d18477e3d16fb90952d21f6112d1ab05c9340ebd
+  migration_sha256: c33e7808ce9eb5ed3a339ee41fbc5b4ad0ada5dc51023838973b2ed27b7236db
+- migration_source: .agents/agent-docs/features/F_20261218_1559_ptc-helper-streaming.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: d18477e3d16fb90952d21f6112d1ab05c9340ebd
+  migration_sha256: c33e7808ce9eb5ed3a339ee41fbc5b4ad0ada5dc51023838973b2ed27b7236db
+migration_source: .agents/agent-docs/features/F_20261218_1559_ptc-helper-streaming.md
+migration_revision: 19547a49f30c641c6a7b946b1df5d5bef4c59056
+migration_blob: d18477e3d16fb90952d21f6112d1ab05c9340ebd
+migration_sha256: c33e7808ce9eb5ed3a339ee41fbc5b4ad0ada5dc51023838973b2ed27b7236db
 ---
 
 # PTC helpers 按完成顺序流式产出
