@@ -46,6 +46,21 @@ export function isAgentExecuting(agent: TeamAgentState | null | undefined): bool
   );
 }
 
+/** Return whether a team session with history can switch its single model while idle. */
+export function isTeamModelSwitchable(params: {
+  isTeamMode: boolean;
+  hasHistory: boolean;
+  organizationTeam?: { is_owner?: boolean } | null;
+}): boolean {
+  // Scheduled-task (cron) team sessions are allowed to switch single models once idle;
+  // model groups remain blocked by ChatModelSelector and backend session.selection.set.
+  return Boolean(
+    params.isTeamMode
+    && params.hasHistory
+    && (!params.organizationTeam || params.organizationTeam.is_owner),
+  );
+}
+
 /** Return whether the leader or any member of the team is executing. */
 export function isTeamExecuting(
   leader: TeamAgentState | null | undefined,

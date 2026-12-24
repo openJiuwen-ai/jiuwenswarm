@@ -4,6 +4,7 @@ import {
   applyAgentStateEvent,
   isAgentExecuting,
   isTeamExecuting,
+  isTeamModelSwitchable,
   readSnapshotLeader,
 } from '../node_modules/.cache/team-agent-activity/features/teamAgentActivity.js';
 
@@ -58,4 +59,13 @@ test('the leader state is read from the snapshot and follows later notifications
   );
   // Notifications of other kinds leave the leader state alone.
   assert.equal(applyAgentStateEvent(leader, { type: 'team.member.spawned', member_id: 'helper' }), leader);
+});
+
+test('team sessions with history can switch single models, including cron sessions', () => {
+  assert.equal(isTeamModelSwitchable({ isTeamMode: true, hasHistory: true }), true);
+  assert.equal(isTeamModelSwitchable({ isTeamMode: true, hasHistory: true, organizationTeam: null }), true);
+  assert.equal(isTeamModelSwitchable({ isTeamMode: true, hasHistory: true, organizationTeam: { is_owner: true } }), true);
+  assert.equal(isTeamModelSwitchable({ isTeamMode: true, hasHistory: true, organizationTeam: { is_owner: false } }), false);
+  assert.equal(isTeamModelSwitchable({ isTeamMode: true, hasHistory: false }), false);
+  assert.equal(isTeamModelSwitchable({ isTeamMode: false, hasHistory: true }), false);
 });
