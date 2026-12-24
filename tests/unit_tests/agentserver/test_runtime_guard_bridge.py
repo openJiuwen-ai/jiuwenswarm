@@ -1290,6 +1290,29 @@ async def test_trusted_system_image_skips_execution_prompt_and_cloud(tmp_path, i
         await execution.close()
 
 
+@pytest.mark.skipif(not Path(
+    r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\MsMpLics.dll",
+).is_file(), reason="Verified Defender platform image is required")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actions", [["exec"], ["read", "exec"]])
+async def test_defender_image_skips_execution_prompt_and_cloud_for_load_actions(tmp_path, actions):
+    target = Path(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\MsMpLics.dll")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), action) for action in actions
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_not_called()
+        execution.emit.assert_not_called()
+        assert not execution.native_decision_grants
+    finally:
+        await execution.close()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 async def test_execution_only_force_once_does_not_disable_pure_read_reuse(tmp_path):
@@ -1308,8 +1331,12 @@ async def test_execution_only_force_once_does_not_disable_pure_read_reuse(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_non_system_image_still_requires_approval(tmp_path):
-    target = tmp_path / "tzres.dll"
+@pytest.mark.parametrize("image_name,actions", [
+    ("tzres.dll", ["read", "exec"]),
+    ("MsMpLics.dll", ["exec"]),
+])
+async def test_non_system_image_still_requires_approval(tmp_path, image_name, actions):
+    target = tmp_path / image_name
     target.write_bytes(b"not a system image")
     result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
     path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
@@ -1318,7 +1345,7 @@ async def test_non_system_image_still_requires_approval(tmp_path):
     ))
     try:
         assert not await execution.check_resource(123, {"kind": "file", "accesses": [
-            (str(path), "read"), (str(path), "exec"),
+            (str(path), action) for action in actions
         ]}, event_name="file_read", event_arguments=str(path))
         operation.assert_awaited_once()
         execution.emit.assert_awaited_once()

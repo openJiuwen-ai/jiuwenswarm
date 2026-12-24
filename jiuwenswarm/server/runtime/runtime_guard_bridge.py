@@ -39,6 +39,9 @@ from jiuwenswarm.server.runtime.win_file_identity import read_file_identity
 _REQUEST = struct.Struct("<5I")
 _REPLY = struct.Struct("<3I")
 _MAX_REQUEST_BYTES = 128 * 1024  # Matches GUARD_MAX_REQUEST_BYTES in guard.c.
+# Defender Platform paths are versioned; do not broaden this entry to the parent directory.
+_TRUSTED_DEFENDER_PLATFORM_ROOT = "c:/programdata/microsoft/windows defender/platform/4.18.26110.10-0/"
+_TRUSTED_DEFENDER_MSMPLICS_IMAGE = (_TRUSTED_DEFENDER_PLATFORM_ROOT + "MsMpLics.dll").lower()
 _TRUSTED_SYSTEM_IMAGE_FILES = {
     "c:/windows/microsoft.net/framework64/v4.0.30319/clr.dll",
     "c:/windows/microsoft.net/framework64/v4.0.30319/mscoreei.dll",
@@ -47,9 +50,12 @@ _TRUSTED_SYSTEM_IMAGE_FILES = {
     "c:/windows/system32/rpcss.dll",
     "c:/windows/system32/cryptsp.dll",
     "c:/windows/system32/tzres.dll",
+    _TRUSTED_DEFENDER_MSMPLICS_IMAGE,
 }
+_TRUSTED_SYSTEM_IMAGE_EXEC_ONLY_FILES = {_TRUSTED_DEFENDER_MSMPLICS_IMAGE}
 _TRUSTED_SYSTEM_IMAGE_ROOTS = (
     "c:/windows/system32/", "c:/windows/microsoft.net/", "c:/windows/winsxs/",
+    _TRUSTED_DEFENDER_PLATFORM_ROOT,
 )
 _TRUSTED_SHELL_IMAGES = {
     "c:/windows/system32/windowspowershell/v1.0/powershell.exe",
@@ -786,7 +792,7 @@ class WindowsGuardExecution:
         accesses = subject.get("accesses", [])
         actions = [action for _path, action in accesses]
         if (not accesses or any(action not in {"read", "exec"} for _path, action in accesses)
-                or "read" not in actions or "exec" not in actions
+                or "exec" not in actions
                 or len({path for path, _action in accesses}) != 1):
             return None
         # Only the host's execution-configuration fallback can be replaced.
@@ -796,7 +802,11 @@ class WindowsGuardExecution:
                      or any(match.permission == PermissionLevel.ASK and not match.is_default
                             for match in result.matches))):
             return None
-        return self._trusted_system_image_evidence(pid, accesses[0][0])
+        evidence = self._trusted_system_image_evidence(pid, accesses[0][0])
+        if (evidence is not None and "read" not in actions
+                and evidence[2] not in _TRUSTED_SYSTEM_IMAGE_EXEC_ONLY_FILES):
+            return None
+        return evidence
 
     def _policy_probe_path(self, pid, raw_path):
         query_image = getattr(self.job, "process_image", None)
@@ -1249,7 +1259,7 @@ class WindowsGuardExecution:
                                           matches=result.matches, targets=result.targets)
                 via = "policy_probe"
         trusted_image_load = None
-        if single_file_image_load and not result.is_denied:
+        if single_dll_execution(subject) and not result.is_denied:
             trusted_image_load = await asyncio.to_thread(self._is_trusted_system_image_load, pid, subject, result)
             # Evidence lookup must not revive a verdict after a policy or process change.
             if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):

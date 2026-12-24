@@ -188,6 +188,69 @@ async def test_powershell_trusted_system_images_skip_execution_prompts(tmp_path)
         await bridge.close()
 
 
+@pytest.mark.skipif(shutil.which("powershell.exe") is None or not Path(
+    r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\MsMpLics.dll",
+).is_file(), reason="Windows PowerShell and the verified Defender image are required")
+@pytest.mark.asyncio
+async def test_powershell_defender_image_load_skips_execution_prompt(tmp_path):
+    source = Path(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\MsMpLics.dll")
+    cards = []
+
+    async def desktop(request):
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"powershell": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path)
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-defender-image", "name": "powershell", "arguments": {"command": "Get-Date"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        cards.extend(card.get("resource", {}).get("accesses", []))
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    definition = (
+        '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] '
+        'public static extern IntPtr LoadLibrary(string fileName); '
+        '[DllImport("kernel32.dll")] public static extern bool FreeLibrary(IntPtr module);'
+    )
+    helper = tmp_path / "guard_native_loader.dll"
+    compile_command = (
+        f"Add-Type -Namespace GuardTest -Name NativeLoader -MemberDefinition '{definition}' "
+        f"-OutputAssembly '{helper}'"
+    )
+    compiler = await asyncio.create_subprocess_exec(shutil.which("powershell.exe"),
+        "-NoProfile", "-NonInteractive", "-Command", compile_command,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    compiler_output = await asyncio.wait_for(compiler.communicate(), 30)
+    assert compiler.returncode == 0, compiler_output
+    command = (
+        f"Add-Type -Path '{helper}'; "
+        f"$module = [GuardTest.NativeLoader]::LoadLibrary('{source}'); "
+        "if ($module -eq [IntPtr]::Zero) { exit 50 }; "
+        "[GuardTest.NativeLoader]::FreeLibrary($module)"
+    )
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-defender-image", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, shutil.which("powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command", command,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert not [path for path, action in cards if Path(path) == source and action == "exec"]
+    finally:
+        await bridge.close()
+
+
 @pytest.mark.skipif(not (Path(os.environ.get("SystemRoot", r"C:\Windows")) /
                         "System32/tzres.dll").is_file(), reason="Windows timezone resource image is required")
 @pytest.mark.asyncio
