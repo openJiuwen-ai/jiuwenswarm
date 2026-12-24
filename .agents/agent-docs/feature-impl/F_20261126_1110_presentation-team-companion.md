@@ -25,6 +25,25 @@ files:
   - tests/electron/application_presentation.test.cjs
 designs: []
 design_note: '为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。'
+path_time: '11:10'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261126_1110_presentation-team-companion.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: presentation-team-companion
+path_date: '2026-11-26'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261126_1110_presentation-team-companion.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: f9d8639676aa804fdbf371f73e3e7638e3ba29c5
+  migration_sha256: 271f52d90f0d8cb210956f59b1f483a9e57cc2a821d148a65acf4b4d91557e70
+- migration_source: .agents/agent-docs/features/F_20261126_1110_presentation-team-companion.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: f9d8639676aa804fdbf371f73e3e7638e3ba29c5
+  migration_sha256: 271f52d90f0d8cb210956f59b1f483a9e57cc2a821d148a65acf4b4d91557e70
+migration_source: .agents/agent-docs/features/F_20261126_1110_presentation-team-companion.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: f9d8639676aa804fdbf371f73e3e7638e3ba29c5
+migration_sha256: 271f52d90f0d8cb210956f59b1f483a9e57cc2a821d148a65acf4b4d91557e70
 ---
 
 # 应用形态支持 Team 会话与成员窗口

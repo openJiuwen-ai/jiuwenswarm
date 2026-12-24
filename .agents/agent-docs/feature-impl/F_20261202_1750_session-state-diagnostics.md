@@ -27,6 +27,25 @@ files:
   - jiuwenswarm/channels/web/frontend/src/App.tsx
 designs: []
 design_note: 用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。
+path_time: '17:50'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261202_1750_session-state-diagnostics.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: session-state-diagnostics
+path_date: '2026-12-02'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261202_1750_session-state-diagnostics.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: df750d88b824ea7f03d565f26ea984e7e5fb50e5
+  migration_sha256: 710fbcd494b1158d01499be656667cf2a3a0799ff5fcaeb918fd157b382234a6
+- migration_source: .agents/agent-docs/features/F_20261202_1750_session-state-diagnostics.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: df750d88b824ea7f03d565f26ea984e7e5fb50e5
+  migration_sha256: 710fbcd494b1158d01499be656667cf2a3a0799ff5fcaeb918fd157b382234a6
+migration_source: .agents/agent-docs/features/F_20261202_1750_session-state-diagnostics.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: df750d88b824ea7f03d565f26ea984e7e5fb50e5
+migration_sha256: 710fbcd494b1158d01499be656667cf2a3a0799ff5fcaeb918fd157b382234a6
 ---
 
 # 会话状态诊断日志

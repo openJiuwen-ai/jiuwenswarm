@@ -19,6 +19,25 @@ files:
   - tests/unit_tests/enterprise/config/test_effective_loader_slots.py
 designs: []
 design_note: 2026-11-25 已确认的企业执行护栏配置方案。本仓没有对应 D 编号。
+path_time: 09:57
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261126_0957_enterprise-execution-guard.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: enterprise-execution-guard
+path_date: '2026-11-26'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261126_0957_enterprise-execution-guard.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 8b1780a0c3d185975ba67897c53be131c86c96d2
+  migration_sha256: 8dad10f4787d902494fd2da4cf64744f761ca31d3453ea69385f010b1ce56a3a
+- migration_source: .agents/agent-docs/features/F_20261126_0957_enterprise-execution-guard.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 8b1780a0c3d185975ba67897c53be131c86c96d2
+  migration_sha256: 8dad10f4787d902494fd2da4cf64744f761ca31d3453ea69385f010b1ce56a3a
+migration_source: .agents/agent-docs/features/F_20261126_0957_enterprise-execution-guard.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 8b1780a0c3d185975ba67897c53be131c86c96d2
+migration_sha256: 8dad10f4787d902494fd2da4cf64744f761ca31d3453ea69385f010b1ce56a3a
 ---
 
 # 企业级执行护栏改为独立模板槽位

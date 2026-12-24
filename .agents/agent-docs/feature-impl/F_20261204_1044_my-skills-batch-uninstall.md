@@ -7,6 +7,25 @@ author_email: wangchen309@h-partners.com
 modules: [jiuwenswarm/channels/web/frontend, jiuwenswarm/server, jiuwenswarm/server/runtime/skill, jiuwenswarm/common, jiuwenswarm/extensions/runtime_management_extension]
 files: [jiuwenswarm/server/runtime/skill/skill_manager.py, jiuwenswarm/common/schema/message.py, jiuwenswarm/server/dispatch.py, jiuwenswarm/server/runtime/agent_adapter/management_routes.py, jiuwenswarm/server/runtime/agent_adapter/management_requests.py, jiuwenswarm/extensions/runtime_management_extension/pod_rest_map.py, jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts, jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx, jiuwenswarm/channels/web/frontend/src/components/SkillPanel/skillBatchUninstall.ts, jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json, jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json, docs/zh/技能.md, docs/en/Skills.md]
 designs: [D-20261204-1016-my-skills-batch-uninstall]
+path_time: '10:44'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261204_1044_my-skills-batch-uninstall.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: my-skills-batch-uninstall
+path_date: '2026-12-04'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261204_1044_my-skills-batch-uninstall.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 843e8919b7530c0a005a23fff4d46e6a1274d211
+  migration_sha256: dfa70c2e80a63be93d3d0c482366483dc47f4fb11a6c4f023ec67471b57b0036
+- migration_source: .agents/agent-docs/features/F_20261204_1044_my-skills-batch-uninstall.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 843e8919b7530c0a005a23fff4d46e6a1274d211
+  migration_sha256: dfa70c2e80a63be93d3d0c482366483dc47f4fb11a6c4f023ec67471b57b0036
+migration_source: .agents/agent-docs/features/F_20261204_1044_my-skills-batch-uninstall.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 843e8919b7530c0a005a23fff4d46e6a1274d211
+migration_sha256: dfa70c2e80a63be93d3d0c482366483dc47f4fb11a6c4f023ec67471b57b0036
 ---
 
 # 我的技能批量卸载实施记录

@@ -15,6 +15,25 @@ files:
 designs: []
 design_note: 用户直接指定此次提示词投影调整，未单独建立设计文档。
 author_email: yanzhijun5@huawei.com
+path_time: '17:02'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261210_1702_request-time-runtime-attachment.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: request-time-runtime-attachment
+path_date: '2026-12-10'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261210_1702_request-time-runtime-attachment.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: f0a9012eb879916d58514c9ec19c848491d8b1ad
+  migration_sha256: f85060e68a244c35f166f31ab77598074bf6efd60aac93b0ed0e061877e76adf
+- migration_source: .agents/agent-docs/features/F_20261210_1702_request-time-runtime-attachment.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: f0a9012eb879916d58514c9ec19c848491d8b1ad
+  migration_sha256: f85060e68a244c35f166f31ab77598074bf6efd60aac93b0ed0e061877e76adf
+migration_source: .agents/agent-docs/features/F_20261210_1702_request-time-runtime-attachment.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: f0a9012eb879916d58514c9ec19c848491d8b1ad
+migration_sha256: f85060e68a244c35f166f31ab77598074bf6efd60aac93b0ed0e061877e76adf
 ---
 
 # 用户请求时间移入运行时附件

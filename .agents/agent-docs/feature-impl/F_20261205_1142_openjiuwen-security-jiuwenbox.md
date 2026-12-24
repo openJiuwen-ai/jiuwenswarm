@@ -1,7 +1,7 @@
 ---
 id: F_20261205_1142_openjiuwen-security-jiuwenbox
 title: Swarm 本机 JiuwenBox 切换至 openjiuwen-security
-type: feature
+type: F
 author: NickFuryXXX
 author_email: huhuanran2@huawei.com
 designs: []
@@ -21,6 +21,26 @@ files:
   - jiuwenswarm/server/worker/execution_host.py
   - jiuwenswarm/server/runtime/agent_adapter/sysop_builder.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+path_time: '11:42'
+path_time_note: 保留原文件名中的分钟精度。
+legacy_type: feature
+path_date_note: 原稿 .agents/agent-docs/features/F_20261205_1142_openjiuwen-security-jiuwenbox.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: openjiuwen-security-jiuwenbox
+path_date: '2026-12-05'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261205_1142_openjiuwen-security-jiuwenbox.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: d91d7f729e411da290dc4fd22ba15dab1d45cb50
+  migration_sha256: b3150ae68eb9f051f30a3728d859ca29ce603da9be94aed1b60a9de64910fb36
+- migration_source: .agents/agent-docs/features/F_20261205_1142_openjiuwen-security-jiuwenbox.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: d91d7f729e411da290dc4fd22ba15dab1d45cb50
+  migration_sha256: b3150ae68eb9f051f30a3728d859ca29ce603da9be94aed1b60a9de64910fb36
+migration_source: .agents/agent-docs/features/F_20261205_1142_openjiuwen-security-jiuwenbox.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: d91d7f729e411da290dc4fd22ba15dab1d45cb50
+migration_sha256: b3150ae68eb9f051f30a3728d859ca29ce603da9be94aed1b60a9de64910fb36
 ---
 
 # Swarm 本机 JiuwenBox 切换至 openjiuwen-security

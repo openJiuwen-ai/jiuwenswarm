@@ -16,6 +16,25 @@ files:
   - tests/unit_tests/agents/test_builtin_tool_registry.py
 designs: []
 design_note: 架构级消除多分支并行开发工具与文档时的中心注册表及索引冲突热点。
+path_time: '23:00'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261117_2300_conflict-free-tool-registry.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: conflict-free-tool-registry
+path_date: '2026-11-17'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261117_2300_conflict-free-tool-registry.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: b8cbfc4787f16231e1e2c281a3abf6d837b906ea
+  migration_sha256: 6976b889118e43c22b04cbaa956379251c41e41a580c4f2d61a9082cee5929f2
+- migration_source: .agents/agent-docs/features/F_20261117_2300_conflict-free-tool-registry.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: b8cbfc4787f16231e1e2c281a3abf6d837b906ea
+  migration_sha256: 6976b889118e43c22b04cbaa956379251c41e41a580c4f2d61a9082cee5929f2
+migration_source: .agents/agent-docs/features/F_20261117_2300_conflict-free-tool-registry.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: b8cbfc4787f16231e1e2c281a3abf6d837b906ea
+migration_sha256: 6976b889118e43c22b04cbaa956379251c41e41a580c4f2d61a9082cee5929f2
 ---
 
 # 内置工具声明式自发现注册表与文档索引无冲突合并机制

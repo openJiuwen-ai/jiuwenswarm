@@ -8,6 +8,25 @@ modules: [mcpApps]
 files: [jiuwenswarm/server/runtime/mcp/oauth_flow.py, jiuwenswarm/common/mcp_config.py, jiuwenswarm/common/mcp_dynamic_token_patch.py, jiuwenswarm/common/mcp_host_oauth_transport.py, jiuwenswarm/server/runtime/mcp/credential.py, jiuwenswarm/server/runtime/mcp/registry.py]
 designs: []
 design_note: 维护者要求以原生 OAuth 为基础补齐通用能力；契约在 specs/mcpApps/host-oauth-lifecycle.md。
+path_time: '16:50'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261211_1650_generic-host-oauth.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: generic-host-oauth
+path_date: '2026-12-11'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261211_1650_generic-host-oauth.md
+  migration_revision: c560431139f2b45edff6225410cdd8821db5a784
+  migration_blob: 77311a5b3d7f7a85f883e218ff875612c3d06f30
+  migration_sha256: 9ce85e7e74d85342c198b2f148811def91f65564acd3a97f4238fa609b381ab0
+- migration_source: .agents/agent-docs/features/F_20261211_1650_generic-host-oauth.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 77311a5b3d7f7a85f883e218ff875612c3d06f30
+  migration_sha256: 9ce85e7e74d85342c198b2f148811def91f65564acd3a97f4238fa609b381ab0
+migration_source: .agents/agent-docs/features/F_20261211_1650_generic-host-oauth.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 77311a5b3d7f7a85f883e218ff875612c3d06f30
+migration_sha256: 9ce85e7e74d85342c198b2f148811def91f65564acd3a97f4238fa609b381ab0
 ---
 
 # 通用 MCP OAuth 实施记录

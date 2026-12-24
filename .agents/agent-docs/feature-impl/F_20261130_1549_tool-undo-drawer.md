@@ -7,6 +7,25 @@ author: Song Haoran
 modules: ["jiuwenswarm/channels/web", "jiuwenswarm/server/runtime"]
 files: ["jiuwenswarm/channels/web/frontend/src/features/toolRevert/OperationRow.tsx", "jiuwenswarm/channels/web/frontend/src/features/toolRevert/toolRevertApi.ts", "jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json", "jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json", "jiuwenswarm/channels/web/frontend/src/features/toolRevert/ToolRevertPanel.tsx", "jiuwenswarm/channels/web/frontend/src/features/toolRevert/ToolRevertDrawer.tsx", "jiuwenswarm/channels/web/frontend/src/features/toolRevert/ToolRevertPanel.css", "jiuwenswarm/channels/web/frontend/tests/toolRevertOperationRow.test.mjs", "jiuwenswarm/channels/web/frontend/tests/toolRevertDrawer.test.mjs", "jiuwenswarm/channels/web/frontend/src/features/toolRevert/RevertPlanView.tsx", "jiuwenswarm/channels/web/frontend/tests/toolRevertResult.test.mjs", "jiuwenswarm/channels/web/frontend/package.json", "jiuwenswarm/server/runtime/tool_revert_runtime.py", "jiuwenswarm/server/runtime/gateway_adapter/tool_revert_adapter.py", "tests/unit_tests/test_tool_revert_runtime.py", "jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx", "jiuwenswarm/channels/web/frontend/src/components/InteractionSlot/AuthorizationPrompt.tsx", "jiuwenswarm/channels/web/frontend/src/components/InteractionSlot/InteractionSlot.css", "jiuwenswarm/channels/web/frontend/tests/toolRevertPanel.test.mjs", "jiuwenswarm/channels/web/frontend/tests/permissionAnswerTransport.test.mjs", "jiuwenswarm/common/schema/message.py", "jiuwenswarm/extensions/tool_revert/extension.py", "jiuwenswarm/extensions/tool_revert/extension.yaml", "jiuwenswarm/server/worker/management_adapters.py", "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py", "jiuwenswarm/server/runtime/agent_adapter/interface_code.py", "tests/unit_tests/test_tool_revert_session_rounds.py", "tests/unit_tests/test_tool_revert_web_requests.py", "tests/unit_tests/test_tool_revert_gateway_plugin.py", "docs/zh/项目与会话管理.md", "docs/en/Project-Session-Management.md"]
 designs: ["D-20261129-1937-tool-undo"]
+path_time: '15:49'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261130_1549_tool-undo-drawer.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: tool-undo-drawer
+path_date: '2026-11-30'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261130_1549_tool-undo-drawer.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 54df9d8d71bfbf41e1d8abbac2f77d505579a948
+  migration_sha256: 7cf8bbfe06518775a6210366396d73ae9b9f4bc19c00eecf93814106d340f5eb
+- migration_source: .agents/agent-docs/features/F_20261130_1549_tool-undo-drawer.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 54df9d8d71bfbf41e1d8abbac2f77d505579a948
+  migration_sha256: 7cf8bbfe06518775a6210366396d73ae9b9f4bc19c00eecf93814106d340f5eb
+migration_source: .agents/agent-docs/features/F_20261130_1549_tool-undo-drawer.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 54df9d8d71bfbf41e1d8abbac2f77d505579a948
+migration_sha256: 7cf8bbfe06518775a6210366396d73ae9b9f4bc19c00eecf93814106d340f5eb
 ---
 
 # 工具撤销清单的摘要与命令详情

@@ -11,6 +11,25 @@ files:
 - tests/unit_tests/common/test_permission_policy.py
 designs: []
 design_note: "无独立 D：延续 F_20261204_0808_swarm-shield-cutover 的控制面只读保护语义，仅随 core 侧模块迁移改 import 目标。"
+path_time: '19:40'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261212_1940_permission-policy-core-builtin-data.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: permission-policy-core-builtin-data
+path_date: '2026-12-12'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261212_1940_permission-policy-core-builtin-data.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 55a20e7f72b4de9cb5ed13829f344bc20ab92040
+  migration_sha256: 1114bb7c794c3c7a8a25f9a0f029335ac976fcac4a493e337313e3b906e3a625
+- migration_source: .agents/agent-docs/features/F_20261212_1940_permission-policy-core-builtin-data.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 55a20e7f72b4de9cb5ed13829f344bc20ab92040
+  migration_sha256: 1114bb7c794c3c7a8a25f9a0f029335ac976fcac4a493e337313e3b906e3a625
+migration_source: .agents/agent-docs/features/F_20261212_1940_permission-policy-core-builtin-data.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 55a20e7f72b4de9cb5ed13829f344bc20ab92040
+migration_sha256: 1114bb7c794c3c7a8a25f9a0f029335ac976fcac4a493e337313e3b906e3a625
 ---
 
 # 控制面改读 core 新内置数据模块

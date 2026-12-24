@@ -21,6 +21,25 @@ files:
   - tests/unit_tests/common/test_external_cli_path_histories.py
 designs: []
 design_note: "#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。"
+path_time: 01:43
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261207_0143_external-cli-history-and-hint-fixes.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: external-cli-history-and-hint-fixes
+path_date: '2026-12-07'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261207_0143_external-cli-history-and-hint-fixes.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: ba41f1e2bddb7fb43d3583c130515ff761e65d8b
+  migration_sha256: 288435b5be6b0326af20fab3bcb0d1af5303cafcb997488a9b9c8226404801e5
+- migration_source: .agents/agent-docs/features/F_20261207_0143_external-cli-history-and-hint-fixes.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: ba41f1e2bddb7fb43d3583c130515ff761e65d8b
+  migration_sha256: 288435b5be6b0326af20fab3bcb0d1af5303cafcb997488a9b9c8226404801e5
+migration_source: .agents/agent-docs/features/F_20261207_0143_external-cli-history-and-hint-fixes.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: ba41f1e2bddb7fb43d3583c130515ff761e65d8b
+migration_sha256: 288435b5be6b0326af20fab3bcb0d1af5303cafcb997488a9b9c8226404801e5
 ---
 
 # 三方 CLI 路径历史与落闸提示修复（#6753 六笔）

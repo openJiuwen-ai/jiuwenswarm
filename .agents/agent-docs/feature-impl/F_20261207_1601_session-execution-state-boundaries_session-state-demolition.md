@@ -27,6 +27,25 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/teamRuntimeInterruption.ts
 designs:
   - D-20261207-1057-session-execution-state-boundaries
+path_time: '16:01'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261207_1601_session_state_demolition.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: session-execution-state-boundaries_session-state-demolition
+path_date: '2026-12-07'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261207_1601_session_state_demolition.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: ab569bb2ebaf5a875f580d293dd6ce5a6accdeb7
+  migration_sha256: 56e77d3a5849bcc22c2573c07ddffea5a95eada0b9eb7054962e7dcc3cdb7ff5
+- migration_source: .agents/agent-docs/features/F_20261207_1601_session_state_demolition.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: ab569bb2ebaf5a875f580d293dd6ce5a6accdeb7
+  migration_sha256: 56e77d3a5849bcc22c2573c07ddffea5a95eada0b9eb7054962e7dcc3cdb7ff5
+migration_source: .agents/agent-docs/features/F_20261207_1601_session_state_demolition.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: ab569bb2ebaf5a875f580d293dd6ce5a6accdeb7
+migration_sha256: 56e77d3a5849bcc22c2573c07ddffea5a95eada0b9eb7054962e7dcc3cdb7ff5
 ---
 
 # 会话执行态旧代偿拆除与权威状态重建

@@ -10,6 +10,25 @@ files:
   - jiuwenswarm/server/runtime/session/session_statistics.py
   - tests/unit_tests/extensions_v2/test_session_usage_ops.py
 designs: [D-20261208-1641-server-memory-optimization]
+path_time: 09:20
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261209_0920_committed-history-memory.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: server-memory-optimization_committed-history-memory
+path_date: '2026-12-09'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261209_0920_committed-history-memory.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 8a83c2f9710c70ce4255163d53c9ea11c6170776
+  migration_sha256: 3905a43e7cef886181e5ba4af966e900ec371eaea1a348b9425389f4bbba0610
+- migration_source: .agents/agent-docs/features/F_20261209_0920_committed-history-memory.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 8a83c2f9710c70ce4255163d53c9ea11c6170776
+  migration_sha256: 3905a43e7cef886181e5ba4af966e900ec371eaea1a348b9425389f4bbba0610
+migration_source: .agents/agent-docs/features/F_20261209_0920_committed-history-memory.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 8a83c2f9710c70ce4255163d53c9ea11c6170776
+migration_sha256: 3905a43e7cef886181e5ba4af966e900ec371eaea1a348b9425389f4bbba0610
 ---
 
 # 已提交会话历史的读取峰值优化

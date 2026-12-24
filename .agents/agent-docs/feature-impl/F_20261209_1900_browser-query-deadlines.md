@@ -12,6 +12,25 @@ modules:
 files:
   - jiuwenswarm/common/tool_timeouts.py
   - jiuwenswarm/resources/config.yaml
+path_time: '19:00'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261209_1900_browser-query-deadlines.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: browser-query-deadlines
+path_date: '2026-12-09'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261209_1900_browser-query-deadlines.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 41b3ff09651999341022f873cceb56fc76392486
+  migration_sha256: 291f40b89b75ff3edeb4e5df11817c04db3b3e0c2d910d00112e041a1d4c8f40
+- migration_source: .agents/agent-docs/features/F_20261209_1900_browser-query-deadlines.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 41b3ff09651999341022f873cceb56fc76392486
+  migration_sha256: 291f40b89b75ff3edeb4e5df11817c04db3b3e0c2d910d00112e041a1d4c8f40
+migration_source: .agents/agent-docs/features/F_20261209_1900_browser-query-deadlines.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 41b3ff09651999341022f873cceb56fc76392486
+migration_sha256: 291f40b89b75ff3edeb4e5df11817c04db3b3e0c2d910d00112e041a1d4c8f40
 ---
 # 决策与验证
 

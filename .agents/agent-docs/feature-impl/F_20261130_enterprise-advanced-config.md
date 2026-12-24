@@ -16,6 +16,23 @@ files:
   - tests/unit_tests/enterprise/config/test_effective_loader_slots.py
 designs: []
 design_note: 2026-11 企业高级配置模板方案（Manager/Gateway/本仓三仓）；本仓无对应 D 编号。工作区设计说明见仓库外「高级配置企业配置设计」。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261130_enterprise-advanced-config.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: enterprise-advanced-config
+path_date: '2026-11-30'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261130_enterprise-advanced-config.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: ce87e02cba5b2a6858a44c3860d1556520d7f4da
+  migration_sha256: d3ea1e370780b17ec84e65d9f1060cd63c5a15964e50eff9262965bb449d4432
+- migration_source: .agents/agent-docs/features/F_20261130_enterprise-advanced-config.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: ce87e02cba5b2a6858a44c3860d1556520d7f4da
+  migration_sha256: d3ea1e370780b17ec84e65d9f1060cd63c5a15964e50eff9262965bb449d4432
+migration_source: .agents/agent-docs/features/F_20261130_enterprise-advanced-config.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: ce87e02cba5b2a6858a44c3860d1556520d7f4da
+migration_sha256: d3ea1e370780b17ec84e65d9f1060cd63c5a15964e50eff9262965bb449d4432
 ---
 
 # 企业级高级配置改为独立模板槽位（四开关）

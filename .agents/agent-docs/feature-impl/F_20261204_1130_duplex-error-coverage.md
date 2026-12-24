@@ -28,6 +28,25 @@ files:
   - jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
 designs: []
 design_note: 根据本次会话确认的分域状态诊断、普通用户原因说明和默认展开技术详情要求完善。
+path_time: '11:30'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261204_1130_duplex-error-coverage.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: duplex-error-coverage
+path_date: '2026-12-04'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261204_1130_duplex-error-coverage.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: e67d3220b3837c1e2f1a052fdf713758c9fbf47c
+  migration_sha256: 12a9775649be16fa3da5c1c4ea136455c64b23f1b765344335a72b630ddcfe3c
+- migration_source: .agents/agent-docs/features/F_20261204_1130_duplex-error-coverage.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: e67d3220b3837c1e2f1a052fdf713758c9fbf47c
+  migration_sha256: 12a9775649be16fa3da5c1c4ea136455c64b23f1b765344335a72b630ddcfe3c
+migration_source: .agents/agent-docs/features/F_20261204_1130_duplex-error-coverage.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: e67d3220b3837c1e2f1a052fdf713758c9fbf47c
+migration_sha256: 12a9775649be16fa3da5c1c4ea136455c64b23f1b765344335a72b630ddcfe3c
 ---
 
 # 补齐全双工错误展示

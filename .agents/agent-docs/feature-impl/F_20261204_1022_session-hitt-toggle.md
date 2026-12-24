@@ -8,6 +8,25 @@ title: 会话级人类成员（HITT）开关
 type: F
 modules: [jiuwenswarm/server/runtime/agent_adapter, jiuwenswarm/channels/web/frontend]
 files: [jiuwenswarm/common/schema/chat_send.py, jiuwenswarm/server/runtime/agent_adapter/team_helpers.py, jiuwenswarm/server/runtime/expert_team_batch.py, jiuwenswarm/agents/harness/team/team_manager.py, jiuwenswarm/channels/web/frontend/src/features/teamDispatch/featureConfig.ts, jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx, jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts, jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts, jiuwenswarm/channels/web/frontend/src/App.tsx, jiuwenswarm/channels/web/frontend/src/stores/expertTeamBatchStore.ts, tests/unit_tests/agentserver/test_team_dispatch_mode.py, jiuwenswarm/channels/web/frontend/tests/teamDispatchFeatureConfig.test.mjs]
+path_time: '10:22'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261204_1022_session-hitt-toggle.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: session-hitt-toggle
+path_date: '2026-12-04'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261204_1022_session-hitt-toggle.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: ad0a200ca50d6dd93b4853149dd48dce6d0cdba6
+  migration_sha256: 7c79f9553dabf430af11643c884b09c0b14544c7f902c96f4c96af2bd8fe1998
+- migration_source: .agents/agent-docs/features/F_20261204_1022_session-hitt-toggle.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: ad0a200ca50d6dd93b4853149dd48dce6d0cdba6
+  migration_sha256: 7c79f9553dabf430af11643c884b09c0b14544c7f902c96f4c96af2bd8fe1998
+migration_source: .agents/agent-docs/features/F_20261204_1022_session-hitt-toggle.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: ad0a200ca50d6dd93b4853149dd48dce6d0cdba6
+migration_sha256: 7c79f9553dabf430af11643c884b09c0b14544c7f902c96f4c96af2bd8fe1998
 ---
 
 # 会话级人类成员（HITT）开关

@@ -8,6 +8,25 @@ modules: [jiuwenswarm/server/runtime, jiuwenswarm/resources]
 files: [jiuwenswarm/server/runtime/runtime_guard.py, jiuwenswarm/resources/config.yaml, tests/unit_tests/agentserver/test_dll_guard_runtime.py]
 designs: []
 design_note: 沿用已核实的 OfficeAce 配置与小艺 Work 的子进程归档传递方式。
+path_time: '11:10'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261207_1110_windows-dll-soft-delete.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: windows-dll-soft-delete
+path_date: '2026-12-07'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261207_1110_windows-dll-soft-delete.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: f7f190e73da710657ee347c3f35aa46309b4b3e6
+  migration_sha256: 6aa3b862c91e497680e483c0e450be23a904c0bf0154db7d7232421cef6dbca3
+- migration_source: .agents/agent-docs/features/F_20261207_1110_windows-dll-soft-delete.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: f7f190e73da710657ee347c3f35aa46309b4b3e6
+  migration_sha256: 6aa3b862c91e497680e483c0e450be23a904c0bf0154db7d7232421cef6dbca3
+migration_source: .agents/agent-docs/features/F_20261207_1110_windows-dll-soft-delete.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: f7f190e73da710657ee347c3f35aa46309b4b3e6
+migration_sha256: 6aa3b862c91e497680e483c0e450be23a904c0bf0154db7d7232421cef6dbca3
 ---
 
 # Windows DLL Guard 软删除接入

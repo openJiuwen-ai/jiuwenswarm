@@ -18,6 +18,25 @@ files:
   - jiuwenswarm/server/worker/execution_requests.py
   - jiuwenswarm/server/runtime/session/session_metadata.py
   - jiuwenswarm/server/runtime/session/session_info.py
+path_time: 00:04
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261205_0004_session-model-mode.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: session-model-mode
+path_date: '2026-12-05'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261205_0004_session-model-mode.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 02f8807d43e2c716d77393e716bce396402a10b3
+  migration_sha256: 9b2edc897b965bf134571e517d69365b9a41c8dde8dde62675aec80d23232ef3
+- migration_source: .agents/agent-docs/features/F_20261205_0004_session-model-mode.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 02f8807d43e2c716d77393e716bce396402a10b3
+  migration_sha256: 9b2edc897b965bf134571e517d69365b9a41c8dde8dde62675aec80d23232ef3
+migration_source: .agents/agent-docs/features/F_20261205_0004_session-model-mode.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 02f8807d43e2c716d77393e716bce396402a10b3
+migration_sha256: 9b2edc897b965bf134571e517d69365b9a41c8dde8dde62675aec80d23232ef3
 ---
 
 # 会话 Auto/Manual 选模模式持久化

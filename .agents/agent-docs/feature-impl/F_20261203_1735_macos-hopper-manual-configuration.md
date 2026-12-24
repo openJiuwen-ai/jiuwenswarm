@@ -15,6 +15,25 @@ files:
   - docs/zh/rea-setup-session-constraints.md
 designs: []
 design_note: 这是 REA 安装页局部行为调整，目标是移除 macOS 上不可控的 Hopper 自动下载，不引入跨模块架构变更。
+path_time: '17:35'
+path_time_note: 保留原文件名中的分钟精度。
+path_date_note: 原稿 .agents/agent-docs/features/F_20261203_1735_macos-hopper-manual-configuration.md
+  的原日期；固定 Git 来源见 migration_revision / migration_blob。
+path_topic: macos-hopper-manual-configuration
+path_date: '2026-12-03'
+migration_previous_sources:
+- migration_source: .agents/agent-docs/features/F_20261203_1735_macos-hopper-manual-configuration.md
+  migration_revision: d98c53bff1d3983ec52d6298dccd28b06356297e
+  migration_blob: 49418da7ef2daddbbe996d74b7b6d5169af229d9
+  migration_sha256: 5d96a472196d25c836929d6753f4606cd19cdb2e94f2bce1a8289296926ab82c
+- migration_source: .agents/agent-docs/features/F_20261203_1735_macos-hopper-manual-configuration.md
+  migration_revision: 3d530bd0074be50fc64092c4a4d151a90be923a6
+  migration_blob: 49418da7ef2daddbbe996d74b7b6d5169af229d9
+  migration_sha256: 5d96a472196d25c836929d6753f4606cd19cdb2e94f2bce1a8289296926ab82c
+migration_source: .agents/agent-docs/features/F_20261203_1735_macos-hopper-manual-configuration.md
+migration_revision: c00546704a147e0364155407a446d2f5a50cdf01
+migration_blob: 49418da7ef2daddbbe996d74b7b6d5169af229d9
+migration_sha256: 5d96a472196d25c836929d6753f4606cd19cdb2e94f2bce1a8289296926ab82c
 ---
 
 # macOS Hopper 改为手动下载与配置
