@@ -251,7 +251,7 @@ class TestCredentialInjection(unittest.TestCase):
 
 
 class TestMatchSkillInCommand(unittest.TestCase):
-    KNOWN = ("hwocr", "ppt-creation", "mx-finance-data", "delayed-restart-app")
+    KNOWN = ("hwocr", "ppt-creation", "mx-finance-data", "swarmskill-creator")
 
     def test_subdir_script_form(self):
         # 内置技能主流形态：脚本在 <skill>/scripts/ 子目录下
@@ -261,9 +261,9 @@ class TestMatchSkillInCommand(unittest.TestCase):
     def test_root_script_form_windows_backslash(self):
         cmd = (
             "python %USERPROFILE%\\.jiuwenswarm\\agent\\skills\\"
-            "delayed-restart-app\\launch_delayed_restart.py --pid 123"
+            "swarmskill-creator\\run.py --x 1"
         )
-        assert match_skill_in_command(cmd, self.KNOWN) == "delayed-restart-app"
+        assert match_skill_in_command(cmd, self.KNOWN) == "swarmskill-creator"
 
     def test_segment_boundary_no_partial_match(self):
         assert match_skill_in_command("python3 /opt/mx-finance-data-x/run.py", self.KNOWN) is None
