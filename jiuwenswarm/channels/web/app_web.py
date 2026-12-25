@@ -3280,7 +3280,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 payload = json.loads(raw.decode("utf-8") if raw else "{}")
-            except json.JSONDecodeError:
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._write_json(400, {"error": "invalid_json"})
+                return
+            if not isinstance(payload, dict):
                 self._write_json(400, {"error": "invalid_json"})
                 return
 
@@ -3317,7 +3320,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 payload = json.loads(raw.decode("utf-8") if raw else "{}")
-            except json.JSONDecodeError:
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._write_json(400, {"error": "invalid_json"})
+                return
+            if not isinstance(payload, dict):
                 self._write_json(400, {"error": "invalid_json"})
                 return
 

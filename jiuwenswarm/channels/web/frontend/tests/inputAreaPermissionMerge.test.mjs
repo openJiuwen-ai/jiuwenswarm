@@ -457,7 +457,10 @@ for (const busy of [false, true]) {
       await pressKey('Enter');
       const [queued] = queue();
       if (!busy) await setBusy(false);
+      let synced;
+      window.addEventListener('chat-input-sync', event => { synced = event.detail; }, { once: true });
       await click(byId('chat-panel-task-queue-item-edit'));
+      assert.deepEqual(synced.skillPositions, [{ name: 'test-skill', offset: 'left '.length }]);
       assert.deepEqual(skills(), ['test-skill']);
       assertQueueSkillRestored(editor, 'left right');
       await pressKey('Enter');

@@ -228,6 +228,50 @@ def test_file_api_post_valid_ws_debug_config_returns_200(tmp_path: Path, monkeyp
     assert status == 200
 
 
+@pytest.mark.parametrize(
+    "body",
+    [pytest.param(b"\xff", id="invalid-utf8"), pytest.param(b"[]", id="json-array"), pytest.param(b"null", id="json-null")],
+)
+def test_file_api_post_ws_debug_config_malformed_body_returns_400(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    """非法 UTF-8 与非对象 JSON 原先抛 UnicodeDecodeError/AttributeError 逃出 do_POST。"""
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    handler = _make_handler(
+        tmp_path,
+        "/file-api/ws-debug-config",
+        command="POST",
+        headers={"Content-Length": str(len(body))},
+        body=body,
+    )
+
+    handler.do_POST()
+
+    assert _last(handler) == (400, {"error": "invalid_json"})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [pytest.param(b"\xff", id="invalid-utf8"), pytest.param(b"[]", id="json-array"), pytest.param(b"null", id="json-null")],
+)
+def test_file_api_post_file_content_malformed_body_returns_400(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    """file-content POST 的畸形 JSON 必须返回 400，而不是断连。"""
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    handler = _make_handler(
+        tmp_path,
+        "/file-api/file-content",
+        command="POST",
+        headers={"Content-Length": str(len(body))},
+        body=body,
+    )
+
+    handler.do_POST()
+
+    assert _last(handler) == (400, {"error": "invalid_json"})
+
+
 def test_send_head_embedded_nul_returns_400(tmp_path: Path) -> None:
     """``/%00`` must not escape ``send_head``.
 

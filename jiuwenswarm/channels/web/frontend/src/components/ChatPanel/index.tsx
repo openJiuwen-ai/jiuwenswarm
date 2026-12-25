@@ -472,7 +472,9 @@ export function AgentActivityCard({
       setInputValue(sid, editText, draft?.positions ?? []);
       draft?.selectedSkills.forEach((name) => session.addSelectedSkill(sid, name));
       removeFromTaskQueue(sid, taskId);
-      window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId: sid, value: editText } }));
+      window.dispatchEvent(new CustomEvent('chat-input-sync', {
+        detail: { sessionId: sid, value: editText, skillPositions: draft?.positions ?? [] },
+      }));
     }
   };
 
