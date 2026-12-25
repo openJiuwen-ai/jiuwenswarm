@@ -226,3 +226,70 @@ async def test_failed_adoption_releases_only_the_claimed_registration(monkeypatc
         assert not child._mcp_kernel_leases
         assert await mcp_config.claim_prewarmed_mcp(cfg) is None
         await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [False, RuntimeError("partial registration")])
+async def test_failed_private_probe_discards_only_its_id(failure):
+    cfg = _config()
+    manager = SimpleNamespace(
+        add_mcp_server=AsyncMock(side_effect=[failure]),
+        remove_mcp_server=AsyncMock(),
+    )
+    with patch.object(Runner, "resource_mgr", manager):
+        ok, reason = await mcp_config._prewarm_static_mcp(cfg)
+        assert not ok and reason
+        private_id = manager.add_mcp_server.await_args.args[0].server_id
+        assert private_id != cfg.server_id
+        manager.remove_mcp_server.assert_awaited_once_with(private_id, ignore_exception=True)
+        assert await mcp_config.claim_prewarmed_mcp(cfg) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_adapter_without_kernel_claims_or_discards_private_id(accepted):
+    cfg = _config()
+    original_id = cfg.server_id
+    child = _child(None)
+    manager = SimpleNamespace(
+        add_mcp_server=AsyncMock(side_effect=[True, accepted]),
+        get_mcp_server_config=Mock(return_value=cfg),
+        remove_mcp_server=AsyncMock(),
+    )
+    with patch.object(Runner, "resource_mgr", manager):
+        assert await mcp_config._prewarm_static_mcp(cfg) == (True, "")
+        private_id = manager.add_mcp_server.await_args.args[0].server_id
+        assert private_id != original_id
+        if accepted:
+            assert await child.register_mcp_server(cfg, tag="agent.mcp")
+            assert child._registered_mcp_server_ids == {private_id}
+            manager.remove_mcp_server.assert_not_awaited()
+        else:
+            with pytest.raises(RuntimeError, match="register rejected"):
+                await child.register_mcp_server(cfg, tag="agent.mcp")
+            manager.remove_mcp_server.assert_awaited_once_with(private_id, ignore_exception=True)
+            assert not child._registered_mcp_server_ids
+        assert manager.add_mcp_server.await_args.args[0].server_id == private_id
+        assert cfg.server_id == original_id
+        assert await mcp_config.claim_prewarmed_mcp(cfg) is None
+
+
+@pytest.mark.asyncio
+async def test_duplicate_prewarm_propagates_the_first_failure_reason(monkeypatch):
+    cfg = _config()
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def failed_probe(config, *, private_probe):
+        started.set()
+        await finish.wait()
+        return False, "handshake rejected"
+
+    probe = AsyncMock(side_effect=failed_probe)
+    monkeypatch.setattr(mcp_config, "_probe_resolved_mcp", probe)
+    first = asyncio.create_task(mcp_config._prewarm_static_mcp(cfg))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    second = asyncio.create_task(mcp_config._prewarm_static_mcp(cfg))
+    await asyncio.sleep(0)
+    finish.set()
+    assert await asyncio.gather(first, second) == [(False, "handshake rejected")] * 2
+    probe.assert_awaited_once()
