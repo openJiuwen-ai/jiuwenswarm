@@ -1076,15 +1076,15 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     remaining -= len(chunk)
             else:
                 conn.request(self.command, path or self.path, body=body, headers=forward_headers)
-            if urlparse(path or self.path).path in self._CHAT_STREAM_ROUTES and conn.sock is not None:
-                conn.sock.settimeout(self._CHAT_STREAM_TIMEOUT)
+            if urlparse(path or self.path).path in self._CHAT_STREAM_ROUTES:
+                sock = getattr(conn, "sock", None)
+                if sock is not None:
+                    sock.settimeout(self._CHAT_STREAM_TIMEOUT)
             resp = conn.getresponse()
-            content_type = resp.getheader("Content-Type", "").partition(";")[0].strip().lower()
-            streaming = (
-                stream_sse
-                and self.command != "HEAD"
-                and content_type == "text/event-stream"
-            )
+            streaming = False
+            if stream_sse and self.command != "HEAD":
+                content_type = (resp.getheader("Content-Type", "") or "").partition(";")[0].strip().lower()
+                streaming = content_type == "text/event-stream"
             # ``stream_response`` forces chunked forwarding for callers whose
             # upstream body may be large (e.g. file downloads) — ``resp.read()``
             # buffers the whole response in memory with no size cap.
