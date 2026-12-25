@@ -4,12 +4,6 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from ._engine import LiteSandboxEngine
-    from ._policy import CommandRequest, Deployment, Endpoint, Mount, Network, RunResult, SandboxPolicy
-    from ._protocol import EgressRules
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "LiteSandboxEngine": ("._engine", "LiteSandboxEngine"),

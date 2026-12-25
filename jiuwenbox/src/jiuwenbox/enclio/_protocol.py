@@ -9,7 +9,6 @@ JiuwenBox server models.
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import math
 import posixpath
@@ -222,6 +221,8 @@ class EgressRules:
             raise ValueError("invalid_rules_json")
         if not isinstance(obj["default_deny"], bool):
             raise ValueError("invalid_rules_json")
+        import ipaddress
+
         for key in ("allowed_ips", "blocked_ips"):
             raw = obj[key]
             if not isinstance(raw, list) or any(not isinstance(v, str) for v in raw):
@@ -262,6 +263,8 @@ def _validate_egress_rules(rules: EgressRules) -> str:
     for port in (*rules.allowed_ports, *rules.blocked_ports):
         if not _is_strict_int(port) or not 1 <= port <= 65535:
             raise ValueError("invalid_network_rules")
+    import ipaddress
+
     for ip in (*rules.allowed_ips, *rules.blocked_ips):
         try:
             ipaddress.ip_network(ip, strict=False)
