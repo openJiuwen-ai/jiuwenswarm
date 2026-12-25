@@ -80,6 +80,161 @@ async function mount(t, connected = true) {
   return render;
 }
 
+const cycle = {
+  members: ['a', 'b'], states: { a: 'enabled', b: 'enabled' },
+  versions: { a: '1.0.0', b: '2.0.0' }, retained: {}, dependencies: { a: ['b'], b: ['a'] },
+};
+
+test('one click resolves all affected plugins through one version-bound cycle request', async (t) => {
+  const requests = [];
+  const grouped = {
+    ...issue, id: 'group', packages: ['a', 'b', 'x'], options: ['a', 'b', 'x'],
+    cycle: {
+      ...cycle, states: { ...cycle.states, x: 'enabled' }, versions: { ...cycle.versions, x: '1.0.0' },
+      dependencies: { ...cycle.dependencies, x: ['a'] },
+    },
+  };
+  globalThis.conflictApi = api;
+  globalThis.pluginRequest = async (method, params) => {
+    if (method === 'extensions.v2.query') {
+      if (requests.length) return { conflicts: [] };
+      return { conflicts: [params.conflict_groups ? grouped : issue] };
+    }
+    if (method === 'extensions.v2.catalog') return { packages: [] };
+    requests.push([method, params]);
+    return { resolved: true };
+  };
+  await mount(t);
+  assert.equal(get('cycle-path').textContent, '插件 A ↔ 插件 B');
+  assert.match(get('cycle-affected').textContent, /x.*依赖插件 A/);
+  assert.equal(get('confirm').textContent, '关闭这 3 个插件');
+  assert.equal(document.activeElement, get('confirm'));
+  assert.equal(get('dialog').querySelector('input'), null);
+  await act(async () => get('confirm').click());
+  assert.deepEqual(requests, [['extensions.v2.set_enabled', {
+    cycle_id: 'group', uninstall_ids: [], locale: 'zh', enable: false,
+  }]]);
+  assert.equal(get('overlay'), null);
+});
+
+test('uninstall is opt-in, survives polling, and includes only the checked targets', async (t) => {
+  const calls = [];
+  globalThis.conflictApi = {
+    conflicts: async () => [{ ...issue, cycle }],
+    resolveConflict: async (...args) => calls.push(args),
+  };
+  const render = await mount(t);
+  assert.equal(get('uninstall').textContent, '选择卸载');
+  await act(async () => get('uninstall').click());
+  assert.equal(get('confirm').disabled, true);
+  assert.equal(get('confirm').textContent, '确认卸载所选项');
+  assert.equal(document.querySelector('input:checked'), null);
+  await act(async () => document.querySelector('input[value="b"]').click());
+  await act(async () => document.dispatchEvent(new dom.window.Event('visibilitychange')));
+  assert.equal(document.querySelector('input:checked').value, 'b');
+  assert.match(get('confirm').textContent, /卸载 1 个插件并关闭其余 1 个/);
+  await render(false);
+  assert.equal(get('confirm').disabled, true);
+  await render(true);
+  await act(async () => get('confirm').click());
+  assert.deepEqual(calls, [['stable', ['b'], 'zh', 'uninstall']]);
+});
+
+for (const [change, next] of [
+  ['the group changes', { ...issue, id: 'next', cycle }],
+  ['the choices change under the same ID', {
+    ...issue, options: ['a'], cycle: { ...cycle, states: { a: 'enabling', b: 'disabled' } },
+  }],
+]) {
+  test(`pending uninstall is cleared when ${change}`, async (t) => {
+    let current = { ...issue, cycle };
+    const calls = [];
+    globalThis.conflictApi = api;
+    globalThis.pluginRequest = async (method, params) => {
+      if (method === 'extensions.v2.query') return { conflicts: [params.conflict_groups ? current : issue] };
+      if (method === 'extensions.v2.catalog') return { packages: [] };
+      calls.push([method, params]);
+      return { resolved: true };
+    };
+    await mount(t);
+    await act(async () => get('uninstall').click());
+    await act(async () => get('cycle-remove').click());
+    assert.equal(document.querySelector('input:checked').value, 'a');
+
+    current = next;
+    await act(async () => document.dispatchEvent(new dom.window.Event('visibilitychange')));
+    assert.ok(!get('cycle-hint'));
+    assert.ok(!get('cycle-remove'));
+    assert.ok(document.activeElement === get('confirm'));
+    await act(async () => get('confirm').click());
+    assert.deepEqual(calls, [['extensions.v2.set_enabled', {
+      cycle_id: next.id, uninstall_ids: [], locale: 'zh', enable: false,
+    }]]);
+  });
+}
+
+test('an already disabled peer is shown but never offered for uninstall', async (t) => {
+  const calls = [];
+  globalThis.conflictApi = {
+    conflicts: async () => [{ ...issue, options: ['b'], cycle: {
+      ...cycle, states: { a: 'disabled', b: 'enabling' },
+    } }],
+    resolveConflict: async (...args) => calls.push(args),
+  };
+  await mount(t);
+  assert.match(get('cycle-members').textContent, /插件 B.*本次尝试开启.*插件 A.*已关闭/);
+  assert.equal(get('confirm').textContent, '保持关闭');
+  assert.equal(document.activeElement, get('confirm'));
+  assert.equal(get('dialog').querySelector('input'), null);
+  await act(async () => get('uninstall').click());
+  assert.deepEqual(calls, [['stable', ['b'], 'zh', 'uninstall']]);
+});
+
+test('a selected bundle has one checkbox and an explicit scope in English', async (t) => {
+  const bundle = { id: 'office', name: 'Office', version: '2.0.0', staged: true };
+  const calls = [];
+  globalThis.conflictApi = {
+    conflicts: async () => [{ ...issue, cycle, bundles: { a: bundle, b: bundle } }],
+    resolveConflict: async (...args) => calls.push(args),
+  };
+  await i18n.changeLanguage('en');
+  try {
+    await mount(t);
+    await act(async () => get('uninstall').click());
+    assert.equal(document.querySelectorAll('input[type="checkbox"]').length, 1);
+    assert.match(get('bundle').textContent, /Office 2\.0\.0.*cancels this bundle installation/);
+    await act(async () => get('cycle-remove').click());
+    assert.equal(get('confirm').textContent, 'Uninstall selected');
+    await act(async () => get('confirm').click());
+    assert.deepEqual(calls, [['stable', ['a'], 'en', 'uninstall']]);
+  } finally {
+    await act(async () => i18n.changeLanguage('zh'));
+  }
+});
+
+test('dependency paths follow the declared edges and never invent a cycle from the display order', async (t) => {
+  const paths = { a: ['c'], b: ['a'], c: ['b'] };
+  const grouped = { ...issue, packages: ['a', 'b', 'c'], options: ['a', 'b', 'c'], cycle: {
+    ...cycle, members: ['a', 'b', 'c'], dependencies: paths,
+    states: { ...cycle.states, c: 'enabled' }, versions: { ...cycle.versions, c: '1.0.0' },
+  } };
+  globalThis.conflictApi = { conflicts: async () => [grouped] };
+  await mount(t);
+  assert.equal(get('cycle-path').textContent, '插件 A → c → 插件 B → 插件 A');
+  assert.match(get('cycle-members').textContent, /插件 A.*c.*插件 B/);
+  paths.a.push('b');
+  await act(async () => document.dispatchEvent(new dom.window.Event('visibilitychange')));
+  assert.equal(get('cycle-path'), null);
+  assert.match(get('cycle-members').textContent, /依赖c、插件 B/);
+});
+
+test('malformed grouped metadata cannot turn a protected version into a removal target', async () => {
+  globalThis.pluginRequest = async () => ({ conflicts: [{
+    ...issue, cycle: { ...cycle, states: { a: 'enabled', b: 'running' } },
+  }] });
+  await assert.rejects(api.conflicts('en'), /conflictRetry/);
+});
+
 test('resolved conflicts cannot be resurrected by an older polling reply', async (t) => {
   let calls = 0, finishPoll, finishResolve;
   globalThis.conflictApi = {
@@ -175,7 +330,9 @@ test('pending toggle interrupts a stale poll and refreshes the bundle only after
     assert.equal(pluginStore.getState().busyIds[bundle.id], false);
     assert.equal(pluginStore.getState().mine[0].enabled, false);
   });
-  assert.deepEqual(requests, ['extensions.v2.query', 'extensions.v2.set_enabled', 'extensions.v2.query']);
+  assert.deepEqual(requests, [
+    'extensions.v2.query', 'extensions.v2.set_enabled', 'extensions.v2.query', 'extensions.v2.query',
+  ]);
   assert.equal(get('overlay').open, true);
   await act(async () => stalePoll({ conflicts: [] }));
   assert.equal(get('overlay').open, true);

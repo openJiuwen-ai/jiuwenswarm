@@ -129,6 +129,8 @@ class _Request:
     order: str = "desc"
     installed: bool | None = None
     conflicts_only: bool = False
+    grouped: bool = False
+    uninstall_ids: tuple[str, ...] = ()
     issue_id: str = ""
     locale: str = "zh"
     conflict_action: str = "disable"
@@ -329,6 +331,8 @@ async def _dispatch(
     require_all_members: bool = False,
 ) -> dict[str, Any]:
     if parsed.conflicts_only:
+        if parsed.grouped:
+            return {"conflicts": await manager.grouped_conflicts(parsed.locale)}
         return {
             "conflicts": await manager.conflict_snapshot(parsed.locale),
             "cancelled_operations": manager.cancelled_conflict_operations(),
@@ -347,6 +351,8 @@ async def _dispatch(
         elif parsed.package_id in policy.reserved and method != ReqMethod.EXTENSIONS_V2_QUERY.value:
             raise PackageNotFound(parsed.package_id)
     if parsed.issue_id:
+        if parsed.grouped:
+            return await manager.resolve_cycle(parsed.issue_id, parsed.uninstall_ids, parsed.locale)
         return await manager.resolve_conflict(
             parsed.issue_id, parsed.package_id, parsed.locale, action=parsed.conflict_action,
         )
@@ -1588,6 +1594,21 @@ def _parse_request(method: object, params: object) -> _Request:
         )
 
     if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+        if "cycle_id" in params:
+            if set(params) - {"cycle_id", "uninstall_ids", "enable", "locale"} or params.get("enable") is not False:
+                raise ValueError("cycle resolution requires enable=false and a cycle_id")
+            identifier = params["cycle_id"]
+            if not isinstance(identifier, str) or not identifier:
+                raise ValueError("cycle_id must be a nonempty string")
+            requested = params.get("uninstall_ids", [])
+            if not isinstance(requested, list):
+                raise ValueError("uninstall_ids must be an array of package ids")
+            uninstall = tuple(_package_id(item) for item in requested)
+            if len(set(uninstall)) != len(uninstall):
+                raise ValueError("duplicate uninstall ids")
+            return _Request(
+                grouped=True, issue_id=identifier, enable=False, uninstall_ids=uninstall, locale=_locale(params),
+            )
         if "package_ids" in params:
             if (set(params) - {"locale"}) != {"package_ids", "enable"}:
                 raise ValueError("batch set enabled requires package_ids and enable")
@@ -1640,6 +1661,10 @@ def _parse_request(method: object, params: object) -> _Request:
             locale=_locale(params),
         )
 
+    if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflict_groups") is True:
+        if set(params) - {"conflict_groups", "locale"}:
+            raise ValueError("grouped query accepts conflict_groups and locale only")
+        return _Request(conflicts_only=True, grouped=True, locale=_locale(params))
     if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflicts") is True:
         if set(params) - {"conflicts", "locale"}:
             raise ValueError("conflict query accepts conflicts and locale only")

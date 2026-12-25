@@ -346,11 +346,15 @@ def _open_source(source: Path) -> _Opened:
 
 
 def _bundle_switches(policy: PreparedPackages, spec: BundleSpec) -> BundleSpec:
-    """Resolve member choices from a staged operation or the existing installation."""
-    return replace(spec, members=tuple(
-        replace(member, enable=policy.enabled(member.root, load_manifest(member.root)))
-        for member in spec.members
-    ))
+    """Order only enabled dependencies using the same switches as the conflict scan."""
+    members = []
+    for member in spec.members:
+        manifest = load_manifest(member.root)
+        enabled = policy.enabled(member.root, manifest)
+        # Core read the archive before the host applied its staged or persisted switches.
+        requires = tuple((item.package_id, item.version) for item in manifest.requires_packages) if enabled else ()
+        members.append(replace(member, enable=enabled, requires=requires))
+    return replace(spec, members=tuple(members))
 
 
 async def _install_bundle(

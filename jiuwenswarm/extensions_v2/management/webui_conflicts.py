@@ -27,6 +27,7 @@ class WebUISelection:
     roots: dict[str, Path]
     issues: tuple[ConflictIssue, ...]
     blocked: set[str]
+    manifests: tuple[Manifest, ...] = ()
 
 
 def _dependents(manifests: Iterable[Manifest], unavailable: set[str]) -> set[str]:
@@ -144,7 +145,7 @@ def select_webui(
     issues = detect_conflicts(valid, {DOMAIN_WEBUI: host_version})
     actionable = tuple(issue for issue in issues if set(issue.options).issubset(roots))
     blocked = _dependents(valid, {key for issue in actionable for key in issue.options})
-    return WebUISelection(roots, actionable, blocked)
+    return WebUISelection(roots, actionable, blocked, tuple(valid))
 
 
 def snapshot_records(data: Mapping[str, Any]) -> list[ExtensionInstallRecord]:
