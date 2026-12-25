@@ -338,6 +338,7 @@ generated: true
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
+| [B_20261223_2339_work-http-video-memory](jiuwenswarm/agents/harness/common/memory/B_20261223_2339_work-http-video-memory.md) | B | Work 在 HTTP 连接初始化后补注册视频记忆工具 | ToNy_St4rk | 无独立 D：修复现有 Work 视频记忆工具在 HTTP 路径的装配和注册，无独立设计。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-plugins"></a>
 
@@ -412,6 +413,7 @@ generated: true
 | [B_20261201_1112_user-todos-atomic-write](jiuwenswarm/agents/harness/common/tools/B_20261201_1112_user-todos-atomic-write.md) | B | 用户待办文件直接截断写导致写入失败时整份清单丢失 | openjiuwen_ai | 无独立 D：单函数原子写改造，无契约变化，无独立设计文档。 |
 | [B_20261203_2354_diff-ignore-blank-line-numbers](jiuwenswarm/agents/harness/common/tools/B_20261203_2354_diff-ignore-blank-line-numbers.md) | B | diff_files 在 ignore_blank_lines=true 时输出的行号不是文件真实行号 | yuanyujie1993 | 无独立 D：内置工具输出行号的缺陷修复，不改变工具参数、描述与提示词，无独立设计方案。 |
 | [B_20261203_2355_user-todos-separator-data-loss](jiuwenswarm/agents/harness/common/tools/B_20261203_2355_user-todos-separator-data-loss.md) | B | 用户待办描述含 '---' 行或标题含换行时被截断并在下次写入时永久丢失 | yuanyujie1993 | 无独立 D：待办文件格式的向后兼容转义，旧文件读法不变，无契约变化。 |
+| [B_20261224_1416_skill-delivery-metadata](jiuwenswarm/agents/harness/common/tools/B_20261224_1416_skill-delivery-metadata.md) | B | 技能包交付前缺少 SKILL.md 元数据校验 | zhangmeiliang | 无独立 D：交付前复用既有导入元数据校验，沿用文件卡片和下载令牌协议。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-tools-cron"></a>
 
@@ -1325,6 +1327,7 @@ generated: true
 | [B_20261214_1948_single-expert-pause-resume](jiuwenswarm/agents/swarm/B_20261214_1948_single-expert-pause-resume.md) | B | 单专家暂停后旧回合将群聊任务卡改为中断 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
 | [B_20261214_2013_expert-team-pause-publication](jiuwenswarm/agents/swarm/B_20261214_2013_expert-team-pause-publication.md) | B | 专家团暂停时进度回复误作最终交付 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
 | [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
+| [B_20261223_2339_work-http-video-memory](jiuwenswarm/agents/harness/common/memory/B_20261223_2339_work-http-video-memory.md) | B | Work 在 HTTP 连接初始化后补注册视频记忆工具 | ToNy_St4rk | 无独立 D：修复现有 Work 视频记忆工具在 HTTP 路径的装配和注册，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -1486,6 +1489,7 @@ generated: true
 | [B_20261201_1627_skill-description-scalar-coercion](jiuwenswarm/server/B_20261201_1627_skill-description-scalar-coercion.md) | B | 技能 description 为 YAML 对象时前端渲染崩溃 | gunner_beat | 无独立 D：对 SKILL.md frontmatter 解析契约的坏数据防御补齐，无跨模块契约变化，无独立设计。 |
 | [B_20261207_1111_batch-shared-origin](jiuwenswarm/server/runtime/skill/B_20261207_1111_batch-shared-origin.md) | B | 批量卸载把共享 local 来源当成唯一身份 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md) |
 | [B_20261207_1715_teamskills-force-remove-failure](jiuwenswarm/server/runtime/skill/B_20261207_1715_teamskills-force-remove-failure.md) | B | Team Skills Hub force 初始化删除失败仍返回成功 | liujiayu75 | 无独立 D：无独立 D；在既有 Team Skills Hub init 返回契约内补齐删除失败语义，不改变成功路径。 |
+| [B_20261224_1416_skill-delivery-metadata](jiuwenswarm/agents/harness/common/tools/B_20261224_1416_skill-delivery-metadata.md) | B | 技能包交付前缺少 SKILL.md 元数据校验 | zhangmeiliang | 无独立 D：交付前复用既有导入元数据校验，沿用文件卡片和下载令牌协议。 |
 
 <a id="module-jiuwenswarm-server-supervisor"></a>
 

@@ -98,8 +98,8 @@ Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，
 | session.messages | [F_18](../features/F_18_session-messages.md) | [S_06](S_06_session-history-ops.md) |
 | session.turns | [F_20](../features/F_20_session-turns.md) | [S_07](S_07_session-usage-ops.md) |
 | session.usage | [F_17](../features/F_17_session-usage.md) | [S_07](S_07_session-usage-ops.md) |
-| session.state | [F_20261207_1540_session-state](../../../../.agents/agent-docs/features/F_20261207_1540_session-state.md) | [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md) |
-| session.metadata | [F_20261214_1744_session-metadata](../../../../.agents/agent-docs/features/F_20261214_1744_session-metadata.md) | [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
+| session.state | [F_20261207_1540_session-state](../../../../.agents/agent-docs/feature-impl/F_20261207_1540_session-state.md) | [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md) |
+| session.metadata | [F_20261214_1744_session-metadata](../../../../.agents/agent-docs/feature-impl/F_20261214_1744_session-metadata.md) | [S_27](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
 
 逐项字段、用户案例和独立验收在各 feature 维护；共享历史实施记录见[EXTV2-22 历史验证记录](../designs/extensions-v2-development-plan.md#extv2-22-七项查询事件化历史验证记录)，编号沿革见[文档编号映射](../designs/extensions-v2-development-plan.md#extv2-22-文档编号映射)。历史验证保留原日期和范围，本次文档整理不构成业务、模型或浏览器测试的新结果。
 

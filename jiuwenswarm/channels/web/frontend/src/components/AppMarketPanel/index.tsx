@@ -86,6 +86,7 @@ interface AppInfo {
   project_id?: string;
   project_dir?: string;
   work_dir_missing?: boolean;
+  needs_env_check?: boolean;
 }
 
 interface MarketAppInfo {
@@ -100,6 +101,7 @@ interface MarketAppInfo {
   installed_version: string;
   installed_app_id: string;
   work_dir_missing?: boolean;
+  needs_env_check?: boolean;
 }
 
 interface MarketAppDetail extends MarketAppInfo {
@@ -125,7 +127,6 @@ function InstallTarget({ detail }: { detail: MarketAppDetail }) {
 }
 
 interface InstallJobInfo {
-  instructions?: { text: string; digest: string };
   job_id: string;
   kind: string;
   app_id: string;
@@ -146,10 +147,11 @@ export interface AppMarketEditTarget {
   description?: string;
 }
 
+export type AppEnvCheckHandler = (appId: string, name: string, isCurrent: () => boolean) => Promise<void>;
 export type AppMarketEditHandler = (target: AppMarketEditTarget, isCurrent: () => boolean) => void | Promise<void>;
 
 type AppState = 'stopped' | 'starting' | 'running' | 'stopping';
-type PendingAction = 'starting' | 'stopping' | 'deleting' | 'converting' | 'pinning';
+type PendingAction = 'checking' | 'starting' | 'stopping' | 'deleting' | 'converting' | 'pinning';
 type Tab = 'all' | 'market';
 type LoadState = 'loading' | 'success' | 'error';
 type MarketDetailState = { state: LoadState; detail?: MarketAppDetail; version?: string };
@@ -308,7 +310,10 @@ function InstalledAppDetailPage({ app, state, onBack, actions, memoryLabel, onAc
       <dl className="app-market-detail__grid">
         <DetailRow label={t('appMarket.detail.source')} value={t(app.source === 'hub' ? 'appMarket.sourceHub' : 'appMarket.sourceLocal')} />
         <DetailRow label={t('appMarket.detail.appId')} value={app.app_id} mono />
-        <DetailRow label={t('appMarket.detail.status')} value={t(`appMarket.states.${state}`)} />
+        <DetailRow label={t('appMarket.detail.status')} value={
+          !app.work_dir_missing && app.needs_env_check && state === 'stopped'
+            ? t('appMarket.envCheckHint') : t(`appMarket.states.${state}`)
+        } />
         <DetailRow label={t('appMarket.detail.directory')} value={appDirectory(app)} mono />
       </dl>
       <fieldset className="app-mcp" disabled={saving}>
@@ -436,9 +441,11 @@ function MarketAppDetailPage({ item, detailState, onBack }: {
 
 export function AppMarketPanel({
   onEdit,
+  onCheckEnv,
   showPageHeader = false,
 }: {
   onEdit?: AppMarketEditHandler;
+  onCheckEnv?: AppEnvCheckHandler;
   showPageHeader?: boolean;
 } = {}) {
   const { t } = useTranslation();
@@ -480,9 +487,7 @@ export function AppMarketPanel({
     detail: MarketAppDetail;
     cancellable: boolean;
     phase: string;
-    instructions?: InstallJobInfo['instructions'];
   } | null>(null);
-  const [confirmingInstall, setConfirmingInstall] = useState(false);
   const [cancellingInstall, setCancellingInstall] = useState(false);
   const installRevision = useRef(0);
   const [installingAsset, setInstallingAsset] = useState('');
@@ -651,7 +656,7 @@ export function AppMarketPanel({
     const deadline = Date.now() + 900_000;
     let retryDelay = 1000;
     while (Date.now() < deadline) {
-      // A poll started before confirmation or cancellation may still contain the old prompt.
+      // A poll started before cancellation can return an obsolete phase.
       const revision = installRevision.current;
       let job: InstallJobInfo;
       try {
@@ -660,11 +665,10 @@ export function AppMarketPanel({
         if (revision !== installRevision.current) continue;
         const failure = error as WebError | undefined;
         if (!failure?.retriable && failure?.code !== 'WS_CLOSED' && !(error instanceof TypeError)) throw error;
-        // Only retry the read. Keep the job and any pending confirmation available.
+        // Only retry the read. Keep the existing job.
         setInstallJob(prev => ({
           jobId, detail, phase: 'reconnecting',
           cancellable: prev?.jobId === jobId && prev.cancellable,
-          instructions: prev?.jobId === jobId ? prev.instructions : undefined,
         }));
         await new Promise(resolve => setTimeout(resolve, retryDelay));
         retryDelay = Math.min(retryDelay * 2, 5000);
@@ -674,7 +678,6 @@ export function AppMarketPanel({
       retryDelay = 1000;
       setInstallJob({
         jobId, detail, phase: job.phase,
-        instructions: job.phase === 'awaiting_confirmation' ? job.instructions : undefined,
         cancellable: job.cancellable !== false && job.phase !== 'cancelling',
       });
       if (job.state === 'done') return job;
@@ -683,12 +686,6 @@ export function AppMarketPanel({
         if (instructionError) throw new Error(t(instructionError));
         if (job.error?.code === 'install_instructions_invalid') {
           throw new Error(t('appMarket.installInstructionsInvalid'));
-        }
-        if (job.error?.code === 'install_instructions_changed') {
-          throw new Error(t('appMarket.installInstructionsChanged'));
-        }
-        if (job.error?.code === 'install_instructions_failed') {
-          throw new Error(t('appMarket.installInstructionsFailed'));
         }
         throw new Error(job.error?.message || t('appMarket.installFailed'));
       }
@@ -774,7 +771,11 @@ export function AppMarketPanel({
       // Refresh before invalidating so the next detail request sees the new version.
       await Promise.all([fetchApps(), fromInstalled ? fetchInstances() : fetchMarket()]);
       invalidateMarketDetail(assetId);
-      if (!fromInstalled) setActiveTab('all');
+      // The plaza keyword also filters My Apps, so drop it when switching there.
+      if (!fromInstalled) {
+        setActiveTab('all');
+        setSearch('');
+      }
       window.dispatchEvent(new Event('app-market-apps-changed'));
     } catch (error) {
       showError(updateId ? 'appMarket.updateFailed' : 'appMarket.installFailed', error);
@@ -784,32 +785,15 @@ export function AppMarketPanel({
     }
   };
 
-  const confirmInstructions = async () => {
-    if (!installJob?.instructions || confirmingInstall) return;
-    setConfirmingInstall(true);
-    try {
-      await webRequest('app_market.install_confirm', {
-        job_id: installJob.jobId,
-        digest: installJob.instructions.digest,
-      });
-      installRevision.current++;
-      setInstallJob(prev => prev?.jobId === installJob.jobId ? { ...prev, instructions: undefined } : prev);
-    } catch {
-      showNotice(t('appMarket.installInstructionsFailed'), 'error');
-    } finally {
-      setConfirmingInstall(false);
-    }
-  };
-
   const cancelInstallJob = async () => {
-    if (!installJob?.cancellable || confirmingInstall || cancellingInstall) return;
+    if (!installJob?.cancellable || cancellingInstall) return;
     setCancellingInstall(true);
     try {
       const result = await webRequest<{ accepted: boolean }>('app_market.install_cancel', { job_id: installJob.jobId });
       if (!result.accepted) return;
       installRevision.current++;
       setInstallJob(prev => prev?.jobId === installJob.jobId
-        ? { ...prev, phase: 'cancelling', instructions: undefined, cancellable: false }
+        ? { ...prev, phase: 'cancelling', cancellable: false }
         : prev);
       showNotice(t('appMarket.installCancelling'), 'info');
     } catch (error) {
@@ -966,6 +950,21 @@ export function AppMarketPanel({
     });
   };
 
+  const handleCheckEnv = async (app: AppInfo) => {
+    if (!onCheckEnv || !beginAction(app.app_id, 'checking')) return;
+    const intent = ++viewIntent.current;
+    try {
+      await onCheckEnv(app.app_id, app.name, () => intent === viewIntent.current);
+    } catch (error) {
+      const code = (error as WebError)?.code;
+      showNotice(t(code === 'install_instructions_invalid'
+        ? 'appMarket.installInstructionsInvalid' : 'appMarket.envCheckFailed'), 'error');
+      void refresh();
+    } finally {
+      finishAction(app.app_id);
+    }
+  };
+
   const handleStart = async (app: AppInfo, edit = false) => {
     if (!beginAction(app.app_id, 'starting')) return;
     const intent = ++viewIntent.current;
@@ -1001,6 +1000,11 @@ export function AppMarketPanel({
       // while this start was in flight.
       if (intent === viewIntent.current) void openApplication(app, instance, edit);
     } catch (error) {
+      if ((error as WebError)?.code === 'app_env_check_required') {
+        showNotice(t('appMarket.envCheckRequired'), 'error');
+        void refresh();
+        return;
+      }
       showError('appMarket.startFailed', error);
       // Refresh without holding the optimistic state after a failed start.
       void fetchInstances().catch(() => undefined);
@@ -1139,7 +1143,8 @@ export function AppMarketPanel({
     missing: boolean,
     busy: boolean,
   ) => {
-    const toggleLabel = t(state === 'running'
+    const check = !missing && state === 'stopped' && app.needs_env_check;
+    const toggleLabel = check ? t('appMarket.checkEnv') : t(state === 'running'
       ? 'appMarket.stopApp'
       : state === 'stopped' ? 'appMarket.start' : `appMarket.states.${state}`);
     return (
@@ -1148,13 +1153,14 @@ export function AppMarketPanel({
           type="button"
           className="page-card-action"
           data-testid="app-market-toggle"
-          data-variant={state}
+          data-variant={check ? 'check-env' : state}
           title={toggleLabel}
           aria-label={toggleLabel}
           aria-busy={state === 'starting' || state === 'stopping' || undefined}
-          disabled={busy || missing}
+          disabled={busy || missing || (check && !onCheckEnv)}
           onClick={() => {
             if (state === 'running' && instance) void handleStop(app, instance);
+            else if (check) void handleCheckEnv(app);
             else if (state === 'stopped') void handleStart(app);
           }}
         >
@@ -1163,7 +1169,7 @@ export function AppMarketPanel({
           ) : state === 'running' ? (
             <Square size={16} aria-hidden="true" />
           ) : (
-            <Play size={16} aria-hidden="true" />
+            check ? <FileText size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />
           )}
         </button>
         <DropdownMenu
@@ -1416,16 +1422,14 @@ export function AppMarketPanel({
           <div className="app-install__row">
             <InstallTarget detail={installJob.detail} />
             <span className="app-install__phase" role="status">
-              {installJob.instructions
-                ? <FileText size={15} aria-hidden="true" />
-                : <Loader2 size={15} className="animate-spin" aria-hidden="true" />}
+              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
               {t('appMarket.installPhase', { phase: t(`appMarket.installPhases.${installJob.phase}`) })}
             </span>
             {installJob.cancellable && (
               <Button
                 variant="quiet"
                 size="sm"
-                disabled={confirmingInstall || cancellingInstall}
+                disabled={cancellingInstall}
                 data-testid="app-market-install-cancel"
                 onClick={() => void cancelInstallJob()}
               >
@@ -1433,23 +1437,6 @@ export function AppMarketPanel({
               </Button>
             )}
           </div>
-          {installJob.instructions && (
-            <section className="app-install__instructions" data-testid="app-market-install-instructions">
-              <p>{t('appMarket.installInstructions')}</p>
-              <pre tabIndex={0}>{installJob.instructions.text}</pre>
-              <div className="flex justify-end">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={confirmingInstall || cancellingInstall}
-                  data-testid="app-market-install-confirm"
-                  onClick={() => void confirmInstructions()}
-                >
-                  {t('appMarket.installRun')}
-                </Button>
-              </div>
-            </section>
-          )}
         </div>
       )}
       {installDialog && (
@@ -1666,6 +1653,7 @@ export function AppMarketPanel({
                     ...(memoryLabel ? [memoryLabel] : []),
                     ...(app.has_mcp && app.allow_mcp_access ? [t('appMarket.mcpShared')] : []),
                     ...(missing ? [t('appMarket.workDirMissing')] : []),
+                    ...(!missing && app.needs_env_check && state === 'stopped' ? [t('appMarket.envCheckHint')] : []),
                   ]}
                   description={appDescriptionParts(app.description || '').summary}
                   titleEnd={state !== 'stopped' ? <StateIcon state={state} label={t(`appMarket.states.${state}`)} /> : undefined}

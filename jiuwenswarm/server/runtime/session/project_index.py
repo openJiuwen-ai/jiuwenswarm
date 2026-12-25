@@ -20,6 +20,7 @@ from jiuwenswarm.common import paths
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session import session_metadata as sm
 from jiuwenswarm.server.runtime.session.project_store import file_lock
+from jiuwenswarm.server.runtime.session.session_info import session_pin_order
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -441,10 +442,10 @@ def hydrate(rows: list[dict], *, pinned: bool = False) -> list[dict]:
         raise _StalePage(stale)
     if pinned:
         # Stable pin_order ties used to follow filesystem enumeration order.
-        orders = [int(row.get("pin_order") or 0) for row in details]
+        orders = [session_pin_order(row) for row in details]
         if len(set(orders)) != len(orders):
             order = {path.name: i for i, path in enumerate(paths.get_agent_sessions_dir().iterdir())}
-            pairs = sorted(zip(ids, details), key=lambda pair: (int(pair[1].get("pin_order") or 0), order[pair[0]]))
+            pairs = sorted(zip(ids, details), key=lambda pair: (session_pin_order(pair[1]), order[pair[0]]))
             details = [detail for _, detail in pairs]
     return details
 

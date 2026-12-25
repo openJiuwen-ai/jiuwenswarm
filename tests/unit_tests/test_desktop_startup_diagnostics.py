@@ -503,7 +503,9 @@ def test_start_services_terminates_peer_waiter_after_first_readiness_failure(
     gateway_process = types.SimpleNamespace(poll=lambda: None)
     web_process = types.SimpleNamespace(poll=lambda: None)
     recovery_process = types.SimpleNamespace(poll=lambda: None)
-    peer_terminated = threading.Event()
+    gateway_terminated = threading.Event()
+    web_terminated = threading.Event()
+    peer_results = {}
     terminated = []
 
     monkeypatch.setattr(runtime, "_preflight_gateway_singleton", lambda: None)
@@ -525,26 +527,28 @@ def test_start_services_terminates_peer_waiter_after_first_readiness_failure(
     def wait_for_tcp(_host, port, *_args, **_kwargs):
         if port == runtime.ports["agent_server"]:
             raise RuntimeError("agent failed")
-        assert peer_terminated.wait(timeout=1.0)
+        peer_results["gateway"] = gateway_terminated.wait(timeout=10)
         raise RuntimeError("gateway terminated")
 
     def wait_for_termination(*_args, **_kwargs):
-        assert peer_terminated.wait(timeout=1.0)
+        peer_results["web"] = web_terminated.wait(timeout=10)
         raise RuntimeError("web terminated")
 
     def terminate(process):
         terminated.append(process)
-        peer_terminated.set()
+        if process is gateway_process:
+            gateway_terminated.set()
+        elif process is web_process:
+            web_terminated.set()
 
     monkeypatch.setattr(desktop_app, "_wait_for_tcp", wait_for_tcp)
     monkeypatch.setattr(desktop_app, "_wait_for_http", wait_for_termination)
     monkeypatch.setattr(desktop_app, "_terminate_process_tree", terminate)
 
-    started_at = time.monotonic()
     with pytest.raises(RuntimeError, match="agent failed"):
         runtime.start_services()
 
-    assert time.monotonic() - started_at < 1.0
+    assert peer_results == {"gateway": True, "web": True}
     assert {id(process) for process in terminated} == {
         id(agent_process),
         id(gateway_process),

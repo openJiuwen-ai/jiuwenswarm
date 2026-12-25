@@ -169,10 +169,10 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
                     return True, {}
                 if method.value == "session.create":
                     assert payload["mode"] == "agent.work.normal"
-                    assert payload["project_id"] == "temp" and payload["permissions_profile"] == "automatic"
+                    assert payload["project_id"] == "temp" and payload["permissions_profile"] == "full_access"
                     return True, {
                         "session_id": "pack", "projectId": "temp", "projectDir": str(output),
-                        "permission_selection": {"profile": "automatic"},
+                        "permission_selection": {"profile": "full_access"},
                     }
                 assert method.value == "chat.send" and "Copy the entry" in payload["query"]
                 (output / "main.htm").write_text(html, encoding="utf-8")

@@ -151,7 +151,7 @@ const ROUTES: Record<string, RouteRow> = {
   'app_market.pack': { verb: 'POST', path: '/app-market/pack', kind: 'unary' },
   'app_market.install': { verb: 'POST', path: '/app-market/install', kind: 'unary' },
   'app_market.install_status': { verb: 'POST', path: '/app-market/install-status', kind: 'unary' },
-  'app_market.install_confirm': { verb: 'POST', path: '/app-market/install-confirm', kind: 'unary' },
+  'app_market.check_env': { verb: 'POST', path: '/app-market/check-env', kind: 'unary' },
   'app_market.install_cancel': { verb: 'POST', path: '/app-market/install-cancel', kind: 'unary' },
   'assets.publish.prepare': { verb: 'POST', path: '/marketplace/asset-publish/prepare', kind: 'unary' },
   'assets.publish.commit': { verb: 'POST', path: '/marketplace/asset-publish/commit', kind: 'unary' },
@@ -1597,7 +1597,11 @@ export class WebHttpClient {
             if (event.payload.cron_session_stream === true) {
               if (!resuming && !checkedHistory && event.payload.live_replay === true) {
                 checkedHistory = true;
-                if (await recovery) await waitForCronHistory(sessionId, controller.signal);
+                const recovered = await recovery;
+                // Refresh restores history even when metadata does not ask for it.
+                // Wait through that restore before classifying the replay.
+                const restoring = Boolean(useChatStore.getState().getRuntime(sessionId)?.isLoadingHistory);
+                if (recovered || restoring) await waitForCronHistory(sessionId, controller.signal);
                 if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
               }
               const decision = classifyCronLiveEvent(sessionId, event, resuming);

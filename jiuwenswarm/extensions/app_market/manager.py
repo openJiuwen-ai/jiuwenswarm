@@ -39,6 +39,11 @@ class AppMarketError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+        self.detail_key = {
+            "app_env_check_required": "appMarket.envCheckRequired",
+            "app_env_check_failed": "appMarket.envCheckFailed",
+            "install_instructions_invalid": "appMarket.installInstructionsInvalid",
+        }.get(code)
 
 
 class RunConsentRequired(AppMarketError):
@@ -93,8 +98,6 @@ class InstallJob:
     result: dict[str, Any] | None = None
     task: asyncio.Task | None = field(default=None, repr=False)
     resolved_app_id: str | None = None
-    instructions: dict[str, str] | None = None
-    confirmation: asyncio.Future[bool] | None = field(default=None, repr=False)
 
     @property
     def is_active(self) -> bool:
@@ -113,7 +116,6 @@ class InstallJob:
             if self.error_code
             else None,
             "result": self.result,
-            **({"instructions": self.instructions} if self.instructions else {}),
         }
 
 
@@ -414,6 +416,7 @@ class AppMarketManager:
             try:
                 self.storage.delete_install_record(app_id)
                 self._consents.revoke_app(app_id)
+                self.storage.save_env_check(app_id, None)
             except OSError:
                 # The manifest is authoritative once converted.
                 logger.warning("Could not clear the old Hub metadata for %s", app_id, exc_info=True)
@@ -511,6 +514,7 @@ class AppMarketManager:
                     "project_id": a.project_id,
                     "project_dir": a.project_dir,
                     "work_dir_missing": not Path(a.work_dir).is_dir(),
+                    "needs_env_check": a.source == "hub" and self.storage.needs_env_check(a.app_id),
                 }
                 for a in apps
             ]
@@ -644,6 +648,73 @@ class AppMarketManager:
             system = await asyncio.to_thread(self._system_resources.sample)
             return {"apps": apps, "system": system, "sampledAt": time.time() * 1000}
 
+    async def check_env(
+        self, app_id: str, owner_id: str, request: CoreRequest, options: dict[str, Any], access_tenant: str,
+    ) -> dict[str, Any]:
+        """Open a normal project session without launching the app or binding an editor."""
+        self._reject_active_job(app_id)
+        async with self._operation_lock(app_id):
+            self._reject_active_job(app_id)
+            from .instructions import env_check_prompt, read_instructions
+
+            app = self._service.get_app(app_id)
+            if app is None or app.source != "hub" or app.owner_id != owner_id:
+                raise AppMarketError("permission_denied", "Application unavailable")
+            if app.access_tenant and app.access_tenant != access_tenant:
+                raise AppMarketError("permission_denied", "Application unavailable")
+            if not owner_id and _owner_identity_required():
+                raise AppMarketError("permission_denied", "Application unavailable")
+            if not app.work_dir or not Path(app.work_dir).is_dir():
+                raise AppMarketError("app_work_dir_missing", "Application directory missing")
+            if not self.storage.needs_env_check(app_id):
+                raise AppMarketError("app_operation_conflict", "No environment check required")
+            root = Path(app.work_dir).resolve()
+            try:
+                instructions = read_instructions(root, "INSTALL.md")
+            except (OSError, ValueError) as exc:
+                raise AppMarketError("install_instructions_invalid", "Invalid INSTALL.md") from exc
+            if not instructions:
+                raise AppMarketError("install_instructions_invalid", "Missing INSTALL.md")
+
+            self._detach_stale_project(app)
+            await self.bind_app_project(app, request)
+            if not _same_directory(app.project_dir, app.work_dir):
+                raise AppMarketError("app_project_unavailable", "Application project directory mismatch")
+            latest = self._service.get_app(app_id)
+            if not latest or (latest.source, latest.owner_id, latest.work_dir) != (
+                "hub", owner_id, app.work_dir,
+            ):
+                raise AppMarketError("app_operation_conflict", "Application changed")
+            binding = (app.project_id, app.project_dir, app.project_work_mode)
+            if (latest.project_id, latest.project_dir, latest.project_work_mode) != binding:
+                latest.project_id, latest.project_dir, latest.project_work_mode = binding
+                self.storage.save_manifest(app_id, latest)
+
+            ok, created = await request(ReqMethod.SESSION_CREATE, {
+                **options,
+                "create_token": uuid.uuid4().hex,
+                "mode": f"agent.{app.project_work_mode}.normal",
+                "work_mode": app.project_work_mode,
+                "project_id": app.project_id,
+                "is_swarm": False,
+                "persist_session": False,
+            })
+            sid = created.get("session_id") if ok else None
+            if not sid or created.get("projectId", app.project_id) != app.project_id or not _same_directory(
+                created.get("projectDir", app.work_dir) or "", app.work_dir,
+            ):
+                raise AppMarketError("app_env_check_failed", "Cannot create environment check session")
+            ok, session = await request(ReqMethod.SESSION_GET_METADATA, {"session_id": sid})
+            if not ok:
+                raise AppMarketError("app_env_check_failed", "Cannot read environment check session")
+            return {
+                "session": {**session, "session_id": sid},
+                "project_id": app.project_id,
+                "initial_message": env_check_prompt(
+                    app.name, root, self.storage.env_check_path(app_id), instructions["text"],
+                ),
+            }
+
     async def start_app(
         self,
         app_id: str,
@@ -669,6 +740,8 @@ class AppMarketManager:
                 # a named user still requires that exact identity.
                 if manifest.owner_id != owner_id or (not owner_id and _owner_identity_required()):
                     raise AppMarketError("permission_denied", "Application belongs to another user")
+                if self.storage.needs_env_check(app_id):
+                    raise AppMarketError("app_env_check_required", "Application environment check required")
                 if not self._service.allow_hub_code and (Path(manifest.work_dir) / "scripts/app_server.py").is_file():
                     raise AppMarketError(
                         "app_run_disabled", "Running Hub server scripts is disabled for this deployment",
@@ -956,6 +1029,7 @@ class AppMarketManager:
                     "installed_version": installed.version if installed else "",
                     "installed_app_id": installed.app_id if installed else "",
                     "work_dir_missing": missing,
+                    "needs_env_check": bool(installed and self.storage.needs_env_check(installed.app_id)),
                 }
             )
         return {
@@ -1002,6 +1076,7 @@ class AppMarketManager:
             "installed_checksum_sha256": installed.artifact_sha256 if installed else "",
             "installed_app_id": installed.app_id if installed else "",
             "installed_work_dir_missing": missing,
+            "needs_env_check": bool(installed and self.storage.needs_env_check(installed.app_id)),
         }
 
     async def install_dir_default(self) -> dict[str, Any]:
@@ -1233,16 +1308,6 @@ class AppMarketManager:
     def install_status(self, job_id: str, owner_id: str = "") -> dict[str, Any]:
         return self._get_job(job_id, owner_id).snapshot()
 
-    def confirm_install(self, job_id: str, owner_id: str, digest: str) -> dict[str, Any]:
-        job = self._get_job(job_id, owner_id)
-        if job.kind != "install" or job.cancel_requested or not job.instructions:
-            raise AppMarketError("app_artifact_changed", "Install confirmation is stale")
-        if job.instructions["digest"] != digest or not job.confirmation or job.confirmation.done():
-            raise AppMarketError("app_artifact_changed", "Install confirmation is stale")
-        job.confirmation.set_result(True)
-        job.instructions = None
-        return {"accepted": True}
-
     def cancel_install(self, job_id: str, owner_id: str = "") -> dict[str, Any]:
         job = self._get_job(job_id, owner_id)
         if job.state in ("done", "failed", "cancelled"):
@@ -1250,9 +1315,7 @@ class AppMarketManager:
         if not job.cancellable:
             return {"accepted": False, "job": job.snapshot()}
         job.cancel_requested = True
-        if job.confirmation and not job.confirmation.done():
-            job.confirmation.set_result(False)
-        if job.task and job.phase in {"packing", "running_instructions"}:
+        if job.task and job.phase == "packing":
             job.task.cancel()
         job.phase = "cancelling"
         return {"accepted": True, "job": job.snapshot()}
@@ -1290,39 +1353,6 @@ class AppMarketManager:
                     job.resolved_app_id = app_id
                     await locks.enter_async_context(self._operation_lock(app_id))
 
-                async def review_instructions(root: Path, instructions: dict[str, str]) -> None:
-                    from .hub_install import AppInstallCancelled
-                    from .instructions import read_instructions, run_instructions
-
-                    job.phase = "awaiting_confirmation"
-                    job.instructions = instructions
-                    job.confirmation = asyncio.get_running_loop().create_future()
-                    try:
-                        if not await asyncio.wait_for(job.confirmation, 180) or job.cancel_requested:
-                            raise AppInstallCancelled()
-                    except asyncio.TimeoutError:
-                        raise AppInstallCancelled() from None
-                    finally:
-                        job.instructions = None
-                        job.confirmation = None
-                    try:
-                        current = read_instructions(root, "INSTALL.md")
-                    except (OSError, ValueError):
-                        current = None
-                    if current != instructions:
-                        raise AppInstallError("install_instructions_changed", "INSTALL.md changed")
-                    if project_request is None:
-                        raise AppInstallError("install_instructions_failed", "Execution unavailable")
-                    job.phase = "running_instructions"
-                    try:
-                        await run_instructions(project_request, root, root, instructions["text"])
-                    except InstructionError as exc:
-                        raise AppInstallError(exc.code, "Instruction session stopped") from exc
-                    except TimeoutError as exc:
-                        raise AppInstallError("instruction_timeout", "Instruction session timed out") from exc
-                    except Exception as exc:
-                        raise AppInstallError("install_instructions_failed", "INSTALL.md failed") from exc
-
                 result = await install_hub_app(
                     manager=self,
                     asset_id=asset_id,
@@ -1338,7 +1368,6 @@ class AppMarketManager:
                     project_request=project_request,
                     on_committed=remember_commit,
                     on_app_id_resolved=lock_app,
-                    on_instructions=review_instructions,
                 )
             job.state = "done"
             job.phase = "done"
@@ -1435,11 +1464,39 @@ class AppMarketManager:
         app_id: str,
         owner_id: str = "",
         remove_files: bool = False,
+        project_request: CoreRequest | None = None,
     ) -> dict[str, Any]:
         self._reject_active_job(app_id)
         async with self._operation_lock(app_id):
             self._reject_active_job(app_id)
-            return await self._uninstall_app_locked(app_id, owner_id, remove_files)
+            app = self._service.get_app(app_id)
+            result = await self._uninstall_app_locked(app_id, owner_id, remove_files)
+            if app is not None:
+                await self._hide_removed_project(app, str(result.get("removed_dir") or ""), project_request)
+            return result
+
+    async def _hide_removed_project(
+        self, app: AppManifest, removed_dir: str, request: CoreRequest | None,
+    ) -> None:
+        """Hide a project whose directory was just deleted with a Hub installation.
+
+        The project record and its sessions are kept, but a hidden project is no
+        longer listed or probed, so a deleted installation cannot leave a
+        dangling project behind.
+        """
+        if request is None or not removed_dir:
+            return
+        if not app.project_id or not app.project_dir:
+            return
+        if not _same_directory(app.project_dir, removed_dir):
+            return
+        try:
+            hidden, _ = await request(ReqMethod.PROJECT_REMOVE, {"project_id": app.project_id})
+        except Exception:  # noqa: BLE001 - deregistration already succeeded
+            logger.warning("Could not hide the removed project of %s", app.app_id, exc_info=True)
+            return
+        if not hidden:
+            logger.warning("Could not hide the removed project of %s", app.app_id)
 
     async def _uninstall_app_locked(
         self,
@@ -1493,6 +1550,7 @@ class AppMarketManager:
         owner_id: str = "",
         remove_files: bool = False,
         confirm_work_dir: str = "",
+        project_request: CoreRequest | None = None,
     ) -> dict[str, Any]:
         """Remove an app from the market, optionally deleting its program files.
 
@@ -1500,7 +1558,8 @@ class AppMarketManager:
         ``.git`` are archived but the remaining project files are deleted. A
         ``remove_files`` request must therefore name that directory in
         ``confirm_work_dir``. Filesystem failures are reported after deregistration.
-        Project and editor session records themselves are not modified.
+        Project and editor session records themselves are not modified, except
+        that a Hub project bound to a removed installation directory is hidden.
         """
         from .hub_install import cleanup_local_app_files
 
@@ -1517,6 +1576,7 @@ class AppMarketManager:
             self._reject_active_job(app_id)
             if app.source == "hub":
                 result = await self._uninstall_app_locked(app_id, owner_id, remove_files)
+                await self._hide_removed_project(app, str(result.get("removed_dir") or ""), project_request)
                 return {"deleted": True, **result}
             if not await self._service.delete_app(app_id) or self._service.get_app(app_id) is not None:
                 return {"deleted": False}

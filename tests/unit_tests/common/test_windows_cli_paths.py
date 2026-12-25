@@ -628,6 +628,34 @@ def test_recovery_root_replaced_by_a_junction_is_not_accepted(tmp_path, preserva
     assert (source / "unknown-user-file").read_text() == "must not be dropped"
 
 
+def test_data_root_junction_is_resolved_to_its_real_directory(tmp_path, preservation_runner):
+    import _winapi
+
+    app = tmp_path / "app"
+    _prefix(app)
+    real_data = tmp_path / "real-data"
+    real_data.mkdir()
+    linked_data = tmp_path / "linked-data"
+    _winapi.CreateJunction(str(real_data), str(linked_data))
+    result, report, _, _ = preservation_runner(app, data_dir=linked_data)
+    assert result.returncode == 0, report.read_text(encoding="utf-8") + result.stderr
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["mappings"][0]["target"].startswith(str(linked_data))
+    assert (real_data / "runtime" / "npm" / "preserved").is_dir()
+
+
+def test_data_root_junction_into_install_dir_is_still_rejected(tmp_path, preservation_runner):
+    import _winapi
+
+    app = tmp_path / "app"
+    _prefix(app)
+    linked_data = tmp_path / "linked-app-data"
+    _winapi.CreateJunction(str(app), str(linked_data))
+    result, report, _, _ = preservation_runner(app, data_dir=linked_data)
+    assert result.returncode != 0
+    assert "manual preservation" in report.read_text(encoding="utf-8")
+
+
 def test_later_source_installs_get_their_own_working_copy_and_path_priority(tmp_path, preservation_runner):
     app = tmp_path / "app"
     source = _prefix(app)

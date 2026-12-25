@@ -65,7 +65,7 @@ files:
 - 打包在独立快照完成，生成 `runtime.type=app` 的 `plugin.yaml`。根目录下旧的 HTML 入口在快照内提供 `index.html`，若与已有入口冲突则提示报错；入口声明的 `application-version` 同步为登记版本。工作目录中的 `data/`、Git 元数据、真实环境变量文件、已知凭据、日志文件和市场生成的启停脚本会从待上传制品排除。发布确认页展示包内文件及排除项。
 - 提交使用预览对应的快照和 SHA-256，上传沿用 `POST /api/v1/plugins`。App 的完整 multipart 请求体校验 512 MiB 上限，包使用 ZIP 存储模式以符合 Hub 压缩比限制。
 
-- 个人版确认后创建临时 work 项目，打包绑定独立输出目录，安装绑定解包后的应用目录。会话选择 `automatic` 并核对响应中的项目、目录及权限模式。工作目录绑定不提供操作系统级沙箱。任务结束时调用 `project.remove` 隐藏项目。同一应用有活动任务时拒绝重复打包。需额外授权、等待人工输入、工作目录绑定失败及超时分别返回 `instruction_approval_required`、`instruction_interrupted`、`instruction_workspace_failed` 和 `instruction_timeout`。
+- 个人版确认打包后创建临时 work 项目，绑定独立输出目录。会话选择 `full_access`（不启用权限边界、不请求审批）并核对响应中的项目、目录及权限模式。工作目录绑定不提供操作系统级沙箱。任务结束时调用 `project.remove` 隐藏项目。同一应用有活动任务时拒绝重复打包。宿主未授予 `full_access`、等待人工输入、工作目录绑定失败及超时分别返回 `instruction_approval_required`、`instruction_interrupted`、`instruction_workspace_failed` 和 `instruction_timeout`。
 - 个人版 `app_market.list` 默认带 `mcp_names`，安装轮询可传 `include_mcp:false` 省略该字段并复用已展示清单。聊天选择器仅列出无所有者及租户标识的本地共享应用。调用前重新核对授权及运行实例。
 - 本地应用根目录有 `PACK.md` 时，首次 prepare 返回 `pack_instructions`（正文与 SHA-256 摘要）。用户确认后，`app_market.pack` 按应用、所有者和摘要复核，创建普通会话，向独立目录输出。通过 `install_status/install_cancel` 查询和取消任务。成功后以 `metadata.pack_job_id` 再次 prepare，一次性消费与应用、所有者、源目录及摘要绑定的输出。快照仍需用户确认发布。无说明直接生成快照。输出从 ready 标记写入起有效 600 秒，领取时校验时限。启动时回收过期输出，并按剩余时间恢复定时清理。
 
@@ -78,7 +78,10 @@ files:
 
 ## 安装与本地注册
 
-- 新装时仅检查内层应用根目录的 `INSTALL.md`。存在时任务进入 `awaiting_confirmation`，状态返回 `instructions.text/digest`。所有者在 180 秒内用 `app_market.install_confirm(job_id, digest)` 确认一次，复核通过后进入 `running_instructions`。普通会话在暂存目录执行，成功后重验入口与保留路径，再迁入并登记。无说明和更新不走该分支。打包及安装会话均限时 600 秒，须收到 `APP_OPERATION_OK` 及成功完成帧，流中断、运行时错误和后续错误帧均视为失败。取消或失败不继续提交，暂存目录外的变更无法自动回滚。
+- App Builder 开发三方应用时必须交付 `PACK.md` 和 `INSTALL.md`。原生应用不提供 `INSTALL.md`。打包会话仍限时 600 秒，要求 `APP_OPERATION_OK` 和成功完成帧。
+- 新装、重装、更新只校验内层应用根目录的 `INSTALL.md`，要求非空 UTF-8 普通文件、无 NUL 且不越出根目录。安装不执行说明。登记时有说明则在市场管理目录 `apps/<app_id>/env_check.json` 写入 `{"state":"pending"}`，无说明则清除该文件。更新失败恢复原状态。卸载随登记清理，转本地后不再使用。
+- 列表和详情以 `needs_env_check` 表示是否需检测。无文件（含存量应用）或 `state=available` 可继续现有启动授权，否则包括读取失败、非法内容在内均拒绝启动，返回 `app_env_check_required`。不设过期或启动复检。
+- 用户触发 `app_market.check_env(app_id)`，返回 `session`、`project_id` 和 `initial_message`。Web 跳转应用项目的普通会话（`persist_session=false`，不启用永续记忆），发送包含说明、写入边界和状态文件绝对路径的首条消息。沿用普通工具权限，不绑定编辑会话，不初始化 Git。Agent 验证通过后才写入 `{"state":"available"}` 并回读。用户返回市场刷新后手动启动。市场不等待会话、不解析回复、不维护检测任务。检测与更新不互斥，旧会话可能覆盖新状态，代装变更不回滚。
 
 - 安装根解析顺序：RPC `install_dir`（必须是服务端绝对路径）→ 环境变量 `APP_MARKET_INSTALL_ROOT` → `get_user_workspace_dir()/apps`。最终目录为 `<install_root>/<package_name>`；Windows 下安装路径长度超过 240 字符时预检失败。
 - 同一 Hub、资产和所有者最多有一份 Hub 安装。基础 ID 为 `hub-<asset_id 安全化>-<sha256(hub_url, asset_id, owner)[:24]>`。转为本地后可重新下载，基础 ID 已被占用时，新副本在基础 ID 后追加由目标目录派生的后缀。安装任务按基础 ID 合并重复请求。从确定新副本 ID 起，安装任务只阻止该副本的并发转换、删除、启动和编辑，原本地应用仍可操作。安装任务快照的 `app_id` 是基础 ID，实际副本 ID 见 `resolved_app_id`。安装完成后的实际副本 ID 以 `result.app_id` 为准。同版本摘要发生变化时可更新。更新前校验当前 Hub 与安装凭据的来源一致。
@@ -105,14 +108,14 @@ files:
 
 ## 生命周期 RPC
 
-- 在开启 HTTP 的网关上，插件绑定时将本阶段接口登记到现有 REST 路由表。以 `POST /api/v1/app-market/` 为前缀，支持 `list`、`instances`、`market-list`、`market-detail`、`install-dir-default`、`pack`、`install`、`install-status`、`install-confirm`、`install-cancel`。请求体使用同名 RPC 的参数，身份沿用网关连接。安装说明无效、确认时发生变化、执行失败分别使用 `install_instructions_invalid`、`install_instructions_changed`、`install_instructions_failed`，界面按错误码翻译。
+- 在开启 HTTP 的网关上，插件绑定时将本阶段接口登记到现有 REST 路由表。以 `POST /api/v1/app-market/` 为前缀，支持 `list`、`instances`、`market-list`、`market-detail`、`install-dir-default`、`pack`、`install`、`install-status`、`check-env`、`install-cancel`。请求体使用同名 RPC 的参数，身份沿用网关连接。安装说明无效返回 `install_instructions_invalid`，界面按错误码翻译。
 
-- 新增 `app_market.market_list/market_detail/install_dir_default/install/install_status/install_confirm/install_cancel/update/uninstall`；安装与更新共用 `job_id`、`state`（`queued/running/done/failed/cancelled`）与 `phase`（`resolving/downloading/verifying/extracting/awaiting_confirmation/running_instructions/committing/registering/done`）。`app_market.pin` 按所有者切换应用的 `pinned` 状态并持久化到清单。
+- 新增 `app_market.market_list/market_detail/install_dir_default/install/install_status/check_env/install_cancel/update/uninstall`；安装与更新共用 `job_id`、`state`（`queued/running/done/failed/cancelled`）与 `phase`（`resolving/downloading/verifying/extracting/committing/registering/done`）。`app_market.pin` 按所有者切换应用的 `pinned` 状态并持久化到清单。
 - 同一 Hub 副本存在进行中的安装或更新任务时，重复 `install/update` 返回现有 `job_id`。`install` 按基础 ID 查找安装任务，并按已安装副本的实际 ID 查找更新任务。启动安装或更新中的副本返回 `app_operation_conflict`。
 - 所有写操作按连接所有者校验；任务查询、取消、更新、卸载均拒绝跨所有者访问。提交点之后不再接受安装取消请求。安装任务在后续项目绑定期间被取消时，状态仍为 `done`，结果保留已提交的安装信息。
 - `app_market.list` 为每个应用返回 `work_dir_missing` 和 `pinned`；列表先展示置顶应用，再按 `created_at` 从新到旧排列。目录缺失时前端禁用启动/编辑，并为 Hub 来源提供“重新安装”（删除失效登记后回到市场）。本地应用保留登记，恢复原目录后可继续使用。
 - 更新与启动、编辑入口和卸载按应用互斥。更新只替换程序文件和版本、名称、简介、图标等描述字段，保留 `app_id`、市场登记、`pinned`、创建时间、项目绑定和编辑会话绑定。更新检查应用绑定的全部编辑会话，任一会话忙碌时拒绝替换目录。更新会停止实例并复制 `data/` 和 `.git` 到新目录。原工作树（含未提交编辑）完整保存在安装根的 `.app-archive/`，成功响应返回 `backup_dir`。
-- 移除分为两种显式操作。**下架并保留文件**停止实例并移除市场登记，保留程序目录和数据。**删除并清理文件**先停止实例并移除市场登记，再归档 `data/` 和 `.git`，随后尝试删除应用目录。两种操作均保留 Project 和编辑会话记录。本地应用的目录可能就是项目目录，此时项目文件会随目录一并删除。删除结果中的 `project_files_removed` 表示这一情况。
+- 移除分为两种显式操作。**下架并保留文件**停止实例并移除市场登记，保留程序目录和数据。**删除并清理文件**先停止实例并移除市场登记，再归档 `data/` 和 `.git`，随后尝试删除应用目录。两种操作均保留 Project 和编辑会话记录；Hub 应用删除并清理文件后，若项目绑定指向被移除的安装目录，则通过 `project.remove` 隐藏该项目（记录保留、可恢复），避免悬空项目继续被探测。本地应用的目录可能就是项目目录，此时项目文件会随目录一并删除。删除结果中的 `project_files_removed` 表示这一情况。
 - Hub 应用通过 `app_market.uninstall` 的 `remove_files` 选择模式，并以安装记录和发布标记核验清理目标。本地应用通过 `app_market.delete` 的 `remove_files` 选择模式，并在 `confirm_work_dir` 中回显应用目录（按规范路径比较，Windows 不区分大小写）。未回显或不匹配时返回 `app_delete_confirm_required`，并保留登记。本地应用可清理安装根外的目录。文件系统根、用户主目录、JiuwenSwarm 数据目录、当前工作目录以及包含这些受保护位置的目录保留。市场安装根及其上级、归档目录、其他登记仍使用的目录、无法核验身份的目录也保留。清理不跟随目录联接或符号链接。
 - 删除和卸载直接按清理结果反馈，编辑会话忙碌不影响下架。归属核验、归档或文件清理失败时，登记移除仍成功，响应通过 `cleanup_warning`、`cleanup_code` 和 `work_dir` 返回原因。`cleanup_code` 可取 `unverified_directory`、`protected_directory`、`directory_in_use`、`filesystem_busy` 或 `filesystem_error`。文件系统明确报告占用时，前端提示应用已下架、目标目录被占用且未能完全清理；其他文件系统错误展示原始原因。已有归档时，成功和失败提示均展示 `preserved_dir`。
 

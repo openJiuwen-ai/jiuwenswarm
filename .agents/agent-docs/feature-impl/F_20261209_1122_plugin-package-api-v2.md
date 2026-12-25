@@ -138,7 +138,7 @@ WebSocket 一问一答，失败响应 `ok=false`，`payload` 含 `type`、`error
 |---|---|
 | `filter` | 缺省全量；`plaza` / `mine`；兼容值见通用约定 |
 | `source` | 来源筛选，数组或逗号串 |
-| `category` | 分类标签；`""`/`all` 不限，`other` 为未分类，`category_id` 按[连接器接口文档](../features/F_20261209_1122_mcp-api-v2.md)附录映射 |
+| `category` | 分类标签；`""`/`all` 不限，`other` 为未分类，`category_id` 按[连接器接口文档](F_20261209_1122_mcp-api-v2.md)附录映射 |
 | `query` | 关键词；空白不搜索 |
 | `installed` | 安装态过滤 |
 | `page` / `page_size` / `sort_by` / `order` | 见通用约定 |

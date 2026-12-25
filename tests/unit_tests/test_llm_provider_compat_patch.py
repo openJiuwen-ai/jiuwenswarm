@@ -9,6 +9,7 @@ from jiuwenswarm.common.llm_provider_compat_patch import (
     _patch_anthropic_modelarts,
     _patch_openai_litellm_agent_id,
     _patch_openai_modelarts_tool_choice,
+    _patch_openai_tool_call_fragments,
 )
 
 
@@ -392,3 +393,33 @@ async def test_openai_fixed_length_sse_finishes_framing_before_done():
             await response.aclose()
             assert events[-1] == "closed"
             assert ("end" in events) == (framing == "fixed")
+
+
+def test_gateway_stream_line_patch_forwards_upstream_kwargs():
+    received = {}
+
+    class _Client:
+        def _parse_stream_chunk(self, chunk):
+            return chunk
+
+        def _build_request_params(self, *args, **kwargs):
+            del args, kwargs
+            return {}
+
+    def _parse_gateway_stream_line(line, *, model_name=""):
+        received["line"] = line
+        received["model_name"] = model_name
+        return None
+
+    client_module = SimpleNamespace(_parse_gateway_stream_line=_parse_gateway_stream_line)
+    _patch_openai_tool_call_fragments(_Client, client_module)
+
+    client_module._parse_gateway_stream_line(
+        "data: {}",
+        model_name="deepseek-v4.1-flash-1017",
+    )
+
+    assert received == {
+        "line": "data: {}",
+        "model_name": "deepseek-v4.1-flash-1017",
+    }
