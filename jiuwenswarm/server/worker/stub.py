@@ -27,12 +27,7 @@ from jiuwenswarm.server.ipc.protocol import (
 from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
 from jiuwenswarm.server.ipc.server import IpcServer
 from jiuwenswarm.server.ipc.session import IpcSessionSource
-from jiuwenswarm.server.worker.diagnostics import (
-    arm_stall_dump,
-    cancel_stall_dump,
-    heartbeat_reply,
-    write_worker_failure,
-)
+from jiuwenswarm.server.worker.diagnostics import heartbeat_reply, write_worker_failure
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +78,6 @@ async def serve_stub(
                     return
                 continue
             finally:
-                cancel_stall_dump()
                 await conn.close()
             runtime_loaded = True
             if closed:
@@ -141,10 +135,8 @@ async def _serve_one(
     if ready_delay > 0:
         await asyncio.sleep(ready_delay)
     await send({"kind": KIND_READINESS, "state": "AGENT_READY", "reason": ""})
-    arm_stall_dump()
     while True:
         message = await recv()
-        arm_stall_dump()
         kind = str(message.get("kind") or "")
         if kind == KIND_SHUTDOWN:
             await send({"kind": KIND_SHUTDOWN_DONE, "ok": True})

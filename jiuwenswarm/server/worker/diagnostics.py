@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Persist Worker failures and native thread stacks before parent cleanup."""
+"""Persist Worker failures and fatal-error tracebacks before parent cleanup."""
 
 from __future__ import annotations
 
@@ -8,24 +8,16 @@ import atexit
 import faulthandler
 import logging
 import os
-import sys
-import threading
 import time
 import traceback
 from contextlib import AbstractContextManager, ExitStack, nullcontext
-from datetime import timedelta
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 from jiuwenswarm.server.ipc.protocol import KIND_HEARTBEAT
 from jiuwenswarm.server.worker.stall_context import BusinessTracker
 
-_STALL_DUMP_TIMEOUT = 25.0  # Before the Supervisor's 30-second health deadline.
 _enabled = False
-_stall_changed = threading.Condition()
-_stall_thread: threading.Thread | None = None
-_last_arm: float | None = None
-_fault_output: TextIO | None = None
 _fault_resources = ExitStack()
 
 
@@ -60,7 +52,8 @@ def write_worker_failure(exc: BaseException, *, stage: str = "worker", path: Pat
 
 
 def enable_worker_diagnostics() -> None:
-    global _enabled, _fault_output, _fault_resources
+    """Reserve faulthandler for fatal errors. Heartbeat replies report loop stalls."""
+    global _enabled, _fault_resources
     from jiuwenswarm.common.paths import get_worker_logs_dir
 
     if _enabled:
@@ -75,7 +68,6 @@ def enable_worker_diagnostics() -> None:
         with ExitStack() as resources:
             output = resources.enter_context(path.open("a", encoding="utf-8"))
             faulthandler.enable(file=output, all_threads=True)
-            _fault_output = output
             _fault_resources = resources.pop_all()
         logging.getLogger(__name__).info("[Worker] native fault stacks=%s", path)
     except OSError:
@@ -85,116 +77,18 @@ def enable_worker_diagnostics() -> None:
 
 
 def disable_worker_diagnostics() -> None:
-    """Disarm the sampler and stop fatal handlers before closing their file."""
-    global _enabled, _fault_output, _last_arm, _stall_thread
-    with _stall_changed:
-        if not _enabled:
-            return
-        _enabled = False
-        _last_arm = None
-        thread, _stall_thread = _stall_thread, None
-        _stall_changed.notify_all()
-    if thread is not None:
-        thread.join(timeout=1.0)
+    """Stop fatal handlers before closing their output file."""
+    global _enabled
+    if not _enabled:
+        return
+    _enabled = False
     try:
         faulthandler.disable()
     finally:
-        _fault_output = None
         _fault_resources.close()
 
 
 atexit.register(disable_worker_diagnostics)
-
-
-def _run_stall_sampler() -> None:
-    """Release only this sampler's registration when its loop exits."""
-    global _stall_thread
-    try:
-        _watch_stalls()
-    finally:
-        with _stall_changed:
-            if _stall_thread is threading.current_thread():
-                _stall_thread = None
-
-
-def _watch_stalls() -> None:
-    """Serialize file maintenance and one-shot dumps off the heartbeat path."""
-    global _last_arm
-    current = threading.current_thread()
-    checked_arm = None
-    while True:
-        with _stall_changed:
-            if _stall_thread is not current:
-                return
-            if _last_arm is None:
-                _stall_changed.wait()
-                continue
-            check_size = _fault_output is not None and checked_arm != _last_arm
-            if check_size:
-                checked_arm = _last_arm
-            else:
-                remaining = _last_arm + _STALL_DUMP_TIMEOUT - time.monotonic()
-                if remaining > 0:
-                    _stall_changed.wait(remaining)
-                    continue
-                _last_arm = None
-            output = _fault_output if _fault_output is not None else sys.stderr
-            if output is None:
-                continue
-            try:
-                # A slow write may outlive shutdown. Keep its descriptor valid.
-                fd = os.dup(output.fileno())
-            except (OSError, ValueError):
-                continue
-        try:
-            _write_stall_diagnostics(fd, check_size=check_size)
-        except Exception:  # noqa: BLE001 - a failed sample must not stop later dumps
-            logging.getLogger(__name__).warning("[Worker] could not write fault diagnostics", exc_info=True)
-
-
-def _write_stall_diagnostics(fd: int, *, check_size: bool) -> None:
-    try:
-        if check_size:
-            if os.fstat(fd).st_size > 5 * 1024 * 1024:
-                os.ftruncate(fd, 0)
-            return
-        # The native timer walks changing frames without the GIL. A synchronous
-        # dump on this Python thread holds it while reading other threads' frames.
-        os.write(fd, f"Timeout ({timedelta(seconds=_STALL_DUMP_TIMEOUT)})!\n".encode("ascii"))
-        faulthandler.dump_traceback(file=fd, all_threads=True)
-    finally:
-        os.close(fd)
-
-
-def arm_stall_dump(*, beat_age: float | None = None) -> None:
-    global _last_arm, _stall_thread
-    interval = min(5.0, _STALL_DUMP_TIMEOUT / 2)
-    if beat_age is not None and beat_age >= interval:
-        # Off-loop pongs must not postpone the dump of a stalled loop.
-        return
-    with _stall_changed:
-        now = time.monotonic()
-        if not _enabled:
-            return
-        if _stall_thread is None or not _stall_thread.is_alive():
-            try:
-                thread = threading.Thread(target=_run_stall_sampler, name="worker-stall-dump", daemon=True)
-                thread.start()
-            except (OSError, RuntimeError):
-                logging.getLogger(__name__).warning("[Worker] could not start fault diagnostics", exc_info=True)
-                return
-            _stall_thread = thread
-        elif _last_arm is not None and now - _last_arm < interval:
-            return
-        _last_arm = now
-        _stall_changed.notify()
-
-
-def cancel_stall_dump() -> None:
-    global _last_arm
-    with _stall_changed:
-        _last_arm = None
-        _stall_changed.notify()
 
 
 class LoopBeat:

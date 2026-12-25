@@ -237,31 +237,38 @@ async def test_pipe_close_releases_idle_reader_without_peer_close() -> None:
         await asyncio.gather(receiving, return_exceptions=True)
 
 
-def test_heartbeat_does_not_postpone_stalled_worker_stack_dump(monkeypatch) -> None:
+def test_heartbeat_reports_stall_context_only_when_loop_beat_ages(monkeypatch) -> None:
+    from jiuwenswarm.server.worker.service import _install_heartbeat_fast_path
+
     clock = SimpleNamespace(now=10.0)
     monkeypatch.setattr(diagnostics, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(diagnostics, "_enabled", True)
-    monkeypatch.setattr(diagnostics, "_last_arm", None)
-    monkeypatch.setattr(diagnostics.faulthandler, "disable", lambda: None)
-    try:
-        diagnostics.arm_stall_dump(beat_age=0.0)
-        sampler = diagnostics._stall_thread
-        assert sampler is not None and sampler.is_alive()
-        clock.now = 11.0
-        diagnostics.arm_stall_dump(beat_age=0.0)
-        clock.now = 20.0
-        diagnostics.arm_stall_dump(beat_age=10.0)
-        clock.now = 30.0
-        diagnostics.arm_stall_dump(beat_age=20.0)
-        assert diagnostics._last_arm == 10.0
-        diagnostics.arm_stall_dump(beat_age=0.0)
-        assert diagnostics._last_arm == 30.0
-        assert diagnostics._stall_thread is sampler
-        diagnostics.cancel_stall_dump()
-        assert diagnostics._last_arm is None
-    finally:
-        diagnostics.disable_worker_diagnostics()
-    assert not sampler.is_alive()
+    beat = LoopBeat()
+    sampled = []
+    context = {"operation": "request", "method": "chat.send"}
+
+    def snapshot():
+        sampled.append(beat.age)
+        return context
+
+    monkeypatch.setattr(beat, "stall_context", snapshot)
+    responders = []
+    sent = []
+    conn = SimpleNamespace(set_heartbeat_responder=responders.append, send_direct=sent.append)
+    _install_heartbeat_fast_path(conn, beat)
+    respond, = responders
+
+    respond({"probe_id": "healthy"})
+    clock.now += 5.0
+    respond({"probe_id": "stalled"})
+    beat.beat()
+    respond({"probe_id": "recovered"})
+
+    assert sampled == [5.0]
+    assert sent == [
+        heartbeat_reply(0.0, probe_id="healthy"),
+        heartbeat_reply(5.0, stall_context=context, probe_id="stalled"),
+        heartbeat_reply(0.0, probe_id="recovered"),
+    ]
 
 
 @pytest.mark.asyncio

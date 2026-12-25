@@ -416,11 +416,12 @@ async def test_worker_process_inherits_stdout_and_persists_stderr(
             await listener.close()
 
 
-def _native_fault_dump(worker_pid: int) -> Path:
+def _assert_no_worker_fault_dump(worker_pid: int) -> Path:
     from jiuwenswarm.common.paths import get_worker_logs_dir
 
     matches = list(get_worker_logs_dir().glob(f"worker-{worker_pid}-*.fault.log"))
     assert len(matches) == 1, "The fault-injection Worker must own exactly one native stack file"
+    assert matches[0].stat().st_size == 0, "A stall must leave the fatal-error log empty"
     return matches[0]
 
 
@@ -912,9 +913,7 @@ async def test_real_missing_heartbeats_triggers_transport_watchdog(
                 )
                 failure = json.loads(await asyncio.wait_for(receive_business_frame(client), 3))
                 assert "WORKER_CLOSED" in json.dumps(failure)
-                fault_path = _native_fault_dump(worker_pid)
-                fault = fault_path.read_text(encoding="utf-8")
-                assert "Timeout (0:00:25)" in fault
+                fault_path = _assert_no_worker_fault_dump(worker_pid)
                 dump = supervisor._last_dump_path.read_text(encoding="utf-8")
                 assert "ASYNCIO TASKS" in dump and "THREAD STACKS" in dump
                 snapshot = json.loads(dump.splitlines()[0])
@@ -930,7 +929,7 @@ async def test_real_missing_heartbeats_triggers_transport_watchdog(
                             "pid": worker_pid,
                             "worker_exit_code": process.returncode,
                             "watchdog_seconds": time.monotonic() - started,
-                            "native_stack_dump": "passed",
+                            "native_stack_dump": False,
                             "native_fault_file": str(fault_path),
                             "async_stack_dump": "passed",
                             "stderr": str(process.stderr_path),
@@ -991,15 +990,18 @@ async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
                     assert supervisor._restart_count == 0
                     assert "heartbeat timed out" not in caplog.text
                     assert not any("runtime worker closed" in json.dumps(frame) for frame in frames)
-                    fault_path = _native_fault_dump(pid)
-                    fault = fault_path.read_text(encoding="utf-8")
-                    assert "Timeout (0:00:25)" in fault and "dispatch_parsed_request" in fault
+                    fault_path = _assert_no_worker_fault_dump(pid)
+                    snapshot = json.loads(supervisor._last_dump_path.read_text(encoding="utf-8").splitlines()[0])
+                    business = snapshot["worker_stall_context"]
+                    assert business["session_id"] == first.session_id
+                    assert any(frame["function"] == "dispatch_parsed_request" for frame in business["stack"])
                     (tmp_path / "acceptance.json").write_text(json.dumps({
                         "case": "queued_sessions_during_stall", "pid": pid,
                         "transport": transport,
                         "stall_seconds": 60, "heartbeat_timeout": 30, "sessions": 4,
                         "later_requests_completed": 3, "restarts": 0,
-                        "stderr": str(process.stderr_path), "native_stack_dump": True,
+                        "stderr": str(process.stderr_path), "native_stack_dump": False,
+                        "diagnostic_dump": str(supervisor._last_dump_path),
                         "native_fault_file": str(fault_path),
                     }, indent=2), encoding="utf-8")
                 finally:
