@@ -62,13 +62,21 @@ def get_external_memory_config(
     if not isinstance(ext, dict):
         ext = {}
 
-    return {
+    allowed = ext.get("allowed_plugins")
+    if allowed is not None and not isinstance(allowed, list):
+        logger.warning("[ExternalMemoryConfig] allowed_plugins must be a list; refusing all plugins")
+        allowed = []  # fail closed on malformed config
+    result = {
         "provider": (ext.get("provider") or "").strip(),
         "user_id": ext.get("user_id") or _DEFAULT_USER,
         "scope_id": ext.get("scope_id") or _DEFAULT_SCOPE,
-        "allowed_plugins": ext.get("allowed_plugins") or [],
-        # P2（atomgit 2026-11-18 延续）：memory.external.plugins.<provider_name>
-        # 为通用插件的参数下发节——builder 据此把 config 透传给 build_provider。
+        # None = not configured (allow every plugin); [] = fail-closed after a
+        # malformed config; a list = explicit allow-list.
+        "allowed_plugins": allowed,
+        # P2 (atomgit 2026-11-18, carried over):
+        # memory.external.plugins.<provider_name> is the section that hands a
+        # generic plugin its parameters — the builder passes it to
+        # build_provider as config.
         "plugins": ext.get("plugins") or {},
         "openjiuwen": ext.get("openjiuwen") or {},
         "mem0": ext.get("mem0") or {},
@@ -76,6 +84,13 @@ def get_external_memory_config(
         "lakebase": ext.get("lakebase") or {},
         "jiuwen": ext.get("jiuwen") or {},
     }
+    # Generic plugin channel: pass through any non-builtin provider sub-block
+    # (e.g. memory.external.hindsight.*) so plugin factories can read their config.
+    reserved = set(result)
+    for key, value in ext.items():
+        if key not in reserved and isinstance(value, dict):
+            result[key] = value
+    return result
 
 
 def is_external_memory_enabled(config: Optional[Dict[str, Any]] = None) -> bool:
