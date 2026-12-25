@@ -354,6 +354,20 @@ for (const queuePaused of [false]) {
   });
 }
 
+test('PTC queues a new prompt while the current task is running', async () => {
+  await mount({ mode: 'ptc', profile: 'full_access' }, async ({ props, render, sessionId }) => {
+    props.ptcEnabled = true;
+    props.isProcessing = true;
+    props.onSubmit = () => assert.fail('busy PTC input must wait');
+    props.onInterrupt = () => assert.fail('busy PTC input must not interrupt');
+    await act(async () => useChatStore.getState().setProcessing(sessionId, true));
+    await render();
+    await typeInput('follow-up query');
+    await click(byId('chat-panel-input-send'));
+    assert.deepEqual(useChatStore.getState().getRuntime(sessionId).taskQueue.map((task) => task.content), ['follow-up query']);
+  });
+});
+
 test('idle composer still submits normally', async () => {
   await mount({}, async ({ props, render, sessionId }) => {
     const sent = [];

@@ -522,10 +522,17 @@ async def prepare_chat_turn(
         from jiuwenswarm.agents.harness.ptc.config import (
             PTCRequestGateError,
             ensure_ptc_runtime_ready,
+            is_ptc_mode,
+            resolve_ptc_session_config,
             validate_ptc_request_gate,
         )
 
-        gate_failure = validate_ptc_request_gate(canonical_mode or mode)
+        gate_mode = canonical_mode or mode
+        if (is_ptc_mode(gate_mode) and session_metadata.get("channel_id") == "web"
+                and "permission_selection" in session_metadata):
+            gate_failure = validate_ptc_request_gate(gate_mode, resolve_ptc_session_config(session_metadata))
+        else:
+            gate_failure = validate_ptc_request_gate(gate_mode)
         if gate_failure is not None:
             gate_code, gate_message = gate_failure
             raise PTCRequestGateError(gate_message, code=gate_code)

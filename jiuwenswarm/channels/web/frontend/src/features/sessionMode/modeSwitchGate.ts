@@ -12,7 +12,7 @@
 import type { SessionModeCommitOutcome } from './commitSessionMode';
 
 /** Base modes whose prompt queue sends its items one at a time. */
-const QUEUE_MODES: ReadonlySet<string> = new Set(['agent', 'team']);
+const QUEUE_MODES: ReadonlySet<string> = new Set(['agent', 'team', 'ptc']);
 
 /** Whether a prompt for this Session must wait in the queue instead of being sent. */
 export function promptWaitsForModeSwitch(

@@ -18,9 +18,10 @@ test('a prompt waits only for a Session whose mode switch is pending', () => {
   assert.equal(promptWaitsForModeSwitch(null, true), false);
 });
 
-test('the prompt queue drains in Agent and Team mode only', () => {
+test('the prompt queue drains in Agent, Team and PTC mode', () => {
   assert.equal(queueDrainsInMode('agent'), true);
   assert.equal(queueDrainsInMode('team'), true);
+  assert.equal(queueDrainsInMode('ptc'), true);
   assert.equal(queueDrainsInMode('auto_harness'), false);
   assert.equal(queueDrainsInMode(undefined), false);
 });

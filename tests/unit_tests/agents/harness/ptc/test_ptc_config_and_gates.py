@@ -60,14 +60,19 @@ def test_is_ptc_enabled_env_overrides_config(monkeypatch):
     assert is_ptc_enabled({"ptc": {"enabled": False}}) is True
 
 
-def test_ptc_default_switch_follows_packaged_manifest(monkeypatch, tmp_path):
+def test_ptc_default_switch_follows_available_runtime(monkeypatch, tmp_path):
     monkeypatch.delenv(PTC_ENABLED_ENV_VAR, raising=False)
 
     from jiuwenswarm.common import ptc_config
 
     manifest = tmp_path / "ptc-v8-manifest.json"
+    source_manifest = tmp_path / "Cargo.toml"
     monkeypatch.setattr(ptc_config, "_PTC_MANIFEST", manifest)
+    monkeypatch.setattr(ptc_config, "_PTC_SOURCE_MANIFEST", source_manifest)
     assert not ptc_config._default_ptc_enabled()
+    source_manifest.write_text("", encoding="utf-8")
+    assert ptc_config._default_ptc_enabled()
+    source_manifest.unlink()
     manifest.write_text("{}", encoding="utf-8")
     assert ptc_config._default_ptc_enabled()
     assert load_ptc_config({}).enabled is PTC_DEFAULT_ENABLED

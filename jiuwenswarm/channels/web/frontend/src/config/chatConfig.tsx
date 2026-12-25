@@ -62,6 +62,26 @@ export const PTC_MODE_OPTION: ChatOptionDef<AgentMode> = {
 
 export const DEFAULT_PTC_ENABLED = false;
 
+export function parsePtcEnabled(config: Record<string, unknown> | null | undefined): boolean | undefined {
+  const value = config?.ptc_enabled;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return undefined;
+}
+
+export function getPtcComposerGate(
+  isPtcMode: boolean,
+  enabled: boolean | undefined,
+  requiresFullAccess: boolean,
+  permission: string | null | undefined,
+): 'loading' | 'disabled' | 'permission' | null {
+  if (!isPtcMode) return null;
+  if (enabled === undefined) return 'loading';
+  if (!enabled) return 'disabled';
+  if (requiresFullAccess && permission !== 'full_access') return 'permission';
+  return null;
+}
+
 export function getAgentModeOptions(
   ptcEnabled: boolean = DEFAULT_PTC_ENABLED,
 ): ChatOptionDef<AgentMode>[] {
