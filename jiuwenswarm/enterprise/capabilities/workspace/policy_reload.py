@@ -18,7 +18,8 @@ from jiuwenswarm.enterprise.capabilities.workspace.quota import (
 
 logger = logging.getLogger(__name__)
 
-_DB_TTL_SECONDS = 2.0
+# 通知失败时的兜底刷新间隔。Gateway 策略变更会 force 刷新，不走此 TTL。
+_DB_TTL_SECONDS = 60.0
 
 
 def _db_policy_cache_fresh(*, force: bool) -> bool:
@@ -30,7 +31,11 @@ def _db_policy_cache_fresh(*, force: bool) -> bool:
     return (time.monotonic() - loaded_at) < _DB_TTL_SECONDS
 
 
-async def reload_quota_policies_from_gateway_db(*, force: bool = False) -> list[dict[str, Any]]:
+async def reload_quota_policies_from_gateway_db(
+    *,
+    force: bool = False,
+    raise_on_error: bool = False,
+) -> list[dict[str, Any]]:
     if not is_enterprise():
         return get_db_policy_cache()
     if _db_policy_cache_fresh(force=force):
@@ -47,6 +52,8 @@ async def reload_quota_policies_from_gateway_db(*, force: bool = False) -> list[
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("[workspace.quota] read workspace_quota_policy failed: %s", exc)
+        if raise_on_error:
+            raise
         return get_db_policy_cache()
     enabled = [
         row for row in rows if isinstance(row, dict) and bool(row.get("enabled", True))

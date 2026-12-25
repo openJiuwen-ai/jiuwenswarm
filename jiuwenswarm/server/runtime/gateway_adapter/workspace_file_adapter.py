@@ -16,7 +16,10 @@
 - ``file.import_url``：chat.send 上行外部 url 文件由 AgentServer 下载落盘；
 - ``file.upload_chunk``：分块上传（受认证 HTTP bridge 大文件传输）；
 - ``im.file_persist``：IM 平台附件落盘（Gateway 下载字节后经 E2A 交
-  AgentServer 落盘注入目录，Gateway 不直写用户目录）。
+  AgentServer 落盘注入目录，Gateway 不直写用户目录）；
+- ``workspace.quota_policy.refresh``：Gateway 策略投影变更后强制重载本进程
+  ``workspace_quota_policy`` 缓存（Front 转发到 Worker）。
+  文件导入/上传在门禁前按 TTL 兜底刷新同一缓存，避免通知失败后继续用过期策略。
 """
 
 from __future__ import annotations
@@ -228,6 +231,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
             ReqMethod.WORKSPACE_USAGE.value,
             ReqMethod.WORKSPACE_ENTRIES_DELETE.value,
             ReqMethod.WORKSPACE_DOWNLOAD.value,
+            ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH.value,
         }
     )
 
@@ -262,6 +266,14 @@ class WorkspaceFileAdapter(GatewayAdapter):
                                 "attachment outside tenant workspace",
                                 code="FORBIDDEN",
                             )
+        if method in {
+            ReqMethod.MEDIA_PERSIST,
+            ReqMethod.DOCUMENT_PERSIST,
+            ReqMethod.FILE_IMPORT_URL,
+            ReqMethod.FILE_UPLOAD_CHUNK,
+            ReqMethod.IM_FILE_PERSIST,
+        }:
+            await self._reload_quota_policies_if_enabled()
         if method == ReqMethod.MEDIA_PERSIST:
             return await self._handle_media_persist(request)
         if method == ReqMethod.MEDIA_DISCARD:
@@ -290,7 +302,68 @@ class WorkspaceFileAdapter(GatewayAdapter):
             code="BAD_REQUEST",
         )
 
+    async def _reload_quota_policies_if_enabled(self) -> None:
+        """上传/导入落盘前按 TTL 刷新策略缓存；通知失败时作为兜底。"""
+        from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+            is_workspace_quota_enabled,
+        )
+
+        if not is_workspace_quota_enabled():
+            return
+        from jiuwenswarm.enterprise.capabilities.workspace.policy_reload import (
+            reload_quota_policies_from_gateway_db,
+        )
+
+        await reload_quota_policies_from_gateway_db()
+
+    async def _handle_quota_policy_refresh(self, request: AgentRequest) -> AgentResponse:
+        """Gateway 策略变更后强制重载本进程 ``workspace_quota_policy`` 缓存。"""
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={"refreshed": False, "policy_count": 0},
+                metadata=request.metadata,
+            )
+        from jiuwenswarm.enterprise.capabilities.workspace.policy_reload import (
+            reload_quota_policies_from_gateway_db,
+        )
+
+        try:
+            rows = await reload_quota_policies_from_gateway_db(
+                force=True,
+                raise_on_error=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "[workspace.quota] policy cache refresh failed: %s",
+                exc,
+            )
+            return build_error_response(
+                request,
+                "workspace quota policy cache refresh failed",
+                code="WORKSPACE_QUOTA_POLICY_RELOAD_FAILED",
+            )
+        logger.info(
+            "[workspace.quota] policy cache refreshed count=%s",
+            len(rows),
+        )
+        return AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload={"refreshed": True, "policy_count": len(rows)},
+            metadata=request.metadata,
+        )
+
     async def _handle_workspace(self, request: AgentRequest) -> AgentResponse:
+        if request.req_method == ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH:
+            # 策略刷新是异步读库，不能放进下面的 to_thread(execute)；
+            # 未识别的 workspace.* 会落到 usage，所以必须先拦住。
+            return await self._handle_quota_policy_refresh(request)
         from jiuwenswarm.enterprise.capabilities.workspace.service import (
             WorkspaceError,
             WorkspaceService,
