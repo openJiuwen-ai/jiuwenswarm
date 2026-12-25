@@ -54,9 +54,10 @@ def test_fault_file_is_closed_after_handlers_or_failed_enable(monkeypatch, tmp_p
         return output
 
     def enable(*, file=None, all_threads=True):
+        assert all_threads is False
         if file is not None and fail_enable:
             raise OSError("fault handler unavailable")
-        assert all_threads is True
+        assert file is (None if fail_enable else opened[0])
         events.append("enable")
 
     def disable():
@@ -110,7 +111,9 @@ def test_native_process_abort_leaves_its_own_fault_file(tmp_path):
         " while os.fstat(f.fileno()).st_size:\n"
         "  assert time.monotonic() < deadline, 'standalone fault file was not trimmed'\n"
         "  time.sleep(0.01)\n"
-        "os.abort()\n"
+        "def abort_worker():\n"
+        " os.abort()\n"
+        "abort_worker()\n"
     )
     completed = subprocess.run([sys.executable, "-X", "utf8", "-c", code], env=env,
                                cwd=tmp_path, capture_output=True, timeout=60)
@@ -119,7 +122,11 @@ def test_native_process_abort_leaves_its_own_fault_file(tmp_path):
     assert len(files) == 8
     current = [path for path in files if not path.name.startswith("worker-old-")]
     assert len(current) == 1
-    assert "Fatal Python error" in current[0].read_text(encoding="utf-8")
+    report = current[0].read_text(encoding="utf-8")
+    assert "Fatal Python error" in report
+    assert "in abort_worker" in report
+    # The maintenance thread is still running when the child aborts.
+    assert "output_logs.py" not in report
     assert current[0].with_suffix(".log.1").stat().st_size == 5 * 1024 * 1024
     assert set(old_directory.glob("*.fault.log.1")) == {path.with_suffix(".log.1") for path in files}
     assert set(old_directory.glob("*.fault.log.tmp")) == {
