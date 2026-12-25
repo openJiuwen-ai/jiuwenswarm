@@ -175,7 +175,7 @@ Worker 的维护线程首次运行及之后每 60 秒还会清理同目录的历
 
 复制后截断与应用日志采用相同策略；复制快照与截断之间并发写入的内容可能丢失。维护工作在业务事件循环之外运行，维护失败记录告警，关闭时最多等待维护线程 0.2 秒。父进程已配置 stderr 文件但启动校验失败时，轮转不启动并记录告警；缺少父进程配置时仍正常静默跳过。参数沿用 `common/utils.py` 中的 `_LOG_FILE_MAX_BYTES` 与 `_LOG_FILE_BACKUP_COUNT`，不新增 `config.yaml` 配置项。
 
-真实 Worker 启动时创建 `get_worker_logs_dir()/worker-<pid>-<time>.fault.log`。`faulthandler` 会在致命错误时写入 Python 线程栈，Windows 上部分被捕获的原生异常也会留下记录。启动时保留最近八组故障日志，清理旧文件时一并删除对应的历史副本。
+真实 Worker 启动时创建 `get_worker_logs_dir()/worker-<pid>-<time>.fault.log`。发生致命错误时，`faulthandler` 只记录当前线程的 Python 调用栈。Windows 上部分被捕获的原生异常也会触发记录。若启动时无法打开故障文件，Worker 改用 stderr，同样只记录当前线程。启动时保留最近八组故障日志，清理旧文件时一并删除对应的历史副本。
 
 独立后台线程默认每 5 秒检查一次当前文件。仅当文件超过 5 MiB 时，线程才把末尾 5 MiB 保存为同名的 `.fault.log.1`，替换上一份历史，再原地清空当前文件。归档失败或检测到复制期间有新内容写入时，保留当前文件并在下次检查时重试。文件在两次检查之间或重试期间可能超过阈值。
 
