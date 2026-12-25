@@ -918,12 +918,13 @@ async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
 
 @dataclass
 class _WarmMcp:
-    """One unassigned SDK registration. Only the first matching kernel key may adopt it."""
+    """One unassigned SDK registration. Only the first matching adapter may adopt it."""
 
     recipe: str
     server_id: str
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     succeeded: bool = False
+    reason: str = "MCP prewarm cancelled"
 
 
 _warm_mcps: weakref.WeakKeyDictionary[
@@ -944,7 +945,7 @@ def _warm_recipe(cfg: McpServerConfig) -> str:
 
 
 async def claim_prewarmed_mcp(cfg: McpServerConfig) -> str | None:
-    """Transfer a matching startup connection to one ResourceKernel factory."""
+    """Transfer a matching startup connection to one static registration."""
     offers = _warm_mcps.get(asyncio.get_running_loop())
     if not offers:
         return None
@@ -968,7 +969,7 @@ async def _prewarm_static_mcp(cfg: McpServerConfig) -> tuple[bool, str]:
     current = offers.get(key)
     if current is not None and current.recipe == recipe:
         await current.ready.wait()
-        return current.succeeded, "" if current.succeeded else "MCP prewarm failed"
+        return current.succeeded, current.reason
     offer = _WarmMcp(recipe, f"{cfg.server_id}-{uuid.uuid4().hex}")
     offers[key] = offer
     try:
@@ -977,8 +978,8 @@ async def _prewarm_static_mcp(cfg: McpServerConfig) -> tuple[bool, str]:
         if current is not None and current.succeeded:
             await discard_probed_mcp(cfg.server_name, server_id=current.server_id)
         warm = cfg.model_copy(deep=True, update={"server_id": offer.server_id})
-        offer.succeeded, reason = await _probe_resolved_mcp(warm, private_probe=True)
-        return offer.succeeded, reason
+        offer.succeeded, offer.reason = await _probe_resolved_mcp(warm, private_probe=True)
+        return offer.succeeded, offer.reason
     finally:
         superseded = offers.get(key) is not offer
         if not offer.succeeded and not superseded:
@@ -999,7 +1000,7 @@ async def probe_mcp_live_connection(name: str, *, prewarm: bool = False) -> tupl
     instead of silently degrading to "no tools" on the first chat message.
 
     Startup offers a private registration to the first matching static MCP
-    factory. Explicit connect probes keep their original stable server IDs.
+    registration. Explicit connect probes keep their original stable server IDs.
 
     skill-only / pure-CLI MCPs have no server entry (``get_mcp_server_config``
     returns None) — there is no MCP server to connect to; return ``(True, "")``
@@ -1082,6 +1083,8 @@ async def _probe_resolved_mcp(cfg: McpServerConfig, *, private_probe: bool = Fal
             await discard_probed_mcp(n, server_id=cfg.server_id)
         raise
     except Exception as exc:  # noqa: BLE001
+        if private_probe:
+            await discard_probed_mcp(n, server_id=cfg.server_id)
         return False, str(exc) or repr(exc)
     ok = True
     if result is not None:
@@ -1091,6 +1094,8 @@ async def _probe_resolved_mcp(cfg: McpServerConfig, *, private_probe: bool = Fal
         elif isinstance(result, bool):
             ok = result
     if not ok:
+        if private_probe:
+            await discard_probed_mcp(n, server_id=cfg.server_id)
         runner_reason = ""
         for getter in ("error", "msg"):
             fn = getattr(result, getter, None)

@@ -27412,31 +27412,21 @@ class JiuWenSwarmDeepAdapter:
             self._registered_mcp_server_ids.add(shared.server_id)
             self._registered_mcp_servers[shared.server_id] = shared
             return True
-        # stdio: command 必须可执行（npx/uvx/node 等），否则 SDK 启动子进程会
-        # 抛 OSError 但被 connect() 的 except 吞掉，前端只看到笼统失败。
-        # 提前检查命令可用性（含失效的 Windows 应用别名），缺失则直接报
-        # "命令不存在"，不发到 SDK。
-        if str(cfg.client_type).strip().lower() == "stdio":
-            missing = await asyncio.to_thread(
-                stdio_command_missing_reason,
-                str((cfg.params or {}).get("command", "")),
-            )
-            if missing:
-                raise RuntimeError(f"MCP '{cfg.server_name}' {missing}")
-        # Pre-flight reachability check for HTTP-based MCP servers. If the host
-        # is down we skip registration here instead of entering the mcp
-        # streamable-http context — otherwise openjiuwen leaks orphaned anyio
-        # background tasks on the failed initialize() and logs noisy
-        # ``aclose()``/cancel-scope RuntimeErrors.
-        reachable, reason = await preflight_mcp_server_reachable(cfg)
-        if not reachable:
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] MCP server unreachable, skipping registration: "
-                "name=%s transport=%s path=%s reason=%s",
-                cfg.server_name, cfg.client_type, cfg.server_path, reason,
-            )
-            return False
+        # Adapters without a kernel must also consume the one-shot startup registration.
+        warm_id = await claim_prewarmed_mcp(cfg)
+        registered = False
         try:
+            if warm_id:
+                cfg = cfg.model_copy(deep=True, update={"server_id": warm_id})
+            if not warm_id or Runner.resource_mgr.get_mcp_server_config(warm_id) is None:
+                reachable, reason = await preflight_mcp_server_reachable(cfg)
+                if not reachable:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] MCP server unreachable, skipping registration: "
+                        "name=%s transport=%s path=%s reason=%s",
+                        cfg.server_name, cfg.client_type, cfg.server_path, reason,
+                    )
+                    return False
             result = await Runner.resource_mgr.add_mcp_server(cfg, tag=tag)
             ok = True
             if result is not None:
@@ -27455,6 +27445,7 @@ class JiuWenSwarmDeepAdapter:
                 self._instance.ability_manager.add(cfg)
                 self._registered_mcp_server_ids.add(server_id)
                 self._registered_mcp_servers[server_id] = cfg
+                registered = True
                 return True
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server register failed: "
@@ -27491,7 +27482,9 @@ class JiuWenSwarmDeepAdapter:
                 cfg.server_name, exc,
             )
             raise
-
+        finally:
+            if warm_id and not registered:
+                await discard_probed_mcp(cfg.server_name, server_id=warm_id)
 
     async def load_enterprise_mcp_names(self, request: AgentRequest) -> set[str] | None:
         """Refresh this adapter's policy cache and return enabled MCP names.
