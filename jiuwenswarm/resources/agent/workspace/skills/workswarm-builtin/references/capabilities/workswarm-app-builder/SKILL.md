@@ -32,7 +32,7 @@ description: |
 
 ## 接入边界与接口
 
-应用市场负责上架、分发、端口分配、启停、状态接收和跨应用 MCP 访问。会话、AI 请求、存档和重试属于应用自身；数据面直接访问 Gateway，不调用 `app_market.*` 转发消息，不依赖市场的角色记忆、摘要或压缩。
+应用市场负责上架、分发、端口分配、启停、状态接收和跨应用 MCP 访问。会话、AI 请求、存档和重试属于应用自身；数据面直接访问 Gateway，不调用 `app_market.*` 转发消息，不依赖市场的角色记忆、摘要或压缩。更新会整体替换安装目录。需要长期保留的数据请不要存放在安装目录下，存放位置由应用自行决定。
 
 - 市场启动时注入 `WORKSWARM_APP_HOST/PORT/URL`、`WORKSWARM_GATEWAY_HOST/PORT/URL` 和 `WORKSWARM_GATEWAY_WEB_PORT/API_URL`。`GATEWAY_URL` 为通用 `/tui` WebSocket，`API_URL` 为 Web Channel `/ws` WebSocket；不是 HTTP 模型 API。缺少地址直接提示“未配置 WorkSwarm Gateway 访问地址”，禁止猜测端口或回退 bridge。
 - 启动模板发现 `scripts/app_server.py` 时运行该脚本，否则使用纯静态托管。自带服务端时监听分配地址和端口，实现就绪与停止接口。服务、Gateway 客户端和依赖放在应用目录，页面通过同源业务接口访问。接入单角色 AI 时读取 [单角色 AI 接入示例](references/single-npc.md)。

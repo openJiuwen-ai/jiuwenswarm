@@ -98,6 +98,10 @@
       {
         "digest": "e5e7640816f5a3c161e6731265640be54670a41ecb2cea848b94fb263f8f82cd",
         "revision": "853abb16a97ded0066330be6b47ecbc079f23fc6"
+      },
+      {
+        "digest": "3e860ce15c54232f48020952011ccb0c9ca6c76a7881a71e1d77e3bbb5a40bde",
+        "revision": "20111aae01e061e49c06f66a7a5fef673212bb41"
       }
     ]
   },
