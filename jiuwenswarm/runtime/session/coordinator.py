@@ -859,6 +859,7 @@ class RuntimeSessionCoordinator:
         channel_id: str = "default",
         permission_delivery: AgentRequest | None = None,
         team_work_active: Callable[[str, int], bool] | None = None,
+        team_round_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run a Team stream with explicit Team execution ownership.
 
@@ -871,6 +872,10 @@ class RuntimeSessionCoordinator:
                 stream still owns the Session. A persistent response owner
                 stays RUNNING instead of completing when its foreground
                 stream ends while that work is active.
+            team_round_active: Reports whether the Team round itself is still
+                active. A deferred owner with no active round has no future
+                round release to park it, so a RUNNING execution fails open
+                to SUCCEEDED instead of stranding the busy state.
         """
         if work_kind not in _TEAM_WORK_KINDS:
             raise ValueError("non-Team work must use run_stream")
@@ -903,6 +908,7 @@ class RuntimeSessionCoordinator:
             control_outcome=control_outcome,
             terminal_error=terminal_error,
             team_work_active=team_work_active,
+            team_round_active=team_round_active,
         )
         async with aclosing(stream):
             async for item in stream:
@@ -925,6 +931,7 @@ class RuntimeSessionCoordinator:
         control_outcome: Callable[[T], bool | None] | None = None,
         terminal_error: Callable[[T], str | None] | None = None,
         team_work_active: Callable[[str, int], bool] | None = None,
+        team_round_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run the shared stream lifecycle for generic and Team entry points."""
         record = self._require_open_session(session_id)
@@ -1029,19 +1036,71 @@ class RuntimeSessionCoordinator:
                             team_work_pending = False
                     if team_work_pending:
                         # The foreground short stream ended after handing the
-                        # round to its background runner/session_live stream. Keep
-                        # the persistent response owner RUNNING so its terminal
-                        # fact does not publish a versioned idle frame while the
-                        # Team round is still active; round release parks it via
-                        # mark_session_waiting_for_input.
-                        logger.info(
-                            "[Coordinator] team_stream_deferred_terminal session_id=%s "
-                            "execution_id=%s request_id=%s generation=%s",
-                            handle.session_id,
-                            handle.execution_id,
-                            handle.request_id,
-                            handle.generation,
-                        )
+                        # round to its background runner/session_live stream.
+                        # Deferral is only safe while a Team round can still
+                        # release and park this owner.  A live stream task
+                        # without an active round cannot ever emit that park:
+                        # fail open when the owner is still RUNNING, while
+                        # preserving an already parked owner.
+                        round_active: bool | None = None
+                        if team_round_active is not None:
+                            try:
+                                round_active = bool(
+                                    team_round_active(
+                                        handle.session_id, handle.generation
+                                    )
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "[Coordinator] team_round_active probe failed: "
+                                    "session_id=%s execution_id=%s request_id=%s "
+                                    "generation=%s",
+                                    handle.session_id,
+                                    handle.execution_id,
+                                    handle.request_id,
+                                    handle.generation,
+                                    exc_info=True,
+                                )
+                                round_active = None
+                        if round_active is False:
+                            if handle.state is SessionExecutionState.RUNNING:
+                                logger.warning(
+                                    "[Coordinator] team_stream_deferral_fail_open "
+                                    "session_id=%s execution_id=%s request_id=%s "
+                                    "generation=%s state=%s reason=no_active_round",
+                                    handle.session_id,
+                                    handle.execution_id,
+                                    handle.request_id,
+                                    handle.generation,
+                                    handle.state.value,
+                                )
+                                self._registry.mark_terminal(
+                                    handle, SessionExecutionState.SUCCEEDED
+                                )
+                            else:
+                                logger.info(
+                                    "[Coordinator] team_stream_deferred_terminal "
+                                    "session_id=%s execution_id=%s request_id=%s "
+                                    "generation=%s round_active=False state=%s",
+                                    handle.session_id,
+                                    handle.execution_id,
+                                    handle.request_id,
+                                    handle.generation,
+                                    handle.state.value,
+                                )
+                        else:
+                            # Keep the persistent response owner RUNNING so its
+                            # terminal fact does not publish a versioned idle
+                            # frame while the Team round is still active; round
+                            # release parks it via mark_session_waiting_for_input.
+                            logger.info(
+                                "[Coordinator] team_stream_deferred_terminal session_id=%s "
+                                "execution_id=%s request_id=%s generation=%s",
+                                handle.session_id,
+                                handle.execution_id,
+                                handle.request_id,
+                                handle.generation,
+                            )
                     else:
                         self._registry.mark_terminal(
                             handle, SessionExecutionState.SUCCEEDED

@@ -3586,6 +3586,165 @@ async def test_interactive_team_followup_uses_round_only_for_lifecycle(
 
 
 @pytest.mark.anyio
+async def test_interactive_team_round_created_without_heartbeat_admission_or_mcp_turn(
+    monkeypatch,
+):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    class _FakeManager(TeamManager):
+        def has_stream_task(self, session_id, *, generation: int | None = None) -> bool:
+            return True
+
+        async def get_swarm_enriched_team_spec(self, **kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+        async def interact(self, session_id: str, query: str, *, run_context=None):
+            return True, None
+
+    session_id = "sess-no-heartbeat-round"
+    manager = _FakeManager()
+    browser_queue = asyncio.Queue()
+    manager.add_waiter(session_id, "req-browser", browser_queue)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.team_mcp_auth.team_mcp_turn_from_config",
+        lambda *args, **kwargs: None,
+    )
+    request = AgentRequest(
+        session_id=session_id,
+        request_id="req-no-heartbeat",
+        channel_id="web",
+        metadata={},
+        params={"mode": "team"},
+        user_id="owner",
+    )
+    token = team_helpers.bind_team_heartbeat_service(None)
+    try:
+        chunks = [
+            chunk
+            async for chunk in team_helpers.process_team_message_stream(
+                request,
+                {"query": "continue"},
+                object(),
+            )
+        ]
+    finally:
+        team_helpers.reset_team_heartbeat_service(token)
+
+    assert chunks[0].payload["event_type"] == "chat.processing_status_deferred"
+    assert manager.is_round_active(session_id) is True
+    assert manager.active_round_request_id(session_id) == "req-no-heartbeat"
+    await manager.release_round(session_id, "req-no-heartbeat", generation=1)
+    assert manager.is_round_active(session_id) is False
+
+
+@pytest.mark.anyio
+async def test_interactive_team_round_released_when_interact_rejected_without_admission(
+    monkeypatch,
+):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    class _FakeManager(TeamManager):
+        def has_stream_task(self, session_id, *, generation: int | None = None) -> bool:
+            return True
+
+        async def get_swarm_enriched_team_spec(self, **kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+        async def interact(self, session_id: str, query: str, *, run_context=None):
+            return False, "rejected"
+
+    session_id = "sess-rejected-no-heartbeat"
+    manager = _FakeManager()
+    manager.add_waiter(session_id, "req-browser", asyncio.Queue())
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.team_mcp_auth.team_mcp_turn_from_config",
+        lambda *args, **kwargs: None,
+    )
+    request = AgentRequest(
+        session_id=session_id,
+        request_id="req-rejected-no-heartbeat",
+        channel_id="web",
+        metadata={},
+        params={"mode": "team"},
+        user_id="owner",
+    )
+    token = team_helpers.bind_team_heartbeat_service(None)
+    try:
+        chunks = [
+            chunk
+            async for chunk in team_helpers.process_team_message_stream(
+                request,
+                {"query": "continue"},
+                object(),
+            )
+        ]
+    finally:
+        team_helpers.reset_team_heartbeat_service(token)
+
+    assert chunks[0].payload["event_type"] == "chat.error"
+    assert chunks[-1].is_complete is True
+    assert manager.is_round_active(session_id) is False
+
+
+@pytest.mark.anyio
+async def test_interactive_team_followup_reopens_round_without_heartbeat_admission(
+    monkeypatch,
+):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    class _FakeManager(TeamManager):
+        def has_stream_task(self, session_id, *, generation: int | None = None) -> bool:
+            return True
+
+        async def get_swarm_enriched_team_spec(self, **kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+        async def interact(self, session_id: str, query: str, *, run_context=None):
+            self.record_accepted_activity_epoch(session_id, "stream-1", 1)
+            await self.release_round(session_id, "req-reopen")
+            return True, None
+
+    session_id = "sess-reopen-no-heartbeat"
+    manager = _FakeManager()
+    manager.add_waiter(session_id, "req-browser", asyncio.Queue())
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.team_mcp_auth.team_mcp_turn_from_config",
+        lambda *args, **kwargs: None,
+    )
+    request = AgentRequest(
+        session_id=session_id,
+        request_id="req-reopen",
+        channel_id="web",
+        metadata={},
+        params={"mode": "team"},
+        user_id="owner",
+    )
+    token = team_helpers.bind_team_heartbeat_service(None)
+    try:
+        chunks = [
+            chunk
+            async for chunk in team_helpers.process_team_message_stream(
+                request,
+                {"query": "continue"},
+                object(),
+            )
+        ]
+    finally:
+        team_helpers.reset_team_heartbeat_service(token)
+
+    assert chunks[0].payload["event_type"] == "chat.processing_status_deferred"
+    assert manager.is_round_active(session_id) is True
+    assert manager.is_round_owner(session_id, "req-reopen") is True
+    await manager.release_round(session_id, "req-reopen", generation=1)
+
+
+@pytest.mark.anyio
 async def test_enterprise_followup_submits_without_taking_the_session_waiter(monkeypatch):
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
     from jiuwenswarm.enterprise.team.session_live import (

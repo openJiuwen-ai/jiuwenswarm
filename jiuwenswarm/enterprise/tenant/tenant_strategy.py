@@ -41,6 +41,10 @@ class TenantStrategy(Protocol):
     def iter_managers_for_host_event(self) -> Iterable[AgentManager]:
         ...
 
+    def set_heartbeat_service(self, service: Any | None) -> None:
+        """Bind the host heartbeat runtime to default and lazily created Managers."""
+        ...
+
     async def cleanup(self) -> None:
         ...
 
