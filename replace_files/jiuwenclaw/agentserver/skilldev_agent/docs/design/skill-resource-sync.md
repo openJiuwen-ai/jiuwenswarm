@@ -1,15 +1,13 @@
 # SkillDev Resource Sync 变更说明
 
-本文档说明 `jiuwenclaw/agentserver/tools/resource_sync.py` 相关改动的设计目标、目录约定、同步规则和测试关注点。
+本文档说明 `jiuwenclaw/agentserver/skilldev_agent/utils/resource_sync.py` 的目录约定、同步规则和测试关注点。
 
 ## 背景
 
 SkillDev 任务会从前端或外部通道接收多类资源：普通参考文件、参考 Skill 包、工具定义、Agent 定义和 CLI 定义。旧逻辑容易把资源当作“追加写入”处理，导致用户删除或替换资源后，工作区中仍残留过期文件。
-本次改动把资源同步逻辑收敛到 `jiuwenclaw/agentserver/tools/resource_sync.py`，并由 `skilldev_agent/adapter.py` 统一调用。核心目标是让每次请求携带的资源参数成为工作区资源目录的事实来源。
 
 ## 实现
-主要关注参考文件、参考 Skill 包、工具定义， 而Agent 定义和 CLI 定义先不用改动，保持原有追加式逻辑。
-根据已有的resource_state.json文件和当前轮次传入的param（write_uploaded_resources的参数），param和json取交集得到A文件集合(已经存在的文件，无需重复写入），则应该删掉json - A的内容（另外构建函数完成删除动作），param-A的集合保存到工作区，最后更新json。
+`skilldev_agent/adapter.py` 处理对话上传，`skilldev/service.py` 处理显式删除。两条路径共用任务工作区中的 `resources/resource_state.json`。
 
 ## 规范
 尽量不改动原有函数，非必要不新增代码。
@@ -17,8 +15,7 @@ SkillDev 任务会从前端或外部通道接收多类资源：普通参考文�
 
 ## 涉及文件
 
-  - `jiuwenclaw/agentserver/tools/resource_sync.py` 在通用 tools 目录。
-  - 负责资源写入、增删同步、状态记录、提示构造。
+  - `skilldev_agent/utils/resource_sync.py` 负责资源写入、删除、状态记录和提示构造。
 
   - directImport 成功后记录直接导入的包名，导入的skill存放与 `skill/` 目录，记录到 `resources/resource_state.json` 中，避免后续重复进入 `ref-skills/` 或 `ref-files/`。
 
@@ -74,11 +71,7 @@ skill_searched
 
 ### 普通文件与 Skill 包
 
-新增函数把目标目录同步成当前请求参数描述的状态：
-
-1. 新文件不存在时写入。
-2. URL 文件已存在时跳过下载，避免重复拉取。
-3. 把文件名和url都作为文件签名保存到`resources/resource_state.json`。
+普通文件与参考 Skill 包按本轮上传批次写入。未重新上传的附件会保留，显式删除由 `skilldev.resource.delete` 处理。通过去重检查的 URL 附件每次都会重新下载，状态表记录文件名和 URL。
 
 ### directImport 去重
 
@@ -105,7 +98,7 @@ resources/resource_state.json
 }
 ```
 
-后续 `write_uploaded_resources()` 会读取该状态，并在同步 `ref-files/` 和 `ref-skills/` 时排除这些文件名。
+后续 `write_uploaded_resources()` 和本轮附件提示会同时排除这些文件名。对 `file` 或 `skill` 执行显式删除时，`delete_uploaded_resources()` 移除匹配的文件名并保留 `skill/` 工作副本。即使参考目录里没有原始 ZIP，仅移除这条记录也计入 `deleted`。之后同名包可写入对应参考目录，Agent 会收到新包和解压目录的路径。
 
 ### 工具定义同步
 
@@ -135,11 +128,10 @@ resources/available-tools/<pluginId>__<toolName>.json
 
 ## 设计约束
 
-1. `write_uploaded_resources()` 是同步语义，不是追加语义。
+1. 普通文件和参考 Skill 包只处理当前上传批次，工具定义按全量列表同步。
 2. `resource_state.json` 只用于资源同步状态，不参与 Skill 运行时逻辑。
 3. directImport 导入的包只排除 `ref-files/` 和 `ref-skills/`，不影响工具、Agent、CLI 定义同步。
-4. URL 模式目前以“文件存在即跳过下载”为准，不做远端内容哈希比对。
-5. 过期文件删除只针对文件。
+4. URL 模式不做远端内容哈希比对。
 
 ## 测试关注点
 
@@ -147,6 +139,6 @@ resources/available-tools/<pluginId>__<toolName>.json
 
 - `resource_state.json` 路径、读写、损坏 JSON 回退。
 - directImport 包名记录和去重。
-- `ref-files/` 新增、更新、删除过期文件。
+- `ref-files/` 新增、更新和显式删除文件。
 - `ref-skills/` 只允许 `.zip` / `.skill`。
-- directImport 包不会重复进入 `ref-files/` 或 `ref-skills/`。
+- 未删除的 directImport 包不会重复进入 `ref-files/` 或 `ref-skills/`。显式删除后，同名新包可读且原有编辑保留。

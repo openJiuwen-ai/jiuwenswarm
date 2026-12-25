@@ -8,6 +8,7 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -24,6 +25,7 @@ from jiuwenclaw.agentserver.skilldev_agent.utils.resource_sync import (
     save_resource_state,
     write_uploaded_resources,
 )
+from jiuwenclaw.schema.agent import AgentRequest
 
 
 def _b64(text: str) -> str:
@@ -485,6 +487,74 @@ def test_delete_plain_file_and_not_found(tmp_path: Path) -> None:
     assert result["errors"] == []
     assert not (ref_dir / "spec.pdf").exists()
     assert all(e.get("filename") != "spec.pdf" for e in _state(tmp_path).get("ref_files", []))
+
+
+def test_delete_direct_import_releases_only_the_requested_name(tmp_path: Path) -> None:
+    record_direct_imported_skills(tmp_path, [{"filename": "demo.zip"}, {"filename": "keep.skill"}])
+    item = {"type": "skill", "filename": "demo.zip"}
+
+    result = delete_uploaded_resources(tmp_path, [item])
+
+    assert result == {"ok": True, "deleted": [item], "notFound": [], "errors": []}
+    assert _state(tmp_path)["direct_imported_skills"] == ["keep.skill"]
+    assert delete_uploaded_resources(tmp_path, [item])["notFound"] == [item]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("item_type", "field", "ref_dir"),
+    [("skill", "skill_packages", "ref-skills"), ("file", "files", "ref-files")],
+)
+async def test_reupload_after_direct_import_delete_exposes_new_zip_to_agent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    item_type: str,
+    field: str,
+    ref_dir: str,
+) -> None:
+    adapter = SkillDevDeepAdapter(workspace_dir=str(tmp_path))
+    stream = MagicMock()
+    monkeypatch.setattr(adapter, "update_workspace", AsyncMock())
+    monkeypatch.setattr(adapter, "process_message_stream_impl", stream)
+    workspace = tmp_path / "skilldev" / "task-1"
+    name = "demo.zip"
+    member = "demo/SKILL.md"
+    header = "---\nname: demo\ndescription: Demo\n---\n"
+    old_zip = _zip_b64({member: header + "old"})
+    new_zip = base64.b64decode(_zip_b64({member: header + "new"}))
+
+    async def send(package: dict[str, str], import_type: str) -> None:
+        request = AgentRequest(
+            request_id=import_type,
+            session_id="task-1",
+            params={"import_type": import_type, field: [package]},
+        )
+        async for _ in adapter.handle_skilldev_chat_stream(request):
+            pass
+
+    await send({"filename": name, "base64Data": old_zip}, "directImport")
+    working_file = workspace / "skill" / member
+    assert working_file.read_text(encoding="utf-8") == header + "old"
+    working_file.write_text(header + "local edits", encoding="utf-8")
+    delete_uploaded_resources(workspace, [{"type": item_type, "filename": name}])
+
+    new_url = "https://example.com/v2/demo.zip"
+
+    async def download(url: str, dest: str) -> None:
+        assert url == new_url
+        Path(dest).write_bytes(new_zip)
+
+    monkeypatch.setattr(resource_sync, "download_file", download)
+    await send({"filename": name, "url": new_url}, "vibeImport")
+
+    refs = workspace / "resources" / ref_dir
+    assert (refs / name).read_bytes() == new_zip
+    assert (refs / member).read_text(encoding="utf-8") == header + "new"
+    assert working_file.read_text(encoding="utf-8") == header + "local edits"
+    assert stream.call_count == 2
+    query = stream.call_args.args[1]["query"]
+    assert str((refs / name).resolve()) in query
+    assert f"解压目录 -> {refs.resolve()}" in query
 
 
 def test_delete_zip_with_stem_extract_dir(tmp_path: Path) -> None:
