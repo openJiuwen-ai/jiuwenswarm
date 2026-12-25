@@ -48,6 +48,17 @@ from jiuwenswarm.common.utils import (
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.common.version import __version__
 
+# 预热日志记录工厂（utils._sanitizing_record_factory）依赖的 request_id 提供者：
+# 该工厂在每条记录创建时惰性导入 openjiuwen...span_context，进程首条日志会在
+# logger.info 内部同步支付 openjiuwen.core.foundation.llm→mcp→anyio 整链
+# （本地/113 实测均为秒级）。此处先导入，使该成本显式落在导入段而非首条日志内。
+try:
+    from openjiuwen.extensions.observability.span_context import (  # noqa: F401
+        get_current_request_id,
+    )
+except Exception:  # noqa: BLE001
+    pass
+
 _t_first_log = time.perf_counter()
 logger.info(
     "[startup] AgentServer begin: version=%s python=%s edition=%s pid=%d prelude_ms=%.0f",
@@ -57,11 +68,7 @@ logger.info(
     os.getpid(),
     (time.perf_counter() - _STARTUP_T0) * 1000.0,
 )
-# 进程首条日志会在 logger.info 内部惰性支付日志管道的导入税（logging 记录工厂
-# 惰性导入 openjiuwen span_context 链 + IdentityFieldFilter 内联导入
-# extensions identity 链，均发生在调用线程上）。该税落在 prelude_ms（调用前
-# 求值）与首个 import 分段（调用返回后才起表）之间，不显式计价的话分段加总
-# 对不上窗口墙钟，故单独计一行。第二条日志起管道已缓存，本行自身 ~0ms。
+# 单独记录首条日志的剩余管道开销，便于与 prelude_ms 对照。
 logger.info(
     "[startup] first-log pipeline cost_ms=%.0f",
     (time.perf_counter() - _t_first_log) * 1000.0,
