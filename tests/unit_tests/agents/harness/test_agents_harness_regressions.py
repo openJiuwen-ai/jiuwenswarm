@@ -53,21 +53,35 @@ def test_complete_multimodal_config_requires_all_four_fields() -> None:
         is False
     )
 
-def test_multimodal_enabled_prefers_explicit_switch_and_preserves_legacy_config(
+def test_multimodal_enabled_reads_resolved_config_switch_and_preserves_legacy_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = _vision_config()
-    monkeypatch.delenv("VISION_ENABLED", raising=False)
-    assert multimodal_model_enabled(config, "vision") is True
-
     monkeypatch.setenv("VISION_ENABLED", "false")
-    assert multimodal_model_enabled(config, "vision") is False
-
-    monkeypatch.setenv("VISION_ENABLED", "")
-    assert multimodal_model_enabled(config, "vision") is False
-
-    monkeypatch.setenv("VISION_ENABLED", "true")
     assert multimodal_model_enabled(config, "vision") is True
+
+    config["models"]["vision"]["enabled"] = False
+    monkeypatch.setenv("VISION_ENABLED", "true")
+    assert multimodal_model_enabled(config, "vision") is False
+
+    config["models"]["vision"]["enabled"] = "true"
+    monkeypatch.setenv("VISION_ENABLED", "false")
+    assert multimodal_model_enabled(config, "vision") is True
+
+
+def test_enterprise_multimodal_enabled_follows_complete_template_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("VISION_ENABLED", "false")
+    config = _vision_config()
+    config["models"]["vision"]["enabled"] = False
+    assert multimodal_model_enabled(config, "vision") is True
+
+    incomplete = _vision_config(provider="")
+    monkeypatch.setenv("VISION_ENABLED", "true")
+    assert multimodal_model_enabled(incomplete, "vision") is False
+
 
 # --- from test_multimodal_image_rail.py ---
 

@@ -71,10 +71,31 @@ def test_vision_tools_join_the_colleague_when_configured(tmp_path: Path, monkeyp
     from jiuwenswarm.server.jiuwenmate.lark_cli_runtime import FeishuCliRuntime
     from types import SimpleNamespace
 
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+
+    monkeypatch.setattr(
+        MultimodalStore,
+        "load_catalogue_locked",
+        staticmethod(lambda path: (_ for _ in ()).throw(MultimodalError("MM_NOT_CONFIGURED"))),
+    )
     monkeypatch.setenv("VISION_ENABLED", "true")
-    monkeypatch.setenv("VISION_API_KEY", "test-key")
-    monkeypatch.setenv("VISION_API_BASE", "https://example.invalid/v1/")
-    monkeypatch.setenv("VISION_MODEL_NAME", "Qwen3-VL-30B-A3B-Instruct")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {
+            "models": {
+                "vision": {
+                    "enabled": True,
+                    "model_client_config": {
+                        "api_key": "test-key",
+                        "api_base": "https://example.invalid/v1/",
+                        "model_name": "Qwen3-VL-30B-A3B-Instruct",
+                        "client_provider": "OpenAI",
+                    },
+                }
+            }
+        },
+    )
     office = tmp_path / "agent-a"
     session = office / "sessions" / "session-a"
     session.mkdir(parents=True)
@@ -99,10 +120,15 @@ def test_vision_tools_join_the_colleague_when_configured(tmp_path: Path, monkeyp
 def test_vision_tools_stay_off_without_the_vision_slot(tmp_path: Path, monkeypatch):
     from jiuwenswarm.server.jiuwenmate.media.vision_runtime import office_vision_tools, vision_guidance
 
-    monkeypatch.delenv("VISION_ENABLED", raising=False)
-    monkeypatch.delenv("VISION_API_KEY", raising=False)
-    monkeypatch.delenv("VISION_API_BASE", raising=False)
-    monkeypatch.delenv("VISION_MODEL_NAME", raising=False)
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+
+    monkeypatch.setattr(
+        MultimodalStore,
+        "load_catalogue_locked",
+        staticmethod(lambda path: (_ for _ in ()).throw(MultimodalError("MM_NOT_CONFIGURED"))),
+    )
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {})
 
     assert office_vision_tools(tmp_path) == []
     assert vision_guidance() == ""

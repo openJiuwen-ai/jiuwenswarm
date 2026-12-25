@@ -66,13 +66,17 @@ def _load_audio_tools(monkeypatch):
         "openjiuwen.core.foundation.tool": {"tool": lambda *a, **k: (lambda f: f)},
         "openjiuwen.core.runner": {"Runner": object},
         "jiuwenswarm.agents.harness.common.tools.multimodal_config":
-            {"apply_audio_model_config_from_yaml": lambda *a, **k: None},
+            {"resolve_multimodal_connection": lambda *a, **k: {
+                "api_key": "test-key",
+                "api_base": "https://audio.example/v1",
+                "model_name": "gpt-4o-audio-preview",
+                "provider": "OpenAI",
+            }},
         "jiuwenswarm.agents.harness.common.tools.ssl_config":
             {"get_requests_verify": lambda: True},
         "jiuwenswarm.common": {},
         "jiuwenswarm.common.config":
-            {"get_config": lambda *a, **k: types.SimpleNamespace(
-                get=lambda *a, **k: None, audio=None)},
+            {"get_config": lambda *a, **k: {}},
     }
     for name, attrs in stubs.items():
         module = types.ModuleType(name)

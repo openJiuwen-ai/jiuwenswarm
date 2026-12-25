@@ -141,3 +141,76 @@ def test_broken_saved_catalogue_does_not_fall_back_to_legacy_credentials(monkeyp
     monkeypatch.setenv('VISION_BASE_URL', 'https://legacy.invalid')
     with pytest.raises(MultimodalError):
         resolve_vision_config()
+
+
+def _leftover_vision_yaml():
+    return {
+        "models": {
+            "vision": {
+                "enabled": True,
+                "model_client_config": {
+                    "api_key": "leftover-key",
+                    "api_base": "https://leftover.invalid/v1",
+                    "model_name": "leftover-vl",
+                    "client_provider": "OpenAI",
+                },
+            }
+        }
+    }
+
+
+def test_enterprise_vision_ignores_workspace_yaml_leftover(monkeypatch):
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+    from jiuwenswarm.server.jiuwenmate.media.vision_runtime import resolve_vision_config
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        MultimodalStore,
+        "load_catalogue_locked",
+        staticmethod(lambda path: (_ for _ in ()).throw(MultimodalError("MM_NOT_CONFIGURED"))),
+    )
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", _leftover_vision_yaml)
+    assert resolve_vision_config() is None
+
+
+def test_enterprise_vision_ignores_saved_personal_catalogue(monkeypatch):
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+    from jiuwenswarm.server.jiuwenmate.media.vision_runtime import resolve_vision_config
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    state = {
+        "tools": {"vision": {"enabled": True, "model_id": "model"}},
+        "models": [{
+            "model_id": "model",
+            "connection": {
+                "api_key": "saved-key",
+                "api_base": "https://example.invalid/v1",
+                "model_name": "saved-model",
+            },
+        }],
+    }
+    monkeypatch.setattr(MultimodalStore, "load_catalogue_locked", staticmethod(lambda path: ({}, state)))
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", _leftover_vision_yaml)
+    assert resolve_vision_config() is None
+
+
+def test_personal_vision_fallback_still_reads_interpolated_yaml(monkeypatch):
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+    from jiuwenswarm.server.jiuwenmate.media.vision_runtime import resolve_vision_config
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.setattr(
+        MultimodalStore,
+        "load_catalogue_locked",
+        staticmethod(lambda path: (_ for _ in ()).throw(MultimodalError("MM_NOT_CONFIGURED"))),
+    )
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", _leftover_vision_yaml)
+    config = resolve_vision_config()
+    assert config is not None
+    assert (config.model, config.api_key, config.base_url) == (
+        "leftover-vl",
+        "leftover-key",
+        "https://leftover.invalid/v1",
+    )

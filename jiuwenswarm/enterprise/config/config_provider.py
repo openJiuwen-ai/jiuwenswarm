@@ -134,14 +134,17 @@ def apply_enterprise_models_and_mcp(
         set_embed_config_db_cache,
     )
     from jiuwenswarm.enterprise.config.effective.apply_models import (
-        apply_enterprise_models_to_config,
+        apply_enterprise_embedding_to_config,
+        apply_enterprise_llm_models_to_config,
     )
 
     if loaded is None:
         clear_embed_config_db_cache()
         merged, mcp_applied = apply_enterprise_mcp(base, loaded)
         return merged, False, mcp_applied
-    merged, models_applied = apply_enterprise_models_to_config(base, loaded)
+    merged, llm_applied = apply_enterprise_llm_models_to_config(base, loaded)
+    merged, embedding_applied = apply_enterprise_embedding_to_config(merged, loaded)
+    models_applied = llm_applied or embedding_applied
     set_embed_config_db_cache(getattr(loaded, "embedding", None))
     merged, mcp_applied = apply_enterprise_mcp(merged, loaded)
     return merged, models_applied, mcp_applied
