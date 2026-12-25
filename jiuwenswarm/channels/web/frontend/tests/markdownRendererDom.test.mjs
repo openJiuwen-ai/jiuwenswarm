@@ -372,6 +372,8 @@ test('keeps Markdown behavior compatible while dispatching supported fenced bloc
     '',
     '[外链](https://example.com) 与 [片段](#标题)',
     '',
+    'FS-001~012 / 34~39 and ~literal~ and ~~deleted~~',
+    '',
     '| A | B | | --- | --- | | 1 | 2 |',
     '',
     '```svg',
@@ -395,6 +397,8 @@ test('keeps Markdown behavior compatible while dispatching supported fenced bloc
     assert.equal(links.find(link => link.textContent === '外链').target, '_blank');
     assert.equal(links.find(link => link.textContent === '片段').hasAttribute('target'), false);
     assert.ok(container.querySelector('.chat-markdown-table-wrap table'));
+    assert.match(container.textContent, /FS-001~012 \/ 34~39 and ~literal~/);
+    assert.deepEqual(Array.from(container.querySelectorAll('del'), node => node.textContent), ['deleted']);
     assert.ok(container.querySelector('[data-svg-status="ready"] iframe'));
     assert.ok(container.querySelector('pre code.language-mermaid'));
     assert.equal(container.querySelector('[data-host-injection="blocked"]'), null);
