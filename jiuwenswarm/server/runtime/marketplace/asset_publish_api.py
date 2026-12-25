@@ -12,6 +12,7 @@ import os
 import shutil
 from pathlib import Path
 import re
+import sqlite3
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -430,7 +431,13 @@ class AssetPublishAPI:
 
     async def start(self):
         if self.service is not None:
-            await self.service.start()
+            try:
+                await self.service.start()
+            except PublishStoreError as exc:
+                raise PublishAPIError(exc.code) from None
+            except (sqlite3.Error, OSError) as exc:
+                logger.error("Local publish storage initialization failed (%s)", type(exc).__name__)
+                raise PublishAPIError("PUBLISH_UNAVAILABLE") from None
 
     async def close(self):
         if self._shared_service is not None:
@@ -471,7 +478,7 @@ class AssetPublishAPI:
                 kind = params.get("kind")
                 if not isinstance(kind, str) or kind not in PERSONAL_KEYCLOAK_PUBLISH_KINDS:
                     raise PublishAPIError("INVALID_KIND")
-            await self.service.start()
+            await self.start()
             service = self.service
             owner_scope = self._iam_scope(iam_owner) if keycloak else None
         try:

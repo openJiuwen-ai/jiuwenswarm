@@ -11,7 +11,7 @@ from pathlib import Path
 import uuid
 
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jiuwenswarm.infrastructure.db.team_store_actor import (
@@ -288,9 +288,12 @@ class MariaDBPublishStore:
                     scope, operation_id, f"lease_until={_NOW}+:duration", {"duration": LEASE_SECONDS},
                     "'queued','uploading'",
                 )
-            except DBAPIError as exc:
+            except (SQLAlchemyError, OSError) as exc:
                 logger.warning("Skill lease renewal unavailable: %s", type(exc).__name__)
                 continue
+            except PublishStoreError as exc:
+                logger.error("Skill lease renewal rejected: %s", exc.code)
+                return
             if not renewed:
                 return
 
