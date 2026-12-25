@@ -1,9 +1,26 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import os
+
+import pytest
 from dotenv import dotenv_values
 
 from jiuwenswarm.common.config_panel import config_set_handlers
 from jiuwenswarm.server.control import config_service
+
+_EMBED_ENV_KEYS = ("EMBED_ENABLED", "EMBED_API_BASE", "EMBED_MODEL", "EMBED_API_KEY")
+
+
+@pytest.fixture(autouse=True)
+def _restore_embed_env():
+    """apply_config_payload mutates os.environ; restore it after each test."""
+    previous = {key: os.environ.get(key) for key in _EMBED_ENV_KEYS}
+    yield
+    for key, value in previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
 
 
 def _isolate_panel(monkeypatch, tmp_path, env_text="", raw=None):

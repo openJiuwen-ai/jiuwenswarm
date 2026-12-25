@@ -78,7 +78,7 @@ export function buildVectorModelUpdates(
 
 export function buildVectorModelClearUpdates(): Record<string, string> {
   return {
-    embed_enabled: toConfigBoolean(false),
+    embed_enabled: toConfigBoolean(true),
     embed_api_base: '',
     embed_model: '',
     embed_api_key: '',

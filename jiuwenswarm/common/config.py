@@ -1047,13 +1047,31 @@ def get_ttse_enabled(config: dict[str, Any] | None) -> bool:
     return coerce_config_bool(_get_ttse_config(config).get("enabled"), False)
 
 
+def is_embed_model_enabled(config: dict[str, Any] | None) -> bool:
+    """Return whether the vector model switch is enabled.
+
+    Reads ``embed.embed_enabled`` from the config when present, then falls back
+    to ``EMBED_ENABLED``; missing/blank defaults to enabled for legacy configs.
+    """
+    embed = config.get("embed") if isinstance(config, dict) else None
+    raw: Any = embed.get("embed_enabled") if isinstance(embed, dict) else None
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = os.getenv("EMBED_ENABLED")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return True
+    return coerce_config_bool(raw, True)
+
+
 def get_ttse_embedding_config(config: dict[str, Any] | None) -> dict[str, str]:
     """Return normalized ``react.ttse.embedding`` fields for TTSE retrieval.
 
     Expects ``api_key`` / ``base_url`` / ``model``. Returns an empty dict when
-    the block is missing or any required field is blank after strip (caller
-    should leave embedding disabled and fall back to BM25 / whole-bank paths).
+    the vector model switch is off, or when the block is missing or any
+    required field is blank after strip (caller should leave embedding
+    disabled and fall back to BM25 / whole-bank paths).
     """
+    if not is_embed_model_enabled(config):
+        return {}
     ttse = _get_ttse_config(config)
     raw = ttse.get("embedding")
     if not isinstance(raw, dict):

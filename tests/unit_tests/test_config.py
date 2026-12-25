@@ -1329,6 +1329,63 @@ class TestConfigFunctions:
         assert embedding["base_url"] == "${EMBED_API_BASE}"
         assert embedding["model"] == "${EMBED_MODEL}"
 
+    def test_ttse_embedding_disabled_by_config_switch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("EMBED_ENABLED", raising=False)
+        config = {
+            "embed": {"embed_enabled": "false"},
+            "react": {
+                "ttse": {
+                    "embedding": {
+                        "api_key": "k",
+                        "base_url": "https://example.invalid/v1",
+                        "model": "m",
+                    }
+                }
+            },
+        }
+        assert get_ttse_embedding_config(config) == {}
+
+    def test_ttse_embedding_disabled_by_env_switch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("EMBED_ENABLED", "false")
+        config = {
+            "react": {
+                "ttse": {
+                    "embedding": {
+                        "api_key": "k",
+                        "base_url": "https://example.invalid/v1",
+                        "model": "m",
+                    }
+                }
+            }
+        }
+        assert get_ttse_embedding_config(config) == {}
+
+    def test_ttse_embedding_config_switch_wins_over_env(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("EMBED_ENABLED", "false")
+        config = {
+            "embed": {"embed_enabled": "true"},
+            "react": {
+                "ttse": {
+                    "embedding": {
+                        "api_key": "k",
+                        "base_url": "https://example.invalid/v1",
+                        "model": "m",
+                    }
+                }
+            },
+        }
+        assert get_ttse_embedding_config(config) == {
+            "api_key": "k",
+            "base_url": "https://example.invalid/v1",
+            "model": "m",
+        }
+
     @pytest.mark.parametrize(
         ("raw", "expected"),
         [(0.8, 0.8), (2, 1.0), (-1, 0.0), ("bad", 0.7)],

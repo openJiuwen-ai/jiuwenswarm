@@ -11614,6 +11614,55 @@ class JiuWenSwarmDeepAdapter:
             return _TTSE_REVIEW_INTERVAL_DEFAULT
         return review_interval
 
+    def _resolve_ttse_embedding_config(
+        self,
+        config: dict[str, Any] | None,
+        ttse_cfg: dict[str, Any],
+    ) -> dict[str, str]:
+        """Resolve TTSE embedding credentials with the vector model switch."""
+        embed_config = None
+        for source in (config, getattr(self, "_config_base_cache", None)):
+            if isinstance(source, dict) and isinstance(source.get("embed"), dict):
+                embed_config = source["embed"]
+                break
+        lookup: dict[str, Any] = {"react": {"ttse": ttse_cfg}}
+        if embed_config is not None:
+            lookup["embed"] = embed_config
+        return get_ttse_embedding_config(lookup)
+
+    @staticmethod
+    def _detach_ttse_store_embedding(store: Any) -> None:
+        """Drop an attached embedding provider from a shared TTSE store."""
+        if store is None:
+            return
+        if hasattr(store, "_embedding"):
+            store._embedding = None
+        cache = getattr(store, "_emb_cache", None)
+        clear = getattr(cache, "clear", None)
+        if callable(clear):
+            clear()
+        if hasattr(store, "_embedding_probe"):
+            store._embedding_probe = None
+        if hasattr(store, "_embedding_probe_at"):
+            store._embedding_probe_at = 0.0
+
+    def _detach_ttse_embedding(self, target: Any | None) -> None:
+        """Explicitly unbind embedding from a TTSE rail/module and its store."""
+        if target is None:
+            return
+        cfg = getattr(target, "_ttse_config", None)
+        if cfg is not None and hasattr(cfg, "embedding"):
+            cfg.embedding = None
+        detector = getattr(target, "_success_detector", None)
+        detector_cfg = getattr(detector, "_config", None) if detector is not None else None
+        if (
+            detector_cfg is not None
+            and detector_cfg is not cfg
+            and hasattr(detector_cfg, "embedding")
+        ):
+            detector_cfg.embedding = None
+        self._detach_ttse_store_embedding(getattr(target, "_ttse_store", None))
+
     def _build_ttse_rail(self, config: dict[str, Any]) -> Any | None:
         """Build TTSERail for FACT/TIP dual-track self-evolution.
 
@@ -11666,7 +11715,7 @@ class JiuWenSwarmDeepAdapter:
                 _TTSE_DREAM_MIN_HOURS,
                 _TTSE_DREAM_TTL_DAYS,
             )
-            emb_cfg = get_ttse_embedding_config({"react": {"ttse": ttse_cfg}})
+            emb_cfg = self._resolve_ttse_embedding_config(config, ttse_cfg)
             embedding = None
             if emb_cfg:
                 embedding = OpenAICompatibleEmbeddingProvider(
@@ -11728,6 +11777,8 @@ class JiuWenSwarmDeepAdapter:
                 review_interval=review_interval,
                 trajectory_span_processor=trajectory_span_processor,
             )
+            if embedding is None:
+                self._detach_ttse_embedding(ttse_rail)
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] TTSERail create success, "
                 "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s has_embedding=%s",
@@ -11791,7 +11842,7 @@ class JiuWenSwarmDeepAdapter:
                     store_cfg.consult_top_k = consult_top_k
                 if hasattr(store_cfg, "consult_retrieve_mode"):
                     store_cfg.consult_retrieve_mode = consult_retrieve_mode
-            emb_cfg = get_ttse_embedding_config({"react": {"ttse": ttse_cfg}})
+            emb_cfg = self._resolve_ttse_embedding_config(config, ttse_cfg)
             embedding = None
             if emb_cfg:
                 from jiuwenswarm.agents.harness.common.memory.embeddings import (
@@ -11810,6 +11861,8 @@ class JiuWenSwarmDeepAdapter:
                         attach(embedding)
                 if hasattr(cfg_obj, "embedding"):
                     cfg_obj.embedding = embedding
+            else:
+                self._detach_ttse_embedding(rail)
         logger.debug(
             "[JiuWenSwarmDeepAdapter] TTSERail config synced: "
             "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s",
@@ -11937,7 +11990,7 @@ class JiuWenSwarmDeepAdapter:
             "induce_llm_policy": _ttse_induce_llm_policy(),
             "review_interval": review_interval,
         }
-        emb_cfg = get_ttse_embedding_config({"react": {"ttse": ttse_cfg}})
+        emb_cfg = self._resolve_ttse_embedding_config(config, ttse_cfg)
         if emb_cfg:
             from jiuwenswarm.agents.harness.common.memory.embeddings import (
                 OpenAICompatibleEmbeddingProvider,
@@ -12005,6 +12058,8 @@ class JiuWenSwarmDeepAdapter:
                 consult_direct_exposure=payload.get("consult_direct_exposure", True),
                 language=self._resolve_runtime_language(),
             )
+            if payload.get("embedding") is None:
+                self._detach_ttse_embedding(module)
             logger.info(
                 "[JiuWenSwarmDeepAdapter] TTSEEvolutionModule created: "
                 "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s has_embedding=%s",
@@ -12221,10 +12276,14 @@ class JiuWenSwarmDeepAdapter:
                             manager.register_module(ttse_module)
                             self._ttse_evolution_module = ttse_module
                     else:
-                        manager.update_module_config(
-                            TTSE_MODULE_ID,
-                            self._build_ttse_module_update_payload(self._config_cache),
+                        ttse_payload = self._build_ttse_module_update_payload(
+                            self._config_cache
                         )
+                        manager.update_module_config(TTSE_MODULE_ID, ttse_payload)
+                        if ttse_payload.get("embedding") is None:
+                            self._detach_ttse_embedding(
+                                manager.get_module(TTSE_MODULE_ID)
+                            )
                     self._mark_ttse_tools_direct_for_unified()
                 elif manager.get_module(TTSE_MODULE_ID) is not None:
                     await manager.unregister_module(TTSE_MODULE_ID)
