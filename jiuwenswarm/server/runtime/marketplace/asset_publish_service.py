@@ -481,11 +481,13 @@ class AssetPublishService:
         if self._store.shared:
             from .asset_publish_artifacts import remove_skill_artifact
 
-            if parent.parent == self._artifact_root:
-                try:
-                    remove_skill_artifact(path)
-                except (OSError, PublishStoreError) as exc:
-                    logger.warning("Skill artifact cleanup deferred: %s", type(exc).__name__)
+            try:
+                if parent.parent != self._artifact_root:
+                    logger.warning("Skill artifact cleanup skipped: root mismatch")
+                    return
+                remove_skill_artifact(path)
+            except (OSError, PublishStoreError) as exc:
+                logger.warning("Skill artifact cleanup deferred: %s", type(exc).__name__)
             return
         if (
             parent.parent.resolve() == self._artifact_root.resolve()

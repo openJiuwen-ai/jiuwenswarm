@@ -1,10 +1,12 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Ordinary Skill backend selection, identity and shared package boundaries."""
 
+import asyncio
 from pathlib import Path
+import sqlite3
 import stat
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -13,6 +15,7 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 from jiuwenswarm.server.runtime.marketplace import asset_publish_artifacts as artifacts
 from jiuwenswarm.server.runtime.marketplace.asset_publish_api import AssetPublishAPI, PublishAPIError
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import PublishIdentity
+from jiuwenswarm.server.runtime.marketplace.asset_publish_service import AssetPublishService
 from jiuwenswarm.server.runtime.marketplace.asset_publish_store import PublishStoreError
 
 
@@ -31,6 +34,29 @@ async def test_personal_keeps_local_storage(tmp_path, monkeypatch, mode):
         assert (server.root / "publish.sqlite").is_file()
         assert (server.root / "scope.key").is_file()
         assert server._shared_service is None
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failure", "code"), [
+    (PublishStoreError("invalid_record"), "invalid_record"),
+    (sqlite3.OperationalError("private detail"), "PUBLISH_UNAVAILABLE"),
+    (OSError("private detail"), "PUBLISH_UNAVAILABLE"),
+])
+async def test_personal_startup_failure_is_translated_and_retryable(tmp_path, monkeypatch, caplog, failure, code):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    server = AssetPublishAPI(tmp_path, hub_url=_URL)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(server.store, "recover_interrupted", Mock(side_effect=failure))
+            with pytest.raises(PublishAPIError, match=f"^{code}$"):
+                await server.call("local_status", {"kind": "skill", "local_id": "demo"}, gateway_user=_OWNER)
+            with pytest.raises(PublishAPIError, match=f"^{code}$"):
+                await server.start()
+        assert "private detail" not in caplog.text
+        await server.start()
+        assert server.service._started
     finally:
         await server.close()
 
@@ -142,6 +168,42 @@ async def test_enterprise_database_connection_failure_is_explicit(tmp_path, monk
 def test_reject_other_paths_even_if_they_are_inside_the_tenant(relative):
     with pytest.raises(PublishStoreError, match="invalid_artifact"):
         artifacts.artifact_path(_TENANT, "b" * 32, relative)
+
+
+def test_shared_cleanup_checks_tenant_and_defers_root_errors(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(artifacts, "get_agent_workspace_dir", lambda key: tmp_path / key)
+    service = AssetPublishService(SimpleNamespace(shared=True), None, None, None)
+    draft_id = "d" * 32
+    path = artifacts.artifact_path(_TENANT, draft_id, f"{draft_id}/artifact.zip")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"archive")
+    with TenantContext.scoped("e" * 32, user_id=_OWNER):
+        service._remove_artifact(path)
+    assert "root mismatch" in caplog.text
+    with TenantContext.scoped(_TENANT, user_id=_OWNER):
+        with monkeypatch.context() as patch:
+            patch.setattr(artifacts, "package_root", Mock(side_effect=OSError(str(path))))
+            service._remove_artifact(path)
+        assert "cleanup deferred" in caplog.text
+        assert str(path) not in caplog.text
+        assert path.read_bytes() == b"archive"
+        service._remove_artifact(path)
+    assert not path.parent.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", [False, PublishStoreError("not_found")])
+async def test_renewal_stops_when_ownership_or_identifier_is_invalid(monkeypatch, result):
+    from jiuwenswarm.server.runtime.marketplace import asset_publish_mariadb_store as shared
+
+    monkeypatch.setattr(shared, "HEARTBEAT_SECONDS", 0.001)
+    monkeypatch.setattr(shared, "publish_handler", lambda: None)
+    store = shared.MariaDBPublishStore()
+    update = AsyncMock(side_effect=[result])
+    monkeypatch.setattr(store, "_owned_update", update)
+    owner = shared.SkillScope(_TENANT, _OWNER, _URL)
+    await asyncio.wait_for(store.renew(owner, "skill-db-" + "a" * 32, asyncio.Event()), timeout=1)
+    update.assert_awaited_once()
 
 
 def test_draft_symlink_cannot_redirect_upload_or_cleanup(tmp_path, monkeypatch):

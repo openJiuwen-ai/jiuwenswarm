@@ -3,16 +3,18 @@
 
 import asyncio
 import hashlib
+from itertools import chain, repeat
 import os
 from pathlib import Path
 import re
 import secrets
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.marketplace.asset_publish_api import AssetPublishAPI, PublishAPIError
@@ -391,7 +393,7 @@ async def test_enterprise_rpc_rejects_unsupported_kinds_before_storage(replicas,
     publisher.publish.assert_not_awaited()
 
 
-async def test_heartbeat_and_no_access_to_another_owner(replicas, database, monkeypatch):
+async def test_heartbeat_and_no_access_to_another_owner(replicas, database, monkeypatch, caplog):
     from jiuwenswarm.server.runtime.marketplace import asset_publish_mariadb_store as shared
 
     a, b, _, publisher = replicas
@@ -408,14 +410,22 @@ async def test_heartbeat_and_no_access_to_another_owner(replicas, database, monk
     draft = await _prepare(a)
     operation = await _publish(a, "commit", _submission(draft))
     await asyncio.wait_for(entered.wait(), timeout=5)
+    # Only the heartbeat uses this worker's pool while the upload is blocked.
+    handler = a._shared_service._store.handler
+    failures = [PoolTimeout("private detail"), OSError("private detail")]
+    reconnect = Mock(side_effect=chain(failures, repeat(handler.get_engine())))
+    monkeypatch.setattr(handler, "get_engine", reconnect)
+    database.execute("SELECT lease_until FROM skill_publish_operations")
+    initial_lease = database.fetchone()[0]
     for _ in range(80):
         # Observe a real heartbeat without a blocking UPDATE competing with its transaction.
-        database.execute("SELECT lease_until - created_at FROM skill_publish_operations")
-        if database.fetchone()[0] > shared.LEASE_SECONDS + 0.01:
+        database.execute("SELECT lease_until FROM skill_publish_operations")
+        if database.fetchone()[0] > initial_lease and reconnect.call_count > len(failures):
             break
         await asyncio.sleep(0.03)
     else:
         pytest.fail("The uploading instance did not renew its lease")
+    assert "private detail" not in caplog.text
     query = {"operation_id": operation["operation_id"]}
     with pytest.raises(PublishAPIError, match="not_found"):
         await _publish(b, "status", query, owner="other")
@@ -425,6 +435,8 @@ async def test_heartbeat_and_no_access_to_another_owner(replicas, database, monk
         await _publish(b, "commit", {"draft_id": draft["draft_id"], "request_id": "1"})
     done.set()
     await a._shared_service.wait_idle()
+    publisher.publish.assert_awaited_once()
+    assert (await _publish(b, "status", query))["execution_status"] == "completed"
     assert (await _publish(b, "local_status", _RESOURCE))["state"] == "published"
 
 
