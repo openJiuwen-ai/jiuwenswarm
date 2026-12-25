@@ -4,6 +4,9 @@ team.smart_permission.mixed_fallback: "This Team's members or mixed capabilities
 
 tools.send_file.silent_forbidden: "send_file_to_user is disabled in silent mode. Write the Skill directory with the file tools and do not deliver files to the user."
 tools.send_file.submit_failed: "Failed to submit files: {error}"
+tools.send_file.invalid_skill_header: "{file} has missing or malformed YAML frontmatter. Start SKILL.md with a YAML mapping between two --- lines, then repackage and resend."
+tools.send_file.invalid_skill_metadata: "Check name and description in SKILL.md in {file}. Use a valid skill name and a non-empty description, both strings. Repackage and resend."
+tools.send_file.invalid_skill_package: "Cannot read SKILL.md in {file}. Check the ZIP archive, include SKILL.md within the file size limit, then repackage and resend."
 tools.send_file.team_copy_failed: "Failed to send files: could not write the team deliverable into the current project directory"
 tools.send_file.all_missing: "Failed to send files: none of the files exist"
 tools.send_file.duplicate_skipped: "These files were already sent in this session; duplicate delivery was skipped:"
