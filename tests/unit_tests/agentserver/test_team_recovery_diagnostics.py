@@ -95,7 +95,18 @@ def test_native_process_abort_leaves_its_own_fault_file(tmp_path):
         "if sys.platform == 'win32':\n"
         " import ctypes; ctypes.windll.kernel32.SetErrorMode(0x0002)\n"
         "from jiuwenswarm.server.worker.diagnostics import enable_worker_diagnostics\n"
+        "from jiuwenswarm.server.worker import output_logs\n"
+        "from jiuwenswarm.common.paths import get_worker_logs_dir\n"
+        "import time\n"
+        "output_logs._ROTATION_INTERVAL = 0.02\n"
         "enable_worker_diagnostics()\n"
+        "path, = get_worker_logs_dir().glob(f'worker-{os.getpid()}-*.fault.log')\n"
+        "with path.open('r+b', buffering=0) as f:\n"
+        " f.truncate(5 * 1024 * 1024 + 1)\n"
+        " deadline = time.monotonic() + 5\n"
+        " while os.fstat(f.fileno()).st_size:\n"
+        "  assert time.monotonic() < deadline, 'standalone fault file was not trimmed'\n"
+        "  time.sleep(0.01)\n"
         "os.abort()\n"
     )
     completed = subprocess.run([sys.executable, "-X", "utf8", "-c", code], env=env,

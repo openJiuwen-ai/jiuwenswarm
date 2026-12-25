@@ -173,6 +173,93 @@ def test_archive_delete_failure_does_not_stop_rotation(tmp_path, monkeypatch):
     assert path.read_bytes() == b""
 
 
+def test_fault_log_limit_keeps_the_open_handler_and_other_files(tmp_path, monkeypatch):
+    rotation = output_logs.WorkerLogRotation(_stderr(tmp_path), max_bytes=32, backup_count=2)
+    monkeypatch.setattr(output_logs, "_rotation", rotation)
+    limit = 5 * 1024 * 1024
+    other = tmp_path / "worker-2-old.fault.log"
+    with other.open("wb") as stream:
+        stream.truncate(limit + 1)
+    path = tmp_path / "worker-1-current.fault.log"
+    with path.open("a", encoding="utf-8") as stream:
+        with output_logs.maintain_worker_fault_log(stream):
+            check = rotation.fault_log.check_size
+            stream.truncate(limit)
+            check()
+            assert os.fstat(stream.fileno()).st_size == limit
+            os.write(stream.fileno(), b"x")
+            check()
+            assert os.fstat(stream.fileno()).st_size == 0
+            os.write(stream.fileno(), b"next fault")
+        assert rotation.fault_log is None
+    check()  # A late maintenance tick must ignore the detached handle.
+    assert path.read_bytes() == b"next fault"
+    assert other.stat().st_size == limit + 1
+
+
+def test_fault_log_retries_without_interrupting_stderr_rotation(tmp_path, monkeypatch):
+    stderr = _stderr(tmp_path)
+    stderr.write_bytes(b"s" * 40)
+    rotation = output_logs.WorkerLogRotation(stderr, max_bytes=32, backup_count=2, interval=0.01)
+    monkeypatch.setattr(output_logs, "_rotation", rotation)
+    truncate = os.ftruncate
+    calls = []
+    trimmed = threading.Event()
+
+    def fail_once(fd, size):
+        calls.append(threading.current_thread())
+        if len(calls) == 1:
+            raise OSError("temporary storage failure")
+        truncate(fd, size)
+        trimmed.set()
+
+    monkeypatch.setattr(output_logs.os, "ftruncate", fail_once)
+    with (tmp_path / "worker-1-current.fault.log").open("a", encoding="utf-8") as stream:
+        stream.truncate(5 * 1024 * 1024 + 1)
+        with output_logs.maintain_worker_fault_log(stream):
+            rotation.start()
+            try:
+                assert trimmed.wait(timeout=3)
+            finally:
+                rotation.stop()
+        assert os.fstat(stream.fileno()).st_size == 0
+    assert calls == [rotation._thread, rotation._thread]
+    assert stderr.read_bytes() == b""
+    assert sum(f.stat().st_size for f in tmp_path.glob("*.stderr_*.log")) == 40
+
+
+def test_fault_log_detaches_while_size_check_is_blocked(tmp_path, monkeypatch):
+    rotation = output_logs.WorkerLogRotation(_stderr(tmp_path), max_bytes=32, backup_count=2)
+    monkeypatch.setattr(output_logs, "_rotation", rotation)
+    entered = threading.Event()
+    resume = threading.Event()
+    fstat = os.fstat
+
+    def block_stat(fd):
+        if threading.current_thread() is checker:
+            entered.set()
+            resume.wait(timeout=5)
+        return fstat(fd)
+
+    path = tmp_path / "worker-1-current.fault.log"
+    try:
+        with path.open("a", encoding="utf-8") as stream:
+            stream.truncate(5 * 1024 * 1024 + 1)
+            with output_logs.maintain_worker_fault_log(stream):
+                checker = threading.Thread(target=rotation.fault_log.check_size)
+                monkeypatch.setattr(output_logs.os, "fstat", block_stat)
+                checker.start()
+                assert entered.wait(timeout=3)
+                began = time.monotonic()
+        assert time.monotonic() - began < 1
+        assert rotation.fault_log is None
+    finally:
+        resume.set()
+        checker.join(timeout=3)
+    assert not checker.is_alive()
+    assert path.stat().st_size == 5 * 1024 * 1024 + 1
+
+
 def test_blocked_log_maintenance_does_not_extend_worker_shutdown(tmp_path, monkeypatch):
     entered = threading.Event()
     release = threading.Event()
