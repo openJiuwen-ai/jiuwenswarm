@@ -24567,6 +24567,8 @@ class JiuWenSwarmDeepAdapter:
                 "session_id": session_id,
                 "model": self._resolve_model_name(),
             }
+            if rid:
+                payload["request_id"] = rid
             if has_turn_usage:
                 payload["usage"] = summary
             if session_usage is not None:

@@ -61,7 +61,7 @@ import { AgentAvatar } from '../AgentAvatar';
 import { fileArtifactId } from '../ArtifactsPanel';
 import { openArtifactPanel } from '../../features/teamPanelState';
 import { openSingleAgentPanel } from '../../features/singleAgentPanelState';
-import { WebUIHost } from '../../features/webui';
+import { WebUIHost, type WebUIHostProps } from '../../features/webui';
 import { openFileInDesktopBrowser } from '../../features/desktopBrowserFile';
 import { executeDesktopSave, type DesktopSaveApiResult } from '../../utils/desktopSave';
 import { FileIcon } from '../FileIcon';
@@ -222,6 +222,41 @@ export function TeamMemberMessageFrame({
   );
 }
 
+const CONTENT_AFTER_DISPLAY_ONLY: NonNullable<WebUIHostProps['mountOptions']> = {
+  notifyReady: false,
+};
+
+/**
+ * Renders `conversation.session.content.after` for one turn row.
+ *
+ * When mounted while an external `mountOnly` owner already holds the turn
+ * (`ownedExternally=true`), this host remains display-only (`mountLocal=false`,
+ * `notifyReady: false`) for its mount lifetime so active turns do not emit
+ * duplicate backend `ui.ready` events and visible completed turns do not re-run
+ * page `ui.ready` when a newer turn takes over the external owner.
+ */
+export function ContentAfterSlotHost({
+  sessionId,
+  requestId,
+  ownedExternally = false,
+}: {
+  sessionId: string;
+  requestId: string;
+  ownedExternally?: boolean;
+}) {
+  const [delegatedToOwner] = useState(ownedExternally);
+  return (
+    <WebUIHost
+      slotId="conversation.session.content.after"
+      sessionId={sessionId}
+      instanceKey={requestId}
+      mountLocal={!delegatedToOwner}
+      mountOptions={delegatedToOwner ? CONTENT_AFTER_DISPLAY_ONLY : undefined}
+      className="mt-2 mb-3"
+    />
+  );
+}
+
 function TeamLeaderPlainTextMessage({
   member,
   content,
@@ -237,6 +272,7 @@ function TeamLeaderPlainTextMessage({
   teamGroupIdentity,
   sourceTeamId,
   recipient,
+  contentAfterSlot,
 }: {
   member?: string;
   content: string;
@@ -252,6 +288,7 @@ function TeamLeaderPlainTextMessage({
   teamGroupIdentity?: AgentGroupIdentity | null;
   sourceTeamId?: string;
   recipient?: string;
+  contentAfterSlot?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -286,6 +323,7 @@ function TeamLeaderPlainTextMessage({
           disableInteraction={disableA2UIInteraction}
         />
       </div>
+      {contentAfterSlot}
       {!isStreaming && !hideMeta && (
         <div
           data-testid="chat-panel-message-meta"
@@ -611,6 +649,8 @@ interface MessageItemProps {
   showAvatar?: boolean;
   disableA2UIInteraction?: boolean;
   hideMeta?: boolean;
+  contentAfterRequestId?: string;
+  contentAfterOwnedExternally?: boolean;
   disableCollapse?: boolean;
   enableAssistantAvatar?: boolean;
   /** Explicit session-frozen identity override for Team leader rendering. */
@@ -626,6 +666,8 @@ export const MessageItem = memo(function MessageItem({
   showAvatar = true,
   disableA2UIInteraction = false,
   hideMeta = false,
+  contentAfterRequestId,
+  contentAfterOwnedExternally = false,
   disableCollapse = false,
   enableAssistantAvatar = false,
   teamLeaderIdentityOverride,
@@ -667,6 +709,15 @@ export const MessageItem = memo(function MessageItem({
   const identitySessionId = timeline
     ? parseConversationKey(timeline.conversationId).sessionId
     : (activeSessionId ?? '');
+  const contentAfterSlot =
+    role !== 'user' && contentAfterRequestId && identitySessionId ? (
+      <ContentAfterSlotHost
+        key={`${identitySessionId}/${contentAfterRequestId}`}
+        sessionId={identitySessionId}
+        requestId={contentAfterRequestId}
+        ownedExternally={contentAfterOwnedExternally}
+      />
+    ) : null;
   const sourceTeam = useTeamSelectorStore((state) =>
     state.runtimes[identitySessionId]?.teams.find((team) => team.team_id === message.sourceTeamId),
   );
@@ -868,10 +919,13 @@ export const MessageItem = memo(function MessageItem({
   // 工具调用/结果消息
   if (role === 'tool') {
     return (
-      <ToolCallDisplay
-        toolCall={toolCall}
-        toolResult={toolResult}
-      />
+      <>
+        <ToolCallDisplay
+          toolCall={toolCall}
+          toolResult={toolResult}
+        />
+        {contentAfterSlot}
+      </>
     );
   }
 
@@ -898,13 +952,19 @@ export const MessageItem = memo(function MessageItem({
             </div>
           </div>
         )}
+        {contentAfterSlot}
       </>
     );
   }
 
   // 目标完成回显卡（目标实时跳变到 completed 时前端合成注入）
   if (isGoalCompletedContent(content)) {
-    return <GoalCompletedCard content={content} />;
+    return (
+      <>
+        <GoalCompletedCard content={content} />
+        {contentAfterSlot}
+      </>
+    );
   }
 
   // 系统消息
@@ -943,59 +1003,65 @@ export const MessageItem = memo(function MessageItem({
  	         console.log('Parsed session data:', sessionData);
  	         const { description, result } = sessionData;
  	         
- 	         return (
- 	           <div className="chat-tool-card animate-rise" data-testid="chat-panel-session-result-card">
- 	             <div
- 	               className="cursor-pointer"
- 	               onClick={() => setIsExpanded(!isExpanded)}
-	               data-testid="chat-panel-session-result-card-header"
- 	             >
- 	               <div className="flex items-center gap-2">
- 	                 <span className="w-5 h-5 rounded bg-accent-2-subtle text-accent-2 flex items-center justify-center text-sm">
- 	                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
- 	                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V19.5a2.25 2.25 0 002.25 2.25h.75m0-3h-3.75m0 0h-3.75m0 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9" />
- 	                   </svg>
- 	                 </span>
- 	                 <span className="font-mono text-sm font-medium text-text" data-testid="chat-panel-session-result-card-title">
-	                   {t('chat.sessionTaskCompleted', { description: description || t('chatUi.toolGroup.sessionTaskUnknown') })}
- 	                 </span>
- 	                 <span className="text-text-muted text-sm">
- 	                   {isExpanded ? '▼' : '▶'}
- 	                 </span>
- 	               </div>
- 	             </div>
- 	             {isExpanded && (
- 	               <div className="mt-2 p-2 rounded-md bg-card border border-border" data-testid="chat-panel-session-result-card-details">
- 	                 {description && (
- 	                   <div className="mb-2" data-testid="chat-panel-session-result-card-description">
- 	                     <div className="font-mono text-xs text-text-muted mb-1">Description:</div>
- 	                     <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap">
- 	                       {description}
- 	                     </pre>
- 	                   </div>
- 	                 )}
- 	                 {result && (
- 	                   <div data-testid="chat-panel-session-result-card-result">
- 	                     <div className="font-mono text-xs text-text-muted mb-1">Result:</div>
- 	                     <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap max-h-60">
- 	                       {result}
- 	                     </pre>
- 	                   </div>
- 	                 )}
- 	               </div>
- 	             )}
- 	           </div>
- 	         );
- 	       } catch (e) {
- 	         // 如果解析失败，显示原始内容
- 	         return (
- 	           <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-session-result-fallback">
- 	             <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
- 	               {content}
- 	             </div>
- 	           </div>
- 	         );
- 	       }
+        return (
+          <>
+            <div className="chat-tool-card animate-rise" data-testid="chat-panel-session-result-card">
+              <div
+                className="cursor-pointer"
+                onClick={() => setIsExpanded(!isExpanded)}
+                data-testid="chat-panel-session-result-card-header"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="w-5 h-5 rounded bg-accent-2-subtle text-accent-2 flex items-center justify-center text-sm">
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V19.5a2.25 2.25 0 002.25 2.25h.75m0-3h-3.75m0 0h-3.75m0 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9" />
+                    </svg>
+                  </span>
+                  <span className="font-mono text-sm font-medium text-text" data-testid="chat-panel-session-result-card-title">
+                    {t('chat.sessionTaskCompleted', { description: description || t('chatUi.toolGroup.sessionTaskUnknown') })}
+                  </span>
+                  <span className="text-text-muted text-sm">
+                    {isExpanded ? '▼' : '▶'}
+                  </span>
+                </div>
+              </div>
+              {isExpanded && (
+                <div className="mt-2 p-2 rounded-md bg-card border border-border" data-testid="chat-panel-session-result-card-details">
+                  {description && (
+                    <div className="mb-2" data-testid="chat-panel-session-result-card-description">
+                      <div className="font-mono text-xs text-text-muted mb-1">Description:</div>
+                      <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap">
+                        {description}
+                      </pre>
+                    </div>
+                  )}
+                  {result && (
+                    <div data-testid="chat-panel-session-result-card-result">
+                      <div className="font-mono text-xs text-text-muted mb-1">Result:</div>
+                      <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap max-h-60">
+                        {result}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {contentAfterSlot}
+          </>
+        );
+      } catch (e) {
+        // 如果解析失败，显示原始内容
+        return (
+          <>
+            <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-session-result-fallback">
+              <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
+                {content}
+              </div>
+            </div>
+            {contentAfterSlot}
+          </>
+        );
+      }
  	     }
 	     
 	     // 检查是否为团队消息
@@ -1027,6 +1093,7 @@ export const MessageItem = memo(function MessageItem({
                        ? { agentTemplateId: '', displayName: sourceTeamLabel } : teamLeaderIdentity}
 	                 teamGroupIdentity={message.sourceTeamId ? sourceGroupIdentity : teamGroupIdentityOverride}
                      sourceTeamId={message.sourceTeamId}
+                     contentAfterSlot={contentAfterSlot}
 	               />
 	               </div>
 	             );
@@ -1058,15 +1125,19 @@ export const MessageItem = memo(function MessageItem({
 	                   />
 	                 </div>
 	               </div>
+	               {contentAfterSlot}
 	             </TeamMemberMessageFrame>
 	           );
 	       }
 	       return (
-	         <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-team-event-fallback">
-	           <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
-	             {content}
+	         <>
+	           <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-team-event-fallback">
+	             <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
+	               {content}
+	             </div>
 	           </div>
-	         </div>
+	           {contentAfterSlot}
+	         </>
 	       );
 	     }
 	     
@@ -1098,6 +1169,7 @@ export const MessageItem = memo(function MessageItem({
 	           disableA2UIInteraction={disableA2UIInteraction}
 	           teamLeaderIdentity={teamLeaderIdentity}
 	           teamGroupIdentity={teamGroupIdentityOverride}
+	           contentAfterSlot={contentAfterSlot}
 	         />
 	       );
 	     }
@@ -1118,16 +1190,20 @@ export const MessageItem = memo(function MessageItem({
 	           showAvatar={showAvatar}
 	           fileItems={fileItems}
 	           disableA2UIInteraction={disableA2UIInteraction}
+	           contentAfterSlot={contentAfterSlot}
 	         />
 	       );
 	     }
 
     return (
-      <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-system-message-bubble">
-        <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
-          {content}
+      <>
+        <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-system-message-bubble">
+          <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
+            {content}
+          </div>
         </div>
-      </div>
+        {contentAfterSlot}
+      </>
     );
   }
 
@@ -1289,14 +1365,7 @@ export const MessageItem = memo(function MessageItem({
           </div>
         )}
 
-        {!isUser && !isStreaming && !hideMeta && message.outputOrder?.requestId ? (
-          <WebUIHost
-            slotId="conversation.session.content.after"
-            sessionId={activeSessionId}
-            instanceKey={message.outputOrder.requestId}
-            className="mt-2 mb-3"
-          />
-        ) : null}
+        {contentAfterSlot}
 
         {!isStreaming && !hideMeta && (
           <div
