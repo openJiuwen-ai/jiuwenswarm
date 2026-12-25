@@ -59,6 +59,10 @@ _FORBIDDEN_SUPERVISOR_MODULES = (
     "yaml",
     "uvicorn",
     "asyncio",
+    "typing",
+    "platform",
+    "logging",
+    "ipaddress",
     "jiuwenbox.enclio._engine",
     "jiuwenbox.enclio._policy",
     "jiuwenbox.enclio._mounts",
@@ -66,6 +70,7 @@ _FORBIDDEN_SUPERVISOR_MODULES = (
     "jiuwenbox.server",
     "jiuwenbox.server.policy_engine",
     "jiuwenbox.supervisor.bwrap",
+    "jiuwenbox.supervisor.cgroup",
     "jiuwenbox.models",
     "jiuwenbox.models.policy",
 )
@@ -145,7 +150,10 @@ def test_v01_proxy_lazy_import_stays_pure_stdlib():
         text=True,
     )
     loaded = set(json.loads(proc.stdout))
-    forbidden_for_proxy = [m for m in _FORBIDDEN_SUPERVISOR_MODULES if m != "jiuwenbox.enclio._proxy"]
+    forbidden_for_proxy = [
+        m for m in _FORBIDDEN_SUPERVISOR_MODULES
+        if m not in ("jiuwenbox.enclio._proxy", "ipaddress", "platform")
+    ]
     leaked = [mod for mod in forbidden_for_proxy if mod in loaded]
     assert leaked == [], f"Proxy imported forbidden modules: {leaked}"
 
@@ -899,6 +907,25 @@ async def test_execute_e2e_invalid_lifetime_fd_preserves_cleanup_error_and_block
         "cleanup_required",
         False,
     ), later
+
+
+def test_resources_runtime_type_hints_resolve_without_name_error():
+    from typing import get_type_hints
+    from jiuwenbox.enclio import _resources
+
+    for obj in (
+        _resources.possible_groups,
+        _resources._verify_limits,
+        _resources._clean_cgroups,
+        _resources.cleanup,
+        _resources.RunResources.__init__,
+        _resources.RunResources.prepare_groups,
+        _resources.RunResources.cleanup,
+        _resources.RunResources.close,
+    ):
+        hints = get_type_hints(obj)
+        assert isinstance(hints, dict)
+
 
 
 

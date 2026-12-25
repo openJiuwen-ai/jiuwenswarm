@@ -50,6 +50,7 @@ os.close(null)
 sys.path.insert(0, package)
 from jiuwenbox.enclio._supervisor import main
 main(target_stdout, target_stderr)
+os._exit(0)
 """
 
 

@@ -7,21 +7,21 @@ import math
 import os
 import select
 import time
-from pathlib import Path
-
-from jiuwenbox.supervisor import cgroup
-from jiuwenbox.supervisor.cgroup import CgroupLimitsLike
 
 from ._linux import kill_pidfd
 
 _CGROUP_RETRY_SECONDS = 0.02
 
 
-def possible_groups(run_id: str, limits: CgroupLimitsLike) -> list[Path]:
+def possible_groups(run_id: str, limits: object) -> list:
+    from jiuwenbox.supervisor import cgroup
+
     return cgroup.possible_group_paths(run_id, limits)
 
 
-def _verify_limits(handle: cgroup.CgroupHandle, policy: CgroupLimitsLike) -> None:
+def _verify_limits(handle: object, policy: object) -> None:
+    from jiuwenbox.supervisor import cgroup
+
     def value(filename: str) -> str:
         for path in handle.paths:
             field = path / filename
@@ -43,7 +43,7 @@ def _verify_limits(handle: cgroup.CgroupHandle, policy: CgroupLimitsLike) -> Non
         raise ValueError("pid_limit_mismatch")
 
 
-def _clean_cgroups(paths: list[Path]) -> bool:
+def _clean_cgroups(paths: list) -> bool:
     clean = True
     for path in paths:
         try:
@@ -66,7 +66,7 @@ def _clean_cgroups(paths: list[Path]) -> bool:
     return clean
 
 
-def cleanup(paths: list[Path], tracked: list[int], seconds: float, lifetime: int | None) -> bool:
+def cleanup(paths: list, tracked: list[int], seconds: float, lifetime: int | None) -> bool:
     end = time.monotonic() + seconds
     unconfirmed = False
     for fd in reversed(tracked):
@@ -159,9 +159,9 @@ def cleanup(paths: list[Path], tracked: list[int], seconds: float, lifetime: int
 class RunResources:
     """Keep cleanup handles until both execution and cleanup have completed."""
 
-    def __init__(self, run_id: str, limits: CgroupLimitsLike):
+    def __init__(self, run_id: str, limits: object):
         self.candidates = possible_groups(run_id, limits) if not limits.is_empty() else []
-        self.paths: list[Path] = []
+        self.paths = []
         # tracked 登记了三个进程，分别是 bwrap/proxy/沙箱init，并没有登记 proxy worker
         self.tracked: list[int] = []
         self.lifetime: int | None = None

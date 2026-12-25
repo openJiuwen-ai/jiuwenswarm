@@ -6,7 +6,6 @@ from __future__ import annotations
 import errno
 import json
 import os
-import platform
 import selectors
 import signal
 import socket
@@ -15,8 +14,6 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack
-
-from jiuwenbox.supervisor import cgroup
 
 from ._linux import (
     BOOTSTRAP_ENV, PR_SET_CHILD_SUBREAPER, PR_SET_DUMPABLE, anonymous_file, close_extra, close_stdio,
@@ -52,6 +49,7 @@ class Supervisor:
         self.stack = ExitStack()
         self.resources = RunResources(payload.run_id, self.limits)
         self.roles = {}
+        self._cgroup = None
         self.handle = None
         self.oom = 0
         self.command_started = False
@@ -109,7 +107,10 @@ class Supervisor:
         if not self.resources.prepare_groups():
             raise _setup_error("cgroup", "group_collision")
         self._register(b"R")
-        # 创建cgroup控制节点，并写入限额
+        # 创建cgroup控制节点，并写入限额（按需延迟导入，无 cgroup 限额时不加载重型依赖）
+        from jiuwenbox.supervisor import cgroup
+
+        self._cgroup = cgroup
         try:
             self.handle = cgroup.setup(self.payload.run_id, self.limits)
             _verify_limits(self.handle, self.limits)
@@ -156,8 +157,8 @@ class Supervisor:
 
         def prepare() -> None:
             parent_death(parent)
-            if self.handle is not None:
-                cgroup.attach(self.handle, os.getpid())
+            if self.handle is not None and self._cgroup is not None:
+                self._cgroup.attach(self.handle, os.getpid())
 
         try:
             # This supervisor has one thread. Join before bwrap can fork.
@@ -219,7 +220,7 @@ class Supervisor:
                 *bwrap.prefix,
                 "--seccomp", str(bpf_fd),
                 *bwrap.suffix,
-                "--", bwrap.sandbox_python, "-I", "-B", "/jiuwenbox/enclio/_init.py",
+                "--", bwrap.sandbox_python, "-I", "-S", "-B", "/jiuwenbox/enclio/_init.py",
                 str(init_data), str(init_status.fileno()), str(self.stderr),
             ]
             fds = (bpf_fd, init_data, init_status.fileno(), self.stderr)
@@ -287,7 +288,7 @@ class Supervisor:
             raise _setup_error("bwrap", "untrusted_binary_mode")
         if "security.capability" in os.listxattr(bwrap_binary):
             raise _setup_error("bwrap", "bwrap_file_capabilities")
-        if platform.machine() not in ("aarch64", "x86_64"):
+        if os.uname().machine not in ("aarch64", "x86_64"):
             raise _setup_error("platform", "unsupported_abi")
         try:
             self._setup_resources()
@@ -323,8 +324,8 @@ class Supervisor:
         complete, oom = True, self.oom
         budget = self.payload.cleanup
         end = time.monotonic() + budget
-        if self.handle is not None:
-            oom = cgroup.oom_kill_count(self.handle)
+        if self.handle is not None and self._cgroup is not None:
+            oom = self._cgroup.oom_kill_count(self.handle)
         if self.bwrap is not None:
             self.bwrap.kill()
         complete = self.resources.cleanup(max(0, end - time.monotonic()))
