@@ -8,10 +8,10 @@ import json
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 from uuid import uuid4
 
-from openjiuwen.core.foundation.llm import ToolMessage
+from openjiuwen.core.foundation.llm import AssistantMessage, AssistantMessageChunk, ToolMessage
 from openjiuwen.core.foundation.tool import Tool, ToolCard
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent import AgentCard
@@ -195,6 +195,20 @@ def _subagent_config(agent: Any, expert: LocalExpert, model: Any) -> SubAgentCon
     )
 
 
+@dataclass(frozen=True)
+class _StreamingPlannerModel:
+    """Give Symphony one complete response while using the gateway's streaming transport."""
+
+    stream: Callable[..., AsyncIterator[AssistantMessageChunk]]
+
+    async def invoke(self, **kwargs: Any) -> AssistantMessage:
+        # Never retry a failed stream via invoke or expose a partial plan.
+        aggregate = None
+        async for chunk in self.stream(**kwargs):
+            aggregate = chunk if aggregate is None else aggregate + chunk
+        return aggregate if aggregate is not None else AssistantMessage(content="")
+
+
 class DynamicExpertRound:
     """One request's bound experts and dependency-aware task_tool state."""
 
@@ -211,7 +225,7 @@ class DynamicExpertRound:
         self.session_id = session_id
         self._handoff_expert = handoff_expert
         self.supports_user_interaction = supports_user_interaction
-        self._handoff_tool_names: list[str] = []
+        self.handoff_tool_names: list[str] = []
         self.plan: dict[str, Any] | None = None
         self.pending_plan: dict[str, Any] | None = None
         self.candidate_count = 0
@@ -239,7 +253,7 @@ class DynamicExpertRound:
         self._task_manager: Any = None
         self._task_scope: Any = None
         self._unsubscribe_tasks: Callable[[], None] | None = None
-        self._planning_batch_delegation_ids: set[str] = set()
+        self.planning_batch_delegation_ids: set[str] = set()
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
 
@@ -270,10 +284,12 @@ class DynamicExpertRound:
                         _warn("[symphony.experts] invalid local expert %s: %s", expert_id, exc)
                 available = [expert for expert_id, expert in experts.items() if expert_id in configs]
                 self.candidate_count = len(available)
+                stream = getattr(self.model, "stream", None)
+                planner_model = _StreamingPlannerModel(stream) if callable(stream) else self.model
                 self._planner_task = asyncio.create_task(plan_experts(
                     query.strip() or self.query,
                     [ExpertCandidate(e.id, e.name, e.description) for e in available],
-                    self.model,
+                    planner_model,
                 ))
                 try:
                     plan = await self._planner_task
@@ -334,7 +350,8 @@ class DynamicExpertRound:
 
     def confirmation_display(self, plan_id: str) -> dict[str, Any]:
         """Describe only the frozen selected packages for the pending confirmation."""
-        assert self.pending_plan is not None
+        if self.pending_plan is None:
+            raise RuntimeError("没有待确认的专家方案")
         single_expert = len(self.pending_plan["nodes"]) == 1
         members = []
         for expert_id, node in self.pending_plan["nodes"].items():
@@ -388,12 +405,18 @@ class DynamicExpertRound:
             return None
         return self._register_confirmation("dynamic_expert_plan_id", session_id, call_id, session)
 
+    def _has_no_plan_result(self) -> bool:
+        return self.pending_plan is None and self.response is not None and self.response.get("status") == "no_plan"
+
+    @property
+    def awaiting_confirmation(self) -> bool:
+        return self.pending_plan is not None or "dynamic_expert_no_plan_id" in self._confirmation
+
     def request_no_plan_confirmation(
         self, session_id: str, call_id: str, *, session: Any = None,
     ) -> dict[str, str] | None:
         """Ask once for an eligible no-plan result without changing other flows."""
-        if (self.pending_plan is not None
-                or not self.response or self.response.get("status") != "no_plan"
+        if (not self._has_no_plan_result()
                 or self.response.get("decision") is not None
                 or not self.supports_user_interaction):
             return None
@@ -458,13 +481,10 @@ class DynamicExpertRound:
     ) -> dict[str, Any]:
         """Consume the saved choice once, leaving a durable tool result."""
         async with self._planning_lock:
-            if (decision not in {"continue", "summon"}
-                    or not self.matches_confirmation_resume(
-                        session_id, call_id, metadata, confirmation_nonce,
-                    )
-                    or self.pending_plan is not None
-                    or not self.response or self.response.get("status") != "no_plan"
+            if (decision not in {"continue", "summon"} or not self._has_no_plan_result()
                     or not metadata.get("dynamic_expert_no_plan_id")):
+                return {"success": False, "status": "error", "reason": "expert_confirmation_expired"}
+            if not self.matches_confirmation_resume(session_id, call_id, metadata, confirmation_nonce):
                 return {"success": False, "status": "error", "reason": "expert_confirmation_expired"}
             self.response = {
                 **self.response,
@@ -508,11 +528,10 @@ class DynamicExpertRound:
                     raise
                 if self.agent.ability_manager.get("task_tool") is None:
                     raise RuntimeError("当前代理无法使用 task_tool")
-                skill_rails = [
-                    rail for config in self._selected_configs.values()
-                    for rail in getattr(config, "rails", []) or []
-                    if isinstance(rail, DynamicExpertSkillRail)
-                ]
+                skill_rails = []
+                for config in self._selected_configs.values():
+                    rails = getattr(config, "rails", []) or []
+                    skill_rails.extend(rail for rail in rails if isinstance(rail, DynamicExpertSkillRail))
                 predecessors = {expert_id: set() for expert_id in nodes}
                 for edge in graph["edges"]:
                     predecessors[edge["target"]].add(edge["source"])
@@ -559,7 +578,7 @@ class DynamicExpertRound:
         try:
             if self._handoff_expert is None:
                 raise RuntimeError("expert_handoff_unavailable")
-            self._handoff_tool_names = await self._handoff_expert(self, expert)
+            self.handoff_tool_names = await self._handoff_expert(self, expert)
             self.response = {
                 "success": True, "status": "handed_off", "plan_id": plan_id,
                 "expert": {
@@ -582,7 +601,8 @@ class DynamicExpertRound:
         return self.response
 
     def _task_context(self, expert_id: str, model_task: str) -> str:
-        assert self.plan is not None
+        if self.plan is None:
+            raise RuntimeError("尚未确认专家方案")
         node = self.plan["nodes"][expert_id]
         parts = [f"用户任务：{self.query}", f"你的职责：{node['task']}"]
         if model_task.strip() and model_task.strip() != node["task"]:
@@ -619,12 +639,15 @@ class DynamicExpertRound:
         if status == "completed":
             self._completed[expert_id] = str(record.get("output") or "")
 
+    def owns_tasks(self, task_ids: list[str]) -> bool:
+        return all(key in self._task_ids for key in task_ids)
+
     async def prepare_dispatch(self, call_id: str, requests: list[Any], task_ids: list[str]) -> list[dict[str, Any]]:
         """Reserve the whole validated batch atomically, before Core starts workers."""
         async with self._state_lock:
             if self._closed or self.plan is None:
                 raise ValueError("本轮专家计划已结束")
-            if any(key not in self._task_ids for key in task_ids):
+            if not self.owns_tasks(task_ids):
                 raise ValueError("只能等待或取消本轮专家任务")
             signature = (tuple(requests), tuple(sorted(task_ids)))
             previous = self._dispatches.get(call_id)
@@ -748,9 +771,9 @@ class DynamicExpertRound:
                 refs, self._refs = self._refs, []
         # Core owns child lifetime; cancel only tasks bound to this expert round.
         try:
-            if (self._task_manager is not None and self._task_scope is not None and self._task_ids
-                    and self._task_manager.scope_for_run(self._task_scope.run_id) is not None):
-                await self._task_manager.cancel(self._task_scope, list(self._task_ids))
+            if self._task_manager is not None and self._task_scope is not None and self._task_ids:
+                if self._task_manager.scope_for_run(self._task_scope.run_id) is not None:
+                    await self._task_manager.cancel(self._task_scope, list(self._task_ids))
         except Exception as exc:  # noqa: BLE001 - still unload rails and bindings
             _warn("[symphony.experts] failed to drain expert tasks: %s", exc)
         finally:
@@ -814,8 +837,7 @@ class ExpertPlanTool(Tool):
         round_state = self._round_provider(session_id)
         if round_state is None or round_state.closed or _in_plan_mode(round_state.agent, session):
             return {"success": False, "status": "error", "reason": "expert_plan_unavailable"}
-        if (round_state.session_id != session_id or round_state.pending_plan is not None
-                or "dynamic_expert_no_plan_id" in round_state._confirmation):
+        if round_state.session_id != session_id or round_state.awaiting_confirmation:
             return {"success": False, "status": "error", "reason": "expert_confirmation_required"}
         return round_state.response or {
             "success": False, "status": "error", "reason": "expert_confirmation_required",
@@ -880,7 +902,7 @@ class DynamicExpertRail(DeepAgentRail):
         elif round_state.response is not None and round_state.response.get("status") == "handed_off":
             # ReAct captured this invoke's tool menu before resuming the paused
             # confirmation. Refresh only tools added by the selected package.
-            names = round_state._handoff_tool_names
+            names = round_state.handoff_tool_names
         if names:
             refreshed = await self._agent.ability_manager.list_tool_info(names=names)
             for info in refreshed:
@@ -907,7 +929,7 @@ class DynamicExpertRail(DeepAgentRail):
         # Keep IDs on the round across HITL retries; the next model response
         # replaces them so ordinary delegation is available after decline/no_plan.
         calls = getattr(ctx.inputs.response, "tool_calls", None) or []
-        round_state._planning_batch_delegation_ids = {
+        round_state.planning_batch_delegation_ids = {
             str(call.id or "") for call in calls
             if call.name in _COMPETING_DELEGATION_TOOLS or call.name == "task_tool"
         } if any(call.name == PLAN_TOOL_NAME for call in calls) else set()
@@ -938,8 +960,8 @@ class DynamicExpertRail(DeepAgentRail):
         round_state = self._round(ctx)
         tool_name = ctx.inputs.tool_name
         call_id = str(getattr(ctx.inputs.tool_call, "id", "") or "")
-        if (round_state is not None and call_id in round_state._planning_batch_delegation_ids
-                and (tool_name in _COMPETING_DELEGATION_TOOLS or tool_name == "task_tool")):
+        is_delegation = tool_name in _COMPETING_DELEGATION_TOOLS or tool_name == "task_tool"
+        if round_state is not None and is_delegation and call_id in round_state.planning_batch_delegation_ids:
             self._reject(ctx, "请先完成本批动态专家规划与确认，再按确认后的方案执行")
             return
         if round_state is not None and (round_state.pending_plan is not None or round_state.plan is not None):
@@ -976,10 +998,12 @@ class DynamicExpertRail(DeepAgentRail):
             if action == "dispatch":
                 prepared = await round_state.prepare_dispatch(call_id, requests, task_ids)
                 args["tasks"] = [{**task, **context} for task, context in zip(args["tasks"], prepared)]
-                # Both execution and subsequent rails must retain Core's resume input.
-                ctx.inputs.tool_args = args
-                ctx.inputs.tool_call.arguments = args
-            elif any(key not in round_state._task_ids for key in task_ids):
+                # Core replays the same tool call in model history. Preserve JSON strings
+                # for the wire and leave structured resume inputs (InteractiveInput) intact.
+                rewritten = json.dumps(args, ensure_ascii=False) if isinstance(ctx.inputs.tool_args, str) else args
+                ctx.inputs.tool_args = rewritten
+                ctx.inputs.tool_call.arguments = rewritten
+            elif not round_state.owns_tasks(task_ids):
                 raise ValueError("只能等待或取消本轮专家任务")
         except (ValueError, TypeError) as exc:
             self._reject(ctx, str(exc))
@@ -999,4 +1023,6 @@ class DynamicExpertRail(DeepAgentRail):
             round_state.rollback_dispatch(str(getattr(ctx.inputs.tool_call, "id", "") or ""))
 
 
-__all__ = ["DynamicExpertRail", "DynamicExpertRound", "ExpertPlanTool", "LocalExpert", "PLAN_TOOL_NAME", "scan_local_experts"]
+__all__ = [
+    "DynamicExpertRail", "DynamicExpertRound", "ExpertPlanTool", "LocalExpert", "PLAN_TOOL_NAME", "scan_local_experts",
+]

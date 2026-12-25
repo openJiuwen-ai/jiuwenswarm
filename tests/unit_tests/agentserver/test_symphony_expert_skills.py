@@ -96,9 +96,13 @@ def _resolved(directory):
     return ResolvedSkill(directory=str(directory), mode="auto_list")
 
 
+def _history(model):
+    for call in model.calls:
+        yield from call["messages"]
+
+
 def _tool_messages(model):
-    return [str(message.content) for call in model.calls for message in call["messages"]
-            if getattr(message, "role", None) == "tool"]
+    return [str(message.content) for message in _history(model) if getattr(message, "role", None) == "tool"]
 
 
 @pytest.fixture(autouse=True)
@@ -158,6 +162,7 @@ async def _bind(parent, *specs):
     tool = Runner.resource_mgr.get_tool(card.id)
     assert isinstance(tool, TaskTool)
     original_create = parent.create_subagent
+
     def create(*args, **kwargs):
         child = original_create(*args, **kwargs)
         for spec in specs:
@@ -349,8 +354,10 @@ async def test_real_deep_agent_confirms_then_hands_off_original_turn(
         handoff_expert=adapter._handoff_confirmed_expert,
     )
     adapter._dynamic_expert_rounds = {session.get_session_id(): round_state}
+
     def provider(sid):
         return adapter._dynamic_expert_rounds.get(sid)
+
     mode_rail = (adapter._build_work_agent_mode_rail() if work_mode == "work"
                  else adapter._build_agent_mode_rail())
     assert mode_rail is not None
@@ -396,10 +403,12 @@ async def test_real_deep_agent_confirms_then_hands_off_original_turn(
             monkeypatch.setattr(parent, "load_agent_template", AsyncMock(side_effect=ValueError("装载失败")))
         elif choice == "metadata_failure":
             original_write = session_metadata._write_metadata_sync
+
             def fail_expert_write(session_id, value, **kwargs):
                 if value.get("expert_id") == expert.id:
                     raise OSError("写入失败")
                 return original_write(session_id, value, **kwargs)
+
             monkeypatch.setattr(session_metadata, "_write_metadata_sync", fail_expert_write)
         request_id = confirmation_request_id(round_state._confirmation)
         inputs = {"query": JiuWenSwarm._build_interactive_input_from_answers(
@@ -825,8 +834,10 @@ async def test_plan_approval_precedes_expert_planning_and_handoff(tmp_path, monk
         handoff_expert=adapter._handoff_confirmed_expert,
     )
     adapter._dynamic_expert_rounds = {session.get_session_id(): round_state}
+
     def provider(sid):
         return adapter._dynamic_expert_rounds.get(sid)
+
     mode_rail = (adapter._build_work_agent_mode_rail() if work_mode == "work"
                  else adapter._build_agent_mode_rail())
     approval_rail = adapter._build_work_plan_approval_rail()
@@ -931,8 +942,10 @@ async def test_confirmed_multi_experts_execute_real_dependency_tasks_and_keep_ho
     monkeypatch.setattr(expert_team, "_subagent_config", lambda _parent, expert, _model: specs[expert.id])
     round_state = expert_team.DynamicExpertRound(parent, "请专家合作完成报告", model, session_id=session.get_session_id())
     adapter._dynamic_expert_rounds = {session.get_session_id(): round_state}
+
     def provider(sid):
         return adapter._dynamic_expert_rounds.get(sid)
+
     competing = CompetingAgent()
     mode_rail = (adapter._build_work_agent_mode_rail() if work_mode == "work"
                  else adapter._build_agent_mode_rail())
@@ -979,6 +992,14 @@ async def test_confirmed_multi_experts_execute_real_dependency_tasks_and_keep_ho
         assert not competing.called
         assert round_state.response["status"] == "ready"
         assert round_state._states == {"researcher": "completed", "reviewer": "completed"}
+        # Replayed OpenAI function arguments must remain JSON strings after task enrichment.
+        dispatch_args = []
+        for message in _history(model):
+            calls = getattr(message, "tool_calls", None) or []
+            dispatch_args.extend(tc.arguments for tc in calls if tc.name == "task_tool")
+        assert dispatch_args and all(isinstance(args, str) for args in dispatch_args)
+        assert any("调研发现：关键事实" in json.dumps(json.loads(args), ensure_ascii=False)
+                   for args in dispatch_args)
         assert round_state._completed == {"researcher": "调研发现：关键事实", "reviewer": "复核已确认关键事实"}
         messages = "\n".join(_tool_messages(model))
         assert "前置专家" in messages and "动态专家协作须" in messages
@@ -1036,8 +1057,10 @@ async def test_planning_batch_blocks_parallel_delegation_then_restores_normal_us
         parent, "请产品内专家处理任务", model, session_id=session.get_session_id(),
     )
     adapter._dynamic_expert_rounds = {session.get_session_id(): round_state}
+
     def provider(sid):
         return adapter._dynamic_expert_rounds.get(sid)
+
     await apply_extension_hot(parent, ExtensionParts(
         tools=[expert_team.ExpertPlanTool(provider), DelegationTool()],
         rails=[adapter._build_agent_mode_rail(), expert_team.DynamicExpertRail(provider),
@@ -1061,7 +1084,9 @@ async def test_planning_batch_blocks_parallel_delegation_then_restores_normal_us
     planner_call = _call(expert_team.PLAN_TOOL_NAME, query=round_state.query)
     competing_call = _call(tool_name, subagent_type="general-purpose", task_description="绕过专家规划")
     calls = [planner_call.tool_calls[0], competing_call.tool_calls[0]]
-    model.responses.extend([AssistantMessage(content="", tool_calls=calls if planner_first else calls[::-1]), plan_response])
+    if not planner_first:
+        calls.reverse()
+    model.responses.extend([AssistantMessage(content="", tool_calls=calls), plan_response])
     invocation = asyncio.create_task(parent.invoke({"query": round_state.query}, session=session))
     try:
         await asyncio.wait_for(started.wait(), 5)
