@@ -500,10 +500,10 @@ async def _reconcile_final_step(state, witness, cards, counts, parent, db, leade
     return member.member_name, agent_id
 
 
-async def _read_team_state(session_id: str) -> dict[str, Any]:
+async def _read_team_state(session_id: str, *, readonly: bool = False) -> dict[str, Any]:
     from openjiuwen.core.session import Config
 
-    reader = _checkpoint_reader(allow_memory=True)
+    reader = _checkpoint_reader(allow_memory=True, readonly=readonly)
     native = NativeTeamSession(session_id=session_id, team_id="agent_team", config=Config(), checkpointer=reader)
     await reader.pre_agent_team_execute(native, None)
     return deepcopy(native.state().get_global(None))
@@ -537,10 +537,10 @@ def _pending_create_leader(namespace: Mapping[str, Any], team_name: str) -> tupl
     return member_name, card
 
 
-async def _read_team_namespace(session_id: str, team_name: str) -> dict[str, Any]:
+async def _read_team_namespace(session_id: str, team_name: str, *, readonly: bool = False) -> dict[str, Any]:
     from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
 
-    values = await _read_team_state(session_id)
+    values = await _read_team_state(session_id, readonly=True) if readonly else await _read_team_state(session_id)
     return read_team_namespace(SimpleNamespace(get_state=lambda key: values.get(key)), team_name) or {}
 
 

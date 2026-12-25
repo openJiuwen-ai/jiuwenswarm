@@ -86,16 +86,21 @@ def register_handlers(
 ) -> None:
     """Register BUILTIN handlers for existing event types."""
 
+    from jiuwenswarm.agents.harness.team.config_loader import resolve_team_hide_dm
+
+    hide_dm = resolve_team_hide_dm()
+
     _attach_telemetry(bus)
     webui.register_handlers(bus)
     register_session_query_handlers(bus)
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
                          authorization_service=authorization_service, tag_service=tag_service,
-                         measurement_service=measurement_service, surface_reader=surface_reader)
+                         measurement_service=measurement_service, surface_reader=surface_reader,
+                         hide_team_dm=hide_dm)
     register_authorization_lifecycle_handlers(bus, authorization_service)
     register_request_ops(bus, invocation_guard=request_invocation_guard)
     register_group_ops(bus)
-    _register_team_ops(bus)
+    _register_team_ops(bus, hide_dm=hide_dm)
 
 
 def _attach_telemetry(bus: ExtensionEventBus) -> None:
@@ -132,7 +137,7 @@ def _register_team_event_types(bus: ExtensionEventBus) -> None:
     register_team_event_types(bus)
 
 
-def _register_team_ops(bus: ExtensionEventBus) -> None:
+def _register_team_ops(bus: ExtensionEventBus, *, hide_dm: bool) -> None:
     """Contribute the read-only ``ops.team`` namespace during ``ops.build``.
 
     The resolver answers from the team database via the host's shared
@@ -147,11 +152,9 @@ def _register_team_ops(bus: ExtensionEventBus) -> None:
     try:
         from openjiuwen.agent_teams.extensions.resolver import DatabaseResolver
         from openjiuwen.extensions.ops_build_handlers import team as team_ops
-        from jiuwenswarm.agents.harness.team.config_loader import resolve_team_hide_dm
     except ImportError as exc:
         logger.warning("[ExtensionsV2] team ops unavailable (agent-core too old): %s", exc)
         return
-    hide_dm = resolve_team_hide_dm()
     logger.info("[ExtensionsV2] team ops visibility: hide_dm=%s (config changes need a restart)", hide_dm)
     team_ops.register(
         bus,
