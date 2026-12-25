@@ -189,11 +189,14 @@ def test_importing_the_utils_module_does_not_load_openjiuwen(tmp_path) -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_log_lock_files_are_kept_in_the_run_directory(log_files) -> None:
+def test_application_logs_write_without_creating_lock_files(log_files) -> None:
     handlers = list(utils._jiuwen_file_handlers.values())
     if not all(hasattr(handler, "lock_file") for handler in handlers):
         pytest.skip("this openjiuwen version has no rotation lock")
-    assert [Path(handler.lock_file).parent for handler in handlers] == [paths.get_run_dir()] * 4
+    assert all(handler.lock_file == handler.baseFilename for handler in handlers)
+    assert not list(paths.get_logs_dir().rglob("*.lock"))
+    assert not list((paths.get_user_workspace_dir() / "log-locks").glob("*.log-*.lock"))
+    assert not list(paths.get_run_dir().rglob("*.log*.lock"))
 
 
 def test_log_files_set_up_by_two_threads_at_once_are_written_once(tmp_path) -> None:
