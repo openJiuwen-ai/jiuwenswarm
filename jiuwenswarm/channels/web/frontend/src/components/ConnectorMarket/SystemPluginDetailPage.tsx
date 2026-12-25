@@ -604,7 +604,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   {t('connectorMarket.systemPlugin.publish')}
                 </button>
               )}
-              {detail.installed && !applicationManaged && (
+              {detail.installed && (!applicationManaged || detail.canToggle === true) && (
                 <span
                   data-testid="connector-market-system-plugin-detail-enabled"
                   title={t(effectiveEnabled ? 'connectorMarket.systemPlugin.disable' : 'connectorMarket.systemPlugin.enable')}

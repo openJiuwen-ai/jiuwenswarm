@@ -4,9 +4,14 @@
 from collections.abc import Mapping
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jiuwenswarm.common.config import update_config
+
+if TYPE_CHECKING:
+    from jiuwen_memory_entry.local.client import ServiceClient
+    from jiuwen_memory_entry.local.discovery import Discovery
+    from jiuwen_memory_entry.local.home import MemoryHome
 
 _CONNECT_LOCK = RLock()
 _CONNECT_HINT = "run jiuwen-memory connect jiuwenswarm"
@@ -116,14 +121,36 @@ def ensure_local_memory_connection(
         connection = {
             "connection": "local", "install_id": install_id,
             "project": str(settings.get("project") or install.project),
-            "home": str(home.root),
         }
+        # A resolved workspace or environment default is only valid for this run.
+        if host_settings.get("home"):
+            connection["home"] = str(home.root)
         _persist_connection(connection)
-        return connection
+        return {**connection, "home": str(home.root)}
 
 
-def sync_local_memory_default_model(host_config: dict[str, Any], install_id: str, *, home: Any = None) -> None:
-    """Publish host defaults through the authenticated Local service API."""
+def local_installation_client(
+    home: "MemoryHome", install_id: str, instance: "Discovery",
+) -> tuple["ServiceClient", str] | None:
+    """Bind an existing Swarm installation to a live instance without starting or repairing it."""
+    from jiuwen_memory_entry.local.client import ServiceClient
+    from jiuwen_memory_entry.local.install import select_install
+
+    if not install_id or install_id in {".", ".."} or Path(install_id).name != install_id or "\\" in install_id:
+        return None
+    install = select_install(home, "jiuwenswarm", install_id=install_id)
+    if install is None or install.state != "connected" or not install.connector_id:
+        return None
+    token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
+    if not token:
+        return None
+    return ServiceClient(instance, token), install.connector_id
+
+
+def sync_local_memory_default_model(
+    host_config: dict[str, Any], install_id: str, *, home: Any = None, live_only: bool = False,
+) -> None:
+    """Publish host defaults without restarting a stopped service during background updates."""
     from jiuwen_memory_entry.local.client import ServiceClient
     from jiuwen_memory_entry.local.discovery import ensure_service
     from jiuwenswarm.server.runtime.managed_memory_http import _default_model_settings
@@ -133,5 +160,21 @@ def sync_local_memory_default_model(host_config: dict[str, Any], install_id: str
         return
     settings = host_config.get("memory", {}).get("builtin", {}).get("jiuwen", {})
     home = home or _resolve_local_home(settings)
-    token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
-    ServiceClient(ensure_service(home), token).update_model_defaults(changes)
+    if live_only:
+        from jiuwen_memory_entry.local.discovery import live_discovery
+
+        instance = live_discovery(home)
+        if instance is None:
+            return
+        binding = local_installation_client(home, install_id, instance)
+        if binding is None:
+            return
+        client, connector_id = binding
+        if not client.authenticates_installation(connector_id):
+            return
+    else:
+        token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
+        if not token:
+            return
+        client = ServiceClient(ensure_service(home), token)
+    client.update_model_defaults(changes)

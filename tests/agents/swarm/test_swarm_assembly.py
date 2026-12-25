@@ -3939,7 +3939,7 @@ def test_build_context_factory_rebuilds_and_shares_processor() -> None:
 async def test_enrich_sets_serializable_build_context_seed(monkeypatch) -> None:
     """Enrichment and membership preparation keep the seed aligned with the live context."""
     from jiuwenswarm.agents.harness.common.memory import team_memory_members
-    from jiuwenswarm.agents.swarm.providers.team_memory import build_team_memory
+    from jiuwenswarm.agents.swarm.providers.team_memory import TeamMemoryMount, build_team_memory
 
     config = {"memory": {"builtin": {"provider": "jiuwen"}}}
     monkeypatch.setattr("jiuwenswarm.agents.swarm.assembly.get_config", lambda: config)
@@ -3965,7 +3965,7 @@ async def test_enrich_sets_serializable_build_context_seed(monkeypatch) -> None:
         spec.build_context_seed, config=config, trajectory_span_processor=None,
     )
     assert restored.extras["team.memory_members_ready"] is False
-    assert build_team_memory({}, restored) is None
+    assert isinstance(build_team_memory({}, restored)[-1], TeamMemoryMount)
 
 
 @pytest.mark.parametrize(
@@ -4405,6 +4405,8 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert isinstance(forbidden, MemoryForbiddenRail)
     assert isinstance(mount, team_memory.TeamMemoryMount)
     assert mount._context is context
+    context.extras["team.memory_members_ready"] = False
+    assert isinstance(team_memory.build_team_memory({}, context)[-1], team_memory.TeamMemoryMount)
 
     def unexpected_build(*args, **kwargs):
         pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
@@ -4419,9 +4421,6 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert "missing host-bound team coordinate" in caplog.text
     caplog.clear()
     context.memory_team = "bound"
-    context.extras["team.memory_members_ready"] = False
-    assert team_memory.build_team_memory({}, context) is None
-    assert not caplog.records
     context.extras.pop("team.memory_members_ready")
     config["memory"]["builtin"]["provider"] = ""
     assert team_memory.build_team_memory({}, context) is None

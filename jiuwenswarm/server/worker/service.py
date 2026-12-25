@@ -211,15 +211,16 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
         # capped at the short drain limit.
         shutdown_started = time.monotonic()
         business_deadline = shutdown_started + 20.0
-        beat_task.cancel()
-        await asyncio.gather(beat_task, return_exceptions=True)
-        lifecycle = _trace_lifecycle(trace_state)
-        if lifecycle is not None:
-            # A startup root still open means startup never completed; close it
-            # before opening the shutdown root (the two never overlap).
-            lifecycle.close_open_startup_root()
-            lifecycle.start_shutdown_root()
+        lifecycle = None
         try:
+            beat_task.cancel()
+            await asyncio.gather(beat_task, return_exceptions=True)
+            lifecycle = _trace_lifecycle(trace_state)
+            if lifecycle is not None:
+                # A startup root still open means startup never completed; close it
+                # before opening the shutdown root (the two never overlap).
+                lifecycle.close_open_startup_root()
+                lifecycle.start_shutdown_root()
             try:
                 if fatal is None:
                     await _close_worker(
@@ -243,14 +244,14 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             if shutdown_conn is not None and fatal is None:
                 await shutdown_conn.send({"kind": KIND_SHUTDOWN_DONE, "ok": True})
         finally:
-            if fatal is not None:
-                # Dispatch/load timeouts bypass runtime.shutdown entirely.
+            # Drain, load or cancellation can bypass runtime.shutdown. A graceful
+            # shutdown already released the owner, so no child is stopped twice.
+            try:
                 from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
 
-                try:
-                    local_memory_service.force_stop()
-                except Exception:
-                    logger.exception("[Worker] failed to stop owned LocalServer before forced exit")
+                local_memory_service.force_stop()
+            except Exception:
+                logger.exception("[Worker] failed to stop owned LocalServer before exit")
             beat.close_tracking()
             if conn is not None:
                 await conn.close()
