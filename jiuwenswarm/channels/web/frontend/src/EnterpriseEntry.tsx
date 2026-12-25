@@ -1,4 +1,8 @@
 import { maintainBrowserSession } from './auth/manager/federation';
+import {
+  installEnterpriseApplicationPluginHttpRpc,
+  uninstallEnterpriseApplicationPluginHttpRpc,
+} from './applicationPlugins/httpRpc';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './components/ui/Button/Button';
@@ -97,6 +101,7 @@ function contextUrl(
 }
 
 function applyScope(selected: EnterpriseAgentContext, launchScope?: RuntimeScope): void {
+  installEnterpriseApplicationPluginHttpRpc(selected);
   setRuntimeScope({
     userId: selected.user_id,
     groupId: selected.group_id,
@@ -132,6 +137,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
   const [contextSwitching, setContextSwitching] = useState(false);
 
   const logout = useCallback(() => {
+    uninstallEnterpriseApplicationPluginHttpRpc();
     if (provider) void provider.logout();
   }, [provider]);
 
@@ -223,6 +229,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
     void bootstrap();
     return () => {
       cancelled = true;
+      uninstallEnterpriseApplicationPluginHttpRpc();
     };
   }, [enterprise, provider]);
 

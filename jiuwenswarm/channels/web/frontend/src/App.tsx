@@ -283,6 +283,7 @@ import { executeDesktopSave } from './utils/desktopSave';
 import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
+import { isEnterpriseApplicationPluginHttpRpcReady } from './applicationPlugins/httpRpc';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
 import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
 import type { ApplicationPluginNavKey } from './applicationPlugins/types';
@@ -1796,7 +1797,10 @@ function AppContent({
     });
   }, [isConnected, mode, sessionId]);
 
-  const applicationPluginState = useApplicationPlugins(isConnected, clientRequestContextReady);
+  // EnterpriseEntry installs the generic HTTP RPC bridge once the selected Agent is confirmed.
+  // HTTP-backed application plugins can be discovered and used independently of the chat WS.
+  const pluginHttpReady = isEnterprise() && isEnterpriseApplicationPluginHttpRpcReady();
+  const applicationPluginState = useApplicationPlugins(isConnected || pluginHttpReady, clientRequestContextReady);
   useEffect(() => {
     if (!isConnected) return;
     return watchCronRunUpdates(() => useCronStore.getState().clearUnconfirmedRuns());
@@ -3358,11 +3362,15 @@ function AppContent({
   ]);
 
   // Close startup feedback after the current connection's real config is applied.
+  // HTTP-backed application plugin pages manage their own loading and error states.
+  const httpPluginPageActive = pluginHttpReady && visibleApplicationPlugins.some(
+    (plugin) => plugin.nav_key === activeNav,
+  );
   const connectionToastKeyRef = useRef<number | null>(null);
   const showConnecting = !isConnected && serverConfig !== null;
   const connectionStatusText = showConnecting ? t('connection.connecting') : t('connection.loadingConfig');
   useEffect(() => {
-    if (isConnected && (configReady || configError !== null)) {
+    if (httpPluginPageActive || (isConnected && (configReady || configError !== null))) {
       if (connectionToastKeyRef.current !== null) {
         toast.close(connectionToastKeyRef.current);
         connectionToastKeyRef.current = null;
@@ -3385,7 +3393,7 @@ function AppContent({
       closable: false,
       testId: 'app-connection-toast',
     });
-  }, [isConnected, configReady, configError, connectionStatusText, showConnecting]);
+  }, [httpPluginPageActive, isConnected, configReady, configError, connectionStatusText, showConnecting]);
 
   useEffect(() => {
     return () => {
