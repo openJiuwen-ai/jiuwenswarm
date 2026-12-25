@@ -137,6 +137,12 @@
       "revision": "48249256039fc1ba44f68c3707332d53545321e2"
     }
   ],
+  "openJiuwen-DeepSearch": [
+    {
+      "digest": "07bfadd86289584e76d3a0b77c870ce7098b4b9463002608e02bc331f94403e3",
+      "revision": "48249256039fc1ba44f68c3707332d53545321e2"
+    }
+  ],
   "plugin-creator": [
     {
       "digest": "ad5e4c272e5914d2bdea71d15af17427bdbe5337838daf7d85ccad770b99d1f2",
