@@ -218,7 +218,7 @@ def _ensure_agentcore_logging() -> None:
         from jiuwenswarm.common.paths import get_channel_logs_dir
         from jiuwenswarm.common.utils import configure_openjiuwen_logging
 
-        configure_openjiuwen_logging(get_channel_logs_dir() / "web")
+        configure_openjiuwen_logging(get_channel_logs_dir() / "web", service="channel")
         _agentcore_logging_configured = True
 
 
@@ -4068,6 +4068,7 @@ def _normalize_ws_target(value: str) -> str:
 
 def _setup_logger(logs_root: Path, log_level: str | None) -> logging.Logger:
     logs_root.mkdir(parents=True, exist_ok=True)
+    log_file = logs_root / "ws-dev.log"
     lg = logging.getLogger(__name__)
     if log_level:
         # The startup argument sets the level of the logger and of the file, as before.
@@ -4076,10 +4077,10 @@ def _setup_logger(logs_root: Path, log_level: str | None) -> logging.Logger:
     else:
         # Without the argument the file takes the level configured for ws-dev.log in config.yaml; the
         # console keeps INFO.
-        from jiuwenswarm.common.paths import configured_log_levels
+        from jiuwenswarm.common.paths import log_level_for_file
 
-        lg.setLevel(logging.INFO)
-        file_level = configured_log_levels().of("channel", "ws-dev")
+        file_level = log_level_for_file(log_file, fallback="channel")
+        lg.setLevel(min(logging.INFO, file_level))
     lg.propagate = True
     for h in lg.handlers[:]:
         h.close()
@@ -4094,14 +4095,11 @@ def _setup_logger(logs_root: Path, log_level: str | None) -> logging.Logger:
     # model_params，其中带 api_key/api_base 等敏感字段），必须挂脱敏 filter，
     # 否则 api_key 明文落盘。propagate 到根 logger 的 handler 虽已脱敏，
     # 但本 handler 自身需独立挂载，才能保证 ws-dev.log 也脱敏。
-    from jiuwenswarm.common.utils import SensitiveDataFilter
+    from jiuwenswarm.common.utils import create_service_log_handler
 
-    privacy_filter = SensitiveDataFilter()
-
-    file_handler = logging.FileHandler(logs_root / "ws-dev.log", mode="w", encoding="utf-8")
-    file_handler.setLevel(file_level)
-    file_handler.setFormatter(formatter)
-    file_handler.addFilter(privacy_filter)
+    file_handler = create_service_log_handler(
+        log_file, "channel", level=file_level, formatter=formatter,
+    )
     lg.addHandler(file_handler)
     return lg
 

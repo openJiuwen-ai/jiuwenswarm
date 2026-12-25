@@ -77,11 +77,11 @@ def log_sources() -> dict[str, Path]:
         "gateway": paths.get_gateway_log_dir(),
         "channel": paths.get_channel_logs_dir(),
         "launcher": paths.get_launcher_logs_dir(),
-        "runtime": paths.get_runtime_logs_dir(),
-        "worker": Path(os.environ.get("JIUWEN_WORKER_LOG_DIR") or paths.get_run_dir() / "worker-logs"),
+        "worker": Path(os.path.abspath(paths.get_worker_output_logs_dir())),
         "async": paths.get_async_dump_dir(),
         "agent": legacy_agent,
         "legacy_worker": legacy_logs / "worker-logs",
+        "legacy_worker_run": paths.get_run_dir() / "worker-logs",
         "fault": legacy_agent / "runtime_diagnostics",
         "supervisor": legacy_logs / "runtime_diagnostics",
         "agent_async": legacy_agent / "async_dump",
@@ -92,7 +92,11 @@ def log_files() -> list[tuple[str, Path, os.stat_result]]:
     """Collect bounded, per-source inventories including rotated files."""
     records = []
     seen: set[Path] = set()
-    for bucket, root in log_sources().items():
+    roots = log_sources()
+    worker_dir = roots["worker"]
+    core_buckets = {"core", "core_worker", "legacy_core"}
+    shared_worker_dir = any(roots[key] == worker_dir for key in core_buckets & roots.keys())
+    for bucket, root in roots.items():
         candidates = []
         patterns = ["*", "*/*"] if bucket in {"core", "legacy_core"} else ["*"]
         for pattern in patterns:
@@ -103,6 +107,15 @@ def log_files() -> list[tuple[str, Path, os.stat_result]]:
                     if ".log" not in path.name and path.suffix not in {".txt", ".jsonl"}:
                         continue
                     if path.suffix in {".gz", ".zip", ".tmp"}:
+                        continue
+                    worker_output = (
+                        path.name.startswith(("runtime-worker-", "supervisor-"))
+                        or (path.name.startswith("worker-") and path.name.endswith(".fault.log"))
+                        or path.name == "latest-worker-error.log"
+                    )
+                    if bucket in core_buckets and worker_output and path.parent == worker_dir:
+                        continue
+                    if bucket == "worker" and shared_worker_dir and not worker_output:
                         continue
                     candidates.append((bucket, path, path.stat()))
                 except OSError:
