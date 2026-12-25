@@ -28,7 +28,9 @@ export function ExpertTeamBatchPicker({ sessionId, groups, loading, loadError, e
     ...runtime.results.filter((result) => result.status !== 'failed').map((result) => result.agent_group_name),
   ]);
   const ownerGroup = teams?.find((team) => team.is_owner)?.agent_group_name || runtime.ownerGroup
-    || ((sessionId === 'new' || (teamsLoaded && !teams?.length)) ? runtime.selected[0] : null);
+    || ((sessionId === 'new' || (teamsLoaded && !teams?.length))
+      && groups.find((group) => group.name === runtime.selected[0])?.organizationCanOwn !== false
+      ? runtime.selected[0] : null);
   return (
     <div data-testid="chat-panel-expert-batch-picker" aria-busy={runtime.submitting}>
       {loading || loadError ? (

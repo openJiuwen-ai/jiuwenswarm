@@ -199,6 +199,20 @@ This checks the collaboration flow, not identical model wording, timing, or tool
 Check the collaboration without creating new work: identify the participating Teams, whether all four items are completed and accepted, whether final aggregation is complete, and where the recommendation is saved. Also report any unhandled Team messages.
 ```
 
+### 4.4 Switch teams and answer a question
+
+For cross-node use, deploy AgentServers that support remote team discovery, pending question recovery and cancellation of a specific turn. Configure the Gateway to connect directly to each node. Updating the Web frontend alone cannot enable these features. For delegated tasks, the executing node must also support questions from background tasks.
+
+After an expert team joins, select it near the message box to view its conversation and progress. Switch back to the Owner to follow the overall task. Switching changes which team you view and message within the same session.
+
+Select an expert team and send this prompt.
+
+```text
+Use the user question tool to let me choose between Redis and local caching. Wait for my choice, then reply only with the selected name.
+```
+
+When the card appears, switch to the Owner. Check the asking team's name on the card, select an option and return to that team to verify its reply. You can also answer directly in that team's conversation. Submit each answer once. If several teams ask questions at the same time, check the team label or switch to the corresponding team first.
+
 ## 5. Common questions
 
 Also check the experimental switch and Team isolation:

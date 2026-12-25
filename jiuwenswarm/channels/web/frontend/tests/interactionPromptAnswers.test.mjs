@@ -27,7 +27,9 @@ after(() => dom.window.close());
 const { InteractionSlot } =
   await import('../node_modules/.cache/interaction-slot/components/InteractionSlot/index.mjs');
 const { default: i18n } = await import('../node_modules/.cache/interaction-slot/i18n/index.mjs');
-const { useChatStore } = await import('../node_modules/.cache/interaction-slot/stores/index.mjs');
+const { useChatStore, useTeamSelectorStore } = await import('../node_modules/.cache/interaction-slot/stores/index.mjs');
+const { setTeamOrganizationUiEnabled } =
+  await import('../node_modules/.cache/interaction-slot/features/teamOrganization/featureConfig.mjs');
 
 const SESSION_ID = 'interaction-prompt-session';
 
@@ -37,7 +39,7 @@ async function renderSlot(pending, onSubmit = async () => true) {
     runtimes: {
       [SESSION_ID]: {
         messages: [],
-        pendingQuestions: [pending],
+        pendingQuestions: pending ? [pending] : [],
       },
     },
   });
@@ -58,6 +60,52 @@ async function typeCustom(element, value) {
   });
   assert.equal(element.value, value);
 }
+
+test('owner and asking expert share a question but only the expert keeps the answer summary', async () => {
+  const teams = [{ team_id: 'a', is_owner: true }, { team_id: 'b' }, { team_id: 'c' }];
+  const select = (selectedTeamId) => useTeamSelectorStore.setState({
+    runtimes: { [SESSION_ID]: { teams, selectedTeamId } },
+  });
+  setTeamOrganizationUiEnabled(true);
+  select('a');
+  const { root, container } = await renderSlot(null);
+  try {
+    const chat = useChatStore.getState();
+    const key = SESSION_ID + '::b';
+    await act(async () => {
+      chat.ensureTeamRuntime(SESSION_ID, 'b');
+      chat.enqueuePendingQuestion(key, {
+        request_id: 'cache', source: 'ask_user_interrupt',
+        questions: [{ question: 'Cache?', options: [{ label: 'Redis' }, { label: 'Local' }] }],
+      });
+    });
+    for (const team of ['a', 'b', 'c', 'a']) {
+      await act(async () => select(team));
+      assert.equal(container.textContent.includes('Redis'), team === 'a' || team === 'b');
+    }
+    await act(async () => container.querySelector('[data-testid="interaction-slot-ix-option"]').click());
+    await act(async () => container.querySelector('[data-testid="interaction-slot-ix-confirm-button"]').click());
+    assert.match(chat.getRuntime(key).messages[0].content, /Redis/);
+    assert.equal(chat.getRuntime(SESSION_ID).messages.length, 0);
+    await act(async () => {
+      chat.ensureTeamRuntime(SESSION_ID, 'c');
+      chat.enqueuePendingQuestion(SESSION_ID + '::c', {
+        request_id: 'risk', source: 'ask_user_interrupt', questions: [{ question: 'Risk?', options: [] }],
+      });
+      chat.enqueuePendingQuestion(SESSION_ID, {
+        request_id: 'owner', source: 'ask_user_interrupt', questions: [{ question: 'Owner?', options: [] }],
+      });
+    });
+    assert.match(container.textContent, /Owner\?/);
+    for (const [origin, next] of [[SESSION_ID, /Cache\?/], [key, /Risk\?/]]) {
+      await act(async () => chat.consumePendingQuestion(origin, chat.getRuntime(origin).pendingQuestions[0]));
+      assert.match(container.textContent, next);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    setTeamOrganizationUiEnabled(false);
+  }
+});
 
 test('multi-select submits selected options together with the custom input', async () => {
   const submissions = [];
