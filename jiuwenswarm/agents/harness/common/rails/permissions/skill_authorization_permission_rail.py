@@ -19,11 +19,14 @@ from typing import Any, Callable, Optional
 
 from openjiuwen.core.runner.callback.errors import AbortError
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.harness.rails.interrupt.interrupt_base import RejectResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
 from openjiuwen.harness.security.permission_checks import fail_closed_permission_callback
 
 from jiuwenswarm.common.audit_emit import emit_audit_evt
+
+from .rejected_write_guard import RejectedWriteGuard, WRITE_GUIDANCE
 
 logger = logging.getLogger(__name__)
 
@@ -212,10 +215,36 @@ class SkillAuthorizationPermissionRail(PermissionInterruptRail):
         """由宿主绑定同一 Agent 的技能授权作用域解析器。"""
         self._skill_scope_resolver = resolver
 
+    async def before_invoke(self, ctx):
+        await super().before_invoke(ctx)
+        RejectedWriteGuard.reset_for_query(ctx.session, getattr(ctx.inputs, "query", None))
+
+    def _apply_decision(self, ctx, tool_call, tool_name, decision):
+        if isinstance(decision, RejectResult):
+            if (
+                ctx.session and self._normalize_tool_name(tool_name) == "write_file"
+                and decision.user_rejected
+            ):
+                RejectedWriteGuard.remember(
+                    ctx.session, self.parse_tool_args(tool_call), self._host.resolve_workspace_dir
+                )
+                decision = decision.model_copy(update={"tool_result": f"{decision.tool_result}\n{WRITE_GUIDANCE}"})
+            # Sibling calls may share extra. Only skip the rejected call.
+            ctx.extra = dict(ctx.extra)
+        return super()._apply_decision(ctx, tool_call, tool_name, decision)
+
     @fail_closed_permission_callback
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if self._skill_authorization_gate_handled(ctx):
             return
+        name = _tool_name_from_ctx(ctx)
+        if self._normalize_tool_name(name) == "write_file" and ctx.session:
+            call = ctx.inputs.tool_call
+            if RejectedWriteGuard.matches(ctx.session, self.parse_tool_args(call), self._host.resolve_workspace_dir):
+                # Blocked retries must not extend the scope of the user's rejection.
+                decision = self.reject(tool_result=f"[PERMISSION_DENIED] {WRITE_GUIDANCE}")
+                self._apply_decision(ctx, call, name, decision)
+                return
         try:
             await super().before_tool_call(ctx)
         except AbortError:

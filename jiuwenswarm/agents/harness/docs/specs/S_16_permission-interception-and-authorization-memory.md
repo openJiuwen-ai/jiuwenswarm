@@ -122,6 +122,20 @@
 
 ## 边界 case
 
+Agent、Code、Flash 的主 Agent 共用 `SkillAuthorizationPermissionRail` 的写入拒绝检查。
+Hosted 和中断恢复的审批答复均保留原始 feedback。负向答复默认表示用户拒绝，超时、取消、宿主错误和无效答案由适配层标记 `system_denial=True`。
+仅用户拒绝生成 `RejectResult.user_rejected=True`，策略和参数拒绝保持默认值 False。拒绝原因的文字和前缀不参与判断。
+`write_file` 收到用户拒绝时，`RejectedWriteGuard` 在当前会话本轮记录规范化路径和
+“文件名、内容”两种指纹。后续 `write_file` 命中任一种即拦截，不再弹卡，也不将重试参数加入拒绝记录。
+同名同内容的独立副本也会命中。其他文件、读取和无关工具继续正常权限检查。
+公共拒绝反馈和 Flash 路径提示词要求模型不得改名或换工具代写，执行层不推断任意命令的写入意图。
+授权续跑保留记录，新用户输入清空记录。普通策略拒绝不设置此状态。
+
+审批恢复按中断请求的 `metadata.approval_owner` 和工具调用 ID 区分来源。
+仅标记为 `permission_rail` 的当前层调用可把拒绝交回权限 Rail，执行器仍保留单次否决标记。
+扩展 `extension.tool_check` 和无来源标记的历史拒绝由 AbilityManager 直接终止。
+同批调用不共享审批归属，恢复结束后清除临时 ID 集合。
+
 | 场景 | 行为 | 依据 |
 |---|---|---|
 | 工具未注册到 tool_names | 仍被拦截判定 | N1 |

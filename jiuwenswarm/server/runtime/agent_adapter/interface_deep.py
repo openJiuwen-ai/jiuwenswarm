@@ -10674,7 +10674,11 @@ class JiuWenSwarmDeepAdapter:
         if self._avatar_rail is not None:
             rails_list.append(self._avatar_rail)
         if self._permission_rail is not None:
-            rails_list.append(self._permission_rail)
+            # Reconfiguring an in-place update would bind its callbacks twice.
+            # New instances (including routing-key replacements) still need mounting.
+            is_registered = getattr(self._instance, "is_registered_rail", None)
+            if not callable(is_registered) or not is_registered(self._permission_rail):
+                rails_list.append(self._permission_rail)
         if progressive_tool_rail is not None:
             rails_list.append(progressive_tool_rail)
         if disabled_tools_rail is not None:
