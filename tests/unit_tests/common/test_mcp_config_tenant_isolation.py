@@ -1,85 +1,129 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-
-"""Tests for tenant-scoped MCP server IDs and live client/tool isolation."""
+"""Tests for tenant-isolated MCP server IDs and lookups."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from jiuwenswarm.common.mcp_config import build_mcp_server_config, mcp_owner_prefix
+from jiuwenswarm.common import mcp_config
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.mcp import apps as mcp_apps
 from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
 
 
-def test_build_mcp_server_config_isolates_server_ids_by_tenant(monkeypatch):
+def test_mcp_owner_prefix_requires_enterprise_edition(monkeypatch) -> None:
     entry = {
-        "name": "reports",
-        "enabled": True,
+        "name": "demo",
         "transport": "streamable-http",
-        "url": "https://mcp.example.com/reports",
+        "url": "https://mcp.example/sse",
     }
 
-    monkeypatch.setattr(TenantContext, "current_tenant_key", staticmethod(lambda: None))
-    assert mcp_owner_prefix() == ""
-    plain = build_mcp_server_config(entry, server_id_scope="jiuwenswarm")
-    assert plain is not None
-    assert not plain.server_id.startswith("tenant_")
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    with TenantContext.scoped("org-a:bot-1:user-1"):
+        assert mcp_config.mcp_owner_prefix() == ""
+        personal_cfg = mcp_config.build_mcp_server_config(
+            entry, server_id_scope="jiuwenswarm"
+        )
+        assert personal_cfg is not None
+        assert not personal_cfg.server_id.startswith("tenant_")
 
-    monkeypatch.setattr(TenantContext, "current_tenant_key", staticmethod(lambda: "org-a:user-1"))
-    prefix_a = mcp_owner_prefix()
-    cfg_a = build_mcp_server_config(entry)
-    assert cfg_a is not None
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    with TenantContext.scoped("org-a:bot-1:user-1"):
+        prefix_a = mcp_config.mcp_owner_prefix()
+        cfg_a = mcp_config.build_mcp_server_config(entry)
+    with TenantContext.scoped("org-b:bot-1:user-2"):
+        prefix_b = mcp_config.mcp_owner_prefix()
+        cfg_b = mcp_config.build_mcp_server_config(entry)
+
     assert prefix_a.startswith("tenant_")
+    assert prefix_b.startswith("tenant_")
+    assert prefix_a != prefix_b
+    assert cfg_a is not None and cfg_b is not None
     assert cfg_a.server_id.startswith(prefix_a)
-
-    monkeypatch.setattr(TenantContext, "current_tenant_key", staticmethod(lambda: "org-b:user-2"))
-    prefix_b = mcp_owner_prefix()
-    cfg_b = build_mcp_server_config(entry)
-    assert cfg_b is not None
     assert cfg_b.server_id.startswith(prefix_b)
     assert cfg_a.server_id != cfg_b.server_id
 
 
-def test_live_client_and_tools_ignore_other_tenant_servers(monkeypatch):
-    monkeypatch.setattr(TenantContext, "current_tenant_key", staticmethod(lambda: "org-a:user-1"))
-    prefix_a = mcp_owner_prefix()
-    monkeypatch.setattr(TenantContext, "current_tenant_key", staticmethod(lambda: "org-b:user-2"))
-    prefix_b = mcp_owner_prefix()
+def test_explicit_server_id_is_preserved_in_enterprise_mode(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    entry = {
+        "name": "managed-demo",
+        "server_id": "mcp-detail-12345",
+        "transport": "streamable-http",
+        "url": "https://mcp.example/detail",
+    }
+    with TenantContext.scoped("org-a:bot-1:user-1"):
+        cfg = mcp_config.build_mcp_server_config(entry, server_id_scope="jiuwenswarm")
 
-    sid_a = f"{prefix_a}mcp_jiuwenswarm_reports_1111"
-    sid_b = f"{prefix_b}mcp_jiuwenswarm_reports_2222"
-    client_a = SimpleNamespace(_session=object(), label="a")
-    client_b = SimpleNamespace(_session=object(), label="b")
+    assert cfg is not None
+    assert cfg.server_id == "mcp-detail-12345"
 
-    class _FakeToolMgr:
-        _mcp_server_resources = {
-            sid_a: SimpleNamespace(config=SimpleNamespace(server_name="reports")),
-            sid_b: SimpleNamespace(config=SimpleNamespace(server_name="reports")),
-        }
-        _tools = {
-            "t_a": SimpleNamespace(card=SimpleNamespace(name="tool_a", description="A")),
-            "t_b": SimpleNamespace(card=SimpleNamespace(name="tool_b", description="B")),
-        }
 
-        def get_mcp_server_ids(self, name: str):
-            return [sid_a, sid_b] if name == "reports" else []
+def test_filter_server_ids_fail_closed_when_unbound(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    with TenantContext.scoped("tenant-a"):
+        prefix_a = mcp_config.mcp_owner_prefix()
+    with TenantContext.scoped("tenant-b"):
+        prefix_b = mcp_config.mcp_owner_prefix()
+
+    sid_a = f"{prefix_a}mcp_jiuwenswarm_shared_1111"
+    sid_b = f"{prefix_b}mcp_jiuwenswarm_shared_2222"
+    sid_local = "mcp_jiuwenswarm_shared_0000"
+    all_ids = [sid_a, sid_b, sid_local]
+
+    with TenantContext.scoped("tenant-a"):
+        assert mcp_config.filter_mcp_server_ids_for_current_tenant(all_ids) == [sid_a]
+
+    TenantContext.clear()
+    assert mcp_config.filter_mcp_server_ids_for_current_tenant(all_ids) == [sid_local]
+
+
+def test_live_client_and_registry_tools_filter_by_tenant_prefix(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    with TenantContext.scoped("tenant-a"):
+        prefix_a = mcp_config.mcp_owner_prefix()
+    with TenantContext.scoped("tenant-b"):
+        prefix_b = mcp_config.mcp_owner_prefix()
+
+    sid_a = f"{prefix_a}mcp_jiuwenswarm_shared_1111"
+    sid_b = f"{prefix_b}mcp_jiuwenswarm_shared_2222"
+
+    client_a = SimpleNamespace(name="client-a", _session=object())
+    client_b = SimpleNamespace(name="client-b", _session=object())
+    clients = {sid_a: client_a, sid_b: client_b}
+    tools_by_sid = {sid_a: ["tool-a"], sid_b: ["tool-b"]}
+    tool_objs = {
+        "tool-a": SimpleNamespace(card=SimpleNamespace(name="search_a", description="A")),
+        "tool-b": SimpleNamespace(card=SimpleNamespace(name="search_b", description="B")),
+    }
+
+    class FakeToolMgr:
+        _tools = tool_objs
+
+        def get_mcp_server_ids(self, name: str) -> list[str]:
+            return [sid_a, sid_b] if name == "shared" else []
 
         def get_mcp_client(self, sid: str):
-            return client_a if sid == sid_a else client_b
+            return clients.get(sid)
 
-        def get_mcp_tool_ids(self, sid: str):
-            return ["t_a"] if sid == sid_a else ["t_b"]
+        def get_mcp_tool_ids(self, sid: str) -> list[str]:
+            return tools_by_sid.get(sid, [])
 
-    fake_mgr = _FakeToolMgr()
+    fake_mgr = FakeToolMgr()
     monkeypatch.setattr(mcp_apps, "_tool_manager", lambda: fake_mgr)
-    monkeypatch.setattr(mcp_apps, "_session_of", lambda c: c._session)
 
     from openjiuwen.core.runner import Runner
 
     fake_registry = SimpleNamespace(tool=lambda: fake_mgr)
     monkeypatch.setattr(Runner.resource_mgr, "_resource_registry", fake_registry, raising=False)
 
-    monkeypatch.setattr(TenantContext, "current_tenant_key", staticmethod(lambda: "org-b:user-2"))
-    assert mcp_apps._live_client("reports") is client_b
-    assert mcp_registry.get_mcp_tools("reports") == [{"name": "tool_b", "description": "B"}]
+    with TenantContext.scoped("tenant-a"):
+        assert mcp_apps._live_client("shared") is client_a
+        assert [t["name"] for t in mcp_registry.get_mcp_tools("shared")] == ["search_a"]
+
+    with TenantContext.scoped("tenant-b"):
+        assert mcp_apps._live_client("shared") is client_b
+        assert [t["name"] for t in mcp_registry.get_mcp_tools("shared")] == ["search_b"]
+
+    TenantContext.clear()
+    assert mcp_apps._live_client("shared") is None
+    assert mcp_registry.get_mcp_tools("shared") == []

@@ -196,3 +196,8 @@ class TenantContext:
         _TENANT_GROUP_ID_CV.set("")
         _TENANT_BOT_ID_CV.set("")
         _TENANT_USER_ID_CV.set("")
+
+
+from jiuwenswarm.common.external_providers import register as _register_provider  # noqa: E402
+
+_register_provider("tenant_context", TenantContext)

@@ -12,7 +12,8 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlparse
 
@@ -20,7 +21,8 @@ from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpServerConfig
 
 from jiuwenswarm.common.config import coerce_config_bool, get_mcp_server_config
-from jiuwenswarm.common.external_providers import provider
+from jiuwenswarm.common.edition import is_enterprise
+from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
 
 _HTTP_MCP_TRANSPORTS = frozenset({"sse", "http", "streamable-http", "streamable_http"})
 
@@ -308,10 +310,10 @@ def build_mcp_server_config(
             payload["params"] = params
 
     owner = mcp_owner_prefix()
-    if owner:
-        payload["server_id"] = _stable_mcp_server_id(server_id_scope or "jiuwenswarm", name, payload)
-    elif server_id_scope and "server_id" not in payload:
-        payload["server_id"] = _stable_mcp_server_id(server_id_scope, name, payload)
+    if "server_id" not in payload and (owner or server_id_scope):
+        payload["server_id"] = _stable_mcp_server_id(
+            server_id_scope or "jiuwenswarm", name, payload
+        )
 
     return McpServerConfig(**payload)
 
@@ -1146,14 +1148,46 @@ async def prewarm_connected_mcps(
         return False if report_status else None
 
 
-def mcp_owner_prefix() -> str:
-    """Return a deterministic tenant prefix for MCP server IDs in multi-tenant mode."""
-    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+_TENANT_SERVER_ID_PREFIX = "tenant_"
 
-    owner = TenantContext.current_tenant_key()
+
+@lru_cache(maxsize=256)
+def _tenant_prefix_for_key(owner: str) -> str:
+    return (
+        f"{_TENANT_SERVER_ID_PREFIX}"
+        f"{hashlib.sha256(owner.encode()).hexdigest()[:20]}_"
+    )
+
+
+def mcp_owner_prefix() -> str:
+    """Return a deterministic tenant prefix for MCP server IDs in enterprise mode."""
+    if not is_enterprise():
+        return ""
+    try:
+        tenant_ctx = provider("tenant_context")
+    except ExternalProviderUnregistered:
+        return ""
+    owner = tenant_ctx.current_tenant_key()
     if not owner:
         return ""
-    return "tenant_" + hashlib.sha256(owner.encode()).hexdigest()[:20] + "_"
+    return _tenant_prefix_for_key(str(owner))
+
+
+def filter_mcp_server_ids_for_current_tenant(server_ids: Iterable[Any]) -> list[Any]:
+    """Filter ToolMgr MCP server IDs to the active enterprise tenant.
+
+    In enterprise mode with a bound tenant, keep only IDs carrying that
+    tenant's prefix. When no tenant is bound, exclude tenant-prefixed IDs
+    (fail-closed) while retaining unprefixed single-tenant IDs.
+    """
+    owner = mcp_owner_prefix()
+    if owner:
+        return [sid for sid in server_ids if str(sid).startswith(owner)]
+    return [
+        sid
+        for sid in server_ids
+        if not str(sid).startswith(_TENANT_SERVER_ID_PREFIX)
+    ]
 
 
 def _stable_mcp_server_id(scope: str, name: str, payload: dict[str, Any]) -> str:
@@ -1183,6 +1217,7 @@ __all__ = [
     "build_enabled_mcp_server_configs",
     "build_mcp_credential_resolver",
     "build_mcp_server_config",
+    "filter_mcp_server_ids_for_current_tenant",
     "mcp_owner_prefix",
     "resolve_connectors",
     "classify_probe_failure",
