@@ -1045,7 +1045,7 @@ async def _build_agent_template_list_card(
         "category": manifest_card.category,
         "tags": list(manifest_card.tags),
         "source": source,
-        "avatar": _resolve_package_avatar(pkg_dir, {"avatar": manifest_card.avatar}),
+        "avatar": resolve_package_avatar_url(manifest_card.avatar, package_dir=pkg_dir),
     }
     card["installed"] = bool(marketplace.get("installed", False)) if marketplace is not None else False
     card["connection_state"] = _connection_state(manifest_card.connectors, installed=bool(card["installed"]))
@@ -1113,7 +1113,9 @@ def _build_show_card(
         "source": public_source,
         "editable": public_source == "local",
         "update_time": _plugin_update_time(pkg_dir, manifest, marketplace),
-        "avatar": _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
+        "avatar": resolve_package_avatar_url(manifest.get("avatar"), package_dir=pkg_dir)
+        if package_type == "agent_template"
+        else _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
         "version": version if isinstance(version, str) else "",
         "details": details,
         "tags": tags if isinstance(tags, list) else [],
@@ -3001,6 +3003,10 @@ async def list_agent_templates_with_hub(
     cards = await _list_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, params, hub_port=hub_port, downloader=downloader
     )
+    for card in cards:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
     return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_template", cards))
 
 
@@ -3755,9 +3761,14 @@ async def show_agent_template_with_hub(
         return None
     if not _package_allowed("agent_template", name):
         return None
-    return await _show_equipment_with_hub(
+    card = await _show_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, name, hub_port=hub_port, downloader=downloader
     )
+    if card is not None:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
+    return card
 
 
 async def show_plugin_package_with_hub(

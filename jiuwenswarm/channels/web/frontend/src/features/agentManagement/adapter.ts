@@ -181,7 +181,7 @@ export function normalizeAgentTemplateListItem(raw: RawAgentTemplateListItem, lo
     ...(typeof raw.enabled === 'boolean' ? { enabled: raw.enabled } : {}),
     ...(typeof raw.updateAvailable === 'boolean' ? { updateAvailable: raw.updateAvailable } : {}),
     tags: normalizeTags(raw.tags, locale),
-    avatarUrl: raw.avatar ? raw.avatar : null,
+    avatarUrl: normalizeAvatarUrl(raw.avatar),
     ...(typeof raw.version === 'string' && raw.version ? { version: raw.version } : {}),
     ...(raw.teamCompatible
       ? {
