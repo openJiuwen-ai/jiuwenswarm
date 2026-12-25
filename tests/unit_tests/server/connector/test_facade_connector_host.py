@@ -126,7 +126,7 @@ async def test_load_enterprise_config_applies_connector_source_slot(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_load_enterprise_config_ignores_extension_skill_sources(monkeypatch):
-    """扩展配置里的 skill_sources 不应用，也不清空已有注册表。"""
+    """扩展配置里的 skill_sources 不应用。技能源槽位缺失时清空注册表。"""
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         JiuWenSwarmDeepAdapter,
     )
@@ -141,6 +141,7 @@ async def test_load_enterprise_config_ignores_extension_skill_sources(monkeypatc
     loaded = SimpleNamespace(
         extension_config=[{"custom_config": {"skill_sources": [{"source_id": "from-extension"}]}}],
         source_config=[{"kind": "skill", "enabled": True, "source_entry": entry}],
+        template_ref={"source_config": ["corp-hub"]},
         models=None,
         embedding=None,
         mcp=None,
@@ -155,8 +156,11 @@ async def test_load_enterprise_config_ignores_extension_skill_sources(monkeypatc
 
     skill_manager.apply_skill_source_configs.reset_mock()
     loaded.source_config = None
+    loaded.template_ref = {"default_model": ["m1"]}
     await adapter._load_enterprise_config(None, base={})
-    skill_manager.apply_skill_source_configs.assert_not_awaited()
+    skill_manager.apply_skill_source_configs.assert_awaited_once_with(
+        [{"custom_config": {"skill_sources": []}}]
+    )
 
 
 @pytest.mark.asyncio
