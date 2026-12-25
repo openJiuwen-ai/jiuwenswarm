@@ -114,11 +114,19 @@ def parse_raw_message(raw: str | bytes) -> AgentRequest | dict[str, Any]:
     """
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return encode_json_parse_error_wire(
             request_id="",
             channel_id="",
             message=f"JSON 解析失败: {exc}",
+        )
+    if not isinstance(data, dict):
+        # Non-object payloads have no legacy fields to read; continuing would raise
+        # AttributeError (list/int/str) or UnboundLocalError (null) at ``data.get``.
+        return encode_json_parse_error_wire(
+            request_id="",
+            channel_id="",
+            message=f"JSON 解析失败: 顶层必须是 JSON 对象，实际为 {type(data).__name__}",
         )
     try:
         env = E2AEnvelope.from_dict(data)
