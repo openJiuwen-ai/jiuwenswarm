@@ -24,8 +24,8 @@ from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpServerConfig
 
 from jiuwenswarm.common.config import coerce_config_bool, get_mcp_server_config
-from jiuwenswarm.common.edition import is_enterprise
-from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
+from jiuwenswarm.common.edition import current_tenant_key, is_enterprise
+from jiuwenswarm.common.external_providers import provider
 
 _HTTP_MCP_TRANSPORTS = frozenset({"sse", "http", "streamable-http", "streamable_http"})
 
@@ -1279,11 +1279,7 @@ def mcp_owner_prefix() -> str:
     """Return a deterministic tenant prefix for MCP server IDs in enterprise mode."""
     if not is_enterprise():
         return ""
-    try:
-        tenant_ctx = provider("tenant_context")
-    except ExternalProviderUnregistered:
-        return ""
-    owner = tenant_ctx.current_tenant_key()
+    owner = current_tenant_key()
     if not owner:
         return ""
     return _tenant_prefix_for_key(str(owner))
