@@ -322,7 +322,9 @@ async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any
     if context.worker_base_spec is not None and request is None:
         return
     try:
+        from jiuwenswarm.agents.swarm import registry
         from jiuwenswarm.agents.swarm.config import resolve_team_equipment
+        from jiuwenswarm.common.permission_mode import project_permission_profile
         from jiuwenswarm.common.request_identity import web_routing_identity
         from jiuwenswarm.agents.harness.team import get_team_manager
 
@@ -339,6 +341,13 @@ async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any
             agent_group_name=DESIGNER_AGENT_GROUP,
             request=request,
         )
+        # [TODO] Design workers need full access until SwarmFlow's TeamWorkerBackend
+        # can resume single-shot workers after approval. Keep always-on guards.
+        for member in worker_spec.agents.values():
+            for rail in getattr(member, "rails", ()):
+                if rail.type == registry.PERMISSION_INTERRUPT:
+                    permissions = rail.params["permissions_config"]
+                    rail.params["permissions_config"] = project_permission_profile(permissions, "full_access")
         context.worker_base_spec = (
             worker_spec.agents.get("teammate") or worker_spec.agents.get("leader")
         )

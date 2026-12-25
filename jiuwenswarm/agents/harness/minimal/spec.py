@@ -1,6 +1,7 @@
 """Build a Minimal DeepAgentSpec without a Code or Work capability bundle."""
 from __future__ import annotations
 
+from functools import cache
 from typing import Any
 
 from openjiuwen.harness.schema.deep_agent_spec import (
@@ -13,6 +14,8 @@ from jiuwenswarm.agents.harness.minimal.prompt import SYSTEM_PROMPT
 
 TOOLS_PROVIDER = "jiuwenswarm.minimal.tools"
 RAILS_PROVIDER = "jiuwenswarm.minimal.rails"
+_TOOL_DECLARATION = BuiltinToolSpec(type=TOOLS_PROVIDER)
+_RAIL_DECLARATION = RailSpec(type=RAILS_PROVIDER)
 
 
 def _tools(_params: dict[str, Any], context: Any) -> list[Any]:
@@ -23,21 +26,27 @@ def _rails(_params: dict[str, Any], context: Any) -> list[Any]:
     return list(context.extras[RAILS_PROVIDER])
 
 
+@cache
+def register_minimal_spec_providers() -> None:
+    """Register process-wide provider declarations before a session is built."""
+    register_tool_provider(TOOLS_PROVIDER, _tools)
+    register_rail_provider(RAILS_PROVIDER, _rails)
+
+
 def build_minimal_spec(
     *, model: Any, card: Any, sys_operation: SysOperationSpec,
     cwd: str, context_engine_config: Any, kv_cache_affinity_config: Any = None,
     max_iterations: int | None = None,
 ) -> DeepAgentSpec:
     """Keep the same explicit capabilities on creation and configuration reload."""
-    register_tool_provider(TOOLS_PROVIDER, _tools)
-    register_rail_provider(RAILS_PROVIDER, _rails)
+    register_minimal_spec_providers()
     return DeepAgentSpec(
         model=ModelSpec(model_client_config=model.model_client_config,
                         model_request_config=model.model_config),
         card=card,
         system_prompt=SYSTEM_PROMPT,
-        tools=[BuiltinToolSpec(type=TOOLS_PROVIDER)],
-        rails=[RailSpec(type=RAILS_PROVIDER)],
+        tools=[_TOOL_DECLARATION.model_copy(update={"params": {}})],
+        rails=[_RAIL_DECLARATION.model_copy(update={"params": {}})],
         workspace=WorkspaceSpec(root_path=cwd, language="en"),
         cwd=cwd, project_root=cwd, sys_operation=sys_operation,
         language="en", skills=[], subagents=[], mcps=[],

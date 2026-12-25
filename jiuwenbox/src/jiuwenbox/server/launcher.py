@@ -222,9 +222,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cleanup-orphans",
         action="store_true",
         help=(
-            "Delete leftover jiuwenbox veth interfaces (jwbH*/jwbS*) and "
-            "named netns (jbx-*) then exit. Used after an ungraceful stop "
-            "(SIGKILL / OOM / stop timeout) and by systemd ExecStopPost."
+            "Delete leftover jiuwenbox veth interfaces (jwbH*/jwbS*), "
+            "named netns (jbx-*), and sandbox cgroup dirs, then exit. "
+            "Used after an ungraceful stop (SIGKILL / OOM / stop timeout) "
+            "and by systemd ExecStopPost."
         ),
     )
     return parser
@@ -277,6 +278,12 @@ def _cleanup_orphans_best_effort(reason: str) -> None:
         cleanup_orphaned_uplinks(reason=reason)
     except Exception:  # noqa: BLE001
         logger.exception("[launcher] orphan network cleanup (%s) failed", reason)
+    try:
+        from jiuwenbox.supervisor.cgroup import cleanup_orphaned_cgroups
+
+        cleanup_orphaned_cgroups(reason=reason)
+    except Exception:  # noqa: BLE001
+        logger.exception("[launcher] orphan cgroup cleanup (%s) failed", reason)
 
 
 def _set_parent_death_signal(signum: int, parent_pid: int) -> None:
@@ -377,6 +384,7 @@ def _die_with_parent() -> None:
 def build_worker_env(index: int, count: int, base_port: int, source: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for one worker. Pool size is split so the group total stays put."""
     from jiuwenbox.server.worker_router import split_count
+    from jiuwenbox.server.workspace import JIUWENBOX_HOME, resolve_jiuwenbox_home
 
     env = dict(os.environ if source is None else source)
     env["JIUWENBOX_WORKERS"] = "1"
@@ -384,12 +392,8 @@ def build_worker_env(index: int, count: int, base_port: int, source: dict[str, s
     env[ENV_LISTEN] = f"http://127.0.0.1:{base_port + index}"
     env[ENV_NO_SUPERVISOR] = "1"
     env["JIUWENBOX_SKIP_ORPHAN_NET_CLEANUP"] = "1"
-    root = env.get("JIUWENBOX_HOME", "").strip()
-    if not root:
-        from jiuwenbox.server.workspace import _effective_user_home
-
-        root = str(_effective_user_home() / ".jiuwenbox")
-    env["JIUWENBOX_HOME"] = str(Path(root) / "workers" / str(index))
+    root = JIUWENBOX_HOME if source is None else resolve_jiuwenbox_home(source)
+    env["JIUWENBOX_HOME"] = str(root / "workers" / str(index))
     for name in ("JIUWENBOX_WARM_POOL", "JIUWENBOX_WARM_POOL_WORKERS"):
         raw = env.get(name, "").strip()
         if not raw:
@@ -718,9 +722,11 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(level=log_level)
 
     if args.cleanup_orphans:
+        from jiuwenbox.supervisor.cgroup import cleanup_orphaned_cgroups
         from jiuwenbox.supervisor.network import cleanup_orphaned_uplinks
 
         cleanup_orphaned_uplinks(reason="cli")
+        cleanup_orphaned_cgroups(reason="cli")
         return 0
 
     # 启动期错误报告 (URI 解析 / uvicorn 导入 / UDS 文件冲突) 走 logger.error,

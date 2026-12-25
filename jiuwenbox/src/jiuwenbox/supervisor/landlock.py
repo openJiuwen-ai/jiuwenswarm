@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import ctypes
 import json
 
@@ -31,8 +32,8 @@ def detect_landlock_abi() -> int:
     return max(result, 0)
 
 
-def encode_landlock_payload(policy: SecurityPolicy) -> str:
-    """Build a compact payload consumed by the in-sandbox Landlock launcher."""
+def _collect_landlock_payload(policy: SecurityPolicy) -> dict[str, object]:
+    """Collect the Landlock allowlist for ``policy`` before wire encoding."""
     read_only = list(policy.filesystem_policy.read_only)
     read_write = list(policy.filesystem_policy.read_write)
     for directory in policy.filesystem_policy.directories:
@@ -77,11 +78,45 @@ def encode_landlock_payload(policy: SecurityPolicy) -> str:
     # ``device`` is rejected at sandbox creation time so the allowlist
     # below cannot be widened from the outside.
 
-    payload = {
+    return {
         "compatibility": policy.landlock.compatibility,
         "read_only": _dedupe(read_only),
         "read_write": _dedupe(read_write),
     }
+
+
+# Compact cold-path wire format. The launcher parses this with the builtin
+# ``binascii`` helper without importing json/base64 (and through json, re)
+# before its ready marker is written. Old launchers only ever saw the JSON
+# base64 form below, so the public helpers retain that format.
+_LAUNCHER_PAYLOAD_MAGIC = b"JWL1"
+
+
+def _pack_payload_string(value: str) -> bytes:
+    encoded = value.encode("utf-8", "surrogateescape")
+    return len(encoded).to_bytes(4, "big") + encoded
+
+
+def encode_landlock_launcher_payload(policy: SecurityPolicy) -> str:
+    """Encode the launcher argument in the compact binary wire format."""
+    payload = _collect_landlock_payload(policy)
+    read_only = list(payload["read_only"])
+    read_write = list(payload["read_write"])
+    compatibility = str(payload["compatibility"])
+    raw = bytearray(_LAUNCHER_PAYLOAD_MAGIC)
+    raw.extend(_pack_payload_string(compatibility))
+    raw.extend(len(read_only).to_bytes(4, "big"))
+    for path in read_only:
+        raw.extend(_pack_payload_string(str(path)))
+    raw.extend(len(read_write).to_bytes(4, "big"))
+    for path in read_write:
+        raw.extend(_pack_payload_string(str(path)))
+    return binascii.b2a_base64(bytes(raw), newline=False).decode("ascii")
+
+
+def encode_landlock_payload(policy: SecurityPolicy) -> str:
+    """Build the JSON/base64 payload consumed by the in-sandbox launcher."""
+    payload = _collect_landlock_payload(policy)
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode()
 

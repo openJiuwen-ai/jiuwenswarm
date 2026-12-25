@@ -23,7 +23,6 @@ export const dropdownRule = component('Dropdown', {
   icon: token(...WEBUI_ICON_NAMES),
   autoFocus: bool,
   destroyOnHidden: bool,
-  styles: object({ root: object({ width: { kind: 'number', min: 0, max: 4096 } }) }),
 }, {
   required: ['items'], allowChildren: true,
   content: { prop: 'items', children: 'label' },

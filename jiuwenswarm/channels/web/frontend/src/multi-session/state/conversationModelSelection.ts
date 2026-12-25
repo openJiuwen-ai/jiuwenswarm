@@ -8,15 +8,34 @@ export function supportsMultiModelCollaboration(mode: string | undefined, cronId
   );
 }
 
+export function isModelGroupMoaToggleVisible(settings: {
+  mode?: string;
+  selectedModelSelection?: ModelSelection | null;
+  cronId?: string | null;
+}): boolean {
+  return supportsMultiModelCollaboration(settings.mode, settings.cronId)
+    && settings.selectedModelSelection?.type === 'model_group'
+    && Boolean(settings.selectedModelSelection.id);
+}
+
 export function buildConversationModelPayload(settings: {
   mode?: string;
   selectedModelName: string | null;
   selectedModelSelection?: ModelSelection | null;
   cronId?: string | null;
-}): { model_name?: string; model_selection?: ModelSelection } {
-  return settings.selectedModelSelection?.id
-    ? { model_selection: { ...settings.selectedModelSelection } }
-    : settings.selectedModelName
-      ? { model_name: settings.selectedModelName }
-      : {};
+  moaModelEnabled?: boolean;
+}): { model_name?: string; model_selection?: ModelSelection; moa_model_enabled?: boolean } {
+  const payload: { model_name?: string; model_selection?: ModelSelection; moa_model_enabled?: boolean } =
+    settings.selectedModelSelection?.id
+      ? { model_selection: { ...settings.selectedModelSelection } }
+      : settings.selectedModelName
+        ? { model_name: settings.selectedModelName }
+        : {};
+  if (
+    typeof settings.moaModelEnabled === 'boolean'
+    && isModelGroupMoaToggleVisible(settings)
+  ) {
+    payload.moa_model_enabled = settings.moaModelEnabled;
+  }
+  return payload;
 }

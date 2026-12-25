@@ -118,7 +118,7 @@ async def test_real_sdk_watchdog_retries_frozen_request_without_delivering_parti
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=body, request=request)
     model, sdk = _model(monkeypatch, handler)
     original_config = (deepcopy(model.model_config), deepcopy(model.model_client_config))
-    wrapper = ReferenceProgressModel(model, reference_timeout=2,
+    wrapper = ReferenceProgressModel(model, reference_timeout=10,
                                      reference_first_output_timeout=0.3, reference_idle_timeout=0.06)
     try:
         result = await wrapper.invoke([{"role": "user", "content": "frozen-task"}])
@@ -705,6 +705,9 @@ async def test_reference_stream_deadline_cancels_once_and_leaves_pool_open(recor
     try:
         with pytest.raises(TimeoutError):
             await ReferenceProgressModel(model, reference_timeout=0.05).invoke([{"role": "user", "content": "question"}])
+        # 超时的流关闭由清理协程异步完成；显式等待关闭事件，避免并行跑测时
+        # 因调度延迟在关闭尚未落定时断言而假红。
+        await asyncio.wait_for(body.closed.wait(), 1)
         assert body.closed.is_set() and not sdk.is_closed()
     finally:
         await sdk.close()

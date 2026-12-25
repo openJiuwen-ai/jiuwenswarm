@@ -29,7 +29,7 @@ from agent_gateway.common.mode_matrix import is_code_profile_mode, is_team_mode,
 from filelock import AsyncFileLock, FileLock, Timeout
 
 from jiuwenswarm.common.paths import get_runtime_state_dir
-from jiuwenswarm.common.utils import get_deepagent_todo_dir
+from jiuwenswarm.common.paths import get_deepagent_todo_dir
 
 _TODO_SNAPSHOT_LOCK_TIMEOUT = 0.25
 
@@ -59,7 +59,7 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
 
     Accepts OpenJiuWen ``TodoItem`` objects or raw ``todo.json`` dicts.
     Cancelled items are kept with status ``cancelled``; deleted items are
-    omitted.
+    omitted. Task descriptions are preserved for live updates and history restore.
     """
     formatted: list[dict[str, Any]] = []
     for item in todos_data:
@@ -75,6 +75,7 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
             if todo_id is None or todo_id == "":
                 continue
             content = item.get("content") if isinstance(item.get("content"), str) else ""
+            description = item.get("description")
             active_form = item.get("activeForm")
             if not isinstance(active_form, str):
                 active_form = content
@@ -82,6 +83,7 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
                 {
                     "id": str(todo_id),
                     "content": content,
+                    "description": description if isinstance(description, str) else "",
                     "activeForm": active_form,
                     "status": _STATUS_TO_FRONTEND.get(status_key, "pending"),
                 }
@@ -97,6 +99,7 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
         if todo_id is None or todo_id == "":
             continue
         content = getattr(item, "content", "") or ""
+        description = getattr(item, "description", None)
         active_form = getattr(item, "activeForm", None)
         if not isinstance(active_form, str):
             active_form = content if isinstance(content, str) else ""
@@ -105,6 +108,7 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
             {
                 "id": str(todo_id),
                 "content": content if isinstance(content, str) else "",
+                "description": description if isinstance(description, str) else "",
                 "activeForm": active_form,
                 "status": _STATUS_TO_FRONTEND.get(status_value, "pending"),
             }

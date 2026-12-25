@@ -102,6 +102,118 @@ test('release notifications keep the packaging date separate from the latest pub
   });
 });
 
+for (const [language, expected] of [
+  ['zh', '配置文件：config/config-gateway\\.yaml'],
+  ['en', 'Config file: config/config-gateway\\.yaml'],
+]) {
+  test(`shows the active gateway config file hint in ${language}`, async () => {
+    await withPanel({ current_version: '0.2.10' }, language, container => {
+      const hint = container.querySelector('[data-testid="update-panel-config-hint"]');
+      assert.ok(hint);
+      assert.match(hint.textContent, new RegExp(expected));
+    });
+  });
+}
+
+test('manual update check refreshes the displayed update source config and restore defaults resets it', async () => {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  let confCalls = 0;
+  let activeUrl = 'https://api.gitcode.com/api/v5/repos/openJiuwen/jiuwenswarm/releases/latest';
+  const request = async method => {
+    if (method === 'updater.get_status') {
+      return { current_version: '0.2.10', state: 'idle', platform_supported: true };
+    }
+    if (method === 'updater.get_conf') {
+      confCalls += 1;
+      return { release_api_type: 'gitcode', release_api_url: activeUrl };
+    }
+    if (method === 'updater.check') {
+      return { current_version: '0.2.10', state: 'up_to_date', platform_supported: true };
+    }
+    if (method === 'updater.reset_source') {
+      activeUrl = 'https://api.gitcode.com/api/v5/repos/openJiuwen/jiuwenswarm/releases/latest';
+      return { release_api_type: 'gitcode', release_api_url: activeUrl };
+    }
+    return {};
+  };
+  try {
+    await act(async () => {
+      await i18n.changeLanguage('zh');
+      root.render(createElement(UpdatePanel, { isConnected: true, request }));
+    });
+    const urlInput = () => container.querySelector('[data-testid="update-panel-config-card-input"][data-variant="release_api_url"]');
+    assert.equal(urlInput().value, activeUrl);
+    assert.equal(confCalls, 1);
+
+    // Simulate user editing config/config-gateway.yaml on disk and clicking "Check for updates".
+    activeUrl = 'https://api.gitcode.com/api/v5/repos/yushi-Icy/release-test/releases/latest';
+    await act(async () => {
+      container.querySelector('[data-testid="update-panel-check-btn"]').click();
+    });
+    assert.equal(confCalls, 2);
+    assert.equal(urlInput().value, 'https://api.gitcode.com/api/v5/repos/yushi-Icy/release-test/releases/latest');
+
+    // Clicking "Restore Default Source" resets the displayed URL back to default.
+    await act(async () => {
+      container.querySelector('[data-testid="update-panel-restore-defaults-btn"]').click();
+    });
+    assert.equal(urlInput().value, 'https://api.gitcode.com/api/v5/repos/openJiuwen/jiuwenswarm/releases/latest');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test('manual update check preserves config refresh error when check succeeds and preserves check error when both fail', async () => {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  let confCalls = 0;
+  let checkPayload = { current_version: '0.2.10', state: 'up_to_date', platform_supported: true, error: '' };
+  const request = async method => {
+    if (method === 'updater.get_status') {
+      return { current_version: '0.2.10', state: 'idle', platform_supported: true };
+    }
+    if (method === 'updater.get_conf') {
+      confCalls += 1;
+      if (confCalls === 1) {
+        return { release_api_type: 'gitcode', release_api_url: 'https://example.test/latest' };
+      }
+      throw new Error('config fetch failed');
+    }
+    if (method === 'updater.check') {
+      return checkPayload;
+    }
+    return {};
+  };
+  try {
+    await act(async () => {
+      await i18n.changeLanguage('zh');
+      root.render(createElement(UpdatePanel, { isConnected: true, request }));
+    });
+    const errorBanner = () => container.querySelector('[data-testid="update-panel-error"]');
+    assert.equal(errorBanner(), null);
+
+    // Check succeeds, config refresh fails -> config error must surface instead of being overwritten with null.
+    await act(async () => {
+      container.querySelector('[data-testid="update-panel-check-btn"]').click();
+    });
+    assert.equal(errorBanner().textContent, 'config fetch failed');
+
+    // Check returns an error and config refresh also fails -> check error takes precedence.
+    checkPayload = { current_version: '0.2.10', state: 'error', platform_supported: true, error: 'check failed' };
+    await act(async () => {
+      container.querySelector('[data-testid="update-panel-check-btn"]').click();
+    });
+    assert.equal(errorBanner().textContent, 'check failed');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 
 test('desktop install stays busy until the original request fails or the app restarts', async t => {
   const downloaded = {

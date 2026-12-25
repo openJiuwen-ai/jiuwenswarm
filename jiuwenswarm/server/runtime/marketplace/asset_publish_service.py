@@ -337,7 +337,10 @@ class AssetPublishService:
                 "outcome_unknown": exc.outcome_unknown,
                 "retry_after": exc.retry_after,
             }
-            if exc.message:
+            if exc.detail_key:
+                error["detail_key"] = exc.detail_key
+                error["detail_params"] = exc.detail_params
+            elif exc.message:
                 error["message"] = exc.message
             self._store.finish(
                 scope,

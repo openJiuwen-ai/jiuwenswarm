@@ -1,0 +1,225 @@
+# 只定义逻辑模块、职责与父子关系；代码范围与文档关联由源文档 modules/files 维护，总索引自动展示。
+# 历史路径不据目录推断为逻辑模块，未核实的旧声明在总索引中保留并标为待映射。
+
+version: 1
+repository: jiuwenswarm
+imports:
+  agent-core: ../../../../agent-core/.agents/agent-docs/architecture/MODULES.yaml
+modules:
+  channel-access:
+    name: channel-access
+    description: 多入口请求接入、会话路由和消息交付的逻辑聚合；覆盖已登记 Web、TUI、小艺渠道及 Gateway 接缝。
+    parent: null
+  agent-harness:
+    name: agent-harness
+    description: 应用侧 Agent 模式、策略与能力装配。
+    parent: agent-runtime
+  code-agent:
+    name: code-agent
+    description: 面向编码任务的 Agent 行为与多模态工具装配。
+    parent: agent-harness
+  heartbeat:
+    name: heartbeat
+    description: 绑定既有会话的后台续做、心跳任务及执行准入；由 AgentServer 统一调度并供 Work、Code 和 Team 挂载。
+    parent: agent-server
+  tool-discovery:
+    name: tool-discovery
+    description: 工具发现、渐进式披露与语言一致性。
+    parent: agent-harness
+  cron:
+    name: cron
+    description: 独立定时任务的工具入口、计划与路由数据、Gateway 命令及回执契约；与绑定既有会话的 Heartbeat 续做分离。
+    parent: null
+  team-agent:
+    name: team-agent
+    description: 面向团队协作的应用侧 Agent 装配。
+    parent: agent-harness
+  tui:
+    name: tui
+    description: 终端交互、工作流展示和人机回复。
+    parent: channel-access
+  web-channel:
+    name: web-channel
+    description: Web 入口的会话交互和请求接入。
+    parent: channel-access
+  web-ui:
+    name: web-ui
+    description: Web 界面、导航和状态呈现。
+    parent: web-channel
+  app-plugin-sdk:
+    name: app-plugin-sdk
+    description: 已有应用扩展 SDK 的本仓兼容导出与接入契约，覆盖应用插件、技能源和连接器源接口；Gateway 公共 SDK 定义与加载管理实现由 agent-gateway 维护，不承接 V2 或 Agent 运行插件契约。
+    parent: null
+  web-gateway:
+    name: web-gateway
+    description: Web 会话管理向后端运行服务的路由。
+    parent: channel-access
+  jiuwenmate:
+    name: jiuwenmate
+    description: JiuwenMate 同事、会话、消息和业务入口。
+    parent: null
+  observability:
+    name: observability
+    description: 运行轨迹、观测数据及其读取和导出。
+    parent: null
+  agent-server:
+    name: agent-server
+    description: 对外 Agent 服务接口、服务控制面与执行入口，以及 Worker 和服务生命周期管理；通过公共 AgentRuntime 承接运行与会话请求。
+    parent: null
+  agent-runtime:
+    name: agent-runtime
+    description: 与传输无关的公共 Agent 运行入口、执行生命周期和模型适配，供 AgentServer、Process CLI 等宿主复用；插件能力装配由 agent-harness 及其子模块承接。
+    parent: null
+  session-management:
+    name: session-management
+    description: 应用会话的身份、项目绑定、状态查询、任务队列和取消语义。
+    parent: agent-runtime
+  skill-management:
+    name: skill-management
+    description: 技能安装、更新、卸载和入口校验。
+    parent: agent-server
+  worker-dispatch:
+    name: worker-dispatch
+    description: 服务 Worker 的派发、容量和收尾。
+    parent: agent-server
+  xiaoyi-channel:
+    name: xiaoyi-channel
+    description: 小艺渠道的团队消息接入与交付。
+    parent: channel-access
+  gateway-messaging:
+    name: gateway-messaging
+    description: Gateway 的成员进退与消息分发。
+    parent: channel-access
+  desktop:
+    name: desktop
+    description: Desktop/Electron 桌面入口及宿主能力，包括桌面权限、下载交付、浏览器容器与打包生命周期。
+    parent: channel-access
+  office-integration:
+    parent: null
+    name: office-integration
+    description: Office/WPS 文档应用集成，包括任务窗格、宿主工具执行、桌面接入以及服务端工具合同和文档协作能力。
+  app-market:
+    name: app-market
+    description: 本地应用市场的登记、安装分发和运行生命周期管理，以及市场界面、应用角色和项目绑定等配套能力。
+    parent: null
+  extension-runtime:
+    parent: null
+    name: extension-runtime
+    description: V2 扩展的 Swarm 宿主装配、事件与上下文适配、启动加载及停机清理；通用包解析、依赖规划和发布复用 Core extension-management，已有应用插件和 Agent 运行插件分别登记。
+  extension-webui:
+    name: extension-webui
+    description: V2 扩展界面的渲染协议、实例与槽位管理、前端宿主挂载及交互路由。
+    parent: extension-runtime
+  rea-integration:
+    name: rea-integration
+    description: REA 组件安装配置、平台适配、能力就绪探测与 MCP 集成，以及对应设置界面。
+    parent: null
+  ptc-runtime:
+    description: PTC 执行模式及其进程内 V8 引擎、工具调用桥接、会话接入和模式配置。
+    name: ptc-runtime
+    parent: agent-harness
+  multimodal-duplex:
+    parent: agent-runtime
+    name: multimodal-duplex
+    description: 实时音视频双工会话、模型协议适配与工具调用桥接，以及配套交互界面和模型配置。
+  memory-portal:
+    parent: agent-server
+    description: 记忆管理 Portal 的页面开关、服务绑定、授权链接获取及同源代理接入。
+    name: memory-portal
+  symphony-integration:
+    description: Core Symphony 在 Swarm 中的宿主集成，包括配置与图谱迁移、SkillPack 候选管理及能力编排服务适配。
+    name: symphony-integration
+    parent: agent-runtime
+  sandbox-service:
+    description: Jiuwenbox 沙箱服务的生命周期、隔离执行、文件与命令接口，以及服务部署管理。
+    parent: null
+    name: sandbox-service
+  privacy-proxy:
+    name: privacy-proxy
+    description: 可独立部署的推理 API 隐私代理、路径路由与凭据注入，以及监听、连接和路由生命周期；与沙箱服务共享 Jiuwenbox 宿主和策略读取能力。
+    parent: null
+  daily-report:
+    parent: builtin-skills
+    name: daily-report
+    description: 日报业务数据与待办采集、状态汇总和报告生成。
+  builtin-skills:
+    parent: null
+    name: builtin-skills
+    description: 随产品提供的内置业务技能能力聚合；具体技能按职责登记为子模块。
+  acp-channel:
+    name: acp-channel
+    parent: channel-access
+    description: ACP 客户端接入、初始化协商、会话与流式消息桥接，以及配套启动入口。
+  enterprise-policy:
+    parent: enterprise
+    name: enterprise-policy
+    description: 企业策略模板的读取、校验与生效配置套用，包括执行护栏、高级配置和默认回退。
+  enterprise:
+    parent: agent-server
+    name: enterprise
+    description: 企业版服务能力聚合，包括生效策略、多租户身份上下文与租户运行管理。
+  tenant-management:
+    parent: enterprise
+    name: tenant-management
+    description: 多租户身份上下文、请求绑定与运行策略，以及租户 Agent 资源池的容量和生命周期管理。
+  quota-management:
+    name: quota-management
+    description: 团队与工作区配额的策略匹配、用量占用、写入门禁及删除清理。
+    parent: enterprise
+  enterprise-team:
+    name: enterprise-team
+    description: 企业团队控制面、成员关系、路由绑定及会话实时投递。
+    parent: enterprise
+  language-context:
+    parent: null
+    name: language-context
+    description: 公共语言归一化、用户可见文案翻译与回退，以及请求和会话回合的语言解析、绑定和传递；覆盖个人版与企业版共用逻辑。
+  enterprise-access:
+    name: enterprise-access
+    description: 企业登录与联邦会话、用户面和实例准入、Agent 与 MCP 轮次身份授权的宿主集成。
+    parent: enterprise
+  enterprise-transport:
+    name: enterprise-transport
+    description: 企业内部链路的 mTLS、角色证书、端点绑定与受控传输集成。
+    parent: enterprise
+  enterprise-skills:
+    name: enterprise-skills
+    description: 企业技能源的接入、目录与安装账本，以及企业技能安装卸载和展示集成。
+    parent: enterprise
+  model-management:
+    name: model-management
+    description: 模型资源、供应商与模型组配置、默认模型、调用参数和模型能力开关的管理。
+    parent: agent-server
+  credential-resolution:
+    name: credential-resolution
+    description: 配置凭据字段识别与 exec 引用解析，包括命令参数处理、输出解码、解析缓存及失败状态管理。
+    parent: agent-server
+  protocol-contracts:
+    name: protocol-contracts
+    description: 本地请求方法、消息模型与跨入口及 E2A 边界的协议归一化契约。
+    parent: channel-access
+  mcp-management:
+    name: mcp-management
+    description: MCP 连接器的持久状态、配置与默认清单，以及会话挂载管理。
+    parent: agent-server
+  application-update:
+    name: application-update
+    description: 应用版本识别、更新源元数据获取、版本比较与升级流程管理。
+    parent: null
+  enterprise-language-preferences:
+    name: enterprise-language-preferences
+    description: 企业用户及默认语言偏好的数据库读取、请求 memo 与身份上下文适配；向公共语言能力提供企业偏好来源，不承接公共翻译和个人版 YAML 回退职责。
+    parent: enterprise
+  agent-plugin-runtime:
+    name: agent-plugin-runtime
+    description: 当前原生 Agent 适配链中插件运行服务的注入与契约、Rail 装配、插件挂载替换、失败补偿和资源释放；服务于实际支持的 Work/Code 作用域，复用 Core Harness 包解析与装配，不承接已有应用扩展或
+      V2 扩展包管理。
+    parent: agent-harness
+  work-agent:
+    name: work-agent
+    description: 面向通用工作任务的 Work Agent 模式、提示词与工具能力装配、计划模式及其约束；复用公共 Harness 和 Code 的共享 Rail 机制，保留 Work 自身的能力选择与交互语义。
+    parent: agent-harness
+  process-cli:
+    name: process-cli
+    description: 本地进程渠道的 stdin/stdout JSONL 协议、能力查询、请求与事件交付、唯一终态及退出码边界，以及 Python/TypeScript SDK 接入；通过进程内客户端复用公共 AgentRuntime。
+    parent: channel-access

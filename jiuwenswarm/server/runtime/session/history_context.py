@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import wraps
 import logging
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
 
 from openjiuwen.core.events import SessionContext
 
@@ -23,6 +23,9 @@ from jiuwenswarm.server.runtime.session.model_selection_store import (
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from jiuwenswarm.common.schema.agent import AgentRequest
 
 
 @dataclass(slots=True)
@@ -39,17 +42,55 @@ _RUNTIME: ContextVar[_HistoryScope | None] = ContextVar(
 )
 
 
+def _bind_request_identity(scope: _HistoryScope, request: AgentRequest | None) -> None:
+    """Carry host envelope identity, never query params or target metadata."""
+    if request is None:
+        return
+    if (request.session_id or "default") != scope.session_id:
+        raise ValueError("history request session does not match its active scope")
+    identity = {}
+    for name in ("channel_id", "user_id"):
+        value = getattr(request, name, None)
+        if isinstance(value, str) and value:
+            identity[name] = value
+    if not identity:
+        return
+    previous = scope.context
+    metadata = dict(previous.metadata) if previous is not None else {}
+    for name, value in identity.items():
+        if name in metadata and metadata[name] != value:
+            raise ValueError("history request identity does not match its active scope")
+    scope.context = SessionContext(
+        scope.session_id, cwd=previous.cwd if previous is not None else None,
+        metadata={**metadata, **identity},
+    )
+
+
 @contextmanager
-def history_context_scope(session_id: str, *, request_id: str | None = None) -> Iterator[None]:
-    """Own a request-local context slot and release it on exit or cancellation."""
+def history_context_scope(
+    session_id: str, *, request_id: str | None = None, request: AgentRequest | None = None,
+) -> Iterator[None]:
+    """Own a request-local context slot and release it on exit or cancellation.
+
+    Args:
+        session_id: Session selected by the trusted host request boundary.
+        request_id: Identity of the owning platform request.
+        request: Optional host envelope supplying channel and caller identity.
+            Its params and the target's saved metadata are never identity sources.
+
+    Raises:
+        ValueError: An envelope targets another Session or changes an active owner.
+    """
     existing = _RUNTIME.get()
     if existing is not None and existing.active:
         if existing.session_id == session_id and existing.request_id == request_id:
+            _bind_request_identity(existing, request)
             yield
             return
     # Producer tasks inherit the same request-owned holder. Replacing a
     # ContextVar value inside a child task would not reach the history consumer.
     scope = _HistoryScope(session_id, request_id)
+    _bind_request_identity(scope, request)
     token = _RUNTIME.set(scope)
     try:
         yield
@@ -69,7 +110,7 @@ def history_context_request(method: Callable) -> Callable:
     """Keep one context owner around a complete platform unary request."""
     @wraps(method)
     async def wrapped(adapter, request):
-        with history_context_scope(request.session_id or "default", request_id=request.request_id):
+        with history_context_scope(request.session_id or "default", request_id=request.request_id, request=request):
             return await method(adapter, request)
     return wrapped
 
@@ -78,7 +119,7 @@ def history_context_stream(method: Callable) -> Callable:
     """Keep producer and consumer tasks within one platform request owner."""
     @wraps(method)
     async def wrapped(adapter, request):
-        with history_context_scope(request.session_id or "default", request_id=request.request_id):
+        with history_context_scope(request.session_id or "default", request_id=request.request_id, request=request):
             async with aclosing(method(adapter, request)) as stream:
                 async for chunk in stream:
                     yield chunk

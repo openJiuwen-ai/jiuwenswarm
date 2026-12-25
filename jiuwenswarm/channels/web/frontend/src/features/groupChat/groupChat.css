@@ -409,6 +409,10 @@ button.group-chat-member-row:hover:not(:disabled) { background: var(--color-surf
 .group-chat-subtask-status.is-running small { display: inline; margin: 0; color: inherit; font-size: 9px; }
 @keyframes group-chat-ring-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 .group-chat-subtask-status[data-variant='failed'] svg, .group-chat-subtask-status[data-variant='timed_out'] svg { color: var(--color-feedback-danger); }
+.group-chat-execution-heading .group-chat-task-action { margin-left: auto; flex-shrink: 0; }
+.group-chat-task-action { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--color-border-default); background: var(--color-surface-card); color: var(--color-text-primary); font-size: 12px; line-height: 1.2; cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, opacity .15s; }
+.group-chat-task-action:hover:not(:disabled) { background: var(--color-surface-muted); border-color: var(--color-border-strong, var(--color-border-default)); }
+.group-chat-task-action:disabled { opacity: .5; cursor: not-allowed; }
 .group-chat-no-subtasks { display: flex; justify-content: space-between; gap: 12px; padding: 16px 0 4px; font-size: 12px; color: var(--color-text-secondary); }
 .group-chat-spinning { animation: group-chat-spin 1.2s linear infinite; }
 @keyframes group-chat-spin { to { transform: rotate(360deg); } }

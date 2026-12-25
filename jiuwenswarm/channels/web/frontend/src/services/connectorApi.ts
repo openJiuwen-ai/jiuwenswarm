@@ -387,7 +387,16 @@ export const connectorApi = {
     return fromRawConnect(payload);
   },
   startOAuth: async (name: string): Promise<ConnectorConnectResponse> => {
-    const callbackUrl = window.location.origin;
+    // The loopback OAuth callback route lives on the WebChannel HTTP server,
+    // not on the frontend origin: under the Vite dev server the origin is
+    // localhost:5173 (hostname fails the RFC 8252 loopback check and the dev
+    // server would swallow the redirect into its SPA fallback), and a deployed
+    // domain is not loopback at all. Pin the callback base to the build-time
+    // channel port; only fall back to the origin for bundles that were not
+    // built through vite.config.ts (same-origin production serving).
+    const callbackUrl = typeof __WEB_CHANNEL_PORT__ !== 'undefined'
+      ? `http://127.0.0.1:${__WEB_CHANNEL_PORT__}`
+      : window.location.origin;
     const payload = await webRequest<RawConnectResponse>(
       'mcp.oauth.start',
       { name, callback_url: callbackUrl },

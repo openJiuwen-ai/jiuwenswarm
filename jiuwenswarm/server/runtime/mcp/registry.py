@@ -15,11 +15,13 @@ import os
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
 
 from jiuwenswarm.server.runtime.mcp.paths import (
     has_skill_file as _has_skill_file,
     load_json,
+    package_roots as _ordered_package_roots,
+    resolve_mcp_workspace_dir,
 )
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
     McpPackageManifest,
@@ -123,11 +125,12 @@ class McpRegistryError(ValueError):
 # NAME_MAX (255 bytes) minus the longest suffix we append: "<name>.json"
 # for credential files. Other uses are bare path components.
 _CUSTOM_MCP_NAME_MAX_BYTES = 255 - len(".json")
-_INVALID_NAME_CHARS = frozenset("/\\:\0")
+_PATH_UNSAFE_CHARS = frozenset("/\\:\0")
+_INVALID_NAME_CHARS = _PATH_UNSAFE_CHARS | {":"}
 
 
-def _validate_custom_name(name: str) -> str:
-    """Normalize a custom MCP name and reject names unsafe as a path component."""
+def validate_mcp_name_path(name: str) -> str:
+    """Reject names unsafe as a single filesystem path component."""
     n = str(name or "").strip()
     if not n:
         raise ValueError("mcp name is required")
@@ -137,7 +140,15 @@ def _validate_custom_name(name: str) -> str:
         raise ValueError("mcp name must be valid UTF-8") from exc
     if len(encoded) > _CUSTOM_MCP_NAME_MAX_BYTES:
         raise ValueError(f"mcp name must be at most {_CUSTOM_MCP_NAME_MAX_BYTES} bytes")
-    if n in {".", ".."} or any(char in n for char in _INVALID_NAME_CHARS):
+    if n in {".", ".."} or any(char in n for char in _PATH_UNSAFE_CHARS):
+        raise ValueError("mcp name contains invalid path characters")
+    return n
+
+
+def _validate_custom_name(name: str) -> str:
+    """Normalize a custom MCP name and reject names unsafe as a path component."""
+    n = validate_mcp_name_path(name)
+    if any(char in n for char in _INVALID_NAME_CHARS):
         raise ValueError("mcp name contains invalid path characters")
     return n
 
@@ -154,7 +165,7 @@ _load_json = load_json
 
 def _mcp_root() -> Path:
     """<workspace>/mcp/ — unified MCP data root."""
-    return get_workspace_dir() / _MCP_ROOT
+    return resolve_mcp_workspace_dir(get_workspace_dir) / _MCP_ROOT
 
 
 def _packages_dir() -> Path:
@@ -176,7 +187,7 @@ def local_packages_dir() -> Path:
 
 
 def _package_roots() -> tuple[Path, Path, Path]:
-    return _packages_dir(), _hub_packages_dir(), _local_packages_dir()
+    return _ordered_package_roots(_mcp_root(), _packages_dir())
 
 
 def resolve_package(name: str) -> McpPackageManifest | None:
@@ -649,7 +660,33 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
                 seen_names.add(name)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[mcp.registry] custom MCP list append failed: %s", exc)
+        from jiuwenswarm.extensions.app_market.app_mcp import chat_services
+
+        for app, entry in chat_services():
+            name = entry["name"]
+            if name in seen_names:
+                continue
+            out.append(_app_summary(app, name))
     return out
+
+
+def _app_summary(app: Any, name: str) -> dict[str, Any]:
+    from jiuwenswarm.extensions.app_market.manager import get_app_icon
+
+    return {
+        "name": name, "package_name": name, "id": name,
+        "display_name": app.name, "display_name_i18n": {"zh": app.name, "en": app.name},
+        "description": app.description, "description_i18n": {"zh": app.description, "en": app.description},
+        "category": "", "integration_type": "remote-mcp", "editable": False,
+        "connection_state": "connected", "source": "local", "has_bundled_skills": False,
+        "icon": get_app_icon(app) or None, "tags": [], "tags_i18n": [], "update_time": 0,
+    }
+
+
+def app_server_entry(name: str) -> dict[str, str] | None:
+    from jiuwenswarm.extensions.app_market.app_mcp import chat_entry
+
+    return chat_entry(name)
 
 
 def get_mcp(name: str) -> dict[str, Any] | None:
@@ -677,6 +714,12 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         rec = get_mcp_record(target)
     except Exception:  # noqa: BLE001
         rec = None
+    if rec is None and target.startswith("jwapp_"):
+        from jiuwenswarm.extensions.app_market.app_mcp import chat_services
+
+        for app, entry in chat_services():
+            if entry["name"] == target:
+                return {**_app_summary(app, target), "tools": get_mcp_tools(target), "skills": []}
     if rec is None or is_stale_marketplace_record(target, rec):
         return None
     itype = str(rec.get("integration_type", "") or "remote-mcp").strip() or "remote-mcp"
@@ -867,6 +910,13 @@ def build_config_entry(name: str) -> dict[str, Any] | None:
         return None
     entry: dict[str, Any] = {"name": n}
     entry["transport"] = _normalize_transport(cfg.get("type", ""), cfg)
+    if entry["transport"] == "stdio":
+        # Run the child in the package root so relative args
+        # ("scripts/server.py") resolve. cwd is per-spawn; the host's own
+        # process cwd is never changed.
+        package = _resolve_package(n)
+        if package is not None:
+            entry["cwd"] = str(package.root)
     if cfg.get("command"):
         entry["command"] = str(cfg.get("command"))
     if isinstance(cfg.get("args"), list):
@@ -945,9 +995,7 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
     installed + authenticated but manages skills itself. Default False keeps
     the full connect flow unchanged.
     """
-    n = str(name or "").strip()
-    if not n:
-        raise ValueError("mcp name is required")
+    n = validate_mcp_name_path(name)
     # A fresh connect supersedes any previous cancel marker (the user may have
     # cancelled once, then decided to retry).
     clear_connect_cancel(n)
@@ -1003,6 +1051,7 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         for key in (
             "url", "headers", "command", "args", "env",
             "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+            "cwd",
         ):
             if key in rec:
                 mcp_entry[key] = rec[key]
@@ -1587,17 +1636,15 @@ def _wipe_stored_credentials(n: str) -> None:
     ran). Mirrors ``delete_custom_mcp``'s credential wipe.
     """
     try:
-        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
-        CredentialStore().delete_mcp(n)
+        from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
+        disconnect_oauth(n)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] wipe credentials '%s' failed: %s", n, exc)
 
 
 def disconnect_mcp(name: str) -> dict[str, Any]:
     """Remove an MCP. For CLI form: unauth + remove skills first."""
-    n = str(name or "").strip()
-    if not n:
-        raise ValueError("mcp name is required")
+    n = validate_mcp_name_path(name)
     from jiuwenswarm.server.runtime.mcp.state_store import (
         remove_mcp_record,
     )
@@ -1757,9 +1804,7 @@ def delete_custom_mcp(name: str) -> dict[str, Any]:
     this owns persistent cleanup only. Raises ``ValueError`` for built-in /
     empty name, ``KeyError`` when no state record exists.
     """
-    n = str(name or "").strip()
-    if not n:
-        raise ValueError("mcp name is required")
+    n = validate_mcp_name_path(name)
     package = _resolve_package(n)
     if package is not None:
         package_root = getattr(package, "root", None)
@@ -1777,8 +1822,8 @@ def delete_custom_mcp(name: str) -> dict[str, Any]:
     remove_mcp_record(n)  # definition's only home (custom MCPs never write config.yaml)
     # Best-effort: a cred/perms error here must not strand the deletion.
     try:
-        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
-        CredentialStore().delete_mcp(n)
+        from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
+        disconnect_oauth(n)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] delete credentials '%s' failed: %s", n, exc)
     try:
@@ -1807,8 +1852,8 @@ def delete_local_mcp_package(name: str) -> dict[str, Any]:
     rec = get_mcp_record(n)
     was_connected = bool(rec and rec.get("state") == "connected")
     try:
-        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
-        CredentialStore().delete_mcp(n)
+        from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
+        disconnect_oauth(n)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] delete credentials '%s' failed: %s", n, exc)
     try:
@@ -1835,9 +1880,7 @@ def save_mcp_credentials(name: str, tokens: dict[str, Any]) -> dict[str, Any]:
     ``${VAR}`` placeholders at connect time.
     """
     from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
-    n = str(name or "").strip()
-    if not n:
-        raise ValueError("mcp name is required")
+    n = validate_mcp_name_path(name)
     if not isinstance(tokens, dict) or not tokens:
         raise ValueError("tokens (non-empty dict) is required")
     store = CredentialStore()
@@ -1850,6 +1893,7 @@ def save_mcp_credentials(name: str, tokens: dict[str, Any]) -> dict[str, Any]:
 __all__ = [
     "list_marketplace_mcps",
     "get_mcp",
+    "validate_mcp_name_path",
     "get_connector_catalog_display",
     "get_mcp_skills",
     "build_config_entry",

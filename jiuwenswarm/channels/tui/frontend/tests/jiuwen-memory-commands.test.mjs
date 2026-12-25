@@ -230,3 +230,58 @@ test("simplify points work sessions to a new coding session", async () => {
     assert.equal(f.calls.length, 0);
   }
 });
+
+
+test("unavailable Local documents show a diagnostic and preserve session toggles", async () => {
+  const { createMemoryCommand } = await import("../dist/core/commands/builtins/memory.js");
+  const f = context("team.code.normal");
+  f.ctx.request = async (method, params) => {
+    f.calls.push({method, params});
+    if (method === "memory.status") return {
+      enabled: true, engine: "jiuwen", storage_mode: "document",
+      document_error: "Local Memory is unavailable",
+    };
+    if (method === "memory.toggle") return {old_value: true, new_value: false};
+    throw new Error("Local Memory is unavailable");
+  };
+  const app = {getCommandContext: () => f.ctx, request: f.ctx.request, addItem: f.ctx.addItem,
+    getSnapshot: () => ({sessionId: "old"})};
+  const panel = new MemoryViewController(app, {requestRender: () => {}});
+  await panel.open("status");
+  assert.match(panel.buildLines(160).join("\n"), /Local Memory is unavailable/);
+  panel.close();
+  await panel.open("toggle");
+  assert.match(panel.buildLines(160).join("\n"), /memory_enabled/);
+  panel.close();
+  const toggle = createMemoryCommand().subCommands.find(command => command.name === "toggle");
+  await toggle.action(f.ctx, "memory_enabled");
+  const last = f.calls.slice(-2);
+  assert.equal(last[0].method, "memory.status");
+  assert.equal(last[0].params.selection_only, true);
+  assert.equal(last[1].method, "memory.toggle");
+  assert.equal(last[1].params.key, "memory_enabled");
+});
+
+
+test("refreshing a toggle keeps the document scope on the status tab", async () => {
+  const f = context("agent.code.normal");
+  f.ctx.request = async (method, params) => {
+    if (method === "memory.status") return params.selection_only
+      ? {enabled: false, engine: "jiuwen", storage_mode: "document"}
+      : {enabled: true, engine: "jiuwen", storage_mode: "document", document_root: "/actual-documents", project: "bound-project"};
+    if (method === "memory.toggle") return {needs_restart: false};
+    if (method === "memory.list") return {files: [], project_dir: "/bound"};
+    return {};
+  };
+  const app = {getCommandContext: () => f.ctx, request: f.ctx.request, addItem: f.ctx.addItem,
+    getSnapshot: () => ({sessionId: "old"})};
+  const panel = new MemoryViewController(app, {requestRender: () => {}});
+  await panel.open("toggle");
+  await panel.handleSelect("toggle", {value: "memory_enabled", label: "Memory"}, f.ctx.mode, "/bound");
+  assert.equal(panel.state.statusPayload.enabled, false);
+  panel.switchTab(-1);
+  const rendered = panel.buildLines(160).join("\n");
+  assert.match(rendered, /actual-documents/);
+  assert.match(rendered, /bound-project/);
+  panel.close();
+});

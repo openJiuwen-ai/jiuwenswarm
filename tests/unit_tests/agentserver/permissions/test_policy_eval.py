@@ -7,14 +7,39 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from openjiuwen.harness.security import PermissionLevel, PermissionResult
 
+from jiuwenswarm.agents.harness.common.rails.permissions import policy_eval as _policy_eval
 from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import (
     OpenJiuwenPolicyEvaluator,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.send_file_path_guard import (
     SendFilePathGuardResult,
 )
+
+# P3-4 后 policy_eval 不再持有引擎实例：判定走 manager（check_tool_permission）。
+# 测试双击仍以 FakeEngine 表达"策略结论"，经本缝把 manager 判定路由到当前
+# FakeRail 的引擎替身，断言意图（调用参数、config 刷新、fail-closed）不变。
+_ACTIVE_ENGINES: list[FakeEngine | None] = []
+
+
+@pytest.fixture(autouse=True)
+def _manager_seam(monkeypatch):
+    """Route policy_eval's manager judgment to the FakeRail's engine double."""
+
+    async def _fake_manager_check(
+        tool_name: str, tool_args: dict[str, Any], key: Any = None, *, config: Any = None,
+    ) -> PermissionResult:
+        engine = _ACTIVE_ENGINES[-1]
+        engine.config_updates.append(config)
+        return await engine.check_permission(tool_name=tool_name, tool_args=tool_args)
+
+    monkeypatch.setattr(_policy_eval, "check_tool_permission", _fake_manager_check)
+    _ACTIVE_ENGINES.clear()
+    yield
+    _ACTIVE_ENGINES.clear()
 
 
 class FakeEngine:
@@ -54,6 +79,7 @@ class FakeRail:
         snapshot: dict[str, Any] | None = None,
     ) -> None:
         self._engine = engine
+        _ACTIVE_ENGINES.append(engine)
         self._static_config = {"defaults": {"*": "ask"}}
         self._host = SimpleNamespace(
             permission_scene_hook=scene_hook,
@@ -210,7 +236,7 @@ async def test_send_path_deny_is_stricter_than_engine_allow(tmp_path) -> None:
         {
             "permissions": runtime_config,
             "workspace_root": tmp_path,
-            "trusted_dirs": [],
+            "trusted_dirs": (),
             "raw_paths": path,
         }
     ]
@@ -376,8 +402,9 @@ async def test_policy_only_refreshes_config_snapshot() -> None:
     result = await evaluator.evaluate(_invocation())
 
     assert result.level == "allow"
-    assert base.config_updates == [snapshot, snapshot]
-    assert engine.config_updates == []
+    assert base.config_updates == [snapshot]
+    # manager 形态：判定用一次性 config=（S3 通道），不向 manager 登记新配置。
+    assert engine.config_updates == [snapshot]
 
 
 async def test_policy_only_prefers_runtime_config_over_host_snapshot() -> None:
@@ -393,12 +420,14 @@ async def test_policy_only_prefers_runtime_config_over_host_snapshot() -> None:
     result = await evaluator.evaluate(_invocation("bash", {"cmd": "pytest tests"}))
 
     assert result.level == "ask"
-    assert base.config_updates == [runtime_config, runtime_config]
-    assert engine.config_updates == []
+    assert base.config_updates == [runtime_config]
+    assert engine.config_updates == [runtime_config]
 
 
 async def test_policy_only_missing_engine_fails_closed_to_ask() -> None:
     evaluator = OpenJiuwenPolicyEvaluator(FakeRail(engine=None))
+    # 无任何可用配置（rail 无 key、无快照、无静态配置）才走 fail-closed 缺省。
+    evaluator._base_rail._static_config = None
 
     result = await evaluator.evaluate(_invocation())
 

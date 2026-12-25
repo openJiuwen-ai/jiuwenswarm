@@ -38,15 +38,16 @@ function withStorage(run) {
   }
 }
 
-test('agent display identity uses X-Agent-Identity-Id', () => {
+test('template references use dedicated headers, not display identity', () => {
   withStorage(() => {
     const headers = runtime.buildRuntimeIdentityHeaders('req', {}, {
       userId: 'user-a',
-      agentId: 'svc_agent',
       runtimeTemplateId: 'svc',
       agentTemplateId: 'agent',
     });
-    assert.equal(headers['X-Agent-Identity-Id'], 'svc_agent');
+    assert.equal(headers['X-Runtime-Template-Id'], 'svc');
+    assert.equal(headers['X-Agent-Template-Id'], 'agent');
+    assert.equal(headers['X-Agent-Identity-Id'], undefined);
     assert.equal(headers['X-Agent-Id'], undefined);
   });
 });

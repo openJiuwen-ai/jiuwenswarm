@@ -32,6 +32,7 @@
 }
 ```
 
+- 个人版可在上述 `params` 中加入 `"tools":["fetch_web","read_file"],"mcp":[]`。队长和成员共享工具选择，各自需要在本轮先读再改。要继承应用配置的 MCP，传入有效的 `app_instance` 并省略 `mcp`。也可显式指定服务列表。不要在成员条目或后续 `chat.send` 中传工具配置。
 - 名册含 1–5 个成员。`name` 匹配 `^[a-z][a-z0-9_]{1,31}$`、不重复，避开 `leader`、`team_leader`、`human_agent`、`user`。每个角色的 `role_instructions` 为 1–12000 字符。
 - 检查匹配创建请求的成功响应，保存真实 `session_id`、返回的 `mode` 和创建时的 `work_mode`。确认 `execution_profile` 为 `app_role`，且 `mode` 是 `team.code.normal` 或 `team.work.normal`。能力确认失败时提示实际错误或升级宿主。原生 Team 的成员由宿主在首次对话时装配，应用只保管这一份绑定。
 - 对同一个待创建绑定复用 `create_token`。角色规则与名册是创建参数，修改后应按新绑定创建，并走原有清理流程。团队玩法使用 `mode:"team"`，不使用旧版轻量咨询的 `ask_<name>` 或 `npc.member`。

@@ -295,3 +295,19 @@ def test_writers_in_several_processes_lose_nothing(tmp_path):
         assert p.exitcode == 0
     data = json.loads(path.read_text(encoding="utf-8"))
     assert len(data[DOC]["triggered_ids"]) == 150
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_leaves_no_temporary_file(store, tmp_path, monkeypatch):
+    await store.mark_triggered(DOC, ["k1"])
+    before = (tmp_path / "state.json").read_text()
+
+    def refuse(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pathlib.Path, "replace", refuse)
+    with pytest.raises(OSError):
+        await store.mark_triggered(DOC, ["k2"])
+    monkeypatch.undo()
+    assert not list(tmp_path.glob("*.tmp"))
+    assert (tmp_path / "state.json").read_text() == before

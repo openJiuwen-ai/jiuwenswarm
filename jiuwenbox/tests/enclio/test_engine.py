@@ -27,12 +27,9 @@ def workspace(tmp_path):
 
 
 @pytest.fixture
-def deployment(workspace):
-    paths = [Mount("/usr", "/usr", mode="ro")]
-    if Path("/etc/ssl/certs").is_dir():
-        paths.append(Mount("/etc/ssl/certs", "/etc/ssl/certs", mode="ro"))
+def deployment(workspace: Path, enclio_runtime_mounts: tuple[Mount, ...]):
     return Deployment(
-        (str(workspace),), tuple(paths), python=sys.executable,
+        (str(workspace),), runtime_mounts=enclio_runtime_mounts, python=sys.executable,
         bwrap=os.environ.get("JIUWENBOX_LITE_BWRAP", "/usr/bin/bwrap"),
     )
 

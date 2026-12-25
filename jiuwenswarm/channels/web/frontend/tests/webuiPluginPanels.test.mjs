@@ -488,6 +488,23 @@ test('activateNativeWebUIPanel requires a real sessionId and activateDraftNative
   }
 });
 
+test('enterprise restores native expansion without reviving saved WebUI panels', () => {
+  const restoreDom = installPanelDom();
+  try {
+    const saved = { expanded: true, panelId: 'pkg.a|files', panelIds: ['pkg.a|files'] };
+    const key = 'jiuwenswarm:conversation-panel:state:old-session';
+    window.sessionStorage.setItem(key, JSON.stringify(saved));
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    const enterprise = createWebUIPluginPanelTabsStore('old-session');
+    assert.deepEqual(enterprise.getPreference(), { expanded: true, panelId: null, panelIds: [] });
+    assert.deepEqual(enterprise.getState().tabs, []);
+    window.__JIUWENSWARM_EDITION__ = 'personal';
+    assert.deepEqual(createWebUIPluginPanelTabsStore('old-session').getPreference(), saved);
+  } finally {
+    restoreDom();
+  }
+});
+
 test('panel preferences use localStorage in Electron and sessionStorage in browsers', () => {
   const restoreDom = installPanelDom();
   const browserSession = 'storage-browser-session';

@@ -25,7 +25,7 @@ def isolated_agent_dirs(tmp_path, monkeypatch):
     sessions = tmp_path / "agent" / "sessions"
     sessions.mkdir(parents=True)
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions
+        "jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions
     )
 
 

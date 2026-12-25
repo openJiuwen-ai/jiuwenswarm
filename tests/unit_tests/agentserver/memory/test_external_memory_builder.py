@@ -162,9 +162,9 @@ def _install_jiuwenswarm_stubs():
     # Patch only the two attrs we need; the module-scoped autouse fixture
     # in this package's conftest.py restores them after this module's tests
     # finish.
-    import jiuwenswarm.common.utils as utils_stub
-    utils_stub.get_config_file = _get_config_file
-    utils_stub.get_agent_workspace_dir = _get_agent_workspace_dir
+    import jiuwenswarm.common.paths as paths_stub
+    paths_stub.get_config_file = _get_config_file
+    paths_stub.get_agent_workspace_dir = _get_agent_workspace_dir
 
 
 # ---------------------------------------------------------------------------
@@ -199,9 +199,9 @@ _saved_sys_modules: dict = {
 }
 
 # Save real jiuwenswarm.common.utils callables before patching
-import jiuwenswarm.common.utils as _utils_mod
-_saved_utils_get_config_file = _utils_mod.get_config_file
-_saved_utils_get_agent_workspace_dir = _utils_mod.get_agent_workspace_dir
+import jiuwenswarm.common.paths as _paths_mod
+_saved_utils_get_config_file = _paths_mod.get_config_file
+_saved_utils_get_agent_workspace_dir = _paths_mod.get_agent_workspace_dir
 
 _install_jiuwenswarm_stubs()
 _install_agent_core_stubs()
@@ -221,8 +221,8 @@ def _restore_agent_core_modules():
             # Only pop bare ModuleType stubs we created (no __path__ means
             # not a real package).  Leave real modules alone.
             sys.modules.pop(name, None)
-    _utils_mod.get_config_file = _saved_utils_get_config_file
-    _utils_mod.get_agent_workspace_dir = _saved_utils_get_agent_workspace_dir
+    _paths_mod.get_config_file = _saved_utils_get_config_file
+    _paths_mod.get_agent_workspace_dir = _saved_utils_get_agent_workspace_dir
 
 _restore_agent_core_modules()
 
@@ -238,8 +238,8 @@ def _isolate_agent_core_stubs():
         if mod is not None:
             saved_attrs[(mod_name, attr_name)] = getattr(mod, attr_name, _SENTINEL)
 
-    saved_utils_cfg = _utils_mod.get_config_file
-    saved_utils_wd = _utils_mod.get_agent_workspace_dir
+    saved_utils_cfg = _paths_mod.get_config_file
+    saved_utils_wd = _paths_mod.get_agent_workspace_dir
 
     _install_agent_core_stubs()
     _install_jiuwenswarm_stubs()
@@ -255,8 +255,8 @@ def _isolate_agent_core_stubs():
                     logger.debug("Attribute %s not found on module %s, skipping deletion", attr_name, mod_name)
             else:
                 setattr(mod, attr_name, val)
-    _utils_mod.get_config_file = saved_utils_cfg
-    _utils_mod.get_agent_workspace_dir = saved_utils_wd
+    _paths_mod.get_config_file = saved_utils_cfg
+    _paths_mod.get_agent_workspace_dir = saved_utils_wd
     _restore_agent_core_modules()
 
 
@@ -348,6 +348,82 @@ def test_mem0_yaml_takes_precedence(monkeypatch):
         "agent_id": "yaml-agent",
         "rerank": False,
     }
+
+
+def test_mem0_string_false_rerank_disables_it(monkeypatch):
+    for var in ("MEM0_API_KEY", "MEM0_USER_ID", "MEM0_AGENT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "mem0",
+        "mem0": {"api_key": "k", "rerank": "false"},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert _FakeMem0Provider.last_init_kwargs["rerank"] is False
+
+
+def test_mem0_missing_rerank_defaults_true(monkeypatch):
+    for var in ("MEM0_API_KEY", "MEM0_USER_ID", "MEM0_AGENT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "mem0",
+        "mem0": {"api_key": "k"},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert _FakeMem0Provider.last_init_kwargs["rerank"] is True
+
+
+def test_mem0_explicit_null_rerank_stays_disabled(monkeypatch):
+    for var in ("MEM0_API_KEY", "MEM0_USER_ID", "MEM0_AGENT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "mem0",
+        "mem0": {"api_key": "k", "rerank": None},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert _FakeMem0Provider.last_init_kwargs["rerank"] is False
+
+
+def _fake_jiuwen_provider(monkeypatch):
+    from types import ModuleType
+
+    class _FakeJiuwenProvider:
+        last_init_kwargs = None
+
+        def __init__(self, **kwargs):
+            _FakeJiuwenProvider.last_init_kwargs = kwargs
+
+        def is_available(self):
+            return True
+
+    mod = ModuleType("openjiuwen.core.memory.external.jiuwen_memory_provider")
+    mod.JiuwenMemoryProvider = _FakeJiuwenProvider
+    monkeypatch.setitem(
+        sys.modules,
+        "openjiuwen.core.memory.external.jiuwen_memory_provider",
+        mod,
+    )
+    return _FakeJiuwenProvider
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, False), ("false", False), (True, True)])
+def test_jiuwen_infer_turns_parses_legacy_values(monkeypatch, value, expected):
+    provider_cls = _fake_jiuwen_provider(monkeypatch)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "jiuwenmemory",
+        "jiuwen": {"infer_turns": value},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert provider_cls.last_init_kwargs["infer_turns"] is expected
+
+
+def test_jiuwen_missing_infer_turns_defaults_true(monkeypatch):
+    provider_cls = _fake_jiuwen_provider(monkeypatch)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "jiuwenmemory",
+        "jiuwen": {},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert provider_cls.last_init_kwargs["infer_turns"] is True
 
 
 def test_mem0_env_fallback_when_yaml_empty(monkeypatch):

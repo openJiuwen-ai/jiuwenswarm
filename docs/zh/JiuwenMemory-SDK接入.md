@@ -60,6 +60,12 @@ SDK 模式会在进程内自动装配记忆内核。三个后端是记忆引擎�
 
 ### 1.4 在 Web 会话中导入视频记忆
 
+**个人版内置 HTTP**。使用提供 `configure_video_models` 的 JiuwenMemory 时，打开「设置 → 记忆 → 记忆管理」，在侧栏「记忆 → 配置」分别设置视频理解、音频处理和 Embedding。首次配齐视频和音频后重启服务，开关可用时可直接启停。未设置 Embedding 时沿用原来的向量配置（模板为 64 维 hashing）。更换 Embedding 需重启，维度必须与现有索引一致。即使维度相同，更换模型也可能需要重建索引，Portal 不自动迁移已有向量。
+
+**HTTP 和 Local 服务**。Work 需要配套的 JiuwenMemory 客户端和服务端，当前锁定的 0.2.2 仅支持 SDK 视频工具。服务启动前请配齐视频理解、ASR、Embedding、FFmpeg/FFprobe 和授权导入目录。内置 HTTP 可复用下方的模型设置和完全访问模式下的会话上传目录。重启服务，确认 `GET /healthz` 返回 `video_ingest: true`，再打开新会话。外置 HTTP 的 `file:///` 指向服务端文件，不会自动上传客户端文件。当前个人版默认使用内置 HTTP，Local 适配器仅供已接入本机服务的宿主使用。
+
+**进程内 SDK**。以下步骤适用于 SDK 连接。
+
 启用内置 JiuwenMemory SDK（`memory.engine: builtin`、`memory.builtin.provider: jiuwen`、`memory.builtin.jiuwen.mode: sdk`），并打开智能体的记忆开关。使用包含 agent-memory 提交 `92e8624` 中 `config_dict` 视频自动装配能力的版本。
 
 Swarm 默认将 64 维本地 hashing embedder 传给内置 JiuwenMemory SDK，用于解析结果的文本向量化，无需单独配置 embedding 服务。部署侧可在 `memory.builtin.jiuwen.sdk.embedder.default` 配置其他 embedder，并在同一 SDK 配置的 `globals.embedder_dim` 中设置对应维度。

@@ -24,7 +24,8 @@
     /* Paths */
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@webui-resources/*": ["../../../resources/extensions_v2/webui/*"]
     }
   },
   "include": ["src", "tests/fixtures/settings-extension"],

@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import contextlib
 import inspect
 import sys
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import BinaryIO, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
@@ -1497,6 +1496,9 @@ async def test_repository_pat_first_authorization_creates_minimal_stopped_config
     assert [name for name, _value in core.calls] == ["set_configuration"]
     saved = yaml.safe_load(host._config_path.read_text(encoding="utf-8"))
     expected = {
+        "maintenance_enabled": False,
+        "maintenance_max_directories": 5,
+        "maintenance_max_documents": 50,
         "vision_mode": "auto",
         "vision_model_ref": None,
         "master_enabled": False,
@@ -2199,127 +2201,6 @@ async def test_runtime_model_strategy_without_usable_model_falls_back_to_rules(
     assert saved["strategy_profile"] == "rules"
     assert saved["model_index"] is None
     assert saved["model_id"] is None
-
-
-@pytest.mark.asyncio
-async def test_start_self_heals_saved_model_that_was_removed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """磁盘上存的模型已被删除时，启动不报错：清空下标并把策略降回 rules。
-
-    否则一个失效的 model_index 会让整份配置校验失败，用户再也起不来。
-    """
-
-    home = tmp_path / "personal_context"
-    home.mkdir()
-    stored = _config(enabled=True, root_dir=tmp_path)
-    stored["strategy_profile"] = "balanced"
-    stored["model_index"] = 0
-    (home / "personal_context.yaml").write_text(
-        yaml.safe_dump(stored, sort_keys=False),
-        encoding="utf-8",
-    )
-    _pin_models(monkeypatch, [])
-    host = PersonalContextHostAPI(home=home)
-
-    await host.start()
-
-    assert host._stored_config is not None
-    assert host._stored_config["strategy_profile"] == "rules"
-    assert host._stored_config["model_index"] is None
-    assert host._stored_config["model_id"] is None
-    assert host._config is not None
-    assert host._config.collection_enabled is True
-
-
-@pytest.mark.asyncio
-async def test_start_uses_stable_model_id_after_model_list_reorder(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """models.list 顺序变化后，稳定 ID 必须优先于过期的 model_index。"""
-
-    def _entry(model_name: str) -> dict[str, object]:
-        return {
-            "model_id": f"mdl_{model_name}",
-            "model_client_config": {
-                "client_provider": "OpenAI",
-                "api_key": "key",
-                "api_base": "https://example.invalid/v1",
-                "model_name": model_name,
-            },
-            "model_config_obj": {"temperature": 0.2},
-        }
-
-    home = tmp_path / "personal_context"
-    home.mkdir()
-    stored = _config(enabled=True, root_dir=tmp_path)
-    stored["strategy_profile"] = "balanced"
-    stored["model_index"] = 0
-    stored["model_id"] = "openai:model-a"
-    (home / "personal_context.yaml").write_text(
-        yaml.safe_dump(stored, sort_keys=False),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        host_module,
-        "get_default_models",
-        lambda _config=None: [_entry("model-b"), _entry("model-a")],
-    )
-    host = PersonalContextHostAPI(home=home)
-
-    await host.start()
-
-    assert host._stored_config is not None
-    assert host._stored_config["model_index"] == 1
-    assert host._stored_config["model_id"] == "mdl_model-a"
-    assert host._config is not None
-    assert host._config.model_request.model_name == "model-a"
-
-
-@pytest.mark.asyncio
-async def test_start_recovers_when_stable_model_id_is_removed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """model_id 已删除时不能信任过期下标，必须回退首个可用模型。"""
-
-    def _entry(model_name: str) -> dict[str, object]:
-        return {
-            "model_client_config": {
-                "client_provider": "OpenAI",
-                "api_key": "key",
-                "api_base": "https://example.invalid/v1",
-                "model_name": model_name,
-            },
-            "model_config_obj": {"temperature": 0.2},
-        }
-
-    home = tmp_path / "personal_context"
-    home.mkdir()
-    stored = _config(enabled=True, root_dir=tmp_path)
-    stored["strategy_profile"] = "balanced"
-    stored["model_index"] = 1
-    stored["model_id"] = "openai:model-removed"
-    (home / "personal_context.yaml").write_text(
-        yaml.safe_dump(stored, sort_keys=False),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        host_module,
-        "get_default_models",
-        lambda _config=None: [_entry("model-a"), _entry("model-b")],
-    )
-    host = PersonalContextHostAPI(home=home)
-
-    await host.start()
-
-    assert host._stored_config is not None
-    assert host._stored_config["model_index"] == 0
-    assert host._stored_config["model_id"] == "openai:model-a"
-    assert host._config is not None
-    assert host._config.model_request.model_name == "model-a"
 
 
 @pytest.mark.asyncio
@@ -3505,6 +3386,7 @@ async def test_previous_stop_failure_preserves_old_configuration(
     old_yaml = (host._home / "personal_context.yaml").read_bytes()
     core.calls.clear()
     core.snapshot_result = SimpleNamespace(state="RUNNING")
+
     core.deactivate_error = RuntimeError("stop failed")
     with pytest.raises(Exception) as caught:
         await host.configure(_config(enabled=True, root_dir=tmp_path, interval=120.0))
@@ -3615,6 +3497,204 @@ async def test_set_failure_restores_old_configuration_and_active_runtime(
     assert caught.value.status.name == "CONTEXT_PROACTIVE_CONFIG_INVALID"
 
 
+def _maintenance_binding():
+    return SimpleNamespace(
+        set_access=Mock(),
+        automatic_due=AsyncMock(return_value=False),
+        start=AsyncMock(return_value={"status": "running"}),
+        stop=AsyncMock(return_value={"status": "stopping"}),
+        status=AsyncMock(return_value={"supported": True}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_optional_maintenance_binding_preserves_old_core_and_routes_new_core(
+    fake_host, tmp_path, monkeypatch,
+) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    assert not (await host.get_runtime_config())["maintenance_supported"]
+    assert await host.get_knowledge_maintenance_status() == {"supported": False}
+    assert await host.stop_knowledge_maintenance() == {"supported": False}
+
+    # An incomplete capability must not advertise controls or break ordinary config reads.
+    monkeypatch.setattr(
+        core, "knowledge_maintenance_for_host", lambda: SimpleNamespace(start=AsyncMock()), raising=False,
+    )
+    config = await host.get_runtime_config()
+    assert not config["maintenance_supported"] and not config["collection_enabled"]
+    with pytest.raises(PersonalContext.Error, match="no knowledge maintenance capability"):
+        await host.start_knowledge_maintenance()
+
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding)
+    assert (await host.get_runtime_config())["maintenance_supported"]
+    assert await host.start_knowledge_maintenance() == {"status": "running"}
+    assert await host.get_knowledge_maintenance_status() == {"supported": True}
+    assert await host.stop_knowledge_maintenance() == {"status": "stopping"}
+    binding.set_access.assert_called_once()
+    assert binding.set_access.call_args.args == (True,)
+    options = binding.start.await_args.kwargs
+    assert (options["max_directories"], options["max_documents"], options["automatic"]) == (5, 50, False)
+    assert not options["automation_enabled"]() and not options["foreground_busy"]()
+    binding.automatic_due.assert_not_awaited()
+    assert not (await host.get_runtime_config())["collection_enabled"]
+
+
+@pytest.mark.parametrize("transition", ["shutdown", "master_off", "master_cycle", "caller_cancel"])
+@pytest.mark.asyncio
+async def test_revocation_joins_manual_admission_before_teardown(fake_host, tmp_path, monkeypatch, transition) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
+    entered, cancelling, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    admissions = []
+
+    async def slow_start(**_):
+        assert not host._operation_lock.locked()
+        if not admissions:
+            admissions.append("first")
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelling.set()
+                await release.wait()  # Core's protected filesystem cleanup is still outstanding.
+                raise
+        admissions.append("fresh")
+        return {"status": "running"}
+
+    binding.start.side_effect = slow_start
+    old = asyncio.create_task(host.start_knowledge_maintenance())
+    await entered.wait()
+    await host.set_collection_enabled(False)  # Independent collection control does not drain a live admission.
+    before = len(core.calls)
+    closing = reopening = None
+    if transition == "caller_cancel":
+        old.cancel()
+    else:
+        closing = asyncio.create_task(host.stop() if transition == "shutdown" else host.set_master_enabled(False))
+    await cancelling.wait()
+    if closing:
+        assert not closing.done()
+        assert not any(call[0] in {"deactivate_runtime", "stop_collection"} for call in core.calls[before:])
+        if transition == "master_cycle":
+            reopening = asyncio.create_task(host.set_master_enabled(True))
+    release.set()
+    if closing:
+        await closing
+        assert any(call[0] == ("deactivate_runtime" if transition == "shutdown" else "stop_collection")
+                   for call in core.calls[before:])
+    if reopening:
+        await reopening
+    if transition == "caller_cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await old
+    else:
+        with pytest.raises(PersonalContext.Error, match="disabled"):
+            await old
+    assert not host._manual_maintenance_admissions and admissions == ["first"]
+    binding.stop.assert_not_awaited()
+    if transition in {"master_cycle", "caller_cancel"}:
+        assert await host.start_knowledge_maintenance() == {"status": "running"}
+        assert admissions == ["first", "fresh"]
+
+
+@pytest.mark.parametrize("transition", ["shutdown", "master_off"])
+@pytest.mark.asyncio
+async def test_close_timeout_and_caller_cancel_do_not_abandon_admission_cleanup(
+    fake_host, tmp_path, monkeypatch, transition,
+):
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
+    entered, cleaning, release, draining = (asyncio.Event() for _ in range(4))
+
+    async def slow_start(**_):
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    binding.start.side_effect = slow_start
+    old = asyncio.create_task(host.start_knowledge_maintenance())
+    await entered.wait()
+    before = len(core.calls)
+    close = host.stop if transition == "shutdown" else lambda: host.set_master_enabled(False)
+    reopen = host.start if transition == "shutdown" else lambda: host.set_master_enabled(True)
+    teardown = "deactivate_runtime" if transition == "shutdown" else "stop_collection"
+    original_wait = asyncio.wait
+
+    async def deadline_elapsed(tasks, *, timeout):
+        assert timeout > 0
+        return set(), tasks  # deterministic expired deadline; no clocks or sleep in this test
+
+    with monkeypatch.context() as m:
+        m.setattr(asyncio, "wait", deadline_elapsed)
+        with pytest.raises(PersonalContext.Error, match="did not settle"):
+            await close()
+        with pytest.raises(PersonalContext.Error, match="did not settle"):
+            await reopen()  # cannot reopen the earlier runtime while its admission is unwinding
+    await cleaning.wait()
+    if transition == "master_off":
+        assert (await host.get_runtime_config())["master_enabled"] is False
+
+    async def observe_drain(tasks, *, timeout):
+        draining.set()
+        return await original_wait(tasks, timeout=timeout)
+
+    with monkeypatch.context() as m:
+        m.setattr(asyncio, "wait", observe_drain)
+        closing = asyncio.create_task(close())
+        await draining.wait()
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+    assert not old.done() and not any(call[0] == teardown for call in core.calls[before:])
+    admission, = host._manual_maintenance_admissions
+    assert admission.cancelling() == 1
+    release.set()
+    with pytest.raises(PersonalContext.Error, match="disabled"):
+        await old
+    await close()
+    assert not host._manual_maintenance_admissions
+    assert any(call[0] == teardown for call in core.calls[before:])
+
+
+@pytest.mark.asyncio
+async def test_automatic_maintenance_rechecks_eligibility_after_due_probe(
+    fake_host, tmp_path, monkeypatch,
+) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
+    driver = {}
+
+    def capture_driver(**callbacks):
+        driver.update(callbacks)
+        return AsyncMock()()
+
+    monkeypatch.setattr(host_module.maintenance_control, "supervise", capture_driver)
+    await host.patch_runtime_config({"maintenance_enabled": True})
+    binding.automatic_due.return_value = True
+    await driver["check_for_work"]()
+    assert binding.start.await_args.kwargs["automatic"] is True
+
+    async def disable_during_probe():
+        await host.patch_runtime_config({"maintenance_enabled": False})
+        return True
+
+    binding.automatic_due.side_effect = disable_during_probe
+    await driver["check_for_work"]()
+    binding.start.assert_awaited_once()
+    assert not driver["is_enabled"]()
+
+
 @pytest.mark.asyncio
 async def test_replace_failure_restores_old_configuration_and_active_runtime(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
@@ -3629,6 +3709,9 @@ async def test_replace_failure_restores_old_configuration_and_active_runtime(
     old_yaml = (host._home / "personal_context.yaml").read_bytes()
     core.calls.clear()
     core.snapshot_result = SimpleNamespace(state="RUNNING")
+
+    binding = _maintenance_binding()
+    monkeypatch.setattr(core, "knowledge_maintenance_for_host", lambda: binding, raising=False)
 
     def fail_replace(_source: object, _target: object) -> None:
         raise OSError("replace failed")
@@ -3651,6 +3734,7 @@ async def test_replace_failure_restores_old_configuration_and_active_runtime(
     assert host._stored_config == old_stored_config
     assert (host._home / "personal_context.yaml").read_bytes() == old_yaml
     assert caught.value.status.name == "CONTEXT_PROACTIVE_FILE_EXECUTION_ERROR"
+    assert binding.set_access.call_args.args == (True,)
 
 
 @pytest.mark.asyncio

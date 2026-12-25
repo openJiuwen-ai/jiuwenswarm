@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 
 
 class OwnerInbox:

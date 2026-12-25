@@ -116,6 +116,36 @@ async def test_stream_chat_passes_history_boundary_to_mcp_reconcile(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("mode", ["normal", "agent.work.normal", "agent.code.normal"])
+async def test_eval_checks_input_without_history_or_completion(monkeypatch, stream, mode):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    facade, reconcile = _chat_facade(monkeypatch)
+    request = _request(stream=stream)
+    request.req_method = ReqMethod.CHAT_SEND
+    request.channel_id = "default"
+    request.params["mode"] = mode
+    guard = AsyncMock()
+    monkeypatch.setattr(interface_module, "_check_user_input_guard", guard)
+    monkeypatch.setattr(interface_module, "_complete_history_request", lambda *a, **kw: pytest.fail("completion"))
+    from jiuwenswarm.server.runtime.session import history_events, session_history
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("evaluation wrote a transcript")
+
+    monkeypatch.setattr(history_events, "try_append_platform_history", unexpected)
+    monkeypatch.setattr(session_history, "append_history_record", unexpected)
+    monkeypatch.setattr(interface_module, "append_history_record", unexpected)
+    if stream:
+        async for _ in facade.process_message_stream(request):
+            pass
+    else:
+        assert (await facade.process_message(request)).ok
+    guard.assert_awaited_once()
+    reconcile.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("enhanced", [True, False])
 async def test_chat_selection_reaches_the_instance_boundary_before_processing(monkeypatch, enhanced):
     facade, reconcile = _chat_facade(monkeypatch)

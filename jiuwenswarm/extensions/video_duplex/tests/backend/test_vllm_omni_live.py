@@ -1,7 +1,7 @@
 """Opt-in real-weight duplex E2E; Core's external model/action is deterministic.
 
 Run with VLLM_OMNI_E2E_URL pointing at either supported duplex WebSocket route. The production
-WebSocket bridge, protocol adapter, task executor, TaskService and SQLite store
+WebSocket bridge, protocol adapter, shared RPC, TaskService and SQLite store
 are real. The Core execution boundary is replaced by a counted artifact writer,
 so an independently read file proves the tool actually ran exactly once.
 """
@@ -26,6 +26,8 @@ from PIL import Image
 from jiuwenswarm.extensions.video_duplex import extension
 from jiuwenswarm.extensions.video_duplex.backend import video_search
 from jiuwenswarm.extensions.video_duplex.backend.duplex_session_bridge import DuplexBridgeRegistry
+from jiuwenswarm.extensions.video_duplex.backend.tool_adapters.qwen_rpc import execute_qwen_rpc
+from jiuwenswarm.runtime.tool_calls import ToolExecutionContext
 
 
 @pytest.mark.skipif(not os.getenv("VLLM_OMNI_E2E_URL"), reason="Requires a real PR #9909 deployment")
@@ -79,6 +81,20 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
     answer_parts = []
     audio_bytes: dict[str, int] = {}
     acknowledged: set[str] = set()
+    receipts = []
+    generation = ""
+    seen_calls = set()
+
+    async def forward_result(browser, job_id):
+        while True:
+            task = manager.service.get("alice", job_id)
+            if task["status"] in {"completed", "failed", "cancelled"}:
+                await browser.send(json.dumps({"type": "duplex.context", "text":
+                    "Background task completed: " + json.dumps(task.get("result") or task)}))
+                await browser.send(json.dumps({"type": "duplex.response"}))
+                return
+            await asyncio.sleep(0.01)
+
     try:
         async with asyncio.timeout(10):
             while not server.started:
@@ -105,9 +121,28 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
                         await browser.send(json.dumps({"type": "playback.ack", "response_id": response_id,
                             "played_ms": math.ceil(audio_bytes[response_id] * 1000 / (2 * 24000))}))
                     if event.get("type") == "duplex.ready":
+                        generation = event["session"]["generation"]
                         await browser.send(json.dumps({"type": "duplex.user_text", "text":
                             "Please delegate this as background work using jiuwen_delegate: measure the test value. "
                             "Wait for its result, then tell me the measured number.", "video_frames": [camera_frame]}))
+                        await browser.send(json.dumps({"type": "duplex.response"}))
+                    item = event.get("item", {})
+                    if (event.get("type") == "response.output_item.done" and item.get("type") == "function_call"
+                            and item["call_id"] not in seen_calls):
+                        seen_calls.add(item["call_id"])
+                        receipt = await execute_qwen_rpc(manager, object(), {
+                            "name": item["name"], "call_id": generation + ":" + item["call_id"],
+                            "arguments": item["arguments"], "frame_data_url": camera_frame,
+                        }, ToolExecutionContext("alice", "live-e2e"))
+                        if receipt.get("search_job"):
+                            await browser.send(json.dumps({"type": "duplex.tool_output", "call_id": item["call_id"],
+                                "output": json.dumps({"state": "accepted", "job_id": receipt["search_job"]["id"]})}))
+                            receipts.append(asyncio.create_task(
+                                forward_result(browser, receipt["search_job"]["id"]),
+                            ))
+                        else:
+                            await browser.send(json.dumps({"type": "duplex.tool_output", "call_id": item["call_id"],
+                                                           "output": json.dumps(receipt["tool_result"])}))
                     if event.get("type") in answer_events:
                         answer_parts.append(str(event.get("delta") or event.get("text") or ""))
                     if artifact.exists() and event.get("type") == "response.done":
@@ -121,7 +156,7 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
         with manager.service.store.transaction() as db:
             tasks = manager.service.store.rows(db, "alice", "live-e2e")
         assert len(tasks) == 1 and tasks[0]["status"] == "completed"
-        assert tasks[0]["request"]["tool_call_id"].startswith("duplex:")
+        assert tasks[0]["request"]["tool_call_id"].startswith(generation + ":")
         admitted_events = {"conversation.item.added", "conversation.item.created", "conversation.item.done"}
         assert any(item.get("type") in admitted_events
                    and item.get("item", {}).get("type") == "function_call_output"
@@ -136,6 +171,9 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
             "camera_frame_delegated": records[0]["has_camera"],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
     finally:
+        for receipt in receipts:
+            receipt.cancel()
+        await asyncio.gather(*receipts, return_exceptions=True)
         (tmp_path / "protocol-events.json").write_text(json.dumps([{
             "type": event.get("type"), "response_id": event.get("response_id"),
             "response_status": event.get("response", {}).get("status"),

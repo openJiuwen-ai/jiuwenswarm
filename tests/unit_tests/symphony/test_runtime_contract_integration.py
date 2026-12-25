@@ -6,17 +6,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 import yaml
+from filelock import FileLock
 
 from openjiuwen.symphony import GraphArtifactStore, SymphonyRuntime
 
 from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import SkillRetrievalToolkit
+from jiuwenswarm.common import paths
 from jiuwenswarm.common.config import migrate_config_from_template
 from jiuwenswarm.common.legacy_graph_migration import RuntimeStorage
 from jiuwenswarm.common.symphony_config import load_symphony_config
 from jiuwenswarm.common.utils import ensure_config_migrated_from_template
 from jiuwenswarm.runtime.symphony.llm import LLMConfig
 from jiuwenswarm.runtime.symphony.service import SwarmSymphonyService
+from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 
 
 def _write_active_upgrade_config(monkeypatch, tmp_path, raw, *, current_version="0.2.10"):
@@ -26,7 +30,7 @@ def _write_active_upgrade_config(monkeypatch, tmp_path, raw, *, current_version=
     config_path.parent.mkdir()
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     monkeypatch.setattr("jiuwenswarm.common.config.get_config_file", lambda: config_path)
-    monkeypatch.setattr("jiuwenswarm.common.utils._find_config_template_path", lambda: template)
+    monkeypatch.setattr("jiuwenswarm.common.paths.find_config_template_path", lambda: template)
     monkeypatch.setattr("jiuwenswarm.common.version.get_runtime_version_label", lambda: current_version)
     monkeypatch.setattr(
         "jiuwenswarm.runtime.symphony.service.load_symphony_config",
@@ -57,6 +61,159 @@ def _write_legacy_skill_graph(graph_dir):
     }
     (version_dir / "graph.json").write_text(json.dumps(payload), encoding="utf-8")
     return payload
+
+
+@pytest_asyncio.fixture
+async def moved_skill_graph(monkeypatch, tmp_path):
+    root = tmp_path.resolve() / "data"
+    old_workspace = root / "agent" / "workspace"
+    skill = old_workspace / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Demonstrate a skill\n---\nDemo.", encoding="utf-8")
+    storage = old_workspace / "symphony" / "runtime"
+    config = load_symphony_config({"symphony": {
+        "capability": {"sources": [{"type": "skill", "root": str(skill.parent)}],
+                       "fingerprint": {"extraction": {"llm_enabled": False}}},
+        "storage": {"artifact_root": str(storage)},
+        "orchestration": {"enabled": True},
+    }})
+    runtime = SymphonyRuntime(LifecycleModel("before-upgrade"), config)
+    try:
+        await runtime.orchestration.build(force=True)
+    finally:
+        await runtime.aclose()
+    monkeypatch.setattr(paths, "_workspace_base_dir", root)
+    monkeypatch.setattr(paths, "_partition_migration_done", False)
+    monkeypatch.setattr(paths, "_legacy_migration_done", False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    paths.migrate_profile_data_root_layout()
+    return root / "profile" / "agent" / "workspace"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previous_version", ["0.2.10", "0.2.11"])
+async def test_profile_migration_repairs_binding_before_full_build(monkeypatch, tmp_path, moved_skill_graph,
+                                                                  previous_version):
+    runtime_root = moved_skill_graph / "symphony" / "runtime"
+    marker = runtime_root / "runtime.json"
+    pointer = runtime_root / "graph" / "current.json"
+    before = pointer.read_bytes()
+    original_binding = marker.read_bytes()
+    raw = {"config_version": previous_version, "symphony": {"orchestration": {"enabled": True},
+           "capability": {"fingerprint": {"extraction": {"llm_enabled": False}}}}}
+    template, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, raw, current_version="0.2.11")
+
+    with FileLock(str(runtime_root / ".runtime.lock")):
+        migrate_config_from_template(template, config_path)
+    assert marker.read_bytes() == original_binding
+    migrate_config_from_template(template, config_path)
+    assert json.loads(marker.read_bytes())["capability_root"] == str(moved_skill_graph / "skills")
+    assert pointer.read_bytes() == before
+    modified = marker.stat().st_mtime_ns
+    assert migrate_config_from_template(template, config_path) is False
+    assert marker.stat().st_mtime_ns == modified
+
+    model = LifecycleModel("offline-test")
+    monkeypatch.setattr(LLMConfig, "from_default_model", lambda: LLMConfig(model="offline-test"))
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.probe_model_connection", AsyncMock())
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.build.model_from_config", lambda _config: model)
+    service = SwarmSymphonyService()
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.get_swarm_symphony_service", lambda: service)
+    manager = object.__new__(SkillManager)
+    try:
+        accepted = await manager.handle_skills_graph_build({"force": True})
+        assert accepted["success"] and accepted["background"]
+        result = await service._active_build_task
+        assert result["success"], result
+        assert (await manager.handle_skills_graph_get({}))["success"]
+        store = GraphArtifactStore(pointer.parent)
+        old_version = json.loads(before)["version"]
+        assert store.current_version() == result["version"] != old_version
+        assert store.read()["capabilities"]
+        assert store.read(old_version)["capabilities"]
+    finally:
+        await service.close()
+
+
+def test_same_version_binding_probe_tolerates_workspace_resolution_failure(monkeypatch, tmp_path):
+    marker = tmp_path / "runtime.json"
+    original = b'{"capability_root":"old-skills"}'
+    marker.write_bytes(original)
+    raw = {"config_version": "0.2.11", "symphony": {"storage": {"artifact_root": str(tmp_path)}}}
+    template, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, raw, current_version="0.2.11")
+    template.write_text("new_option: true\n", encoding="utf-8")
+
+    def fail_resolution():
+        raise RuntimeError("Symlink loop")
+
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: SimpleNamespace(resolve=fail_resolution))
+    monkeypatch.setattr(paths, "get_profile_data_dir", lambda: tmp_path / "profile")
+    assert migrate_config_from_template(template, config_path) is True
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["new_option"] is True
+    assert marker.read_bytes() == original
+
+
+@pytest.mark.parametrize("damaged", [b'{"schema_version":', b"\xff"], ids=["truncated-json", "invalid-utf8"])
+def test_damaged_binding_defers_graph_import_until_restored(monkeypatch, tmp_path, moved_skill_graph, damaged):
+    runtime = moved_skill_graph / "symphony" / "runtime"
+    marker = runtime / "runtime.json"
+    original = marker.read_bytes()
+    (runtime / "graph").rename(tmp_path / "previous-graph")
+    legacy_dir = tmp_path / "legacy-graph"
+    payload = _write_legacy_skill_graph(legacy_dir)
+    raw = {
+        "config_version": "0.2.10",
+        "symphony": {
+            "paths": {"graph_dir": str(legacy_dir)},
+            "storage": {"artifact_root": str(runtime)},
+            "orchestration": {"enabled": True},
+        },
+    }
+    template, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, raw, current_version="0.2.11")
+
+    marker.write_bytes(damaged)
+    pending = {"version": "0.2.11", "legacy_graph_dir": str(legacy_dir)}
+    # Both the upgrade and a same-version retry must retain the original import source.
+    for _ in range(2):
+        migrate_config_from_template(template, config_path)
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert saved["config_version"] == "0.2.11"
+        assert saved["_symphony_graph_migration_pending"] == pending
+        assert marker.read_bytes() == damaged
+        assert not (runtime / "graph" / "current.json").exists()
+        assert GraphArtifactStore(legacy_dir).read() == payload
+
+    marker.write_bytes(original)
+    assert migrate_config_from_template(template, config_path) is True
+    assert "_symphony_graph_migration_pending" not in yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert GraphArtifactStore(runtime / "graph").read() == payload
+    assert migrate_config_from_template(template, config_path) is False
+
+
+@pytest.mark.parametrize("mismatch", ["custom-source", "other-tenant", "schema", "extra-field", "missing-alias"])
+def test_profile_repair_preserves_unrelated_binding(monkeypatch, tmp_path, moved_skill_graph, mismatch):
+    marker = moved_skill_graph / "symphony" / "runtime" / "runtime.json"
+    binding = json.loads(marker.read_bytes())
+    raw = {"config_version": "0.2.11", "symphony": {"orchestration": {"enabled": True}}}
+    if mismatch == "custom-source":
+        raw["symphony"]["capability"] = {"sources": [{"type": "skill", "root": str(tmp_path / "custom")}]}
+    elif mismatch == "other-tenant":
+        binding["capability_root"] = str(tmp_path / "workspace_other" / "agent" / "workspace" / "skills")
+    elif mismatch == "schema":
+        binding["schema_version"] = "symphony.runtime.v2"
+    elif mismatch == "extra-field":
+        binding["unknown"] = True
+    else:
+        # The legacy alias no longer proves identity when its Skill directory is missing.
+        skills = moved_skill_graph / "skills"
+        skills.rename(skills.with_name("skills-away"))
+    original = json.dumps(binding).encode()
+    marker.write_bytes(original)
+    template, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, raw, current_version="0.2.11")
+    migrate_config_from_template(template, config_path)
+    assert marker.read_bytes() == original
+    with pytest.raises(ValueError, match="different collection"):
+        RuntimeStorage(load_symphony_config(raw)).check()
 
 
 @pytest.mark.asyncio

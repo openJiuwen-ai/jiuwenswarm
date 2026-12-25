@@ -33,7 +33,14 @@ from jiuwenswarm.common.team_leader_harness import NATIVE_LEADER_HARNESS, config
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
-from jiuwenswarm.common.utils import get_config_file, get_env_file
+from jiuwenswarm.common.paths import (
+    get_config_file,
+    get_env_file,
+)
+from jiuwenswarm.common.team_session_control import (
+    TEAM_SESSION_CONTROL_DEFAULTS,
+    flatten_team_session_control_for_config_panel,
+)
 from jiuwenswarm.common.kv_cache_affinity_config import get_affinity_status
 from jiuwenswarm.server.control.a2ui_config import get_a2ui_config
 from jiuwenswarm.server.control.responses import build_error_response
@@ -163,6 +170,7 @@ _CONFIG_SET_ENV_MAP = {
     "vision_enabled": "VISION_ENABLED",
     "email_address": "EMAIL_ADDRESS",
     "email_token": "EMAIL_TOKEN",
+    "embed_enabled": "EMBED_ENABLED",
     "embed_api_key": "EMBED_API_KEY",
     "embed_api_base": "EMBED_API_BASE",
     "embed_model": "EMBED_MODEL",
@@ -528,6 +536,7 @@ def get_panel() -> dict[str, Any]:
         param_key: (environment.get(env_key) or "")
         for param_key, env_key in _CONFIG_SET_ENV_MAP.items()
     }
+    payload["embed_enabled"] = payload.get("embed_enabled") or "true"
     # Decrypt at the configuration owner; Gateway may use a different provider.
     asr_key = payload.get("asr_api_key")
     if asr_key:
@@ -610,6 +619,10 @@ def get_panel() -> dict[str, Any]:
         payload["comfyui_workflow_enabled"] = _bool_text(
             experimental_cfg.get("comfyui_workflow_enabled"), False
         )
+        payload["acp_session_sidebar_enabled"] = _bool_text(
+            experimental_cfg.get("acp_session_sidebar_enabled"), False
+        )
+        payload.update(flatten_team_session_control_for_config_panel(raw))
         payload["progressive_tool_optimize"] = _bool_text(
             raw.get("progressive_tool_optimize"), False
         )
@@ -674,6 +687,13 @@ def get_panel() -> dict[str, Any]:
         # recovery path. Community editions never emit the key (clients treat
         # a missing key as allowed). We are on a to_thread worker without a
         # running loop, so asyncio.run is safe here.
+        #
+        # These keys are the identity-free baseline of the shared panel:
+        # concurrent reads coalesce in _PANEL_READS, so per-user resolution
+        # cannot live here. The control-plane CONFIG_GET response re-resolves
+        # the policy against the requesting identity in _handle_config_request
+        # (_overlay_swarmflow_gate_for_request) — conditional policies light up
+        # there (issue #8769).
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         if is_enterprise():
@@ -732,6 +752,7 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("task_full_duplex_enabled", "false")
         payload.setdefault("task_asr_enabled", "false")
         payload.setdefault("comfyui_workflow_enabled", "false")
+        payload.setdefault("acp_session_sidebar_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("swarmflow_enabled", "false")
         # Enterprise deployments deny when the panel failed before the gate
@@ -749,6 +770,8 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("team_member_subtasks_enabled", "false")
         payload.setdefault("team_code_todo_reminder_disabled", "false")
         payload.setdefault("team_leader_goal_enabled", "false")
+        for key, default in TEAM_SESSION_CONTROL_DEFAULTS.items():
+            payload.setdefault(key, "true" if default else "false")
         payload.setdefault("free_search_ddg_enabled", "false")
         payload.setdefault("free_search_bing_enabled", "false")
         payload.setdefault("topic_recommendation_enabled", "false")
@@ -756,6 +779,53 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("enable_free_models", "true")
         payload.setdefault("design_generation_video_gen", "")
         payload.setdefault("design_generation_visual_gen", "")
+    return payload
+
+
+def _overlay_swarmflow_gate_for_request(
+    payload: dict[str, Any], request: AgentRequest
+) -> dict[str, Any]:
+    """Re-resolve the swarmflow gate against the requesting identity.
+
+    ``get_panel`` emits the gate keys with an empty OwnerIdentity because
+    ``_PANEL_READS`` coalesces concurrent reads into one shared payload that
+    must stay identity-free. The control-plane CONFIG_GET response therefore
+    re-resolves the policy per request here and overrides that shared
+    baseline, so conditional ``team_swarmflow_policy`` rows (e.g.
+    ``user_id in ('test')``) reach the web welcome page (issue #8769). This
+    control-plane path is what the browser's config.get actually hits; the
+    exec-plane ``ConfigAdapter`` overlay stays for the proxied runtime
+    channel.
+
+    Mirrors the worker overlay semantics: enterprise-only (community editions
+    never emit the keys), resolution error fails closed. Runs on a to_thread
+    worker without a running loop, so ``asyncio.run`` is safe here.
+    """
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if not is_enterprise():
+        return payload
+    try:
+        from jiuwenswarm.enterprise.team.swarmflow_policy import (
+            resolve_enterprise_swarmflow,
+        )
+
+        policy = asyncio.run(resolve_enterprise_swarmflow(request))
+    except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+        logger.warning(
+            "[config_service] swarmflow policy resolve failed; failing closed",
+            exc_info=True,
+        )
+        policy = None
+    allowed = isinstance(policy, dict) and policy.get("allowed") is True
+    payload["swarmflow_allowed"] = "true" if allowed else "false"
+    # Landing-page default for the toggle: only an explicitly delivered
+    # default_enabled mirrors as "on"; an undelivered key keeps the toggle
+    # at its off default.
+    if isinstance(policy, dict) and "default_enabled" in policy:
+        payload["swarmflow_default_enabled"] = (
+            "true" if policy.get("default_enabled") is True else "false"
+        )
     return payload
 
 
@@ -771,7 +841,7 @@ def _handle_config_request(request: AgentRequest) -> AgentResponse:
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=True,
-            payload=_get_panel_shared(),
+            payload=_overlay_swarmflow_gate_for_request(_get_panel_shared(), request),
             metadata=request.metadata,
         )
     raw = _read_raw_config()

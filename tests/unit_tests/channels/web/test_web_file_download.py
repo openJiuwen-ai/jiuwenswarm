@@ -675,7 +675,7 @@ def test_verified_single_user_upload_persists_without_http_bridge(
     # app_web 为函数内局部 import（from common.utils import …），patch 需落
     # utils 命名空间；paths 层一并重定向保证边界校验根一致
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+        "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
     )
     monkeypatch.setattr(
         "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path

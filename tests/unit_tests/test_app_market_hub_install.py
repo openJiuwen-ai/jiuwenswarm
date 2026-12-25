@@ -48,7 +48,7 @@ PNG_ICON = (
 SVG_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/></svg>'
 
 
-def _app_zip(version: str = "1.2.3", marker: str = "v1", *, wrapper_icon: bool = False) -> bytes:
+def _app_zip(version: str = "1.2.3", marker: str = "v1", *, wrapper_icon: bool = False, instructions: str = "") -> bytes:
     stream = io.BytesIO()
     html = (
         "<!doctype html><html><head>"
@@ -63,6 +63,8 @@ def _app_zip(version: str = "1.2.3", marker: str = "v1", *, wrapper_icon: bool =
         if wrapper_icon:
             archive.writestr("gomoku/icon.png", base64.b64decode(PNG_ICON))
         archive.writestr("gomoku/gomoku/index.html", html)
+        if instructions:
+            archive.writestr("gomoku/gomoku/INSTALL.md", instructions)
         archive.writestr("gomoku/gomoku/assets/icon.svg", SVG_ICON)
         archive.writestr("gomoku/gomoku/assets/app.js", f"const marker = '{marker}';\n")
         archive.writestr("gomoku/gomoku/scripts/app_server.py", "print('ok')\n")
@@ -152,6 +154,80 @@ def _downloader(payload: bytes) -> HubPackageDownloader:
 
 def _manager(tmp_path: Path) -> AppMarketManager:
     return AppMarketManager(str(tmp_path / "market"))
+
+
+@pytest.mark.parametrize("text", ["   ", "Check dependencies", ""])
+@pytest.mark.asyncio
+async def test_install_defers_environment_setup_to_normal_session(tmp_path, monkeypatch, text):
+    payload = _app_zip(instructions=text)
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    started = await manager.start_install(asset_id=ASSET, install_dir=str(tmp_path / "apps"), owner_id=OWNER)
+    job = manager._get_job(started["job_id"], OWNER)
+    await asyncio.wait_for(job.task, 5)
+    if text == "   ":
+        assert job.error_code == "install_instructions_invalid"
+        assert not (tmp_path / "apps/gomoku").exists()
+        return
+    assert job.state == "done", job.snapshot()
+    app_id = job.app_id
+    marker = manager.storage.env_check_path(app_id)
+    assert marker.exists() == bool(text)
+    assert manager.list_apps(OWNER)["apps"][0]["needs_env_check"] == bool(text)
+    if not text:
+        return
+    assert manager.storage.env_check_state(app_id) == "pending"
+    root = manager.service.get_app(app_id).work_dir
+
+    async def request(method, params):
+        if method == ReqMethod.PROJECT_LIST:
+            return True, {"projects": [{"project_id": "app", "project_dir": root, "work_mode": "code"}]}
+        if method == ReqMethod.SESSION_CREATE:
+            assert params["project_id"] == "app" and params["persist_session"] is False
+            assert "permissions_profile" not in params
+            return True, {"session_id": "setup"}
+        assert method == ReqMethod.SESSION_GET_METADATA
+        return True, {"project_id": "app"}
+
+    with pytest.raises(AppMarketError, match="unavailable"):
+        await manager.check_env(app_id, "other", request, {}, "")
+    result = await manager.check_env(app_id, OWNER, request, {}, "")
+    assert result["session"]["session_id"] == "setup"
+    assert text in result["initial_message"] and str(marker) in result["initial_message"]
+    assert not manager.service.get_app(app_id).editor_session_id
+    for content in ('{"state":"pending"}', '{', '[]', '{"state":"unknown"}'):
+        marker.write_text(content, encoding="utf-8")
+        with pytest.raises(AppMarketError) as error:
+            await manager.start_app(app_id, OWNER)
+        assert error.value.code == "app_env_check_required"
+    marker.write_text('{"state":"available"}', encoding="utf-8")
+    assert not manager.list_apps(OWNER)["apps"][0]["needs_env_check"]
+    with pytest.raises(RunConsentRequired):
+        await manager.start_app(app_id, OWNER)
+
+
+@pytest.mark.asyncio
+async def test_update_rechecks_new_package_instructions(tmp_path):
+    manager = _manager(tmp_path)
+    archive = _app_zip("1.0.0")
+    result = await hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps", owner_id=OWNER,
+        hub_port=FakePort(archive, version="1.0.0"), downloader=_downloader(archive),
+    )
+    app_id = result["app_id"]
+    for version, text in [("2.0.0", "Check"), ("3.0.0", "New setup"), ("4.0.0", "")]:
+        payload = _app_zip(version, instructions=text)
+        await hub_install.update_hub_app(
+            manager=manager, app_id=app_id, owner_id=OWNER, hub_port=FakePort(payload, version=version),
+            downloader=_downloader(payload),
+        )
+        assert manager.storage.env_check_state(app_id) == ("pending" if text else None)
+        if text:
+            manager.storage.save_env_check(app_id, "available")
 
 
 def test_install_writes_manifest_scripts_and_install_record(tmp_path):
@@ -718,6 +794,7 @@ def test_update_preserves_data_git_and_project_binding(tmp_path):
     manifest.project_dir = str(destination)
     manifest.project_work_mode = "code"
     manifest.pinned = True
+    manifest.allow_app_list = manifest.allow_mcp_access = True
     manifest.created_at = "2026-01-01T00:00:00+00:00"
     manifest.editor_session_id = "edit-old"
     manifest.editor_create_token = "token-old"
@@ -760,6 +837,7 @@ def test_update_preserves_data_git_and_project_binding(tmp_path):
     assert manifest.project_dir == str(destination)
     assert manifest.project_work_mode == "code"
     assert manifest.pinned is True
+    assert manifest.allow_app_list and manifest.allow_mcp_access
     assert manifest.created_at == "2026-01-01T00:00:00+00:00"
     assert manifest.editor_session_id == "edit-old"
     assert manifest.editor_create_token == "token-old"
@@ -1108,6 +1186,7 @@ def test_update_credential_write_failure_restores_old_release(tmp_path, monkeypa
         hub_port=FakePort(archive, version="1.0.0"), downloader=_downloader(archive),
     ))
     app_id = result["app_id"]
+    manager.storage.save_env_check(app_id, "available")
     original = manager.storage.load_manifest(app_id)
     original_record = manager.storage.load_install_record(app_id)
     destination = Path(result["work_dir"])
@@ -1125,6 +1204,7 @@ def test_update_credential_write_failure_restores_old_release(tmp_path, monkeypa
         ))
     assert "old" in (destination / "assets" / "app.js").read_text(encoding="utf-8")
     assert manager.storage.load_manifest(app_id) == original
+    assert manager.storage.env_check_state(app_id) == "available"
     assert manager.storage.load_install_record(app_id) == original_record
 
 
@@ -1802,3 +1882,306 @@ def test_entry_metadata_ignores_a_head_reopened_after_body(tmp_path):
     assert hub_install.read_entry_metadata(tmp_path, "1.0.0")["application-version"] == "1.0.0"
     assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
     assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
+
+
+def _mcp_app(manager, root, app_id, path="/mcp", owner=OWNER):
+    work = root / app_id
+    work.mkdir()
+    (work / "index.html").write_text(f'<head><meta name="application-mcp" content="{path}"></head>', encoding="utf-8")
+    app = AppManifest(app_id, app_id, "1", "static", work_dir=str(work), owner_id=owner)
+    manager.storage.save_manifest(app_id, app)
+    return app
+
+
+@pytest.mark.asyncio
+async def test_shared_mcp_picker_role_defaults_and_revocation(tmp_path, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+
+    from jiuwenswarm.common.config import get_mcp_server_config
+    from jiuwenswarm.extensions.app_market import app_mcp
+    from jiuwenswarm.runtime import mcp_references
+    from jiuwenswarm.server.runtime.mcp import apps, registry
+
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(app_mcp, "_storage", lambda: manager.storage)
+    monkeypatch.setattr(mcp_references, "_load_config_servers", lambda: [{"name": "local-test"}])
+    monkeypatch.setattr(mcp_references, "_load_runtime_state", lambda: {})
+    for name in ("report", "news"):
+        app = _mcp_app(manager, tmp_path, name, owner="")
+        manager.storage.save_instance(AppInstance(
+            name, name, port=12345, pid=os.getpid(), state="running", work_dir=app.work_dir,
+            instance_token_digest=hashlib.sha256(b"secret").hexdigest(),
+        ))
+    alias = app_mcp.chat_name("news")
+    assert not get_mcp_server_config(alias)
+    await manager.set_app_access("news", "", "allow_mcp_access", True)
+    news = manager.storage.load_manifest("news")
+    news.icon_url = "data:image/png;base64,aWNvbg=="
+    manager.storage.save_manifest("news", news)
+    row = next(row for row in registry.list_marketplace_mcps("local") if row["name"] == alias)
+    assert (row["display_name"], row["icon"]) == (news.name, news.icon_url)
+    assert registry.get_mcp(alias)["icon"] == news.icon_url
+    entry = get_mcp_server_config(alias)
+    assert entry["url"] == "http://127.0.0.1:12345/mcp"
+    client = SimpleNamespace(_name=alias, server_path=entry["url"], _server_id=entry["server_id"])
+    await apps._check_app_endpoint(client)
+    services = ["local-test", "app:news"]
+    await manager.set_app_access("report", "", "selected_mcp", services)
+    defaults = app_mcp.role_defaults("", {"instance_id": "report", "instance_token": "secret"})
+    assert defaults["mcp"] == services
+    assert defaults["app_instance"] == ["report", "", "report"]
+    await manager.set_app_access("report", "", "selected_mcp", [])
+    assert not app_mcp.allowed_defaults(defaults["app_instance"])
+    await manager.set_app_access("news", "", "allow_mcp_access", False)
+    with pytest.raises(PermissionError):
+        await apps._check_app_endpoint(client)
+
+
+@pytest.mark.asyncio
+async def test_app_mcp_settings_and_declaration(tmp_path):
+    from jiuwenswarm.extensions.app_market.app_mcp import service_path
+
+    manager = _manager(tmp_path)
+    app = _mcp_app(manager, tmp_path, "demo")
+    assert service_path(app) == "/mcp"
+    assert not app.allow_app_list and not app.allow_mcp_access
+    with pytest.raises(AppMarketError):
+        await manager.set_app_access("demo", "bob", "allow_app_list", True)
+    with pytest.raises(AppMarketError):
+        await manager.set_app_access("demo", OWNER, "allow_app_list", "false")
+    await manager.set_app_access("demo", OWNER, "allow_mcp_access", True)
+    saved = _manager(tmp_path).service.get_app("demo")
+    assert saved.allow_mcp_access and not saved.allow_app_list
+    for value in ("https://example.org/mcp", "//example.org", "/../mcp", "/mcp?url=x", ""):
+        (tmp_path / "demo/index.html").write_text(f'<head><meta name="application-mcp" content="{value}"></head>')
+        assert not service_path(app)
+
+
+@pytest.mark.parametrize("can_list,shared", [(False, False), (False, True), (True, False), (True, True)])
+def test_app_mcp_discovery(tmp_path, can_list, shared):
+    from jiuwenswarm.extensions.app_market.app_mcp import caller_app, discover
+
+    manager = _manager(tmp_path)
+    storage = manager.storage
+    for key, owner, path in (("caller", OWNER, "/mcp"), ("provider", OWNER, "/mcp"),
+                             ("other", "bob", "/mcp"), ("missing", OWNER, "")):
+        app = _mcp_app(manager, tmp_path, key, path, owner)
+        app.allow_mcp_access = shared if key == "provider" else True
+        app.allow_app_list = can_list
+        storage.save_manifest(key, app)
+    storage.save_instance(AppInstance(
+        "active", "caller", state="running", pid=os.getpid(), owner_id=OWNER, work_dir=str(tmp_path / "caller"),
+        instance_token_digest=hashlib.sha256(b"proof").hexdigest(),
+    ))
+    for owner, token in [(OWNER, "wrong"), ("bob", "proof")]:
+        with pytest.raises(PermissionError):
+            caller_app(storage, owner, "active", token)
+    caller = caller_app(storage, OWNER, "active", "proof")
+    if can_list:
+        expected = [{"service_id": "app:provider", "name": "provider", "description": ""}]
+        assert discover(storage, caller) == (expected if shared else [])
+    else:
+        with pytest.raises(PermissionError):
+            discover(storage, caller)
+    assert not storage.list_instances("provider")
+
+
+@pytest.mark.asyncio
+async def test_app_mcp_live_dispatch(tmp_path, monkeypatch):
+    import socket
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import uvicorn
+    from mcp.server.fastmcp import FastMCP
+    from jiuwenswarm.extensions.app_market.extension import AppMarketPlugin
+    from jiuwenswarm.extensions.sdk import ApplicationPluginServices
+
+    methods = {}
+    channel = SimpleNamespace(
+        config=SimpleNamespace(host="127.0.0.1", port=29000),
+        register_method=methods.__setitem__, send_response=AsyncMock(),
+    )
+    plugin = AppMarketPlugin()
+    monkeypatch.setattr(plugin, "_data_dir", tmp_path / "market", raising=False)
+    plugin.bind_web_channel(channel, ApplicationPluginServices(agent_client=object()))
+    manager = plugin._manager
+    storage = manager.storage
+    caller = _mcp_app(manager, tmp_path, "caller")
+    provider = _mcp_app(manager, tmp_path, "provider")
+    storage.save_instance(AppInstance(
+        "active", "caller", state="running", pid=os.getpid(), owner_id=OWNER, work_dir=caller.work_dir,
+        instance_token_digest=hashlib.sha256(b"proof").hexdigest(),
+    ))
+    calls = []
+    service = FastMCP("report", stateless_http=True, json_response=True)
+
+    @service.tool()
+    def total(amount: int) -> int:
+        calls.append(amount)
+        return amount + 1
+
+    async def rpc(action, params):
+        await methods["app_market." + action](
+            SimpleNamespace(_web_connection_user_id=OWNER), "id",
+            {"instance_id": "active", "instance_token": "proof", **params}, None,
+        )
+        return channel.send_response.await_args.kwargs
+
+    args = {"service_id": "app:provider", "tool": "total", "arguments": {"amount": 41}}
+    await manager.set_app_access("provider", OWNER, "allow_mcp_access", True)
+    assert (await rpc("mcp_call", args))["code"] == "MCP_UNAVAILABLE"
+    assert not storage.list_instances("provider")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(service.streamable_http_app(), log_level="error", ws="none"))
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    if task.done():
+                        await task
+                    await asyncio.sleep(0.01)
+            storage.save_instance(AppInstance(
+                "live", "provider", state="running", pid=os.getpid(), port=sock.getsockname()[1], owner_id=OWNER,
+                work_dir=provider.work_dir,
+            ))
+            for can_list, shared in [(False, False), (False, True), (True, False), (True, True)]:
+                await manager.set_app_access("caller", OWNER, "allow_app_list", can_list)
+                await manager.set_app_access("provider", OWNER, "allow_mcp_access", shared)
+                listed = await rpc("discover", {})
+                assert listed["ok"] is can_list
+                if can_list:
+                    assert bool(listed["payload"]["services"]) is shared
+                response = await rpc("mcp_call", args)
+                assert response["ok"] is shared, response
+                if shared:
+                    assert response["payload"]["structuredContent"]["result"] == 42
+                else:
+                    assert response["code"] == "PERMISSION_DENIED"
+            tools = await rpc("mcp_tools", {"service_id": "app:provider"})
+            assert [tool["name"] for tool in tools["payload"]["tools"]] == ["total"]
+            from jiuwenswarm.extensions.app_market import app_mcp
+            from jiuwenswarm.server.runtime.agent_adapter.interface_app_role import _selected_tools
+
+            monkeypatch.setattr(app_mcp, "_storage", lambda: storage)
+            binding = app_mcp.bind_role(OWNER, {"instance_id": "active", "instance_token": "proof"})
+            selected = {"role_selection": {"mcp": ["app:provider"], "app_instance": binding}}
+            _, invokers = await _selected_tools(selected, {})
+            tool, = invokers.values()
+            assert (await tool.invoke({"amount": 5}))["structuredContent"]["result"] == 6
+            assert (await rpc("mcp_call", {**args, "tool": "missing"}))["code"] == "PERMISSION_DENIED"
+
+            from mcp import ClientSession
+
+            original_list = ClientSession.list_tools
+            active = storage.load_instance("active")
+
+            async def stop_after_list(session, cursor=None):
+                page = await original_list(session, cursor=cursor)
+                stopped = storage.load_instance("active")
+                stopped.state = "stopped"
+                storage.save_instance(stopped)
+                return page
+
+            with monkeypatch.context() as patch:
+                patch.setattr(ClientSession, "list_tools", stop_after_list)
+                assert (await rpc("mcp_call", args))["code"] == "PERMISSION_DENIED"
+                storage.save_instance(active)
+                with pytest.raises(PermissionError):
+                    await tool.invoke({"amount": 79})
+                storage.save_instance(active)
+            assert calls == [41, 41, 5]
+            await manager.set_app_access("provider", OWNER, "allow_mcp_access", False)
+            with pytest.raises(PermissionError):
+                await tool.invoke({"amount": 10})
+            assert (await rpc("mcp_call", args))["code"] == "PERMISSION_DENIED"
+            assert calls == [41, 41, 5]
+        finally:
+            server.should_exit = True
+            await task
+
+
+@pytest.mark.asyncio
+async def test_app_mcp_isolates_instances_and_tenants(tmp_path, monkeypatch):
+    from jiuwenswarm.extensions.app_market import app_mcp
+
+    manager = _manager(tmp_path)
+    storage = manager.storage
+    monkeypatch.setattr(app_mcp, "is_enterprise", lambda: True)
+    for key, tenant in [("report", "alpha"), ("ledger", "beta")]:
+        item = _mcp_app(manager, tmp_path, key)
+        await manager.set_app_access(key, OWNER, "allow_app_list", True, tenant)
+        await manager.set_app_access(key, OWNER, "allow_mcp_access", True, tenant)
+        storage.save_instance(AppInstance(
+            key, key, state="running", pid=os.getpid(), owner_id=OWNER, work_dir=item.work_dir,
+            status_token="status", instance_token_digest=hashlib.sha256(key.encode()).hexdigest(),
+        ))
+    for token, tenant in [("status", "alpha"), ("ledger", "alpha"), ("report", "beta")]:
+        with pytest.raises(PermissionError):
+            app_mcp.caller_app(storage, OWNER, "report", token, tenant)
+    caller = app_mcp.caller_app(storage, OWNER, "report", "report", "alpha")
+    assert app_mcp.discover(storage, caller) == []
+    with pytest.raises(PermissionError):
+        app_mcp.service_endpoint(storage, caller, "app:ledger")
+    with pytest.raises(AppMarketError):
+        await manager.set_app_access("ledger", OWNER, "allow_mcp_access", False, "alpha")
+    instance = storage.load_instance("report")
+    instance.state = "stopped"
+    storage.save_instance(instance)
+    with pytest.raises(PermissionError):
+        app_mcp.caller_app(storage, OWNER, "report", "report", "alpha")
+
+
+def test_hub_delete_with_files_hides_only_the_project_bound_to_removed_dir(tmp_path):
+    payload = _app_zip()
+    manager = _manager(tmp_path)
+    port = FakePort(payload)
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps",
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    app_id = installed["app_id"]
+    destination = Path(installed["work_dir"])
+    manifest = manager.service.get_app(app_id)
+    manifest.project_id = "proj_removed"
+    manifest.project_dir = str(destination)
+    manifest.project_work_mode = "code"
+    manager.storage.save_manifest(app_id, manifest)
+
+    calls = []
+
+    async def request(method, params):
+        calls.append((method, params))
+        return True, {"hidden": True}
+
+    removed = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, project_request=request)
+    )
+    assert removed["deleted"] is True and removed["removed_files"] is True
+    assert not destination.exists()
+    assert calls == [(ReqMethod.PROJECT_REMOVE, {"project_id": "proj_removed"})]
+
+    # A project bound elsewhere keeps its record, and no request hides anything without one.
+    reinstalled = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps2",
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    other = manager.service.get_app(reinstalled["app_id"])
+    other.project_id = "proj_other"
+    other.project_dir = str(tmp_path / "elsewhere")
+    other.project_work_mode = "code"
+    manager.storage.save_manifest(reinstalled["app_id"], other)
+    calls.clear()
+    asyncio.run(
+        manager.delete_app(reinstalled["app_id"], OWNER, remove_files=True, project_request=request)
+    )
+    assert calls == []
+    calls.clear()
+    third = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps3",
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    asyncio.run(manager.delete_app(third["app_id"], OWNER, remove_files=True))
+    assert calls == []

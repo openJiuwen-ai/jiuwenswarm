@@ -16,11 +16,13 @@ import logging
 import os
 from typing import Any, Dict, Optional
 
+from jiuwenswarm.common.config import coerce_config_bool
+
 from .external_memory_config import (
     build_openjiuwen_provider_config,
     get_external_memory_config,
 )
-from .config import _load_config, get_embed_config
+from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +107,9 @@ def _build_mem0_provider(ext_cfg: Dict[str, Any]):
     api_key = mem0_cfg.get("api_key") or os.environ.get("MEM0_API_KEY", "")
     user_id = mem0_cfg.get("user_id") or os.environ.get("MEM0_USER_ID", "jiuwenswarm-user")
     agent_id = mem0_cfg.get("agent_id") or os.environ.get("MEM0_AGENT_ID", "jiuwenswarm")
-    rerank = bool(mem0_cfg.get("rerank", True))
+    # Missing key keeps the provider default (True); an explicit null stays
+    # disabled, matching the pre-coerce bool() semantics.
+    rerank = coerce_config_bool(mem0_cfg.get("rerank", True), False)
 
     provider = Mem0MemoryProvider(
         api_key=api_key,
@@ -240,8 +244,8 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
     mode = str(j_cfg.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "server")).strip().lower()
     tenant_id = j_cfg.get("tenant_id") or os.environ.get("JIUWEN_MEMORY_TENANT_ID", "default")
     user_id = j_cfg.get("user_id") or os.environ.get("JIUWEN_MEMORY_USER_ID", "")
-    infer_turns = bool(j_cfg.get("infer_turns", True))
-    save_assistant_turns = bool(j_cfg.get("save_assistant_turns", False))
+    infer_turns = coerce_config_bool(j_cfg.get("infer_turns", True), False)
+    save_assistant_turns = coerce_config_bool(j_cfg.get("save_assistant_turns", False), False)
 
     if mode == "sdk":
         # jiuwen.sdk holds the flat kv/vector/db backend selection; LLM and
@@ -338,6 +342,8 @@ def _build_jiuwen_sdk_config_dict(
     # ---- LLM (reuse jiuwenswarm models.defaults) ---- #
     llm_creds = _jiuwenswarm_llm_creds(full_config)
     embed_creds = get_embed_config() or {}
+    if not is_embed_enabled(embed_creds):
+        embed_creds = {}
 
     globals_: Dict[str, Any] = {
         "vector_enabled": True,
@@ -351,9 +357,10 @@ def _build_jiuwen_sdk_config_dict(
     log_file = str(sdk_cfg.get("log_file") or "").strip()
     if not log_file:
         try:
-            from jiuwenswarm.common.utils import get_logs_dir
-            get_logs_dir().mkdir(parents=True, exist_ok=True)
-            log_file = str(get_logs_dir() / "jiuwen_memory.log")
+            from jiuwenswarm.common.paths import get_worker_logs_dir
+            worker_logs_dir = get_worker_logs_dir()
+            worker_logs_dir.mkdir(parents=True, exist_ok=True)
+            log_file = str(worker_logs_dir / "jiuwen_memory.log")
         except Exception as exc:
             logger.warning(
                 "[ExternalMemoryBuilder] resolve agent-memory log dir failed: %s", exc,
@@ -361,6 +368,16 @@ def _build_jiuwen_sdk_config_dict(
     if log_file:
         globals_["log_file"] = log_file
         log_level = str(sdk_cfg.get("log_level") or "").strip().upper()
+        if not log_level:
+            # The memory feature has no level of its own, so jiuwen_memory.log takes the level configured
+            # for it in config.yaml, or ``level`` when none is written. The module accepts a level name only.
+            try:
+                from jiuwenswarm.common.paths import configured_log_levels
+
+                name = logging.getLevelName(configured_log_levels().of("worker", "jiuwen_memory"))
+                log_level = name if name.isalpha() and name.isupper() else ""
+            except Exception:  # noqa: BLE001 - the level of one log must not keep memory from being set up
+                log_level = ""
         if log_level:
             globals_["log_level"] = log_level
     # LLM credentials → globals (openai_llm/dashscope_llm read from globals)

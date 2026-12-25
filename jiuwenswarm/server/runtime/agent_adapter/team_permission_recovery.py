@@ -46,9 +46,9 @@ from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
 )
 from jiuwenswarm.server.runtime.session.context_snapshot import (
     SNAPSHOT_KEY,
-    bind_recovery_boundary,
+    bind_checkpoint_boundary,
     load_checkpoint_snapshot,
-    save_context_snapshot,
+    commit_context,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,12 +273,12 @@ async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prep
             raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
     reference = child.get_state(SNAPSHOT_KEY)
     if reference:
-        snapshot = await asyncio.to_thread(load_checkpoint_snapshot, session_id, reference)
+        snapshot = await asyncio.to_thread(load_checkpoint_snapshot, session_id, reference, child.get_state("context"))
         if assert_owner is not None:
             assert_owner()
         if snapshot is None:
             raise ValueError("team_permission_recovery_context_unavailable")
-        bind_recovery_boundary(context, snapshot.cursor, snapshot.covered_requests)
+        bind_checkpoint_boundary(context, snapshot, snapshot.cursor)
     if partial:
         await _retire_partially_completed_batch(
             wrapper, context, session_id, assert_cold_owner, cold_state, member_name,
@@ -286,10 +286,10 @@ async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prep
         return
     await discard_restored_permission_batch(wrapper, session_id, session_id)
     if prepare_commit is None:
-        saved = await save_context_snapshot(context_engine=engine, session=child)
+        saved = await commit_context(context_engine=engine, session=child)
     else:
         assert_owner()
-        saved = await save_context_snapshot(context_engine=engine, session=child,
+        saved = await commit_context(context_engine=engine, session=child,
                                             finish_agent_steps=True, prepare_commit=prepare_commit)
         assert_owner()
     if not saved:
@@ -378,7 +378,7 @@ async def _retire_partially_completed_batch(wrapper, context, session_id: str,
                                              track.next_seq, track.last_kind, prepared, frozenset(pending))
 
     try:
-        saved = await save_context_snapshot(context_engine=wrapper.react_agent.context_engine, session=child,
+        saved = await commit_context(context_engine=wrapper.react_agent.context_engine, session=child,
                                             finish_agent_steps=True, prepare_commit=prepare_commit)
     except BaseException:
         if witness is not None and cold_state.recover_checkpoints and witness.writer_is_unchanged():
@@ -484,7 +484,9 @@ async def _reconcile_final_step(state, witness, cards, counts, parent, db, leade
         raise ValueError(changed)
     if replayed != restore_full_state(witness.prepared):
         raise ValueError(changed)
-    snapshot = await asyncio.to_thread(load_checkpoint_snapshot, session_id, persisted.get(SNAPSHOT_KEY))
+    snapshot = await asyncio.to_thread(
+        load_checkpoint_snapshot, session_id, persisted.get(SNAPSHOT_KEY), persisted.get("context"),
+    )
     delivered = await _delivered_answers(db, state.team_name, member.member_name, leader_name)
     scope = state.members.get(card.id)
     live = scope.queue.snapshot_scope(root_session_id=session_id) if scope is not None else ()
@@ -773,7 +775,9 @@ async def _verify_cleaned(capsule: Mapping[str, Any], member: Mapping[str, Any],
             or proof.get("context_digest") != _digest(values.get("context"))
             or proof.get("snapshot") != values.get(SNAPSHOT_KEY)):
         raise ValueError("team_permission_recovery_proof_invalid")
-    snapshot = await asyncio.to_thread(load_checkpoint_snapshot, capsule["session_id"], proof["snapshot"])
+    snapshot = await asyncio.to_thread(
+        load_checkpoint_snapshot, capsule["session_id"], proof["snapshot"], values.get("context"),
+    )
     if snapshot is None or _digest(snapshot.contexts) != proof["context_digest"]:
         raise ValueError("team_permission_recovery_proof_invalid")
     # Validate the terminal assistant/tool tail independently, including the

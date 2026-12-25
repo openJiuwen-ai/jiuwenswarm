@@ -25,6 +25,9 @@ from typing import Any
 from jiuwenswarm.agents.harness.ptc.config import PTC_NATIVE_RUNTIME_UNAVAILABLE
 from jiuwenswarm.agents.harness.ptc.runtime.base import (
     ConsoleSink,
+    PTCProgramStore,
+    PTCStoreError,
+    PTCStoreErrorCode,
     PTCSubCallError,
     PTCSubCallInvoker,
     ScriptErrorInfo,
@@ -108,6 +111,7 @@ class InProcessV8Session:
         self._bridge: PTCSubCallInvoker | None = None
         self._console_sink: ConsoleSink | None = None
         self._yield_cb: YieldCallback | None = None
+        self._store: PTCProgramStore | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._done_future: asyncio.Future[ScriptExecutionOutcome] | None = None
         self._in_flight_tasks: dict[str, asyncio.Task[None]] = {}
@@ -122,12 +126,14 @@ class InProcessV8Session:
         *,
         console_sink: ConsoleSink | None = None,
         yield_cb: YieldCallback | None = None,
+        store: PTCProgramStore | None = None,
     ) -> ScriptExecutionOutcome:
         loop = asyncio.get_running_loop()
         self._loop = loop
         self._bridge = bridge
         self._console_sink = console_sink
         self._yield_cb = yield_cb
+        self._store = store if request.store_enabled else None
         self._max_tool_result_bytes = request.max_tool_result_bytes
         self._done_future = loop.create_future()
 
@@ -143,6 +149,13 @@ class InProcessV8Session:
         native.register_tool_dispatcher(list(request.tool_names), self._on_tool_invoke)
         native.register_console_handler(self._on_console_output)
         native.register_yield_handler(self._on_yield_control)
+        if self._store is not None:
+            native.register_store_handlers(
+                self._on_store_write,
+                self._on_store_load,
+                request.store_max_key_length,
+                request.store_max_value_bytes,
+            )
 
         all_tools_json = json.dumps(list(request.all_tools), ensure_ascii=False)
         native.start(
@@ -170,6 +183,112 @@ class InProcessV8Session:
         )
         self._in_flight_tasks[call_id] = task
         task.add_done_callback(lambda _t, cid=call_id: self._in_flight_tasks.pop(cid, None))
+
+    def _on_store_write(
+        self,
+        call_id: str,
+        key: str,
+        value_json: str,
+        desc: str | None,
+    ) -> None:
+        if self._terminating or self._closed:
+            return
+        if self._loop is None or self._store is None:
+            return
+        task = self._loop.create_task(
+            self._store_write_and_deliver(call_id, key, value_json, desc),
+            name=f"ptc-store-write-{call_id}",
+        )
+        self._in_flight_tasks[call_id] = task
+        task.add_done_callback(lambda _t, cid=call_id: self._in_flight_tasks.pop(cid, None))
+
+    def _on_store_load(self, call_id: str, key: str) -> None:
+        if self._terminating or self._closed:
+            return
+        if self._loop is None or self._store is None:
+            return
+        task = self._loop.create_task(
+            self._store_load_and_deliver(call_id, key),
+            name=f"ptc-store-load-{call_id}",
+        )
+        self._in_flight_tasks[call_id] = task
+        task.add_done_callback(lambda _t, cid=call_id: self._in_flight_tasks.pop(cid, None))
+
+    async def _store_write_and_deliver(
+        self,
+        call_id: str,
+        key: str,
+        value_json: str,
+        desc: str | None,
+    ) -> None:
+        native = self._native
+        store = self._store
+        if native is None or store is None or self._closed:
+            return
+        try:
+            await store.stage(key, value_json, desc)
+        except asyncio.CancelledError:
+            self._safe_deliver_store(
+                native,
+                call_id,
+                error_code=PTCStoreErrorCode.CANCELLED.value,
+                error_name="Error",
+                error_message="PTC store write cancelled",
+            )
+            raise
+        except PTCStoreError as exc:
+            self._safe_deliver_store(
+                native,
+                call_id,
+                error_code=exc.code.value,
+                error_name=exc.error_name,
+                error_message=str(exc),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._safe_deliver_store(
+                native,
+                call_id,
+                error_code=PTCStoreErrorCode.STORAGE_FAILED.value,
+                error_name="Error",
+                error_message=str(exc),
+            )
+        else:
+            self._safe_deliver_store(native, call_id)
+
+    async def _store_load_and_deliver(self, call_id: str, key: str) -> None:
+        native = self._native
+        store = self._store
+        if native is None or store is None or self._closed:
+            return
+        try:
+            found, value_json = await store.read(key)
+        except asyncio.CancelledError:
+            self._safe_deliver_store(
+                native,
+                call_id,
+                error_code=PTCStoreErrorCode.CANCELLED.value,
+                error_name="Error",
+                error_message="PTC store load cancelled",
+            )
+            raise
+        except PTCStoreError as exc:
+            self._safe_deliver_store(
+                native,
+                call_id,
+                error_code=exc.code.value,
+                error_name=exc.error_name,
+                error_message=str(exc),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._safe_deliver_store(
+                native,
+                call_id,
+                error_code=PTCStoreErrorCode.STORAGE_FAILED.value,
+                error_name="Error",
+                error_message=str(exc),
+            )
+        else:
+            self._safe_deliver_store(native, call_id, found=found, value_json=value_json)
 
     async def _invoke_and_deliver(
         self,
@@ -291,6 +410,32 @@ class InProcessV8Session:
         except Exception:  # noqa: BLE001 - late delivery race after close is harmless
             logger.debug("[PTC] ignored late deliver_tool_result for call_id=%s", call_id)
 
+    def _safe_deliver_store(
+        self,
+        native: Any,
+        call_id: str,
+        *,
+        found: bool = False,
+        value_json: str | None = None,
+        error_code: str | None = None,
+        error_name: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        if self._closed:
+            return
+        try:
+            native.deliver_store_result(
+                call_id,
+                error_code is None,
+                found,
+                value_json,
+                error_code,
+                error_name,
+                error_message,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("[PTC] ignored late deliver_store_result for call_id=%s", call_id)
+
     def _on_console_output(self, stream: str, text: str) -> None:
         if self._console_sink is not None and not self._closed:
             try:
@@ -337,6 +482,7 @@ class InProcessV8Session:
             has_return_value=has_return,
             error=error_info,
             oom_terminated=metrics.oom_terminated,
+            unawaited_store_ops=bool(getattr(native_outcome, "unawaited_store_ops", False)),
             metrics=metrics,
         )
         if self._done_future is not None and not self._done_future.done():
@@ -389,6 +535,7 @@ class InProcessV8Session:
         self._bridge = None
         self._console_sink = None
         self._yield_cb = None
+        self._store = None
         self._loop = None
 
     def metrics(self) -> SessionMetrics:

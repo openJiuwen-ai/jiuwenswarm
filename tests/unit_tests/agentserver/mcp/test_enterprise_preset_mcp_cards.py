@@ -178,6 +178,7 @@ async def test_dynamic_preset_detail_scopes_registration_to_each_connection(monk
 
     monkeypatch.setattr("jiuwenswarm.common.mcp_config.fetch_mcp_tools_via_temp_connection", fetch)
     monkeypatch.setattr(auth, "apply_mcp_dynamic_token_patch", lambda: True)
+    monkeypatch.setattr(auth, "current_user_authorization", lambda: "Bearer user")
     auth.mark_dynamic_token_server(chat_id, entity["mcp_entry"]["dynamic_token_url"])
     first_card, second_card = {}, {}
     tasks = []
@@ -208,3 +209,21 @@ async def test_dynamic_preset_detail_scopes_registration_to_each_connection(monk
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         auth.unmark_dynamic_token_server(chat_id)
+
+
+@pytest.mark.asyncio
+async def test_managed_preset_without_user_does_not_connect(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.common import mcp_dynamic_token_patch as auth
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    entry = {
+        "name": "gateway", "transport": "sse", "url": "https://example.test/mcp",
+        "dynamic_token_url": "https://example.test/unused",
+    }
+    fetch = AsyncMock(return_value=[{"name": "echo"}])
+    monkeypatch.setattr("jiuwenswarm.common.mcp_config.fetch_mcp_tools_via_temp_connection", fetch)
+    monkeypatch.setattr(auth, "current_user_authorization", lambda: "")
+    assert await marketplace._fetch_preset_tools(entry) == []
+    fetch.assert_not_awaited()

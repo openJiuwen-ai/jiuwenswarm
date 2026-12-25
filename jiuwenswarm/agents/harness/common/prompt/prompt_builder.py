@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from enum import IntEnum
+from functools import lru_cache
 from typing import Optional
 
 from openjiuwen.harness.prompts import (
@@ -16,7 +17,7 @@ from openjiuwen.harness.prompts import (
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 
 class PromptPriority(IntEnum):
@@ -50,8 +51,8 @@ def _identity_prompt(language: str) -> PromptSection:
     )
 
 
-def _task_execution_prompt(language: str, *, localize_progress: bool = False) -> PromptSection:
-    language = resolve_language(language)
+@lru_cache(maxsize=4)
+def _task_execution_text(language: str, localize_progress: bool) -> str:
     if language == "cn":
         content = (
             "# 任务执行\n"
@@ -88,9 +89,14 @@ def _task_execution_prompt(language: str, *, localize_progress: bool = False) ->
             "follow the tool description and current UI language. "
             "Follow the user's reply language preference for the final answer."
         )
+    return content
+
+
+def _task_execution_prompt(language: str, *, localize_progress: bool = False) -> PromptSection:
+    language = resolve_language(language)
     return PromptSection(
         name="task_execution_and_verification",
-        content={language: content},
+        content={language: _task_execution_text(language, localize_progress)},
         priority=SystemPromptPriority.TASK_EXECUTION_AND_VERIFICATION,
     )
 
@@ -134,8 +140,10 @@ def _output_prompt(
             "最终用一条不调用工具的回复交付完整结果，覆盖仍有效的原请求和补充要求，以用户后续明确的取消或替换为准。复用已完成的结果，不为汇报重复执行。仅在关键进展、阻塞或需用户决定时简短更新。\n"
             "历史中出现旧回复，也可能尚未交付给用户。"
             "按回执或核验证据说明已受理、已启动、已完成、失败及未验证项。保留用户指定的格式。"
-            "最终回复的语言看 `preferred_response_language`。"
-            "非 `auto` 时用该语种，不要跟随 `content`；为 `auto` 时跟随 `content`。"
+            "最终回复的语言看 `preferred_response_language`；字段缺省等同于 `auto`。"
+            "为 `zh` / `en` 时用该语种，不要跟随 `content`。"
+            "为 `auto` 时，最终回复使用本轮用户指令的语言；指令明确要求某种语言时服从该要求。"
+            "被分析、被翻译、被引用的材料不决定回复语言。"
             "引用、代码、路径、标识符和工具名保持原文。思考与推理不必与最终回复使用同一语言。"
             "引用源码用 path:line，GitHub "
             "议题或 PR 用 owner/repo#123。\n"
@@ -162,8 +170,11 @@ def _output_prompt(
             "A prior reply in the conversation may still be undelivered. "
             "Report only what receipts or checks establish: accepted, started, completed, failed or "
             "unverified. Honor the requested format. "
-            "The final reply follows `preferred_response_language`. When it is not `auto`, use that "
-            "language and do not follow `content`. When it is `auto`, follow `content`. Keep "
+            "The final reply follows `preferred_response_language`; an absent field means `auto`. "
+            "For `zh` / `en`, use that language and do not follow `content`. "
+            "For `auto`, use the language of the user's instruction on this turn. "
+            "Honor an explicit language request in that instruction. "
+            "Material being analyzed, translated, or quoted does not set the reply language. Keep "
             "quotations, code, paths, identifiers, and tool names unchanged. Reasoning need not "
             "use the same language as the final reply. Cite code as path:line and GitHub issues or "
             "PRs as owner/repo#123.\n"
@@ -205,10 +216,13 @@ def build_work_normal_sections(
 
 def build_agent_identity_prompt(language: str, *, localize_progress: bool = False) -> str:
     """Build stable identity and task-execution sections for the general agent."""
+    return _render_agent_identity_prompt(resolve_language(language), localize_progress)
 
-    resolved_language = resolve_language(language)
-    builder = SystemPromptBuilder(language=resolved_language)
-    for section in build_work_normal_sections(resolved_language, localize_progress=localize_progress):
+
+@lru_cache(maxsize=4)
+def _render_agent_identity_prompt(language: str, localize_progress: bool) -> str:
+    builder = SystemPromptBuilder(language=language)
+    for section in build_work_normal_sections(language, localize_progress=localize_progress):
         builder.add_section(section)
     return builder.build()
 

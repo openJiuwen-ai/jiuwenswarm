@@ -208,7 +208,7 @@ async def test_queued_recovery_reads_large_history_only_after_admission(stored_h
     from jiuwenswarm.server.runtime.session import recovery_budget as recovery
 
     stored = stored_history
-    budget = recovery._RecoveryBudget(capacity=1, max_waiters=1, wait_seconds=2)
+    budget = recovery._RecoveryBudget(capacity=1, wait_seconds=2)
     monkeypatch.setattr(recovery, "_budget", budget)
     stored.write([{**stored.records[0], "content": "x" * (256 * 1024)}, *stored.records[1:]])
     assert service.prefetch_session_history(stored.sid, history_before_request_id="current") is None
@@ -261,7 +261,7 @@ async def test_fresh_and_warm_sessions_bypass_saturated_recovery(stored_history,
     from jiuwenswarm.server.runtime.session import context_snapshot
 
     stored = stored_history
-    budget = recovery._RecoveryBudget(capacity=1, max_waiters=0, wait_seconds=1)
+    budget = recovery._RecoveryBudget(capacity=1, wait_seconds=1)
     monkeypatch.setattr(recovery, "_budget", budget)
     session = SimpleNamespace(get_state=lambda _key: None, get_session_id=lambda: stored.sid)
     monkeypatch.setattr(service, "resolve_live_agent_session", lambda *_args: session)
@@ -358,7 +358,7 @@ async def test_full_read_pool_skips_prefetch_and_queues_the_real_adapter_restore
     child = child_adapter()
     child._instance = stored.deep_agent
     parent = router(monkeypatch, child)
-    budget = recovery._RecoveryBudget(capacity=1, max_waiters=1, wait_seconds=10)
+    budget = recovery._RecoveryBudget(capacity=1, wait_seconds=10)
     monkeypatch.setattr(recovery, "_budget", budget)
     async with recovery.admit_context_recovery("holder"):
         with ExitStack() as slots:

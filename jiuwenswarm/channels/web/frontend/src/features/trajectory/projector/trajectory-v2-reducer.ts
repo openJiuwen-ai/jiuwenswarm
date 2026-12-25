@@ -655,9 +655,12 @@ function epochBaselineCells(
       message,
     })
   })
+  const delta = withHeldCompactionContext(held, operations, messages)
+  // The previous epoch supplied a comparison window. An empty delta is already resolved.
+  if (delta.length === 0) return []
   return contextCells(
     event,
-    { ...payload, delta: withHeldCompactionContext(held, operations, messages) },
+    { ...payload, delta },
     messages,
     held?.base ?? previous,
     undefined,

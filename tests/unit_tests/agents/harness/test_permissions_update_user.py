@@ -7,7 +7,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from jiuwenswarm.common import config
-from jiuwenswarm.common import utils
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers as layers
@@ -17,6 +16,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose impo
 from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import (
     dispatch_permissions_config_request,
 )
+from jiuwenswarm.common import paths
 
 
 def _setup(tmp_path: Path, monkeypatch) -> Path:
@@ -27,7 +27,7 @@ def _setup(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(config, "_CONFIG_YAML_PATH", config_path)
     monkeypatch.setattr(config, "get_config_file", lambda: config_path)
     monkeypatch.setattr(layers, "user_permissions_path", lambda: tmp_path / "user_permissions.yaml")
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     return sessions
 
 

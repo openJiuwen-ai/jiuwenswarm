@@ -39,6 +39,7 @@ same name.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -196,9 +197,8 @@ class WatchRegistry:
         watches = data.get("watches", {})
         if not isinstance(watches, dict):
             return _empty(), f"watches is {type(watches).__name__}"
-        if not isinstance(data.get("global", {}), dict):
+        if not isinstance(data.get("global"), dict):
             data["global"] = {"suspended": False}
-        data.setdefault("global", {"suspended": False})
         data["watches"] = {k: v for k, v in watches.items() if isinstance(v, dict)}
         return data, None
 
@@ -364,16 +364,18 @@ class WatchRegistry:
             # revocation whose state write failed. Both land under the one lock,
             # so two processes cannot interleave their lines.
             self._audit_buffer = []
+            tmp = self._path.with_suffix(".tmp")
             try:
                 for doc_id, reason in migrated.items():
                     self.audit("revoke", doc_id, reason=reason, by="migration")
                 out = fn(data)
-                tmp = self._path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
                 tmp.replace(self._path)
                 lines, self._audit_buffer = self._audit_buffer, None
             except BaseException:
                 self._audit_buffer = None
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
                 raise
             for line in lines:
                 self._append_audit(line)

@@ -86,7 +86,28 @@ def test_identity_headers_come_from_the_extension() -> None:
     assert headers["X-Group-Id"] == "g1"
     assert headers["X-Bot-Id"] == "b1"
     assert "X-Cron-Targets" not in headers
+    assert "X-App-Id" not in headers
     assert routing_triple_from_envelope(envelope) == ("g1", "b1", "user-1")
+
+
+def test_identity_headers_forward_non_default_a4p_web_route() -> None:
+    envelope = E2AEnvelope(
+        request_id="rpc-1",
+        channel="web",
+        session_id="session-1",
+        user_id="alice",
+        channel_context={
+            "ws_id": "ws-1",
+            "app_id": "app-1",
+            "agent_ref": {"mode": "team", "id": "research"},
+            "routing": {"group_id": "g1", "bot_id": "b1"},
+        },
+    )
+    headers = identity_headers(envelope, accept="application/json")
+    assert headers["X-App-Id"] == "app-1"
+    assert headers["X-Agent-Ref-Mode"] == "team"
+    assert headers["X-Agent-Ref-Id"] == "research"
+    assert headers["X-Ws-Id"] == "ws-1"
 
 
 def test_identity_headers_forward_cron_targets() -> None:
@@ -181,3 +202,53 @@ def test_rebuild_identity_restores_cron_meta_like_websocket() -> None:
         "run_id": "job-1:1",
         "timezone": "Asia/Shanghai",
     }
+
+
+def test_rebuild_identity_restores_non_default_a4p_web_route() -> None:
+    _user_id, metadata = _rebuild_identity_from_headers(
+        _http_request(
+            {
+                "X-User-Id": "alice",
+                "X-Channel-Id": "web",
+                "X-Group-Id": "group-1",
+                "X-Bot-Id": "bot-1",
+                "X-App-Id": "app-1",
+                "X-Agent-Ref-Mode": "team",
+                "X-Agent-Ref-Id": "research",
+                "X-Ws-Id": "ws-1",
+            }
+        )
+    )
+    assert _user_id == "alice"
+    assert metadata is not None
+    assert metadata["app_id"] == "app-1"
+    assert metadata["agent_ref"] == {"mode": "team", "id": "research"}
+    assert metadata["ws_id"] == "ws-1"
+
+
+def test_rebuild_identity_preserves_empty_a4p_route_dims() -> None:
+    """Present-but-empty headers must not become missing → default."""
+    _user_id, metadata = _rebuild_identity_from_headers(
+        _http_request(
+            {
+                "X-User-Id": "alice",
+                "X-Channel-Id": "web",
+                "X-App-Id": "",
+                "X-Agent-Ref-Mode": "",
+                "X-Agent-Ref-Id": "",
+            }
+        )
+    )
+    assert _user_id == "alice"
+    assert metadata is not None
+    assert "app_id" in metadata and metadata["app_id"] == ""
+    assert metadata["agent_ref"] == {"mode": "", "id": ""}
+
+
+def test_rebuild_identity_omits_a4p_route_when_headers_absent() -> None:
+    _user_id, metadata = _rebuild_identity_from_headers(
+        _http_request({"X-User-Id": "alice", "X-Channel-Id": "web"})
+    )
+    assert _user_id == "alice"
+    assert metadata is None or "app_id" not in metadata
+    assert metadata is None or "agent_ref" not in metadata

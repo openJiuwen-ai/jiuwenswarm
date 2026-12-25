@@ -18,14 +18,21 @@ test here must drive that seam.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
 import portalocker
+
+# Relocated to the host-free tools layer (see kinds.py).
+from jiuwenswarm.clouddoc.providers.kinds import (
+    get_clouddoc_state_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,21 +57,22 @@ _SCHEMA_VERSION = 1
 # human-readable JSON, and after an incident the first question about any record is when
 # it was written. Do not add another unless it answers that question too.
 
-# Relocated to the host-free tools layer (see kinds.py).
-from jiuwenswarm.clouddoc.providers.kinds import (
-    get_clouddoc_state_path,
-)
-
 
 def _now() -> float:
     return time.time()
 
 
 def _number(value: Any) -> float | None:
-    """A stored number, or None for anything else (bool, text, null)."""
+    """A stored finite number, or None for anything else (bool, text, null, NaN, inf)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    return float(value) if math.isfinite(value) else None
+
+
+def stored_count(value: Any) -> int | None:
+    """A stored count clamped at zero, or None when the value is not a finite number."""
+    number = _number(value)
+    return None if number is None else max(int(number), 0)
 
 
 _DEFAULT_BACKOFF = {"failures": 0, "backoff_steps": 0, "until": None, "failed": False}
@@ -131,8 +139,13 @@ class CloudDocStore:
     def _write_unlocked(self, data: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self._path)
+        try:
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(self._path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
 
     @staticmethod
     def _migrate(entry: dict[str, Any], doc_id: str) -> None:
@@ -237,6 +250,36 @@ class CloudDocStore:
 
         await self._mutate(run)
 
+    async def keep_alive(self, doc_id: str, comment_ids: set[str]) -> None:
+        """Restamp the keys of comments that are still open.
+
+        A key is forgotten after the time window, and a comment still open after it
+        would then look new and be answered again. Restamped on each poll that still
+        sees the comment, a key ages out only once its comment has gone or been
+        resolved. Written only when some key is past half its window.
+        """
+        prefix = f"clouddoc:{doc_id}:"
+
+        def stale(entry: dict, now: float) -> list[str]:
+            out = []
+            for key, t in entry["triggered_ids"].items():
+                if not key.startswith(prefix) or now - (_number(t) or now) <= TRIGGERED_TTL_SEC / 2:
+                    continue
+                if key[len(prefix):].rsplit(":", 1)[0] in comment_ids:
+                    out.append(key)
+            return out
+
+        if not await self._query(lambda data: stale(self._doc_unlocked(data, doc_id), self._now_fn())):
+            return
+
+        def run(data: dict) -> None:
+            entry = self._doc_unlocked(data, doc_id)
+            now = self._now_fn()
+            for key in stale(entry, now):
+                entry["triggered_ids"][key] = now
+
+        await self._mutate(run)
+
     async def unmark_triggered(self, doc_id: str, keys: list[str]) -> None:
         """Give dedup keys back. The dispatch order writes the key before the
         placeholder goes out; when the placeholder fails there is no turn behind
@@ -322,6 +365,18 @@ class CloudDocStore:
 
         await self._mutate(run)
 
+    async def forget_conventions(self, doc_id: str) -> None:
+        """Drop the acknowledgement once no conventions are live, so reinstated ones are
+        acknowledged afresh. Written only when there is something to drop.
+        """
+        if not await self.get_conventions(doc_id):
+            return
+
+        def run(data: dict) -> None:
+            self._doc_unlocked(data, doc_id)["conventions"] = None
+
+        await self._mutate(run)
+
     # ------------------------------------------------------------ sessions
 
     async def get_session(self, doc_id: str) -> dict | None:
@@ -345,7 +400,7 @@ class CloudDocStore:
             entry["session"] = {
                 "session_id": session_id,
                 "turn_count": 0,
-                "generation": int(_number(previous.get("generation")) or 0) + 1,
+                "generation": (stored_count(previous.get("generation")) or 0) + 1,
                 "created_at": self._now_fn(),
             }
 
@@ -357,7 +412,7 @@ class CloudDocStore:
             sess = entry.get("session")
             if not sess:
                 return 0
-            sess["turn_count"] = int(_number(sess.get("turn_count")) or 0) + 1
+            sess["turn_count"] = (stored_count(sess.get("turn_count")) or 0) + 1
             return sess["turn_count"]
 
         return await self._mutate(run)
@@ -505,14 +560,14 @@ class CloudDocStore:
             # climbs to 10, and the **first** genuine 403 after that marks the document
             # failed immediately. That is precisely the false freeze to avoid.
             if kind not in ("rate_limited",):
-                b["failures"] = int(_number(b.get("failures")) or 0) + 1
+                b["failures"] = (stored_count(b.get("failures")) or 0) + 1
                 if kind in ("not_found", "forbidden") and b["failures"] >= 3:
                     b["failed"] = True
 
             # The backoff window applies to **every** error, and rate limiting needs it
             # most: slowing down is the right response, freezing is not. The exponent
             # counts the window's own advances, decoupled from failures.
-            steps = int(_number(b.get("backoff_steps")) or 0) + 1
+            steps = (stored_count(b.get("backoff_steps")) or 0) + 1
             b["backoff_steps"] = steps
             b["until"] = t + min(BACKOFF_BASE_SEC * (2 ** min(steps - 1, 10)), BACKOFF_MAX_SEC)
             entry["backoff"] = b

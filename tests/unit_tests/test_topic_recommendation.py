@@ -2845,6 +2845,125 @@ def test_recommendation_language_normalizes_preferred_language(monkeypatch):
         assert topic_controls.recommendation_language() == expected
 
 
+@pytest.mark.asyncio
+async def test_enterprise_recommendation_language_follows_bound_ui_preference(monkeypatch):
+    from jiuwenswarm.agents.harness.common.recommendation import topic_controls
+    from jiuwenswarm.enterprise.config import preferred_language as pref
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: True,
+    )
+    monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
+
+    async def fake_db_get(user_id: str):
+        if user_id == "alice":
+            return "en"
+        return None
+
+    monkeypatch.setattr(pref, "_db_get_language", fake_db_get)
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_identity.extract_triple",
+        lambda _req: ("g", "b", "alice"),
+    )
+
+    # Unbound enterprise reads still fall back to yaml.
+    assert topic_controls.recommendation_language() == "zh"
+
+    async with pref.bind_preferred_language(object()):
+        assert topic_controls.recommendation_language() == "en"
+        # A Chinese turn must not rewrite welcome-page cards into the query language.
+        with pref.bind_preferred_language_memo(
+            user_id="alice", language="zh", preference_language="en",
+        ):
+            assert topic_controls.recommendation_language() == "en"
+
+
+@pytest.mark.asyncio
+async def test_enterprise_welcome_get_rebuilds_pools_after_ui_language_change(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+    from jiuwenswarm.server.runtime import recommendation_host, recommendation_rpc
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: True,
+    )
+    languages = iter(["zh", "en", "en"])
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.recommendation.topic_controls.recommendation_language",
+        lambda: next(languages),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_context.TenantContext.current_tenant_key",
+        lambda: "g::b::alice",
+    )
+
+    host = recommendation_host.RecommendationHost()
+    scheduled: list[dict[str, object]] = []
+    host.topic_service = SimpleNamespace(
+        schedule_successor=lambda **kwargs: scheduled.append(kwargs),
+    )
+    host.ensure_services = lambda: None  # type: ignore[method-assign]
+    rebuilds: list[str] = []
+
+    async def capture_language_change(language: str) -> None:
+        rebuilds.append(language)
+
+    host.on_language_changed = capture_language_change  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        recommendation_rpc,
+        "dispatch_recommendation",
+        AsyncMock(return_value=recommendation_rpc.RecommendationResult(
+            ok=True,
+            payload={
+                "available": False,
+                "reason": "v6_pool_miss",
+                "preparation_state": "ready",
+                "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                "project_id": None,
+                "work_mode": "work",
+            },
+        )),
+    )
+
+    first = await host.handle(
+        action="get",
+        params={
+            "session_id": "welcome",
+            "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+            "project_id": None,
+            "work_mode": "work",
+        },
+        session_id="welcome",
+        request_id="get-zh",
+    )
+    assert first.ok is True
+    assert rebuilds == []
+    assert scheduled[-1]["context_scope"] == GLOBAL_NEW_CHAT_SCOPE
+
+    scheduled.clear()
+    await host.handle(
+        action="get",
+        params={
+            "session_id": "welcome",
+            "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+            "project_id": None,
+            "work_mode": "work",
+        },
+        session_id="welcome",
+        request_id="get-en",
+    )
+    assert rebuilds == ["en"]
+    assert scheduled[-1]["visit_id"] == "get-en"
+
+
 def test_deprojected_profile_uses_english_taxonomy():
     from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
         _deprojected_long_profile,
@@ -3201,6 +3320,46 @@ async def test_design_and_code_welcome_skip_packaged_presets(tmp_path):
         )
         assert design["available"] is False
         assert code["available"] is False
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_disabled_welcome_hides_packaged_presets(tmp_path, monkeypatch):
+    """Enterprise manager-off must not serve the personal packaged stand-in."""
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.edition.is_enterprise",
+        lambda: True,
+    )
+    clock = [1_700_000_000.0]
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    service = TopicService(
+        store,
+        generate=None,
+        search_provider_id="test",
+        config_loader=lambda: ArkBackgroundConfig(
+            api_key="test", model="test", context_window_tokens=131072,
+        ),
+        enabled=False,
+        now=lambda: clock[0],
+    )
+    try:
+        work = service.serve(
+            "session-work",
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+            project_id=None,
+            work_mode="work",
+        )
+        assert work["available"] is False
+        assert work["reason"] == "disabled"
+        assert work["preparation_state"] == "disabled"
+        assert "topics" not in work
     finally:
         await service.shutdown()
 
@@ -5154,6 +5313,100 @@ def test_legacy_negative_preferences_are_scrubbed_once(tmp_path):
 
     # The marker keeps later starts idle.
     assert history.scrub_legacy_negative_preferences(store, now=12.0) is False
+
+def test_session_file_cache_drops_superseded_versions(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    history.clear_session_window_cache()
+    path = tmp_path / "s1.jsonl"
+    path.write_text("x" * 20, encoding="utf-8")
+    reads: list[str] = []
+    monkeypatch.setattr(
+        history, "get_all_sessions_metadata",
+        lambda **_kwargs: ([{"session_id": "s1"}], 1),
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+
+    def fake_load(session_id):
+        reads.append(session_id)
+        return [{"id": session_id}]
+
+    monkeypatch.setattr(history, "load_session_records", fake_load)
+    try:
+        history.load_all_session_records(limit=1)
+        path.write_text("x" * 30, encoding="utf-8")
+        history.load_all_session_records(limit=2)
+
+        assert reads == ["s1", "s1"]
+        assert len(history._SESSION_FILE_CACHE) == 1
+        assert next(iter(history._SESSION_FILE_CACHE))[0] == str(path)
+        assert history._SESSION_FILE_CACHE_BYTES == 30
+    finally:
+        history.clear_session_window_cache()
+
+
+def test_session_file_cache_evicts_oldest_past_byte_budget(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    history.clear_session_window_cache()
+    paths = {}
+    for session_id in ("s1", "s2"):
+        path = tmp_path / f"{session_id}.jsonl"
+        path.write_text("x" * 20, encoding="utf-8")
+        paths[session_id] = path
+    monkeypatch.setattr(
+        history, "get_all_sessions_metadata",
+        lambda **_kwargs: ([{"session_id": "s1"}, {"session_id": "s2"}], 2),
+    )
+    monkeypatch.setattr(
+        history, "get_read_history_path", lambda sid: paths[sid],
+    )
+    monkeypatch.setattr(
+        history, "load_session_records", lambda sid: [{"id": sid}],
+    )
+    monkeypatch.setattr(history, "_SESSION_FILE_CACHE_BYTE_LIMIT", 25)
+    try:
+        history.load_all_session_records()
+
+        assert len(history._SESSION_FILE_CACHE) == 1
+        assert next(iter(history._SESSION_FILE_CACHE))[0] == str(paths["s2"])
+        assert history._SESSION_FILE_CACHE_BYTES == 20
+    finally:
+        history.clear_session_window_cache()
+
+
+def test_load_history_state_at_does_not_classify_bounded_row(tmp_path) -> None:
+    import json
+    import sqlite3
+
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    store = TopicStarterStore(tmp_path / "state-at.db")
+    older = {"schema_version": history._V4_SCHEMA_VERSION, "marker": "older"}
+    newer = {"schema_version": history._V4_SCHEMA_VERSION, "marker": "newer"}
+    with sqlite3.connect(store.path) as connection:
+        for version, created_at, state in ((1, 10.0, older), (2, 20.0, newer)):
+            connection.execute(
+                "INSERT INTO profile_snapshot("
+                "version, created_at, evidence_until, snapshot_json"
+                ") VALUES (?, ?, ?, ?)",
+                (version, created_at, 0.0, json.dumps(state)),
+            )
+
+    historical = history.load_history_state_at(store, 15.0)
+    assert historical["marker"] == "older"
+    with sqlite3.connect(store.path) as connection:
+        classified = [
+            int(row[0])
+            for row in connection.execute(
+                "SELECT version FROM profile_snapshot WHERE schema_version IS NOT NULL"
+            )
+        ]
+    assert classified == []
+
+    latest = history.load_latest_history_state(store)
+    assert latest["marker"] == "newer"
+
 
 def test_selection_candidates_no_longer_need_dismissal_flags():
     from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (

@@ -18,7 +18,7 @@ The command prints full IDs, last message times, modes, titles, and project dire
 
 Columns align by the terminal display width of the current page, with at least two spaces between columns and `会话ID` as the first header. Full IDs, titles, and project directories are preserved; lines may wrap when they exceed the terminal width.
 
-The list covers all Process CLI sessions in the current data directory without automatic filtering by the terminal working directory. Other channels are excluded. Archived and ephemeral sessions follow the existing local catalog filters.
+The list covers all Process CLI sessions in the current data directory without automatic filtering by the terminal working directory. Other channels are excluded. Archived sessions (lifecycle-archived or under `sessions_archived`), deleted sessions, ephemeral sessions (`ephemeral: true`), and internal sessions with prefixes `.`, `health_check_`, or `heartbeat_` are excluded; client-app-bound sessions also show only in that app.
 
 The default data directory is `%USERPROFILE%\.jiuwenswarm` on Windows. If configured, `JIUWENSWARM_DATA_DIR` overrides it. Queries and resumed tasks must use the same data directory.
 
@@ -38,7 +38,7 @@ jiuwenswarm-process --list-sessions --search "project name" --limit 10 --offset 
 jiuwenswarm-process --latest-session --search "project name"
 ```
 
-Queries are standalone commands. Do not combine them with a prompt or task options such as `--session`, `--cwd`, `--mode`, `--output`, or `--timeout`. Configure those options when running the resumed task. Invalid arguments, conflicting selectors, and query modifiers without a selector exit with 2.
+Queries are standalone commands. Do not combine them with a prompt or task options such as `--session`, `--cwd`, `--mode`, `--output`, or `--timeout`. Configure those options when running the resumed task; see [Process_CLI_Model.md](Process_CLI_Model.md). Invalid arguments, conflicting selectors, and query modifiers without a selector exit with 2.
 
 ## 3. Resume a task
 
@@ -61,7 +61,7 @@ Copy the full ID into a new command:
 jiuwenswarm-process "Reply only with the passphrase I asked you to remember." --session "REPLACE_WITH_FULL_SESSION_ID" --mode agent.work.normal --timeout 120
 ```
 
-The new process should restore the conversation and reply with `BLUE_2026`. Do not use abbreviated IDs. Use the original mode when resuming a Team session.
+The new process should restore the conversation and reply with `BLUE_2026`. Do not use abbreviated IDs. Non-interactive commands with a prompt only support single-agent normal mode: passing a Plan or Team `--mode` (including historical aliases) exits with code 2 before Runtime starts, and Team sessions are listed only. To continue a Team session, use the interactive CLI (no prompt) with the matching `--mode`.
 
 CMD can capture the latest matching ID. Use `%S` in an interactive CMD terminal and `%%S` in a batch file:
 

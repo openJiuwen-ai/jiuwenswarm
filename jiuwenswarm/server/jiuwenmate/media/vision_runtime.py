@@ -29,7 +29,7 @@ def resolve_vision_config() -> VisionModelConfig | None:
     from jiuwenswarm.common.config import config_write_lock
     from jiuwenswarm.common.multimodal_store import MultimodalStore
     from jiuwenswarm.common.multimodal_models import MultimodalError
-    from jiuwenswarm.common.utils import get_config_file
+    from jiuwenswarm.common.paths import get_config_file
 
     path = get_config_file()
     try:

@@ -33,7 +33,7 @@ from jiuwenswarm.agents.harness.common.rails.project_memory import (
     discover_and_load_memory_files,
     merge_memory_content,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 if TYPE_CHECKING:
     from openjiuwen.harness.deep_agent import DeepAgent
@@ -162,6 +162,12 @@ class ProjectMemoryRail(DeepAgentRail):
     # ------------------------------------------------------------------
     # Hook
     # ------------------------------------------------------------------
+
+    def preload_project(self, directory: str) -> None:
+        """Prime discovery and file contents for an already known project."""
+        discover_and_load_memory_files(
+            workspace=directory, target_path=directory, additional_directories=self._additional_directories,
+        )
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         """Refresh the ``project_memory`` section from cached discovery state."""

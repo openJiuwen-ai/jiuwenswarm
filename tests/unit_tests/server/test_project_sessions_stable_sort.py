@@ -13,6 +13,7 @@ _TS = 1_760_000_000.0
 
 
 def _patch(monkeypatch: pytest.MonkeyPatch, sessions: list[dict]) -> None:
+    monkeypatch.setattr(pq.project_index, "_rows", lambda root: None)
     monkeypatch.setattr(pq.project_store, "list_projects", lambda **_: [])
     monkeypatch.setattr(pq, "split_project_ids", lambda _projects: (set(), set()))
     monkeypatch.setattr(pq, "is_default_project_id", lambda _pid: True)

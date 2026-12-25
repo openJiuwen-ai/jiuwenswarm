@@ -117,6 +117,17 @@ for (const [kind, mode, expression] of [
   });
 }
 
+test('preserves seconds with a named month and respects the minimum minute interval', () => {
+  assert.deepEqual(cronExprToSchedule('17 30 9 1 jan ? *'), {
+    kind: 'yearly',
+    time: '09:30',
+    day: 1,
+    month: 1,
+    second: 17,
+  });
+  assert.equal(cronExprToSchedule('17 */4 * * * * *'), null);
+});
+
 test('editing the minute keeps the existing trigger second in the saved expression', async (t) => {
   const formValue = await mountEditor(t, '15 30 9 * * ? *');
   await act(() => byTestId('cron-time-picker-trigger').click());

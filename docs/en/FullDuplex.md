@@ -346,5 +346,5 @@ cannot restore an older order. A query reports state without changing the queue.
 Voice reordering first resolves exact waiting task IDs. The model may omit the queue
 version; the server reads the current value and checks it when applying the move.
 An invalid model version is ignored, while a valid stale version still conflicts.
-Control diagnostics are saved in `~/.jiuwenswarm/logs/duplex-task-trace.jsonl` to
+Control diagnostics are saved in `~/.jiuwenswarm/logs/video/duplex-task-trace.jsonl` to
 correlate requests, cancellation settlement, queue versions and interface updates.

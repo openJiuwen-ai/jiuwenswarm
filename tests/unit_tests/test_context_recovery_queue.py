@@ -7,8 +7,29 @@ from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 
 
 @pytest.mark.asyncio
+async def test_cold_recovery_burst_waits_without_exceeding_concurrency():
+    release = asyncio.Event()
+    entered = []
+
+    async def restore(index):
+        async with recovery.admit_context_recovery(str(index)):
+            entered.append(index)
+            await release.wait()
+
+    tasks = [asyncio.create_task(restore(index)) for index in range(50)]
+    try:
+        await asyncio.sleep(0)
+        assert entered == [0, 1]
+        assert not any(task.done() for task in tasks)
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    assert sorted(entered) == list(range(50))
+
+
+@pytest.mark.asyncio
 async def test_recovery_queue_orders_waiters_and_returns_raced_grants(monkeypatch):
-    budget = recovery._RecoveryBudget(capacity=1, max_waiters=3, wait_seconds=2)
+    budget = recovery._RecoveryBudget(capacity=1, wait_seconds=2)
     monkeypatch.setattr(recovery, "_budget", budget)
     order = []
 
@@ -21,9 +42,6 @@ async def test_recovery_queue_orders_waiters_and_returns_raced_grants(monkeypatc
         # Child tasks inherit the ContextVar but cannot borrow the parent's slot.
         waiters = [asyncio.create_task(enter(i)) for i in range(3)]
         await asyncio.sleep(0)
-        with pytest.raises(HistoryReplayError) as full:
-            await asyncio.create_task(enter(3))
-        assert full.value.code == "HISTORY_RESTORE_BUSY"
         assert not order
         waiters[1].cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -42,7 +60,7 @@ async def test_recovery_queue_orders_waiters_and_returns_raced_grants(monkeypatc
 
 @pytest.mark.asyncio
 async def test_wait_timeout_does_not_consume_queue_space_or_a_future_slot(monkeypatch):
-    budget = recovery._RecoveryBudget(capacity=1, max_waiters=1, wait_seconds=0.01)
+    budget = recovery._RecoveryBudget(capacity=1, wait_seconds=0.01)
     monkeypatch.setattr(recovery, "_budget", budget)
 
     async def enter():

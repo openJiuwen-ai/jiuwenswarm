@@ -30,7 +30,7 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from jiuwenswarm.common.paths import get_gateway_config_dir
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 logger = logging.getLogger(__name__)
 

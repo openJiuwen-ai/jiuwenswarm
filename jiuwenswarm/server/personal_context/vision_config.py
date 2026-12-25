@@ -20,7 +20,7 @@ from openjiuwen.harness.image_modality_probe import get_cached_image_support, is
 from jiuwenswarm.common.config import config_write_lock, get_configured_read_image_multimodal
 from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.common.multimodal_store import MultimodalStore
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.server.personal_context.model_config import compile_model_entry
 from jiuwenswarm.server.runtime.model_transport import build_runtime_model
 

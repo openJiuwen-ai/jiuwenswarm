@@ -57,6 +57,23 @@ def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def test_legacy_evaluation_session_reads_as_normal(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+        normalize_switchable_session_mode,
+    )
+
+    session_dir = sessions_dir / "legacy-evaluation"
+    session_dir.mkdir()
+    path = session_dir / "metadata.json"
+    path.write_text(json.dumps({"mode": "minimal", "work_mode": "code"}), encoding="utf-8")
+
+    assert get_session_metadata(session_dir.name, enable_writeback=False)["mode"] == "normal"
+    assert _read_json(path)["mode"] == "minimal"
+    assert normalize_switchable_session_mode("normal") is None
+    assert normalize_switchable_session_mode("minimal") is None
+
+
 @pytest.mark.parametrize("backend", ["server.runtime"])
 @pytest.mark.parametrize("identity", [{}, {"session_id": None}, {"session_id": ""}])
 @pytest.mark.parametrize("reader", ["single", "paged", "aggregate"])
@@ -2550,15 +2567,13 @@ class TestLazyMigrationOnRead:
         # 准备 project_store: 创建一个有路径的项目
         root = tmp_path / "agent"
         root.mkdir()
-        project_dir = tmp_path / "legacy_app"
-        project_dir.mkdir()
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.project_store.get_agent_root_dir",
             lambda: root,
         )
         from jiuwenswarm.server.runtime.session import project_store
         project_store.invalidate_cache()
-        proj = project_store.create_project("P", str(project_dir))
+        proj = project_store.create_project("P", "E:\\legacy_app")
 
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
@@ -2569,7 +2584,7 @@ class TestLazyMigrationOnRead:
         sdir = sessions_dir / "s_legacy"
         sdir.mkdir()
         (sdir / "metadata.json").write_text(
-            json.dumps({"session_id": "s_legacy", "project_dir": str(project_dir)}),
+            json.dumps({"session_id": "s_legacy", "project_dir": "E:\\legacy_app"}),
             encoding="utf-8",
         )
         _METADATA_CACHE.pop("s_legacy", None)
@@ -2578,7 +2593,7 @@ class TestLazyMigrationOnRead:
         _drain_queue()
         assert data["project_id"] == proj.project_id
         # project_dir 保留不变
-        assert data["project_dir"] == str(project_dir)
+        assert data["project_dir"] == "E:\\legacy_app"
         # 写盘后磁盘也有 project_id
         assert _read_json(sdir / "metadata.json")["project_id"] == proj.project_id
 

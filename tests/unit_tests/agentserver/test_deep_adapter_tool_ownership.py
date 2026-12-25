@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from openjiuwen.core.foundation.tool import ToolCard
 
 from jiuwenswarm.common import tool_ownership
+from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from jiuwenswarm.common.tool_ownership import (
     mark_stateless,
     qualify_tool_id,
@@ -53,6 +56,9 @@ class _FakeResourceMgr:
         self.removed.append(tool_id)
         self.tools.pop(tool_id, None)
 
+    def get_tool(self, tool_id: str) -> _FakeTool | None:
+        return self.tools.get(tool_id)
+
 
 @pytest.fixture(name="resource_mgr")
 def _resource_mgr(monkeypatch: pytest.MonkeyPatch) -> _FakeResourceMgr:
@@ -95,6 +101,62 @@ def test_shared_tool_keeps_bare_id_and_first_instance(resource_mgr: _FakeResourc
         ("video_understanding", False, True),
     ]
     assert resource_mgr.tools["video_understanding"] is first
+
+
+def test_work_child_reuses_root_tools_and_repairs_missing_registration(resource_mgr, monkeypatch):
+    tools = (_FakeTool("read_test"), _FakeTool("inspect_test"))
+    monkeypatch.setattr(interface_deep, "_WORK_SHARED_TOOLS", tools)
+    root = _make_adapter(None)
+    first = _make_adapter("first")
+    second = _make_adapter("second")
+
+    cards = root._prepare_work_shared_tool_cards()
+    assert first._prepare_work_shared_tool_cards() == cards
+    assert len(resource_mgr.adds) == 2
+
+    resource_mgr.remove_tool(tools[0].card.id)
+    assert second._prepare_work_shared_tool_cards() == cards
+    assert list(resource_mgr.tools.values()) == [tools[1], tools[0]]
+    assert len(resource_mgr.adds) == 3
+
+
+@pytest.mark.asyncio
+async def test_eval_reader_repair_and_sys_operation_share_one_slot(resource_mgr, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    reader = _FakeTool("read_test", stateless=True)
+    monkeypatch.setattr(interface_deep, "_WORK_SHARED_TOOLS", (reader,))
+    adapter = _make_adapter("eval")
+    slots = interface_deep._agent_build_slots()
+    acquire = AsyncMock(wraps=slots.acquire)
+    monkeypatch.setattr(slots, "acquire", acquire)
+    operation = object()
+
+    def create_operation():
+        assert slots.locked()
+        assert resource_mgr.get_tool("read_test") is reader
+        assert adapter._tool_cards == [reader.card]
+        return operation
+
+    monkeypatch.setattr(adapter, "_create_sys_operation", create_operation)
+    assert await adapter._prepare_eval_tools_and_operation() is operation
+    assert adapter._sys_operation is operation
+    acquire.assert_awaited_once()
+    assert not slots.locked()
+
+
+@pytest.mark.asyncio
+async def test_eval_replaces_stale_reader_once(resource_mgr, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    reader = _FakeTool("read_test", stateless=True)
+    monkeypatch.setattr(interface_deep, "_WORK_SHARED_TOOLS", (reader,))
+    resource_mgr.tools["read_test"] = _FakeTool("read_test", stateless=True)
+    adapter = _make_adapter("eval")
+
+    assert await adapter._get_tool_cards("eval") == [reader.card]
+    assert resource_mgr.get_tool("read_test") is reader
+    assert adapter._registered_work_cards() == [reader.card]
+    assert await adapter._get_tool_cards("eval") == [reader.card]
+    assert resource_mgr.adds == [("read_test", True, False)]
 
 
 def test_missing_owner_degrades_to_shared(resource_mgr: _FakeResourceMgr) -> None:

@@ -9,6 +9,7 @@ export const modelSettingsTabs = [
   { id: 'groups', labelKey: 'settingsPanel.models.modelGroups' },
   { id: 'jev', labelKey: 'settingsPanel.models.jevTab', helpKey: 'settingsPanel.models.jevTabHelp' },
   { id: 'multimodal', labelKey: 'settingsPanel.multimodal.tab', helpKey: 'settingsPanel.multimodal.tabHelp' },
+  { id: 'vector', labelKey: 'settingsPanel.vector.tab', helpKey: 'settingsPanel.vector.tabHelp' },
 ] as const satisfies readonly SettingsTabDefinition<ModelSettingsTabId>[];
 
 export const defaultModelSettingsTab: ModelSettingsTabId = 'models';

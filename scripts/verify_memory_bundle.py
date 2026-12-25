@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Verify JiuwenMemory SDK tools and the HTTP Portal in an isolated frozen backend."""
+"""Verify JiuwenMemory tools and HTTP Portal in a frozen backend."""
 
 import argparse
 import asyncio
@@ -114,18 +114,84 @@ async def verify_memory_runtime(root: Path, *, check_portal: bool = False) -> No
             await provider.shutdown()
 
 
+def verify_local_memory_bundle(root: Path, *, check_mcp: bool = False) -> None:
+    """Check Local resources and configuration, optionally probing the real MCP bridge.
+
+    The default performs no service launch. Frozen build verification explicitly
+    enables the probe against a temporary Local service and stops it afterwards.
+    """
+    from jiuwen_memory_entry.local.home import MemoryHome, ModelSettings, init_home
+
+    # Discovery launches this module with the frozen executable's -m entry point.
+    import_module("jiuwen_memory_entry.local.service")
+    import_module("jiuwen_memory_adapter.continuity.mcp")
+    bridge_package = import_module("jiuwen_memory_adapter.continuity")
+    skill_source = Path(bridge_package.__file__).parent / "skills" / "jiuwen-memory" / "SKILL.md"
+    if not skill_source.is_file() or not skill_source.read_bytes():
+        raise RuntimeError("JiuwenMemory bundle is missing its Agent skill resource")
+    home = MemoryHome(root / "local")
+    init_home(
+        home,
+        document_root=root / "documents",
+        model=ModelSettings(use_hashing_embedder=True),
+    )
+    if not home.service_config.is_file():
+        raise RuntimeError("JiuwenMemory Local initialization did not create service.yaml")
+    if not check_mcp:
+        return
+
+    from jiuwen_memory_entry.local.cli import _stop
+    from jiuwen_memory_entry.local.discovery import ensure_service
+    from jiuwen_memory_entry.local.hosts import HostInstall
+    from jiuwen_memory_entry.local.install import step_connector, step_install_id, step_token
+    from jiuwen_memory_entry.local.mcp_check import check_bridge
+
+    # Prepare only an isolated service identity; never write a real host's configuration.
+    install = step_install_id(
+        home, "dsh", capture="off", project="bundle-check", org="local", hooks=False,
+    )
+    step_token(home, install)
+    step_connector(home, install)
+    probe_error: BaseException | None = None
+    try:
+        ensure_service(home)
+        check_bridge(HostInstall(
+            install_id=install.install_id, host="dsh", connector_id=install.connector_id,
+            project=install.project, interpreter=sys.executable, memory_home=str(home.root),
+        ), home.run_dir)
+    except BaseException as exc:
+        probe_error = exc
+        raise
+    finally:
+        try:
+            if _stop(home, force=True) != 0:
+                raise RuntimeError("JiuwenMemory bundle check could not stop its isolated service")
+        except Exception as cleanup_error:
+            if probe_error is None:
+                raise
+            probe_error.add_note(f"Isolated JiuwenMemory service cleanup failed: {cleanup_error!r}")
+            logging.warning("Isolated JiuwenMemory service cleanup failed: %s", cleanup_error)
+
+
 def run_isolated(executable: Path) -> int:
     """Set private paths before the executable imports user configuration."""
     executable = executable.resolve()
     with TemporaryDirectory(prefix="memory-bundle-check-") as directory:
         root = Path(directory)
         (root / "config").mkdir()
+        (root / "appdata").mkdir()
+        (root / "local-appdata").mkdir()
         env = {}
         model_prefixes = ("JIUWEN_MEMORY_", "EMBED_")
         for key, value in os.environ.items():
             if not key.startswith(model_prefixes):
                 env[key] = value
         env.update({
+            # Local service children retain platform home variables, but not Swarm's.
+            "HOME": str(root),
+            "USERPROFILE": str(root),
+            "APPDATA": str(root / "appdata"),
+            "LOCALAPPDATA": str(root / "local-appdata"),
             "JIUWENSWARM_DATA_DIR": str(root),
             "JIUWENSWARM_HOME": str(root),
             "AGENTOS_GATEWAY_LOG_DIR": str(root / "logs"),
@@ -152,7 +218,8 @@ def main() -> int:
             # Check the HTTP entry's flat imports even when the SDK hosts Portal directly.
             import_module("jiuwen_memory_entry.http_server.__main__")
             with TemporaryDirectory(prefix="memory-profile-check-") as directory:
-                asyncio.run(verify_memory_runtime(Path(directory), check_portal=True))
+                root = Path(directory)
+                asyncio.run(verify_memory_runtime(root, check_portal=True))
         except Exception:
             # Third-party imports can replace stderr and the exception hook.
             # Preserve diagnostics for the launcher independently of logging.

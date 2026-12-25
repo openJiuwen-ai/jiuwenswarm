@@ -113,21 +113,14 @@ def test_unconfigured_duplex_settings_do_not_prefill_models_or_endpoints(monkeyp
     assert all(value == "" for key, value in payload["defaults"].items() if key.startswith("vllm_omni_ws_"))
     assert values["video_live_provider"] == "qwen_omni"
     assert not any(key.startswith("voice_") for key in values)
-    assert values["reply_language"] == "match"
+    assert "reply_language" not in values
     for key in settings.SETTING_ENV_KEYS:
-        if key != "reply_language":
-            assert values[key] == ""
+        assert values[key] == ""
 
 
-def test_reply_language_is_shared_and_validated(monkeypatch, tmp_path: Path) -> None:
-    env_file = tmp_path / ".env"
-    monkeypatch.setattr(settings, "_active_env_file", lambda: env_file)
-    settings.update_settings({"reply_language": "en"})
-    assert settings.reply_language() == "en"
-    assert settings.settings_payload(enabled=True)["values"]["reply_language"] == "en"
-    assert 'VIDEO_DUPLEX_REPLY_LANGUAGE="en"' in env_file.read_text(encoding="utf-8")
+def test_reply_language_cannot_be_set_separately() -> None:
     with pytest.raises(ValueError, match="reply_language"):
-        settings.update_settings({"reply_language": "invalid"})
+        settings.update_settings({"reply_language": "en"})
 
 
 def test_plugin_settings_persist_provider_and_preserve_blank_secret(
@@ -371,7 +364,7 @@ async def test_video_config_selects_qwen_gateway_without_reference_audio(
         "model": "qwen3.5-omni-flash-realtime",
         "voice": "Ethan",
         "tools": video_live.qwen_omni_tools(queue_manager=True),
-        "reply_language": "match",
+        "reply_language": settings.reply_language(),
         "image_input_enabled": True,
     }
 
@@ -869,7 +862,9 @@ def test_jsonl_appends_are_atomic_across_threads(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_execute_core_agent_uses_unary_content_without_custom_wrapper(monkeypatch) -> None:
-    monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", "zh-CN")
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language", lambda: "zh",
+    )
     client, requests = receipted_agent_client("香港今天有骤雨，外出建议带伞。")
 
     result = await video_search.execute_core_agent(
@@ -1170,8 +1165,8 @@ async def test_video_search_returns_failure_when_core_agent_fails(monkeypatch) -
 @pytest.mark.parametrize(
     "reply_language,app_language,expected",
     [
-        ("en", "zh", "en"),
-        ("zh-CN", "en", "zh-CN"),
+        ("en", "zh", "zh-CN"),
+        ("zh-CN", "en", "en"),
         ("match", "en", "en"),
         ("match", "zh", "zh-CN"),
         ("match", "zh-CN", "zh-CN"),
@@ -1180,19 +1175,16 @@ async def test_video_search_returns_failure_when_core_agent_fails(monkeypatch) -
         ("invalid", "en", "en"),
     ],
 )
-def test_tool_language_uses_app_language_only_for_match(
+def test_realtime_and_core_language_follow_app_despite_legacy_override(
     monkeypatch, reply_language, app_language, expected,
 ):
     monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", reply_language)
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config.get_config",
-        lambda: {"preferred_language": app_language},
-    )
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
         lambda: app_language if app_language else "en",
     )
     assert settings.tool_language() == expected
+    assert settings.reply_language() == expected
 
 
 @pytest.mark.parametrize(
@@ -1233,15 +1225,14 @@ def test_unmarked_core_answer_is_preserved_in_any_reply_language(monkeypatch, ap
     assert result["realtime_brief"]["summary"] == expected
 
 
-def test_explicit_english_tool_language_ignores_chinese_preferred(monkeypatch):
+def test_legacy_reply_language_override_does_not_override_application_language(monkeypatch):
     monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", "en")
     monkeypatch.setattr(
-        "jiuwenswarm.common.config.get_config",
-        lambda: {"preferred_language": "zh"},
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language", lambda: "zh",
     )
-    protocol = video_search.core_agent_brief_protocol("explicit-english")
-    assert "Speak to the user in English" in protocol
-    assert "must be written in English" in video_search.full_answer_language_rule()
+    protocol = video_search.core_agent_brief_protocol("configured-language")
+    assert "Speak to the user in Simplified Chinese" in protocol
+    assert "必须使用简体中文" in video_search.full_answer_language_rule()
     result = video_search.present_core_agent_result(
         "```python\nprint(1)\n```", nonce="missing", question="生成文件",
     )
@@ -1256,8 +1247,7 @@ async def test_core_agent_full_answer_follows_tool_language(monkeypatch) -> None
 
     monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", "en")
     monkeypatch.setattr(
-        "jiuwenswarm.common.config.get_config",
-        lambda: {"preferred_language": "zh"},
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language", lambda: "zh",
     )
     await video_search.execute_core_agent(
         client,
@@ -1267,9 +1257,9 @@ async def test_core_agent_full_answer_follows_tool_language(monkeypatch) -> None
         search_session_id="search-session",
     )
     prompt = requests[0].params["query"]
-    assert "must be written in English" in prompt
-    assert "必须使用简体中文" not in prompt
-    assert "Speak to the user in English" in prompt
+    assert "标记之前的完整答案必须使用简体中文" in prompt
+    assert "must be written in English" not in prompt
+    assert "Speak to the user in Simplified Chinese" in prompt
 
 
 def test_file_revision_prompt_uses_delivered_file_receipt():
@@ -1645,8 +1635,11 @@ def test_catalogue_selection_uses_latest_connection_without_copying_secrets(monk
     monkeypatch.setattr(MultimodalStore, "read", lambda self, model_id: {"model": model})
     env_file = tmp_path / ".env"
     monkeypatch.setattr(settings, "_active_env_file", lambda: env_file)
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "gemini")
     settings.update_settings({"realtime_model_id": "mm_test"})
-    assert "catalogue-secret" not in env_file.read_text(encoding="utf-8")
+    persisted = env_file.read_text(encoding="utf-8")
+    assert "catalogue-secret" not in persisted
+    assert f'VIDEO_REALTIME_PROVIDER="{provider}"' in persisted
     assert settings.realtime_provider() == provider
     model["connection"]["model_name"] = "model-v2"
     payload = settings.settings_payload(enabled=True)
@@ -1759,7 +1752,7 @@ async def test_vllm_config_returns_single_use_media_ticket_without_upstream_cred
     payload = channel.responses[-1][1]["payload"]
     assert payload["url"].startswith("/ws/video/vllm-omni?ticket=")
     assert payload["model"] == "served-model" and payload["provider"] == "vllm_omni_ws"
-    assert payload["tools"] == []
+    assert {tool["function"]["name"] for tool in payload["tools"]} >= {"jiuwen_form_answer", "jiuwen_delegate"}
     assert "private-service" not in json.dumps(payload) and "test-key" not in json.dumps(payload)
 
 
@@ -1778,10 +1771,6 @@ async def test_browser_tool_rpc_uses_only_the_selected_transport(monkeypatch, pr
         "question": "measure temperature", "search_session_id": "recording", "turn_id": "turn",
     }, "web-session")
     receipt = channel.responses[-1][1]
-    if provider == "vllm_omni_ws":
-        assert not receipt["ok"]
-        channel.manager.start.assert_not_awaited()
-    else:
-        assert receipt["payload"] == {"call_id": "source-call", "search_job": {"id": "job", "status": "queued"}}
-        assert channel.manager.start.await_args.kwargs["tool_call_id"] == "source-call"
-        assert channel.manager.start.await_args.kwargs["turn_id"] == "turn"
+    assert receipt["payload"] == {"call_id": "source-call", "search_job": {"id": "job", "status": "queued"}}
+    assert channel.manager.start.await_args.kwargs["tool_call_id"] == "source-call"
+    assert channel.manager.start.await_args.kwargs["turn_id"] == "turn"

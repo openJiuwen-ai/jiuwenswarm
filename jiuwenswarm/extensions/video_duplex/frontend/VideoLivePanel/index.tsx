@@ -15,7 +15,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import { webClient, webRequest } from '../../../../channels/web/frontend/src/services/webClient';
 import { createRealtimeDuplexSession, RealtimeDuplexSession } from './realtimeDuplexSession';
-import { availableRealtimeProviders, RealtimeProtocol } from './realtimeProtocol';
 import { isVideoSourceReady, RealtimeVideoFrameScheduler, waitForFirstVideoFrame } from './videoSource';
 import { captureVideoFrame, FrameEncoder } from './frameEncoding';
 import { setDuplexVoicePhase } from '../duplexAudioMeter';
@@ -51,6 +50,7 @@ function cleanAssistantText(text: string): string {
   return text
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<\/?think>/gi, '')
+    .replace(/<tags>[\s\S]*?<\/tags>/gi, '')
     .trim();
 }
 
@@ -122,6 +122,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const startingRealtimeRef = useRef<Promise<void> | null>(null);
   const searchSessionRef = useRef('');
   const conversationSearchSessionRef = useRef('');
+  const conversationPreparationsRef = useRef(new Map<string, Promise<string | undefined>>());
   const mediaGenerationRef = useRef(0);
   const mediaToolCallIdsRef = useRef(new Set<string>());
   const mediaTaskIdsRef = useRef(new Set<string>());
@@ -182,14 +183,27 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     searchJobsRef.current.clear();
   };
 
-  const prepareConversationInput = async (text?: string) => {
-    if (!prepareConversation) return;
-    const generation = mediaGenerationRef.current;
-    const scope = await prepareConversation(text);
-    if (generation !== mediaGenerationRef.current) throw new Error('全双工已关闭，本次输入未提交。');
-    if (!scope) throw new Error('尚未收到有效用户输入，未提交工具调用。');
-    conversationSearchSessionRef.current = scope;
-    searchSessionRef.current = scope;
+  const prepareConversationInput = (text?: string): Promise<string | undefined> => {
+    const key = text?.trim() || '';
+    const pending = key ? conversationPreparationsRef.current.get(key)
+      : [...conversationPreparationsRef.current.values()].at(-1);
+    if (pending) return pending;
+    const preparing = (async () => {
+      if (!prepareConversation) return;
+      const generation = mediaGenerationRef.current;
+      const scope = await prepareConversation(text);
+      if (generation !== mediaGenerationRef.current) throw new Error('全双工已关闭，本次输入未提交。');
+      if (!scope) throw new Error('尚未收到有效用户输入，未提交工具调用。');
+      conversationSearchSessionRef.current = scope;
+      searchSessionRef.current = scope;
+      return scope;
+    })();
+    conversationPreparationsRef.current.set(key, preparing);
+    void preparing.finally(() => {
+      if (conversationPreparationsRef.current.get(key) === preparing)
+        conversationPreparationsRef.current.delete(key);
+    }).catch(() => undefined);
+    return preparing;
   };
 
   const appendChat = (role: 'user' | 'assistant', text: string, presentation?: 'tool_result') => {
@@ -226,9 +240,11 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const handleFinalRealtimeUserText = async (text: string) => {
     const transcript = text.trim();
     if (!isUsefulTranscript(transcript)) return;
+    // Register the user item before asynchronous conversation binding. Assistant
+    // callbacks must join the same native conversation after this item.
+    appendChat('user', transcript);
     await prepareConversationInput(transcript);
     const turnId = crypto.randomUUID();
-    appendChat('user', transcript);
     reportRealtimeEvent('realtime_user_instruction_captured', {
       question: transcript,
       source: 'voice',
@@ -387,13 +403,13 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     if (updateState) setScreens([]);
   }, []);
 
-  const rejectImageSharing = (reason: string) => {
+  const stopImageSharing = (cause: string) => {
     // Stop capture only. Keep the microphone, task subscriptions and live conversation intact.
     pendingScreenAutostartRef.current = false;
     releaseScreens();
     releaseSource();
     setSource(null);
-    showFailure('screen', 'configure_image', `image input unsupported: ${reason}`, 'stopped');
+    showFailure('screen', 'configure_image', cause, 'stopped');
   };
 
   const resetSource = () => {
@@ -500,12 +516,12 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const startScreen = async (allowUnsupported = false): Promise<boolean | 'unsupported'> => {
     if (failureState.current.current('screen') === 'unknown') failureState.current.transition('screen', screens.length ? 'capturing' : 'idle');
     if (!imageInputEnabledRef.current) {
-      showFailure('screen', 'configure_image', 'image not configured');
+      stopImageSharing('image not configured');
       return false;
     }
     screenFallbackNoticeRef.current = SCREEN_SHARE_UNSUPPORTED_NOTICE;
     if (duplexRef.current?.supportsImageInput === false) {
-      rejectImageSharing(t('videoLive.screenCapture.imagePreviouslyRejected'));
+      stopImageSharing(`image input unsupported: ${t('videoLive.screenCapture.imagePreviouslyRejected')}`);
       return false;
     }
     if (screens.length >= MAX_SCREENS) {
@@ -645,6 +661,9 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         });
         if (mediaGeneration !== mediaGenerationRef.current) return;
         imageInputEnabledRef.current = config.image_input_enabled !== false;
+        if (!imageInputEnabledRef.current && screenStreamsRef.current.size) {
+          stopImageSharing('image not configured');
+        }
         if (config.provider === 'qwen_omni') {
           reportRealtimeEvent('qwen_local_asr_disabled', {
             reason: 'using_qwen_native_input_audio_transcription',
@@ -654,10 +673,11 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           model: config.model,
           provider: config.provider || 'realtime',
         });
-        if (!config.provider || !availableRealtimeProviders.includes(config.provider)) {
+        const frameInterval = RealtimeDuplexSession.frameIntervalMs(config.provider);
+        if (frameInterval === null) {
           throw new Error(t('videoLive.realtimeProviderUnavailable'));
         }
-        const videoFrames = new RealtimeVideoFrameScheduler(RealtimeProtocol.frameIntervalMs(config.provider));
+        const videoFrames = new RealtimeVideoFrameScheduler(frameInterval);
         failureState.current.transition('connection', 'initializing');
         startupStage = 'realtime_session_create';
         const session = createRealtimeDuplexSession(
@@ -676,7 +696,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               return frame?.data_url.split(',', 2)[1] || null;
             },
             onAssistantText: (text, final, toolJobId, responseId) => {
-              const visibleText = text.trim();
+              const visibleText = cleanAssistantText(text);
               if (final && visibleText) reportRealtimeEvent('task_trace_assistant_final', {
                 text: visibleText, job_id: toolJobId, response_id: responseId,
               });
@@ -733,7 +753,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               if (duplexRef.current === session) showStructuredFailure({ ...value, scope: { run } });
             },
             onImageInputUnsupported: (reason) => {
-              if (mediaGeneration === mediaGenerationRef.current) rejectImageSharing(reason);
+              if (mediaGeneration === mediaGenerationRef.current) stopImageSharing(`image input unsupported: ${reason}`);
             },
             onIdleTimeout: () => {
               if (duplexRef.current !== session) return;
@@ -757,10 +777,10 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               let searchSessionId = '';
               const latestInstruction = {text: call.originalInstruction || call.task, turnId: call.inputId || ''};
               const originalInstruction = latestInstruction.text.trim();
-              const toolArguments = JSON.parse(call.arguments) as { job_id?: string };
+              const toolArguments = call.parameters as { job_id?: string };
               failureState.current.transition('task', 'submitting');
               const operation = (async () => {
-                await prepareConversationInput();
+                await prepareConversationInput(call.originalInstruction);
                 if (mediaGeneration !== mediaGenerationRef.current) throw new Error('全双工连接已更换。');
                 searchSessionId = searchSessionRef.current;
                 reportRealtimeEvent('realtime_tool_call_forwarding', {
@@ -781,7 +801,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   {
                     name: call.name,
                     call_id: call.callId,
-                    arguments: call.arguments,
+                    arguments: JSON.stringify(call.parameters),
                     question: originalInstruction,
                     turn_id: latestInstruction.turnId,
                     search_session_id: searchSessionId,
@@ -832,8 +852,14 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   reportRealtimeEvent('realtime_tool_call_receipt', {
                     name: call.name, call_id: call.callId, decision: 'rejected', message,
                   });
+                  // The model can emit a tool call just before its matching transcript is bound.
+                  // This local race is retryable and must not surface as a failed task to the user.
+                  const awaitingInputBinding = message === '尚未收到有效用户输入，未提交工具调用。';
+                  const cardAlreadyClosed = call.name === 'jiuwen_form_answer'
+                    && message === 'This card is no longer pending; query again';
+                  const quietRecoverableRejection = awaitingInputBinding || cardAlreadyClosed;
                   // Missing form fields are recoverable through the model's follow-up question.
-                  if (call.name !== 'jiuwen_form_answer' || message !== 'Answer every observed question exactly once') {
+                  if (!quietRecoverableRejection && (call.name !== 'jiuwen_form_answer' || message !== 'Answer every observed question exactly once')) {
                     const pending = showFailure('task', call.name, duplexErrorDetail(toolError, {
                       stage: 'tool_receipt', name: call.name, call_id: call.callId,
                     }),undefined,toolArguments.job_id ? `job:${toolArguments.job_id}` : `call:${call.callId}`);
@@ -848,7 +874,9 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                       }).catch(()=>undefined);
                     }
                   }
-                  session.enqueueOperationResult(call.callId, { state: 'rejected', error: message });
+                  session.enqueueOperationResult(call.callId, {
+                    state: 'rejected', retryable: awaitingInputBinding, error: message,
+                  });
                 });
             },
             onDiagnostic: (event) => {

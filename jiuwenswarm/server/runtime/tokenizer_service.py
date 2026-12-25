@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlunsplit
 
 from jiuwenswarm.common.config import get_config, get_default_models
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 logger = logging.getLogger(__name__)
 

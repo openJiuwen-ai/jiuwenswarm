@@ -75,7 +75,7 @@ def _credential_env() -> dict[str, str]:
     (which also holds model API keys) is never forwarded.
     """
     try:
-        from jiuwenswarm.common.utils import get_agent_workspace_dir
+        from jiuwenswarm.common.paths import get_agent_workspace_dir
         from jiuwenswarm.server.runtime.mcp.credential import (
             CredentialStore,
             required_tokens_from_schema,

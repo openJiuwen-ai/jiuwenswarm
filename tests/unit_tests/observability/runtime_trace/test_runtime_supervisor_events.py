@@ -123,7 +123,7 @@ async def test_schedule_restart_records_attempt_and_snapshot() -> None:
 @pytest.mark.asyncio
 async def test_pump_records_ipc_lost_when_process_still_alive() -> None:
     class _Conn:
-        async def recv(self):
+        async def recv_frame(self, *, forwarding: bool = False):
             raise OSError("eof")
 
     class _Process:
@@ -144,7 +144,7 @@ async def test_pump_records_ipc_lost_when_process_still_alive() -> None:
 @pytest.mark.asyncio
 async def test_pump_does_not_steal_exit_evidence() -> None:
     class _Conn:
-        async def recv(self):
+        async def recv_frame(self, *, forwarding: bool = False):
             raise OSError("eof")
 
     class _ExitedProcess:
@@ -163,7 +163,7 @@ async def test_pump_does_not_steal_exit_evidence() -> None:
 @pytest.mark.asyncio
 async def test_pump_ignores_attached_worker() -> None:
     class _Conn:
-        async def recv(self):
+        async def recv_frame(self, *, forwarding: bool = False):
             raise OSError("eof")
 
     recorder = _FakeRecorder()

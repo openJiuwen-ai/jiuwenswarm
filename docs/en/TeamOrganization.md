@@ -141,7 +141,11 @@ This example screens an investment using public information. An ordinary Owner T
 
 ### 4.1 Prepare the Teams
 
-Complete section 2 and start Web as described in section 3.1. Install suitable Legal and Compliance, Technical Due Diligence and Coding, and Market and Commercial groups. If a template is missing, use the [manual configuration instructions](TeamOrganizationExpertAndSummary.md#12-create-expert-groups-manually-in-web). Successful manual creation also installs the template; no generation script or handwritten registry is required.
+Complete section 2 and start Web as described in section 3.1. Install suitable Legal and Compliance,
+Technical Due Diligence and Coding, and Market and Commercial groups. If a template is missing, use the
+[manual configuration instructions](TeamOrganizationExpertAndSummary.md#12-create-expert-groups-manually-in-web).
+Web attempts installation after creation. If prompted, connect the missing connectors and install the saved group
+from its details page. No generation script or handwritten registry is required.
 
 | Team | Preparation | Example domain capability |
 |------|-------------|---------------------------|

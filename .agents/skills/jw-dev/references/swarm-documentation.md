@@ -1,7 +1,7 @@
 # JiuwenSwarm 开发文档约定
 
 应用代码位于 `jiuwenswarm/`，沙箱位于 `jiuwenbox/`，SDK 位于 `sdks/`，独立 TUI 包位于 `packages/jiuwenswarm-tui/`。
-按实际修改目录维护 `.agents/agent-docs/specs/<module>/`、`features/<module>/` 和 `bugfix/<module>/`。
+按实际修改目录维护 `.agents/agent-docs/specs/<module>/` 与 `bugfix/<module>/`；新 F 平铺于 `.agents/agent-docs/feature-impl/`。存量 features 与业务目录 F 在分批迁移前继续从原位置维护，保留原稿和原声明。
 读取目标目录 AGENTS.md 与既有中英文文档，使用 [spec-template.md](spec-template.md) 和 [development-memory.md](development-memory.md)。
 
 ## 边界与事实

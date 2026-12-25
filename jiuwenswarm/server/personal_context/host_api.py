@@ -17,6 +17,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
+from threading import Lock
 from typing import Any, NoReturn, cast
 
 import httpx
@@ -24,9 +25,11 @@ import yaml
 
 from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 from openjiuwen.harness.personal_context import PersonalContext
+from jiuwenswarm.server.personal_context import maintenance_control
 
 from jiuwenswarm.common.config import get_config, get_default_models
 from jiuwenswarm.common.model_retry import build_model_anomaly_detection_rail
+from jiuwenswarm.server.personal_context.local_audio import make_local_audio_transcriber
 from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.server.personal_context.model_config import compile_model_entry
 from jiuwenswarm.server.personal_context.vision_config import (
@@ -42,6 +45,8 @@ from jiuwenswarm.server.personal_context.error_messages import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_missing_audio_setter_reported = False
+_missing_audio_setter_lock = Lock()
 
 
 _CONFIG_FILENAME = "personal_context.yaml"
@@ -72,6 +77,10 @@ def _global_embedding_values() -> tuple[str | None, str | None, str | None]:
         return None, None, None
     embed = config.get("embed") if isinstance(config, dict) else None
     if not isinstance(embed, dict):
+        return None, None, None
+    from jiuwenswarm.agents.harness.common.memory.config import is_embed_enabled
+
+    if not is_embed_enabled(embed):
         return None, None, None
     model = str(embed.get("embed_model") or "").strip()
     base_url = str(
@@ -494,29 +503,6 @@ def _project_service(service: dict[str, object]) -> dict[str, object]:
     return projected
 
 
-def _project_stored_config(stored: dict[str, object]) -> dict[str, object]:
-    projected = deepcopy(stored)
-    projected["host_platform"] = sys.platform
-    if "master_enabled" not in projected:
-        projected["master_enabled"] = bool(
-            projected.get("collection_enabled") or projected.get("agent_use_enabled")
-        )
-    projected.pop("provider_credentials", None)
-    projected.pop("vision_model_config", None)
-    projected.pop("vision_model_client", None)
-    projected.pop("vision_model_request", None)
-    projected.pop("native_image_support", None)
-    projected.setdefault("vision_mode", "auto")
-    projected.setdefault("vision_model_ref", None)
-    services = projected.get("fetch_services", [])
-    if not isinstance(services, list) or any(
-        not isinstance(service, dict) for service in services
-    ):
-        _raise_host_error("PersonalContext fetch_services are invalid")
-    projected["fetch_services"] = [_project_service(service) for service in services]
-    return projected
-
-
 def _build_core_config(
     stored: dict[str, object], model_entry: dict | None, swarm_config: dict[str, Any],
     models: list, *, selected_vision: dict[str, object] | None = None,
@@ -525,6 +511,8 @@ def _build_core_config(
     raw.pop("provider_credentials", None)
     # 总开关是 Host 侧 UI 状态，Core 配置不感知（extra=forbid）
     raw.pop("master_enabled", None)
+    for field in maintenance_control.FIELDS:
+        raw.pop(field, None)
     raw.pop("model_index", None)
     raw.pop("model_id", None)
     raw.pop("model_client", None)
@@ -642,6 +630,10 @@ def _prepare_stored_config(
         normalized["model_index"] = stored["model_index"]
     normalized["model_id"] = stored.get("model_id")
     normalized["provider_credentials"] = provider_credentials
+    try:
+        normalized.update(maintenance_control.options(stored, profile=candidate.strategy_profile))
+    except ValueError as exc:
+        _raise_host_error(str(exc), reason="parameter_invalid")
     return normalized, candidate
 
 
@@ -766,27 +758,70 @@ async def _validate_repository_pat_for_write(
         ) from None
 
 
+def _report_missing_audio_setter() -> None:
+    global _missing_audio_setter_reported
+    if not _LOGGER.isEnabledFor(logging.INFO):
+        return
+    with _missing_audio_setter_lock:
+        if _missing_audio_setter_reported:
+            return
+        _missing_audio_setter_reported = True
+    _LOGGER.info(
+        "PCS local audio/video transcription is disabled: "
+        "the installed Core does not support set_audio_transcriber."
+    )
+
+
+def _install_local_audio_transcriber(instance: object, home: Path) -> None:
+    """Attach the host-owned local audio transcriber when Core supports it."""
+    setter = getattr(instance, "set_audio_transcriber", None)
+    if callable(setter):
+        setter(make_local_audio_transcriber(home))
+    else:
+        _report_missing_audio_setter()
+
+
 class PersonalContextHostAPI:
     """The only JiuwenSwarm API for configuring and controlling embedded PersonalContext."""
 
-    def __init__(self, *, home: str | Path) -> None:
+    def __init__(self, *, home: str | Path, foreground_busy: Callable[[], bool] | None = None) -> None:
         self._home = Path(home).expanduser().resolve()
         self._config_path = self._home / _CONFIG_FILENAME
         self._personal_context = PersonalContext(
             home=self._home, model_factory=build_runtime_model,
             model_retry_factory=build_model_anomaly_detection_rail,
         )
+        self._bilibili_state = {
+            "home": self._home, "generation": 0, "challenge": None,
+            "poll_task": None, "verified": None,
+        }
+        self._attach_bilibili_audio()
+        _install_local_audio_transcriber(self._personal_context, self._home)
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
         self._fetch_run_stop_tasks: dict[str, asyncio.Task[None]] = {}
         self._vision_selection_revision = 0
+        self._maintenance_foreground_busy = foreground_busy or (lambda: False)
+        self._maintenance_open = True
+        # A revoked admission stays tracked until its protected disk I/O has settled.
+        self._manual_maintenance_admissions: dict[asyncio.Task[dict[str, object]], bool] = {}
+        self._maintenance_driver: asyncio.Task[None] | None = None
+        self._maintenance_wake = asyncio.Event()
         self._refresh_error_language()
 
     @property
     def error_language(self) -> str:
         """The language selected when this Host was initialized or re-enabled."""
         return self._error_language
+
+    def _attach_bilibili_audio(self) -> None:
+        setter = getattr(self._personal_context, "_set_bilibili_audio_transcriber", None)
+        if callable(setter):
+            from functools import partial
+            from jiuwenswarm.server.personal_context.bilibili_audio import configuration_key, transcribe_segment
+
+            setter(partial(transcribe_segment, home=self._home), partial(configuration_key, home=self._home))
 
     def _refresh_error_language(self) -> None:
         try:
@@ -801,6 +836,152 @@ class PersonalContextHostAPI:
     def localize_error(self, error: object) -> str:
         return localize_error(error, self._error_language)
 
+    def _maintenance_master_enabled(self) -> bool:
+        return bool(self._maintenance_open and (self._stored_config or {}).get("master_enabled"))
+
+    def _automatic_maintenance_enabled(self) -> bool:
+        return self._maintenance_master_enabled() and bool((self._stored_config or {}).get("maintenance_enabled"))
+
+    def _project_stored_config(self, stored: dict[str, object]) -> dict[str, object]:
+        projected = deepcopy(stored)
+        projected["host_platform"] = sys.platform
+        if "master_enabled" not in projected:
+            projected["master_enabled"] = bool(
+                projected.get("collection_enabled") or projected.get("agent_use_enabled")
+            )
+        projected.pop("provider_credentials", None)
+        projected.pop("vision_model_config", None)
+        projected.pop("vision_model_client", None)
+        projected.pop("vision_model_request", None)
+        projected.pop("native_image_support", None)
+        projected.setdefault("vision_mode", "auto")
+        projected.setdefault("vision_model_ref", None)
+        projected["maintenance_supported"] = self._maintenance_host() is not None
+        services = projected.get("fetch_services", [])
+        if not isinstance(services, list) or any(
+            not isinstance(service, dict) for service in services
+        ):
+            _raise_host_error("PersonalContext fetch_services are invalid")
+        projected["fetch_services"] = [_project_service(service) for service in services]
+        return projected
+
+    def _maintenance_host(self) -> Any | None:
+        return maintenance_control.bind_host(self._personal_context)
+
+    def _set_maintenance_access(self, enabled: bool) -> Any | None:
+        if not enabled:
+            # A request waiting on disk before shutdown must not enter a later, reopened runtime.
+            for admission, revoked in self._manual_maintenance_admissions.items():
+                if not revoked and not admission.done():
+                    self._manual_maintenance_admissions[admission] = True
+                    admission.cancel()
+        maintenance = self._maintenance_host()
+        if maintenance is not None:
+            maintenance.set_access(
+                enabled,
+                automatic=self._automatic_maintenance_enabled,
+                foreground_busy=self._maintenance_foreground_busy,
+            )
+        return maintenance
+
+    async def _drain_revoked_maintenance(self, timeout_seconds: float) -> float:
+        pending = {task for task, revoked in self._manual_maintenance_admissions.items() if revoked and not task.done()}
+        if not pending:
+            return timeout_seconds
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+        # wait observes children without cancelling their cleanup on timeout or outer cancellation.
+        _, unfinished = await asyncio.wait(pending, timeout=timeout_seconds)
+        remaining = deadline - loop.time()
+        if unfinished or remaining <= 0:
+            _raise_host_error(
+                "PersonalContext maintenance admission did not settle before shutdown",
+                status_name="CONTEXT_PROACTIVE_RUNTIME_TIMEOUT",
+            )
+        return remaining
+
+    def _sync_knowledge_maintenance(self) -> None:
+        if self._set_maintenance_access(self._maintenance_master_enabled()) is None:
+            return
+        task = self._maintenance_driver
+        if self._automatic_maintenance_enabled():
+            if task is None or task.done():
+                self._maintenance_driver = asyncio.create_task(
+                    maintenance_control.supervise(
+                        is_enabled=self._automatic_maintenance_enabled,
+                        wake=self._maintenance_wake,
+                        check_for_work=self._try_automatic_maintenance,
+                    ),
+                    name="personal-context-maintenance-scheduler",
+                )
+            else:
+                self._maintenance_wake.set()
+        else:
+            self._maintenance_wake.set()
+
+    async def _try_automatic_maintenance(self) -> None:
+        if not self._automatic_maintenance_enabled() or self._maintenance_foreground_busy():
+            return
+        core = self._personal_context
+        maintenance = self._maintenance_host()
+        if maintenance is None or not await maintenance.automatic_due():
+            return
+        if core is self._personal_context and self._automatic_maintenance_enabled():
+            await self._begin_knowledge_maintenance(maintenance, automatic=True)
+
+    async def _begin_knowledge_maintenance(self, maintenance: Any, *, automatic: bool) -> dict[str, object]:
+        stored = self._stored_config or {}
+        options = maintenance_control.options(stored, profile=stored.get("strategy_profile"))
+        status = await maintenance.start(
+            max_directories=options["maintenance_max_directories"],
+            max_documents=options["maintenance_max_documents"],
+            automatic=automatic, foreground_busy=self._maintenance_foreground_busy,
+            automation_enabled=self._automatic_maintenance_enabled,
+        )
+        return maintenance_control.public_status(status)
+
+    async def start_knowledge_maintenance(self) -> dict[str, object]:
+        """Manually start maintenance even when automatic collection is off."""
+        if not self._maintenance_master_enabled():
+            _raise_host_error("PersonalContext maintenance is disabled", reason="maintenance_disabled")
+        maintenance = self._set_maintenance_access(True)
+        if maintenance is None:
+            _raise_host_error("Core has no knowledge maintenance capability", reason="maintenance_unavailable")
+        # Optional admission performs disk I/O and must not own the Host lock
+        # used to start or finish ordinary collection.
+        admission = asyncio.create_task(
+            self._begin_knowledge_maintenance(maintenance, automatic=False),
+            name="personal-context-manual-maintenance-admission",
+        )
+        self._manual_maintenance_admissions[admission] = False
+        try:
+            try:
+                result = await admission
+            except asyncio.CancelledError:
+                caller = asyncio.current_task()
+                if not self._manual_maintenance_admissions[admission] or (caller and caller.cancelling()):
+                    raise
+            else:
+                if not self._manual_maintenance_admissions[admission]:
+                    return result
+            _raise_host_error(
+                "PersonalContext maintenance was disabled during admission", reason="maintenance_disabled"
+            )
+        finally:
+            self._manual_maintenance_admissions.pop(admission)
+
+    async def stop_knowledge_maintenance(self) -> dict[str, object]:
+        maintenance = self._maintenance_host()
+        if maintenance is None:
+            return {"supported": False}
+        return maintenance_control.public_status(await maintenance.stop())
+
+    async def get_knowledge_maintenance_status(self) -> dict[str, object]:
+        maintenance = self._maintenance_host()
+        if maintenance is None:
+            return {"supported": False}
+        return maintenance_control.public_status(await maintenance.status())
+
     def _refresh_embedding_configuration(self) -> None:
         model_name, base_url, api_key = _global_embedding_values()
         # Merged Core exposes this Host-owned seam as a protected method.
@@ -812,7 +993,19 @@ class PersonalContextHostAPI:
 
     async def _start_collection_with_embedding(self) -> None:
         self._refresh_embedding_configuration()
+        await self._refresh_bilibili_audio(self._config)
         await self._personal_context.start_collection()
+
+    async def _refresh_bilibili_audio(self, config) -> None:
+        if config is None or not any(service.provider == "bilibili" for service in config.fetch_services):
+            return
+        from jiuwenswarm.server.personal_context.bilibili_transcription import refresh_selection
+
+        try:
+            await refresh_selection(self._home)
+        except Exception:
+            # Speech remains pending; optional resource disks never fail collection.
+            pass
 
     async def configure(self, config: dict[str, object]) -> None:
         """Validate, save, and apply one complete configuration."""
@@ -882,6 +1075,7 @@ class PersonalContextHostAPI:
         if same_runtime_configuration and (candidate.collection_enabled or not shutdown_pending):
             _publish_yaml(self._config_path, payload)
             self._stored_config = deepcopy(stored)
+            self._sync_knowledge_maintenance()
             return
 
         if previous is not None and previous.max_context_size_mb != candidate.max_context_size_mb:
@@ -952,6 +1146,7 @@ class PersonalContextHostAPI:
             if candidate.collection_enabled:
                 phase = "activate"
                 self._refresh_embedding_configuration()
+                await self._refresh_bilibili_audio(candidate)
                 await self._personal_context.activate_runtime()
 
             phase = "replace"
@@ -965,6 +1160,7 @@ class PersonalContextHostAPI:
 
             self._config = candidate
             self._stored_config = deepcopy(stored)
+            self._sync_knowledge_maintenance()
         except BaseException as exc:
             if disabled_yaml_published and phase == "stop":
                 if isinstance(exc, asyncio.CancelledError):
@@ -1076,6 +1272,7 @@ class PersonalContextHostAPI:
                 published = True
             self._config = candidate
             self._stored_config = deepcopy(stored)
+            self._sync_knowledge_maintenance()
         except BaseException as exc:
             if preserve_disabled_intent and published:
                 if isinstance(exc, asyncio.CancelledError):
@@ -1115,7 +1312,7 @@ class PersonalContextHostAPI:
         stored = self._stored_config
         return {
             "configured": stored is not None,
-            "config": _project_stored_config(stored) if stored is not None else None,
+            "config": self._project_stored_config(stored) if stored is not None else None,
             "status": localize_payload(
                 status.model_dump(mode="json"), self._error_language
             ),
@@ -1127,7 +1324,7 @@ class PersonalContextHostAPI:
         stored = self._stored_config
         if stored is None:
             return _unconfigured_projection()
-        projected = _project_stored_config(stored)
+        projected = self._project_stored_config(stored)
         config = self._config
         projected["vision_resolution"] = (
             "disabled" if config is None or config.vision_mode == "off" or config.strategy_profile == "rules"
@@ -1152,7 +1349,7 @@ class PersonalContextHostAPI:
             "max_context_size_mb",
             "vision_mode",
             "vision_model_ref",
-        }
+        } - maintenance_control.FIELDS
         if unknown:
             _raise_host_error(
                 "runtime patch contains unsupported fields", reason="parameter_invalid"
@@ -1199,6 +1396,12 @@ class PersonalContextHostAPI:
             stored = deepcopy(self._stored_config)
             stored.update(deepcopy(patch))
             stored, candidate = _prepare_stored_config(stored, selected_vision=selected, swarm_config=snapshot)
+            if patch and set(patch) <= maintenance_control.FIELDS:
+                # Workload and scheduler settings belong to the Host and need not restart collection.
+                _publish_yaml(self._config_path, _serialize_config(stored))
+                self._stored_config = stored
+                self._sync_knowledge_maintenance()
+                return await self.get_runtime_config()
             if set(patch) == {"max_context_size_mb"} and self._config is not None:
                 candidate = _preserve_vision_snapshot(candidate, self._config)
             await self._apply_configuration_locked(
@@ -1246,7 +1449,7 @@ class PersonalContextHostAPI:
                 stored,
                 _serialize_config(stored),
             )
-            return _project_stored_config(stored)
+            return self._project_stored_config(stored)
 
     async def set_collection_enabled(self, enabled: bool) -> dict[str, object]:
         """Persist and apply the PersonalContext collection switch."""
@@ -1291,7 +1494,7 @@ class PersonalContextHostAPI:
                     publish_before_apply=not enabled,
                     preserve_disabled_intent=not enabled,
                 )
-            result = _project_stored_config(stored)
+            result = self._project_stored_config(stored)
             return result
 
     async def set_agent_use_enabled(self, enabled: bool) -> dict[str, object]:
@@ -1322,7 +1525,7 @@ class PersonalContextHostAPI:
                     else self._personal_context.start_agent_use
                 ),
             )
-            return _project_stored_config(stored)
+            return self._project_stored_config(stored)
 
     async def set_master_enabled(self, enabled: bool) -> dict[str, object]:
         """Cascade the master switch, keeping Agent use off on first setup.
@@ -1334,8 +1537,11 @@ class PersonalContextHostAPI:
         if not isinstance(enabled, bool):
             _raise_host_error("enabled must be a boolean", reason="parameter_invalid")
         async with self._operation_lock:
-            if enabled and not (self._stored_config or {}).get("master_enabled"):
-                self._refresh_error_language()
+            if enabled:
+                # A previously cancelled/timed-out disable may still have outstanding cleanup.
+                await self._drain_revoked_maintenance(_STOP_TIMEOUT_SECONDS)
+                if not (self._stored_config or {}).get("master_enabled"):
+                    self._refresh_error_language()
             first_start = self._stored_config is None
             if self._stored_config is None:
                 stored = _initial_stored_config(collection_enabled=enabled)
@@ -1355,10 +1561,10 @@ class PersonalContextHostAPI:
                         await self._start_collection_with_embedding()
                         await self._personal_context.start_agent_use()
                     else:
+                        self._set_maintenance_access(False)
+                        remaining = await self._drain_revoked_maintenance(_STOP_TIMEOUT_SECONDS)
                         await self._personal_context.stop_agent_use()
-                        await self._personal_context.stop_collection(
-                            timeout_seconds=_STOP_TIMEOUT_SECONDS
-                        )
+                        await self._personal_context.stop_collection(timeout_seconds=remaining)
 
                 async def rollback_master() -> None:
                     if enabled:
@@ -1379,7 +1585,7 @@ class PersonalContextHostAPI:
                     publish_before_apply=not enabled,
                     preserve_disabled_intent=not enabled,
                 )
-            return _project_stored_config(stored)
+            return self._project_stored_config(stored)
 
     async def list_fetch_services(self) -> list[dict[str, object]]:
         """Return every fixed fetch service configuration."""
@@ -1406,6 +1612,13 @@ class PersonalContextHostAPI:
             provider.strip().casefold() if isinstance(provider, str) else None
         )
         validated_credentials: dict[str, str] | None = None
+        if normalized_provider == "bilibili":
+            from jiuwenswarm.server.personal_context.bilibili_authorization import verify_connection
+
+            try:
+                await verify_connection(self._bilibili_state)
+            except Exception:
+                _raise_host_error("Bilibili must be connected before adding an UP", reason="authorization_required")
         if normalized_provider in _REPOSITORY_PAT_FIELDS and "credentials" not in service:
             provider_credentials = cast(
                 dict[str, dict[str, str]],
@@ -1476,6 +1689,8 @@ class PersonalContextHostAPI:
                 for item in candidate.fetch_services
                 if item.service_id not in existing_ids
             )
+            if created_config.provider == "bilibili":
+                await self._refresh_bilibili_audio(candidate)
             await self._apply_live_update_locked(
                 candidate,
                 stored,
@@ -1855,6 +2070,20 @@ class PersonalContextHostAPI:
     async def get_authorization_status(self, provider: str) -> dict[str, object]:
         """Read the current provider credential state without exposing credentials."""
 
+        if isinstance(provider, str) and provider.strip().casefold() == "bilibili":
+            from jiuwenswarm.server.personal_context.bilibili_authorization import has_saved_connection, status
+            from jiuwenswarm.server.personal_context.bilibili_transcription import component_status
+
+            if callable(getattr(self._personal_context, "_set_bilibili_audio_transcriber", None)):
+                result = await status(self._bilibili_state)
+            else:
+                from jiuwenswarm.server.personal_context.bilibili_authorization import result as authorization_result
+
+                result = authorization_result("authorization_failed", reason="core_upgrade_required")
+            result["transcription"] = await component_status(self._bilibili_state)
+            result["connection_exists"] = await has_saved_connection(self._bilibili_state)
+            return result
+
         async with self._operation_lock:
             if not isinstance(provider, str) or not provider.strip():
                 _raise_host_error(
@@ -1948,6 +2177,24 @@ class PersonalContextHostAPI:
                 "provider must be a non-empty string", reason="parameter_invalid"
             )
         normalized_provider = provider.strip().casefold()
+        if normalized_provider == "bilibili":
+            from jiuwenswarm.server.personal_context.bilibili_authorization import authorize
+
+            if not callable(getattr(self._personal_context, "_set_bilibili_audio_transcriber", None)):
+                _raise_host_error("Bilibili requires the matching Core version", reason="authorization_unsupported")
+            try:
+                result = await authorize(self._bilibili_state, credentials, reauthorize)
+                from jiuwenswarm.server.personal_context.bilibili_authorization import has_saved_connection
+                from jiuwenswarm.server.personal_context.bilibili_transcription import component_status
+
+                result["transcription"] = await component_status(self._bilibili_state)
+                result["connection_exists"] = await has_saved_connection(self._bilibili_state)
+                return result
+            except (OSError, ValueError, httpx.HTTPError) as exc:
+                from jiuwenswarm.server.personal_context.bilibili_authorization import result
+
+                reason = "verification_required" if str(exc) == "verification_required" else "authorization_failed"
+                return result("authorization_failed", reason=reason)
         if normalized_provider in _REPOSITORY_PAT_FIELDS:
             field = _REPOSITORY_PAT_FIELDS[normalized_provider]
             if not isinstance(credentials, dict) or set(credentials) != {field}:
@@ -2077,6 +2324,8 @@ class PersonalContextHostAPI:
         """Load the file once when needed and start the configured Core."""
 
         async with self._operation_lock:
+            await self._drain_revoked_maintenance(_STOP_TIMEOUT_SECONDS)
+            self._maintenance_open = True
             if self._config is None:
                 raw = await asyncio.to_thread(_read_yaml, self._config_path)
                 if raw is None:
@@ -2098,12 +2347,14 @@ class PersonalContextHostAPI:
                     ) from None
                 self._config = config
                 self._stored_config = stored
+            self._sync_knowledge_maintenance()
             config = self._config
             if config is None or not config.collection_enabled:
                 return
             try:
                 self._refresh_error_language()
                 self._refresh_embedding_configuration()
+                await self._refresh_bilibili_audio(config)
                 await self._personal_context.activate_runtime()
             except BaseException as exc:
                 if isinstance(exc, asyncio.CancelledError):
@@ -2142,11 +2393,19 @@ class PersonalContextHostAPI:
                 status_name="CONTEXT_PROACTIVE_RUNTIME_TIMEOUT",
             )
         self._vision_selection_revision += 1
+        from jiuwenswarm.server.personal_context.bilibili_authorization import cancel_authorization
+
+        cancel_authorization(self._bilibili_state)
         async with self._operation_lock:
+            self._maintenance_open = False
+            self._sync_knowledge_maintenance()
+            remaining = await self._drain_revoked_maintenance(timeout_seconds)
+            if self._maintenance_driver is not None:
+                self._maintenance_driver.cancel()
+                await asyncio.gather(self._maintenance_driver, return_exceptions=True)
+                self._maintenance_driver = None
             try:
-                await self._personal_context.deactivate_runtime(
-                    timeout_seconds=timeout_seconds
-                )
+                await self._personal_context.deactivate_runtime(timeout_seconds=remaining)
             except asyncio.CancelledError:
                 raise
             except BaseException as exc:
@@ -2171,11 +2430,14 @@ class PersonalContextHostAPI:
                 home=self._home, model_factory=build_runtime_model,
                 model_retry_factory=build_model_anomaly_detection_rail,
             )
+            self._attach_bilibili_audio()
+            _install_local_audio_transcriber(self._personal_context, self._home)
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()
             self._config = None
             self._stored_config = None
+            self._sync_knowledge_maintenance()
             return
         await self._personal_context.set_configuration(previous)
         if was_active and previous.collection_enabled:
@@ -2183,3 +2445,4 @@ class PersonalContextHostAPI:
             await self._personal_context.activate_runtime()
         self._config = previous
         self._stored_config = deepcopy(previous_stored)
+        self._sync_knowledge_maintenance()

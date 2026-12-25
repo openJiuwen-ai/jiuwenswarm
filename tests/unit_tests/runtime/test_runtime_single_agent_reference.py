@@ -15,6 +15,7 @@ from jiuwenswarm.runtime import AgentRuntime
 from jiuwenswarm.runtime.events import RuntimeEvent
 from jiuwenswarm.runtime.session import SessionWorkKind
 from jiuwenswarm.runtime.session.model import SessionExecutionState
+from jiuwenswarm.common import paths
 
 pytestmark = pytest.mark.unit
 
@@ -30,7 +31,7 @@ def isolated_agent_dirs(tmp_path, monkeypatch):
     sessions = tmp_path / "agent" / "sessions"
     sessions.mkdir(parents=True)
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions
+        "jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions
     )
 
 
@@ -80,10 +81,9 @@ def _isolated_sessions_root(
     real or suite-mate session named "session" on another channel makes the
     channel-consistency check fail these tests.
     """
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_metadata
 
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: tmp_path)
 
 

@@ -4,7 +4,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { useTranslation } from 'react-i18next';
 import { NodeResizeControl, NodeToolbar, Position, type Node, type NodeProps } from '@xyflow/react';
 import { isComfyuiNodeConfig } from '../../comfyuiWorkflow';
-import { designerAssetPreviewUrl, designerAssetTextUrl } from '../../designerAssetUrl';
+import {
+  DESIGNER_MEDIA_VERSION_START,
+  designerAssetPreviewUrl,
+  designerAssetTextUrl,
+  nextDesignerMediaVersion,
+  withDesignerAssetCacheKey,
+  type DesignerMediaVersionState,
+} from '../../designerAssetUrl';
 import {
   DESIGNER_MATERIAL_SAVED_EVENT,
   resolveDesignerNodePreviewRef,
@@ -12,6 +19,7 @@ import {
 import {
   DESIGNER_NODE_STATUS_COMPLETED,
   DESIGNER_NODE_STATUS_FAILED,
+  DESIGNER_NODE_STATUS_PENDING,
   DESIGNER_NODE_STATUS_RUNNING,
   DESIGNER_NODE_TYPE_AUDIO,
   DESIGNER_NODE_TYPE_IMAGE,
@@ -299,6 +307,23 @@ function useNodeProducedAt(nodeId: string): number {
   return useDesignerRunStore((state) => state.nodeStates[nodeId]?.completed_at ?? 0);
 }
 
+function useNodeActive(nodeId: string): boolean {
+  return useDesignerRunStore((state) => {
+    const status = state.nodeStates[nodeId]?.status;
+    return status === DESIGNER_NODE_STATUS_PENDING || status === DESIGNER_NODE_STATUS_RUNNING;
+  });
+}
+
+/** Cache key for a media node's local file: stable until a rerun completes, then bumped once. */
+function useNodeMediaVersion(nodeId: string, uri: string | null): number {
+  const producedAt = useNodeProducedAt(nodeId);
+  const active = useNodeActive(nodeId);
+  const [version, setVersion] = useState<DesignerMediaVersionState>(DESIGNER_MEDIA_VERSION_START);
+  const next = nextDesignerMediaVersion(version, uri, producedAt, active);
+  if (next !== version) setVersion(next);
+  return next.shown;
+}
+
 function DocumentFitBody({
   nodeId,
   contentKey,
@@ -438,7 +463,11 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
   const nodeType = nodeData.nodeType;
   const status = useDesignerRunStore((state) => state.nodeStates[id]?.status ?? 'pending');
   const previewUri = useNodePreviewUri(id);
-  const previewSrc = designerAssetPreviewUrl(previewUri) || previewUri;
+  const mediaVersion = useNodeMediaVersion(id, previewUri);
+  const previewSrc = withDesignerAssetCacheKey(
+    designerAssetPreviewUrl(previewUri) || previewUri,
+    mediaVersion,
+  );
   const hasPreview = Boolean(previewSrc);
   const applyRatio = useFitMediaNodeSize(id, nodeType, nodeData.config || {}, hasPreview);
   const [resolutionLabel, setResolutionLabel] = useState<string | null>(null);

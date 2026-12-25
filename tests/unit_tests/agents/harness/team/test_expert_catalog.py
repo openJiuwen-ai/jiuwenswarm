@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import json
+import logging
 import threading
 from contextvars import ContextVar
 from pathlib import Path
@@ -152,6 +153,7 @@ async def test_locate_group_denies_before_resolving_a_package(roots, monkeypatch
 def test_install_injects_the_catalog_and_tolerates_an_older_openjiuwen(monkeypatch, caplog) -> None:
     from openjiuwen.agent_teams.runtime import TeamRuntimeManager
 
+    caplog.set_level(logging.WARNING, logger=catalog_module.logger.name)
     try:
         install_expert_catalog()
         assert isinstance(TeamRuntimeManager.expert_catalog(), JiuwenExpertCatalog)
@@ -167,6 +169,7 @@ def test_install_injects_the_catalog_and_tolerates_an_older_openjiuwen(monkeypat
 def test_install_reports_registration_that_does_not_take_effect(monkeypatch, caplog):
     from openjiuwen.agent_teams.runtime import TeamRuntimeManager
 
+    caplog.set_level(logging.WARNING, logger=catalog_module.logger.name)
     monkeypatch.setattr("openjiuwen.agent_teams.experts.catalog._process_catalog", None)
     monkeypatch.setattr(TeamRuntimeManager, "set_expert_catalog", lambda _catalog: None)
 

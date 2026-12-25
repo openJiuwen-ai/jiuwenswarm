@@ -564,7 +564,7 @@ class InstalledResourceCatalog:
         if self._skills_dir is not None:
             workspace = self._skills_dir.parent
         else:
-            from jiuwenswarm.common.utils import get_agent_workspace_dir
+            from jiuwenswarm.common.paths import get_agent_workspace_dir
 
             workspace = get_agent_workspace_dir()
         base = workspace / "plugins" / "agent_templates"
@@ -644,7 +644,7 @@ class InstalledResourceCatalog:
         if self._skills_dir is not None:
             workspace = self._skills_dir.parent
         else:
-            from jiuwenswarm.common.utils import get_agent_workspace_dir
+            from jiuwenswarm.common.paths import get_agent_workspace_dir
 
             workspace = get_agent_workspace_dir()
         return workspace / "plugins" / "plugin_packages"
@@ -692,14 +692,17 @@ class InstalledResourceCatalog:
     def _skill_roots(self) -> tuple[Path, ...]:
         if self._skills_dir is not None or self._builtin_dir is not None:
             return tuple(path for path in (self._skills_dir, self._builtin_dir) if path is not None)
-        from jiuwenswarm.common.utils import get_agent_skills_dir, get_builtin_skills_dir
+        from jiuwenswarm.common.paths import (
+            get_agent_skills_dir,
+            get_builtin_skills_dir,
+        )
 
         return get_agent_skills_dir(), get_builtin_skills_dir()
 
     def _plugin_records(self) -> list[dict[str, Any]]:
         path = self._state_file
         if path is None:
-            from jiuwenswarm.common.utils import get_agent_skills_dir
+            from jiuwenswarm.common.paths import get_agent_skills_dir
 
             path = get_agent_skills_dir() / "skills_state.json"
         if not path.is_file():

@@ -41,10 +41,13 @@ export type FetchItemError = {
   code: number;
   message: string;
   failed_at: string;
+  kind?: 'source_reference' | 'current_file' | 'request';
 };
 
 /** 单服务采集进度（后端 get_fetch_run_status / status.fetch_run_progress[id]）。 */
 export type FetchRunProgress = {
+  phase?: string;
+  collection_audit?: 'completed' | 'incomplete';
   vision_processing?: {
     images_total: number;
     images_succeeded: number;
@@ -63,7 +66,7 @@ export type FetchRunProgress = {
   item_errors: FetchItemError[];
   omitted_item_errors: number;
   last_error: string | null;
-  /** 后端给出的一轮失败阶段标识：scan / fetch / pipeline / publish / config / state / timeout / unknown。 */
+  /** 后端给出的一轮失败阶段标识：scan / fetch / pipeline / validation / publish / config / state / timeout / unknown。 */
   last_error_stage?: string | null;
   /** 失败的业务错误码（如 154002），仅稳定数字码，不含内部原因文本。 */
   last_error_code?: string | null;
@@ -71,6 +74,7 @@ export type FetchRunProgress = {
   created_node_count?: number;
   updated_node_count?: number;
   no_new_content?: boolean;
+  collection_coverage?: { pending_items: number; incomplete_lanes: string[]; speech_configuration_required?: boolean };
   capacity_maintenance?: {
     status: 'succeeded' | 'over_limit' | 'failed';
     limit_bytes?: number;
@@ -166,7 +170,8 @@ export type FetchProvider =
   | 'feishu'
   | 'browser_bookmarks'
   | 'zhihu_reader'
-  | 'toutiao_reader';
+  | 'toutiao_reader'
+  | 'bilibili';
 
 // 后端 _normalize_time_range 接受三种 mode：all（全量）/ recent（近 N 天）/ fixed（时间区间）。
 export type TimeRangeMode = 'all' | 'recent' | 'fixed';
@@ -202,7 +207,60 @@ export type FetchServicePatch = Partial<
   >
 >;
 
-export type PersonalContextConfig = {
+export type KnowledgeMaintenanceOptions = {
+  maintenance_enabled?: boolean;
+  maintenance_max_directories?: number;
+  maintenance_max_documents?: number;
+};
+
+export type KnowledgeMaintenanceBatch = {
+  id?: string;
+  directory: string;
+  status: string;
+  reason?: string;
+  saved?: boolean;
+  work_completed?: boolean;
+  reviewed?: string[];
+  changed?: string[];
+  upgraded?: string[];
+  moved?: Record<string, string>;
+  skipped?: string[];
+  skip_reasons?: Record<string, string>;
+  issues?: string[];
+  capacity?: Record<string, { before: number; after: number; limit: number }>;
+};
+
+export type KnowledgeMaintenanceRun = {
+  id: string;
+  kind: 'local' | 'periodic' | 'manual';
+  status: string;
+  directory_count?: number;
+  document_count?: number;
+  current_directory?: string;
+  registered_at?: string;
+  started_at?: string;
+  ended_at?: string;
+  reason?: string;
+  context_rebuilt?: boolean;
+  collection?: { service_id: string; run_id: string; finished_at?: string };
+  remaining_directories?: number;
+  remaining_documents?: number;
+  token_usage?: { total_tokens: number | null; has_estimate: boolean; incomplete: boolean };
+  batches?: KnowledgeMaintenanceBatch[];
+};
+
+export type KnowledgeMaintenanceStatus = {
+  supported: boolean;
+  enabled?: boolean;
+  automatic?: boolean;
+  running?: KnowledgeMaintenanceRun | null;
+  local?: KnowledgeMaintenanceRun | null;
+  manual?: KnowledgeMaintenanceRun | null;
+  history?: KnowledgeMaintenanceRun[];
+};
+
+export type PersonalContextConfig = KnowledgeMaintenanceOptions & {
+  maintenance_supported?: boolean;
   vision_mode?: 'auto' | 'off';
   vision_model_ref?: string | null;
   vision_resolution?: 'disabled' | 'native' | 'auxiliary' | 'text_only';
@@ -238,6 +296,19 @@ export type AuthorizationResult = {
   verification_url: string | null;
   expires_at: string | null;
   error: string | null;
+  account?: string | null;
+  error_reason?: string;
+  connection_exists?: boolean;
+  transcription?: {
+    state: 'not_installed' | 'downloading' | 'importing' | 'verifying' | 'ready' | 'failed' | 'cancelled' | 'unavailable';
+    model?: string;
+    local_selected?: boolean;
+    component?: 'model' | 'runtime';
+    downloaded_bytes?: number;
+    total_bytes?: number;
+    reason?: string;
+    import_id?: string;
+  };
 };
 
 // ── Context 图 ────────────────────────────────────────────────────────────
@@ -356,7 +427,23 @@ export const pcApi = {
   getConfig: () =>
     webRequest<PersonalContextConfig>('personal_context.runtime.get_config'),
 
-  patchConfig: (patch: { strategy_profile?: StrategyProfile; max_context_size_mb?: number; vision_mode?: 'auto' | 'off'; vision_model_ref?: string | null }) =>
+  getKnowledgeMaintenance: () =>
+    webRequest<KnowledgeMaintenanceStatus>('personal_context.runtime.status', { maintenance_only: true }),
+
+  startKnowledgeMaintenance: () =>
+    webRequest<KnowledgeMaintenanceStatus>(
+      'personal_context.runtime.patch_config', { maintenance_action: 'start' }, { timeoutMs: FETCH_CONFIG_TIMEOUT_MS },
+    ),
+
+  stopKnowledgeMaintenance: () =>
+    webRequest<KnowledgeMaintenanceStatus>(
+      'personal_context.runtime.patch_config', { maintenance_action: 'stop' }, { timeoutMs: FETCH_CONFIG_TIMEOUT_MS },
+    ),
+
+  patchConfig: (patch: KnowledgeMaintenanceOptions & {
+    strategy_profile?: StrategyProfile; max_context_size_mb?: number;
+    vision_mode?: 'auto' | 'off'; vision_model_ref?: string | null;
+  }) =>
     webRequest<PersonalContextConfig>(
       'personal_context.runtime.patch_config',
       { patch },
@@ -436,7 +523,7 @@ export const pcApi = {
 
   authorizeProvider: (
     provider: string,
-    credentials?: Record<string, string>,
+    credentials?: Record<string, string> | { cancel: true },
     reauthorize?: boolean,
   ) =>
     webRequest<AuthorizationResult>(
@@ -560,6 +647,7 @@ export const PROVIDER_LABEL_KEYS: Record<FetchProvider, string> = {
   browser_bookmarks: 'personalContext.provider.browserBookmarks',
   zhihu_reader: 'personalContext.provider.zhihuReader',
   toutiao_reader: 'personalContext.provider.toutiaoReader',
+  bilibili: 'personalContext.provider.bilibili',
 };
 
 /**
@@ -572,6 +660,7 @@ export const PROVIDER_ORDER: readonly FetchProvider[] = [
   'browser_bookmarks',
   'zhihu_reader',
   'toutiao_reader',
+  'bilibili',
   'feishu',
   'github',
   'gitcode',

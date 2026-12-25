@@ -3,6 +3,7 @@ import asyncio
 import json
 import sys
 import threading
+import time
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
@@ -25,6 +26,45 @@ async def _publish_bound_app(manager, page, source_session):
     manifest.project_work_mode = "code"
     manager.storage.save_manifest(app["app_id"], manifest)
     return app
+
+
+@pytest.mark.asyncio
+async def test_app_crash_cancels_only_current_busy_npcs(tmp_path, monkeypatch):
+    page = tmp_path / "app.html"
+    page.write_text("<html></html>")
+    manager = AppMarketManager(str(tmp_path / "market"), lambda sid: sid != "idle")
+    app = await _publish_bound_app(manager, page, "session")
+    cancelled = []
+
+    async def request(method, params):
+        if method == ReqMethod.PROJECT_GET_SESSIONS:
+            assert params == {"project_id": "project"}
+            npc = {"npc_session": True, "project_id": "project", "created_at": created}
+            return True, {"sessions": [
+                dict(npc, session_id="editor", npc_session=False),
+                dict(npc, session_id="old", created_at=1),
+                dict(npc, session_id="idle"),
+                dict(npc, session_id="other", project_id="other"),
+                dict(npc, session_id="active"),
+            ]}
+        assert method == ReqMethod.CHAT_CANCEL
+        cancelled.append(params)
+        return True, {"success": True}
+
+    async def already_bound(manifest, project_request):
+        pass
+
+    monkeypatch.setattr(manager, "bind_app_project", already_bound)
+    try:
+        started = await manager.start_app(app["app_id"], project_request=request)
+        instance = manager.service.get_instance(started["instance_id"])
+        created = time.time()
+        await asyncio.sleep(0.05)
+        psutil.Process(instance.pid).kill()
+        await asyncio.wait_for(manager._npc_watchers[instance.instance_id], timeout=6)
+        assert cancelled == [{"session_id": "active", "intent": "cancel"}]
+    finally:
+        await manager.shutdown()
 
 
 def test_static_app_start_open_stop_and_restart(tmp_path):

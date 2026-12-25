@@ -38,8 +38,8 @@ test('Xiaoyi enable confirmation is required only when enabling without api_id',
   assert.equal(shouldConfirmXiaoyiEnable(false, ''), false);
 });
 
-test('channel configuration guides resolve to versioned localized documentation', () => {
-  const baseUrl = 'https://gitcode.com/openJiuwen/jiuwenswarm/blob/0.2.5/docs';
+test('channel configuration guides resolve to localized documentation on develop', () => {
+  const baseUrl = 'https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs';
   const expectedPaths = {
     zh: {
       xiaoyi: 'zh/%E5%9B%BD%E5%86%85%E9%A2%91%E9%81%93.md#%E5%B0%8F%E8%89%BA',

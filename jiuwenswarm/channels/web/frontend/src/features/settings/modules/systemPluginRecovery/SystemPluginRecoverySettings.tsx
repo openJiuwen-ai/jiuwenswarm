@@ -183,8 +183,16 @@ export function SystemPluginRecoverySettings() {
 
   const openRestoreConfirm = () => {
     if (!selectedRecordId || !url || dialogOpen || restoring) return;
-    const frameWindow = frameRef.current?.contentWindow;
-    if (!frameWindow) return;
+    const frame = frameRef.current;
+    const frameWindow = frame?.contentWindow;
+    if (!frame || !frameWindow) return;
+    const bounds = frame.getBoundingClientRect();
+    const visibleTop = Math.max(bounds.top, 0);
+    const visibleBottom = Math.min(bounds.bottom, window.innerHeight);
+    if (visibleBottom > visibleTop) {
+      const centerY = Math.round((visibleTop + visibleBottom) / 2 - bounds.top);
+      frameWindow.postMessage({ type: RECOVERY_DIALOG_POSITION_MESSAGE, centerY }, new URL(url).origin);
+    }
     frameWindow.postMessage(
       { type: RECOVERY_OPEN_CONFIRM_COMMAND_MESSAGE, recordId: selectedRecordId },
       new URL(url).origin,

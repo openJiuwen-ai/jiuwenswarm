@@ -1,10 +1,11 @@
 """The path guard does not ask about the agent's own skill files or a redirect to /dev/null."""
 
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from openjiuwen.harness.security.permission_engine.models import PermissionLevel
+from openjiuwen.harness.security import PermissionLevel
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
@@ -51,7 +52,10 @@ def guard(tmp_path):
 
 
 async def _level(h, tool: str, args: dict) -> PermissionLevel:
-    return (await h.rail._engine.check_permission(tool, args)).permission  # pylint: disable=protected-access
+    # P3-2 后 rail 不再持有 _engine；走 rail 的生产判定入口（含判定前刷新
+    # skill read roots），内部经 manager 按 rail 的 key 寻址。
+    result = await h.rail._first_permission_check(tool, tool, args, None)  # pylint: disable=protected-access
+    return result.permission
 
 
 async def test_read_under_listed_skill_folder_is_not_asked(guard):
@@ -78,11 +82,13 @@ async def test_every_other_question_is_kept(guard):
         ("read_file", {"file_path": str(guard.skill / "linked.yaml")}),
         ("bash", {"command": f"ls > {guard.tmp / 'out.txt'}"}),
         ("bash", {"command": f"cat {guard.guide} {guard.config}"}),
-        ("bash", {"command": "cat /dev/null"}),
     ]
     for tool, args in asked:
         assert await _level(guard, tool, args) == PermissionLevel.ASK, (tool, args)
     assert await _level(guard, "read_file", {"file_path": str(guard.skill / ".env.local")}) != PermissionLevel.ALLOW
+    # shield's builtin discard-sink rules allow all three axes on /dev/null
+    # (_DEV_NULL_ALLOW_RULES), so a plain read is allowed rather than asked.
+    assert await _level(guard, "bash", {"command": "cat /dev/null"}) == PermissionLevel.ALLOW
 
 
 def _with_rules(defaults=None, paths=()) -> dict:
@@ -110,8 +116,14 @@ def _with_rules(defaults=None, paths=()) -> dict:
 async def test_an_explicit_rule_or_a_deny_on_a_skill_file_is_kept(guard, rules, expected):
     """The exemption only lifts the question that file_guard.defaults asks; it changes no other rule."""
     paths = [{**rule, "path": rule["path"].format(skill=guard.skill)} for rule in rules.get("paths", ())]
+    # P3-2 contract: the host snapshot is the single source of truth for a
+    # decision, so rules injected via update_config would be overwritten right
+    # before _first_permission_check judges. Install them through a snapshot
+    # stub instead.
+    guard.rail._host.get_permissions_snapshot = (  # pylint: disable=protected-access
+        lambda *args, **kwargs: deepcopy(_with_rules(rules.get("defaults"), paths))
+    )
     guard.rail.set_skill_read_roots(lambda: [str(guard.skills)])
-    guard.rail.update_config(_with_rules(rules.get("defaults"), paths))
 
     assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == expected
     assert await _level(guard, "bash", {"command": f"cat {guard.guide}"}) == expected
@@ -119,7 +131,11 @@ async def test_an_explicit_rule_or_a_deny_on_a_skill_file_is_kept(guard, rules, 
 
 async def test_a_deny_on_dev_null_is_kept(guard):
     """A redirect to /dev/null is exempt only from the default question; a rule that denies it is kept."""
-    guard.rail.update_config(_with_rules(paths=[{"path": "/dev/null", "match": "prefix", "write": "deny"}]))
+    guard.rail._host.get_permissions_snapshot = (  # pylint: disable=protected-access
+        lambda *args, **kwargs: deepcopy(
+            _with_rules(paths=[{"path": "/dev/null", "match": "prefix", "write": "deny"}])
+        )
+    )
 
     assert await _level(guard, "bash", {"command": "ls 2>/dev/null"}) == PermissionLevel.DENY
 
@@ -141,26 +157,38 @@ async def test_roots_are_read_when_the_guard_asks(guard):
     assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
 
 
-def test_smart_mode_path_guard_skips_reads_under_listed_skill_folder(guard):
-    # Smart mode evaluates paths with the wrapped manual rail's engine; the skill
-    # folders reach its path guard through the Smart rail.
+async def test_smart_mode_path_guard_skips_reads_under_listed_skill_folder(guard, tmp_path):
+    # P3-2: the decision goes through the manager under the wrapped manual
+    # rail's key, so the same behavior is asserted at that public surface.
+    # Smart auto mode keeps tools-level defaults on ask (the Smart rail's
+    # reviewer consumes that ask), so the path-guard exemption is asserted via
+    # the component-level ask_accesses signal instead of the overall level.
+    work = tmp_path / "work-auto"
+    work.mkdir()
     rail = build_permission_rail(
         {"permissions": {**_permissions(), "mode": "auto"}}, session_id="guard-auto",
-        workspace_root=guard.work, enable_auto_permission=True,
+        workspace_root=work, enable_auto_permission=True,
     )
-    path_guard = rail.base_rail._engine._file_guard  # pylint: disable=protected-access
+    base = rail.base_rail
+    from agent_shield.tool_permission import get_permission_manager
 
-    def answer(path: Path) -> PermissionLevel | None:
-        result = path_guard.evaluate("read_file", {"file_path": str(path)})
-        return None if result is None else result.permission
+    manager = get_permission_manager()
 
-    secret = answer(guard.skill / ".env.local")
-    assert answer(guard.guide) == PermissionLevel.ASK
+    async def answer(path: Path):
+        return await manager.check_permission(
+            "read_file", {"file_path": str(path)}, base.permission_key,
+        )
+
+    secret = (await answer(guard.skill / ".env.local")).permission
+    before = await answer(guard.guide)
+    assert before.permission == PermissionLevel.ASK
+    assert before.ask_accesses, "the path guard should ask about the unlisted skill file"
 
     rail.set_skill_read_roots(lambda: [str(guard.skills)])
 
-    assert answer(guard.guide) is None
-    assert secret is not None and answer(guard.skill / ".env.local") == secret
+    after = await answer(guard.guide)
+    assert not after.ask_accesses, "the path guard should skip reads under listed skill folders"
+    assert (await answer(guard.skill / ".env.local")).permission == secret
 
 
 async def test_a_skill_folder_link_is_checked_against_its_current_target(guard):
@@ -192,9 +220,22 @@ def test_adapter_lists_the_skill_rail_folders():
 
     bound = []
     rail = SimpleNamespace(set_skill_read_roots=bound.append)
-    adapter = SimpleNamespace(_permission_rail=rail, _skill_read_roots=lambda: [])
+    adapter = SimpleNamespace(_permission_rail=rail, _skill_read_roots=lambda: ["/a/skills"])
     JiuWenSwarmDeepAdapter._bind_skill_read_roots(adapter)
-    assert bound == [adapter._skill_read_roots]
+    # Iterable contract (core ToolSecurityRail receivers): the current
+    # snapshot is published eagerly.
+    assert bound == [["/a/skills"]]
+
+    # Provider contract (PermissionInterruptRail receivers): the callable
+    # itself is bound so each recheck re-resolves the current listing.
+    provider_bound = []
+    provider_rail = SimpleNamespace(
+        set_skill_read_roots=provider_bound.append,
+        _publish_skill_read_roots=lambda: None,
+    )
+    adapter = SimpleNamespace(_permission_rail=provider_rail, _skill_read_roots=lambda: [])
+    JiuWenSwarmDeepAdapter._bind_skill_read_roots(adapter)
+    assert provider_bound == [adapter._skill_read_roots]
 
 
 async def test_team_skill_roots_follow_current_member_visibility(guard):

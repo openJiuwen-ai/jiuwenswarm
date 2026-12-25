@@ -25,7 +25,7 @@ await build({
   }],
 });
 
-const { buildTaskMap, buildProcessItems, StatusIcon, MemberTaskListBar, MemberTaskListPanel, ProcessListCard } =
+const { buildTaskMap, buildProcessItems, StatusIcon, MemberTaskListBar, MemberTaskListPanel, ProcessListCard, withMemberExecutionState } =
   await import('../node_modules/.cache/member-task-interruption/exports.mjs');
 const noop = () => {};
 const event = (id, status = 'in_progress', extra = {}) => ({
@@ -51,7 +51,7 @@ test('member detail preserves the task freeze even when ownership only exists in
   const document = render(ProcessListCard, { items, expandedIds: new Set([items[0].id]), onToggle: noop });
   assert.equal(spinCount(document), 0);
   assert.equal(pausedCount(document), 1);
-  assert.match(document.body.textContent, /in_progress|进行中/);
+  assert.match(document.body.textContent, /paused|已暂停|暂停/);
 });
 
 test('member footer and expanded task list stop frozen tasks and preserve completed counts', () => {
@@ -100,5 +100,22 @@ test('terminal and pending status icons ignore a stale presentation freeze', () 
     assert.equal(spinCount(document), 0);
     assert.equal(pausedCount(document), 0);
     assert.ok(document.querySelector('svg'));
+  }
+});
+
+
+test('member runtime idle also stops its task footer and process details', () => {
+  const raw = [task('write', undefined, { assignee: 'writer' })];
+  const shown = withMemberExecutionState(raw, [{ member_id: 'writer', execution_status: 'idle' }]);
+  const tasks = buildTaskMap('writer', [], [event('write')], '', shown);
+  const items = buildProcessItems('writer', tasks, [event('write')], []);
+  for (const [component, props] of [
+    [MemberTaskListBar, { tasks, expanded: false, onToggle: noop }],
+    [MemberTaskListPanel, { tasks }],
+    [ProcessListCard, { items, expandedIds: new Set(), onToggle: noop }],
+  ]) {
+    const document = render(component, props);
+    assert.equal(spinCount(document), 0);
+    assert.equal(pausedCount(document), 1);
   }
 });

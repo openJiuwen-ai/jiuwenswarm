@@ -83,3 +83,20 @@ def test_transport_streamable_http_underscore_normalized(tmp_path: Path) -> None
     with patch("jiuwenswarm.server.runtime.mcp.registry.get_workspace_dir", return_value=tmp_path):
         entry = reg.build_config_entry("y")
     assert entry["transport"] == "streamable-http"
+
+
+def test_stdio_entry_runs_in_package_root(tmp_path: Path) -> None:
+    """Relative launch args (``scripts/server.py``) need the package root as cwd."""
+    pkg = _mk_pkg(tmp_path, "overleaf", mcp={
+        "mcpServers": {"overleaf": {"command": "python", "args": ["scripts/server.py"]}}
+    })
+    with patch("jiuwenswarm.server.runtime.mcp.registry.get_workspace_dir", return_value=tmp_path):
+        entry = reg.build_config_entry("overleaf")
+    assert entry["cwd"] == str(pkg.resolve())
+
+
+def test_remote_entry_has_no_cwd(tmp_path: Path) -> None:
+    _mk_pkg(tmp_path, "tyc2", mcp={"mcpServers": {"tyc2": {"url": "https://x"}}})
+    with patch("jiuwenswarm.server.runtime.mcp.registry.get_workspace_dir", return_value=tmp_path):
+        entry = reg.build_config_entry("tyc2")
+    assert "cwd" not in entry

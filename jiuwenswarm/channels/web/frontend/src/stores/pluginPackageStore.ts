@@ -180,6 +180,9 @@ export type PluginUpdateOutcome =
   | { status: 'updated' }
   | { status: 'failed'; error: string; code?: string };
 
+// Keep the original user action across connector retries, outside the install RPC.
+type StoreInstallOptions = PluginInstallOptions & { afterCreate?: boolean };
+
 interface PluginPackageState {
   packages: PluginPackageSummary[];
   /** filter='local' 的独立结果，供 ExtensionPickerPanel.tsx 用（见文件头 2026-08-18 注释）。 */
@@ -206,7 +209,7 @@ interface PluginPackageState {
   busyId: string | null;
   installingIds: Record<string, boolean>;
   replacement: { id: string; conflict: PluginReplacementConflict } | null;
-  replacementRetries: Record<string, PluginInstallOptions | undefined>;
+  replacementRetries: Record<string, StoreInstallOptions | undefined>;
   cancelReplacement: () => void;
   listMeta: Record<PluginListBucket, PluginListMeta>;
   listParams: Record<PluginListBucket, CatalogListParams>;
@@ -227,7 +230,7 @@ interface PluginPackageState {
   importLocal: (
     params: { path: string },
   ) => Promise<{ ok: true; pending: boolean } | { ok: false; error: string }>;
-  install: (id: string, options?: PluginInstallOptions) => Promise<PluginInstallOutcome>;
+  install: (id: string, options?: StoreInstallOptions) => Promise<PluginInstallOutcome>;
   uninstall: (id: string) => Promise<void>;
   /** Batch uninstall from the market selection bar; returns per-item server results. */
   uninstallMany: (ids: string[]) => Promise<Array<{ id: string; ok: boolean; code?: string; error?: string }>>;
@@ -423,7 +426,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   create: async (params) => {
     try {
       await pluginPackagesApi.create(params);
-      await get().install(params.id);
+      await get().install(params.id, { afterCreate: true });
       await usePluginPackageStore.getState().loadList('mine', { reuseParams: true });
       return true;
     } catch (error) {
@@ -480,11 +483,11 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   // 做法，成功就乐观 patch connectionStateMap 为 'connected'，不用干等下一次拉取；随后再
   // scheduleQuickRefresh 一次真实 loadList('local') 兜底校准（同 connectorStore.ts 的
   // scheduleQuickRefresh，避免乐观值和后端真实状态长期不同步）。
-  install: async (id: string, options: PluginInstallOptions = {}) => {
+  install: async (id: string, request: StoreInstallOptions = {}) => {
     if (get().installingIds[id]) return { status: 'busy' } as const;
-    options = get().replacementRetries[id] ?? options;
+    const { afterCreate, ...options } = get().replacementRetries[id] ?? request;
     const card = get().packages.find((item) => item.id === id) ?? get().detailCache[id];
-    if (card?.source === 'hub') options = { ...options, from_hub: true };
+    if (card?.source === 'hub') options.from_hub = true;
     set((state) => ({
       installingIds: { ...state.installingIds, [id]: true },
       error: null,
@@ -503,7 +506,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
           installed: nextInstalled,
           importedIds: nextImported,
           installingIds: { ...state.installingIds, [id]: false },
-          successMessage: successKey.pluginInstalled,
+          successMessage: afterCreate ? successKey.pluginCreated : successKey.pluginInstalled,
           connectionStateMap: { ...state.connectionStateMap, [id]: 'connected' },
           replacement: null,
           detailCache: {},
@@ -529,7 +532,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
         set((state) => ({
           installingIds: { ...state.installingIds, [id]: false },
           installPendingMap: { ...state.installPendingMap, [id]: error.pendingConnectors },
-          replacementRetries: { ...state.replacementRetries, [id]: options },
+          replacementRetries: { ...state.replacementRetries, [id]: { ...options, afterCreate } },
         }));
         return { status: 'pending', pendingConnectors: error.pendingConnectors } as const;
       }
@@ -736,6 +739,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
 // （MarketplacePage.tsx 卡片网格/PluginDetailPage.tsx 安装按钮）都只管调 install()，提示统一在
 // 这个 store 里 set，顶层订阅者（ConnectorMarket/index.tsx）负责翻译成绿色 Toast。
 const successKey = {
+  pluginCreated: 'connectorMarket.toast.pluginCreated',
   pluginInstalled: 'connectorMarket.toast.pluginInstalled',
   pluginUninstalled: 'connectorMarket.toast.pluginUninstalled',
   pluginUpdated: 'connectorMarket.toast.pluginUpdated',

@@ -58,7 +58,7 @@ from openjiuwen.core.session.stream.base import OutputSchema
 
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 from .capabilities import AutoHarnessCapabilityRegistry, create_default_capability_registry
 from .scheduler import Scheduler
@@ -3006,7 +3006,8 @@ class AutoHarnessService:
                 for member in zf.namelist():
                     if not _is_safe_zip_path(extract_target, member):
                         raise ValueError(f"Unsafe path in zip file: {member}")
-                zf.extractall(extract_target)
+                from jiuwenswarm.common.utils import safe_extractall
+                safe_extractall(zf, extract_target)
         except Exception as exc:
             logger.exception("[AutoHarnessService] Failed to extract zip: %s", exc)
             raise RuntimeError(f"Failed to extract zip file: {exc}") from exc

@@ -3,7 +3,7 @@
 import type { A2UIClientEventMessage } from '@a2ui/react';
 import { isA2UIFeatureEnabled } from './featureConfig';
 import { A2UI_PROTOCOL_VERSION } from './a2uiContent';
-import { enrichA2UIClientEventWithDefaults } from './actionDefaults';
+import { actionKey, enrichA2UIClientEventWithDefaults } from './actionDefaults';
 import { a2uiDebug, a2uiWarn } from './formDefaults';
 
 export interface A2UIClientEventContent {
@@ -17,6 +17,7 @@ type A2UIActionHandler = (
 ) => void | Promise<void>;
 
 let currentHandler: A2UIActionHandler | null = null;
+let sessionForAction: () => string = () => '';
 const inFlightActionKeys = new Set<string>();
 
 function inFlightActionKey(message: A2UIClientEventMessage): string | null {
@@ -30,7 +31,7 @@ function inFlightActionKey(message: A2UIClientEventMessage): string | null {
   if (!surfaceId || !sourceComponentId || !actionName) {
     return null;
   }
-  return `${surfaceId}\u0000${sourceComponentId}\u0000${actionName}`;
+  return `${sessionForAction()}\u0000${actionKey(surfaceId, sourceComponentId, actionName)}`;
 }
 
 /**
@@ -110,13 +111,16 @@ export function buildA2UIClientEventContent(
 }
 
 export function setA2UIActionHandler(
-  handler: A2UIActionHandler | null
+  handler: A2UIActionHandler | null,
+  getSessionId: () => string = () => '',
 ): () => void {
+  sessionForAction = getSessionId;
   currentHandler = handler;
   inFlightActionKeys.clear();
   return () => {
     if (currentHandler === handler) {
       currentHandler = null;
+      sessionForAction = () => '';
       inFlightActionKeys.clear();
     }
   };

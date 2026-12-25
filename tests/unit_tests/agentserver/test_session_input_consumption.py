@@ -209,10 +209,10 @@ async def test_only_a_continuation_result_installed_in_the_native_window_is_cove
     a.stored.write([user("queued", "UNCONSUMED-INPUT")])
     await a.guard.after_tool_call(a.ctx)
     assert message.metadata == {"preserved": "yes", "jiuwenswarm_request_ids": ["current"]}
-    await snapshots.save_context_snapshot(context_engine=a.engine, session=a.stored.session)
+    await snapshots.commit_context(context_engine=a.engine, session=a.stored.session)
     assert not a.ctx.context.history_recovery_covered
     await a.ctx.context.add_messages([AssistantMessage(content="", tool_calls=[call]), message])
-    await snapshots.save_context_snapshot(context_engine=a.engine, session=a.stored.session)
+    await snapshots.commit_context(context_engine=a.engine, session=a.stored.session)
     assert a.ctx.context.history_recovery_covered == {"current"}
     assert a.ctx.context.history_recovery_cursor.offset == 0
     with a.stored.path.open("a", encoding="utf-8") as history:
@@ -239,7 +239,7 @@ async def test_discarded_result_identity_does_not_cover_a_different_native_windo
     a = admission
     call, discarded = continuation_result(a)
     a.stored.write([user("queued", "UNCONSUMED-INPUT")])
-    await snapshots.save_context_snapshot(context_engine=a.engine, session=a.stored.session)
+    await snapshots.commit_context(context_engine=a.engine, session=a.stored.session)
     await a.guard.after_tool_call(a.ctx)
     assert discarded.metadata["jiuwenswarm_request_ids"] == ["current"]
     # Core may omit a result or substitute a tracker note after a rail fails.
@@ -249,8 +249,9 @@ async def test_discarded_result_identity_does_not_cover_a_different_native_windo
             AssistantMessage(content="", tool_calls=[call]),
             ToolMessage(content="replacement result", tool_call_id=call.id),
         ])
+    await a.engine.save_contexts(a.stored.session)
     await a.stored.session.commit_interrupt()
-    saved = snapshots.load_checkpoint_snapshot(a.stored.sid, a.delegate.disk[snapshots.SNAPSHOT_KEY])
+    saved = snapshots.load_checkpoint_snapshot(a.stored.sid, a.delegate.disk[snapshots.SNAPSHOT_KEY], a.delegate.disk["context"])
     assert not saved.covered_requests and saved.cursor.offset == 0
     assert not a.ctx.context.history_recovery_covered
     assert not any("current" in (message.metadata or {}).get("jiuwenswarm_request_ids", [])
@@ -295,11 +296,11 @@ async def test_completed_continuation_identity_is_not_reinserted_by_native_saves
     call, message = continuation_result(a)
     await a.guard.after_tool_call(a.ctx)
     await a.ctx.context.add_messages([AssistantMessage(content="", tool_calls=[call]), message])
-    await snapshots.save_context_snapshot(context_engine=a.engine, session=a.stored.session)
+    await snapshots.commit_context(context_engine=a.engine, session=a.stored.session)
     assert a.ctx.context.history_recovery_covered == {"current"}
     a.stored.write([{"role": "assistant", "request_id": "current", "event_type": SESSION_REQUEST_COMPLETED_EVENT}])
     for _ in range(3):
-        await snapshots.save_context_snapshot(context_engine=a.engine, session=a.stored.session)
+        await snapshots.commit_context(context_engine=a.engine, session=a.stored.session)
         assert not a.ctx.context.history_recovery_covered
 
 
@@ -308,19 +309,22 @@ async def test_failed_native_interrupt_commit_keeps_previous_result_reference(ad
     from copy import deepcopy
     from jiuwenswarm.server.runtime.session import context_snapshot as snapshots
     a = admission
-    await snapshots.save_context_snapshot(context_engine=a.engine, session=a.stored.session)
+    await snapshots.commit_context(context_engine=a.engine, session=a.stored.session)
     previous = deepcopy(a.delegate.disk)
     call, message = continuation_result(a)
     await a.guard.after_tool_call(a.ctx)
     await a.ctx.context.add_messages([AssistantMessage(content="", tool_calls=[call]), message])
+    await a.engine.save_contexts(a.stored.session)
     a.delegate.fail = True
     with pytest.raises(OSError, match="controlled commit failure"):
         await a.stored.session.commit_interrupt()
     assert a.delegate.disk == previous
     assert a.stored.session.get_state(snapshots.SNAPSHOT_KEY) == previous[snapshots.SNAPSHOT_KEY]
+    assert "current" not in a.ctx.context.history_recovery_covered
+    assert "current" not in a.ctx.context.history_recovery_recorded_ids
     a.delegate.fail = False
     await a.stored.session.commit_interrupt()
-    saved = snapshots.load_checkpoint_snapshot(a.stored.sid, a.delegate.disk[snapshots.SNAPSHOT_KEY])
+    saved = snapshots.load_checkpoint_snapshot(a.stored.sid, a.delegate.disk[snapshots.SNAPSHOT_KEY], a.delegate.disk["context"])
     assert "current" in saved.covered_requests
     assert len([message for message in saved.contexts["default_context_id"]["messages"]
         if getattr(message, "tool_call_id", None) == call.id]) == 1

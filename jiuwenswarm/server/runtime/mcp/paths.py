@@ -1,7 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Shared utility helpers for the MCP runtime — things that don't touch the
-filesystem layout (``_mcp_root`` / ``_packages_dir``) so they can be imported
-by any module without interfering with per-module ``get_workspace_dir`` patches.
+"""Shared utility helpers for the MCP runtime.
+
+``package_roots`` / ``load_json`` stay free of workspace lookups so callers can
+keep per-module ``get_workspace_dir`` patches. ``resolve_mcp_workspace_dir``
+is re-exported from ``common.paths`` so server modules keep a stable import
+while common/gateway callers stay free of a server dependency.
 """
 from __future__ import annotations
 
@@ -10,7 +13,21 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.paths import resolve_mcp_workspace_dir
+
 logger = logging.getLogger(__name__)
+
+__all__ = [
+    "has_skill_file",
+    "load_json",
+    "package_roots",
+    "resolve_mcp_workspace_dir",
+]
+
+
+def package_roots(root: Path, builtins: Path) -> tuple[Path, Path, Path]:
+    """Use the same package precedence for listing, credentials and OAuth."""
+    return builtins, root / "mcp_hub", root / "mcp_local"
 
 
 def load_json(path: Path) -> dict[str, Any] | None:

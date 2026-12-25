@@ -25,6 +25,7 @@ from jiuwenswarm.common.utils import (
     _read_mcp_builtins_seed_version,
     mcp_builtins_seed_update_needed,
 )
+from jiuwenswarm.common import paths
 
 
 def _make_seed_zip(
@@ -131,7 +132,7 @@ def test_seed_update_needed_depends_on_installed_version(
     installed = workspace / "agent" / "workspace" / "mcp" / "mcp_builtins"
     installed.mkdir(parents=True)
     (installed / ".mcp_builtins_version").write_text(installed_version, encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils._find_package_root", lambda: tmp_path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.find_package_root", lambda: tmp_path)
     monkeypatch.setattr(
         "jiuwenswarm.common.utils._find_mcp_builtins_seed", lambda _path: seed_zip
     )
@@ -150,7 +151,7 @@ def test_runtime_workspace_prepares_when_mcp_seed_is_stale(
     )
     prepared: list[tuple[Path, bool]] = []
 
-    monkeypatch.setattr(common_utils, "get_user_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: workspace)
     monkeypatch.setattr(common_utils, "cleanup_team_files", lambda _workspace: None)
     monkeypatch.setattr(common_utils, "mcp_builtins_seed_update_needed", lambda _workspace: True)
     monkeypatch.setattr(

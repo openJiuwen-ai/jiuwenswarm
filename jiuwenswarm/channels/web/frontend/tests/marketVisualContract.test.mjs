@@ -43,7 +43,7 @@ test('market pages share the 1400px centered design surface', async () => {
   assert.match(markup, /pt-16/);
 });
 
-test('cache notice raises a persistent right-side info toast and hides on fresh cache', async () => {
+test('stale cache stays silent while refresh failures show a dismissible toast', async () => {
   const { CatalogCacheNotice } =
     await import('../node_modules/.cache/market-visual-contract/marketplace/CatalogCacheNotice.js');
   const { ToastStack } =
@@ -77,18 +77,29 @@ test('cache notice raises a persistent right-side info toast and hides on fresh 
     await renderNotice({ state: 'fresh', refreshing: true, complete: true });
     assert.equal(queryNotice(), null);
 
-    // Stale cache: persistent info toast in the right stack, with close always present.
-    await renderNotice({ state: 'stale', refreshing: true, updated_at: 1789522670.483113 });
+    const stale = { state: 'stale', refreshing: true, updated_at: 1789522670.483113 };
+    await renderNotice(stale);
+    assert.ok(!queryNotice(), 'background refresh should not interrupt the user');
+    await renderNotice({ ...stale, refreshing: false });
+    assert.ok(!queryNotice(), 'stale data without a refresh error should stay silent');
+
+    await renderNotice({ ...stale, refreshing: false, last_refresh_error: 'refresh_failed' });
     const bubble = queryNotice();
-    assert.ok(bubble, 'stale cache raises the notice toast');
+    assert.ok(bubble, 'a refresh failure should still be visible');
     assert.match(bubble.className, /ui-toast--info/);
-    assert.match(bubble.textContent, /当前显示旧缓存/);
+    assert.match(bubble.textContent, /目录刷新失败/);
     assert.match(bubble.textContent, /上次更新时间/);
     assert.doesNotMatch(bubble.textContent, /1789522670/);
     assert.ok(bubble.closest('.ui-toast-stack--right'), 'notice renders in the full-screen right stack');
     assert.ok(bubble.querySelector('[data-testid="ui-toast-close"]'), 'close is always visible');
 
-    // Refresh failure reuses the same toast in place with the failure copy.
+    // A retry clears the failure even while the last good data is still stale.
+    await renderNotice(stale);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    assert.ok(!queryNotice(), 'the previous failure toast should close');
+
     await renderNotice({ state: 'fresh', refreshing: false, error: 'refresh_failed' });
     assert.match(queryNotice().textContent, /目录刷新失败/);
 
@@ -97,10 +108,9 @@ test('cache notice raises a persistent right-side info toast and hides on fresh 
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 260));
     });
-    assert.equal(queryNotice(), null);
-
-    await act(async () => root.unmount());
+    assert.ok(!queryNotice(), 'fresh data should clear the failure toast');
   } finally {
+    await act(async () => root.unmount());
     for (const [name, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete globalThis[name];

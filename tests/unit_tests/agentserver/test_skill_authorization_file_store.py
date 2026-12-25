@@ -848,3 +848,65 @@ def test_fresh_activation_reopens_only_the_active_skill_record(stores, manifest,
     assert not b.is_scope_invalidated("session", "main")
     assert b.get_active_skill_state("session") == {"active_skill": manifest.skill_name}
     assert b.get_grant("session", "main", manifest.skill_name) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, 5])
+@pytest.mark.parametrize("has_state", [True, False])
+async def test_next_task_retires_grant_even_when_worker_missed_state(stores, manifest, tmp_path, limit, has_state):
+    a, b = stores
+    set_skill_grant_store(b)
+    activate(a, manifest, decision=GrantDecision.SESSION)
+    activate(a, manifest, scope="child")
+    a.enter_skill_execution("session", "main", manifest.skill_name)
+    if has_state:
+        a.update_active_skill_state("session", lambda _: {"active_skill": manifest.skill_name})
+    rail = skill_active_state.SkillActiveStateRail(
+        session_id="session", sessions_root=tmp_path / "sessions", stale_invoke_limit=limit,
+    )
+    extra = {"__jiuwenswarm_chat_send_source__": "permission_interrupt"}
+    ctx = SimpleNamespace(inputs=SimpleNamespace(run_context=SimpleNamespace(extra=extra)), extra={})
+    try:
+        await rail.before_invoke(ctx)
+        assert a.get_active("session", "main")
+        assert a.get_active_skill_execution("session", "main") == manifest.skill_name
+        extra.clear()
+        await rail.before_invoke(ctx)
+        assert a.get_active("session", "main") is None
+        assert a.get_active_skill_execution("session", "main") is None
+        assert a.get_grant("session", "main", manifest.skill_name).status == GrantStatus.APPROVED_INACTIVE
+        assert a.get_active("session", "child")
+    finally:
+        await rail.after_invoke(ctx)
+
+
+def test_late_model_response_cannot_retire_reloaded_skill(stores, manifest):
+    a, b = stores
+    activate(a, manifest)
+    previous = a.get_active("session", "main")
+    b.revoke_grants("session", "main")
+    activate(b, manifest)
+    with pytest.raises(RuntimeError, match="grant changed"):
+        a.finish_active("session", "main", previous)
+    assert b.get_active("session", "main")
+
+
+@pytest.mark.parametrize("revoke", ["none", "session", "global"])
+def test_pending_approval_handoff_rotates_grants_but_never_crosses_revocation(stores, manifest, revoke):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import file_store
+
+    old, new = stores
+    activate(old, manifest)
+    generation = old.get_authorization_generation("session")
+    if revoke == "session":
+        old.stage_revocation("session")
+        old.publish_revocation("session")
+    elif revoke == "global":
+        old.clear_all()
+    file_store._close_worker_locks(remove_files=True)
+    handoff = new.take_over_pending("session")
+    current = new.get_authorization_generation("session")
+    assert current != generation
+    assert handoff == ((generation, current) if revoke == "none" else ())
+    assert new.get_active("session", "main") is None
+    assert new.take_over_pending("session") == ()

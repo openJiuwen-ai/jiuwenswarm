@@ -14,6 +14,7 @@ import pytest
 
 from jiuwenswarm.server.management.facade import ManagementFacade
 from jiuwenswarm.server.management.registry import ManagementServices
+from jiuwenswarm.common import paths
 
 
 async def test_recommendation_host_retains_execution_owner_and_closes_once(monkeypatch):
@@ -204,7 +205,6 @@ def test_legacy_workflow_models_export_the_shared_schema():
 
 @pytest.fixture
 def persisted_workflows(tmp_path, monkeypatch):
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.management.workflow_state import WorkflowRunState
     from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
 
@@ -212,7 +212,7 @@ def persisted_workflows(tmp_path, monkeypatch):
     session_id = "workflow-read"
     folder = sessions / session_id
     folder.mkdir(parents=True)
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
     runs = {

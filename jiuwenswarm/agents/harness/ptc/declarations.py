@@ -295,13 +295,48 @@ def _json_schema_to_ts(schema: Mapping[str, Any] | Any, *, depth: int = 0) -> st
 
 
 _HIGH_FREQ_RETURN_TYPES: dict[str, str] = {
-    "glob": "{ filenames: string[]; matching_files: string[]; numFiles: number; truncated: boolean }",
-    "read_file": "{ content: string; start_line: number; end_line: number; next_offset: number; file_path: string }",
-    "bash": "{ content: string }",
+    "bash": (
+        "{ content: string } | { pid: number; status: string }"
+    ),
+    "todo_write": (
+        "{ revision: string | null; todos: Array<{ id: string; content: string; "
+        "status: string }> }"
+    ),
+    "fetch_webpage": "string",
+    "read_file": (
+        "{ content: string; file_path: string; line_count: number; "
+        "start_line?: number; end_line?: number; next_offset?: number; "
+        "multimodal?: Array<Record<string, unknown>> }"
+    ),
+    "write_file": (
+        "{ file_path: string; bytes_written: number; type: string; "
+        "created: boolean; original_file: string | null }"
+    ),
+    "edit_file": "{ file_path: string; replacements: number; created?: boolean }",
+    "grep": (
+        "{ stdout: string; stderr: string; exit_code: number; mode: "
+        '"content" | "files_with_matches" | "count"; '
+        "appliedOffset: number | null; appliedLimit: number | null; "
+        "content?: string; filenames: string[]; numFiles: number; "
+        "numLines?: number; numMatches?: number; count: number }"
+    ),
+    "glob": (
+        "{ durationMs: number; numFiles: number; filenames: string[]; "
+        "truncated: boolean; matching_files: string[]; count: number }"
+    ),
+    "skill_tool": (
+        "{ skill_directory: string; skill_content: string; content: string; "
+        "directory_tree?: string[]; directory_tree_truncated?: boolean; "
+        "directory_tree_partial_errors?: string; discovered_skill_names: string[]; "
+        "discovered_skill_names_truncated: boolean }"
+    ),
     "tool_search": (
         "{ query: string; results: Array<{ name: string; description: string; "
-        "parameters: Record<string, any> }>; count: number }"
+        "parameters: Record<string, unknown> }>; count: number }"
     ),
+    # The discovered tool determines this payload at runtime; it is still a
+    # JSON value, never a host-side ToolOutput wrapper.
+    "tool_call": "unknown",
 }
 
 

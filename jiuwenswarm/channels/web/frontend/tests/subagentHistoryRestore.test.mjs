@@ -7,6 +7,7 @@ import {
   fetchHistoryCursorBatch,
   webClient,
   mergeHistoryToolReplayItems,
+  parseHistoryCompactTaskReplay,
   parseHistoryJsonFileToTimelinePreview,
   parseSubagentHistoryReplay,
   readDiscoveredSubagentIds,
@@ -17,6 +18,28 @@ import {
 
 const sessionId = 'web_session';
 const subagentId = 'web_session_sub_general-purpose_1';
+
+test('history compact task replay preserves the failure error', () => {
+  assert.deepEqual(
+    parseHistoryCompactTaskReplay({
+      operation_id: 'cmp_failed',
+      status: 'failed',
+      reason: 'lost',
+      error: { code: 'INTERNAL_ERROR', message: 'provider timeout', detail: 'ignored' },
+    }),
+    {
+      operation_id: 'cmp_failed',
+      status: 'failed',
+      reason: 'lost',
+      error: { code: 'INTERNAL_ERROR', message: 'provider timeout' },
+    },
+  );
+  assert.deepEqual(
+    parseHistoryCompactTaskReplay({ operation_id: 'cmp_noop', status: 'succeeded', result: 'noop' }),
+    { operation_id: 'cmp_noop', status: 'succeeded', result: 'noop' },
+  );
+  assert.equal(parseHistoryCompactTaskReplay({ operation_id: 'cmp_missing', error: { message: 'x' } }), null);
+});
 
 test('history completion restores current totals even when the page has no usage records', () => {
   const usage = {
@@ -1333,6 +1356,14 @@ for (const nested of [false, true]) {
     assert.equal(messages[0].turnError, messages[0].content);
   });
 }
+
+test('history only fills missing error content from a model failure', () => {
+  const record = { role: 'assistant', event_type: 'chat.error', timestamp: 1, content: '' };
+  const message = '[181001] model call failed, reason: upstream busy';
+  const restored = parseHistoryJsonFileToPreviewMessages([{ ...record, event_payload: { message } }], sessionId);
+  assert.equal(restored[0].content, message);
+  assert.deepEqual(parseHistoryJsonFileToPreviewMessages([{ ...record, detail: 'tool error' }], sessionId), []);
+});
 
 test('history skips chat.error with empty content', () => {
   const messages = parseHistoryJsonFileToPreviewMessages([

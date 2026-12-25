@@ -124,13 +124,15 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     }
   }, [request, t]);
 
-  const refreshConfig = useCallback(async () => {
+  const refreshConfig = useCallback(async (options?: { suppressError?: boolean }) => {
     try {
       const payload = await request<UpdaterConfigPayload>('updater.get_conf');
       setConfig(payload);
       return payload;
     } catch (fetchError) {
-      setError(fetchError instanceof Error ? fetchError.message : t('updatePanel.errors.loadConfigFailed'));
+      if (!options?.suppressError) {
+        setError(fetchError instanceof Error ? fetchError.message : t('updatePanel.errors.loadConfigFailed'));
+      }
       return null;
     }
   }, [request, t]);
@@ -181,13 +183,15 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     try {
       const payload = await request<UpdateStatusPayload>('updater.check', { manual: true });
       setStatus(payload);
-      setError(statusErrorMessage(payload, t));
+      const checkError = statusErrorMessage(payload, t);
+      setError(checkError);
+      await refreshConfig({ suppressError: Boolean(checkError) });
     } catch (checkError) {
       setError(checkError instanceof Error ? checkError.message : t('updatePanel.errors.checkFailed'));
     } finally {
       setChecking(false);
     }
-  }, [checking, isConnected, status, request, t]);
+  }, [checking, isConnected, refreshConfig, status, request, t]);
 
   const handleDownload = useCallback(async () => {
     if (desktopInstall === 'installing' || !isConnected) return;
@@ -400,6 +404,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
           <div className="flex items-center justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-text" data-testid="update-panel-config-title">{t('updatePanel.configTitle')}</div>
+              <div className="mt-1 text-xs text-text-muted" data-testid="update-panel-config-hint">{t('updatePanel.configHint')}</div>
             </div>
             <button onClick={() => void handleResetSource()} className="btn secondary" disabled={resettingSource} data-testid="update-panel-restore-defaults-btn">
               {resettingSource ? t('common.loading') : t('updatePanel.restoreDefaults')}

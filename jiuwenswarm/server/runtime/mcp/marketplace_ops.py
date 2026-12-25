@@ -351,6 +351,7 @@ async def _uninstall_one(
     package = registry.resolve_package(name)
     source = ""
     package_name = name
+    dir_pending = False
     if package is not None:
         source = registry.package_root_source(package)
         if source == "builtin":
@@ -376,6 +377,7 @@ async def _uninstall_one(
                     "error": f"mcp '{name}' not found",
                 }
             package_name = str(item.get("name") or name)
+            dir_pending = bool(item.get("dir_pending"))
         else:
             await asyncio.to_thread(registry.delete_local_mcp_package, name)
     else:
@@ -385,6 +387,7 @@ async def _uninstall_one(
         if item.get("removed"):
             source = "hub"
             package_name = str(item.get("name") or name)
+            dir_pending = bool(item.get("dir_pending"))
         elif source_id:
             return {
                 "id": name,
@@ -419,6 +422,24 @@ async def _uninstall_one(
                 raise
             source = "local"
     applied, error_message = await _apply_remove_after_uninstall(services, package_name)
+    if dir_pending:
+        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.server.runtime.mcp.marketplace import (
+            cleanup_hub_mcp_package_dir,
+        )
+
+        try:
+            await discard_probed_mcp(package_name)
+        except Exception as discard_exc:  # noqa: BLE001
+            logger.warning(
+                "[mcp] drop probed MCP after Hub uninstall failed: %s",
+                discard_exc,
+            )
+        if not await asyncio.to_thread(cleanup_hub_mcp_package_dir, package_name):
+            applied = False
+            error_message = error_message or (
+                "MCP package directory is still in use; it will be removed after restart"
+            )
     result: dict[str, Any] = {
         "id": name,
         "package_name": package_name,

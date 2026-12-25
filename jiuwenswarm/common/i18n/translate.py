@@ -17,7 +17,7 @@ import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 import yaml
 
@@ -228,3 +228,106 @@ def detect_query_language(text: object) -> str | None:
     if cjk / total >= 0.25:
         return "zh"
     return "en"
+
+
+# Unlocked auto detection feeds one instruction span into detect_query_language.
+# The 25% rule above stays on the string it is given; these gates only choose
+# that string. Longer side must already look like pasted material before the
+# short side can be the instruction.
+INSTRUCTION_SPAN_DOC = 40
+INSTRUCTION_SPAN_RATIO = 5
+INSTRUCTION_SPAN_LATIN_MIN = 4
+INSTRUCTION_SPAN_CJK_MIN = 2
+
+
+class _ScriptSpan(NamedTuple):
+    script: str
+    text: str
+    count: int
+
+
+def _counted_script(ch: str) -> str | None:
+    """Return ``cjk`` or ``latin`` for characters the detector counts."""
+    if "一" <= ch <= "鿿":
+        return "cjk"
+    if ch.isascii() and ch.isalpha():
+        return "latin"
+    return None
+
+
+def _script_spans(text: str) -> list[_ScriptSpan]:
+    """Merge consecutive CJK or ASCII-letter runs.
+
+    Whitespace, punctuation, digits and other scripts only separate runs.
+    They do not form a span, and they do not split two runs of the same script.
+    """
+    spans: list[_ScriptSpan] = []
+    script: str | None = None
+    chars: list[str] = []
+    count = 0
+    pending: list[str] = []
+
+    def close() -> None:
+        nonlocal script, chars, count, pending
+        if script is not None and count:
+            spans.append(_ScriptSpan(script, "".join(chars), count))
+        script = None
+        chars = []
+        count = 0
+        pending = []
+
+    for ch in text:
+        kind = _counted_script(ch)
+        if kind is None:
+            if script is not None:
+                pending.append(ch)
+            continue
+        if kind != script:
+            close()
+            script = kind
+        elif pending:
+            chars.extend(pending)
+            pending = []
+        chars.append(ch)
+        count += 1
+    close()
+    return spans
+
+
+def instruction_span_for_detection(text: str) -> str:
+    """Pick the unlocked-detection probe: the instruction span, or the whole text.
+
+    Protocol blocks are stripped first. A probe is the instruction span only
+    when the text is exactly two script runs and the chosen run meets the
+    script minimum. Otherwise the whole stripped text is returned, so
+    ``detect_query_language`` keeps its existing whole-text behavior.
+
+    Exactly two runs: if the longer count ``L`` is at least
+    ``INSTRUCTION_SPAN_DOC`` and ``L >= shorter * INSTRUCTION_SPAN_RATIO``,
+    the short run is the instruction. Otherwise the first run is. A Latin
+    run shorter than ``INSTRUCTION_SPAN_LATIN_MIN``, or a CJK run shorter
+    than ``INSTRUCTION_SPAN_CJK_MIN``, abandons the split.
+    """
+    if not isinstance(text, str):
+        return ""
+    cleaned = strip_turn_protocol_blocks(text)
+    spans = _script_spans(cleaned)
+    if len(spans) != 2:
+        return cleaned
+    left, right = spans
+    if right.count > left.count:
+        longer, shorter = right, left
+    else:
+        longer, shorter = left, right
+    if (
+        longer.count >= INSTRUCTION_SPAN_DOC
+        and longer.count >= shorter.count * INSTRUCTION_SPAN_RATIO
+    ):
+        chosen = shorter
+    else:
+        chosen = left
+    if chosen.script == "latin" and chosen.count < INSTRUCTION_SPAN_LATIN_MIN:
+        return cleaned
+    if chosen.script == "cjk" and chosen.count < INSTRUCTION_SPAN_CJK_MIN:
+        return cleaned
+    return chosen.text

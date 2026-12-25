@@ -21,7 +21,7 @@ from jiuwenswarm.agents.harness.common.memory.forbidden import (
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 
 _MEMORY_WRITE_TOOLS = frozenset(

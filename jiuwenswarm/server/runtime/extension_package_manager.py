@@ -29,11 +29,11 @@ import yaml
 
 from jiuwenswarm.common.filesystem_paths import extended_path
 from jiuwenswarm.common.paths import get_workspace_root_dir
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_skills_dir,
     get_agent_workspace_dir,
-    mask_sensitive,
 )
+from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.server.runtime.mcp.state_store import get_mcp_record
 from jiuwenswarm.server.runtime.package_avatars import resolve_package_avatar_url
 from jiuwenswarm.server.runtime.marketplace.hub_asset_installer import (
@@ -82,6 +82,16 @@ class AgentGroupPackageError(ValueError):
         self.code = code
 
 
+class AgentGroupConnectorsPending(AgentGroupPackageError):
+    """The group definition is available, but its connectors are not ready."""
+
+    detail_key = "agentManagement.group.states.connectorsPending"
+
+    def __init__(self, pending: list[str]) -> None:
+        super().__init__(f"connector not connected: {', '.join(pending)}", "AGENT_GROUP_CONNECTORS_PENDING")
+        self.pending_connectors = pending
+
+
 _CATALOG_PREVIEWABLE_EXTS: frozenset[str] = frozenset(
     {".md", ".mdx", ".json", ".py", ".pdf"}
 )
@@ -123,8 +133,13 @@ class _HubPreviewArchive(NamedTuple):
 _HUB_PREVIEW_ARCHIVES: OrderedDict[tuple[str, str, str, bool], _HubPreviewArchive] = OrderedDict()
 
 
-def _create_package_hub_downloader(kind: HubAssetKind) -> HubPackageDownloader:
-    return HubPackageDownloader(verify=verify_package_hub_tls(kind))
+def _create_package_hub_downloader(
+    kind: HubAssetKind, *, retry_transient_errors: bool = False
+) -> HubPackageDownloader:
+    return HubPackageDownloader(
+        verify=verify_package_hub_tls(kind),
+        retry_transient_errors=retry_transient_errors,
+    )
 
 
 def reject_package_name(name: Any, kind: str) -> str:
@@ -3861,6 +3876,20 @@ def unready_connectors(names: list[str]) -> list[str]:
     return unready
 
 
+def pending_agent_group_connectors(package_dir: Path) -> list[str]:
+    """Check the group manifest and its declared members in roster order."""
+    from openjiuwen.agent_teams.experts import load_agent_group_card
+
+    root = Path(extended_path(package_dir))
+    manifest = read_package_manifest(root)
+    if manifest is None:
+        raise ValueError(f"agent_group package missing/corrupt manifest.json: {package_dir.name}")
+    names = _connector_names_from_manifest(manifest)
+    for member in load_agent_group_card(root).members:
+        names.extend(member.card.connectors)
+    return unready_connectors(list(dict.fromkeys(names)))
+
+
 def install_equipment_gated(kind: str, params: dict) -> tuple[bool, dict[str, Any]]:
     """Gate connector readiness then install. Returns ``(ok, payload)``.
 
@@ -4305,7 +4334,9 @@ async def _load_hub_preview_archive(
     version = str(detail.version or "").strip()
     if not version:
         raise ValueError(f"Hub package has no public version: {asset_id}")
-    package_downloader = downloader or _create_package_hub_downloader(hub_asset_kind)
+    package_downloader = downloader or _create_package_hub_downloader(
+        hub_asset_kind, retry_transient_errors=True
+    )
     transport = getattr(port, "transport", None)
     verified = (
         getattr(transport, "verify", True) is not False
@@ -4526,9 +4557,11 @@ def _write_agent_template_package(
     persona_dir.mkdir(parents=True, exist_ok=True)
     (persona_dir / f"{package_id}.md").write_text(persona, encoding="utf-8")
     _copy_workspace_skills(pkg_dir, skill_names)
+    # ``name`` is the package identity and must match the package directory;
+    # the user-facing label lives in ``display_name`` only.
     manifest = {
         "package_type": "agent_template",
-        "name": name,
+        "name": package_id,
         "description": description,
         "persona": {"dir": "./persona"},
         "display_name": {"zh": name, "en": name},
@@ -5396,6 +5429,61 @@ def _package_id_from_manifest(
     return reject_package_name(raw.strip(), kind_label)
 
 
+def _agent_template_import_package_id(
+    manifest: dict, *, package_id_hint: str | None
+) -> str:
+    """Return the directory id an imported agent_template package is stored under.
+
+    Expert packages live in ``local/{id}/`` and their manifest ``name`` must
+    match that directory. Exports keep the original package id as the archive
+    root directory, so the source directory name is the most reliable
+    identity. Packages written by older versions stored the display name in
+    ``name`` instead, which is why the hint takes precedence over the manifest
+    value. Flat archives have no package directory; they fall back to the
+    manifest value.
+
+    When the hint wins, the manifest name only has to be a usable string:
+    legacy packages may carry display names with separators or a leading dot,
+    which are legal labels but invalid directory names. The import commit
+    rewrites ``name`` to the directory id, so those characters never reach a
+    path. Without a hint the manifest value becomes the directory name and is
+    fully validated.
+    """
+    if package_id_hint is None:
+        return _package_id_from_manifest(
+            manifest, package_type="agent_template", kind_label="agent_template"
+        )
+    raw_name = manifest.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError("agent_template package missing id")
+    return reject_package_name(package_id_hint, "agent_template")
+
+
+def _agent_template_import_manifest(manifest: dict, *, package_id: str) -> dict:
+    """Return the manifest to store for an imported expert package.
+
+    The stored identity is ``local/{package_id}/``; a legacy display name left
+    in ``name`` would disagree with the directory and the marketplace entry.
+    When the manifest had no usable display name, the old value was the only
+    label, so it is kept in ``display_name``. The input object is returned
+    unchanged when the identity already agrees with the directory.
+    """
+    if manifest.get("name") == package_id:
+        return manifest
+    updated = dict(manifest)
+    legacy_name = updated.get("name")
+    updated["name"] = package_id
+    label = legacy_name.strip() if isinstance(legacy_name, str) else ""
+    # Match ``_i18n``: a display name that resolves to only blanks counts as
+    # unusable, so the legacy name remains the only label worth keeping.
+    usable_display = any(
+        value.strip() for value in _i18n(updated.get("display_name"), "").values()
+    )
+    if label and not usable_display:
+        updated["display_name"] = {"zh": label, "en": label}
+    return updated
+
+
 def _require_import_readme(pkg_root: Path, kind_label: str) -> None:
     """Reject an imported package that lacks README.md before it is copied to local/."""
     if not (pkg_root / "README.md").is_file():
@@ -5463,7 +5551,12 @@ def _validate_agent_group_import_skill_paths(manifest: dict, pkg_root: Path) -> 
 
 
 def _commit_imported_package(
-    pkg_root: Path, *, kind: str, kind_label: str, package_type: str
+    pkg_root: Path,
+    *,
+    kind: str,
+    kind_label: str,
+    package_type: str,
+    package_id_hint: str | None = None,
 ) -> dict:
     """Validate, copy into local/{id}/, and upsert marketplace installed=false."""
     _validate_package_manifest(pkg_root, kind_label, package_type)
@@ -5472,9 +5565,18 @@ def _commit_imported_package(
         raise ValueError(
             f"{kind_label} package missing/corrupt manifest.json: {pkg_root.name}"
         )
-    package_id = _package_id_from_manifest(
-        manifest, package_type=package_type, kind_label=kind_label
-    )
+    rewrite_manifest = False
+    if kind == _AGENT_TEMPLATE_KIND:
+        package_id = _agent_template_import_package_id(
+            manifest, package_id_hint=package_id_hint
+        )
+        aligned = _agent_template_import_manifest(manifest, package_id=package_id)
+        rewrite_manifest = aligned is not manifest
+        manifest = aligned
+    else:
+        package_id = _package_id_from_manifest(
+            manifest, package_type=package_type, kind_label=kind_label
+        )
     if kind in (_AGENT_TEMPLATE_KIND, _PLUGIN_PACKAGE_KIND):
         _require_import_readme(pkg_root, kind_label)
     if kind == _AGENT_TEMPLATE_KIND:
@@ -5525,6 +5627,8 @@ def _commit_imported_package(
     staged = staging_parent / package_id
     try:
         shutil.copytree(pkg_root, staged)
+        if rewrite_manifest:
+            _write_json(staged / "manifest.json", manifest)
         staged.replace(dest)
         if kind == _PLUGIN_PACKAGE_KIND:
             upsert_plugin_marketplace_entry(
@@ -5564,7 +5668,11 @@ def _import_package_from_path(
     if src.is_dir():
         pkg_root = _find_package_root(src, kind_label)
         return _commit_imported_package(
-            pkg_root, kind=kind, kind_label=kind_label, package_type=package_type
+            pkg_root,
+            kind=kind,
+            kind_label=kind_label,
+            package_type=package_type,
+            package_id_hint=pkg_root.name,
         )
     if src.is_file():
         with tempfile.TemporaryDirectory(prefix="jiuwenswarm_pkg_import_") as tmp:
@@ -5585,7 +5693,13 @@ def _import_package_from_path(
                     pkg_root.rename(canonical_root)
                     pkg_root = canonical_root
             return _commit_imported_package(
-                pkg_root, kind=kind, kind_label=kind_label, package_type=package_type
+                pkg_root,
+                kind=kind,
+                kind_label=kind_label,
+                package_type=package_type,
+                # Flat archives have no package directory to derive the id
+                # from; keep the manifest value for those.
+                package_id_hint=None if pkg_root == extract_dir else pkg_root.name,
             )
     raise ValueError(f"不支持的路径类型: {src}")
 
@@ -5600,14 +5714,19 @@ def import_agent_template(params: dict) -> dict:
     )
 
 
-def import_agent_group(params: dict) -> dict:
-    """Import and install one AgentGroup definition."""
-    result = _import_package_from_path(
+def import_agent_group_definition(params: dict) -> dict:
+    """Store a local AgentGroup definition without installing it."""
+    return _import_package_from_path(
         params,
         kind=_AGENT_GROUP_KIND,
         kind_label="agent_group",
         package_type="agent_group",
     )
+
+
+def import_agent_group(params: dict) -> dict:
+    """Import and install one AgentGroup definition for legacy callers."""
+    result = import_agent_group_definition(params)
     install_agent_group(result)
     return result
 
@@ -5809,9 +5928,12 @@ def install_agent_group(params: dict) -> None:
     resolved = _resolve_agent_group_definition_dir(package_id)
     if resolved is None:
         raise ValueError(f"agent_group package not found: {package_id}")
-    package_dir, _ = resolved
+    package_dir, source = resolved
     assert_no_symlinks(package_dir)
     templates = load_agent_group_package(Path(extended_path(package_dir)))
+    pending = pending_agent_group_connectors(package_dir)
+    if pending:
+        raise AgentGroupConnectorsPending(pending)
     already_installed = is_agent_group_installed(package_id)
     _install_package(
         package_id,
@@ -5820,6 +5942,12 @@ def install_agent_group(params: dict) -> None:
         package_type="agent_group",
         is_plugin=False,
     )
+    # A deferred shelf item may be installed and uninstalled manually before the next startup.
+    if source == "builtin":
+        try:
+            mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
+        except OSError as exc:
+            logger.warning("Installed builtin agent_group %r but could not record its seed marker: %s", package_id, exc)
     if not already_installed:
         try:
             from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
@@ -5856,11 +5984,14 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
         try:
             if _package_dir_if_present(get_local_root(_AGENT_GROUP_KIND), package_id):
                 continue
-            if not is_agent_group_installed(package_id):
+            if is_agent_group_installed(package_id):
+                mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
+            else:
                 install_agent_group({"id": package_id})
                 installed.append(package_id)
-            mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
             seeded.add(package_id)
+        except AgentGroupConnectorsPending as exc:
+            logger.info("Deferring builtin agent_group %r until connectors are ready: %s", package_id, exc)
         except Exception as exc:  # noqa: BLE001 - one bad shelf package must not block startup
             logger.warning("builtin agent_group %r not installed: %s", package_id, exc)
             continue

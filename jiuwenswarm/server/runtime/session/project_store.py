@@ -21,6 +21,8 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,8 +40,7 @@ from agent_gateway.common.work_mode import (
     normalize_work_mode,
     resolve_default_project_id,
 )
-from jiuwenswarm.common.path_boundaries import resolve_project_dir
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.server.runtime.session.work_mode import (
     infer_legacy_project_work_mode,
 )
@@ -99,10 +100,11 @@ else:
             except BlockingIOError as exc:
                 if not blocking:
                     raise
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     # 保留原始 BlockingIOError 的调用栈,便于排查锁竞争来源
                     raise OSError("timeout acquiring projects.json lock") from exc
-                time.sleep(0.05)
+                time.sleep(min(0.002, remaining))
 
     def _release(fd: int) -> None:
         try:
@@ -119,10 +121,18 @@ def file_lock(data_path: Path, *, blocking: bool = True) -> Iterator[None]:
     data_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = data_path.with_suffix(data_path.suffix + _LOCK_SUFFIX)
     with open(lock_path, "a+b") as f:
-        # Windows 需要至少 1 字节才能锁定
-        if os.fstat(f.fileno()).st_size == 0:
-            f.write(b"\x00")
-            f.flush()
+        # Windows needs one byte before locking. Concurrent first openers may
+        # race while that byte is created, so retry its initialization.
+        deadline = time.monotonic() + _LOCK_TIMEOUT_SEC
+        while os.fstat(f.fileno()).st_size == 0:
+            try:
+                f.seek(0)
+                f.write(b"\x00")
+                f.flush()
+            except PermissionError:
+                if not blocking or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.005)
         f.seek(0)
         _acquire(f.fileno(), blocking=blocking)
         try:
@@ -318,6 +328,47 @@ def _load_cache(cache_bust: bool = False) -> list[dict[str, Any]]:
 # ── 公共 CRUD 原语 ───────────────────────────────────────────────────────────
 
 
+@dataclass
+class _BindingSnapshot:
+    entries: dict[tuple, Project] = field(default_factory=dict)
+    active: bool = True
+
+
+_binding_reads: ContextVar[_BindingSnapshot | None] = ContextVar("binding_reads", default=None)
+
+
+@contextmanager
+def project_binding_scope() -> Iterator[None]:
+    """Share validated project reads only during one Worker request."""
+    snapshot = _BindingSnapshot()
+    token = _binding_reads.set(snapshot)
+    try:
+        yield
+    finally:
+        snapshot.active = False
+        _binding_reads.reset(token)
+
+
+def get_binding_project(project_id: str) -> Project | None:
+    """Check the projects file generation before reusing a private binding snapshot."""
+    snapshot = _binding_reads.get()
+    if snapshot is None or not snapshot.active:
+        return get_project_by_id(project_id, cache_bust=True)
+    path = _projects_file()
+    try:
+        stat = path.stat()
+    except OSError:
+        return get_project_by_id(project_id, cache_bust=True)
+    key = (path, project_id, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    reads = snapshot.entries
+    if key not in reads:
+        project = get_project_by_id(project_id, cache_bust=True)
+        if project is None:
+            return None
+        reads[key] = project
+    return deepcopy(reads[key])
+
+
 def get_project_by_id(
     project_id: str, *, cache_bust: bool = False
 ) -> Project | None:
@@ -490,7 +541,7 @@ def resolve_session_project_binding(
         return project_id or "", "", None, None
 
     # project_id 非 default:必须对应存在且可见的项目
-    proj = get_project_by_id(project_id, cache_bust=True)
+    proj = get_binding_project(project_id)
     if proj is None or proj.hidden:
         return "", "", "project not found", "NOT_FOUND"
 
@@ -926,7 +977,6 @@ def create_project(
             默认 ``"work"`` 保持与旧调用方兼容。
     """
     mode = _normalize_work_mode_value(work_mode)
-    project_dir = str(resolve_project_dir(project_dir))
 
     def _do(projects: list[dict[str, Any]]) -> Project:
         now = _now()
@@ -1009,8 +1059,6 @@ def create_project_checked(
     # 统一校验 name 可作为目录名(所有创建入口的兜底,含非法字符/保留名时抛 ValueError)
     validate_project_dir_name(name)
     mode = _normalize_work_mode_value(work_mode)
-    if project_dir:
-        project_dir = str(resolve_project_dir(project_dir))
 
     def _do(projects: list[dict[str, Any]]) -> tuple[Project, bool]:
         # 空 project_dir: 不做路径匹配/恢复,直接走新建分支(允许多个空路径项目)
@@ -1074,8 +1122,6 @@ def save_project(project: Project) -> Project:
     刷新 ``updated_at``。调用方通常先 ``get_project_by_id`` 确认存在后再调用。
     """
     def _do(projects: list[dict[str, Any]]) -> Project:
-        if project.project_dir:
-            project.project_dir = str(resolve_project_dir(project.project_dir))
         d = project.to_dict()
         d["updated_at"] = _now()
         for i, p in enumerate(projects):
@@ -1119,7 +1165,7 @@ def _distinct_additional_dirs(primary: str, directories: list[str]) -> list[str]
     seen = {_normalize_path_for_match(primary)} if primary else set()
     result = []
     for directory in directories:
-        directory = str(resolve_project_dir(directory))
+        directory = str(directory)
         key = _normalize_path_for_match(directory)
         if key not in seen:
             seen.add(key)
@@ -1192,7 +1238,7 @@ def rename_project(
             raise ProjectRevisionConflict(project_id)
         if expected_revision is not None and Project.from_dict(target).edit_revision != expected_revision:
             raise ProjectRevisionConflict(project_id)
-        new_dir = str(resolve_project_dir(project_dir)) if project_dir is not None else target.get("project_dir") or ""
+        new_dir = str(project_dir) if project_dir is not None else target.get("project_dir") or ""
         directory_changed = new_dir != (target.get("project_dir") or "")
         if not target.get("hidden"):
             duplicate = _find_visible_same_name_same_dir(

@@ -311,6 +311,47 @@ The script will execute the following steps in order:
 Artifacts are output to the following directory:
 - `./dist/workswarm-<version>-py3-none-any.whl` (main package)
 
+For PTC, install Rust and Cargo, then run
+`JIUWENSWARM_PTC_ENABLED=true bash scripts/build.sh` in a Python virtual environment.
+This also builds and verifies a platform-specific wheel in `dist/ptc-v8-native/`.
+Install it alongside the main wheel and set `JIUWENSWARM_PTC_ENABLED=true` at launch.
+The default build skips Rust/V8.
+
+**Bundle four PTC targets on an Apple Silicon Mac**
+
+Use the source matching the main wheel. Install Python 3.11, Xcode command line tools,
+stable Rust via rustup, maturin 1.17.0 and Zig 0.14.1 on PATH. Supply the libs directory
+containing python3.lib from Windows x64 CPython 3.11. The first build needs network
+access for V8, MSVC and the Windows SDK. Ensure you can use these tools under their
+licenses. Docker is not required.
+
+```bash
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
+python3.11 scripts/build_ptc_bundle.py dist/workswarm-*-py3-none-any.whl --python-lib /path/to/windows/libs
+```
+
+The script reuses the main wheel and builds V8 for macOS ARM64, Windows x64 and
+Linux ARM64/x64 (glibc 2.28+). It replaces `dist/whl-bundle.zip` on success.
+Use `--output` to choose another path. Follow the included README to install one
+matching extension. Verify runtime behavior on each target system.
+
+**Bundle three PTC targets on Windows x64**
+
+Use matching sources in an x64 Visual Studio Developer PowerShell with MSVC C++ Build Tools,
+Windows SDK, 64-bit CPython 3.11, stable Rust (x86_64-pc-windows-msvc), maturin 1.17.0
+and Zig 0.14.1 on PATH. The first build downloads dependencies.
+
+```powershell
+rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu
+python scripts/build_ptc_bundle.py dist/workswarm-0.2.12-py3-none-any.whl
+```
+
+Replace the example main wheel path with your own. The default `dist/whl-bundle.zip`
+contains the main wheel and V8 wheels for Windows x64 and Linux x64/ARM64 (glibc 2.28+).
+Optionally append `--macos-wheel PATH` to include a macOS ARM64 wheel built from the same
+native sources. The script checks version, filename and platform tag. Verify source
+consistency separately. Omit `--python-lib` on Windows. Test on each target system.
+
 #### 6.1.2 Build the jiuwenbox Package Alone
 
 `jiuwenbox` is a standalone sandbox system package (config file: `jiuwenbox/pyproject.toml`). You can skip the main package and TUI sidecar via `scripts/build_python_packages.py` to build only the jiuwenbox wheel:
@@ -341,6 +382,8 @@ The desktop version uses [PyInstaller](https://pyinstaller.org/) to package the 
 
 #### 6.2.2 Windows Packaging (EXE)
 
+For signed Windows Electron builds, `scripts/build-electron-exe.ps1` verifies existing vendor signatures in the transcription wheel, signs and timestamps unsigned native libraries, then updates the wheel RECORD, size and SHA-256. When PTC is enabled, a failed JavaScript probe in the assembled backend stops packaging.
+
 **Using batch script (recommended):**
 
 ```cmd
@@ -360,6 +403,8 @@ Output: `dist\jiuwenswarm\jiuwenswarm.exe`
 ```bash
 bash scripts/build-macos.sh
 ```
+
+Both macOS entry points sign native libraries in the bundled transcription wheel with the Developer ID and update its checksums. With `NOTARIZE=1`, each artifact (app and DMG) must receive `Accepted` from Apple before its ticket is stapled.
 
 The script will execute the following steps in order:
 1. Install Python dependencies (`uv sync --extra dev`)

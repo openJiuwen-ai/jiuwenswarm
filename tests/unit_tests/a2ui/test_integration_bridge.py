@@ -23,6 +23,15 @@ from jiuwenswarm.server.runtime.a2ui.integration import (
 )
 
 
+@pytest.mark.asyncio
+async def test_plain_text_skips_a2ui_config(monkeypatch):
+    monkeypatch.setattr(integration, "_get_runtime_a2ui_config", lambda: pytest.fail("unexpected config lookup"))
+    assert build_user_prompt_if_a2ui_event("hello", channel="web", language="en") is None
+    assert await integration.finalize_assistant_response_if_a2ui(
+        "answer", channel="web", user_query="hello", request_id="plain", repair_call=None,
+    ) == "answer"
+
+
 def test_a2ui_channel_policy_is_web_only():
     """A2UI should only be active for the controlled Web channel."""
     assert is_a2ui_channel("web") is True

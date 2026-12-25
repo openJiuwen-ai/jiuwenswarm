@@ -2,9 +2,11 @@
 
 """Host model changes update inherited Memory endpoints without replacing user overrides."""
 
+import asyncio
 from http.server import BaseHTTPRequestHandler
 from threading import Event
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -34,6 +36,145 @@ def test_global_default_selection_and_explicit_memory_options(monkeypatch):
     assert not managed._inherits_default_model({"sdk": {"globals": {"llm_model": "explicit"}}})
     monkeypatch.setenv("JIUWEN_MEMORY_MODEL", "explicit-env")
     assert not managed._inherits_default_model({})
+
+
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
+def test_local_model_update_uses_current_installation(tmp_path, monkeypatch):
+    from jiuwen_memory_entry.local import client, discovery, home
+    from jiuwenswarm.agents.harness.common.memory import plugin
+
+    config = model_config("selected")
+    install_id = "jiuwenswarm-local"
+    config["memory"] = {"builtin": {"jiuwen": {"connection": "local", "install_id": install_id}}}
+    local_home = home.MemoryHome(tmp_path)
+    token_path = local_home.installs_dir / install_id / "token"
+    token_path.parent.mkdir(parents=True)
+    token_path.write_text("synthetic-token", encoding="utf-8")
+    service = object()
+    monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(tmp_path))
+    monkeypatch.setattr(managed, "get_config", lambda: config)
+    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
+    monkeypatch.setattr(plugin, "memory_plugin_default_enabled", lambda: True)
+    monkeypatch.setattr(discovery, "ensure_service", lambda _: service)
+    service_client = Mock()
+    service_client.return_value.update_model_defaults.return_value = {"applied": True}
+    monkeypatch.setattr(client, "ServiceClient", service_client)
+
+    settings = managed._default_model_settings(config)
+    managed._sync_bundled_local_model(config, install_id)
+
+    service_client.assert_called_once_with(service, "synthetic-token")
+    service_client.return_value.update_model_defaults.assert_called_once_with(settings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scene", ["agent", "code", "team"])
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
+async def test_local_capture_does_not_resolve_or_send_session_model(monkeypatch, scene):
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
+    from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as builder
+    from jiuwenswarm.common import model_selection_store
+
+    lookup = Mock(side_effect=AssertionError("Capture must use the service model"))
+    monkeypatch.setattr(model_selection_store, "get_session_model_selection", lookup)
+    sync = AsyncMock(return_value={"stored": True})
+    monkeypatch.setattr(AgentMemoryMemoryProvider, "sync_turn", sync)
+    provider = builder._instantiate_memory_provider(
+        {}, options={"connection": "local", "install_id": "jiuwenswarm-test"},
+        markdown_root=None, scene=scene, agent_id="main_agent",
+        provider_options={"scene": scene, "collective_coordinates": {
+            "team": "test-team", "project": "default",
+        }},
+    )
+    ctx = SimpleNamespace(extra={}, session=SimpleNamespace(get_session_id=lambda: "chosen"))
+    provider.enter_memory_turn(ctx, create=True)
+    try:
+        result = await provider.sync_turn("question", "answer", session_id="memory-session")
+        assert result == {"stored": True}
+        sync.assert_awaited_once()
+        kwargs = sync.await_args.kwargs
+        assert kwargs["host_session_id"] == "chosen"
+        assert kwargs["event_id"] == provider._memory_turn(ctx)[1]
+        assert kwargs["session_id"] == "memory-session"
+        assert "request_model" not in kwargs
+        lookup.assert_not_called()
+    finally:
+        provider.leave_memory_turn(ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
+async def test_local_defaults_update_on_initialization_and_model_reload(tmp_path, monkeypatch):
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
+    from jiuwen_memory_entry.local import client, discovery, home
+    from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as builder, plugin
+    from jiuwenswarm.common import config as config_module
+    from jiuwenswarm.server.runtime.agent_manager import AgentManager
+
+    config = model_config("startup")
+    install_id = "jiuwenswarm-local"
+    config["memory"] = {"builtin": {"jiuwen": {"connection": "local", "install_id": install_id}}}
+    token_path = home.MemoryHome(tmp_path).installs_dir / install_id / "token"
+    token_path.parent.mkdir(parents=True)
+    token_path.write_text("synthetic-token", encoding="utf-8")
+    monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(tmp_path))
+    monkeypatch.setattr(config_module, "get_config", lambda: config)
+    monkeypatch.setattr(managed, "get_config", lambda: config)
+    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
+    monkeypatch.setattr(managed, "bundled_memory_plugin_options", lambda _: {
+        "connection": "local", "install_id": install_id,
+    })
+    monkeypatch.setattr(plugin, "memory_plugin_default_enabled", lambda: True)
+    monkeypatch.setattr(builder, "memory_portal_options", lambda _: {"enabled": False})
+    local_service = object()
+    ensure = Mock(return_value=local_service)
+    monkeypatch.setattr(discovery, "ensure_service", ensure)
+    service_client = Mock()
+    service_client.return_value.update_model_defaults.return_value = {"applied": True}
+    monkeypatch.setattr(client, "ServiceClient", service_client)
+    service = managed.ManagedMemoryHttp()
+    monkeypatch.setattr(managed, "managed_memory_http", service)
+
+    async def initialize(self, **kwargs):
+        self._initialized = True
+
+    monkeypatch.setattr(AgentMemoryMemoryProvider, "initialize", initialize)
+    provider = builder._instantiate_memory_provider(
+        config, options={"connection": "local", "install_id": install_id}, markdown_root=None,
+        scene="agent", provider_options={"scene": "agent"}, agent_id="main_agent",
+    )
+
+    async def wait_for_update():
+        worker = service._model_worker
+        if worker is not None:
+            await asyncio.to_thread(worker.join, timeout=5)
+            assert not worker.is_alive()
+
+    try:
+        await provider.initialize()
+        await wait_for_update()
+        update = service_client.return_value.update_model_defaults
+        update.assert_called_once_with(managed._default_model_settings(config))
+        await provider.initialize()
+        await wait_for_update()
+        assert update.call_count == 1, "An initialized provider must not reschedule defaults"
+
+        manager = AgentManager()
+        manager.agents = {}
+        monkeypatch.setattr(manager.warm_pool, "refresh", AsyncMock())
+        config["models"] = model_config("changed")["models"]
+        await manager.reload_agents_config(config, {}, reload_scopes={"model"})
+        await wait_for_update()
+        assert update.call_count == 2
+        assert update.call_args == call(managed._default_model_settings(config))
+        assert service_client.call_args_list == [call(local_service, "synthetic-token")] * 2
+        assert ensure.call_count == 2
+
+        await manager.reload_agents_config(config, {}, reload_scopes={"permissions"})
+        await wait_for_update()
+        assert update.call_count == 2
+    finally:
+        await wait_for_update()
 
 
 def test_live_memory_inheritance_and_explicit_override(tmp_path, monkeypatch):

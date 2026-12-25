@@ -318,8 +318,9 @@ test('registry definition preserves module order and fails invalid registrations
   const definition = source('src/features/settings/registry/openSourceDefinition.ts');
   assert.match(
     definition,
-    /generalModule,\s*modelsModule,\s*voiceModule,\s*agentModule,\s*memoryModule,\s*browserModule,\s*channelsModule,\s*personalContextSettingsModule,\s*archivedTasksModule,\s*experimentalModule,\s*appearanceModule,\s*systemPluginRecoveryModule/,
+    /generalModule,\s*modelsModule,\s*voiceModule,\s*agentModule,\s*memoryModule,\s*browserModule,\s*channelsModule,\s*personalContextSettingsModule,\s*archivedTasksModule,\s*experimentalModule,[\s\S]*?systemPluginRecoveryModule/,
   );
+  assert.doesNotMatch(definition, /appearanceModule/);
   assert.doesNotMatch(definition, /securityModule/);
   assert.doesNotMatch(definition, /extensionsModule/);
   for (const removedPath of [
@@ -1203,10 +1204,8 @@ test('every visible Settings control maps to an exact persistence field or RPC',
   assert.deepEqual(
     findSettingDefinitionKeys(parseTsx('src/features/settings/modules/experimental/definition.ts')).sort(),
     [
+      'acp_session_sidebar_enabled',
       'cua_agent_enabled',
-      'moa_execution_score_threshold',
-      'moa_persist_reference_proposals',
-      'moa_proposal_score_threshold',
       'symphony_evolution_enabled',
       'kv_cache_affinity_enabled',
       'comfyui_workflow_enabled',
@@ -1222,6 +1221,7 @@ test('every visible Settings control maps to an exact persistence field or RPC',
   );
   assert.deepEqual([...contractByCategory('experimental')].sort(), [
     'a2ui_enabled',
+    'acp_session_sidebar_enabled',
     'asr_api_base',
     'asr_api_key',
     'asr_model',

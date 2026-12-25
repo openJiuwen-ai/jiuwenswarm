@@ -5,6 +5,7 @@ import { prefixedMessageId } from '../utils/uuid';
 import { webRequest } from '../services/webClient';
 import { useTeamSelectorStore } from './teamSelectorStore';
 import { useSessionStore } from './sessionStore';
+import { isTeamSessionOptionEnabled } from '../features/teamDispatch/sessionControl';
 
 export interface ExpertTeamBatchResult {
   agent_group_name: string;
@@ -76,8 +77,13 @@ export const useExpertTeamBatchStore = create<BatchState>((set, get) => ({
           session_id: target, agent_group_names: current.selected,
           team_dispatch_mode: useSessionStore.getState().runtimes[target]?.teamDispatchMode,
           team_bootstrap_mode: useSessionStore.getState().runtimes[target]?.teamBootstrapMode,
-          team_enable_hitt: useSessionStore.getState().runtimes[target]?.teamEnableHitt,
-          team_leader_harness: useSessionStore.getState().runtimes[target]?.teamLeaderHarness,
+          // 会话控制未开放的选项不下发，后端沿用团队配置。
+          team_enable_hitt: isTeamSessionOptionEnabled('hitt')
+            ? useSessionStore.getState().runtimes[target]?.teamEnableHitt
+            : undefined,
+          team_leader_harness: isTeamSessionOptionEnabled('leaderHarness')
+            ? useSessionStore.getState().runtimes[target]?.teamLeaderHarness
+            : undefined,
           // 与 chat.send 同一模式：用户表态过（swarmflowTouched）才下发开关，
           // 未表态省略，后端按会话持久化 > 企业 default_enabled > config.yaml 兜底。
           ...(useSessionStore.getState().runtimes[target]?.swarmflowTouched

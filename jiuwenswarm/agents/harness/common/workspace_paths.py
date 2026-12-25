@@ -433,7 +433,9 @@ def _relativize_workspace_root_prefixes(
         sanitized = re.sub(
             rf"(?<![\w./:-]){root_pattern}"
             rf"(?![\\/]\.\.(?:[\\/]|$))[\\/]",
-            lambda match: match.group(0) if match.start() in traversal_starts else "",
+            lambda match, traversal_starts=traversal_starts: (
+                match.group(0) if match.start() in traversal_starts else ""
+            ),
             sanitized,
         )
         sanitized = re.sub(

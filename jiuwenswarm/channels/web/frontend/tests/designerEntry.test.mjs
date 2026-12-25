@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import fs from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -99,7 +101,7 @@ function fixture() {
     flushApplicationConversationHistory: async () => {},
     webClient: { async request(method, params) { calls.requests.push({ method, params }); } },
   };
-  const entry = evaluate(entryScript, context, '{ bindDesignerChatSession, seedDesignerChatHistory, sendDesignerLeaderMessage, submitDesignComposer }');
+  const entry = evaluate(entryScript, context, '{ bindDesignerChatSession, seedDesignerChatHistory, sendDesignerLeaderMessage, composeDesignerSession, submitDesignComposer }');
   return { calls, chat, sessions, workspace, context, entry };
 }
 
@@ -179,7 +181,7 @@ test('a rejected follow-up leaves the previous paused task resumable', async () 
   chat.ensureRuntime(id).pendingQuestions = [unanswered];
   chat.setPaused(id, true, 'authoring brief');
   context.webClient.request = async () => { throw new Error('offline'); };
-  await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' });
+  assert.equal(await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' }), false);
   assert.equal(chat.runtimes[id].isPaused, true);
   assert.equal(chat.runtimes[id].pausedTask, 'authoring brief');
   assert.deepEqual(chat.runtimes[id].pendingQuestions, [unanswered]);
@@ -201,6 +203,7 @@ test('an old metadata reply cannot re-pause a finished Design follow-up (#6897)'
     sessionAuthRequiredRef: { current: new Set() },
     organizationOwnerStateRevision: () => 0, isOrganizationOwnerStopped: () => false,
     browserClientCapabilities: { getEpoch: () => 1 },
+  dedupeSessionMetadataRequest, metadataRequestKey,
     useChatStore: { getState: () => ({
       ...chat, beginQueuedSessionMessageSnapshot() {}, setCanContinueQueuedSessionMessages() {},
     }) },
@@ -212,7 +215,7 @@ test('an old metadata reply cannot re-pause a finished Design follow-up (#6897)'
     useWorkspaceStore: { getState: () => ({ upsertSession() {} }) },
     useCronStore: { getState: () => ({ lastRunSessionId: {} }) },
     metadataDowngradeAllowedRef: { current: new Set() }, webClient: context.webClient,
-    maySnapshotRelightProcessing: () => true, shouldKeepLocalCronProcessing: () => false,
+    shouldKeepLocalCronProcessing: () => false,
     setProcessing: chat.setProcessing.bind(chat), setThinking: chat.setThinking.bind(chat),
   });
   const pending = fetchMetadata(id);
@@ -389,4 +392,44 @@ test('a late sidebar refresh does not overwrite a project selected after enterin
     await pending;
   }
   assert.equal(state.workspace.selectedProject, next);
+});
+
+test('canvas compose reports acceptance and never applies a delayed graph to another session', async () => {
+  const { context, entry, calls } = fixture();
+  let interruptions = 0;
+  const params = { projectId: 'default', sessionId: 'design-session', prompt: 'make a film',
+    onSessionChanged: () => { interruptions++; } };
+  let active = params.sessionId;
+  let applied = 0;
+  context.useDesignerStore.getState = () => ({
+    domainGraph: { metadata: { session_id: active } },
+    applyGraph() { applied++; },
+    async flushSave() {},
+  });
+  assert.equal(await entry.composeDesignerSession(params), true);
+  assert.equal(applied, 1);
+  assert.equal(interruptions, 0);
+  let resolveCompose;
+  const compose = context.designerWorkspaceClient.composeSession;
+  context.designerWorkspaceClient.composeSession = () => new Promise(resolve => { resolveCompose = resolve; });
+  const pending = entry.composeDesignerSession(params);
+  await settle();
+  assert.equal(typeof resolveCompose, 'function');
+  active = 'another-session';
+  resolveCompose({ graph: {} });
+  assert.equal(await pending, false);
+  assert.equal(interruptions, 1);
+  assert.equal(applied, 1);
+  assert.equal(calls.requests.length, 1);
+  context.designerWorkspaceClient.composeSession = compose;
+  active = params.sessionId;
+  const beforeCompose = entry.composeDesignerSession(params);
+  active = 'another-session';
+  assert.equal(await beforeCompose, false);
+  assert.equal(interruptions, 2);
+  assert.equal(calls.compose.length, 1);
+  active = params.sessionId;
+  context.designerWorkspaceClient.composeSession = async () => { throw new Error('offline'); };
+  assert.equal(await entry.composeDesignerSession(params), false);
+  assert.equal(interruptions, 2);
 });

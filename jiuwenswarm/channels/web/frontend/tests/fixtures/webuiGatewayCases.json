@@ -404,6 +404,7 @@
   },
   {
     "name": "empty form",
+    "webClientValid": true,
     "root": {
       "component": "Form",
       "props": {
@@ -430,6 +431,7 @@
   },
   {
     "name": "form input with remote event",
+    "webClientValid": true,
     "root": {
       "component": "Form",
       "props": {

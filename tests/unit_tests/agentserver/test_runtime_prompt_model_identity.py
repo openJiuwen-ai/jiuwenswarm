@@ -51,6 +51,43 @@ async def _render(rail, manager, agent):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "policy_fragments"),
+    [
+        (
+            "cn",
+            (
+                "直接输出本次提醒正文",
+                "定时任务执行期间无法创建新的定时任务",
+                "不要调用 ask_user",
+                "也不要尝试通过其他工具创建",
+                "如果描述还包含其他独立动作，继续完成这些动作",
+            ),
+        ),
+        (
+            "en",
+            (
+                "send the reminder text for this occurrence",
+                "A scheduled task cannot create another scheduled task during its run",
+                "do not call ask_user or try to create it with other tools",
+                "Continue with any other independent actions",
+            ),
+        ),
+    ],
+)
+async def test_nested_cron_policy_only_applies_to_scheduled_turns(runtime_state, language, policy_fragments):
+    rail, manager = _rail(language)
+    agent = SimpleNamespace()
+    rail.set_request_metadata({"cron": {"job_id": "job-1", "run_id": "run-1"}})
+    rendered = await _render(rail, manager, agent)
+    assert all(fragment in rendered for fragment in policy_fragments)
+
+    rail.set_request_metadata(None)
+    rendered = await _render(rail, manager, agent)
+    assert not any(fragment in rendered for fragment in policy_fragments)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("language", ["cn", "en"])
 async def test_resumed_images_keep_current_media_prompt_consistent(runtime_state, language):
     from openjiuwen.core.session import InteractiveInput

@@ -24,7 +24,7 @@ from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.runtime.events import RuntimeEvent
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 from jiuwenswarm.server.utils.utils import is_team_params
@@ -553,6 +553,46 @@ class TeamsManagement:
                 result = await host._execution_runtime().delete_team(
                     team_name=team_name, channel_id=request.channel_id
                 )
+                # Purge team/quota rows for deleted Sessions on the control-plane
+                # HTTP path too (same contract as handlers/team.py). A partial
+                # delete keeps the entity for survivors, so only the removed
+                # Sessions' rows are purged; the name fallback is safe on a
+                # full delete.
+                session_only = not result.deleted
+                purges: list[tuple[str, str]] = [
+                    (sid, "") for sid in result.session_ids
+                ]
+                if not purges and result.deleted:
+                    purges = [("", team_name)]
+                try:
+                    from jiuwenswarm.enterprise.team.session_cleanup import (
+                        purge_team_for_deleted_session,
+                    )
+
+                    from jiuwenswarm.infrastructure.db.team_store_actor import (
+                        run_team_store,
+                    )
+                except Exception:
+                    logger.exception(
+                        "[Team] quota release after delete failed: %s", team_name
+                    )
+                else:
+                    for sid, purge_name in purges:
+                        try:
+                            await run_team_store(
+                                purge_team_for_deleted_session,
+                                session_id=sid,
+                                team_name=purge_name,
+                                session_only=session_only,
+                            )
+                        except Exception:
+                            logger.exception(
+                                "[Team] quota release after delete failed: %s "
+                                "session_id=%s team_name=%s",
+                                team_name,
+                                sid or "-",
+                                purge_name or "-",
+                            )
                 payload = {
                     "team_name": result.team_name,
                     "session_ids": list(result.session_ids),
@@ -1277,6 +1317,11 @@ class TeamsManagement:
             session_id or "-",
             len(teams),
         )
+        owner_stopped = False
+        if session_id:
+            owner_stopped = (get_session_metadata(session_id) or {}).get(
+                "organization_owner_stopped", False,
+            )
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=channel_id,
@@ -1285,9 +1330,7 @@ class TeamsManagement:
                 "session_id": session_id, "teams": teams, "default_team_id": default_team_id,
                 "expert_requests": host._expert_request_snapshot(session_id),
                 "organization_requests": host._organization_request_snapshot(session_id),
-                "organization_owner_stopped": (get_session_metadata(session_id) or {}).get(
-                    "organization_owner_stopped", False,
-                ),
+                "organization_owner_stopped": owner_stopped,
             },
         )
         wire = host.services.encode_response(resp, response_id=request.request_id)

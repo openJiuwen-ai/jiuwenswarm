@@ -249,7 +249,7 @@ export function OrgInfoPanel({ className }: OrgInfoPanelProps) {
       <div className="organization-tree min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-testid="team-area-org-info-body" key={`${sessionId}:${organization?.organization_id ?? ''}`}>
         {(loading || noTeam) && !snapshot && !error && <div className="py-6 text-center text-xs text-text-muted"
           data-testid="team-area-org-info-status" data-variant={noTeam ? 'no-team' : 'loading'}>{t(noTeam ? 'team.org.noTeam' : 'team.org.loading')}</div>}
-        {!organization && snapshot && !loading && !error && <div className="py-6 text-center text-xs text-text-muted" data-testid="team-area-org-info-empty">{t('team.org.empty')}</div>}
+        {!organization && snapshot && !error && <div className="py-6 text-center text-xs text-text-muted" data-testid="team-area-org-info-empty">{t('team.org.empty')}</div>}
         {error && <div className="my-3 rounded border border-danger/30 bg-danger-subtle p-2 text-xs text-danger" data-testid="team-area-org-info-error">{error}</div>}
         {snapshot && <>
           <section data-testid="team-area-org-info-task-pool">

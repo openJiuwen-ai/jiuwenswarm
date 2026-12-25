@@ -90,7 +90,7 @@ class ManagementRequests:
             return self._host._skilldev_service
 
         from jiuwenswarm.agents.harness.common.tools.mcp_toolkits import get_mcp_tools
-        from jiuwenswarm.common.utils import get_workspace_dir
+        from jiuwenswarm.common.paths import get_workspace_dir
         from jiuwenswarm.server.runtime.skill.skilldev import (
             SkillDevDeps,
             SkillDevService,
@@ -433,7 +433,14 @@ class ManagementRequests:
                 timestamp=request.timestamp,
                 metadata=metadata,
             )
-            adapter = host._ensure_adapter(mode=host._adapter_mode_for_request(chat_request))
+            adapter_kwargs = getattr(host, "_adapter_kwargs_for_request", None)
+            adapter = host._ensure_adapter(
+                **(
+                    adapter_kwargs(chat_request)
+                    if callable(adapter_kwargs)
+                    else {"mode": host._adapter_mode_for_request(chat_request)}
+                )
+            )
             inputs, _, _ = await host._build_inputs_async(chat_request)
             silent_token = SKILLS_REBUILD_SILENT.set(True)
             try:
@@ -527,14 +534,14 @@ class ManagementRequests:
 
     @staticmethod
     def _cleanup_knowledge_upload_file(input_file: str) -> None:
-        if not input_file:
-            return
-        try:
-            path = Path(input_file)
-            if path.is_file() and "jiuwenswarm_knowledge_upload_" in str(path.parent):
-                shutil.rmtree(path.parent, ignore_errors=True)
-        except OSError:
-            pass
+        # 两种上传前缀的回收规则集中在 skills_multipart_http，见
+        # discard_knowledge_input_upload：Web 前端知识转技能复用 upload-temp
+        # 两步上传，文件并不总是落在 knowledge 前缀目录，需统一兜底。
+        from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+            discard_knowledge_input_upload,
+        )
+
+        discard_knowledge_input_upload(input_file)
 
     async def _run_skills_create_from_knowledge_silent(
         self,
@@ -567,7 +574,14 @@ class ManagementRequests:
                 trusted_dirs=trusted_dirs,
                 input_file=input_file,
             )
-            adapter = host._ensure_adapter(mode=host._adapter_mode_for_request(chat_request))
+            adapter_kwargs = getattr(host, "_adapter_kwargs_for_request", None)
+            adapter = host._ensure_adapter(
+                **(
+                    adapter_kwargs(chat_request)
+                    if callable(adapter_kwargs)
+                    else {"mode": host._adapter_mode_for_request(chat_request)}
+                )
+            )
             inputs, _, _ = await host._build_inputs_async(chat_request)
             # 静默流里的错误会被 finalize 的阶段错误覆盖（如"缺少 SKILL.md"），
             # 保留首个 chat.error 原文，便于把真实原因透传给调用方。
@@ -897,7 +911,13 @@ class ManagementRequests:
             from jiuwenswarm.server.runtime.marketplace.hub_client import (
                 HubNotFoundError,
             )
-            error_payload = {"error": "安装超时，请稍后重试" if isinstance(exc, asyncio.TimeoutError) else str(exc)}
+            error_payload: dict[str, Any] = {
+                "error": "安装超时，请稍后重试" if isinstance(exc, asyncio.TimeoutError) else str(exc),
+            }
+            if isinstance(exc, package_manager.AgentGroupConnectorsPending):
+                error_payload["pending_connectors"] = exc.pending_connectors
+                error_payload["detail_key"] = exc.detail_key
+                error_payload["detail_params"] = {"connectors": ", ".join(exc.pending_connectors)}
             if isinstance(exc, HubNotFoundError):
                 kind = "agent_template" if method.value.startswith("agent_templates.") else "plugin"
                 invalidate_hub_catalog(kind)

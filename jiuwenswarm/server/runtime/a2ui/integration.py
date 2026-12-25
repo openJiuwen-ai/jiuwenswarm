@@ -12,7 +12,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from jiuwenswarm.server.runtime.a2ui.config import get_a2ui_config, get_current_a2ui_config
+from jiuwenswarm.server.runtime.a2ui.config import (
+    get_a2ui_config,
+    get_current_a2ui_config,
+)
 from jiuwenswarm.server.runtime.a2ui.runtime.team_stream import TeamA2UIBlockBuffer
 
 logger = logging.getLogger(__name__)
@@ -57,7 +60,9 @@ def _get_runtime_a2ui_config():
 
 def _build_a2ui_client_event_prompt(content: dict[str, Any], channel: str, language: str) -> str:
     """Delegate client-event prompt construction to the A2UI runtime package."""
-    from jiuwenswarm.server.runtime.a2ui.runtime.prompt import build_a2ui_client_event_prompt
+    from jiuwenswarm.server.runtime.a2ui.runtime.prompt import (
+        build_a2ui_client_event_prompt,
+    )
 
     return build_a2ui_client_event_prompt(content, channel=channel, language=language)
 
@@ -73,14 +78,11 @@ def build_user_prompt_if_a2ui_event(
     Returns ``None`` when the payload is not an A2UI client event or when A2UI is
     disabled, allowing the normal user prompt builder to continue unchanged.
     """
-    if not is_a2ui_channel(channel):
+    if not is_a2ui_channel(channel) or not isinstance(content, dict) or content.get("type") != "a2ui.client_event":
         return None
 
     a2ui_config = _get_runtime_a2ui_config()
     if not a2ui_config.enabled:
-        return None
-
-    if not isinstance(content, dict) or content.get("type") != "a2ui.client_event":
         return None
 
     return _build_a2ui_client_event_prompt(content, channel, language)
@@ -98,6 +100,12 @@ async def finalize_assistant_response_if_a2ui(
     """Validate/repair assistant A2UI content while keeping host modules generic."""
     if not is_a2ui_channel(channel):
         return content
+    from jiuwenswarm.server.runtime.a2ui.runtime.finalizer import (
+        should_finalize_a2ui_content,
+    )
+
+    if not should_finalize_a2ui_content(content):
+        return content
 
     try:
         a2ui_config = _get_runtime_a2ui_config()
@@ -105,7 +113,9 @@ async def finalize_assistant_response_if_a2ui(
         logger.debug("A2UI response finalization skipped: config lookup failed", exc_info=True)
         return content
 
-    from jiuwenswarm.server.runtime.a2ui.runtime.response_finalization import finalize_a2ui_assistant_content
+    from jiuwenswarm.server.runtime.a2ui.runtime.response_finalization import (
+        finalize_a2ui_assistant_content,
+    )
 
     return await finalize_a2ui_assistant_content(
         content,

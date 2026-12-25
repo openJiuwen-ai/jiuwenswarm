@@ -93,3 +93,55 @@ test('install success toast bars cap their width instead of fixing it', () => {
   assert.ok(!online.includes(' w-[564px]'), 'online search panel toast has no fixed width class');
   assert.ok(online.includes('max-w-[564px]'), 'online search panel toast caps width');
 });
+
+test('upload progress card shows file, percent and cancel; staging/installing hide cancel (#8133)', async () => {
+  const zhLocale = JSON.parse(readSrc('src/i18n/locales/zh.json'));
+  i18next.addResourceBundle('zh', 'translation', {
+    skills: { uploadProgress: zhLocale.skills.uploadProgress },
+  }, true, true);
+  const root = createRoot(document.getElementById('root'));
+  let cancelled = 0;
+  const meta = { fileName: 'exact50.zip', sizeMb: '50.0' };
+  try {
+    await act(async () => root.render(React.createElement(SkillToasts, {
+      knowledgeTaskCount: 0,
+      uploadProgress: { stage: 'uploading', percent: 40 },
+      uploadMeta: meta,
+      onCancelUpload: () => { cancelled += 1; },
+    })));
+    const banner = document.querySelector('[data-testid="skill-panel-upload-progress"]');
+    assert.ok(banner, 'uploading card renders');
+    assert.match(banner.textContent, /exact50\.zip/);
+    assert.match(banner.textContent, /50\.0 MB/);
+    assert.match(banner.textContent, /正在上传/);
+    assert.match(banner.textContent, /40%/);
+    const cancel = banner.querySelector('[data-testid="skill-panel-upload-cancel"]');
+    assert.ok(cancel, 'cancel button present while uploading');
+    assert.equal(cancel.getAttribute('aria-label'), '取消');
+    await act(async () => cancel.click());
+    assert.equal(cancelled, 1, 'cancel invokes the handler');
+    await act(async () => root.render(React.createElement(SkillToasts, {
+      knowledgeTaskCount: 0,
+      uploadProgress: { stage: 'staging' },
+      uploadMeta: meta,
+      onCancelUpload: () => { cancelled += 1; },
+    })));
+    const staging = document.querySelector('[data-testid="skill-panel-upload-progress"]');
+    assert.ok(staging, 'staging card renders');
+    assert.equal(staging.querySelector('[data-testid="skill-panel-upload-cancel"]'), null,
+      'no cancel during staging: server already pulling');
+    await act(async () => root.render(React.createElement(SkillToasts, {
+      knowledgeTaskCount: 0,
+      uploadProgress: { stage: 'installing' },
+      uploadMeta: meta,
+      onCancelUpload: () => { cancelled += 1; },
+    })));
+    const installing = document.querySelector('[data-testid="skill-panel-upload-progress"]');
+    assert.ok(installing, 'installing card renders');
+    assert.match(installing.textContent, /正在安装技能…/);
+    assert.equal(installing.querySelector('[data-testid="skill-panel-upload-cancel"]'), null,
+      'no cancel during install: backend keeps going');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

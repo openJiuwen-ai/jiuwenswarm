@@ -38,6 +38,12 @@ export const OPENJIUWEN_SEMCONV = {
   OJ_REQUEST_RETRY_COUNT: 'openjiuwen.request.retry_count',
   OJ_MODEL_GROUP_ID: 'openjiuwen.model_group.id',
   OJ_MODEL_GROUP_ROUTE_ID: 'openjiuwen.model_group.route_id',
+  OJ_MODEL_REQUEST_BODY: 'openjiuwen.model_request.body',
+  OJ_MODEL_REQUEST_DISPATCH_SEQUENCE: 'openjiuwen.model_request.dispatch_sequence',
+  OJ_MODEL_REQUEST_INPUT_REF: 'openjiuwen.model_request.input_ref',
+  OJ_MODEL_REQUEST_MANAGEMENT: 'openjiuwen.model_request.management',
+  OJ_MODEL_REQUEST_OPERATION_STATUS: 'openjiuwen.model_request.operation_status',
+  OJ_MODEL_REQUEST_FAILURE_REASON: 'openjiuwen.model_request.failure_reason',
   OJ_CONTEXT_OPERATION_ID: 'openjiuwen.context.operation.id',
   OJ_COMPACTION_NUMBER: 'openjiuwen.compaction.number',
   OJ_TRAJECTORY_RECORD_KIND: 'openjiuwen.trajectory.record.kind',
@@ -124,6 +130,7 @@ export const TRAJECTORY_RECORD_KINDS = [
   'tool',
   'agent',
   'event',
+  'model_request',
 ] as const
 
 export const TRAJECTORY_EVENT_KINDS = [

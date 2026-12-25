@@ -65,7 +65,7 @@ export interface SystemPluginMember {
 /** Stored load state of one installed version, used to disable unusable versions. */
 export interface SystemPluginVersionState {
   version: string;
-  status?: 'pending' | 'active' | 'standby' | 'disabled' | 'failed' | 'uninstalling';
+  status?: 'pending' | 'active' | 'standby' | 'disabled' | 'partial' | 'failed' | 'uninstalling';
   error?: string;
 }
 

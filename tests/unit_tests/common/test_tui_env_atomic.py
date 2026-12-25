@@ -18,7 +18,7 @@ from jiuwenswarm.common.config_panel import tui_models_handlers as handlers
 def env_file(tmp_path, monkeypatch):
     path = tmp_path / ".env"
     path.write_text("API_KEY=secret\nMODEL_NAME=qwen\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: path)
     return path
 
 

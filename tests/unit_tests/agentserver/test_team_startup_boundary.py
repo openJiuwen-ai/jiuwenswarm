@@ -52,6 +52,7 @@ print('SINGLE_AGENT_TEAM_BOUNDARY_OK')
 def legacy_team_storage(tmp_path, monkeypatch):
     from openjiuwen.agent_teams import paths
     from jiuwenswarm.agents.harness.team import bootstrap
+    from jiuwenswarm.common import paths as jw_paths
     from jiuwenswarm.common import utils
 
     home = tmp_path / "home"
@@ -63,7 +64,7 @@ def legacy_team_storage(tmp_path, monkeypatch):
     view = home / ".agent_teams" / "demo" / "workspaces" / "reader_workspace" / "skills"
     shutil.copytree(library / "skill-a", view / "skill-a")
     monkeypatch.setattr(bootstrap, "get_workspace_root_dir", lambda: home)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: library)
+    monkeypatch.setattr(jw_paths, "get_agent_skills_dir", lambda: library)
     monkeypatch.setattr(utils, "_openjiuwen_skill_library", None)
     previous_home = paths.get_openjiuwen_home()
     previous_library = paths.global_skills_dir()
@@ -108,13 +109,14 @@ def test_team_storage_migrates_before_visibility_without_organization_installers
 def test_team_storage_rebinds_when_workspace_changes(legacy_team_storage, tmp_path, monkeypatch):
     from openjiuwen.agent_teams import paths
     from jiuwenswarm.agents.harness.team import bootstrap
+    from jiuwenswarm.common import paths as jw_paths
     from jiuwenswarm.common import utils
 
     bootstrap.prepare_team_storage()
     next_home = tmp_path / "next-home"
     next_library = next_home / "agent" / "workspace" / "skills"
     monkeypatch.setattr(bootstrap, "get_workspace_root_dir", lambda: next_home)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: next_library)
+    monkeypatch.setattr(jw_paths, "get_agent_skills_dir", lambda: next_library)
 
     bootstrap.prepare_team_storage()
 

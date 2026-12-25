@@ -38,16 +38,25 @@ export function describeQuotaReset(
     return next ? { key: 'auth.huawei.quota.resetNext', params: { date: formatResetDate(next, locale) } } : null;
   }
   const { count, unit } = parsed;
+  const daily = (unit === 'd' && count === 1) || (unit === 'h' && count === 24);
+  const weekly = (unit === 'd' && count === 7) || (unit === 'w' && count === 1);
+  const monthly = unit === 'mo' && count === 1;
+  if (!next) {
+    if (daily) return { key: 'auth.huawei.quota.resetDailyPlain', params: {} };
+    if (weekly) return { key: 'auth.huawei.quota.resetWeeklyPlain', params: {} };
+    if (monthly) return { key: 'auth.huawei.quota.resetMonthlyPlain', params: {} };
+    if (unit === 'h' && count === 1) return { key: 'auth.huawei.quota.resetHourlyPlain', params: {} };
+  }
   if (next) {
     const time = formatTime(next, locale);
-    if ((unit === 'd' && count === 1) || (unit === 'h' && count === 24)) {
+    if (daily) {
       return { key: 'auth.huawei.quota.resetDaily', params: { time } };
     }
-    if ((unit === 'd' && count === 7) || (unit === 'w' && count === 1)) {
+    if (weekly) {
       const weekday = next.toLocaleDateString(locale, { weekday: locale.startsWith('zh') ? 'short' : 'long' });
       return { key: 'auth.huawei.quota.resetWeekly', params: { weekday, time } };
     }
-    if (unit === 'mo' && count === 1) {
+    if (monthly) {
       return {
         key: 'auth.huawei.quota.resetMonthly',
         params: { day: next.toLocaleDateString(locale, { day: 'numeric' }), time },
@@ -74,5 +83,7 @@ export function describeQuotaReset(
 
 export function describeQuotaExhausted(resetAt: string | undefined, locale: string): QuotaResetText | null {
   const next = parseResetAt(resetAt);
-  return next ? { key: 'auth.huawei.quota.exhaustedUntil', params: { date: formatResetDate(next, locale) } } : null;
+  return next && next.getTime() > Date.now()
+    ? { key: 'auth.huawei.quota.exhaustedUntil', params: { date: formatResetDate(next, locale) } }
+    : null;
 }

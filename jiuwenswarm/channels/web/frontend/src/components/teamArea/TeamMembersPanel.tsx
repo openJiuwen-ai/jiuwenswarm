@@ -8,6 +8,7 @@ import { useChatStore, useSessionStore, useTodoStore } from '../../stores';
 import type { Message, TeamMemberContextCompressionState } from '../../types';
 import type { TeamMemberExecutionEvent, TeamTask as SessionTeamTask } from '../../stores/sessionStore';
 import {
+  isTeamMemberPresentedRunning,
   shouldPresentTeamMemberIdle,
   type TeamConnectionPresentation,
 } from '../../features/teamConnectionPresentation';
@@ -15,7 +16,12 @@ import { MarkdownMessageBody } from '../ChatPanel/MessageItem';
 import { parseTeamEventMessage, type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember, isUserMember } from '../../utils/teamMemberAvatar';
-import { contextCompressionElapsedText, contextCompressionRunningText } from '../../utils/contextCompression';
+import {
+  contextCompressionElapsedText,
+  contextCompressionRunningText,
+  contextCompressionTeamTitle,
+  contextCompressionTerminalText,
+} from '../../utils/contextCompression';
 import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
 import { getSkillAvatar } from '../../utils/skillAvatar';
 import teamIcon from '../../assets/team.svg';
@@ -72,6 +78,7 @@ import { MemberChatComposer } from './MemberChatComposer';
 import { buildMemberConversationItems, escapeInlineMentions, type PendingMemberChatMessage } from './memberConversation';
 import { readMemberDetailViewMode, writeMemberDetailViewMode, type MemberDetailViewMode } from './memberDetailViewMode';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
+import { selectMemberExecutionEvents } from '../../features/teamMemberExecutionMerge';
 import { generateUuidV4 } from '../../utils/uuid';
 
 type TeamMembersPanelProps = {
@@ -381,6 +388,7 @@ export function TeamMembersPanel({
         <MemberTaskDetail
           member={visibleSelectedMember}
           tasks={tasks}
+          connectionPresentation={connectionPresentation}
           historyMessages={historyMessages}
           onBack={() => onSelectMember?.('')}
           onSendMessage={onSendMemberMessage}
@@ -748,7 +756,7 @@ const TeamMemberOverviewCard = memo(function TeamMemberOverviewCard({
   const todos = useTodoStore((s) => s.runtimes[activeSessionId ?? '']?.todos ?? []);
   const teamTaskEvents = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
   const teamMemberExecutionEvents = useSessionStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionEvents ?? [],
+    (s) => selectMemberExecutionEvents(s.runtimes[activeSessionId ?? '']?.teamMemberExecutionStore, member.member_id),
   );
   const messages = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.messages ?? []);
 
@@ -795,12 +803,14 @@ const TeamMemberOverviewCard = memo(function TeamMemberOverviewCard({
 function MemberTaskDetail({
   member,
   tasks = [],
+  connectionPresentation = null,
   historyMessages = [],
   onBack,
   onSendMessage,
 }: {
   member: TeamMember;
   tasks?: SessionTeamTask[];
+  connectionPresentation?: TeamConnectionPresentation | null;
   historyMessages?: Message[];
   onBack?: () => void;
   onSendMessage?: (memberId: string, text: string) => Promise<boolean>;
@@ -832,7 +842,7 @@ function MemberTaskDetail({
   const todos = useTodoStore((s) => s.runtimes[activeSessionId ?? '']?.todos ?? []);
   const teamTaskEvents = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
   const teamMemberExecutionEvents = useSessionStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionEvents ?? [],
+    (s) => selectMemberExecutionEvents(s.runtimes[activeSessionId ?? '']?.teamMemberExecutionStore, member.member_id),
   );
   const teamMemberContextCompression = useSessionStore(
     (s) => s.runtimes[activeSessionId ?? '']?.teamMemberContextCompression ?? {},
@@ -938,6 +948,7 @@ function MemberTaskDetail({
       {viewMode === 'chat' ? (
         <MemberConversation
           member={member}
+          connectionPresentation={connectionPresentation}
           sessionKey={activeSessionId ?? ''}
           messages={processMessages}
           executionEvents={teamMemberExecutionEvents}
@@ -965,6 +976,7 @@ function MemberTaskDetail({
  */
 function MemberConversation({
   member,
+  connectionPresentation = null,
   sessionKey,
   messages,
   executionEvents,
@@ -972,6 +984,7 @@ function MemberConversation({
   footer,
 }: {
   member: TeamMember;
+  connectionPresentation?: TeamConnectionPresentation | null;
   sessionKey: string;
   messages: Message[];
   executionEvents: TeamMemberExecutionEvent[];
@@ -983,7 +996,13 @@ function MemberConversation({
   const memberId = member.member_id;
   const [pendingByMember, setPendingByMember] = useState<Record<string, PendingMemberChatMessage[]>>({});
   const pending = pendingByMember[memberId] ?? EMPTY_PENDING;
-  const memberRunning = getMemberStatusKey(member) === 'running';
+  // 断连或运行时不可用时，成员卡片已按空闲展示，对话里的无结果工具调用也不能继续显示执行中。
+  const memberRunning = isTeamMemberPresentedRunning(
+    getMemberStatusKey(member) === 'running',
+    member.member_id,
+    member.status,
+    connectionPresentation,
+  );
   const items = useMemo(
     () => buildMemberConversationItems({ memberId, messages, executionEvents, pending, memberRunning, t }),
     [executionEvents, memberId, memberRunning, messages, pending, t],
@@ -1082,23 +1101,20 @@ function TeamMemberContextCompressionBar({
   const status = runtime?.status;
   const isRunning = status === 'running';
   const isFailed = status === 'failed';
-  // 用户暂停/取消：SDK 发 cancelled/paused，按中性终态呈现（可关闭、不红色、无转圈）。
-  const isInterrupted = status === 'cancelled' || status === 'paused';
-  let statusTitle = t('team.contextCompression.completed', { count: summary?.count || 1 });
-  if (isRunning) {
-    statusTitle = t('team.contextCompression.running');
-  } else if (isFailed) {
-    statusTitle = t('team.contextCompression.failed');
-  } else if (isInterrupted) {
-    statusTitle = status === 'paused'
-      ? t('team.contextCompression.paused')
-      : t('team.contextCompression.cancelled');
-  }
+  const isBusy =
+    status === 'unchanged' &&
+    (runtime?.reason?.trim().toLowerCase() ?? '') === 'busy';
+  // 用户暂停/取消、busy 跳过均按中性终态呈现（可关闭、不红色、无转圈），标题与正文状态保持一致。
+  const statusTitle = contextCompressionTeamTitle(
+    t,
+    runtime?.status,
+    runtime?.reason,
+    summary?.count,
+  );
   const detailsTitle = showSummaryDetails
     ? summaryItems.map((item, index) => `${index + 1}. ${item}`).join('\n')
     : undefined;
 
-  const isComplete = !isRunning && !isFailed;
   let stateClass = 'is-complete';
   if (isFailed) {
     stateClass = 'is-failed';
@@ -1110,6 +1126,14 @@ function TeamMemberContextCompressionBar({
   const activityClassName = isRunning
     ? 'team-event-group-summary__activity context-compression-running-text'
     : 'team-event-group-summary__activity';
+  const terminalText = !isRunning
+    ? contextCompressionTerminalText(t, runtime?.status, runtime?.reason)
+    : null;
+  const activityText = isRunning
+    ? (runtime?.summary ? contextCompressionRunningText(t, runtime?.processor, runtime.summary) : null)
+    : (isFailed || isBusy)
+      ? (terminalText ?? runtime?.summary ?? null)
+      : null;
 
   return (
     <div
@@ -1138,9 +1162,9 @@ function TeamMemberContextCompressionBar({
             </span>
           )}
         </span>
-        {runtime?.summary && !isComplete && (
+        {activityText && (
           <span className={activityClassName} data-testid="team-area-context-compression-activity">
-            {isRunning ? contextCompressionRunningText(t, runtime?.processor, runtime.summary) : runtime.summary}
+            {activityText}
           </span>
         )}
         {isRunning && runningElapsedSeconds !== undefined && (

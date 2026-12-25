@@ -185,7 +185,7 @@ async def test_runtime_preserves_session_mode_type_before_prepare(
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.server.runtime.session import session_metadata
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions_dir)
     work_mode = "code" if manager_mode == "code" else "work"
     if stored_mode is not None:
         session_metadata.init_session_metadata(
@@ -347,7 +347,7 @@ async def test_tui_role_selection_survives_normalization_and_persistence(
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.server.runtime.session import session_metadata
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions_dir)
     session_metadata.init_session_metadata(
         session_id="tui-role", channel_id="tui", mode=f"{role}.{environment}.normal",
         work_mode=environment,

@@ -68,12 +68,13 @@ Issue #7491：英文 query 执行中文 swarmflow 流程时，同一轮对话里
    阈值取 25% 是因为英文 query 常夹带中文流程名、产品名与 `run_id`；
    覆盖范围刻意只含基本区 `U+4E00–U+9FFF` 与 ASCII 字母，假名 / 谚文 / 西里尔 /
    带音标拉丁不计入，避免硬映射。
-3. **系统类回合独立**：`UserTurn` 新增 `system_language`，系统通道信封用它，
-   取 `configured_preferred_language()`（独立 ContextVar，不被回合语言覆盖）。
-   否则 cron 这类无用户原文的回合会被当成「跟随本轮检测值」。
-4. **团队语言是会话级属性**：首轮写入 `session_metadata.session_language` 后整个会话沿用，
-   `_resolve_team_runtime_language` 优先读它。原因是团队实例按 `spec.language` 固化
-   rails / 工具描述 / persona，每轮重建成本高，且会造成同一轮新旧文案混排。
+3. **系统类回合独立**（2026-12-16 修订）：偏好为 `auto` 且本轮没有显式 `zh`/`en` 时，
+   系统回合信封跟随框架语言（内容），不再固定界面语言。显式语言或模型偏好 `zh`/`en`
+   仍只改信封。
+4. **团队语言是会话级属性**（2026-12-16 收窄到团队）：仅团队会话首轮写入
+   `session_metadata.session_language`，之后框架语言沿用该锁。非团队会话不再读、
+   不写旧的 `session_language`。团队实例按 `spec.language` 固化 rails / 工具描述 /
+   persona，每轮重建成本高，且会造成同一轮新旧文案混排。
 5. **删除死写入**：`inject_turn_response_language` 写的
    `params.preferred_response_language` 无任何 prompt / envelope 消费者，且会污染
    `request.params`——retry（`_make_retry_without_a2ui_call` 复制 params）与
@@ -167,10 +168,10 @@ CI 剩余 1 个失败 `test_builtin_catalog.py::test_catalog_description_carries
 - 会话语言只经 `resolve_turn_language()` 解析，禁止再从 `params` / `metadata`
   扫描 `ui_language` / `language` / `preferred_language`；
 - 不得把回合检测值写回 `request.params`——retry 与 control-input 会把它当成用户显式指定；
-- 无用户原文的系统回合必须走 `configured_preferred_language()`，不能复用回合语言；
+- 偏好为 `auto` 且没有显式 `zh`/`en` 时，系统回合信封跟随框架语言；有显式语言或模型偏好时只改信封；
 - 请求入口不得有 metadata 写副作用；会话语言的持久化只随 chat 回合的记录接纳写入，
   不在解析函数内落盘，也不单独追加第二次 `update_session_metadata`；
-- 团队实例的 rails / persona 语言按会话级取值，不在回合内切换。
+- 会话语言锁只属于团队会话；非团队不读、不写 `session_language`。团队实例的 rails / persona 在已有锁时不在回合内切换。
 
 ## 遗留与后续
 

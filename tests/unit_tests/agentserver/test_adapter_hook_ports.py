@@ -333,6 +333,7 @@ async def test_interrupt_cancels_round_before_port_closes_output_and_keeps_cutov
         _permission_dispatch=SimpleNamespace(start_cutover=AsyncMock(return_value=object()), complete_cutover=complete),
         _cancel_scheduler_running_tasks=lambda: calls.append("cancel-scheduler"),
         _collect_cancelled_tools_for_session=lambda *_args, **_kwargs: [],
+        _stop_dll_guard=AsyncMock(return_value=None),
         _instance=SimpleNamespace(cancel_round=cancel_round),
         _voice_agent_task_rail=object(),
         _get_hook_services=lambda: SimpleNamespace(close_task_output=close_output),

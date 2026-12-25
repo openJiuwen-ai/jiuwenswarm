@@ -222,3 +222,27 @@ async def test_batch_set_enabled_skips_items_already_in_target_state(
     results = {item["package_id"]: item for item in response.payload["results"]}
     assert results["demo.one"] == {"package_id": "demo.one", "ok": True}
     assert results["demo.two"] == {"package_id": "demo.two", "ok": True, "skipped": True}
+
+
+def test_summary_ignores_a_ledger_row_without_its_copy(tmp_path) -> None:
+    from jiuwenswarm.extensions_v2.management.catalog import MarketEntry, StateIndex, _summary
+    from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
+        ExtensionInstallRecord,
+        ExtensionInstallState,
+    )
+
+    install_dir = tmp_path / "store"
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id="webui.demo", version="1.0.0", origin="user",
+        active=True, enabled=True, domain="agentserver", status="active",
+        install_path=str(install_dir / "webui.demo" / "1.0.0"),
+    ))
+    entry = MarketEntry(
+        package_id="webui.demo", version="1.0.0", root=tmp_path,
+        domain="agentserver", document={"display": {}},
+    )
+
+    card = _summary(entry, StateIndex({}, {}, {}), store=store, install_dir=install_dir)
+
+    assert card["installed"] is False

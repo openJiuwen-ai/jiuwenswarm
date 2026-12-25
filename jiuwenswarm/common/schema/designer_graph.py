@@ -782,7 +782,21 @@ def normalize_execution_graph(raw: Any) -> DesignerExecutionGraph:
         "created_at": int(created_at) if isinstance(created_at, int) else now,
         "updated_at": int(updated_at) if isinstance(updated_at, int) else now,
     }
-    return stamp_concat_video_nodes(graph)
+    stamp_concat_video_nodes(graph)
+    incoming = data_predecessors(graph)
+    for node in graph["nodes"]:
+        if is_compose_sink_node(node):
+            # Keep the legacy cache readable, but never use it to restore a wire.
+            connected = incoming.get(node["id"], [])
+            declared = node.get("config", {}).get(CONFIG_KEY_INPUTS, [])
+            node["config"] = {
+                **node.get("config", {}),
+                CONFIG_KEY_INPUTS: [
+                    source for source in dict.fromkeys([*declared, *connected])
+                    if source in connected
+                ],
+            }
+    return graph
 
 
 COMPOSE_NODE_ID = "n_compose"
@@ -928,8 +942,7 @@ def clip_order_problems(graph: DesignerExecutionGraph) -> list[str]:
     """Shot numbering that would pair clips with the wrong storyboard rows.
 
     A clip reads its storyboard row, and compose orders the film, by
-    ``node_clip_index``. Clips must therefore be numbered 1..N without repeats,
-    and a clip wired after another clip must carry the next number.
+    ``node_clip_index``. Media references and prompt handoffs do not set order.
     """
     index_by_id = {
         str(node.get("id") or ""): node_clip_index(node)
@@ -952,15 +965,6 @@ def clip_order_problems(graph: DesignerExecutionGraph) -> list[str]:
     for node_id, index in index_by_id.items():
         if not 1 <= index <= len(index_by_id):
             problems.append(f"{node_id} has clip_index {index} outside 1..{len(index_by_id)}")
-    for node_id, index in index_by_id.items():
-        previous = [
-            source for source in video_concat_source_ids(graph, node_id) if source in index_by_id
-        ]
-        if len(previous) == 1 and index != index_by_id[previous[0]] + 1:
-            problems.append(
-                f"{node_id} follows {previous[0]} (clip_index {index_by_id[previous[0]]}) "
-                f"but has clip_index {index}"
-            )
     return problems
 
 
@@ -1220,8 +1224,6 @@ def expand_shot_nodes(
             clip_inputs.append(storyboard_id)
         clip_inputs.extend(character_ids)
         clip_inputs.extend(scene_ids)
-        if index > 1:
-            clip_inputs.append(clip_node_id(index - 1))
         clip_inputs = list(dict.fromkeys([x for x in clip_inputs if x]))
         clip_config: dict[str, Any] = {
             "role": NODE_ROLE_CLIP,
@@ -1278,18 +1280,20 @@ def expand_shot_nodes(
             }
         )
     compose_inputs = [clip_node_id(index) for index in range(1, count + 1)]
-    # Restore speech/music → compose so expand cannot orphan audio (or strip sound).
-    for audio_id in ("n_speech", "n_music"):
-        if audio_id in kept_ids:
-            compose_inputs.append(audio_id)
-            kept_edges.append(
-                {
-                    "id": f"e_{audio_id}_compose",
-                    "source": audio_id,
-                    "target": COMPOSE_NODE_ID,
-                    "kind": EDGE_KIND_DATA,
-                }
-            )
+    # Rebuilding shots preserves explicit audio wires, including manually added
+    # nodes. A disconnected music node must stay disconnected.
+    audio_ids = set(compose_audio_source_ids(graph, COMPOSE_NODE_ID))
+    for edge in graph.get("edges") or []:
+        source = str(edge.get("source") or "")
+        if source not in audio_ids or source not in kept_ids:
+            continue
+        if (
+            edge.get("target") == COMPOSE_NODE_ID
+            and str(edge.get("kind") or EDGE_KIND_DATA) == EDGE_KIND_DATA
+        ):
+            if source not in compose_inputs:
+                compose_inputs.append(source)
+            kept_edges.append(dict(edge))
     compose_config: dict[str, Any] = {
         "role": NODE_TYPE_VIDEO,
         "pipeline": PIPELINE_COMPOSE,
@@ -1635,11 +1639,75 @@ def _merge_node_patch(existing: dict[str, Any], patch: dict[str, Any]) -> dict[s
     return merged
 
 
+def _sync_upload_label(merged: dict[str, Any], item: dict[str, Any]) -> None:
+    """A rename of an upload-backed node's label also renames its file identity.
+
+    For an uploaded asset the label IS the file name shown on the canvas, in
+    the @ mention list and in the assets panel -- the panel reads
+    ``output_ref.label``/``config.upload.filename`` rather than ``label``
+    itself, so a chat-driven rename that only patches ``label`` (as
+    ``designer_graph_patch`` does) would otherwise leave the panel showing
+    the pre-rename name. Skipped for a generated node, whose label is a
+    semantic name (``Character 1: fox``) with no file identity to rename,
+    and skipped whenever the caller already set its own ``output_ref`` or
+    ``upload.filename`` in this same patch.
+    """
+    if "label" not in item:
+        return
+    label = str(merged.get("label") or "").strip()
+    if not label:
+        return
+    config = merged.get("config")
+    if not isinstance(config, dict) or config.get("interaction_mode") != "upload":
+        return
+    if "output_ref" not in item:
+        output_ref = merged.get("output_ref")
+        if isinstance(output_ref, dict) and "label" in output_ref:
+            merged["output_ref"] = {**output_ref, "label": label}
+    upload = config.get("upload")
+    if isinstance(upload, dict) and "filename" in upload:
+        config_patch = item.get("config")
+        upload_patch = config_patch.get("upload") if isinstance(config_patch, dict) else None
+        if not isinstance(upload_patch, dict) or "filename" not in upload_patch:
+            merged["config"] = {**config, "upload": {**upload, "filename": label}}
+
+
+def _node_label_groups(nodes: list[dict[str, Any]]) -> dict[str, tuple[str, set[str]]]:
+    """Every node label (case-insensitive, trimmed) shared by two or more nodes, with its members' ids.
+
+    Maps the casefolded label to ``(display form, {node_id, ...})``. The canvas,
+    the ``@`` mention list and the assets panel all read nodes by this same
+    label, so two nodes sharing one (a renamed asset colliding with a
+    character, two uploads sharing a name, ...) would read as "the same
+    thing twice" everywhere a label is shown. Keeping the member ids (not just
+    whether the label is duplicated at all) lets a caller tell "this label was
+    already shared before the edit" apart from "this edit just added another
+    node to an already-shared label" -- the latter is still a newly
+    introduced collision even though the label itself was not unique
+    beforehand.
+    """
+    ids_by_label: dict[str, set[str]] = {}
+    display_by_label: dict[str, str] = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        display = str(node.get("label") or "").strip()
+        key = display.casefold()
+        if not key:
+            continue
+        display_by_label[key] = display
+        ids_by_label.setdefault(key, set()).add(str(node.get("id") or ""))
+    return {key: (display_by_label[key], ids) for key, ids in ids_by_label.items() if len(ids) > 1}
+
+
 def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExecutionGraph:
     """Merge same-type node edits; a type change replaces the whole node.
 
     Config/layout objects merge recursively, so an empty object is a no-op.
-    Explicit nulls and arrays retain their replacement semantics.
+    Explicit nulls and arrays retain their replacement semantics. Only
+    blocks a label collision the patch itself introduces: a graph that
+    already had two nodes sharing a label (older data, a type unrelated to
+    this edit) is left alone rather than failing an unrelated save.
     """
     if patch is None:
         patch = {}
@@ -1668,6 +1736,7 @@ def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExec
                     for field in ("config", "layout"):
                         if isinstance(existing.get(field), dict) and isinstance(item.get(field), dict):
                             merged[field] = _merge_node_patch(existing[field], item[field])
+                    _sync_upload_label(merged, item)
                     item = merged
         node = normalize_node(item)
         nodes_by_id[node["id"]] = node
@@ -1678,6 +1747,15 @@ def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExec
         raise DesignerGraphValidationError("patch.remove_node_ids must be a string array")
     for node_id in remove_node_ids:
         nodes_by_id.pop(str(node_id).strip(), None)
+    pre_existing_groups = _node_label_groups(list(raw.get("nodes") or []))
+    for key, (display, ids) in _node_label_groups(list(nodes_by_id.values())).items():
+        # A label already shared by two nodes before this edit is not itself
+        # new -- but a THIRD node joining that same label group is, even
+        # though the label key already existed in pre_existing_groups.
+        if ids - pre_existing_groups.get(key, ("", set()))[1]:
+            raise DesignerGraphValidationError(
+                f'名称 "{display}" 已被画布上另一个节点使用，无法重命名为重复名称，请换一个名称。'
+            )
     remaining_node_ids = set(nodes_by_id)
     edges_by_id = {edge["id"]: dict(edge) for edge in raw.get("edges") or []}
     upsert_edges = patch.get("upsert_edges") or []
@@ -1824,33 +1902,50 @@ def is_compose_sink_node(node: DesignerGraphNode | dict[str, Any] | None) -> boo
     if nid in {"n_compose", "n_final"} or nid.startswith("n_compose"):
         return True
     role = _pipeline_role(node)
-    return role in {"compose", "film"}
+    return node_pipeline(node) == PIPELINE_COMPOSE or role in {"compose", "film"}
 
 
-def compose_required_predecessor_ids(graph: DesignerExecutionGraph) -> list[str]:
+def compose_audio_source_ids(graph: DesignerExecutionGraph, target_id: str) -> list[str]:
+    """Audio sources on this film's direct data edges, in stable wiring order."""
+    by_id = {node["id"]: node for node in graph.get("nodes") or []}
+    sources: list[str] = []
+    for edge in graph.get("edges") or []:
+        if (
+            edge.get("target") != target_id
+            or str(edge.get("kind") or EDGE_KIND_DATA) != EDGE_KIND_DATA
+        ):
+            continue
+        source = str(edge.get("source") or "")
+        node = by_id.get(source)
+        if node is None or source == target_id or source in sources:
+            continue
+        if node.get("type") == NODE_TYPE_AUDIO or node_pipeline(node) in {PIPELINE_MUSIC, PIPELINE_SPEECH}:
+            sources.append(source)
+    return sources
+
+
+def compose_required_predecessor_ids(
+    graph: DesignerExecutionGraph,
+    target_id: str | None = None,
+) -> list[str]:
     """Every clip + separate speech/music node that must finish before ffmpeg compose.
 
-    Edges/inputs alone can drift; this always collects live media nodes so compose
-    cannot start after only the last clip or a soft prompt handoff.
+    All shot clips remain required. Audio dependencies come only from the
+    target film's data edges; config.inputs is never a dependency authority.
     """
-    compose_ids = {
-        str(node.get("id") or "")
-        for node in graph.get("nodes") or []
-        if is_compose_sink_node(node) and str(node.get("id") or "")
-    }
-    connected_to_compose: set[str] = set()
+    compose_ids: set[str] = set()
     for node in graph.get("nodes") or []:
-        if str(node.get("id") or "") not in compose_ids:
+        if not is_compose_sink_node(node):
             continue
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        connected_to_compose.update(
-            str(item).strip() for item in (cfg.get("inputs") or []) if str(item).strip()
-        )
-    for edge in graph.get("edges") or []:
-        if str(edge.get("target") or "") in compose_ids:
-            source = str(edge.get("source") or "").strip()
-            if source:
-                connected_to_compose.add(source)
+        if target_id is not None and node.get("id") != target_id:
+            continue
+        node_id = str(node.get("id") or "")
+        if node_id:
+            compose_ids.add(node_id)
+    connected_to_compose = {
+        source for compose_id in compose_ids
+        for source in compose_audio_source_ids(graph, compose_id)
+    }
 
     out: list[str] = []
     seen: set[str] = set()
@@ -1871,11 +1966,7 @@ def compose_required_predecessor_ids(graph: DesignerExecutionGraph) -> list[str]
             or pipeline == "clip"
             or (nid.startswith("n_clip") and role not in {"compose", "film"})
         )
-        is_audio = role in {"speech", "tts", "music", "audio", "audio_bed"} or pipeline in {
-            "speech",
-            "music",
-        }
-        if is_clip or (is_audio and nid in connected_to_compose):
+        if is_clip or nid in connected_to_compose:
             seen.add(nid)
             out.append(nid)
     # Stable: clips by clip_index, then audio ids.

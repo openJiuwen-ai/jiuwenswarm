@@ -8,11 +8,16 @@ existing memories are retained.
 ## Default Personal Edition connection
 
 When the installed JiuwenMemory supports the Portal, it uses the same built-in HTTP listener and store as the memory plugin, even when the legacy built-in mode is set to `sdk`.
-The locked JiuwenMemory `0.2.1` supports memory reads and writes over that listener, but does not provide the Portal or its model settings.
+JiuwenMemory is pinned to commit `4455e918216da24173f9b88f05a33a5b13d17fc6`, which provides the Portal, Local credential repair and model synchronization. See [Coding Memory](CodingMemory.md#configuration) for automatic Local connection and capture consent.
+Earlier `0.2.1` builds only supported memory reads and writes through that listener.
 No separate memory service, Portal API key configuration, or iframe origin list is needed. The page, assets and API calls use
 the Swarm Web same-origin proxy. The browser only needs the Swarm Web address; do not expose or map the Memory loopback port.
 The Web service and managed Memory listener must run on the same machine. If the listener is unavailable, the Portal does not fall back to a separate SDK store.
 The page shows personal memories permitted by Memory; it does not bypass project or team access rules.
+For a Personal Edition Local connection, WorkSwarm issues the local Operator session so the Portal can scan
+and connect local Agents. Like other Personal Edition connections, the page uses the Swarm Web same-origin
+proxy and initially shows the memory overview. This session is limited to the browser Portal and grants no
+local management access to chat Agents.
 
 The following configuration explicitly enables the management page:
 
@@ -38,6 +43,13 @@ data permissions and model management. Swarm does not duplicate these features.
 In Personal Edition, **Model settings** changes the supported LLMs used by the built-in memory service, not the Swarm chat model.
 Saved overrides apply to subsequent model calls and survive restarts. They are stored in Memory's local configuration database,
 not written back to Swarm's YAML. Restoring a field removes its override and uses the startup value again.
+
+### Video memory
+
+When Memory reports that video resources are available, the memory repository shows **Video Memory** after **Experience Memory**.
+Capability discovery, resource lists, details, covers and clip images use the same Swarm Web same-origin proxy; no separate Memory port needs to be exposed.
+Video uploads and media responses are streamed, including range reads. Available operations, upload limits and parsing requirements remain controlled by Memory.
+If the service has not enabled video resources, the entry remains hidden; Swarm does not bypass capability or permission checks by forcing it visible.
 
 ## Optional HTTP deployment
 
@@ -74,3 +86,37 @@ standalone Portals or grant clipboard read access.
 For a separate Vite development frontend, keep a Python Web service running with the same `JIUWENSWARM_DATA_DIR`
 and set `JIUWENSWARM_PORTAL_WEB_TARGET` to its address, for example `http://127.0.0.1:6273`. Run Vite on a different port.
 The target is Swarm Web, not the Memory listener. Production Web and desktop launches do not need this development variable.
+
+### Local Agent initialization failures
+
+If several clients cannot initialize or list the read and write tools, inspect the Memory data directory:
+`%LOCALAPPDATA%/jiuwen-memory` on Windows, `~/.jiuwen-memory` elsewhere, or the explicit `JIUWEN_MEMORY_HOME`.
+Its `run/interpreter` file selects the program used for both the service and client MCP bridges.
+Starting Swarm from source does not automatically replace a running desktop Memory service or overwrite this path.
+
+Upgrade an old desktop bundle if it is missing `jiuwen_memory_adapter.continuity.mcp`.
+To switch to a source environment, keep the Memory data directory and migrate clients that need a new interpreter
+in this order:
+
+1. Back up `run/interpreter` and the client's connection configuration. Record the project, capture and hook settings,
+   and close the target client.
+2. Keep the original `run/interpreter` value and disconnect the target client in the Memory Portal. Confirm its managed
+   configuration was removed. Resolve any edited configuration or cleanup failure before continuing. If the interpreter
+   path was already changed, restore its original value from the backup before disconnecting.
+3. Stop the local Memory service and replace `run/interpreter` with the absolute path to a virtual environment's Python
+   with JiuwenMemory installed.
+4. Restart Memory and Swarm, reopen the memory page, reconnect the target client with its original settings,
+   then start the client to load the new configuration.
+
+Changing the path alone does not replace a running service. Reconnecting Codex or Hermes after changing the path while
+keeping its installation record can still cause a configuration conflict: recovery for removed installations does not
+apply to the same installation ID while its directory still exists.
+Existing memory data does not need to be deleted or initialized again.
+
+If a connected client has no **Import history** button, check that the installed JiuwenMemory package includes
+history import for a Local Operator Portal. Running Swarm from source still uses the package installed in its
+virtual environment; pulling the Memory source alone does not update that package. Run `uv sync` in the Swarm repository
+after updating the dependency. If a local editable override points to the adjacent `../agent-memory` checkout,
+update that source directory as well. Restart Memory and Swarm, then reopen the memory page.
+Import also requires a Portal bound to a valid Swarm
+installation; an independent management page without a target installation does not offer history import.
