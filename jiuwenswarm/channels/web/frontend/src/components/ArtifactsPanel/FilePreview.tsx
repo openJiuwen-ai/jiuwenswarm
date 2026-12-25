@@ -117,7 +117,7 @@ export function FilePreview({
       return <TextPreview artifact={artifact} kind={kind} />;
     case 'html':
       return (
-        <iframe
+        <GatewayFrame
           title={artifact.name}
           src={url}
           sandbox={HTML_PREVIEW_SANDBOX}
