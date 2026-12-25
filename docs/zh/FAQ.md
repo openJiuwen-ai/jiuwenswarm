@@ -118,7 +118,20 @@ jiuwenswarm-web --host 0.0.0.0 --port <自定义端口>
 jiuwenswarm-app
 ```
 
-然后通过 `http://<服务器IP>:<端口>` 访问。
+然后通过 `http://<服务器IP>:<端口>` 访问。从其他电脑访问时还需要放行 WebSocket 来源，见下一问。
+
+### Q: 从其他电脑打开 Web 页面后一直停在加载界面，无法对话？
+
+页面能打开，说明 Web 前端可以访问；对话依赖的 WebSocket 连接被来源校验拒绝，日志中会出现 `WebSocket /ws 403` 和 `origin_not_allowed`。从 0.2.10 起，新安装的环境默认只允许本机页面连接。
+
+把访问所用的 IP 或主机名加入白名单，然后重启：
+
+```
+# ~/.jiuwenswarm/config/.env
+JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<访问所用的 IP 或主机名>
+```
+
+白名单按主机名精确匹配，不支持通配符，条目不要带端口。通过环境变量配置的方法见[快速入门](Quickstart.md)。
 
 
 
