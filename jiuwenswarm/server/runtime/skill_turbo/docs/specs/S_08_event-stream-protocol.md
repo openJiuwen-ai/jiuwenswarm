@@ -224,8 +224,13 @@ call_llm / stream_llm
 
 ### adapter / 外层侧事件
 
+[[S_07]] 中的 `FallbackProgressRail` 将 `OutputSchema(type="tool_update")` 直接写入外层主会话。
+adapter 的 `_parse_stream_chunk` 将其归一为 `chat.tool_update`。该路径不经过 Turbo 内部的
+session 排水、executor 缓冲或工具层的 skip 集和 `_prepare_parent_stream_output` 反向映射。
+
 | event_type | 产生点 | 语义 |
 |---|---|---|
+| 降级期间的 `chat.tool_update` | FallbackProgressRail 在模型或工具调用完成后写入主会话 | 沿用 `skill_acceleration_exec` 的外层 `tool_call_id`，状态为 `in_progress`，不带参数、正文或子代理结果 |
 | `chat.tool_call(pending_approval)` + `chat.tool_update` + `chat.ask_user_question` | harness `__interaction__` 转换（外层 tool_call_id 对齐） | HITL 三件套前两帧 |
 | `chat.invocation_paused` | adapter 流末 `hitl_pending_stream`（is_complete=True） | 暂停终结帧；gateway 转 is_final=False in_progress |
 | `llm_output`（交付总结） | DeliverySummaryRail（priority=79，外层 tool_result 之后） | 交付骨架唯一出口 |

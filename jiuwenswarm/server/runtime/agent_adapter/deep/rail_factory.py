@@ -10,12 +10,14 @@ from typing import (
     Any,
     Callable,
 )
+from openjiuwen.core.session.stream.base import OutputSchema
 from openjiuwen.core.sys_operation import SysOperation
 from openjiuwen.harness.rails import (
     SkillUseRail,
     SysOperationRail,
     HeartbeatRail,
 )
+from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.rails.llm_retry_notify_rail import NotifyingLLMRetryRail
 from jiuwenswarm.agents.harness.common.rails import TaskExecutionRail
 from jiuwenswarm.agents.harness.common.rails.concurrent_safe_rails import ConcurrentSafeSysOperationRail
@@ -514,6 +516,34 @@ def find_team_skill_rail(request_id: str, channel_id: str | None = None):
         return find_team_skill_rail_across_managers(request_id)
     except Exception:
         return None
+
+
+class FallbackProgressRail(DeepAgentRail):
+    """只向外层工具报告已完成的调用，不转发子代理内容。"""
+
+    def __init__(self, session, tool_call_id: str):
+        super().__init__()
+        self._session = session
+        self._tool_call_id = tool_call_id
+
+    async def after_model_call(self, ctx: Any) -> None:
+        await self._report_progress()
+
+    async def after_tool_call(self, ctx: Any) -> None:
+        await self._report_progress()
+
+    async def _report_progress(self) -> None:
+        try:
+            update = {
+                "tool_name": "skill_acceleration_exec",
+                "tool_call_id": self._tool_call_id,
+                "status": "in_progress",
+            }
+            await self._session.write_stream(
+                OutputSchema(type="tool_update", index=0, payload={"tool_update": update})
+            )
+        except Exception:
+            logger.warning("[spawn_fallback] failed to report tool progress", exc_info=True)
 
 
 class FallbackMcpToolsRail(RequestScopedMcpToolsRail):
