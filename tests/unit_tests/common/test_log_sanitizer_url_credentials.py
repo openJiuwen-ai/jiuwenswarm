@@ -37,6 +37,26 @@ from jiuwenswarm.common import utils
             "postgresql://svc:p%3Ass:word@db/shop",
             "postgresql://svc:" + utils._masked_with_fp("p%3Ass:word") + "@db/shop",
         ),
+        (
+            'postgresql://user:p"ss@db/shop',
+            "postgresql://user:" + utils._masked_with_fp('p"ss') + "@db/shop",
+        ),
+        (
+            "postgresql://user:p'ss@db/shop",
+            "postgresql://user:" + utils._masked_with_fp("p'ss") + "@db/shop",
+        ),
+        (
+            r"postgresql://user:p\ss@db/shop",
+            "postgresql://user:" + utils._masked_with_fp(r"p\ss") + "@db/shop",
+        ),
+        (
+            "postgresql://user:p[ss]@db/shop",
+            "postgresql://user:" + utils._masked_with_fp("p[ss]") + "@db/shop",
+        ),
+        (
+            "postgresql://user:p{ss}@db/shop",
+            "postgresql://user:" + utils._masked_with_fp("p{ss}") + "@db/shop",
+        ),
     ],
 )
 def test_url_embedded_password_is_masked_with_fingerprint(raw: str, expected: str):
@@ -60,6 +80,68 @@ def test_url_credential_inside_json_error_is_masked():
         + "@db/shop"
     )
     assert "private-password" not in json.dumps(sanitized)
+
+
+def test_url_credential_with_json_special_chars_is_masked():
+    password = 'p"a\\ss[1]{2}\''
+    raw = json.dumps({"dsn": f"postgresql://private-user:{password}@db/shop"})
+
+    sanitized = json.loads(utils._sanitize_log_text(raw))
+
+    assert sanitized["dsn"] == (
+        "postgresql://private-user:" + utils._masked_with_fp(password) + "@db/shop"
+    )
+    assert password not in json.dumps(sanitized)
+
+
+@pytest.mark.parametrize(
+    "password",
+    ['p"a\\ss[1]{2}\'', 'p"a[1]ss', r"p\ss[1]", "p'ss[1]"],
+)
+def test_url_credential_with_json_like_password_in_plain_text_is_masked(password: str):
+    raw = f"postgresql://private-user:{password}@db/shop"
+
+    sanitized = utils._sanitize_log_text(raw)
+
+    assert sanitized == (
+        "postgresql://private-user:" + utils._masked_with_fp(password) + "@db/shop"
+    )
+
+
+def test_url_like_text_in_separate_json_fields_is_not_cross_masked():
+    payload = {"a": "foo://user:pass", "b": "x@y"}
+    raw = json.dumps(payload)
+
+    assert json.loads(utils._sanitize_log_text(raw)) == payload
+
+
+def test_url_like_text_in_nested_json_string_is_not_cross_masked():
+    nested = {"a": "foo://user:pass", "b": "x@y"}
+    raw = json.dumps({"message": json.dumps(nested)})
+
+    sanitized = json.loads(utils._sanitize_log_text(raw))
+
+    assert json.loads(sanitized["message"]) == nested
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "redis://:private-password@cache-host:6379/0",
+            "redis://:" + utils._masked_with_fp("private-password") + "@cache-host:6379/0",
+        ),
+        (
+            "jdbc:postgresql://:private-password@db/shop",
+            "jdbc:postgresql://:" + utils._masked_with_fp("private-password") + "@db/shop",
+        ),
+    ],
+)
+def test_url_credential_without_username_is_masked(raw: str, expected: str):
+    sanitized = utils._sanitize_log_text(raw)
+
+    assert sanitized == expected
+    assert "private-password" not in sanitized
 
 
 def test_multiple_url_credentials_and_kv_are_masked():
@@ -127,18 +209,27 @@ def test_url_credential_segment_length_caps(
         assert sanitized == raw
 
 
-def test_url_credential_masking_stays_fast_on_long_segments():
-    raw = " ".join(
-        [
-            "postgresql://user:" + "p" * 100_000 + "@db/shop",
-            "postgresql://" + "u" * 100_000 + ":password@db/shop",
-            "s" * 100_000 + "://user:password@db/shop",
-        ]
+def test_url_credential_masking_scales_linearly_on_long_segments():
+    def build(size: int) -> str:
+        return " ".join(
+            [
+                "postgresql://user:" + "p" * size + "@db/shop",
+                "postgresql://" + "u" * size + ":password@db/shop",
+                "s" * size + "://user:password@db/shop",
+            ]
+        )
+
+    def cpu_seconds(raw: str) -> float:
+        started = time.process_time()
+        for _ in range(3):
+            assert utils._sanitize_log_text(raw) == raw
+        return time.process_time() - started
+
+    small_cpu = cpu_seconds(build(10_000))
+    large_cpu = cpu_seconds(build(100_000))
+
+    # 10x input should stay roughly 10x linear work; quadratic backtracking is ~100x.
+    # Use process CPU time instead of wall-clock timeout so busy CI hosts do not flake.
+    assert large_cpu < max(small_cpu, 0.01) * 40, (
+        f"URL credential masking scaled superlinearly: {small_cpu:.4f}s -> {large_cpu:.4f}s"
     )
-
-    started = time.perf_counter()
-    sanitized = utils._sanitize_log_text(raw)
-    elapsed = time.perf_counter() - started
-
-    assert sanitized == raw
-    assert elapsed < 2.0, f"URL credential masking took {elapsed:.3f}s"
