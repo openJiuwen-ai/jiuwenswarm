@@ -106,6 +106,7 @@ class Catalog:
             Column("upload_local_skill", Boolean),
             Column("allow_custom_connector", Boolean),
             Column("allow_skill_publish", Boolean),
+            Column("upload_local_expert", Boolean),
         )
         self.service_resources = Table(
             "user_access_instance_service_resource", metadata,
@@ -181,6 +182,7 @@ class Catalog:
                     "allow_custom_connector": bool(
                         getattr(row, "allow_custom_connector", False)
                     ),
+                    "allow_local_expert_upload": bool(row.upload_local_expert),
                     "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
                 result.append(context)

@@ -14,8 +14,8 @@ from jiuwenswarm.server.runtime.assets.errors import (
 )
 
 
-def test_contract_codes_are_fixed_eight() -> None:
-    """契约错误码为固定八项。"""
+def test_contract_codes_are_fixed() -> None:
+    """契约错误码为固定集合。"""
     assert AssetErrorCode.ALL == {
         "ASSET_NOT_FOUND",
         "ASSET_EXPORT_FORBIDDEN",
@@ -25,6 +25,12 @@ def test_contract_codes_are_fixed_eight() -> None:
         "ASSET_LIMIT_EXCEEDED",
         "ASSET_ALREADY_EXISTS",
         "ASSET_BUILTIN_READ_ONLY",
+        "ASSET_UPLOAD_DISABLED",
+        "ASSET_UPLOAD_UNAUTHORIZED",
+        "ASSET_UPLOAD_FORBIDDEN",
+        "ASSET_UPLOAD_POLICY_UNAVAILABLE",
+        "ASSET_KIND_REQUIRED",
+        "ASSET_KIND_NOT_ALLOWED",
     }
     # 类常量与 ALL 一一对应，防止后续加常量漏进 ALL（或反之）
     constants = {
@@ -123,6 +129,12 @@ def test_map_internal_error_maps_real_package_build_error() -> None:
         ("ASSET_LIMIT_EXCEEDED", 413),
         ("ASSET_ALREADY_EXISTS", 409),
         ("ASSET_BUILTIN_READ_ONLY", 403),
+        ("ASSET_UPLOAD_DISABLED", 403),
+        ("ASSET_UPLOAD_UNAUTHORIZED", 401),
+        ("ASSET_UPLOAD_FORBIDDEN", 403),
+        ("ASSET_UPLOAD_POLICY_UNAVAILABLE", 503),
+        ("ASSET_KIND_REQUIRED", 400),
+        ("ASSET_KIND_NOT_ALLOWED", 403),
         # 入口层码：内部故障显式 500，参数错误与未知码按 400 兜底
         ("INTERNAL_ERROR", 500),
         ("INVALID_PARAMS", 400),
