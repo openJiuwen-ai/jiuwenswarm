@@ -240,7 +240,10 @@ jiuwenswarm = [
 [tool.uv]
 default-groups = ['dev']
 # CVE 整改传递依赖下界（2026-12-24）：transformers 经 openjiuwen 传递，防解析降级
-constraint-dependencies = ["transformers>=5.25.0,<6"]
+constraint-dependencies = [
+    "transformers>=5.25.0,<6",
+    "trafilatura>=2.4.0,<3",  # CVE-2026-149087（extract_sitemap_langlinks，修复于 2.4.0；经 openjiuwen 传递，2026-12-25 补录收紧）
+]
 # The root project controls the core and protocol revisions during uv resolution.
 # Overrides replace complete requirements, so preserve each optional core extra.
 # The distribute extra enables both postgres and zmq.

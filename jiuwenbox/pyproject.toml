@@ -61,4 +61,5 @@ constraint-dependencies = [
     "certifi>=2026.10.18",       # CVE-2026-144304
     "cryptography>=50.0.0,<51",  # CVE-2026-69247
     "anyio>=4.14.2,<4.15",       # CVE-2026-63374 等 2 项
+    "click>=8.5.1,<9",           # CVE-2026-7246（issue8594 确认漏洞版本 8.3.1；对齐 jiuwenswarm 主锁 8.5.1，2026-12-25 补录）
 ]
