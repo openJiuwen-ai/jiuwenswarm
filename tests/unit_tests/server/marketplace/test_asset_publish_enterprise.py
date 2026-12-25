@@ -308,7 +308,7 @@ def group_fs(tmp_path, monkeypatch):
     posix = SimpleNamespace(
         name="posix", getegid=lambda: 10000, geteuid=lambda: 10001, getgroups=lambda: [20000],
         O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2, O_DIRECTORY=4,
-        open=lambda path, flags: path, close=lambda fd: None, fstat=inspect_mode,
+        open=lambda path, flags, mode: path, close=lambda fd: None, fstat=inspect_mode,
         fchmod=lambda fd, mode: modes.update({fd: mode}),
         fchown=lambda fd, uid, gid: groups.update({fd: gid}),
     )

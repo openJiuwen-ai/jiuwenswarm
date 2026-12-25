@@ -74,7 +74,7 @@ def _set_permissions(path: Path, mode: int, gid: int | None, *, created: bool = 
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     if is_directory:
         flags |= os.O_DIRECTORY
-    fd = os.open(path, flags)
+    fd = os.open(path, flags, mode=0o600)
     try:
         info = os.fstat(fd)
         if not is_directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
