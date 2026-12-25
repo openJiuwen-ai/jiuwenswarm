@@ -123,6 +123,7 @@ import { getWebTransport } from '../utils/env';
 import {
   applyCronSettleUnread,
   shouldMarkCronUnreadFromFinal,
+  shouldSpeakCronFinal,
 } from '../features/cron/cronUnreadFallback';
 import { createStreamDeltaBatcher } from '../services/streamDeltaBatcher';
 import {
@@ -4639,6 +4640,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         if (!sessionId) return;
         if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
+        // 定时任务失败/占位推送的 chat.final 可能携带模型原始异常文本，
+        // 只做错误展示，不进语音合成（否则会把错误文案朗读出来并高频触发 TTS）。
+        const playFinalTts = (messageId: string, text: string): void => {
+          if (!shouldSpeakCronFinal(cronMeta)) return;
+          handleTtsPlayback(sessionId, messageId, text);
+        };
         const foregroundRequestId = processingRequestIdsRef.current.get(sessionId);
         if (
           knownGoalStreamFinal
@@ -5026,7 +5033,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             });
           }
           if (content && !content.includes('MEDIA:')) {
-            handleTtsPlayback(sessionId, finalId, content);
+            playFinalTts(finalId, content);
           }
           if (!content) flushPendingGoalObjectiveBubble(sessionId);
           return;
@@ -5050,7 +5057,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                 ...agentIdentityPatch,
               });
               if (!content.includes('MEDIA:')) {
-                handleTtsPlayback(sessionId, finalId, content);
+                playFinalTts(finalId, content);
               }
               return;
             }
@@ -5068,7 +5075,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                   ...agentIdentityPatch,
                 });
                 if (!content.includes('MEDIA:')) {
-                  handleTtsPlayback(sessionId, rewriteId, content);
+                  playFinalTts(rewriteId, content);
                 }
                 return;
               }
@@ -5117,7 +5124,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           });
           useChatStore.getState().stopStreaming(sessionId);
           if (content && !content.includes('MEDIA:')) {
-            handleTtsPlayback(sessionId, streamId, content);
+            playFinalTts(streamId, content);
           }
           // 空 final = 用户轮→goal 轮拆气泡边界：此时入列目标用户气泡，不打断上一轮回答
           if (!content) {
@@ -5143,7 +5150,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             });
             useChatStore.getState().stopStreaming(sessionId);
             if (!nextContent.includes('MEDIA:')) {
-              handleTtsPlayback(sessionId, streamId, nextContent);
+              playFinalTts(streamId, nextContent);
             }
             return;
           }
@@ -5191,7 +5198,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                 completedAt: completedAtIso,
               });
               if (!content.includes('MEDIA:')) {
-                handleTtsPlayback(sessionId, placeholderId, content);
+                playFinalTts(placeholderId, content);
               }
               return;
             }
@@ -5221,7 +5228,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               ...agentIdentityPatch,
             });
             if (!content.includes('MEDIA:')) {
-              handleTtsPlayback(sessionId, messageId, content);
+              playFinalTts(messageId, content);
             }
             return;
           }
@@ -5268,7 +5275,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                   ...agentIdentityPatch,
                 });
                 if (!content.includes('MEDIA:')) {
-                  handleTtsPlayback(sessionId, rewriteId, content);
+                  playFinalTts(rewriteId, content);
                 }
               }
               return;
@@ -5283,7 +5290,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               ...agentIdentityPatch,
             });
             if (!remainder.includes('MEDIA:')) {
-              handleTtsPlayback(sessionId, finalMsgId, remainder);
+              playFinalTts(finalMsgId, remainder);
             }
             return;
           }
@@ -5305,7 +5312,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                 ...agentIdentityPatch,
               });
               if (!content.includes('MEDIA:')) {
-                handleTtsPlayback(sessionId, rewriteId, content);
+                playFinalTts(rewriteId, content);
               }
               return;
             }
@@ -5328,7 +5335,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ...agentIdentityPatch,
           });
           if (!content.includes('MEDIA:')) {
-            handleTtsPlayback(sessionId, messageId, content);
+            playFinalTts(messageId, content);
           }
         }
       }),

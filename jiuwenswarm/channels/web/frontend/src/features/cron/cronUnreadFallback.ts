@@ -73,3 +73,17 @@ export function shouldMarkCronUnreadFromFinal(cronMeta: {
   if (status === 'running' || status === 'awaiting_approval') return false;
   return CRON_TERMINAL_STATUSES.has(status);
 }
+
+/**
+ * cron 推送的 chat.final 是否仍可作为语音朗读内容。
+ * 失败轮或占位帧的 content 可能是模型原始异常文本（status=failed），
+ * 只能作为错误提示展示，不能送入 TTS 朗读。
+ */
+export function shouldSpeakCronFinal(
+  cronMeta: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!cronMeta || typeof cronMeta !== 'object') return true;
+  if (cronMeta.is_placeholder === true) return false;
+  const status = typeof cronMeta.status === 'string' ? cronMeta.status.trim().toLowerCase() : '';
+  return status !== 'failed';
+}
