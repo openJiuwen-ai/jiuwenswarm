@@ -10,6 +10,10 @@ import pytest
 
 from jiuwenswarm.common.paths import get_agent_workspace_dir, get_workspace_dir
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+from jiuwenswarm.enterprise.tenant.tenant_paths import (
+    get_multi_tenant_user_workspace_dir,
+    seed_tenant_agent_workspace,
+)
 from jiuwenswarm.server.runtime.mcp import registry
 from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 from jiuwenswarm.server.runtime.mcp.state_store import get_mcp_record, list_registered_mcps
@@ -46,6 +50,9 @@ def test_enterprise_custom_connectors_are_isolated_by_tenant(
     with TenantContext.scoped(
         "tenant-a", group_id="org-a", bot_id="agent-1", user_id="user-a"
     ):
+        seed_tenant_agent_workspace(get_multi_tenant_user_workspace_dir("tenant-a"))
+        builtins = get_agent_workspace_dir() / "mcp" / "mcp_builtins"
+        assert builtins.is_dir()
         registry.register_custom_mcp("mine", _CUSTOM)
         record = get_mcp_record("mine")
         assert record is not None
@@ -69,6 +76,9 @@ def test_enterprise_custom_connectors_are_isolated_by_tenant(
             for item in registry.list_marketplace_mcps("local")
         }
         assert "mine" not in listed
+        seed_tenant_agent_workspace(get_multi_tenant_user_workspace_dir("tenant-b"))
+        builtins_b = get_agent_workspace_dir() / "mcp" / "mcp_builtins"
+        assert builtins_b.is_dir()
         registry.register_custom_mcp(
             "mine",
             {"transport": "streamable-http", "url": "https://b.example/mcp"},
