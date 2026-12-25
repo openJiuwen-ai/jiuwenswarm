@@ -113,6 +113,17 @@ def _agentserver_slot_specs() -> Mapping[str, SlotSpec]:
 
 SLOT_SPECS: Final[Mapping[str, SlotSpec]] = _agentserver_slot_specs()
 
+# Gateway / browser 专属槽位：共享目录 slots.json 中未声明 ``agentServer`` 的
+# 应用槽位，由 Gateway 侧的 WebUI 扩展消费。Gateway 未激活任何应用包时会把
+# ``webui.dispatch`` 透传给 AgentServer，AgentServer 对这些槽位没有贡献，
+# 应答复 ``no_contribution`` 而不是把目录内合法槽位判成 SCHEMA_ERROR。
+GATEWAY_ONLY_SLOTS: Final[frozenset[str]] = frozenset({
+    "application.appearance",
+    "application.background",
+    "application.presentation",
+    "application.splash",
+})
+
 
 # Capacity of the conversation slots. Application slots live only in SLOT_SPECS.
 SESSION_SLOTS: Final[Mapping[str, str]] = MappingProxyType(
