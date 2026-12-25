@@ -4892,6 +4892,9 @@ class JiuWenSwarmDeepAdapter:
             # 清理仍走原逻辑。
             if self._session_has_live_subagents(sid):
                 continue
+            panel = self.get_background_task_session(sid)
+            if panel is not None and panel.agent.has_background_work():
+                continue
             if await self.cleanup_session_adapter(sid):
                 evicted += 1
                 # Yield so a long periodic sweep cannot pin the event loop
@@ -15430,6 +15433,18 @@ class JiuWenSwarmDeepAdapter:
             section, leaving ``self._instance`` unset.
         """
         return not self._is_session_scoped_adapter and not self._root_instance_requested
+
+    def get_background_task_session(self, session_id: str) -> Any | None:
+        """Only return an existing, session-scoped native Web binding."""
+        child = self if self._is_session_scoped_adapter else self._get_cached_session_adapter(session_id)
+        if child is None or is_team_mode(getattr(child, "_session_instance_mode", None)):
+            return None
+        binding = getattr(getattr(child, "_execution_driver", None), "background_tasks", None)
+        if binding is None or binding.session_id != session_id:
+            return None
+        if binding.agent is not child.get_live_session_instance(session_id) or not binding.agent.interaction_started:
+            return None
+        return binding
 
     def get_live_session_instance(self, session_id: str | None) -> Any | None:
         """Return the already-running DeepAgent that owns ``session_id``.

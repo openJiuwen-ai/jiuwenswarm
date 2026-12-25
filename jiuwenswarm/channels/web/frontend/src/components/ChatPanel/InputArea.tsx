@@ -44,6 +44,7 @@ import { seedAgentCatalog, useAgentCatalogStore } from '../../stores/agentCatalo
 import { getSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import { ExpertTeamBatchPicker } from './ExpertTeamBatchPicker';
 import { PersonalContextAgentUseSwitch } from '../PersonalContext/AgentUseSwitch';
+import { MoveToBackgroundShortcut } from './MoveToBackground';
 import { LeaderHarnessOption } from './LeaderHarnessOption';
 import {
   resolveTeamLeaderHarness,
@@ -4608,6 +4609,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           )}
 
           <div className="chat-input-body" data-testid="chat-panel-input-body">
+            {isAgentMode && activeSessionId && <MoveToBackgroundShortcut sessionId={activeSessionId} inputRef={inputRef} />}
             {(attachments.length > 0 || referencedAssetCards.length > 0 || isPreparingFiles) && (
               <div className="chat-input-attachment-panel" data-testid="chat-panel-input-attachment-panel">
                 <div

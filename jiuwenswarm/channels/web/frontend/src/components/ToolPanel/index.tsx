@@ -30,6 +30,8 @@ import { RunGroupHeader } from '../teamArea/RunGroupHeader';
 import { groupByWorkflowRun } from '../teamArea/runGrouping';
 import { FileIcon } from '../FileIcon';
 import { CollapsibleSection } from './CollapsibleSection';
+import { BackgroundTasksPanel } from './BackgroundTasksPanel';
+import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { mergeById, mergeRestoredTeamRoster } from '../../features/teamRosterRestore';
 import { mergeRestoredExecutionEvents } from '../../features/teamMemberExecutionMerge';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
@@ -155,6 +157,8 @@ export function ToolPanel({
   const conversationId = useOrganizationConversationKey(activeSessionId);
   const mode = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const resolvedSessionId = sessionId ?? activeSessionId ?? '';
+  const hasTaskRuntime = useBackgroundTaskStore(s => s.session_id === resolvedSessionId && !!s.agent_id);
+  const showBackgroundTasks = mode === 'agent' && hasTaskRuntime;
   const appMarketPreview = useSessionStore(s => s.runtimes[resolvedSessionId]?.appMarketPreview);
   const teamMembers = useSessionStore(s => s.runtimes[conversationId]?.teamMembers ?? []);
   const teamConnectionPresentation = useSessionStore((s) =>
@@ -621,15 +625,22 @@ export function ToolPanel({
                   statusIconAtEnd
                 />
               ) : (
-                <TaskPlanningPanel
-                  variant="expanded"
-                  tasks={planningTasks}
-                  members={teamMembers}
-                  totalTasks={planningTasks.length}
-                  completedTasks={todoCompletedTasks}
-                  hideAssignee
-                  emptyIllustration={emptyPlanningIcon}
-                />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <TaskPlanningPanel
+                    variant="expanded"
+                    tasks={planningTasks}
+                    members={teamMembers}
+                    totalTasks={planningTasks.length}
+                    completedTasks={todoCompletedTasks}
+                    hideAssignee
+                    emptyIllustration={emptyPlanningIcon}
+                  />
+                  {showBackgroundTasks && (
+                    <div className="max-h-[50%] overflow-y-auto border-t border-border px-6">
+                      <BackgroundTasksPanel key={resolvedSessionId} />
+                    </div>
+                  )}
+                </div>
               )
             }
             renderBrowserContent={() => <DesktopBrowserPane sessionId={resolvedSessionId} />}
@@ -953,6 +964,11 @@ export function ToolPanel({
           />
         </CollapsibleSection>
       ),
+    },
+    showBackgroundTasks && {
+      key: 'background',
+      testId: 'tool-panel-background-pane',
+      render: () => <BackgroundTasksPanel key={resolvedSessionId} />,
     },
   ].filter(Boolean) as {
     key: string;

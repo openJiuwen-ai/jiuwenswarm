@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.schema.message import BACKGROUND_TASK_METHODS, ReqMethod
+from jiuwenswarm.server.handlers.background_tasks import handle_background_task
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.handlers.agents import (
     handle_agents_create,
@@ -248,6 +249,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SESSION_REBIND_PROJECT: handle_session_rebind_project,
     ReqMethod.SESSION_SWITCH: handle_session_switch,
     ReqMethod.SESSION_PLAN_STATUS: handle_session_plan_status,
+    **dict.fromkeys(BACKGROUND_TASK_METHODS, handle_background_task),
     ReqMethod.SESSION_INPUT_INTENT: handle_session_input_intent,
     ReqMethod.SESSION_MESSAGE_CONTINUE_QUEUED: handle_session_message_continue_queued,
     ReqMethod.SESSION_REWIND: handle_session_rewind,

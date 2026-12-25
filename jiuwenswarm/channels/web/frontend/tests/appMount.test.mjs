@@ -168,6 +168,112 @@ async function submitFirstPrompt(window, prompt) {
 
 test('the production App mounts with all startup effects inside its error boundary', () => withMountedApp());
 
+test('background jobs offer Stop while running and Delete only for the selected finished record', async () => {
+  const identity = { session_id: 'sess_panel', agent_id: 'a', run_generation: 1 };
+  const removals = [];
+  let tasks = ['running', 'completed', 'failed', 'cancelled', 'timed_out'].map(status => ({
+    task_id: 'bg_' + status, status, label: 'Run checks', command: 'python ' + status + '.py', tool_name: 'bash', elapsed_ms: 300,
+  }));
+  await withMountedApp({
+    edition: 'personal',
+    setupClient(web) {
+      web.getState = () => 'ready';
+      web.connect = async () => {};
+      web.sendFireAndForget = async () => {};
+      web.request = async (method, params) => {
+        if (method === 'session.create') return { session_id: identity.session_id };
+        if (method === 'session.get_metadata') return { session_id: identity.session_id, mode: 'agent.work.normal' };
+        if (method === 'background_task.list') return { ...identity, tasks };
+        if (method === 'background_task.remove') {
+          removals.push(params);
+          tasks = tasks.filter(task => task.task_id !== params.task_id);
+          return { ...identity, removed: true };
+        }
+        return {};
+      };
+    },
+    async exercise(window) {
+      const byId = id => window.document.querySelector('[data-testid="' + id + '"]');
+      await submitFirstPrompt(window, 'Run the checks');
+      if (!byId('tool-panel-background')) await act(async () => byId('chat-panel-header-chat-toggle').click());
+      const panel = byId('tool-panel-background');
+      assert.ok(panel);
+      assert.equal(byId('tool-panel-background-clear'), null);
+      assert.equal(byId('tool-panel-collapsed-content').lastElementChild, byId('tool-panel-background-pane'));
+      assert.ok(byId('tool-panel-artifacts-pane'));
+      const row = id => panel.querySelector('[data-variant="bg_' + id + '"]');
+      assert.equal(row('running').querySelector('[data-testid="tool-panel-background-cancel"]').textContent, 'Stop');
+      assert.equal(panel.querySelectorAll('[data-testid="tool-panel-background-remove"]').length, 4);
+      const remove = id => row(id).querySelector('[data-testid="tool-panel-background-remove"]');
+      assert.equal(remove('running'), null);
+      assert.equal(remove('failed').textContent, 'Delete');
+      assert.ok(row('running').querySelector('[title="python running.py"]'));
+      assert.ok(row('failed').textContent.includes('python failed.py'));
+      assert.ok(!panel.textContent.includes('Run checks'));
+      assert.equal(remove('failed').getAttribute('aria-label'), 'Delete task record python failed.py');
+      await act(async () => remove('failed').click());
+      assert.deepEqual(removals, [{ ...identity, task_id: 'bg_failed' }]);
+      assert.equal(row('failed'), null);
+      assert.ok(row('running') && row('completed') && row('cancelled') && row('timed_out'));
+    },
+  });
+});
+
+test('the chat composer hands off only real shell candidates and releases Ctrl+B on session exit', async () => {
+  const identity = { session_id: 'sess_shell', agent_id: 'a', run_generation: 1 };
+  const candidate = { turn_id: 'turn', tool_call_id: 'call', tool_name: 'bash' };
+  const moves = [];
+  let snapshot = { ...identity, tasks: [], candidates: [] };
+  let client;
+  await withMountedApp({
+    edition: 'personal',
+    setupClient(web) {
+      client = web;
+      web.getState = () => 'ready';
+      web.connect = async () => {};
+      web.sendFireAndForget = async () => {};
+      web.request = async (method, params) => {
+        if (method === 'session.create') return { session_id: identity.session_id };
+        if (method === 'session.get_metadata') return { session_id: identity.session_id, mode: 'agent.work.normal' };
+        if (method === 'background_task.list') return snapshot;
+        if (method === 'background_task.move_to_background') {
+          moves.push(params);
+          snapshot = { ...snapshot, candidates: [] };
+          return { results: [{ status: 'backgrounded', task_id: 'bg_1' }] };
+        }
+        return {};
+      };
+    },
+    async exercise(window) {
+      const byId = id => window.document.querySelector('[data-testid="' + id + '"]');
+      const move = () => byId('chat-panel-move-to-background');
+      const key = () => byId('chat-panel-input').dispatchEvent(new window.KeyboardEvent('keydown', {
+        key: 'b', ctrlKey: true, bubbles: true, cancelable: true,
+      }));
+      const offer = async () => {
+        snapshot = { ...snapshot, candidates: [candidate] };
+        await act(async () => client.injectEvent({ type: 'event', event: 'chat.tool_update', payload: {
+          ...identity, can_move_to_background: true,
+        } }));
+      };
+      await submitFirstPrompt(window, 'Run the build');
+      assert.equal(move(), null);
+      assert.equal(key(), true);
+      await offer();
+      assert.equal(move(), null);
+      await act(async () => { assert.equal(key(), false); });
+      assert.equal(move(), null);
+      assert.equal(key(), true);
+      const expected = { ...identity, turn_id: 'turn', tool_call_ids: ['call'] };
+      assert.deepEqual(moves, [expected]);
+      await offer();
+      await act(async () => byId('multi-session-new-conversation-button').click());
+      assert.equal(move(), null);
+      assert.equal(key(), true);
+    },
+  });
+});
+
 for (const [edition, entry] of [
   ['personal', 'browser history'],
   ['personal', 'an interrupted first visit'],
@@ -273,19 +379,15 @@ test('personal switches the saved Agent conversation to Team and restores its ro
   const created = [];
   const switches = [];
   const reads = [];
-  const finalListeners = new Set();
+  let emit;
+  let panelReads = 0;
   await withMountedApp({
     edition: 'personal',
     setupClient(client) {
       client.getState = () => 'ready';
       client.connect = async () => {};
       client.sendFireAndForget = async () => {};
-      const subscribe = client.on.bind(client);
-      client.on = (event, listener) => {
-        if (event !== 'chat.final') return subscribe(event, listener);
-        finalListeners.add(listener);
-        return () => finalListeners.delete(listener);
-      };
+      emit = (event, payload) => client.injectEvent({ type: 'event', event, payload: { session_id: sessionId, ...payload } });
       client.request = async (method, params) => {
         switch (method) {
           case 'session.create':
@@ -293,6 +395,9 @@ test('personal switches the saved Agent conversation to Team and restores its ro
             return { session_id: sessionId };
           case 'session.get_metadata':
             return { session_id: sessionId, mode: 'agent', message_count: 1, is_processing: false };
+          case 'background_task.list':
+            panelReads++;
+            return { session_id: sessionId, agent_id: 'a', run_generation: 1, tasks: [] };
           case 'mode.set':
             switches.push(params);
             return { mode: params.mode, changed: true };
@@ -314,16 +419,24 @@ test('personal switches the saved Agent conversation to Team and restores its ro
       assert.equal(window.location.pathname, `/chat/${sessionId}`);
       assert.deepEqual(reads, []);
       await act(async () => {
-        for (const listener of finalListeners) {
-          listener({ type: 'event', event: 'chat.final', payload: { session_id: sessionId, content: 'Done' } });
-        }
+        emit('chat.final', { content: 'Done' });
+        // Only a committed processing status releases the mode selector.
+        emit('chat.processing_status', { is_processing: false, is_complete: true, runtime_state_revision: 1 });
       });
+      assert.ok(panelReads > 0);
+      const beforeSwitch = panelReads;
       await selectTeamMode(window);
       assert.deepEqual(switches, [{
         session_id: sessionId, mode: 'team.work.normal', expected_mode: 'agent.work.normal',
       }]);
       assert.equal(window.location.pathname, `/chat/${sessionId}`);
       assert.deepEqual(reads, [['team.history.get', sessionId], ['team.snapshot', sessionId]]);
+      await act(async () => emit('background_task.changed', {
+        content: JSON.stringify({ session_id: sessionId, agent_id: 'a', run_generation: 1 }),
+      }));
+      assert.equal(panelReads, beforeSwitch);
+      assert.equal(byId('tool-panel-background'), null);
+      assert.equal(byId('chat-panel-move-to-background'), null);
       const members = byId('tool-panel-team-members-pane')
         .querySelectorAll('[data-testid="team-area-task-planning-task-title"]');
       assert.deepEqual(Array.from(members, row => row.textContent), ['@writer Writer']);

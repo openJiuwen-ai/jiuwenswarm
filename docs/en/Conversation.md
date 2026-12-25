@@ -149,6 +149,15 @@ Agent: Task list updated:
 
 ![Conversation page after inserting new task](../assets/images/conversation/dynamic_insert_new_task.png)
 
+### 1.4 Manage background commands
+
+In a single-agent Web session using the native DeepAgent, open **Background tasks** at the bottom of the right-hand overview to see local Bash and PowerShell jobs. Each row shows the redacted command. Hover over a truncated command to read the rest. In the chat composer, press **Ctrl+B** to move all eligible commands in the current turn. Each command keeps its process, start time, and execution deadline.
+
+The panel also shows jobs started in the background or moved automatically after a wait. Expand a row to inspect the command, start time, and available results. **Stop** terminates only the selected job. Closing the panel leaves jobs running. Select **Delete** next to a finished job to remove just that record. Other jobs, chat history, and pending notifications are preserved.
+
+The panel reloads the full list when tasks change. While expanded, it also checks every 20 seconds. Moving, stopping, or clearing tasks updates the list without a success pop-up. Errors still appear.
+
+This feature uses the WebSocket connection enabled by default in the personal edition. Cluster sessions keep their own task panel. Task records belong to the live session instance. Restarting the service does not restore background processes.
 
 
 ---

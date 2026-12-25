@@ -216,7 +216,8 @@ import {
   useTeamSelectorStore,
 } from './stores';
 import { useAuthStore } from './stores/authStore';
-import { readSessionPermissionSelection } from './stores/sessionStore';
+import { bindBackgroundTasks, useBackgroundTaskStore } from './stores/backgroundTaskStore';
+import { normalizeAgentMode, readSessionPermissionSelection } from './stores/sessionStore';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
 import {
   alignDesignModelGate,
@@ -1658,7 +1659,9 @@ function AppContent({
     }
     handleToggleDetailPanel(true);
   }, [webUIPanels.openRequest, webUIPanels.consumeOpenRequest, webUIPanels.panels, sessionId, mode, handleToggleDetailPanel]);
+  const hasBackgroundTasks = useBackgroundTaskStore(s => s.session_id === sessionId && s.tasks.length > 0);
   const toolPanelHasContent = useMemo(() => {
+    if (mode === 'agent' && hasBackgroundTasks) return true;
     if (appMarketPreview) return true;
     // Electron 下工具面板始终可达（内置浏览器页签等桌面能力），但新建会话首页
     // 没有任何会话内容，悬浮收起条不应出现（tool-panel-collapsed 首页闪现 bug）。
@@ -1679,7 +1682,7 @@ function AppContent({
           || hasMessages
           || hasCodeEnvironment;
     }
-  }, [appMarketPreview, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, panelExpanded, panelPreference.panelId, webUIPanels.panels.length]);
+  }, [hasBackgroundTasks, appMarketPreview, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, panelExpanded, panelPreference.panelId, webUIPanels.panels.length]);
   // 单 agent 模式同样复用集群模式的展开布局（百分比宽度 + 可拖拽分割线），
   // 避免右侧面板与聊天面板平分空间导致宽度与集群模式不一致；auto_harness 走收起态分支。
   // 心跳面板打开时，团队/代码审核面板让出右侧工作区（两者互斥，不共同占用宽度）。
@@ -1797,6 +1800,14 @@ function AppContent({
       console.warn('[teamAttach] failed to attach session:', sessionId, error);
     });
   }, [isConnected, mode, sessionId]);
+
+  const savedMode = currentSession?.session_id === sessionId
+    ? currentSession.mode : sessions.find(session => session.session_id === sessionId)?.mode;
+  useEffect(() => {
+    if (getWebTransport() !== 'websocket' || !isConnected || !clientRequestContextReady || activeNav !== 'chat' || !sessionId ||
+        sessionId === NEW_CONVERSATION_ID || mode !== 'agent' || !savedMode || normalizeAgentMode(savedMode) !== 'agent') return;
+    return bindBackgroundTasks(sessionId);
+  }, [activeNav, clientRequestContextReady, isConnected, mode, savedMode, sessionId]);
 
   const applicationPluginState = useApplicationPlugins(isConnected, clientRequestContextReady);
   useEffect(() => {

@@ -1,0 +1,9 @@
+requires_sdk: false
+id: background-tasks
+name: Background Tasks
+version: 1.0.0
+description: Forward Web background shell controls to the session's AgentServer
+author: JiuwenSwarm
+enabled: true
+package_type: application
+requires_transport: true

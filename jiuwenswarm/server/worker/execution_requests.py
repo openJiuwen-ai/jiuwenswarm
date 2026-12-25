@@ -80,7 +80,7 @@ from jiuwenswarm.common.schema.agent import (
     AgentResponse,
     AgentResponseChunk,
 )
-from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.schema.message import BACKGROUND_TASK_METHODS, ReqMethod
 from jiuwenswarm.runtime import AgentRuntime
 from jiuwenswarm.runtime.events import TERMINAL_ERROR_EVENT_TYPES, RuntimeEvent
 from jiuwenswarm.runtime.plan import PlanModeController
@@ -770,8 +770,9 @@ class ExecutionRequests:
                 ReqMethod.TEAM_MEMBER_LEAVE,
                 ReqMethod.TEAM_MEMBERS_LIST,
                 ReqMethod.ORG_EXPERT_TEAMS_ADD,
+                *BACKGROUND_TASK_METHODS,
             }:
-                # 团队目录/控制面 RPC（含专家团队批量添加）的 handler 位于
+                # 团队目录和后台任务控制 RPC 的 handler 位于
                 # dispatch.HANDLERS，统一经 try_dispatch 分发，避免落入聊天兜底产生副作用。
                 if request.req_method == ReqMethod.TEAM_LIST:
                     if self._team_list_uses_legacy_handler(request):

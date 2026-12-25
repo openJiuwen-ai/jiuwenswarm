@@ -24,6 +24,7 @@ from openjiuwen.harness.schema.interaction import InputDispatchMode, SendInputRe
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+from jiuwenswarm.server.runtime.agent_adapter.background_tasks import BackgroundTaskSession, supports_task_panel
 from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
     ROOT_PERMISSION_ANSWER_KEY as _ROOT_PERMISSION_ANSWER_KEY,
     ROOT_PERMISSION_HANDOFF_KEY as _ROOT_PERMISSION_HANDOFF_KEY,
@@ -45,6 +46,7 @@ class SDKExecutionDriver:
         self._owner = backend
         self._create_session = create_session
         self._background_output_task: asyncio.Task | None = None
+        self.background_tasks: BackgroundTaskSession | None = None
 
     def _bind_background_output(self, request: AgentRequest) -> None:
         from jiuwenswarm.runtime.background_notifications import background_output_dispatcher
@@ -186,6 +188,9 @@ class SDKExecutionDriver:
     async def stop(self) -> None:
         """Stop this adapter's DeepAgent interaction loop if it was started."""
         owner = self._owner
+        if self.background_tasks is not None:
+            await self.background_tasks.close()
+            self.background_tasks = None
         task = self._background_output_task
         self._background_output_task = None
         if task is not None and not task.done() and task is not asyncio.current_task():
@@ -266,6 +271,17 @@ class SDKExecutionDriver:
                         "session_id=%s error=%s", request.session_id, exc,
                     )
                     raise
+            if (
+                request.channel_id == "web" and request.session_id
+                and supports_task_panel((request.params or {}).get("mode"))
+                and supports_task_panel(getattr(owner, "_session_instance_mode", None))
+                and callable(getattr(owner._instance, "set_background_task_state_callback", None))
+            ):
+                if self.background_tasks is not None and self.background_tasks.agent is not owner._instance:
+                    await self.background_tasks.close()
+                    self.background_tasks = None
+                if self.background_tasks is None:
+                    self.background_tasks = BackgroundTaskSession(owner._instance, request)
             self._bind_background_output(request)
             stream = await owner._instance.attach_output()
             if stream is None and (answer is not None or not send_without_output):

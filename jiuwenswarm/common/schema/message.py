@@ -101,6 +101,10 @@ class ReqMethod(Enum):
     SESSION_GET_METADATA = "session.get_metadata"
     SESSION_MESSAGE_CONTINUE_QUEUED = "session.message.continue_queued"
     SESSION_PLAN_STATUS = "session.plan_status"
+    BACKGROUND_TASK_LIST = "background_task.list"
+    BACKGROUND_TASK_CANCEL = "background_task.cancel"
+    BACKGROUND_TASK_REMOVE = "background_task.remove"
+    BACKGROUND_TASK_MOVE = "background_task.move_to_background"
     SESSION_PIN = "session.pin"
     SESSION_COLOR_SET = "session.color_set"
     SESSION_PREVIEW = "session.preview"
@@ -722,6 +726,12 @@ class ReqMethod(Enum):
     # that fresh sessions inherit.
     SESSION_EQUIPMENT_DEFAULTS_GET = "session_equipment.defaults.get"
     SESSION_EQUIPMENT_DEFAULTS_SET = "session_equipment.defaults.set"
+
+
+BACKGROUND_TASK_METHODS = frozenset({
+    ReqMethod.BACKGROUND_TASK_LIST, ReqMethod.BACKGROUND_TASK_CANCEL,
+    ReqMethod.BACKGROUND_TASK_REMOVE, ReqMethod.BACKGROUND_TASK_MOVE,
+})
 
 
 @dataclass
