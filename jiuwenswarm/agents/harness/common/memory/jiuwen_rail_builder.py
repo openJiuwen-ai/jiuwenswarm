@@ -926,6 +926,14 @@ def _instantiate_memory_provider(
             except Exception as exc:
                 logger.warning("Optional video tool registration or prompt sync failed (%s)", type(exc).__name__)
 
+        @contextmanager
+        def bind_system_memory_turn(self, session_id: str, turn_id: str) -> Iterator[None]:
+            token = local_turn.set((session_id, turn_id))
+            try:
+                yield
+            finally:
+                local_turn.reset(token)
+
         def _local_turn_kwargs(self, kwargs: dict[str, Any]) -> None:
             turn = local_turn.get()
             if turn is not None:

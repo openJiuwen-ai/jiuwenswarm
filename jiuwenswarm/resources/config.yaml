@@ -209,8 +209,8 @@ memory:
 
   # ------------------------------------------------------------
   # Work/Code 主 Agent 的记忆插件沿用 builtin.jiuwen 的身份、模型和存储配置。
-  # Work 使用 JiuwenMemoryRail，Code 使用 JiuwenMemoryCodingRail。
-  # 会话插件开关控制装配；关闭后不会回退旧入口。
+  # Work/Code 主 Agent 由 agent-memory 系统插件订阅 turn.start / prompt.compose / turn.complete。
+  # 内置包自动加载，memory.plugin.default_enabled 默认开启，支持 TUI 会话开关。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
   # 默认使用 JiuwenMemory 0.2.2，通过 Swarm 托管的 HTTP 服务接入，不启动 Local 服务。
   # 遗留 local 配置按接入 Local 前的配置处理；插件始终连接托管 HTTP 服务。

@@ -32,7 +32,6 @@ def test_first_local_startup_repairs_credentials_and_syncs_model(tmp_path, monke
     path.write_text(yaml.safe_dump(host), encoding="utf-8")
     monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", path)
     monkeypatch.setattr(managed, "get_config", lambda: host)
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
     services = []
     threads = []
 

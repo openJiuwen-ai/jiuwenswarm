@@ -64,12 +64,13 @@ def test_automatic_connection_requires_explicit_boolean_consent(connection_env, 
     env.initialize.assert_not_called()
 
 
-def test_package_or_plugin_default_cannot_grant_capture_consent(connection_env, monkeypatch):
+def test_missing_host_consent_cannot_grant_capture(connection_env, monkeypatch):
     env = connection_env
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
+    monkeypatch.setattr(plugin, "plugin_uses_local_memory", lambda _: True)
     with pytest.raises(ValueError, match="allow_capture_all"):
-        plugin.resolve_memory_plugin_options(env.host, {"allow_capture_all": True}, {"allow_capture_all": True})
+        plugin.resolve_memory_plugin_options(env.host)
     env.connect.assert_not_called()
 
 
@@ -218,7 +219,7 @@ def test_local_startup_prepares_connection_and_syncs_model(connection_env, monke
     env.settings["allow_capture_all"] = True
     monkeypatch.setattr(managed, "is_enterprise", lambda: False)
     monkeypatch.setattr(managed, "get_config", lambda: env.host)
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
+    monkeypatch.setattr(plugin, "plugin_uses_local_memory", lambda _: True)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
     sync = Mock()
     legacy_start = Mock()
