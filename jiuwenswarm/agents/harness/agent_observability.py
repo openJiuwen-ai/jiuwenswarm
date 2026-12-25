@@ -214,6 +214,10 @@ def sync_agent_observability(*, force: bool = False) -> None:
     evolution, and TTSE (FACT/TIP dual-track) all capture LLM/tool spans via
     ``TrajectorySpanProcessor``.
 
+    The SQLite trajectory store records unconditionally, so its settings
+    always hold a capture demand: the provider comes up even with every
+    explicit switch off, while the export gate follows ``observability.enabled``.
+
     Evolution and the trajectory store request capture only: the provider
     comes up so ``TrajectorySpanProcessor`` and the record processor receive
     spans, but the export gate stays closed — only the explicit observability

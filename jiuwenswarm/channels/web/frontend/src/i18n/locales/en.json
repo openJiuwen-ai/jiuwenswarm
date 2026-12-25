@@ -2099,7 +2099,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "Enable trajectory diagnosis",
-        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
+        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Trajectory data is always recorded automatically; this switch only controls whether the entry is shown. When off, trajectory pages are hidden, and recorded data can still be diagnosed after re-enabling."
       },
       "team_message_delivery_enabled": {
         "title": "Enable team message delivery modes",

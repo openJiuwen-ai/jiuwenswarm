@@ -675,8 +675,10 @@ telemetry:
 # 可观测性配置（OTel；Team 与单 Agent / Coding Agent 共用）
 # ============================================================
 # 与 Gateway 使用的 telemetry 不同，本段配置 Agent / Team / Code 共用的
-# OTel provider 与导出目标；enabled 只控制导出。轨迹 UI、演进和插件
-# 可以在 enabled=false 时独立申请 span 采集，不触发导出。
+# OTel provider 与导出目标；enabled 只控制导出（file jsonl / OTLP /
+# Langfuse）。轨迹 UI、演进和插件可以在 enabled=false 时独立申请 span
+# 采集，不触发导出；SQLite 轨迹数据面（见 trajectory_ui 段）恒记录，
+# 不依赖本开关。模板默认 false：只落 SQLite，不产 jsonl。
 # 其余字段是各路径共用的导出配置。OTel 一个进程只允许一个全局
 # TracerProvider，所以导出配置只有一份；Team 与 Agent 各自登记 demand，
 # 一方关闭不会拆掉另一方仍在使用的 provider。
@@ -691,7 +693,7 @@ telemetry:
 # 即使 enabled 为 false，也会自动 acquire 以采集演进所需轨迹 span。
 # ============================================================
 observability:
-  enabled: true                    # 导出开关（Team / Agent / Code 共用）
+  enabled: false                    # 导出开关（Team / Agent / Code 共用）；SQLite 轨迹记录不受此开关影响
   exporter: file                    # otlp_grpc / otlp_http / langfuse / console / file
   endpoint: http://localhost:4317   # OTLP endpoint（file 模式不需要）
   service_name: jiuwenswarm         # 服务名称（OTel resource service.name）
@@ -762,9 +764,12 @@ runtime_observability:
 # ============================================================
 # 单 Agent 轨迹观测 Web 数据面
 # ============================================================
-# enabled=true 只作为 provider 的采集需求：拉起 Agent / Team OTel provider
-# 供 record processor 把数据写入本地 SQLite，本身不触发 observability 段的导出
-# （file jsonl / OTLP / Langfuse）。
+# SQLite 轨迹数据面恒记录：每个会话都写入本地 SQLite，不再由本段开关
+# 控制。diagnosis_enabled 只控制「诊断与归因」入口与诊断服务是否展示/
+# 可用；enabled 为兼容保留的旧键，不影响录制。
+# enabled=true 曾经作为 provider 的采集需求：拉起 Agent / Team OTel
+# provider 供 record processor 把数据写入本地 SQLite；现在该需求恒在，
+# 本段不再触发 observability 段的导出（file jsonl / OTLP / Langfuse）。
 # 注意：导出开关目前按进程生效，Agent 与 Team 共用同一个 exporter。只要
 # observability.enabled 或 debug 追踪任一项要求导出，进程内所有 span
 # （含仅为轨迹诊断采集的另一方）都会被导出。
@@ -773,8 +778,8 @@ runtime_observability:
 # auto_harness 不向 Web 暴露轨迹。
 # ============================================================
 trajectory_ui:
-  enabled: false                     # 数据面开关；由 diagnosis_enabled 同步写入，勿单独依赖实验设置
-  diagnosis_enabled: false           # 启用「诊断与归因」入口并记录轨迹数据；关闭后隐藏轨迹相关页面
+  enabled: false                     # 兼容保留的旧键：数据面已恒记录，此值不影响录制
+  diagnosis_enabled: false           # 仅控制「诊断与归因」入口展示与诊断服务；轨迹数据始终记录
   db_path: ""                       # Session database root; defaults to ~/.jiuwenswarm/.trace/sessions
   retention_days: 7                 # SQLite retention in days; 0 disables record expiry and database sweeping.
   queue_size: 4096                  # Agent 主线程非阻塞写入队列上限

@@ -733,13 +733,15 @@ demand. Turning it off preserves capture needed by evolution or plugins.
 Explicit debug force and externally initialized providers retain their own
 export intent.
 
-The SQLite writer is enabled when either `trajectory_ui.enabled` or
-`trajectory_ui.diagnosis_enabled` is true. Disable both to stop new writes on
-the next request, including writes previously enabled by another mode. Existing
-files remain available on disk and queued records may drain during shutdown.
-Re-enabling the switch starts the writer again. Saving the file alone does not
-synchronously stop an idle process's provider or writer. Code shares the Agent
-lifecycle; it does not introduce a separate observability switch.
+The SQLite trajectory data plane records unconditionally: neither
+`trajectory_ui` switch controls recording. `diagnosis_enabled` toggles the
+Diagnosis and Attribution entry, the diagnosis service and the trajectory
+read API (queries answer 503 `TRAJECTORY_DISABLED` while it is off); `enabled`
+is a legacy key kept for compatibility. The writer follows process/owner
+lifecycle and stops only on shutdown; recorded files are unaffected by the
+switches. Saving the file alone does not synchronously change an idle
+process's provider or writer state. Code shares the Agent lifecycle; it does
+not introduce a separate observability switch.
 
 ## Starting local JiuwenBox from configuration
 
