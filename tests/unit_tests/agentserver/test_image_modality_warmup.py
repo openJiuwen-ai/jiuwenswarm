@@ -47,7 +47,7 @@ def _personal_edition(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.asyncio
 async def test_warmup_probes_each_configured_model_once():
     config = {"models": {"defaults": [_model_entry("model-a"), _model_entry("model-b")]}}
-    probed: list[tuple[str, str]] = []
+    probed: list[tuple[str, str, str]] = []
 
     async def _fake_probe(model):
         probed.append(image_modality_warmup.probe_cache_key(model))
@@ -57,9 +57,17 @@ async def test_warmup_probes_each_configured_model_once():
         await warm_image_modality_cache(config, reason="test")
 
     assert probed == [
-        ("https://api.example.invalid", "model-a"),
-        ("https://api.example.invalid", "model-b"),
+        ("https://api.example.invalid", "model-a", "chat"),
+        ("https://api.example.invalid", "model-b", "chat"),
     ]
+
+
+def test_probe_distinguishes_protocols_on_the_same_endpoint():
+    chat = _model_entry("model-a")
+    responses = _model_entry("model-a")
+    responses["model_client_config"]["api_mode"] = "responses"
+    targets = image_modality_warmup._enumerate_probe_targets({"models": {"defaults": [chat, responses]}})
+    assert {key[2] for key in targets} == {"chat", "responses"}
 
 
 @pytest.mark.asyncio
@@ -298,6 +306,7 @@ def test_collapsed_entries_do_not_inherit_a_siblings_request_config(monkeypatch)
     assert image_modality_warmup.probe_cache_key(probe_target) == (
         "https://api.example.invalid/v1",
         "example-org/example-model",
+        "chat",
     )
     assert getattr(probe_target.model_config, "extra_body", None) is None
     assert getattr(probe_target.model_config, "temperature", None) is None
@@ -325,8 +334,8 @@ async def test_declared_incapable_model_is_never_probed():
     entry = _model_entry("text-only-model")
     entry["model_client_config"]["supports_vision"] = False
     config = {"models": {"defaults": [entry, _model_entry("model-b")]}}
-    probed: list[tuple[str, str]] = []
-    cached: list[tuple[tuple[str, str], bool]] = []
+    probed: list[tuple[str, str, str]] = []
+    cached: list[tuple[tuple[str, str, str], bool]] = []
 
     async def _fake_probe(model):
         probed.append(image_modality_warmup.probe_cache_key(model))
@@ -342,8 +351,8 @@ async def test_declared_incapable_model_is_never_probed():
     ):
         await warm_image_modality_cache(config, reason="test")
 
-    assert probed == [("https://api.example.invalid", "model-b")]
-    assert cached == [(("https://api.example.invalid", "text-only-model"), False)]
+    assert probed == [("https://api.example.invalid", "model-b", "chat")]
+    assert cached == [(("https://api.example.invalid", "text-only-model", "chat"), False)]
 
 
 def test_declaration_on_a_later_colliding_entry_still_counts():
@@ -352,7 +361,7 @@ def test_declaration_on_a_later_colliding_entry_still_counts():
     declared = _model_entry("model-a")
     declared["model_client_config"]["supports_vision"] = False
     config = {"models": {"defaults": [undeclared, declared]}}
-    cached: list[tuple[tuple[str, str], bool]] = []
+    cached: list[tuple[tuple[str, str, str], bool]] = []
 
     with patch.object(
         image_modality_warmup,
@@ -362,7 +371,7 @@ def test_declaration_on_a_later_colliding_entry_still_counts():
         models = image_modality_warmup._build_probe_models(config)
 
     assert models == []
-    assert cached == [(("https://api.example.invalid", "model-a"), False)]
+    assert cached == [(("https://api.example.invalid", "model-a", "chat"), False)]
 
 
 def test_contradictory_declarations_fall_back_to_probing():
@@ -372,7 +381,7 @@ def test_contradictory_declarations_fall_back_to_probing():
     no = _model_entry("model-a")
     no["model_client_config"]["supports_vision"] = False
     config = {"models": {"defaults": [yes, no]}}
-    cached: list[tuple[tuple[str, str], bool]] = []
+    cached: list[tuple[tuple[str, str, str], bool]] = []
 
     with patch.object(
         image_modality_warmup,

@@ -2510,6 +2510,17 @@ def _final_file_path(raw: Any, *, session_id: str, organization_id: str) -> Path
     text = str(raw or "").strip().removeprefix("file://")
     if not text:
         return None
+    from openjiuwen.agent_teams import paths as team_paths
+
+    shared_root = getattr(team_paths, "organization_shared_workspace_root", None)
+    try:
+        if organization_id and shared_root is not None and shared_root(session_id) is not None:
+            from openjiuwen.agent_teams.organization.workspace import get_organization_workspace_manager
+
+            candidate = get_organization_workspace_manager(organization_id, session_id).resolve_artifact(text)
+            return candidate if candidate.is_file() else None
+    except (OSError, ValueError):
+        return None
     candidate = Path(text).expanduser()
     if not candidate.is_absolute():
         prefix = f".organization/{organization_id}/"

@@ -830,6 +830,20 @@ trajectory_ui:
   # 若将来要做"逐帧回放已完成回答"，改为 false 可让帧保留至所属 turn 页被淘汰。
   discard_final_span_frames: true
 
+organization:
+  mode: inprocess
+  # Distributed sessions use the same storage, transport, workspace and nodes on each AgentServer.
+  # Set node_id to this AgentServer's ID. For example:
+  # node_id: a
+  # storage: {connection_string: "postgresql+asyncpg://user:password@db.internal:5432/jiuwen_org"}
+  # transport: {broker_node_id: a, broker_bind_host: "0.0.0.0", pubsub_publish_addr: "tcp://org-a.internal:19556", pubsub_subscribe_addr: "tcp://org-a.internal:19557"}
+  # workspace: {root_path: /srv/jiuwen/org}
+  # tls: {ca_file: /run/org/ca.pem, cert_file: /run/org/node.pem, key_file: /run/org/node.key}
+  # nodes:
+  #   a: {endpoint: "https://org-a.internal:8443", auth_token_env: JIUWEN_ORG_TOKEN_A}
+  #   b: {endpoint: "https://org-b.internal:8443", auth_token_env: JIUWEN_ORG_TOKEN_B}
+  # expert_group_nodes: {research: b}
+
 experimental:
   team_message_delivery_enabled: false # Opt in to team message delivery, Jev routing and context merging
   acp_session_sidebar_enabled: false # Show the ACP session list in the personal Web sidebar

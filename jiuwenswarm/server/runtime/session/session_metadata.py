@@ -36,6 +36,7 @@ from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation, is_normal_mode
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
 from jiuwenswarm.common.paths import get_agent_sessions_dir
+from jiuwenswarm.server.runtime.distributed_organization import new_organization_session_settings
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_WEB_WORK_MODE,
@@ -1978,6 +1979,11 @@ def init_session_metadata(
         "status": "idle",
         "work_mode": resolved_work_mode,
     }
+    previous = _read_metadata(session_id)
+    metadata["organization_runtime"] = (
+        previous.get("organization_runtime", {"mode": "inprocess"})
+        if previous else new_organization_session_settings()
+    )
     from jiuwenswarm.common.model_selection_store import validate_model_mode
 
     if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
@@ -2193,6 +2199,7 @@ def update_session_metadata(
             "title": title or auto_title,
             "message_count": 1 if increment_message_count else 0,
             "mode": mode if mode is not None else "unknown",
+            "organization_runtime": new_organization_session_settings(),
             "team_name": team_name or "",
             "team_template_id": team_template_id or "",
             "agent_group_name": agent_group_name or "",
@@ -2484,6 +2491,7 @@ def sync_session_request_metadata(
             "title": "",
             "message_count": 0,
             "mode": mode if mode is not None and (explicit_mode_provided or single_use) else "unknown",
+            "organization_runtime": new_organization_session_settings(),
             "team_name": "",
             "team_template_id": "",
             "round_id": 0,
