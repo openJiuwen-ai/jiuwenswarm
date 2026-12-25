@@ -488,9 +488,8 @@ class PluginRuntimeManager:
                 raise ValueError("plugin_names must be a list of non-empty strings")
             for name in names:
                 path = equipment.resolve_plugin_runtime_dir(name)
-                version = equipment.read_manifest_version(path)
                 try:
-                    candidate = await asyncio.to_thread(self._candidate, name, path, version, params, session_id)
+                    candidate = await asyncio.to_thread(self._candidate, name, path, params, session_id)
                 except Exception as exc:
                     raise ValueError(f"Invalid runtime plugin {name}: {exc}") from exc
                 if candidate is None:
