@@ -497,6 +497,7 @@ def synchronize(
     """Write selected metadata and applicable indexes after incremental preflight."""
     root = _protection_root(root)
     selected, refresh_all = metadata_selection(root, current_document, paths)
+    creating_paths = {path for path in selected if read_document(path, root).metadata.get("author_pending") is True}
     if adopt_legacy_author and not selected:
         raise ValueError("Author adoption requires an explicit --document or --scope")
     sections = None
@@ -513,7 +514,7 @@ def synchronize(
     attribution = attribution_findings([doc for doc in docs if doc.path in selected])
     if attribution:
         raise ValueError("\n".join(attribution))
-    semantic = feature_records.findings(root, docs)
+    semantic = feature_records.findings(root, docs, current_document=current_document, creating_paths=creating_paths)
     # Existing errors in untouched F sources remain visible in --check. Selected
     # sources and new effects in any consumer are enforced by the preflight below.
     if selected:
@@ -1086,7 +1087,7 @@ def reference_findings(
                     continue
             if is_link and destination in relationship_docs:
                 outgoing.setdefault(path, set()).add(destination)
-    issues.extend(feature_records.findings(root, candidates))
+    issues.extend(feature_records.findings(root, candidates, outgoing))
     return reference_count, anchor_count, issues
 
 
@@ -1127,8 +1128,16 @@ def write_preflight_findings(
         return Path(located[1]).resolve(), located[2]
 
     known = {identity(finding) for finding in baseline}
-    return [finding for finding in candidate
-            if identity(finding)[0] is None or identity(finding)[0] in required or identity(finding) not in known]
+
+    def blocks_write(finding: str) -> bool:
+        path, message = identity(finding)
+        if path is None or path in required or (path, message) not in known:
+            return True
+        # Selecting either end of a D/F pair also requires its reverse link.
+        prefix = "missing D/F body link to "
+        return message.startswith(prefix) and (root / message[len(prefix):]).resolve() in required
+
+    return [finding for finding in candidate if blocks_write(finding)]
 
 
 @lib_frontmatter.validation_operation

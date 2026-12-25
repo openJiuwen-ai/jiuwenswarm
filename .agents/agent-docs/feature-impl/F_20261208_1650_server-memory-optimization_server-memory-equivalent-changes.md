@@ -57,3 +57,5 @@ Git diff 的会话团队成员发现逐行读取 JSONL。流式入口与列表�
 - 同一环境执行 `tests/unit_tests/agentserver/test_agentserver_regressions.py::test_native_front_control_queries_do_not_load_runtime_dependencies`：修复前 `session.list` 观测到 `mcp` 和 `openjiuwen.core.*` 导入并失败，修复后四项控制查询均无禁止模块导入并通过；同批 `tests/unit_tests/office/test_contract.py` 53 项、`tests/unit_tests/server/test_http_server.py` 57 项通过。
 - 同一 Windows 个人版空载环境，使用 `OPENBLAS_NUM_THREADS=1`。相比 develop `5efae5f9f9` 的 153.2 MiB，候选 Front 工作集为 94.1 MiB。Worker 到达就绪，测试进程均已清理。企业共享库、模型调用和长时间负载未覆盖。
 - 63 MiB 合成 JSONL 独立复测，成员及顺序与基线相同。Python 分配峰值由 66.54 MiB 降至 0.072 MiB。该实验衡量单次分配，服务并发下的工作集待测。
+
+- [关联设计 D-20261208-1641-server-memory-optimization](../designs/proposals/D_20261208_1641_server-memory-optimization/design.md)

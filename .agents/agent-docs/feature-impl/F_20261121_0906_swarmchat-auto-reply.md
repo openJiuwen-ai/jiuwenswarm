@@ -320,3 +320,5 @@ migration_sha256: 7ea44e1c39b7a544035b36838718a3159744ed0b7646e178d570d2bc7c8430
 - 群轮次使用绑定时传入的会话 ID；周期扫描在同事与后端筛选前尝试补投。整群停止后，已进入恢复流程的判断结果不能把 `stopped` 改回 `notified`。
 - 单组织、单专家、定向请求和断连清理不取消全群自动回复。Owner 等待态继续按请求的路由终态收起，同一 Owner 的其他发言不关闭该请求。
 - 定向验证使用本地 Agent Core 和仓库锁定的 Agent Gateway 源码，自动回复、群轮次、同事恢复、群执行、群服务与 WebSocket 取消共 260 项通过。前端 `npm run test:group-chat` 共 43 项通过。远端 CodeCheck 与真实服务联调尚未重跑。
+
+- [关联设计 D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D_20261120_1701_swarmchat-auto-reply/design.md)
